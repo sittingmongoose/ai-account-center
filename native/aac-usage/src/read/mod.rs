@@ -1792,6 +1792,17 @@ fn rank_codex_groups(
 }
 
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
+    scan_codex_groups_with(collector, paths, parse, flush, &codex::session_id_of, &content_length)
+}
+
+fn scan_codex_groups_with(
+    collector: &mut Collector,
+    paths: &[PathBuf],
+    parse: Parse,
+    flush: Option<Flush>,
+    peek: &dyn Fn(&Path) -> codex::SessionPeek,
+    length: &dyn Fn(&Path) -> Option<u64>,
+) -> bool {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut cut = false;
@@ -1811,7 +1822,7 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             groups.entry(key).or_default().push(path.clone());
             continue;
         }
-        match codex::session_id_of(path) {
+        match peek(path) {
             codex::SessionPeek::Found(id) => {
                 let key = codex::file_key_for(&id);
                 if !groups.contains_key(&key) {
@@ -1846,7 +1857,7 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             }
         }
     }
-    let Some((work, rank_cut)) = rank_codex_groups(collector, order, groups, content_length) else {
+    let Some((work, rank_cut)) = rank_codex_groups(collector, order, groups, length) else {
         return true;
     };
     cut |= rank_cut;
@@ -2006,5 +2017,371 @@ mod tests {
         }
         assert_eq!(covered, total);
         assert!(passes > 1, "the fixture must span several passes");
+    }
+
+    const R76_SLOT_MS: i64 = 600_000;
+    const R76_NOW_MS: i64 = 1_795_212_000_000;
+    const R76_OLD_MS: i64 = R76_NOW_MS - 5 * 86_400_000;
+    const R76_RECENT_MS: i64 = R76_NOW_MS - 3_600_000;
+    const R76_SETTLED_BEFORE_MS: i64 = R76_NOW_MS - 3 * 86_400_000;
+    const R76_OLD_USE: &str = "2026-11-15T12:00:00Z";
+    const R76_RECENT_USE: &str = "2026-11-20T20:00:00Z";
+
+    struct R76Rollout {
+        day: u32,
+        stamp: String,
+        session: usize,
+        turns: u64,
+        mtime_ms: i64,
+    }
+
+    impl R76Rollout {
+        fn plain(index: usize, mtime_ms: i64) -> Self {
+            R76Rollout {
+                day: 10 + (index % 4) as u32,
+                stamp: format!("{:02}-{:02}", index / 60, index % 60),
+                session: index,
+                turns: 1 + (index % 3) as u64,
+                mtime_ms,
+            }
+        }
+    }
+
+    fn r76_write(sessions: &Path, rollout: &R76Rollout) -> PathBuf {
+        let id = format!("00000000-0000-4000-8000-{:012}", rollout.session);
+        let day = sessions.join("2026").join("11").join(format!("{:02}", rollout.day));
+        std::fs::create_dir_all(&day).expect("create day folder");
+        let path = day.join(format!(
+            "rollout-2026-11-{:02}T12-{}-{id}.jsonl",
+            rollout.day, rollout.stamp
+        ));
+        let used_at = if rollout.mtime_ms >= R76_SETTLED_BEFORE_MS {
+            R76_RECENT_USE
+        } else {
+            R76_OLD_USE
+        };
+        let mut body = String::new();
+        body.push_str(&format!(
+            "{}\n",
+            json!({"type": "session_meta", "payload": {"id": id, "model_provider": "openai"}})
+        ));
+        body.push_str(&format!(
+            "{}\n",
+            json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+        ));
+        for turn in 1..=rollout.turns {
+            let input = turn * (100 + rollout.session as u64);
+            body.push_str(&format!(
+                "{}\n",
+                json!({
+                    "timestamp": used_at,
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {"total_token_usage": {"input_tokens": input, "output_tokens": turn}}
+                    }
+                })
+            ));
+        }
+        std::fs::write(&path, body).expect("write rollout");
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_millis(rollout.mtime_ms as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open rollout")
+            .set_modified(mtime)
+            .expect("set rollout mtime");
+        path
+    }
+
+    struct R76Home {
+        _home: tempfile::TempDir,
+        sessions: PathBuf,
+    }
+
+    fn r76_home(rollouts: &[R76Rollout]) -> R76Home {
+        let home = tempfile::tempdir().expect("tempdir");
+        let sessions = home.path().join(".codex").join("sessions");
+        for rollout in rollouts {
+            r76_write(&sessions, rollout);
+        }
+        R76Home { _home: home, sessions }
+    }
+
+    #[derive(Default)]
+    struct R76Server {
+        prints: serde_json::Map<String, Value>,
+        rows: std::collections::BTreeMap<String, u64>,
+        emitted: std::collections::BTreeMap<String, usize>,
+    }
+
+    struct R76Pass {
+        cut: bool,
+        added: usize,
+        tokens: std::collections::BTreeMap<String, u64>,
+        peeks: usize,
+        lengths: usize,
+    }
+
+    fn r76_pass(
+        sessions: &Path,
+        server: &mut R76Server,
+        settled_before: Option<i64>,
+        budget: f64,
+        peek_ms: u64,
+        length_ms: u64,
+    ) -> R76Pass {
+        let peeks = std::cell::Cell::new(0usize);
+        let lengths = std::cell::Cell::new(0usize);
+        let peek = |path: &Path| {
+            peeks.set(peeks.get() + 1);
+            std::thread::sleep(std::time::Duration::from_millis(peek_ms));
+            codex::session_id_of(path)
+        };
+        let length = |path: &Path| {
+            lengths.set(lengths.get() + 1);
+            std::thread::sleep(std::time::Duration::from_millis(length_ms));
+            content_length(path)
+        };
+        let mut store = json!({"settledSlot": R76_NOW_MS / R76_SLOT_MS, "settledBefore": {}});
+        if let Some(cutoff) = settled_before {
+            store["settledBefore"]["codex"] = json!(cutoff);
+        }
+        let mut prior = serde_json::Map::new();
+        prior.insert("_store".to_owned(), store);
+        prior.insert("codex".to_owned(), Value::Object(server.prints.clone()));
+        let mut collector = Collector::with_prior(0, budget, PriorState::from_map(&prior));
+        let accept =
+            |name: &str| name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"));
+        let paths = fsx::walk_files("codex", sessions, &accept, &mut collector, None);
+        let cut = scan_codex_groups_with(&mut collector, &paths, codex::parse_line, None, &peek, &length);
+        assert_eq!(cut, collector.truncated, "a cut pass must answer truncated, and only a cut pass");
+        if collector.truncated || collector.row_cap {
+            collector.keep_confirmed_kind("codex");
+        }
+        let mut tokens = std::collections::BTreeMap::new();
+        for row in collector.row_list.iter().filter(|row| row.kind == "codex") {
+            *tokens.entry(row.filekey.clone()).or_default() += row.tokens[0];
+        }
+        let mut clocks: HashMap<String, i64> = HashMap::new();
+        for ((kind, key), at) in &collector.verified_clocks {
+            if kind == "codex" {
+                let seen = clocks.entry(key.clone()).or_insert(*at);
+                *seen = (*seen).max(*at);
+            }
+        }
+        let before = server.prints.len();
+        let mut confirmed: HashSet<String> = HashSet::new();
+        for (key, mut print) in collector.fresh.remove("codex").unwrap_or_default() {
+            let saved = collector.prior_print("codex", &key);
+            let retained = (util::same_prior_print(saved, &print) || print.progress.is_some())
+                .then(|| saved.and_then(crate::prior::PriorPrint::newest_usage_ms))
+                .flatten();
+            print.newest_usage_ms = clocks.get(&key).copied().into_iter().chain(retained).max();
+            print.usage_clock = true;
+            confirmed.insert(key.clone());
+            server.prints.insert(key, print.to_json());
+        }
+        for (key, slot) in collector.settled.remove("codex").unwrap_or_default() {
+            let key = key.to_hex_string();
+            let saved = server
+                .prints
+                .get_mut(&key)
+                .and_then(Value::as_object_mut)
+                .expect("a settled confirm names a saved print");
+            saved.insert("settledCheckedSlot".to_owned(), json!(slot));
+            confirmed.insert(key);
+        }
+        if !cut {
+            server.prints.retain(|key, _| confirmed.contains(key));
+        }
+        for (key, input) in &tokens {
+            server.rows.insert(key.clone(), *input);
+            *server.emitted.entry(key.clone()).or_default() += 1;
+        }
+        R76Pass {
+            cut,
+            added: server.prints.len().saturating_sub(before),
+            tokens,
+            peeks: peeks.get(),
+            lengths: lengths.get(),
+        }
+    }
+
+    fn r76_reference(sessions: &Path) -> std::collections::BTreeMap<String, u64> {
+        let mut server = R76Server::default();
+        let pass = r76_pass(sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!pass.cut, "the unhurried reference pass must finish");
+        pass.tokens
+    }
+
+    fn r76_converge(
+        home: &R76Home,
+        server: &mut R76Server,
+        settled_before: Option<i64>,
+        budget: f64,
+        peek_ms: u64,
+        length_ms: u64,
+        max_passes: usize,
+    ) -> usize {
+        let expected = r76_reference(&home.sessions);
+        let mut passes = 0usize;
+        loop {
+            passes += 1;
+            assert!(
+                passes <= max_passes,
+                "no complete pass after {max_passes} passes: {} of {} prints saved",
+                server.prints.len(),
+                expected.len()
+            );
+            let pass = r76_pass(&home.sessions, server, settled_before, budget, peek_ms, length_ms);
+            for (key, input) in &pass.tokens {
+                assert!(
+                    expected.get(key).is_some_and(|want| input <= want),
+                    "pass {passes} read one session more than once"
+                );
+            }
+            if !pass.cut {
+                break;
+            }
+            assert!(
+                pass.added > 0,
+                "cut pass {passes} saved no new print: {} of {} saved",
+                server.prints.len(),
+                expected.len()
+            );
+        }
+        assert_eq!(server.prints.len(), expected.len(), "every session must end with its saved print");
+        assert_eq!(server.rows, expected, "every session's rows must arrive");
+        passes
+    }
+
+    fn r76_rows_once(server: &R76Server) {
+        let repeated: Vec<&usize> = server.emitted.values().filter(|count| **count != 1).collect();
+        assert!(repeated.is_empty(), "rows were emitted again for unchanged sessions: {repeated:?}");
+    }
+
+    fn r76_quiet(home: &R76Home, server: &mut R76Server, settled_before: Option<i64>, budget: f64, peek_ms: u64, length_ms: u64) {
+        let quiet = r76_pass(&home.sessions, server, settled_before, budget, peek_ms, length_ms);
+        assert!(!quiet.cut, "a pass over unchanged sessions must finish");
+        assert!(quiet.tokens.is_empty(), "a pass over unchanged sessions emits no rows");
+        assert_eq!(quiet.peeks, 0, "unchanged sessions must not be peeked again");
+        assert_eq!(quiet.lengths, 0, "unchanged sessions must not be ranked again");
+    }
+
+    fn r76_files(count: usize, mtime_ms: i64) -> Vec<R76Rollout> {
+        (0..count).map(|index| R76Rollout::plain(index, mtime_ms)).collect()
+    }
+
+    #[test]
+    fn r76_wincodex_cold_start_loop1_cut_converges() {
+        let home = r76_home(&r76_files(8, R76_OLD_MS));
+        let mut server = R76Server::default();
+        let passes = r76_converge(&home, &mut server, None, 0.22, 40, 0, 6);
+        assert!(passes > 1, "the fixture must need more than one pass");
+        r76_rows_once(&server);
+        r76_quiet(&home, &mut server, None, 0.22, 40, 0);
+    }
+
+    #[test]
+    fn r76_wincodex_cold_start_loop2_cut_converges() {
+        let home = r76_home(&r76_files(8, R76_OLD_MS));
+        let mut server = R76Server::default();
+        let passes = r76_converge(&home, &mut server, None, 0.11, 0, 40, 8);
+        assert!(passes > 1, "the fixture must need more than one pass");
+        r76_rows_once(&server);
+        r76_quiet(&home, &mut server, None, 0.11, 0, 40);
+    }
+
+    #[test]
+    fn r76_wincodex_recent_files_after_settled_before_converge() {
+        let home = r76_home(&r76_files(8, R76_RECENT_MS));
+        let mut server = R76Server::default();
+        let settled = Some(R76_SETTLED_BEFORE_MS);
+        let passes = r76_converge(&home, &mut server, settled, 0.24, 25, 25, 8);
+        assert!(passes > 1, "the fixture must need more than one pass");
+        r76_rows_once(&server);
+        r76_quiet(&home, &mut server, settled, 0.24, 25, 25);
+    }
+
+    #[test]
+    fn r76_wincodex_fitting_budget_finishes_in_one_pass() {
+        let settled = Some(R76_SETTLED_BEFORE_MS);
+        for (peek_ms, length_ms) in [(40, 0), (0, 40)] {
+            let home = r76_home(&r76_files(8, R76_RECENT_MS));
+            let mut server = R76Server::default();
+            let passes = r76_converge(&home, &mut server, settled, 0.55, peek_ms, length_ms, 1);
+            assert_eq!(passes, 1, "work that fits the budget must finish in one pass");
+            r76_rows_once(&server);
+            r76_quiet(&home, &mut server, settled, 0.55, peek_ms, length_ms);
+        }
+    }
+
+    #[test]
+    fn r76_wincodex_gap_b_backlog_progresses_every_pass() {
+        let settled = Some(R76_SETTLED_BEFORE_MS);
+        let old = r76_files(20, R76_OLD_MS);
+        let home = r76_home(&old);
+        let mut server = R76Server::default();
+        let first = r76_pass(&home.sessions, &mut server, settled, 30.0, 0, 0);
+        assert!(!first.cut);
+        assert_eq!(server.prints.len(), 20);
+        let settle = r76_pass(&home.sessions, &mut server, settled, 30.0, 0, 0);
+        assert!(!settle.cut && settle.tokens.is_empty() && settle.peeks == 0);
+        for index in 20..60 {
+            r76_write(&home.sessions, &R76Rollout::plain(index, R76_RECENT_MS));
+        }
+        server.emitted.clear();
+        let passes = r76_converge(&home, &mut server, settled, 0.15, 10, 5, 12);
+        assert!(passes > 2, "the backlog must span several cut passes");
+        assert_eq!(server.emitted.len(), 40, "only the new sessions are read");
+        r76_rows_once(&server);
+        r76_quiet(&home, &mut server, settled, 0.15, 10, 5);
+    }
+
+    #[test]
+    fn r76_wincodex_settled_old_files_control_converges() {
+        let settled = Some(R76_SETTLED_BEFORE_MS);
+        let home = r76_home(&r76_files(8, R76_OLD_MS));
+        let mut server = R76Server::default();
+        let passes = r76_converge(&home, &mut server, settled, 0.11, 0, 40, 8);
+        assert!(passes > 1, "the fixture must need more than one pass");
+        r76_rows_once(&server);
+        r76_quiet(&home, &mut server, settled, 0.11, 0, 40);
+    }
+
+    #[test]
+    fn r76_wincodex_larger_copy_found_late_replaces_the_smaller_read() {
+        let mut rollouts: Vec<R76Rollout> = (0..6)
+            .map(|index| R76Rollout {
+                day: 11,
+                stamp: format!("01-{index:02}"),
+                session: index + 1,
+                turns: 1,
+                mtime_ms: R76_RECENT_MS,
+            })
+            .collect();
+        rollouts.push(R76Rollout {
+            day: 11,
+            stamp: "00-00".to_owned(),
+            session: 0,
+            turns: 1,
+            mtime_ms: R76_RECENT_MS,
+        });
+        rollouts.push(R76Rollout {
+            day: 10,
+            stamp: "00-00".to_owned(),
+            session: 0,
+            turns: 3,
+            mtime_ms: R76_RECENT_MS,
+        });
+        let home = r76_home(&rollouts);
+        let mut server = R76Server::default();
+        let settled = Some(R76_SETTLED_BEFORE_MS);
+        r76_converge(&home, &mut server, settled, 0.4, 40, 0, 3);
+        let quiet = r76_pass(&home.sessions, &mut server, settled, 0.4, 40, 0);
+        assert!(!quiet.cut, "a pass over unchanged sessions must finish");
+        assert!(quiet.tokens.is_empty(), "a pass over unchanged sessions emits no rows");
+        assert_eq!(quiet.peeks, 1, "only the unsaved copy is peeked again");
     }
 }
