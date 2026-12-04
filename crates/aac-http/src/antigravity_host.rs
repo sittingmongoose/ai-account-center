@@ -34,7 +34,7 @@ fn host_key(ccs: &Path) -> PathBuf {
 }
 
 fn quota_agents(ccs: &Path) -> crate::agent_transport::Agents {
-    crate::agent_transport::Agents::new(ccs.to_path_buf())
+    crate::agent_transport::Agents::with_default(ccs.to_path_buf(), true)
 }
 
 /// The Antigravity profile host for one CCS scope.

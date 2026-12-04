@@ -91,7 +91,7 @@ type CodexFallbackRead<'a> = (
 impl Producer {
     /// Open the production readers for the given canonical service root and file owners.
     pub fn new(root: PathBuf, owners: Owners) -> Self {
-        let agents = Arc::new(Agents::new(root.clone()));
+        let agents = Arc::new(Agents::with_default(root.clone(), true));
         Self::shared(root, owners, agents, Arc::default(), Arc::default())
     }
 
