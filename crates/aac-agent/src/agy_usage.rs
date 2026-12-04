@@ -1302,7 +1302,7 @@ mod tests {
         let bin = fake_agy(
             dir.path(),
             &format!(
-                "#!/bin/sh\nsetsid sh -c 'sleep 0.34' &\ncat \"{}\"\nsleep 0.295\n",
+                "#!/bin/sh\nsetsid sh -c 'sleep 0.32' &\ncat \"{}\"\nsleep 0.27\n",
                 out.display()
             ),
         );
