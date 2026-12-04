@@ -1095,8 +1095,9 @@ mod tests {
         let mut no_reading = no_quota.clone();
         no_reading["status"] = json!("unavailable");
         no_reading.as_object_mut().unwrap().remove("message");
+        let no_quota_row = std::slice::from_ref(&no_quota);
         assert_eq!(
-            crate::dashboard_observations::observations(&[no_quota.clone()], later, i64::MIN)
+            crate::dashboard_observations::observations(no_quota_row, later, i64::MIN)
                 .expect("the no-quota row is an observation"),
             crate::dashboard_observations::observations(&[no_reading], later, i64::MIN)
                 .expect("the same row without a reading"),

@@ -284,7 +284,7 @@ fn a_no_quota_account_is_kept_as_no_reading_and_never_fails_the_sample() {
     no_reading["status"] = json!("unavailable");
     no_reading.as_object_mut().expect("row").remove("message");
     assert_eq!(
-        sampler::sample_observations(&[no_quota.clone()], later),
+        sampler::sample_observations(std::slice::from_ref(&no_quota), later),
         sampler::sample_observations(&[no_reading], later),
         "the Store keeps a no-quota account exactly as an account with no reading"
     );
