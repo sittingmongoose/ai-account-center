@@ -4986,3 +4986,285 @@ mod r76_scanner_tests {
         assert_eq!(page["truncated"], true, "{page}");
     }
 }
+
+#[cfg(test)]
+mod r77_wincodex_tests {
+    use super::*;
+
+    const AGENT_REPLY_CAP: usize = 8_389_532;
+    const SLOT: u64 = 2_991_000;
+    const SETTLED_BEFORE_MS: i64 = 1_795_000_000_000;
+
+    fn hex(tag: &str, i: usize) -> String {
+        util::sha256_hex(format!("r77-wincodex-{tag}-{i}").as_bytes())
+    }
+
+    fn quiet_print(i: usize) -> Print {
+        let head = hex("head", i);
+        let tail = hex("tail", i);
+        let at = 1_796_000_000_000 + i as i64;
+        let mut print = Print::plain(40_000 + i as u64, at, head.clone(), tail.clone());
+        print.usage_clock = true;
+        print.newest_usage_ms = Some(at);
+        print.path_key = Some(hex("path", i));
+        print.file_identity = Some(format!("{:x}:{:x}", 0x9a3f_u64, 0x10_000 + i));
+        print.change_stamp = Some(134_000_000_000_000_000 + i as i128);
+        print.msg_through = Some(40_000 + i as u64);
+        print.msg_head = Some(hex("msg", i));
+        print.append_state = Some(json!({
+            "head": head,
+            "tail": tail,
+            "parser": {
+                "model": "gpt-6.1-sol",
+                "provider": "openai",
+                "previous": [123_456.0, 7_890.0, 98_765.0, 0.0],
+                "sessionDigest": &hex("session", i)[..16],
+            },
+        }));
+        print
+    }
+
+    struct Inventory {
+        prior: Map<String, Value>,
+        fresh: Vec<(String, Print)>,
+        settled: Vec<String>,
+        rows: Vec<Row>,
+    }
+
+    impl Inventory {
+        fn quiet(quiet: usize, settled: usize) -> Self {
+            let mut prior = Map::new();
+            let mut fresh = Vec::with_capacity(quiet);
+            for i in 0..quiet {
+                let key = hex("file", i);
+                let print = quiet_print(i);
+                prior.insert(key.clone(), serde_json::to_value(&print).expect("print json"));
+                fresh.push((key, print));
+            }
+            let mut keys = Vec::with_capacity(settled);
+            for j in 0..settled {
+                let key = hex("settled", j);
+                let mut print = quiet_print(1_000_000 + j);
+                print.mtime_ms = SETTLED_BEFORE_MS - 1 - j as i64;
+                print.newest_usage_ms = Some(print.mtime_ms);
+                let mut saved = serde_json::to_value(&print).expect("settled json");
+                saved["settledCheckedSlot"] = json!(SLOT - 1);
+                prior.insert(key.clone(), saved);
+                keys.push(key);
+            }
+            Self {
+                prior,
+                fresh,
+                settled: keys,
+                rows: Vec::new(),
+            }
+        }
+
+        fn fresh_mut(&mut self, key: &str) -> &mut Print {
+            &mut self.fresh.iter_mut().find(|(k, _)| k == key).expect("fresh key").1
+        }
+
+        fn answer(&self, packed: bool) -> ScanAnswer {
+            let store = json!({"settledBefore": {"codex": SETTLED_BEFORE_MS}, "settledSlot": SLOT});
+            let fingerprints = if packed {
+                let mut store = store;
+                store["settledPacked"] = json!({"codex": pack_settled(&self.prior).expect("pack prints")});
+                json!({"_store": store})
+            } else {
+                json!({"_store": store, "codex": Value::Object(self.prior.clone())})
+            };
+            let wire = json!({
+                "kinds": ["codex"],
+                "minDateMs": 0,
+                "messages": true,
+                "cwd": false,
+                "fingerprints": fingerprints,
+            });
+            let mut request = parse_request(wire.to_string().as_bytes()).expect("request");
+            assert_eq!(request.prior.settled_packed_kinds.contains("codex"), packed);
+            if !request.fingerprints.is_empty() {
+                request.prior.overlay_map(&request.fingerprints);
+            }
+            let mut collector = Collector::with_message_prior(0, 90.0, std::mem::take(&mut request.prior), true);
+            collector.messages_wanted = true;
+            collector.fresh.entry("codex".to_owned()).or_default();
+            for (key, print) in &self.fresh {
+                collector
+                    .pending
+                    .entry("codex".to_owned())
+                    .or_default()
+                    .insert(key.clone(), print.clone());
+                collector.confirm_file("codex", key);
+            }
+            for key in &self.settled {
+                collector
+                    .settled
+                    .entry("codex".to_owned())
+                    .or_default()
+                    .insert(CompactHash::from_text(key), SLOT);
+            }
+            let home = tempfile::tempdir().expect("home");
+            let (kind, discovered) = finalize_kind(
+                &mut collector,
+                "codex",
+                "ok",
+                true,
+                false,
+                packed,
+                false,
+                home.path(),
+                &Env::new(),
+                &[],
+            );
+            ScanAnswer {
+                truncated: collector.truncated,
+                discovery_truncated: collector.discovery_truncated,
+                kinds: vec![("codex".to_owned(), kind)],
+                rows: self.rows.clone(),
+                srows: Vec::new(),
+                discovery: json!({"kinds": {"codex": discovered}}),
+                sessions: Map::new(),
+                unanswered_mounts: 0,
+                messages_wanted: true,
+                messages: Vec::new(),
+                messages_limit: None,
+                messages_cut: false,
+                agy_ledger: None,
+                devin_cut_plan: None,
+            }
+        }
+    }
+
+    fn compact_confirm() -> Value {
+        json!({"settledConfirmed": true})
+    }
+
+    fn settled_confirm() -> Value {
+        json!({"settledCheckedSlot": SLOT, "settledConfirmed": true})
+    }
+
+    #[test]
+    fn r77_wincodex_quiet_inventory_over_the_reply_cap_completes() {
+        let inventory = Inventory::quiet(10_054, 3_213);
+        let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
+        assert!(
+            uncapped.len() > AGENT_REPLY_CAP,
+            "the quiet inventory must overflow the reply cap: {}",
+            uncapped.len()
+        );
+        let first = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP);
+        let second = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP);
+        assert!(first.len() <= AGENT_REPLY_CAP, "{} > {AGENT_REPLY_CAP}", first.len());
+        let page: Value = serde_json::from_slice(&first).expect("page");
+        let codex = &page["kinds"]["codex"];
+        let prints = codex["fingerprints"].as_object().expect("prints");
+        assert_ne!(
+            codex["partial"], true,
+            "the quiet inventory came back partial with {} of {} prints",
+            prints.len(),
+            10_054 + 3_213
+        );
+        assert_eq!(page["truncated"], false);
+        assert_eq!(codex["state"], "ok");
+        assert_eq!(codex["settledPacked"], true);
+        assert!(page["discovery"]["kinds"]["codex"].is_object(), "discovery kept");
+        assert_eq!(page["rows"], json!([]));
+        assert_eq!(page["messages"], json!([]));
+        assert_eq!(prints.len(), 10_054 + 3_213);
+        for (key, _) in &inventory.fresh {
+            assert_eq!(prints[key], compact_confirm(), "quiet {key}");
+        }
+        for key in &inventory.settled {
+            assert_eq!(prints[key], settled_confirm(), "settled {key}");
+        }
+        assert_eq!(first, second, "the next quiet pass answers the same way");
+    }
+
+    #[test]
+    fn r77_wincodex_changed_files_keep_their_full_prints_beside_compact_confirms() {
+        let mut inventory = Inventory::quiet(300, 20);
+        let key = |i: usize| hex("file", i);
+        inventory.fresh_mut(&key(0)).size += 100;
+        inventory.fresh_mut(&key(0)).mtime_ms += 1;
+        inventory.fresh_mut(&key(1)).change_stamp = None;
+        *inventory.fresh_mut(&key(2)).change_stamp.as_mut().expect("stamp") += 1;
+        inventory.fresh_mut(&key(3)).append_state.as_mut().expect("append")["parser"]["previous"][0] = json!(123_999.0);
+        *inventory.fresh_mut(&key(4)).msg_through.as_mut().expect("cursor") += 50;
+        inventory.fresh_mut(&key(5)).msg_head = Some(hex("upgraded-msg", 5));
+        inventory.rows.push(Row {
+            kind: "codex".to_owned(),
+            filekey: key(6),
+            model: "gpt-6.1-sol".to_owned(),
+            provider: Some("openai".to_owned()),
+            hour: "2026-12-01 10:00".to_owned(),
+            session: None,
+            tokens: [1, 0, 0, 0],
+            cost: 0.0,
+            events: 1,
+        });
+        let through = ReadProgress {
+            through: Some(40_007),
+            ..ReadProgress::default()
+        };
+        inventory.fresh_mut(&key(7)).progress = Some(through);
+        let resumed = serde_json::to_value(&inventory.fresh_mut(&key(7)).clone()).expect("resumed");
+        inventory.prior.insert(key(7), resumed);
+        inventory.prior[&key(8)]["settledCheckedSlot"] = json!(SLOT - 5);
+        inventory.fresh_mut(&key(9)).newest_usage_ms = Some(1_796_000_000_999);
+        let changed: Vec<String> = (0..10).map(key).collect();
+
+        let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
+        let cap = uncapped.len() - 1;
+        let bytes = inventory.answer(true).bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).expect("page");
+        let codex = &page["kinds"]["codex"];
+        assert_ne!(codex["partial"], true, "{}", codex["fingerprints"].as_object().map_or(0, Map::len));
+        assert_eq!(page["truncated"], false);
+        let prints = codex["fingerprints"].as_object().expect("prints");
+        assert_eq!(prints.len(), 320);
+        for (key, print) in &inventory.fresh {
+            if changed.contains(key) {
+                assert_eq!(
+                    prints[key],
+                    serde_json::to_value(print).expect("full"),
+                    "a changed or active file keeps its full print: {key}"
+                );
+            } else {
+                assert_eq!(prints[key], compact_confirm(), "quiet {key}");
+            }
+        }
+        for key in &inventory.settled {
+            assert_eq!(prints[key], settled_confirm());
+        }
+        assert_eq!(page["rows"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn r77_wincodex_an_unpacked_request_keeps_the_full_print_wire() {
+        let inventory = Inventory::quiet(300, 0);
+        let uncapped = serde_json::to_vec(&inventory.answer(false)).expect("uncapped");
+        let bytes = inventory.answer(false).bounded_bytes(uncapped.len() - 1);
+        let page: Value = serde_json::from_slice(&bytes).expect("page");
+        let prints = page["kinds"]["codex"]["fingerprints"].as_object().expect("prints");
+        assert!(!prints.is_empty());
+        for (key, print) in &inventory.fresh {
+            if let Some(sent) = prints.get(key) {
+                assert_eq!(sent, &serde_json::to_value(print).expect("full"), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn r77_wincodex_a_reply_under_the_cap_keeps_every_full_print() {
+        let inventory = Inventory::quiet(50, 5);
+        let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
+        let bytes = inventory.answer(true).bounded_bytes(uncapped.len());
+        assert_eq!(bytes, uncapped);
+        let page: Value = serde_json::from_slice(&bytes).expect("page");
+        let prints = page["kinds"]["codex"]["fingerprints"].as_object().expect("prints");
+        for (key, print) in &inventory.fresh {
+            assert_eq!(prints[key], serde_json::to_value(print).expect("full"), "{key}");
+        }
+    }
+}

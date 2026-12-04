@@ -27,6 +27,8 @@ mod migration;
 mod scan_answer;
 mod scan_print;
 mod scan_state;
+#[cfg(test)]
+mod r77_wincodex_tests;
 
 const TICK_MS: u64 = 15_000;
 const FIRST_PASS_MS: u64 = 20_000;
