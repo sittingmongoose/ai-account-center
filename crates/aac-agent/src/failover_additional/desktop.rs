@@ -580,6 +580,47 @@ pub(crate) fn cursor_root(
     }
 }
 
+pub(crate) const GROK_BUILD_SOURCE: &str = "Grok Build";
+
+fn cursor_identity(token: &str) -> Option<(String, String, Option<f64>)> {
+    let claims = jwt_claims(token);
+    let text = |key: &str| {
+        claims
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    Some((text("iss")?, text("sub")?, claims.get("exp").and_then(number)))
+}
+
+pub(crate) fn grok_cursor_session(
+    home: &Path,
+    env_vars: Option<&BTreeMap<String, String>>,
+    access: &str,
+    now_secs: f64,
+) -> Option<String> {
+    let (issuer, subject, current) = cursor_identity(access)?;
+    let root = env_get("GROK_HOME", env_vars)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".grok"));
+    let Read::Bytes(bytes, _) =
+        aac_files::read::read(&root.join("auth.json"), &ReadPolicy::capped(64 * 1024))
+    else {
+        return None;
+    };
+    let file: Value = serde_json::from_slice(&bytes).ok()?;
+    let token = secret(file.get("cursor::session")?.get("key")?)?;
+    let (grok_issuer, grok_subject, expires) = cursor_identity(&token)?;
+    let expires = expires?;
+    (grok_issuer == issuer
+        && grok_subject == subject
+        && expires > now_secs
+        && current.is_none_or(|current| expires > current))
+    .then_some(token)
+}
+
 pub(crate) fn read_json_file(path: &Path, tracker: &mut ReadTracker) -> Option<Value> {
     let policy = ReadPolicy::capped(MAX_RESPONSE_BYTES as u64);
     match aac_files::read::read(path, &policy) {

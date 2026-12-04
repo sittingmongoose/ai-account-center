@@ -499,8 +499,16 @@ fn desktop_candidates(
                 None,
             ),
         ];
+        let now = desktop::now_unix_secs(env.now_secs);
         for (locator, token_v, email_v, plan_v) in sources {
-            if let Some(token) = token_v.as_ref().and_then(desktop_secret) {
+            if let Some(found_token) = token_v.as_ref().and_then(desktop_secret) {
+                let renewed = desktop::grok_cursor_session(home, env.env_vars, &found_token, now);
+                let source = if renewed.is_some() {
+                    desktop::GROK_BUILD_SOURCE
+                } else {
+                    "Cursor desktop"
+                };
+                let token = renewed.unwrap_or(found_token);
                 let claims = jwt_claims(&token);
                 let addr = claims
                     .get("email")
@@ -512,7 +520,7 @@ fn desktop_candidates(
                     discover.clone(),
                     StoredCredential::Desktop(Credential {
                         access: token,
-                        source: "Cursor desktop".to_owned(),
+                        source: source.to_owned(),
                         refresh: String::new(),
                         expires: None,
                         email: addr,

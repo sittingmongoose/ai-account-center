@@ -30,7 +30,15 @@ pub fn cursor_credentials(
         .get("cursorAuth/accessToken")
         .and_then(secret)
         .or_else(|| auth.get("accessToken").and_then(secret));
-    if let Some(access) = token {
+    if let Some(found) = token {
+        let renewed =
+            desktop::grok_cursor_session(home, env_vars, &found, desktop::now_unix_secs(None));
+        let source = if renewed.is_some() {
+            desktop::GROK_BUILD_SOURCE
+        } else {
+            "Cursor desktop"
+        };
+        let access = renewed.unwrap_or(found);
         let claims = jwt_claims(&access);
         let expires = claims.get("exp").and_then(number).map(|e| e * 1000.0);
         let refresh = fields
@@ -48,7 +56,7 @@ pub fn cursor_credentials(
             .and_then(|v| safe_text(v, 160));
         return Some(Credential {
             access,
-            source: "Cursor desktop".to_owned(),
+            source: source.to_owned(),
             refresh,
             expires,
             email: addr,
