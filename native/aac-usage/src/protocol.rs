@@ -4784,7 +4784,7 @@ mod r76_scanner_tests {
         t_late: i64,
         cap: usize,
         conn: &rusqlite::Connection,
-    ) -> (bool, usize, Option<i64>) {
+    ) -> (bool, usize, Option<usize>) {
         let mut delivered: HashSet<String> = zcode_drain_keys(&first).into_iter().collect();
         let mut prior = first;
         let mut pages = 1usize;
