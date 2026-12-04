@@ -136,6 +136,7 @@ pub(crate) enum FailureCause {
     T3RestartPending,
     InstallerFailed,
     Timeout,
+    InUse,
     Unknown,
 }
 
@@ -154,6 +155,7 @@ impl FailureCause {
             Self::T3RestartPending => "t3_restart_pending",
             Self::InstallerFailed => "installer_failed",
             Self::Timeout => "timeout",
+            Self::InUse => "in_use",
             Self::Unknown => "unknown",
         }
     }

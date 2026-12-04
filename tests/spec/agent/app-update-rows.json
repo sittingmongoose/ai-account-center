@@ -636,7 +636,7 @@
       "appId": "codex-desktop",
       "platform": "ubuntu",
       "status": "action_required",
-      "messageCode": "apt_lock_held",
+      "messageCode": "in_use",
       "previousVersion": "26.1123.92249",
       "version": "26.1123.92249",
       "manager": "apt",
@@ -645,6 +645,7 @@
       "forcedStops": 0,
       "diagnostics": {
         "cause": "in_use",
+        "reason": "apt_lock_held",
         "tool": "apt-get",
         "exitCode": 100,
         "phases": {
@@ -668,6 +669,7 @@
       "forcedStops": 0,
       "diagnostics": {
         "cause": "in_use",
+        "reason": "apt_lock_held",
         "tool": "apt-get",
         "exitCode": 100,
         "phases": {
@@ -686,12 +688,18 @@
       "appId": "claude-desktop",
       "platform": "ubuntu",
       "status": "action_required",
-      "messageCode": "apt_lock_held",
+      "messageCode": "in_use",
       "previousVersion": "1.0.0",
       "version": "1.0.0",
       "manager": "apt",
       "updateAttempted": false,
-      "restartedProcesses": 0
+      "restartedProcesses": 0,
+      "diagnostics": {
+        "cause": "in_use",
+        "reason": "apt_lock_held",
+        "tool": "apt-cache",
+        "exitCode": 0
+      }
     },
     "expected": {
       "appId": "claude-desktop",
@@ -705,6 +713,12 @@
       "updateAttempted": false,
       "restartedProcesses": 0,
       "forcedStops": 0,
+      "diagnostics": {
+        "cause": "in_use",
+        "reason": "apt_lock_held",
+        "tool": "apt-cache",
+        "exitCode": 0
+      },
       "restartTargets": []
     }
   }

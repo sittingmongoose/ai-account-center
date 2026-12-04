@@ -355,8 +355,7 @@ fn code_cause(code: &str) -> Option<&'static str> {
         | "busy"
         | "codex_busy"
         | "cursor_update_staged"
-        | "package_in_use"
-        | "apt_lock_held" => "in_use",
+        | "package_in_use" => "in_use",
         "timeout" | "check_timeout" | "host_timeout" | "t3_install_timeout" => "timeout",
         "t3_install_failed:installer" | "version_went_down" => "installer_failed",
         _ => return None,

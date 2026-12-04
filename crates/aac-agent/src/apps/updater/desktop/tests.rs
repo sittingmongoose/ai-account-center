@@ -1657,12 +1657,11 @@ async fn a_held_apt_lock_closes_no_desktop_installs_nothing_and_asks_to_run_agai
         let fake = apt_fake(|_| panic!("no install may start while the lock is held"));
         let cx = context(root.path(), Platform::Ubuntu, fake.clone());
         let value = attempt(updater(app).expect("fixture"), &cx).await;
-        expect(
-            &value,
-            "action_required",
+        expect(&value, "action_required", "in_use", Some("1.0.0"), false);
+        assert_eq!(
+            value.to_value()["diagnostics"]["reason"],
             "apt_lock_held",
-            Some("1.0.0"),
-            false,
+            "{app}"
         );
         assert_eq!(*fake.scans.lock().expect("fixture"), 0, "{app}");
         assert!(!fake.ran("--only-upgrade"), "{app}");
@@ -1679,11 +1678,10 @@ async fn a_held_apt_lock_closes_no_desktop_installs_nothing_and_asks_to_run_agai
     );
     assert_ne!(
         (value.status, value.message_code()),
-        (Status::ActionRequired, "apt_lock_held")
+        (Status::ActionRequired, "in_use")
     );
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn apt_refusing_the_lock_keeps_its_error_line_names_apt_get_and_asks_to_run_again() {
     let root = temp();
@@ -1697,14 +1695,9 @@ async fn apt_refusing_the_lock_keeps_its_error_line_names_apt_get_and_asks_to_ru
     });
     let cx = context(root.path(), Platform::Ubuntu, fake.clone());
     let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
-    expect(
-        &value,
-        "action_required",
-        "apt_lock_held",
-        Some("1.0.0"),
-        false,
-    );
+    expect(&value, "action_required", "in_use", Some("1.0.0"), true);
     let diagnostics = value.to_value()["diagnostics"].clone();
+    assert_eq!(diagnostics["reason"], "apt_lock_held");
     assert_eq!(
         diagnostics["output"],
         "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1516509 (unattended-upgr) | E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?"
@@ -1762,6 +1755,157 @@ fn apt_locks_read_write_locks_on_the_lock_files_from_the_lock_table() {
     );
     assert!(!linux::locks_held(table, &[(0xfc00, 1)]), "another inode");
     assert!(!linux::locks_held("", &files), "no table");
+    assert!(
+        linux::locks_held(
+            "8: POSIX  ADVISORY  WRITE 1516509 1000:01:655695 0 EOF\n",
+            &[(0x100000000001, 655695)]
+        ),
+        "a major number of 4096"
+    );
+    assert!(
+        linux::locks_held(
+            "9: POSIX  ADVISORY  WRITE 1 01:100000:655695 0 EOF\n",
+            &[(0x100000100, 655695)]
+        ),
+        "a minor number of 1048576"
+    );
+    assert!(
+        linux::locks_held(
+            "10: POSIX  ADVISORY  WRITE 1 1388:bb8:655695 0 EOF\n",
+            &[(0x100000b388b8, 655695)]
+        ),
+        "a major number of 5000 and a minor number of 3000"
+    );
+    assert!(!linux::locks_held(
+        "10: POSIX  ADVISORY  WRITE 1 1388:bb9:655695 0 EOF\n",
+        &[(0x100000b388b8, 655695)]
+    ));
+}
+
+const APT_LOCK_DENIED: &str = "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (30: Read-only file system)\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?\n";
+
+fn apt_refusal(out: &'static str) -> UpdateFailure {
+    UpdateFailure {
+        output: out.into(),
+        exit_code: Some(100),
+        ..UpdateFailure::failed()
+    }
+}
+
+fn apt_exits(out: &'static str) -> Arc<Fake> {
+    Fake::new(move |_| Err(apt_refusal(out)))
+}
+
+fn apt_installs_refuse(out: &'static str) -> Arc<Fake> {
+    apt_fake(move |_| Err(apt_refusal(out)))
+}
+
+#[tokio::test]
+async fn an_apt_lock_error_without_contention_keeps_the_real_failure() {
+    let root = temp();
+    apt_executable(root.path(), "claude-desktop");
+    let cx = context(
+        root.path(),
+        Platform::Ubuntu,
+        apt_installs_refuse(APT_LOCK_DENIED),
+    );
+    let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
+    expect(&value, "failed", "update_failed", Some("1.0.0"), true);
+    let diagnostics = value.to_value()["diagnostics"].clone();
+    assert_eq!(
+        diagnostics["output"],
+        "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (30: Read-only file system) | E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?"
+    );
+    assert_eq!(diagnostics["tool"], "apt-get");
+    assert_eq!(diagnostics["cause"], "installer_failed");
+    let cx = context(root.path(), Platform::Ubuntu, apt_exits(APT_LOCK_DENIED));
+    assert_eq!(bridge::apt_update(&cx).await, Err(UpdateError::Other));
+    let cx = context(
+        root.path(),
+        Platform::Ubuntu,
+        apt_exits(
+            "E: Could not get lock /var/lib/dpkg/lock-frontend - open (11: Resource temporarily unavailable)\n",
+        ),
+    );
+    assert_eq!(
+        bridge::apt_update(&cx).await,
+        Err(UpdateError::AptLock),
+        "the resource-unavailable error from apt is contention"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_stand_in() -> std::process::Child {
+    std::process::Command::new("sleep")
+        .args(["60"])
+        .env("DISPLAY", ":99")
+        .spawn()
+        .expect("a desktop stand-in")
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
+    let root = temp();
+    apt_executable(root.path(), "claude-desktop");
+    let exe = root
+        .path()
+        .join("system/usr/lib/claude-desktop/claude-desktop");
+    let table = |pid: u32| {
+        ProcessTable::new(vec![Process {
+            pid,
+            ppid: 1,
+            exe: exe.to_string_lossy().into_owned(),
+            args: vec!["claude-desktop".into()],
+            ..Process::default()
+        }])
+    };
+    for reopens in [false, true] {
+        let mut child = desktop_stand_in();
+        if reopens {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&exe, mode).expect("fixture");
+            std::fs::write(&exe, b"#!/bin/sh\nexec sleep 5\n").expect("fixture");
+        }
+        let running = table(child.id());
+        let mut tables = vec![
+            Ok(running.clone()),
+            Ok(running.clone()),
+            Ok(running.clone()),
+            Ok(running),
+            Ok(ProcessTable::default()),
+        ];
+        if reopens {
+            tables.extend((0..5).map(|_| Ok(ProcessTable::default())));
+            tables.push(Ok(table(std::process::id())));
+        }
+        let fake = apt_installs_refuse(APT_LOCK_REFUSED);
+        fake.scans(tables);
+        let cx = context(root.path(), Platform::Ubuntu, fake);
+        let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        if !reopens {
+            assert_eq!(
+                (value.status.as_str(), value.message_code()),
+                ("restart_failed", "restart_failed"),
+                "{}",
+                value.to_value()
+            );
+            assert!(value.update_attempted);
+            assert_eq!(value.restarted_processes, 0);
+        } else {
+            assert_eq!(
+                (value.status.as_str(), value.message_code()),
+                ("action_required", "in_use"),
+                "{}",
+                value.to_value()
+            );
+            assert_eq!(value.to_value()["diagnostics"]["reason"], "apt_lock_held");
+            assert!(value.update_attempted);
+            assert_eq!(value.restarted_processes, 1);
+        }
+    }
 }
 
 #[tokio::test]
@@ -1778,7 +1922,7 @@ async fn apt_update_keeps_the_refusal_and_names_apt_get() {
     let cx = context(temp().path(), Platform::Ubuntu, refused(APT_LOCK_REFUSED));
     assert_eq!(bridge::apt_update(&cx).await, Err(UpdateError::AptLock));
     let diagnostics = cx.record(|record| {
-        record.export(&json!({"status": "action_required", "messageCode": "apt_lock_held"}))
+        record.export(&json!({"status": "action_required", "messageCode": "in_use"}))
     });
     assert_eq!(diagnostics["tool"], "apt-get");
     assert_eq!(diagnostics["exitCode"], 100);
@@ -1806,7 +1950,7 @@ async fn bridge_desktop_apt_lock_after_the_close_reopens_and_asks_to_run_again()
     let output = bridge::execute(&mut deps, &desktop("2.0.0")).await;
     assert_eq!(
         (output.status, output.code),
-        (Status::ActionRequired, "apt_lock_held")
+        (Status::ActionRequired, "in_use")
     );
     assert_eq!(
         (

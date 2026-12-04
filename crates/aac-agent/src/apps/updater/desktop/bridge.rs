@@ -494,7 +494,7 @@ async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, s
         (output.status, output.code) = if owed {
             (Status::RestartFailed, "restart_failed")
         } else if state.apt_lock {
-            (Status::ActionRequired, "apt_lock_held")
+            (Status::ActionRequired, "in_use")
         } else {
             (Status::Failed, "update_failed")
         };
@@ -596,6 +596,14 @@ async fn native(cx: &Context, request: &Request) -> Output {
         return Output::default();
     };
     let output = execute(&mut deps, request).await;
+    if output.status == Status::ActionRequired && output.code == "in_use" {
+        cx.record(|record| {
+            record.blame(
+                crate::apps::updater::FailureCause::InUse,
+                Some("apt_lock_held"),
+            )
+        });
+    }
     drop(lock);
     output
 }

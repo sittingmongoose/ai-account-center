@@ -250,6 +250,10 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         {
             adapter_message(parts.as_deref().unwrap_or_default())
         }
+        "in_use" if apt_lock(host, row) => CONTRACT["messages"]["apt_lock_held"]
+            .as_str()
+            .expect("apt lock message")
+            .to_owned(),
         "in_use" => format!(
             "{label} is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed."
         ),
@@ -300,6 +304,10 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
     }
     public["restartTargets"] = json!(targets);
     Some(public)
+}
+
+fn apt_lock(host: Host, row: &Value) -> bool {
+    host.os == "ubuntu" && row["diagnostics"]["reason"] == "apt_lock_held"
 }
 
 fn adapter_parts(value: &Value) -> Vec<Value> {

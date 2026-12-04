@@ -1,7 +1,7 @@
-use super::{failed, result, version_tuple};
+use super::{result, version_tuple};
 use crate::apps::Host;
 use crate::apps::updater::{
-    AppRow, CommandSpec, Context, Installed, Probe, Process, Status, UpdateFailure,
+    AppRow, CommandSpec, Context, FailureCause, Installed, Probe, Process, Status, UpdateFailure,
     common::version_text,
     processes::{self, same_process},
     shared,
@@ -19,6 +19,7 @@ fn package(app_id: &str) -> (&'static str, &'static str) {
 }
 
 const CODEX_APT_ORIGIN: &str = "https://persistent.oaistatic.com/codex-app-prod/linux/deb ";
+#[cfg(unix)]
 const APT_LOCK_FILES: [&str; 3] = [
     "/var/lib/dpkg/lock-frontend",
     "/var/lib/dpkg/lock",
@@ -117,17 +118,26 @@ pub(super) fn apt_install(package: &str) -> CommandSpec {
     .label("apt-get install")
 }
 
+fn contested(line: &str) -> bool {
+    if line.contains("resource temporarily unavailable") {
+        return true;
+    }
+    line.match_indices("held by process ").any(|(at, _)| {
+        line[at + "held by process ".len()..].starts_with(|first: char| first.is_ascii_digit())
+    })
+}
+
 pub(super) fn apt_lock_refused(output: &str) -> bool {
     output.lines().any(|line| {
         let line = line.trim().to_ascii_lowercase();
-        line.starts_with("e: ") && line.contains("lock")
+        line.starts_with("e: ") && line.contains("lock") && contested(&line)
     })
 }
 
 fn device_parts(device: u64) -> (u64, u64) {
     (
-        ((device >> 8) & 0xfff) | ((device >> 32) << 12),
-        (device & 0xff) | ((device >> 12) & 0xfff00),
+        ((device >> 8) & 0xfff) | ((device >> 32) & !0xfff),
+        (device & 0xff) | ((device >> 12) & 0xfff00) | (((device >> 32) & 0xfff) << 20),
     )
 }
 
@@ -157,58 +167,100 @@ pub(super) fn locks_held(table: &str, files: &[(u64, u64)]) -> bool {
     })
 }
 
-pub(super) fn apt_locks_held(host: &Host) -> bool {
-    #[cfg(unix)]
-    let files: Vec<(u64, u64)> = APT_LOCK_FILES
+#[cfg(unix)]
+fn apt_lock_files(host: &Host) -> Vec<(u64, u64)> {
+    APT_LOCK_FILES
         .iter()
         .filter_map(|path| std::fs::metadata(host.system(path)).ok())
         .map(|info| (info.dev(), info.ino()))
-        .collect();
-    #[cfg(not(unix))]
-    let files: Vec<(u64, u64)> = Vec::new();
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn apt_lock_files(_: &Host) -> Vec<(u64, u64)> {
+    Vec::new()
+}
+
+pub(super) fn apt_locks_held(host: &Host) -> bool {
     locks_held(
         &std::fs::read_to_string("/proc/locks").unwrap_or_default(),
-        &files,
+        &apt_lock_files(host),
+    )
+}
+
+#[derive(Default)]
+struct Late {
+    contexts: Vec<Process>,
+    attempted: bool,
+}
+
+fn lock_held(cx: &Context, install: &Installed, attempted: bool, restarted: u32) -> AppRow {
+    cx.record(|record| record.blame(FailureCause::InUse, Some("apt_lock_held")));
+    let version = install.version.as_deref();
+    result(
+        install,
+        Status::ActionRequired,
+        version,
+        version,
+        Some("in_use"),
+        attempted,
+        restarted,
     )
 }
 
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
-    let mut contexts = Vec::new();
-    match flow(cx, install, &mut contexts).await {
+    let mut late = Late::default();
+    match flow(cx, install, &mut late).await {
         Ok(row) => row,
-        Err(failure) => {
-            if !contexts.is_empty() {
-                let live = processes::live_contexts(cx, &contexts).await;
-                let closed: Vec<Process> = contexts
-                    .iter()
-                    .filter(|item| !live.iter().any(|other| same_process(item, other)))
-                    .cloned()
-                    .collect();
-                let _ = processes::restart_desktops(cx, install, &closed).await;
-            }
-            if apt_lock_refused(&failure.output) {
-                cx.record(|record| record.installer_output(&failure.output));
-                let version = install.version.as_deref();
-                return result(
-                    install,
-                    Status::ActionRequired,
-                    version,
-                    version,
-                    Some("apt_lock_held"),
-                    false,
-                    0,
-                );
-            }
-            failed(install, failure.code)
-        }
+        Err(failure) => reopen(cx, install, &late, failure).await,
     }
 }
 
-async fn flow(
-    cx: &Context,
-    install: &Installed,
-    contexts: &mut Vec<Process>,
-) -> Result<AppRow, UpdateFailure> {
+async fn reopen(cx: &Context, install: &Installed, late: &Late, failure: UpdateFailure) -> AppRow {
+    cx.record(|record| record.installer_output(&failure.output));
+    let mut restarted = 0;
+    if !late.contexts.is_empty() {
+        let live = processes::live_contexts(cx, &late.contexts).await;
+        let closed: Vec<Process> = late
+            .contexts
+            .iter()
+            .filter(|item| !live.iter().any(|other| same_process(item, other)))
+            .cloned()
+            .collect();
+        match processes::restart_desktops(cx, install, &closed).await {
+            Ok(count) => restarted = count,
+            Err(_) if !closed.is_empty() => {
+                let version = install.version.as_deref();
+                return result(
+                    install,
+                    Status::RestartFailed,
+                    version,
+                    version,
+                    Some("restart_failed"),
+                    late.attempted,
+                    0,
+                );
+            }
+            Err(_) => {}
+        }
+    }
+    let version = install.version.as_deref();
+    if apt_lock_refused(&failure.output) {
+        lock_held(cx, install, late.attempted, restarted)
+    } else {
+        result(
+            install,
+            Status::Failed,
+            version,
+            version,
+            Some(failure.code),
+            late.attempted,
+            restarted,
+        )
+    }
+}
+
+async fn flow(cx: &Context, install: &Installed, late: &mut Late) -> Result<AppRow, UpdateFailure> {
     let before = install.version.as_deref();
     let identity = install.identity.as_deref().unwrap_or_default();
     cx.run(&apt_refresh()).await?;
@@ -268,21 +320,8 @@ async fn flow(
         } else {
             candidate.as_str()
         };
-        let locked = || {
-            apt_locks_held(&cx.host).then(|| {
-                result(
-                    install,
-                    Status::ActionRequired,
-                    before,
-                    before,
-                    Some("apt_lock_held"),
-                    false,
-                    0,
-                )
-            })
-        };
-        if !restart_only && let Some(row) = locked() {
-            return Ok(row);
+        if !restart_only && apt_locks_held(&cx.host) {
+            return Ok(lock_held(cx, install, false, 0));
         }
         return Ok(super::bridge::codex_bridge(
             cx,
@@ -294,27 +333,22 @@ async fn flow(
         .await);
     }
     if apt_locks_held(&cx.host) {
-        return Ok(result(
-            install,
-            Status::ActionRequired,
-            before,
-            before,
-            Some("apt_lock_held"),
-            false,
-            0,
-        ));
+        return Ok(lock_held(cx, install, false, 0));
     }
-    *contexts = processes::main_contexts(cx, install).await?;
+    late.contexts = processes::main_contexts(cx, install).await?;
     let forced =
-        processes::terminate_desktops(cx, install, contexts, Duration::from_secs(15), || Ok(()))
-            .await?;
+        processes::terminate_desktops(cx, install, &late.contexts, Duration::from_secs(15), || {
+            Ok(())
+        })
+        .await?;
+    late.attempted = true;
     cx.run(&apt_install(identity)).await?;
     let refreshed = detect(cx, install.app_id)
         .await
         .filter(|found| found.version.as_deref() != before)
         .ok_or_else(|| UpdateFailure::new("version_unknown"))?;
     let after = refreshed.version.as_deref();
-    let restarted = match processes::restart_desktops(cx, &refreshed, contexts).await {
+    let restarted = match processes::restart_desktops(cx, &refreshed, &late.contexts).await {
         Ok(restarted) => restarted,
         Err(_) => {
             return Ok(result(
