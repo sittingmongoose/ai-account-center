@@ -937,12 +937,9 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         collector.search_limit("cursor", dbs.len(), None);
         return "ok";
     }
-    collector.cursor_snapshot = Some("whole");
     let inventory_complete = !collector.usage_partial.contains("cursor");
+    collector.cursor_snapshot = inventory_complete.then_some("whole");
     if !any_root || dbs.is_empty() {
-        if !inventory_complete {
-            collector.cursor_snapshot = None;
-        }
         return if inventory_complete { "not_installed" } else { "ok" };
     }
     dbs.sort();
@@ -1033,9 +1030,11 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
                 failed += 1;
             }
         }
-        if failed == dbs.len() {
+        if failed > 0 {
             collector.cursor_snapshot = None;
-            return "error";
+            if failed == dbs.len() {
+                return "error";
+            }
         }
     }
     let threads = if agents.is_empty() || collector.expired() {

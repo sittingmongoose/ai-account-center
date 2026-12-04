@@ -1051,7 +1051,9 @@ impl CursorSnapshot {
     fn of(kind: &str, meta: &Value, truncated: &Value) -> Self {
         let open = meta["state"] == "ok"
             && meta["searchLimit"].is_null()
-            && (meta["partial"] != true || truncated != true);
+            && (meta["partial"] != true || truncated != true)
+            && meta["readFailures"].as_u64().unwrap_or(0) == 0
+            && meta["unreadableFolders"].as_u64().unwrap_or(0) == 0;
         match (kind, meta["cursorSnapshot"].as_str()) {
             ("cursor", Some("whole")) if open => Self::Whole,
             ("cursor", Some("delta")) => Self::Delta,
@@ -2901,7 +2903,34 @@ mod tests {
         let mixed = scan();
         assert_eq!(mixed["kinds"]["cursor"]["readFailures"], 1);
         assert_eq!(events(&mixed), 1);
-        apply(&mixed, false, 1, "fixture-neighbor");
+        let expect_kept = |cache: &Cache| {
+            assert_eq!(cache.rows.iter().map(|row| row.events).sum::<u64>(), 3);
+            let mut models: Vec<&str> = cache.rows.iter().map(|row| row.model.as_ref()).collect();
+            models.sort_unstable();
+            models.dedup();
+            assert_eq!(models, ["fixture-neighbor", "fixture-replacement"]);
+        };
+        let mut cache = Cache::load(&whole, "fixture").expect("whole cache");
+        let applied = cache.apply_value("cursor", &mixed, false, 0);
+        expect_kept(&cache);
+        cache.save(&whole, "fixture").expect("save whole cache");
+        let mut checkpoint = Checkpoint::load(&parts, "fixture").expect("parts checkpoint");
+        let changed = checkpoint
+            .change(&parts, "fixture", 0, None, |change| {
+                let mut cache = change.tool("cursor")?;
+                let accepted =
+                    change.apply("cursor", &mut cache, &mut Answer::from_value(&mixed), false)?;
+                assert_eq!(accepted, applied);
+                expect_kept(&cache);
+                change.put("cursor", cache)?;
+                Ok(((), true))
+            })
+            .expect("update checkpoint");
+        changed
+            .saved
+            .expect("checkpoint saved")
+            .expect("checkpoint write");
+        same_store(&stored(&parts), &stored(&whole));
     }
 
     #[test]
@@ -5813,8 +5842,9 @@ mod tests {
         let now = aac_store::engine::now_ms() as i64;
         let t0 = now - 2 * 3_600_000;
         let store_of = |i: u32| {
-            home.path()
-                .join(format!(".cursor/projects/p{i}/sdk-agent-store/s{i}/index.db"))
+            home.path().join(format!(
+                ".cursor/projects/p{i}/sdk-agent-store/s{i}/index.db"
+            ))
         };
         write_cursor_fixture_db(&store_of(0), &[("run-0", t0, 100)]);
         write_cursor_fixture_db(&store_of(1), &[("run-1", t0, 500)]);
@@ -5883,7 +5913,11 @@ mod tests {
         let gone = scan_cursor();
         assert_eq!(gone["kinds"]["cursor"]["cursorSnapshot"], "whole");
         apply_cursor(&gone);
-        assert_eq!(cached_tokens(), 100, "a deleted store's rows must go: {gone}");
+        assert_eq!(
+            cached_tokens(),
+            100,
+            "a deleted store's rows must go: {gone}"
+        );
         assert_eq!(saved_prints(), 1);
 
         write_cursor_fixture_db(&store_of(1), &[("run-1", t0, 500)]);
@@ -5892,7 +5926,7 @@ mod tests {
         assert_eq!(cached_tokens(), 600);
         assert_eq!(saved_prints(), 2);
 
-        std::fs::write(&store_of(1), b"not a Cursor database").expect("damage p1");
+        std::fs::write(store_of(1), b"not a Cursor database").expect("damage p1");
         let partial = scan_cursor();
         let read = &partial["kinds"]["cursor"];
         assert_eq!(read["state"], "ok");
