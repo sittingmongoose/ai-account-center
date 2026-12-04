@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use aac_usage::discover::{self, Env};
 use aac_usage::{fsx, protocol};
 use serde_json::{Value, json};

@@ -254,9 +254,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
             .as_str()
             .expect("apt lock message")
             .to_owned(),
-        "in_use" => format!(
-            "{label} is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed."
-        ),
+        "in_use" => in_use_words(label),
         "updated" if app == "antigravity-cli" && restarted == 0 => {
             "Updated Antigravity. Copies already open keep the old version until restarted.".into()
         }
@@ -304,6 +302,20 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
     }
     public["restartTargets"] = json!(targets);
     Some(public)
+}
+
+fn in_use_words(label: &str) -> String {
+    format!(
+        "{label} is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed."
+    )
+}
+
+fn release_75_apt_words(host: Host, code: &str, input: &Value, row: &Value, saved: &Value) -> bool {
+    code == "in_use"
+        && apt_lock(host, input)
+        && row["appLabel"]
+            .as_str()
+            .is_some_and(|label| saved["message"] == in_use_words(label))
 }
 
 fn apt_lock(host: Host, row: &Value) -> bool {
@@ -573,6 +585,7 @@ pub(super) fn restore(host: Host, app: &str, value: &Value) -> Value {
                 || legacy_isolation_message(code, value)
                     .is_some_and(|word| value["message"] == word)
                 || array(&CONTRACT["legacyMessages"][code]).contains(&value["message"])
+                || release_75_apt_words(host, code, &input, &row, value)
                 || (app == "antigravity-cli"
                     && code == "updated"
                     && CONTRACT["messages"]["updated"] == value["message"]))
@@ -617,6 +630,11 @@ pub(super) fn legacy_row(row: &Value) -> Value {
             "update_failed"
         }]
         .clone();
+    }
+    if message == &CONTRACT["messages"]["apt_lock_held"]
+        && let Some(label) = row["appLabel"].as_str()
+    {
+        copy["message"] = json!(in_use_words(label));
     }
     if row["appId"] == "t3-acp-adapters" {
         if message == &CONTRACT["messages"]["wrong_prefix"] {

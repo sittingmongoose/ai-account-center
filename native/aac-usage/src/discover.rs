@@ -1160,6 +1160,18 @@ fn experiment_kind_of(folder: &Path) -> Option<&'static str> {
     EXPERIMENT_KINDS.iter().copied().find(|kind| *kind == name)
 }
 
+const HOME_FOLDER_DEPTH: usize = 1;
+
+fn unlistable_experiment_folder(result: &mut ExperimentRoots, folder: &Path, depth: usize) {
+    let kind = experiment_kind_of(folder).filter(|_| depth >= HOME_FOLDER_DEPTH);
+    if let Some(kind) = kind {
+        result.failed.entry(kind).or_default().push(folder.to_path_buf());
+    }
+    if kind.is_none() || depth == HOME_FOLDER_DEPTH {
+        result.optional_limited = true;
+    }
+}
+
 pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
     let deadline = Instant::now() + budget;
     let mut result = ExperimentRoots {
@@ -1184,12 +1196,7 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
             Ok(names) => names,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                match experiment_kind_of(&folder) {
-                    Some(kind) if depth >= 1 => {
-                        result.failed.entry(kind).or_default().push(folder.clone());
-                    }
-                    _ => result.optional_limited = true,
-                }
+                unlistable_experiment_folder(&mut result, &folder, depth);
                 continue;
             }
         };
@@ -1216,10 +1223,7 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
                 Ok(_) => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
-                    match experiment_kind_of(&path) {
-                        Some(kind) => result.failed.entry(kind).or_default().push(path.clone()),
-                        None => result.optional_limited = true,
-                    }
+                    unlistable_experiment_folder(&mut result, &path, depth + 1);
                     continue;
                 }
             }

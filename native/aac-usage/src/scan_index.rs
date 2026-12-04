@@ -98,18 +98,20 @@ fn within_home(home: &Path, path: &Path) -> bool {
     }
     true
 }
+const HOME_FOLDER_DEPTH: usize = 1;
+
 impl Index {
     fn failure(&mut self, path: &Path, depth: usize) {
         let kind = path
             .file_name()
             .and_then(|name| name.to_str())
-            .filter(|_| depth >= 1)
+            .filter(|_| depth >= HOME_FOLDER_DEPTH)
             .and_then(|name| KINDS.iter().find(|kind| **kind == name));
-        match kind {
-            Some(kind) => {
-                self.failed.entry((*kind).into()).or_default().insert(path.into());
-            }
-            None => self.limited = true,
+        if let Some(kind) = kind {
+            self.failed.entry((*kind).into()).or_default().insert(path.into());
+        }
+        if kind.is_none() || depth == HOME_FOLDER_DEPTH {
+            self.limited = true;
         }
     }
     fn walk(&mut self, home: &Path, budget: Duration, cap: usize) {
