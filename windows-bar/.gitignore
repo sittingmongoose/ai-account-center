@@ -5,3 +5,4 @@ publish/
 *.dpapi
 *.tmp-*
 connection*.json
+evidence/
