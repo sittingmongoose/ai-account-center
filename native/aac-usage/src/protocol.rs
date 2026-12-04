@@ -614,13 +614,31 @@ impl MsgState {
         }
     }
 
+    fn is_codex_head_upgrade(through: u64, prior: &str, current: &str) -> bool {
+        let Some(next) = crate::util::CodexMessagePrefix::from_complete(through, current) else {
+            return false;
+        };
+        if next.midstate.is_none() {
+            return false;
+        }
+        match crate::util::CodexMessagePrefix::from_complete(through, prior) {
+            Some(prev) => {
+                prev.midstate.is_none()
+                    || (prev.digest == next.digest && prev.midstate == next.midstate && prev.tail == next.tail)
+            }
+            None => prior.len() == 64 && prior.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        }
+    }
+
     fn same_saved_progress(&self, other: &Self) -> bool {
         let same_head = self.msg_head == other.msg_head
-            || (self.msg_through.is_some()
-                && self.msg_head.is_some()
-                && other.msg_head.is_some()
-                && self.codex_message_prefix.is_none()
-                && other.codex_message_prefix.is_none());
+            || (self.codex_message_prefix.is_none()
+                && other.codex_message_prefix.is_none()
+                && self
+                    .msg_through
+                    .zip(self.msg_head.as_deref())
+                    .zip(other.msg_head.as_deref())
+                    .is_some_and(|((through, prior), current)| Self::is_codex_head_upgrade(through, prior, current)));
         self.msg_through == other.msg_through
             && same_head
             && self.codex_message_prefix == other.codex_message_prefix
@@ -1313,31 +1331,47 @@ impl ScanAnswer {
                         } else {
                             prior.and_then(|state| state.msg_through).unwrap_or(0)
                         };
+                        let prior_was_cut = !widened
+                            && prior.is_some_and(|state| state.msg_through.is_some() && state.msg_head.is_none());
                         let prior_time = whole_store_mark_time(kind, prior_mark);
                         let advanced = mark > prior_time;
+                        let strictly_after_mark = first_omitted.is_some_and(|omitted| omitted > mark);
                         if kind == "zcode" {
                             if *first_omitted == Some(mark) {
                                 print.msg_through = Some(mark);
                                 print.msg_head = None;
                                 print.zcode_msg_rowid = last_zcode_rowid.get(file.as_str()).copied().flatten();
-                            } else if advanced {
+                            } else if advanced && !prior_was_cut {
                                 print.msg_through = Some(mark);
                                 print.msg_head = Some("dirty".to_string());
                                 print.zcode_msg_rowid = None;
                             } else {
-                                print.msg_through = Some(prior_mark);
-                                print.msg_head = None;
-                                print.zcode_msg_rowid = if mark == prior_time {
-                                    last_zcode_rowid.get(file.as_str()).copied().flatten()
+                                let rowid = last_zcode_rowid.get(file.as_str()).copied().flatten();
+                                if rowid.is_some() || !strictly_after_mark {
+                                    print.msg_through = Some(mark);
+                                    print.zcode_msg_rowid = rowid;
                                 } else {
-                                    prior.and_then(|state| state.zcode_msg_rowid)
-                                };
+                                    print.msg_through = Some(mark.saturating_add(1));
+                                    print.zcode_msg_rowid = None;
+                                }
+                                print.msg_head = None;
                             }
                             print.codex_message_prefix = None;
                         } else {
-                            let next_mark = if advanced { mark } else { prior_mark };
+                            let (next_mark, next_head) = if *first_omitted == Some(mark) {
+                                (mark, None)
+                            } else if advanced && !prior_was_cut {
+                                (mark, Some("dirty".to_string()))
+                            } else {
+                                let next = if strictly_after_mark {
+                                    mark.saturating_add(1)
+                                } else {
+                                    mark
+                                };
+                                (next, None)
+                            };
                             print.msg_through = Some(next_mark);
-                            print.msg_head = advanced.then(|| "dirty".to_string());
+                            print.msg_head = next_head;
                             print.codex_message_prefix = None;
                             if kind == "antigravity"
                                 && let Some(plan) = agy_ledger.filter(|plan| plan.storekey == *file)
@@ -1591,6 +1625,7 @@ impl ScanAnswer {
         }
         if self.messages_wanted && !self.messages.is_empty() {
             drop(full);
+            let collector_messages_cut = self.messages_cut;
             self.messages.sort_by(|a, b| {
                 (&a.kind, &a.filekey, &a.devin_cursor, a.offset, a.zcode_rowid).cmp(&(
                     &b.kind,
@@ -1611,7 +1646,7 @@ impl ScanAnswer {
             {
                 stashed_quiet = Some(stashed);
                 self.messages_wanted = true;
-                self.messages_cut = false;
+                self.messages_cut = collector_messages_cut;
                 let trimmed = encode(&self);
                 if trimmed.len() <= cap {
                     return trimmed;
@@ -1652,7 +1687,7 @@ impl ScanAnswer {
                             stashed_quiet = Some(stashed);
                             self.messages_limit = None;
                             self.messages_wanted = true;
-                            self.messages_cut = false;
+                            self.messages_cut = collector_messages_cut;
                             let trimmed = encode(&self);
                             if trimmed.len() <= cap {
                                 return trimmed;
@@ -3689,4 +3724,388 @@ fn r74_wincodex_same_saved_print_rejects_r74_field_changes() {
     let omp_repair_prior = PriorPrint::from_value(&omp_repair_json).expect("omp repair prior");
     assert!(!same_saved_print(&prior_map, &omp_repair_prior, &print));
     let _ = prior_map.len();
+}
+
+#[cfg(test)]
+mod r75_paging_tests {
+    use super::*;
+
+    fn empty_kind(fresh: BTreeMap<String, Print>) -> KindAnswer {
+        KindAnswer {
+            state: "ok",
+            cursor_snapshot: None,
+            fingerprints: KindFingerprintsWire {
+                settled: SettledWire::Full(Vec::new()),
+                fresh,
+            },
+            prior_msg_state: HashMap::new(),
+            prior_unchanged: HashSet::new(),
+            prior_quiet: HashSet::new(),
+            settled_packed: false,
+            partial: false,
+            message_recovery_deferred: false,
+            read_failures: None,
+            replaced_files: None,
+            compressed_unread: None,
+            unfinished: None,
+            wal_unread: false,
+            unread_usage: false,
+            estimated_clock: false,
+            unreadable_records: None,
+            unreadable_folders: None,
+            optional_search_limited: false,
+            unconfirmed_files: None,
+            search_limit: None,
+            unreadable: false,
+        }
+    }
+
+    fn sample_message(kind: &str, filekey: &str, key: &str, at: i64, offset: Option<u64>) -> Message {
+        Message {
+            kind: kind.to_string(),
+            filekey: filekey.to_string(),
+            key: key.to_string(),
+            at,
+            session: Some("aac-session-v1:fixture".to_string()),
+            model: "fixture-model".to_string(),
+            provider: None,
+            tokens: [10, 5, 0, 0],
+            cost: 0.0,
+            offset,
+            devin_cursor: None,
+            zcode_rowid: None,
+        }
+    }
+
+    fn make_answer(
+        kinds: Vec<(String, KindAnswer)>,
+        messages: Vec<Message>,
+        messages_cut: bool,
+        discovery: Value,
+    ) -> ScanAnswer {
+        ScanAnswer {
+            truncated: false,
+            discovery_truncated: false,
+            kinds,
+            rows: Vec::new(),
+            srows: Vec::new(),
+            discovery,
+            sessions: Map::new(),
+            unanswered_mounts: 0,
+            messages_wanted: true,
+            messages,
+            messages_limit: None,
+            messages_cut,
+            agy_ledger: None,
+            devin_cut_plan: None,
+        }
+    }
+
+    #[test]
+    fn r75_h1_antigravity_lookback_cut_does_not_jump_to_prior_mark() {
+        let storekey = util::sha256_hex(b"r75-agy-lookback-cut");
+        let prior_mark = 1_794_747_600_000u64;
+        let t1 = prior_mark - 1_200_000;
+        let t2 = prior_mark - 600_000;
+
+        let mut print = Print::plain(512, prior_mark as i64, "h".repeat(64), "t".repeat(64));
+        print.usage_clock = true;
+        print.newest_usage_ms = Some(prior_mark as i64);
+        print.msg_through = Some(prior_mark);
+        print.msg_head = Some("store".to_string());
+
+        let mut kind = empty_kind(BTreeMap::from([(storekey.clone(), print)]));
+        kind.prior_msg_state.insert(
+            storekey.clone(),
+            MsgState {
+                msg_through: Some(prior_mark),
+                msg_head: Some("store".to_string()),
+                ..MsgState::default()
+            },
+        );
+
+        let m1 = sample_message("antigravity", &storekey, "agy-late-1", t1 as i64, Some(t1));
+        let m2 = sample_message("antigravity", &storekey, "agy-late-2", t2 as i64, Some(t2));
+        let mut measure = make_answer(
+            vec![("antigravity".to_string(), kind)],
+            vec![m1.clone(), m2.clone()],
+            false,
+            json!({"kinds": {}}),
+        );
+        measure.messages_wanted = false;
+        let base_len = serde_json::to_vec(&measure).unwrap().len();
+        measure.messages_wanted = true;
+        let msg_len = json_size(&MessageWire(&m1));
+        let cap = base_len + b",\"messages\":[],\"messagesCut\":true".len() + msg_len + 16;
+
+        let bytes = measure.bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["messagesCut"], true, "{page}");
+        assert_eq!(page["messages"].as_array().unwrap().len(), 1, "{page}");
+        let fp = &page["kinds"]["antigravity"]["fingerprints"][&storekey];
+        let next_mark = fp["msgThrough"].as_u64().expect("msgThrough");
+        assert!(
+            next_mark > t1 && next_mark <= t2 && next_mark < prior_mark,
+            "expected t1 < next_mark <= t2 < prior_mark, got {next_mark} (t1={t1}, t2={t2}, prior={prior_mark}): {fp}"
+        );
+        assert!(fp.get("msgHead").is_none(), "expected null msgHead: {fp}");
+    }
+
+    #[test]
+    fn r75_h1_antigravity_same_ms_lookback_cut_keeps_mark_without_skipping() {
+        let storekey = util::sha256_hex(b"r75-agy-same-ms-lookback-cut");
+        let prior_mark = 1_794_747_600_000u64;
+        let t1 = prior_mark - 1_200_000;
+
+        let mut print = Print::plain(512, prior_mark as i64, "h".repeat(64), "t".repeat(64));
+        print.usage_clock = true;
+        print.newest_usage_ms = Some(prior_mark as i64);
+        print.msg_through = Some(prior_mark);
+        print.msg_head = Some("store".to_string());
+
+        let mut kind = empty_kind(BTreeMap::from([(storekey.clone(), print)]));
+        kind.prior_msg_state.insert(
+            storekey.clone(),
+            MsgState {
+                msg_through: Some(prior_mark),
+                msg_head: Some("store".to_string()),
+                ..MsgState::default()
+            },
+        );
+
+        let m1 = sample_message("antigravity", &storekey, "agy-same-1", t1 as i64, Some(t1));
+        let m2 = sample_message("antigravity", &storekey, "agy-same-2", t1 as i64, Some(t1));
+        let mut measure = make_answer(
+            vec![("antigravity".to_string(), kind)],
+            vec![m1.clone(), m2],
+            false,
+            json!({"kinds": {}}),
+        );
+        measure.messages_wanted = false;
+        let base_len = serde_json::to_vec(&measure).unwrap().len();
+        measure.messages_wanted = true;
+        let cap = base_len + b",\"messages\":[],\"messagesCut\":true".len() + json_size(&MessageWire(&m1)) + 16;
+
+        let bytes = measure.bounded_bytes(cap);
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let fp = &page["kinds"]["antigravity"]["fingerprints"][&storekey];
+        assert_eq!(fp["msgThrough"].as_u64(), Some(t1), "{fp}");
+        assert!(fp.get("msgHead").is_none(), "{fp}");
+    }
+
+    #[test]
+    fn r75_m3_bounded_bytes_quiet_strip_preserves_collector_messages_cut() {
+        let active_key = util::sha256_hex(b"r75-m3-active");
+        let build = |messages_cut: bool| {
+            let mut fresh = BTreeMap::new();
+            let mut quiet = HashSet::new();
+            for i in 0..8usize {
+                let key = util::sha256_hex(format!("r75-m3-quiet-{i}").as_bytes());
+                let mut print = Print::plain(500, 1_794_747_600_000, "a".repeat(64), "b".repeat(64));
+                print.usage_clock = true;
+                print.newest_usage_ms = Some(1_794_747_600_000);
+                print.msg_through = Some(500);
+                print.msg_head = Some("c".repeat(64));
+                fresh.insert(key.clone(), print);
+                quiet.insert(key);
+            }
+            let mut active = Print::plain(600, 1_794_747_600_000, "d".repeat(64), "e".repeat(64));
+            active.usage_clock = true;
+            active.newest_usage_ms = Some(1_794_747_600_000);
+            active.msg_through = Some(600);
+            active.msg_head = None;
+            fresh.insert(active_key.clone(), active);
+
+            let mut kind = empty_kind(fresh);
+            kind.prior_quiet = quiet;
+            let msg = sample_message("claude", &active_key, "msg-1", 1_794_747_600_000, Some(100));
+            make_answer(
+                vec![("claude".to_string(), kind)],
+                vec![msg],
+                messages_cut,
+                json!({"kinds": {}}),
+            )
+        };
+
+        let mut base_measure = build(true);
+        base_measure.messages_wanted = false;
+        let base_len = serde_json::to_vec(&base_measure).unwrap().len();
+        let cap = base_len - 10;
+
+        let cut_bytes = build(true).bounded_bytes(cap);
+        assert!(cut_bytes.len() <= cap, "{} > {cap}", cut_bytes.len());
+        let cut_page: Value = serde_json::from_slice(&cut_bytes).unwrap();
+        assert_eq!(cut_page["messages"].as_array().unwrap().len(), 1, "{cut_page}");
+        assert_eq!(
+            cut_page["messagesCut"], true,
+            "collector messagesCut must survive quiet-print stripping (first branch): {cut_page}"
+        );
+
+        let uncut_bytes = build(false).bounded_bytes(cap);
+        assert!(uncut_bytes.len() <= cap, "{} > {cap}", uncut_bytes.len());
+        let uncut_page: Value = serde_json::from_slice(&uncut_bytes).unwrap();
+        assert_eq!(uncut_page["messages"].as_array().unwrap().len(), 1, "{uncut_page}");
+        assert!(
+            uncut_page.get("messagesCut").is_none(),
+            "uncut answer should not set messagesCut after quiet-print stripping: {uncut_page}"
+        );
+    }
+
+    #[test]
+    fn r75_m3_bounded_bytes_keep_one_quiet_strip_preserves_collector_messages_cut() {
+        let active_key = util::sha256_hex(b"r75-m3-keep1-active");
+        let t_base = 1_794_747_600_000u64;
+        let build = |messages_cut: bool| {
+            let mut fresh = BTreeMap::new();
+            let mut quiet = HashSet::new();
+            for i in 0..8usize {
+                let key = util::sha256_hex(format!("r75-m3-keep1-quiet-{i}").as_bytes());
+                let mut print = Print::plain(500, t_base as i64, "a".repeat(64), "b".repeat(64));
+                print.usage_clock = true;
+                print.newest_usage_ms = Some(t_base as i64);
+                print.msg_through = Some(500);
+                print.msg_head = Some("c".repeat(64));
+                fresh.insert(key.clone(), print);
+                quiet.insert(key);
+            }
+            let mut active = Print::plain(600, t_base as i64, String::new(), String::new());
+            active.usage_clock = true;
+            active.newest_usage_ms = Some(t_base as i64);
+            active.msg_through = Some(t_base);
+            active.msg_head = None;
+            fresh.insert(active_key.clone(), active);
+
+            let mut kind = empty_kind(fresh);
+            kind.prior_quiet = quiet;
+            kind.prior_msg_state.insert(
+                active_key.clone(),
+                MsgState {
+                    msg_through: Some(t_base),
+                    msg_head: Some("store".to_string()),
+                    ..MsgState::default()
+                },
+            );
+            let mut m1 = sample_message(
+                "zcode",
+                &active_key,
+                "msg-1",
+                (t_base - 60_000) as i64,
+                Some(t_base - 60_000),
+            );
+            m1.zcode_rowid = Some(9_000_000_000_000_001);
+            let mut m2 = sample_message(
+                "zcode",
+                &active_key,
+                "msg-2",
+                (t_base - 60_000) as i64,
+                Some(t_base - 60_000),
+            );
+            m2.zcode_rowid = Some(9_000_000_000_000_002);
+            make_answer(
+                vec![("zcode".to_string(), kind)],
+                vec![m1, m2],
+                messages_cut,
+                json!({"kinds": {}}),
+            )
+        };
+
+        let mut base_measure = build(true);
+        let first_msg = json_size(&MessageWire(&base_measure.messages[0]));
+        base_measure.messages_wanted = false;
+        let base_len = serde_json::to_vec(&base_measure).unwrap().len();
+        let reserve = b",\"messages\":[],\"messagesCut\":true".len();
+        let cap = base_len + reserve + first_msg;
+
+        let cut_bytes = build(true).bounded_bytes(cap);
+        assert!(cut_bytes.len() <= cap, "{} > {cap}", cut_bytes.len());
+        let cut_page: Value = serde_json::from_slice(&cut_bytes).unwrap();
+        assert_eq!(cut_page["messages"].as_array().unwrap().len(), 2, "{cut_page}");
+        assert_eq!(
+            cut_page["messagesCut"], true,
+            "collector messagesCut must survive keep==1 quiet-print stripping: {cut_page}"
+        );
+
+        let uncut_bytes = build(false).bounded_bytes(cap);
+        assert!(uncut_bytes.len() <= cap, "{} > {cap}", uncut_bytes.len());
+        let uncut_page: Value = serde_json::from_slice(&uncut_bytes).unwrap();
+        assert_eq!(uncut_page["messages"].as_array().unwrap().len(), 2, "{uncut_page}");
+        assert!(
+            uncut_page.get("messagesCut").is_none(),
+            "uncut answer should not set messagesCut on keep==1 quiet-print stripping: {uncut_page}"
+        );
+    }
+
+    #[test]
+    fn r75_l1_same_saved_progress_rejects_dirty_to_store_and_keeps_codex_upgrade() {
+        let dirty = MsgState {
+            msg_through: Some(1_794_747_600_000),
+            msg_head: Some("dirty".to_string()),
+            ..MsgState::default()
+        };
+        let store = MsgState {
+            msg_through: Some(1_794_747_600_000),
+            msg_head: Some("store".to_string()),
+            ..MsgState::default()
+        };
+        assert!(!dirty.same_saved_progress(&store));
+        assert!(!store.same_saved_progress(&dirty));
+        assert!(store.same_saved_progress(&store));
+
+        let sha_a = MsgState {
+            msg_through: Some(500),
+            msg_head: Some("a".repeat(64)),
+            ..MsgState::default()
+        };
+        let sha_b = MsgState {
+            msg_through: Some(500),
+            msg_head: Some("b".repeat(64)),
+            ..MsgState::default()
+        };
+        assert!(!sha_a.same_saved_progress(&sha_b));
+
+        let midstate = crate::read::fast_hash::DualXxh64::new().encode_midstate();
+        let unbound_codex = MsgState {
+            msg_through: Some(500),
+            msg_head: Some(
+                crate::util::CodexMessagePrefix::v2(500, "a".repeat(64), midstate.clone(), None, None).complete_head(),
+            ),
+            ..MsgState::default()
+        };
+        let bound_codex = MsgState {
+            msg_through: Some(500),
+            msg_head: Some(
+                crate::util::CodexMessagePrefix::v2(500, "a".repeat(64), midstate, Some("f".repeat(64)), None)
+                    .complete_head(),
+            ),
+            ..MsgState::default()
+        };
+        assert!(unbound_codex.same_saved_progress(&bound_codex));
+
+        let prior_map = crate::prior::PriorKindMap::default();
+        let prior_json = json!({
+            "newestUsageMs": 1_794_747_600_000i64,
+            "size": 500,
+            "mtimeMs": 1_794_747_600_000i64,
+            "walSize": 0,
+            "walMtimeMs": 0,
+            "sqliteMinDateMs": 0,
+            "msgThrough": 1_794_747_600_000u64,
+            "msgHead": "dirty",
+        });
+        let prior = PriorPrint::from_value(&prior_json).expect("prior");
+        let mut clean_print = Print::plain(500, 1_794_747_600_000, String::new(), String::new());
+        clean_print.wal_size = Some(0);
+        clean_print.wal_mtime_ms = Some(0);
+        clean_print.sqlite_min_date_ms = Some(0);
+        clean_print.usage_clock = true;
+        clean_print.newest_usage_ms = Some(1_794_747_600_000);
+        clean_print.msg_through = Some(1_794_747_600_000);
+        clean_print.msg_head = Some("store".to_string());
+        assert!(
+            !same_saved_print(&prior_map, &prior, &clean_print),
+            "dirty-to-store msgHead clean must not be classified as prior_quiet"
+        );
+        let _ = prior_map.len();
+    }
 }
