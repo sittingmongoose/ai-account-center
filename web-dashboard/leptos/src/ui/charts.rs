@@ -21,9 +21,14 @@ pub fn key_color(key: &str) -> String {
 pub fn provider_hue(provider: &str) -> String {
     match provider {
         "claude" | "codex" | "antigravity" | "cursor" | "muse" | "kimi-code" | "qwen" | "zai"
-        | "opencode-go" | "mistral" | "grok" => format!("var(--h-{provider})"),
-        _ => "var(--ink-3)".into(),
+        | "opencode-go" | "mistral" => format!("var(--h-{provider})"),
+        other => tool_bucket_hue(other).unwrap_or_else(|| "var(--ink-3)".into()),
     }
+}
+
+pub fn tool_bucket_hue(bucket: &str) -> Option<String> {
+    let known = matches!(bucket, "grok");
+    known.then(|| format!("var(--h-{bucket})"))
 }
 
 pub fn series_color(provider: &str, shade: i32) -> String {

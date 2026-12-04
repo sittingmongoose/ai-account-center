@@ -1126,6 +1126,18 @@ fn leptos_hand_lists_equal_the_table() {
         "charts.rs",
     );
     assert_eq!(hue, dashboard, "charts.rs provider_hue");
+    let buckets = literals_after(
+        &charts,
+        "pub fn tool_bucket_hue(bucket: &str)",
+        "matches!(bucket,",
+        ");",
+        "charts.rs tool_bucket_hue",
+    );
+    let table: Vec<String> = aac_providers::TOOL_BUCKETS
+        .iter()
+        .map(|(id, _, _)| (*id).to_owned())
+        .collect();
+    assert_eq!(buckets, table, "charts.rs tool_bucket_hue");
     let icons = source("web-dashboard/leptos/src/ui/icons.rs");
     let known = literals(&icons, "let known = matches!(", ");", "icons.rs");
     assert_eq!(known, dashboard, "icons.rs ProviderMark");
