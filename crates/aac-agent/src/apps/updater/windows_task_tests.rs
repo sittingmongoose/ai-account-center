@@ -300,3 +300,35 @@ async fn the_child_refuses_a_request_without_a_valid_nonce() {
     assert_eq!(child_in(host).await, 2);
     assert!(!state.join(RESULT).exists());
 }
+
+#[test]
+fn the_tasks_grok_row_keeps_its_safe_output_line_and_drops_a_sensitive_one() {
+    let root = tempfile::tempdir().expect("root");
+    for (output, kept) in [
+        ("error: could not reach the update source", true),
+        (
+            "error: Authorization: Bearer sk-live-abcdefghijklmnop",
+            false,
+        ),
+    ] {
+        let row = json!({"appId": "grok-build", "platform": "windows", "status": "failed",
+                         "messageCode": "update_failed",
+                         "diagnostics": {"cause": "installer_failed", "output": output}});
+        std::fs::write(
+            root.path().join(RESULT),
+            json!({"nonce": "n1", "results": [row]}).to_string(),
+        )
+        .expect("task result");
+        let returned = final_row(root.path(), "n1", "grok-build").expect("the task's row");
+        assert_eq!(
+            returned["diagnostics"].get("output").is_some(),
+            kept,
+            "{returned}"
+        );
+        if kept {
+            assert_eq!(returned["diagnostics"]["output"], output);
+        } else {
+            assert!(!returned.to_string().contains("sk-live"));
+        }
+    }
+}

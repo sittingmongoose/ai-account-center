@@ -311,6 +311,7 @@ async fn service_fixture_child() {
     acp_follow_up(&root, &owner).await;
     retry_failed_rows(&root, &owner).await;
     old_agent_after_admission(&root, &owner).await;
+    release_76_agent_never_reaches_cursor_cli(&root, &owner).await;
 
     let mut catalog = serde_json::from_slice::<Value>(
         &fs::read(root.join("catalog.json")).expect("fixture catalog"),
@@ -370,6 +371,7 @@ async fn service_fixture_child() {
             .iter()
             .any(|row| row["platform"] == "alexis" && row["status"] == "updated")
     );
+    no_request_ever_names_cursor_cli(&root);
 }
 
 async fn retry_failed_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
@@ -463,6 +465,150 @@ async fn old_agent_after_admission(root: &Path, owner: &std::sync::Arc<AppUpdate
         "the fixture admitted first, then refused"
     );
     fs::remove_file(marker).expect("restore the fixture agent");
+}
+
+const CATALOG: [&str; 12] = [
+    "antigravity-cli",
+    "muse-code",
+    "omp",
+    "codex-cli",
+    "codex-desktop",
+    "claude-code",
+    "claude-desktop",
+    "zcode",
+    "t3-acp-adapters",
+    "t3-code",
+    "grok-build",
+    "antigravity-acp",
+];
+
+fn requests(root: &Path, host: &str) -> Vec<Value> {
+    fs::read_to_string(root.join(format!("requests-{host}.jsonl")))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("recorded request"))
+        .collect()
+}
+
+fn scope_of(request: &Value) -> Vec<&str> {
+    request["apps"]
+        .as_array()
+        .expect("an explicit scope")
+        .iter()
+        .map(|app| app.as_str().expect("app id"))
+        .collect()
+}
+
+async fn release_76_agent_never_reaches_cursor_cli(
+    root: &Path,
+    owner: &std::sync::Arc<AppUpdates>,
+) {
+    let earlier = requests(root, "ubuntu").len();
+    let marker = root.join("release-76-agent-ubuntu");
+    fs::write(&marker, "").expect("select the release 76 agent");
+    fs::write(root.join("fail-apps"), "zcode\n").expect("fail one retained app");
+    assert_eq!(owner.start().await.status, 202);
+    let done = until(owner, |job| job["state"] == "failed").await;
+    let ubuntu: Vec<&Value> = done["results"]
+        .as_array()
+        .expect("fresh rows")
+        .iter()
+        .filter(|row| row["platform"] == "ubuntu")
+        .collect();
+    assert_eq!(ubuntu.len(), 12);
+    for row in &ubuntu {
+        if row["appId"] == "grok-build" {
+            assert_eq!(row["status"], "failed");
+            assert_eq!(
+                row["message"],
+                "This computer's AAC agent needs an update before Update apps can run here."
+            );
+            assert_eq!(row["updateAttempted"], false);
+        } else if row["appId"] == "zcode" {
+            assert_eq!(row["status"], "failed");
+        } else {
+            assert_ne!(row["status"], "failed", "{row}");
+        }
+    }
+    fs::remove_file(root.join("fail-apps")).expect("let the retry succeed");
+    let retry = owner.retry().await;
+    assert_eq!(retry.status, 202, "{}", retry.body);
+    assert_eq!(
+        retry.body["job"]["scope"],
+        json!({"ubuntu":["zcode","grok-build"]})
+    );
+    let done = until(owner, |job| job["state"] == "failed").await;
+    let rows = done["results"].as_array().expect("retry rows");
+    assert_eq!(rows.len(), 2);
+    let zcode = rows
+        .iter()
+        .find(|row| row["appId"] == "zcode")
+        .expect("zcode");
+    assert_eq!(zcode["status"], "not_installed");
+    let grok = rows
+        .iter()
+        .find(|row| row["appId"] == "grok-build")
+        .expect("grok");
+    assert_eq!(grok["status"], "failed");
+    let sent = requests(root, "ubuntu");
+    let sent = &sent[earlier..];
+    for request in sent {
+        println!("RELEASE 76 OUTBOUND {request}");
+    }
+    let retained: Vec<&str> = CATALOG
+        .into_iter()
+        .filter(|app| *app != "grok-build")
+        .collect();
+    assert_eq!(
+        sent.iter().map(scope_of).collect::<Vec<_>>(),
+        [
+            CATALOG.to_vec(),
+            retained,
+            vec!["zcode", "grok-build"],
+            vec!["zcode"],
+        ]
+    );
+    for request in sent {
+        let mut keys: Vec<&str> = request
+            .as_object()
+            .expect("arguments")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["action", "apps", "jobId", "platform"]);
+        assert_eq!(request["action"], "prepare-update");
+        assert_eq!(request["platform"], "ubuntu");
+    }
+    assert_eq!(
+        trace(root, "ubuntu")
+            .iter()
+            .filter(|row| row["stage"] == "release-76-refusal")
+            .count(),
+        2
+    );
+    fs::remove_file(marker).expect("restore the fixture agent");
+}
+
+fn no_request_ever_names_cursor_cli(root: &Path) {
+    for (machine, alias) in hosts() {
+        let sent = requests(root, alias);
+        assert!(!sent.is_empty(), "{machine} was asked");
+        for request in sent {
+            if request["action"] == "prepare-update" {
+                assert!(
+                    !scope_of(&request).contains(&"cursor-cli"),
+                    "{machine}: {request}"
+                );
+            }
+        }
+        assert!(
+            trace(root, alias)
+                .iter()
+                .all(|row| row["stage"] != "cursor-dispatch"),
+            "{machine} reached Cursor CLI"
+        );
+    }
 }
 
 async fn acp_follow_up(root: &Path, owner: &std::sync::Arc<AppUpdates>) {

@@ -26,6 +26,12 @@ APPS = (
     "claude-desktop", "zcode", "t3-acp-adapters", "t3-code", "cursor-cli", "grok-build",
     "antigravity-acp",
 )
+RELEASE_76_APPS = tuple(app for app in APPS if app != "grok-build")
+
+
+def record(host, args):
+    with (ROOT / f"requests-{host}.jsonl").open("a", encoding="ascii") as out:
+        out.write(json.dumps(args, separators=(",", ":")) + "\n")
 
 
 def trace(host, stage, warm=False):
@@ -95,6 +101,8 @@ def messages(host, request):
 
     rows = []
     for app in selected:
+        if app == "cursor-cli":
+            trace(host, "cursor-dispatch", True)
         status, code, extra = "not_installed", "not_installed", {}
         if host == "ubuntu" and app in failed:
             status, code = "failed", "update_failed"
@@ -185,6 +193,15 @@ def main():
             if not grant:
                 return
             assert json.loads(grant) == {"admit": True}, grant
+            record(host, request["args"])
+            requested = request["args"].get("apps")
+            if (ROOT / f"release-76-agent-{host}").exists() and (
+                    requested is not None and any(app not in RELEASE_76_APPS for app in requested)):
+                trace(host, "release-76-refusal", True)
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"refused","reason":None,
+                                             "detail":"invalid app update request","retry":{"kind":"never"},"at":None}}), flush=True)
+                sys.exit(1)
             if (ROOT / f"old-agent-after-admission-{host}").exists():
                 trace(host, "old-agent-after-admission", True)
                 print(json.dumps({"type":"failure","protocol":1,"id":request["id"],

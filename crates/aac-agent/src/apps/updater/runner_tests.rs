@@ -115,3 +115,80 @@ async fn a_damaged_stage_is_never_removed_and_reports_readiness_unknown() {
     assert_eq!(row["messageCode"], "readiness_unknown");
     assert!(root.path().join("agent-staging/omp/keep").exists());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_worker_row_keeps_its_safe_output_line_and_drops_sensitive_ones() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("root");
+    let bin = root.path().join("home/.grok/bin");
+    std::fs::create_dir_all(&bin).expect("Grok folder");
+    let entry = bin.join("agent-host");
+    std::fs::write(
+        &entry,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'; exit 0; fi\n\
+         echo 'Checking for updates'\n\
+         echo 'error: Authorization: Bearer sk-live-abcdefghijklmnop' >&2\n\
+         echo 'error: api_key=supersecretvalue123' >&2\n\
+         echo 'error: could not reach the update source' >&2\n\
+         exit 1\n",
+    )
+    .expect("fixture entry");
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).expect("executable");
+    let (phases, _events) = tokio::sync::mpsc::unbounded_channel();
+    let Outcome::Row(row) = run_app(
+        "grok-build",
+        job(root.path(), Platform::Ubuntu, false),
+        phases,
+    )
+    .await
+    else {
+        panic!("a row");
+    };
+    assert_eq!(row["status"], "failed", "{row}");
+    assert_eq!(
+        row["diagnostics"]["output"], "error: could not reach the update source",
+        "{row}"
+    );
+    let text = row.to_string();
+    for secret in ["sk-live", "supersecretvalue123", "Authorization", "api_key"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+}
+
+#[test]
+fn sanitize_keeps_output_only_for_grok_and_only_when_it_is_already_clean() {
+    let row = |app: &str, output: &str| {
+        json!({"appId": app, "platform": "ubuntu", "status": "failed",
+               "messageCode": "update_failed",
+               "diagnostics": {"cause": "installer_failed", "output": output}})
+    };
+    let kept = sanitize(row(
+        "grok-build",
+        "error: could not reach the update source",
+    ));
+    assert_eq!(
+        kept["diagnostics"]["output"],
+        "error: could not reach the update source"
+    );
+    for (app, output) in [
+        ("grok-build", "error: token=abcdefgh12345678"),
+        ("grok-build", "error: mail someone@example.com"),
+        ("grok-build", "line one\nline two"),
+        ("grok-build", ""),
+        ("omp", "error: could not reach the update source"),
+    ] {
+        let clean = sanitize(row(app, output));
+        assert!(
+            clean["diagnostics"].get("output").is_none(),
+            "{app} {output:?}"
+        );
+    }
+    let long = "e".repeat(301);
+    assert!(
+        sanitize(row("grok-build", &long))["diagnostics"]
+            .get("output")
+            .is_none()
+    );
+}

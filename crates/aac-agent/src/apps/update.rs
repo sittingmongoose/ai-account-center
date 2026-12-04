@@ -904,6 +904,59 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_retired_cursor_cli_row_comes_from_the_host_job_beside_a_stale_stage() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path().to_path_buf();
+        let stage = root.join("agent-staging/cursor-cli");
+        std::fs::create_dir_all(&stage).expect("stale markerless stage");
+        std::fs::write(stage.join("keep"), b"x").expect("stage file");
+        let worker = Worker {
+            root: root.clone(),
+            helper_lock_root: root.clone(),
+            installer: Installer::Native(crate::apps::updater::tests::host(
+                &root,
+                Platform::Ubuntu,
+            )),
+        };
+        let request = Request {
+            protocol: aac_protocol::PROTOCOL_VERSION,
+            verb: "apps".into(),
+            id: "retired".into(),
+            deadline_ms: 60_000,
+            args: json!({"action":"update","platform":"ubuntu","jobId":"job","apps":["cursor-cli"]}),
+        };
+        let mut sink = Vec::new();
+        let payload = worker
+            .update(
+                &request,
+                &mut sink,
+                Platform::Ubuntu,
+                "job",
+                Some(&["cursor-cli"]),
+            )
+            .await
+            .expect("a host job");
+        let fixed = json!({
+            "appId": "cursor-cli", "platform": "ubuntu", "status": "not_installed",
+            "previousVersion": null, "version": null, "manager": null,
+            "messageCode": "not_installed", "updateAttempted": false,
+            "restartedProcesses": 0, "diagnostics": {"cause": "none"},
+        });
+        assert_eq!(payload, json!({"results": [fixed]}));
+        let frames: Vec<Value> = String::from_utf8(sink)
+            .expect("frames are UTF-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one frame per line"))
+            .collect();
+        assert_eq!(
+            frames.last().expect("a result frame")["data"],
+            json!({"event": "result", "result": fixed})
+        );
+        assert!(stage.join("keep").exists());
+        assert!(!root.join("agent-worker-cursor-cli.lock").exists());
+    }
+
     #[cfg(feature = "parity-fixtures")]
     #[tokio::test]
     async fn a_cancelled_follow_up_saves_the_skipped_row_and_a_fixture_never_follows_up() {

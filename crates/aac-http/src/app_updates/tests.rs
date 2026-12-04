@@ -576,6 +576,115 @@ fn a_scoped_retry_job_round_trips_through_storage() {
     assert!(hosts.contains_key("alexis"));
 }
 
+fn saved_release_76_retry(root: &std::path::Path, scope: Value, results: Vec<Value>) -> Job {
+    let writer = storage::Writer::claim(root).expect("job lease");
+    let scope = scope.as_object().expect("scope").clone();
+    let mut job = Job::retry(
+        "01234567-0123-4123-8123-0123456789ab".into(),
+        clock(),
+        scope,
+    );
+    job.results = results;
+    job.finish();
+    writer.save(&job).expect("save release 76 retry");
+    drop(writer);
+    storage::load(root).expect("the saved retry loads")
+}
+
+fn release_76_row(host: Host, app: &str, status: &str, code: &str) -> Value {
+    json!({"appId": app, "appLabel": "Cursor CLI", "platform": host.id, "status": status,
+        "previousVersion": null, "version": null, "manager": null,
+        "message": "This app is not installed on this computer.", "updateAttempted": false,
+        "restartedProcesses": 0, "forcedStops": 0, "restartTargets": [],
+        "diagnostics": {"cause": "none"}, "messageCode": code})
+}
+
+#[test]
+fn a_saved_release_76_retry_drops_the_retired_cursor_cli_and_keeps_its_other_rows() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let alexis = hosts().find(|host| host.id == "alexis").expect("Alexis PC");
+    let loaded = saved_release_76_retry(
+        &root,
+        json!({"alexis": ["omp", "cursor-cli"]}),
+        vec![
+            rows::blank(alexis, "omp", "failed", "update_failed"),
+            release_76_row(alexis, "cursor-cli", "failed", "update_failed"),
+        ],
+    );
+    assert_eq!(
+        loaded.scope,
+        Some(
+            json!({"alexis": ["omp"]})
+                .as_object()
+                .expect("scope")
+                .clone()
+        )
+    );
+    assert_eq!(loaded.expected_results, Some(1));
+    assert_eq!(loaded.results.len(), 1);
+    assert_eq!(loaded.results[0]["appId"], "omp");
+    assert_eq!(loaded.results[0]["status"], "failed");
+    assert!(
+        loaded
+            .hosts
+            .as_ref()
+            .is_some_and(|hosts| hosts.contains_key("alexis"))
+    );
+    let scope = retry_scope(&loaded).expect("the failed OMP row is retryable");
+    assert_eq!(scope["alexis"], json!(["omp"]));
+}
+
+#[test]
+fn a_saved_release_76_retry_of_only_the_retired_cursor_cli_has_nothing_left() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let alexis = hosts().find(|host| host.id == "alexis").expect("Alexis PC");
+    let loaded = saved_release_76_retry(
+        &root,
+        json!({"alexis": ["cursor-cli"]}),
+        vec![release_76_row(
+            alexis,
+            "cursor-cli",
+            "failed",
+            "update_failed",
+        )],
+    );
+    assert!(loaded.scope.as_ref().is_some_and(Map::is_empty));
+    assert_eq!(loaded.expected_results, Some(0));
+    assert!(loaded.results.is_empty());
+    assert_eq!(loaded.hosts.as_ref().map_or(0, Map::len), 0);
+    assert!(retry_scope(&loaded).is_none());
+}
+
+#[test]
+fn a_saved_retry_with_an_unknown_app_is_still_refused() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let alexis = hosts().find(|host| host.id == "alexis").expect("Alexis PC");
+    for scope in [
+        json!({"alexis": ["omp", "cursor-agent"]}),
+        json!({"alexis": ["omp", "cursor-cli", "cursor-cli"]}),
+    ] {
+        let loaded = saved_release_76_retry(
+            &root,
+            scope.clone(),
+            vec![rows::blank(alexis, "omp", "failed", "update_failed")],
+        );
+        assert!(
+            loaded.results.iter().all(|row| row["platform"] != "alexis"),
+            "{scope}: {:?}",
+            loaded.results
+        );
+        assert!(
+            loaded
+                .scope
+                .as_ref()
+                .is_none_or(|scope| !scope.contains_key("alexis"))
+        );
+    }
+}
+
 #[test]
 fn the_legacy_view_drops_non_legacy_scopes() {
     let dir = tempfile::tempdir().expect("fixture root");
