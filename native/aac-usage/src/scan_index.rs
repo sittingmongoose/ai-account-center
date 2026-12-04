@@ -24,6 +24,8 @@ struct Frame {
 struct Index {
     version: u32,
     home: PathBuf,
+    #[serde(default)]
+    limited: bool,
     pending: Vec<Frame>,
     listings: BTreeMap<PathBuf, Listing>,
     used: BTreeSet<PathBuf>,
@@ -97,12 +99,16 @@ fn within_home(home: &Path, path: &Path) -> bool {
     true
 }
 impl Index {
-    fn failure(&mut self, path: &Path) {
+    fn failure(&mut self, path: &Path, depth: usize) {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            self.limited |= depth >= 1;
             return;
         };
-        if let Some(kind) = KINDS.iter().find(|kind| **kind == name) {
-            self.failed.entry((*kind).into()).or_default().insert(path.into());
+        match KINDS.iter().find(|kind| **kind == name) {
+            Some(kind) => {
+                self.failed.entry((*kind).into()).or_default().insert(path.into());
+            }
+            None => self.limited |= depth >= 1,
         }
     }
     fn walk(&mut self, home: &Path, budget: Duration, cap: usize) {
@@ -110,6 +116,7 @@ impl Index {
         if self.pending.is_empty() {
             self.found.clear();
             self.failed.clear();
+            self.limited = false;
             self.used.clear();
             self.pending.push(Frame {
                 path: home.into(),
@@ -147,7 +154,7 @@ impl Index {
                 Ok(stamp) => stamp,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
-                    self.failure(&frame.path);
+                    self.failure(&frame.path, frame.depth);
                     continue;
                 }
             };
@@ -159,7 +166,7 @@ impl Index {
                     Ok(names) => names,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => {
-                        self.failure(&frame.path);
+                        self.failure(&frame.path, frame.depth);
                         continue;
                     }
                 },
@@ -204,7 +211,7 @@ impl Index {
                             ignored.insert(name.clone());
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(_) => self.failure(&path),
+                        Err(_) => self.failure(&path, frame.depth + 1),
                     }
                 }
                 if excluded(&name) {
@@ -231,7 +238,7 @@ impl Index {
     }
     fn result(&mut self) -> discover::ExperimentRoots {
         let mut result = discover::ExperimentRoots {
-            optional_limited: !self.pending.is_empty(),
+            optional_limited: !self.pending.is_empty() || self.limited,
             found: Default::default(),
             failed: Default::default(),
             limits: Default::default(),

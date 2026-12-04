@@ -346,6 +346,9 @@ pub(crate) fn parse_proc_identity(text: &str) -> Option<ProcIdentity> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PeakReadings {
     pub(crate) server_hwm_kib: Option<u64>,
+    /// The children peak is the larger of one poll's live helper `VmRSS` sum and the largest
+    /// single helper's own `VmHWM`: a spike shorter than the poll interval is caught by the
+    /// helper's high-water mark, and peaks that never overlapped are not added together.
     pub(crate) children_peak_rss_kib: u64,
     pub(crate) total_peak_rss_kib: u64,
     pub(crate) largest_helper_hwm_kib: u64,
@@ -414,13 +417,14 @@ impl PeakTracker {
             }
         }
         let largest_helper_hwm_kib = self.helper_hwm_kib.values().copied().max().unwrap_or(0);
+        let children_peak_kib = helpers_rss_kib.max(largest_helper_hwm_kib);
         let r = &mut self.readings;
         r.polls += 1;
         r.helpers_seen = self.helper_hwm_kib.len();
         r.max_children = r.max_children.max(live_helpers);
         r.largest_helper_hwm_kib = r.largest_helper_hwm_kib.max(largest_helper_hwm_kib);
-        r.children_peak_rss_kib = r.children_peak_rss_kib.max(helpers_rss_kib);
-        r.total_peak_rss_kib = r.total_peak_rss_kib.max(server.rss_kib + helpers_rss_kib);
+        r.children_peak_rss_kib = r.children_peak_rss_kib.max(children_peak_kib);
+        r.total_peak_rss_kib = r.total_peak_rss_kib.max(server.rss_kib + children_peak_kib);
     }
 
     pub(crate) fn readings(&self) -> PeakReadings {
@@ -576,6 +580,63 @@ time.sleep(0.35)
         assert!(
             readings.total_peak_rss_kib <= readings.children_peak_rss_kib + SLACK_KIB,
             "the total is the wrapper plus the same simultaneous children: {readings:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    const SPIKE_HELPER_PY: &str = "\
+import sys
+import time
+
+mib = int(sys.argv[1])
+hold = float(sys.argv[2])
+blob = bytearray(mib * 1024 * 1024)
+for offset in range(0, len(blob), 4096):
+    blob[offset] = 1
+time.sleep(hold)
+del blob
+time.sleep(1.2)
+";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tracker_gates_a_helper_spike_shorter_than_one_poll() {
+        const SPIKE_MIB: u64 = 64;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("spike.py");
+        std::fs::write(&script, SPIKE_HELPER_PY).expect("write helper");
+        let quoted = format!("'{}'", script.display());
+        let mut root = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("python3 {quoted} {SPIKE_MIB} 0.3 & wait"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn helper wrapper");
+        let root_pid = i32::try_from(root.id()).expect("pid fits i32");
+        std::thread::sleep(Duration::from_millis(1000));
+        let mut tracker = PeakTracker::new(root_pid);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            tracker.poll();
+            if !is_pid_alive(root_pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(90));
+        }
+        let _ = root.kill();
+        let _ = root.wait();
+        let readings = tracker.readings();
+        let spike_kib = SPIKE_MIB * 1024;
+        assert!(readings.helpers_seen >= 1, "the helper was polled: {readings:?}");
+        assert!(
+            readings.largest_helper_hwm_kib >= spike_kib,
+            "the helper's own high-water mark holds the spike: {readings:?}"
+        );
+        assert!(
+            readings.children_peak_rss_kib >= spike_kib,
+            "a spike shorter than one poll must still reach the gated children peak: {readings:?}"
         );
     }
 

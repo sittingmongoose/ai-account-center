@@ -689,6 +689,7 @@ fn whole_store_mark_time(kind: &str, mark: u64) -> u64 {
 struct KindAnswer {
     state: &'static str,
     cursor_snapshot: Option<&'static str>,
+    cursor_complete: bool,
     fingerprints: KindFingerprintsWire,
     prior_msg_state: HashMap<String, MsgState>,
     prior_unchanged: HashSet<String>,
@@ -717,6 +718,9 @@ impl Serialize for KindAnswer {
         map.serialize_entry("state", self.state)?;
         if let Some(snapshot) = self.cursor_snapshot {
             map.serialize_entry("cursorSnapshot", snapshot)?;
+        }
+        if self.cursor_complete {
+            map.serialize_entry("cursorComplete", &true)?;
         }
         map.serialize_entry("fingerprints", &self.fingerprints)?;
         if self.settled_packed {
@@ -1110,6 +1114,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
 
 fn prune_cursor_replaced(data: &mut KindAnswer) {
     data.cursor_snapshot = None;
+    data.cursor_complete = false;
     let complete_inventory = data.read_failures.is_none()
         && data.search_limit.is_none()
         && data.unreadable_folders.is_none()
@@ -1135,6 +1140,7 @@ impl KindAnswer {
         Self {
             state: "pending",
             cursor_snapshot: None,
+            cursor_complete: false,
             fingerprints: KindFingerprintsWire {
                 settled: SettledWire::Full(Vec::new()),
                 fresh: BTreeMap::new(),
@@ -1832,6 +1838,9 @@ impl ScanAnswer {
             }
             let data = &mut self.kinds[active_idx].1;
             data.partial = true;
+            if active_kind == "cursor" {
+                prune_cursor_replaced(data);
+            }
             let total_settled = data.fingerprints.settled.len();
             if total_settled > 0 {
                 let full_settled = std::mem::replace(&mut data.fingerprints.settled, SettledWire::Full(Vec::new()));
@@ -2676,6 +2685,7 @@ fn finalize_kind(
     let answer = KindAnswer {
         state,
         cursor_snapshot,
+        cursor_complete: cursor_snapshot == Some("whole"),
         fingerprints: KindFingerprintsWire { settled, fresh },
         prior_msg_state,
         prior_unchanged,
@@ -3376,6 +3386,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
     let make_kind = |settled: SettledWire, packed: bool| KindAnswer {
         state: "ok",
         cursor_snapshot: None,
+        cursor_complete: false,
         fingerprints: KindFingerprintsWire {
             settled,
             fresh: BTreeMap::new(),
@@ -3535,6 +3546,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                 KindAnswer {
                     state: "ok",
                     cursor_snapshot: None,
+                    cursor_complete: false,
                     fingerprints: KindFingerprintsWire {
                         settled: SettledWire::Full(Vec::new()),
                         fresh,
@@ -3978,6 +3990,7 @@ mod r75_paging_tests {
         KindAnswer {
             state: "ok",
             cursor_snapshot: None,
+            cursor_complete: false,
             fingerprints: KindFingerprintsWire {
                 settled: SettledWire::Full(Vec::new()),
                 fresh,
@@ -4362,6 +4375,7 @@ mod r76_scanner_tests {
         KindAnswer {
             state: "ok",
             cursor_snapshot: Some("whole"),
+            cursor_complete: true,
             fingerprints: KindFingerprintsWire {
                 settled: SettledWire::Full(Vec::new()),
                 fresh,

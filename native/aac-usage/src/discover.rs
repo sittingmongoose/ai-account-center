@@ -87,7 +87,7 @@ pub fn env_dir(env: &Env, name: &str, home: &Path) -> Option<PathBuf> {
     }
 }
 
-fn present(path: &Path) -> std::io::Result<bool> {
+fn marker_present(path: &Path) -> std::io::Result<bool> {
     match fsx::metadata(path) {
         Ok(_) => Ok(true),
         Err(error)
@@ -103,12 +103,29 @@ fn present(path: &Path) -> std::io::Result<bool> {
 }
 
 fn any_present(path: &Path, names: &[&str]) -> std::io::Result<bool> {
+    let mut denied = false;
     for name in names {
-        if present(&path.join(name))? {
+        let marker = path.join(name);
+        if fsx::is_link(&marker) {
             return Ok(true);
         }
+        match marker_present(&marker) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
+            Err(error) => return Err(error),
+        }
     }
-    Ok(false)
+    if !denied {
+        return Ok(false);
+    }
+    match fsx::list_dir(path) {
+        Ok(entries) => Ok(names.iter().any(|name| entries.iter().any(|entry| entry == name))),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn state_ledger(path: &Path) -> Option<bool> {
@@ -1162,8 +1179,10 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
             Ok(names) => names,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                if let Some(kind) = experiment_kind_of(&folder) {
-                    result.failed.entry(kind).or_default().push(folder.clone());
+                match experiment_kind_of(&folder) {
+                    Some(kind) => result.failed.entry(kind).or_default().push(folder.clone()),
+                    None if depth >= 1 => result.optional_limited = true,
+                    None => {}
                 }
                 continue;
             }
@@ -1191,8 +1210,9 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
                 Ok(_) => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
-                    if let Some(kind) = experiment_kind_of(&path) {
-                        result.failed.entry(kind).or_default().push(path.clone());
+                    match experiment_kind_of(&path) {
+                        Some(kind) => result.failed.entry(kind).or_default().push(path.clone()),
+                        None => result.optional_limited = true,
                     }
                     continue;
                 }
@@ -1224,7 +1244,7 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
             result.limits.insert(kind, (EXPERIMENT_MAX_ROOTS, Some(count)));
         }
     }
-    result.optional_limited = cut;
+    result.optional_limited |= cut;
     result
 }
 

@@ -96,11 +96,7 @@ fn text(value: Option<&Value>) -> Option<String> {
 }
 
 fn reason_word(value: Option<&Value>) -> Option<String> {
-    let word = value.and_then(Value::as_str)?.trim();
-    (!word.is_empty()
-        && word.chars().count() <= MAX_REASON_CHARS
-        && !word.chars().any(|c| c < '\u{20}' || c == '\u{7f}'))
-    .then(|| word.to_owned())
+    aac_views::antigravity::display_text_value(value, MAX_REASON_CHARS)
 }
 
 impl Snapshot {
@@ -512,10 +508,13 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
             "cached" => json!(CACHED_MESSAGE),
             "needs_sign_in" => json!(SIGN_IN_MESSAGE),
             "no_quota" => Value::Null,
-            _ => snapshot
-                .message
-                .clone()
-                .map_or_else(|| json!(UNAVAILABLE_MESSAGE), Value::String),
+            _ => match snapshot.status.as_str() {
+                "unavailable" | "error" => snapshot
+                    .message
+                    .clone()
+                    .map_or_else(|| json!(UNAVAILABLE_MESSAGE), Value::String),
+                _ => json!(UNAVAILABLE_MESSAGE),
+            },
         };
     }
     settle_cache(

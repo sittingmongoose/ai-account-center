@@ -1049,9 +1049,16 @@ enum CursorSnapshot {
 
 impl CursorSnapshot {
     fn of(kind: &str, meta: &Value, truncated: &Value) -> Self {
+        let complete = if kind == "cursor" {
+            meta["cursorComplete"]
+                .as_bool()
+                .unwrap_or(truncated != true)
+        } else {
+            truncated != true
+        };
         let open = meta["state"] == "ok"
             && meta["searchLimit"].is_null()
-            && truncated != true
+            && complete
             && meta["readFailures"].as_u64().unwrap_or(0) == 0
             && meta["unreadableFolders"].as_u64().unwrap_or(0) == 0;
         match (kind, meta["cursorSnapshot"].as_str()) {
