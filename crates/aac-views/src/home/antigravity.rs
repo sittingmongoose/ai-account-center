@@ -152,7 +152,7 @@ pub fn missing_window(account: Acc, key: &str) -> R<&'static str> {
     Ok("Unavailable")
 }
 
-/// An Antigravity row whose agy read answered that the plan has no quota: nothing to meter, one line to say why.
+/// An Antigravity row whose agy read answered that the plan has no quota: nothing to meter and nothing shown.
 pub fn no_quota(account: Acc) -> bool {
     is_str(account.get("provider"), "antigravity") && is_str(account.get("status"), "no_quota")
 }
