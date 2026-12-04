@@ -137,11 +137,15 @@ async fn probed(
     }
 }
 
-fn resolved(cx: &Context, launcher: &Path) -> Option<GrokInstall> {
+fn selected(cx: &Context, launcher: &Path) -> Option<GrokInstall> {
     match crate::apps::grok_installation(&cx.host, &path_copies(cx)) {
         GrokFound::Managed(found) if found.launcher == launcher => Some(found),
         _ => None,
     }
+}
+
+fn still_managed(cx: &Context, launcher: &Path) -> Option<GrokInstall> {
+    GrokInstall::at(&cx.host, launcher)
 }
 
 async fn read_version(
@@ -298,7 +302,7 @@ async fn flow(
     if remaining.is_zero() {
         return Err(UpdateFailure::new("timeout"));
     }
-    let Some(grok) = resolved(cx, &install.path) else {
+    let Some(grok) = selected(cx, &install.path) else {
         return Err(UpdateFailure::new("version_unknown"));
     };
     attempt.started = true;
@@ -307,7 +311,7 @@ async fn flow(
     cx.phase("verify");
     let owner = owner_for(cx, &install.path, &path_copies(cx));
     cx.record(|record| record.owner = Some(owner));
-    let Some(grok) = resolved(cx, &install.path) else {
+    let Some(grok) = still_managed(cx, &install.path) else {
         return Err(UpdateFailure::new("version_unknown"));
     };
     let (after, _, _) = read_version(cx, &grok).await;
@@ -357,7 +361,7 @@ async fn failed(
     }
     let after = match attempt.observed {
         Some(observed) => Some(observed),
-        None => match resolved(cx, &install.path) {
+        None => match still_managed(cx, &install.path) {
             Some(grok) => read_version(cx, &grok).await.0,
             None => None,
         },
