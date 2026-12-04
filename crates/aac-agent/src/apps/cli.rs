@@ -439,7 +439,11 @@ mod tests {
         )
         .expect("link");
         std::fs::remove_file(&launcher).expect("unlink");
-        std::os::unix::fs::symlink("../.grok/bin/agent-host", &launcher).expect("link");
+        std::os::unix::fs::symlink("../../.grok/bin/agent-host", &launcher).expect("link");
+        assert_eq!(
+            launcher.canonicalize().expect("the link resolves"),
+            agent_host.canonicalize().expect("the Grok binary")
+        );
         assert!(cursor(&host, &Idle).await.is_none());
         assert_eq!(
             grok(&host, &Idle)
@@ -447,6 +451,77 @@ mod tests {
                 .map(|found| (found.manager, found.version)),
             Some((Some("native"), Some("2.0.9".into())))
         );
+    }
+
+    struct Refused;
+
+    impl Probe for Refused {
+        async fn run(&self, program: &Path, args: &[OsString], _: u64) -> ProbeResult {
+            panic!("the inventory runs nothing here: {program:?} {args:?}")
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cursor_agent_on_path_that_leads_to_grok_build_leaves_the_inventory() {
+        let root = tempfile::tempdir().expect("root");
+        let agent_host = root.path().join("home/.grok/bin/agent-host");
+        std::fs::create_dir_all(agent_host.parent().expect("bin")).expect("bin");
+        std::fs::write(&agent_host, "fixture").expect("fixture");
+        let folder = root.path().join("home/tools/bin");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let found = folder.join("cursor-agent");
+        for target in [
+            agent_host.clone(),
+            PathBuf::from("../../.grok/bin/agent-host"),
+        ] {
+            let _ = std::fs::remove_file(&found);
+            std::os::unix::fs::symlink(&target, &found).expect("link");
+            assert_eq!(
+                found.canonicalize().expect("the link resolves"),
+                agent_host.canonicalize().expect("the Grok binary"),
+                "{target:?}"
+            );
+            let mut host = home(root.path(), Platform::Ubuntu);
+            host.path = vec![folder.clone()];
+            assert!(cursor(&host, &Refused).await.is_none(), "{target:?}");
+        }
+        let other = root.path().join("home/other/bin/cursor-agent");
+        std::fs::create_dir_all(other.parent().expect("bin")).expect("bin");
+        std::fs::write(&other, "fixture").expect("fixture");
+        let mut host = home(root.path(), Platform::Ubuntu);
+        host.path = vec![folder, other.parent().expect("bin").to_path_buf()];
+        assert_eq!(
+            cursor(&host, &Refused).await.map(|found| found.manager),
+            Some(Some("unsupported"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_windows_forwarding_launcher_leaves_the_inventory_without_running() {
+        for (name, text) in [
+            (
+                "cursor-agent.ps1",
+                "# cursor-agent-promote-staged\r\n# cursor-agent-host-switch\r\n& (Join-Path $env:USERPROFILE '.grok\\bin\\agent-host.exe') @args\r\n",
+            ),
+            (
+                "cursor-agent.cmd",
+                "@echo off\r\nrem cursor-agent-host-switch\r\n\"%USERPROFILE%\\.grok\\bin\\agent-host.exe\" %*\r\n",
+            ),
+            (
+                "cursor-agent.ps1",
+                "& (Join-Path $env:USERPROFILE '.grok\\bin\\agent-host.exe') @args\r\n",
+            ),
+        ] {
+            let root = tempfile::tempdir().expect("root");
+            let folder = root.path().join("home/AppData/Local/cursor-agent");
+            versions(&folder, &["2026.12.02-8b70b6c"]);
+            std::fs::write(folder.join(name), text).expect("fixture");
+            let mut host = home(root.path(), Platform::Windows);
+            host.powershell = Some(root.path().join("system/powershell.exe"));
+            host.path = vec![folder.clone()];
+            assert!(cursor(&host, &Refused).await.is_none(), "{name}");
+        }
     }
 
     #[tokio::test]

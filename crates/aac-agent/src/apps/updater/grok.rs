@@ -444,12 +444,14 @@ mod tests {
         let launchers = root.join("home/AppData/Local").join("cursor-agent");
         executable(&launchers.join("cursor-agent.ps1"), PROMOTE_STAGED);
         for name in shims {
-            let text = if name.ends_with(".ps1") {
-                HOST_SHIM
+            let text = if *name == "cursor-agent.ps1" {
+                format!("# cursor-agent-promote-staged\r\n{HOST_SHIM}")
+            } else if name.ends_with(".ps1") {
+                HOST_SHIM.to_owned()
             } else {
-                HOST_COMMAND
+                HOST_COMMAND.to_owned()
             };
-            executable(&launchers.join(name), text);
+            executable(&launchers.join(name), &text);
         }
         (bin.join("agent-host.exe"), launchers)
     }
@@ -520,6 +522,19 @@ mod tests {
             ("2.0.9", "2.0.9", Change::Same),
             ("2.0.9", "2.0.8", Change::Down),
             ("2.10.0", "2.9.9", Change::Down),
+            ("18446744073709551616.0.0", "1.0.0", Change::Down),
+            ("1.0.0", "18446744073709551616.0.0", Change::Up),
+            (
+                "18446744073709551616.0.0",
+                "18446744073709551617.0.0",
+                Change::Up,
+            ),
+            (
+                "2.0.18446744073709551616",
+                "2.0.18446744073709551616",
+                Change::Same,
+            ),
+            ("02.0.9", "2.0.9", Change::Same),
         ] {
             assert_eq!(change(Some(before), after), expected, "{before} {after}");
         }
@@ -617,6 +632,35 @@ mod tests {
         assert_eq!(owner["onPath"], true);
         assert_eq!(owner["copies"], 1);
         assert!(owner.get("firstOnPath").is_none(), "{owner}");
+        let cursor_row = |cx| async move {
+            attempt(updater("cursor-cli").expect("Cursor CLI"), cx)
+                .await
+                .to_value()
+        };
+        for kept in [false, true] {
+            if kept {
+                for name in ["node.exe", "index.js"] {
+                    executable(
+                        &root
+                            .path()
+                            .join("home/AppData/Local/cursor-agent/versions/2026.12.02-8b70b6c")
+                            .join(name),
+                        "fixture",
+                    );
+                }
+            }
+            let cursor = cursor_row(&cx).await;
+            assert_eq!(
+                (
+                    cursor["status"].as_str(),
+                    cursor["messageCode"].as_str(),
+                    cursor["diagnostics"]["cause"].as_str()
+                ),
+                (Some("not_installed"), Some("not_installed"), Some("none")),
+                "retained Cursor build: {kept}"
+            );
+        }
+        assert_eq!(words(&runs.lock().expect("runs")), ["update"]);
     }
 
     #[cfg(unix)]
@@ -752,6 +796,181 @@ mod tests {
         assert_eq!(
             (found.manager, found.version.as_deref()),
             ("native", Some("2.0.9"))
+        );
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let seen = runs.clone();
+        let link = outside.clone();
+        let managed_bin = root.path().join("home/.grok/bin");
+        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
+            let mut seen = seen.lock().expect("runs");
+            seen.push(spec.argv.clone());
+            assert_eq!(Path::new(&spec.argv[0]), link.as_path(), "the PATH copy");
+            if spec.argv[1] == "update" {
+                executable(&managed_bin.join("agent-host"), "another copy");
+                return Ok(CommandOutput::default());
+            }
+            let updated = seen.iter().any(|argv| argv[1] == "update");
+            Ok(CommandOutput {
+                stdout: format!("grok {} (abc)\n", if updated { "2.0.10" } else { "2.0.9" }),
+            })
+        });
+        let cx = Context::new(
+            Platform::Ubuntu,
+            cx.host.clone(),
+            system,
+            Arc::new(Shared::default()),
+            tokio::time::Instant::now() + Duration::from_secs(60),
+            root.path().join("stage"),
+            root.path().join("state"),
+            None,
+            || false,
+            |_| {},
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["previousVersion"].as_str(),
+                row["version"].as_str()
+            ),
+            (
+                Some("updated"),
+                Some("grok_updated"),
+                Some("2.0.9"),
+                Some("2.0.10")
+            )
+        );
+        assert_eq!(
+            words(&runs.lock().expect("runs")),
+            ["--version", "update", "--version"]
+        );
+    }
+
+    #[cfg(unix)]
+    fn managed(root: &Path, system: Arc<dyn System>) -> Context {
+        executable(&root.join("home/.grok/bin/grok"), "fixture");
+        context(root, Platform::Ubuntu, system)
+    }
+
+    #[cfg(unix)]
+    fn versions_then(
+        reads: &'static [Option<&'static str>],
+        update: Result<CommandOutput, UpdateFailure>,
+    ) -> Arc<FakeSystem> {
+        let calls = Mutex::new(0usize);
+        FakeSystem::answering(move |spec| {
+            if spec.argv[1] == "update" {
+                return update.clone();
+            }
+            let mut at = calls.lock().expect("calls");
+            let read = reads[(*at).min(reads.len() - 1)];
+            *at += 1;
+            match read {
+                Some(version) => Ok(CommandOutput {
+                    stdout: format!("grok {version} (abc)\n"),
+                }),
+                None => Err(UpdateFailure::failed()),
+            }
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_update_that_left_a_lower_version_keeps_the_vendor_error() {
+        let root = tempfile::tempdir().expect("root");
+        let cx = managed(
+            root.path(),
+            versions_then(
+                &[Some("2.0.9"), Some("2.0.8")],
+                Err(UpdateFailure {
+                    output: "Error: couldn't reach a Grok update source:\n".into(),
+                    exit_code: Some(1),
+                    ..UpdateFailure::failed()
+                }),
+            ),
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["previousVersion"].as_str(),
+                row["version"].as_str()
+            ),
+            (
+                Some("failed"),
+                Some("version_went_down"),
+                Some("2.0.9"),
+                Some("2.0.8")
+            )
+        );
+        assert_eq!(
+            row["diagnostics"]["output"],
+            "Error: couldn't reach a Grok update source:"
+        );
+        assert_eq!(row["diagnostics"]["exitCode"], 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_lower_version_seen_at_verification_is_the_one_reported() {
+        let root = tempfile::tempdir().expect("root");
+        let cx = managed(
+            root.path(),
+            versions_then(
+                &[Some("2.0.9"), Some("2.0.8"), None],
+                Ok(CommandOutput::default()),
+            ),
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["previousVersion"].as_str(),
+                row["version"].as_str()
+            ),
+            (
+                Some("failed"),
+                Some("version_went_down"),
+                Some("2.0.9"),
+                Some("2.0.8")
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overflowing_stored_release_is_never_read_as_lower_than_its_successor() {
+        let root = tempfile::tempdir().expect("root");
+        let (binary, launchers) = windows(
+            root.path(),
+            &["grok.ps1"],
+            Some("18446744073709551616.0.0\n"),
+        );
+        let sidecar = binary.with_file_name("agent-host.version");
+        let expected = binary.clone();
+        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
+            assert_eq!(Path::new(&spec.argv[0]), expected.as_path());
+            assert_eq!(spec.argv[1], "update", "the sidecar holds the version");
+            std::fs::write(&sidecar, "1.0.0\n").expect("sidecar");
+            Ok(CommandOutput::default())
+        });
+        let cx = on_path(root.path(), launchers, system);
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["previousVersion"].as_str(),
+                row["version"].as_str()
+            ),
+            (
+                Some("failed"),
+                Some("version_went_down"),
+                Some("18446744073709551616.0.0"),
+                Some("1.0.0")
+            )
         );
     }
 }

@@ -339,6 +339,85 @@ fn a_result_that_names_only_some_apps_stays_an_unsupported_result() {
     assert_eq!(job.results[omp]["status"], "current");
 }
 
+fn finished(job: &mut Job, host: Host, results: Vec<Value>) {
+    let event = Event::Result {
+        protocol: 1,
+        id: "terminal".into(),
+        value: json!({ "results": results }),
+    };
+    job.finish_host(host, Some(&event), false);
+}
+
+fn message_of(job: &Job, host: Host, app: &str) -> Value {
+    let at = job.has(host, app).expect("row");
+    job.results[at]["message"].clone()
+}
+
+const UNSUPPORTED_RESULT: &str = "The update helper returned an unsupported result.";
+
+#[test]
+fn a_duplicate_row_in_a_newer_result_stays_an_unsupported_result() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("grok-duplicate-cursor".into(), clock());
+    let mut results = release_76_results(host);
+    results.push(grok_row(host, "current", "current", "2.0.9", "2.0.9"));
+    let cursor = results
+        .iter()
+        .find(|row| row["appId"] == "cursor-cli")
+        .expect("Cursor CLI")
+        .clone();
+    results.push(cursor);
+    finished(&mut job, host, results);
+    assert_eq!(message_of(&job, host, "cursor-cli"), UNSUPPORTED_RESULT);
+    let grok = job.has(host, "grok-build").expect("row");
+    assert_eq!(job.results[grok]["status"], "current");
+}
+
+#[test]
+fn a_newer_result_that_drops_another_app_stays_an_unsupported_result() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("grok-drops-omp".into(), clock());
+    let mut results: Vec<Value> = release_76_results(host)
+        .into_iter()
+        .filter(|row| row["appId"] != "omp")
+        .collect();
+    results.push(grok_row(host, "current", "current", "2.0.9", "2.0.9"));
+    finished(&mut job, host, results);
+    assert_eq!(message_of(&job, host, "omp"), UNSUPPORTED_RESULT);
+}
+
+#[test]
+fn only_a_whole_valid_unscoped_release_76_inventory_owes_an_agent_update() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut duplicate = release_76_results(host);
+    duplicate.push(duplicate[0].clone());
+    let mut invalid = release_76_results(host);
+    invalid[0]["status"] = json!("exploded");
+    let mut missing = release_76_results(host);
+    missing.pop();
+    for (case, results) in [
+        ("duplicate", duplicate),
+        ("invalid", invalid),
+        ("missing", missing),
+    ] {
+        let mut job = Job::new(format!("grok-{case}"), clock());
+        finished(&mut job, host, results);
+        assert_eq!(
+            message_of(&job, host, "grok-build"),
+            UNSUPPORTED_RESULT,
+            "{case}"
+        );
+    }
+    let mut scope = Map::new();
+    scope.insert(
+        host.id.to_owned(),
+        json!(rows::app_ids().collect::<Vec<_>>()),
+    );
+    let mut job = Job::retry("grok-scoped".into(), clock(), scope);
+    finished(&mut job, host, release_76_results(host));
+    assert_eq!(message_of(&job, host, "grok-build"), UNSUPPORTED_RESULT);
+}
+
 #[test]
 fn effective_and_rollback_journals_keep_their_own_bounds_and_recover() {
     let dir = tempfile::tempdir().expect("fixture root");

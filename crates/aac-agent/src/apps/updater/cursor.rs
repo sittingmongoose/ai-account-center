@@ -1114,8 +1114,13 @@ At line:1 char:28
         );
         let host = root.path().join("home/.grok/bin/agent-host");
         executable(&host, "#!/bin/sh\necho grok 2.0.9\n");
-        for target in [host.as_path(), Path::new("../.grok/bin/agent-host")] {
-            link(target, root.path());
+        for target in [host.as_path(), Path::new("../../.grok/bin/agent-host")] {
+            let launcher = link(target, root.path());
+            assert_eq!(
+                launcher.canonicalize().expect("the link resolves"),
+                host.canonicalize().expect("the Grok binary"),
+                "{target:?}"
+            );
             assert!(
                 detect(&moved).await.is_none(),
                 "a cursor-agent that leads into ~/.grok is Grok Build: {target:?}"
@@ -1146,6 +1151,100 @@ At line:1 char:28
                 .as_deref(),
             Some(OLD)
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cursor_agent_on_path_that_leads_to_grok_build_is_not_installed() {
+        let root = tempfile::tempdir().expect("root");
+        let host = root.path().join("home/.grok/bin/agent-host");
+        executable(&host, "#!/bin/sh\necho grok 2.0.9\n");
+        let folder = root.path().join("home/tools/bin");
+        std::fs::create_dir_all(&folder).expect("folder");
+        for target in [host.clone(), PathBuf::from("../../.grok/bin/agent-host")] {
+            let found = folder.join("cursor-agent");
+            let _ = std::fs::remove_file(&found);
+            std::os::unix::fs::symlink(&target, &found).expect("link");
+            assert_eq!(
+                found.canonicalize().expect("the link resolves"),
+                host.canonicalize().expect("the Grok binary"),
+                "{target:?}"
+            );
+            let cx = context(
+                root.path(),
+                Platform::Ubuntu,
+                vec![folder.clone()],
+                FakeSystem::answering(|_| panic!("a moved Cursor CLI runs nothing")),
+            );
+            assert!(detect(&cx).await.is_none(), "{target:?}");
+            let row = attempt(&CURSOR, &cx).await.to_value();
+            assert_eq!(
+                pair(&row, "status", "messageCode"),
+                ("not_installed".into(), "not_installed".into()),
+                "{target:?}"
+            );
+        }
+        let other = root.path().join("home/opt/cursor-agent");
+        executable(&other, "#!/bin/sh\necho 2026.12.02-8b70b6c\n");
+        let elsewhere = root.path().join("home/other/bin");
+        std::fs::create_dir_all(&elsewhere).expect("folder");
+        std::os::unix::fs::symlink(&other, elsewhere.join("cursor-agent")).expect("link");
+        let cx = context(
+            root.path(),
+            Platform::Ubuntu,
+            vec![folder, elsewhere.clone()],
+            FakeSystem::answering(|_| panic!("an unmanaged Cursor CLI runs nothing")),
+        );
+        let found = detect(&cx).await.expect("a real Cursor CLI later on PATH");
+        assert_eq!(
+            (found.manager, found.path.as_path()),
+            ("unsupported", elsewhere.join("cursor-agent").as_path())
+        );
+    }
+
+    const PROMOTED_HOST_SWITCH: &str = "# cursor-agent-promote-staged\r\n# cursor-agent-host-switch\r\n$exe = (Join-Path $env:USERPROFILE '.grok\\bin\\agent-host.exe')\r\n& $exe @args\r\nexit $LASTEXITCODE\r\n";
+    const HOST_SWITCH_COMMAND: &str = "@echo off\r\nrem cursor-agent-host-switch\r\n\"%USERPROFILE%\\.grok\\bin\\agent-host.exe\" %*\r\n";
+    const UNMARKED_FORWARD: &str = "$ErrorActionPreference='Stop'\r\n& (Join-Path $env:USERPROFILE '.grok\\bin\\agent-host.exe') @args\r\n";
+
+    #[tokio::test]
+    async fn a_windows_forwarding_launcher_is_grok_build_with_or_without_the_record() {
+        for (name, text) in [
+            ("cursor-agent.ps1", PROMOTED_HOST_SWITCH),
+            ("cursor-agent.cmd", HOST_SWITCH_COMMAND),
+            ("cursor-agent.ps1", UNMARKED_FORWARD),
+        ] {
+            for kept in [&[][..], &["2026.12.02-8b70b6c"][..]] {
+                for recorded in [false, true] {
+                    let root = tempfile::tempdir().expect("root");
+                    let folder = windows_layout(root.path(), &[], kept);
+                    executable(&folder.join(name), text);
+                    executable(
+                        &root.path().join("home/.grok/bin/agent-host.exe"),
+                        "fixture",
+                    );
+                    if recorded {
+                        switch_record(&root.path().join("home/.cursor/grok-switch.json"), "active");
+                    }
+                    let cx = context(
+                        root.path(),
+                        Platform::Windows,
+                        vec![folder.clone()],
+                        FakeSystem::answering(|spec| {
+                            panic!("no forwarding script runs: {:?}", spec.argv)
+                        }),
+                    );
+                    let case = format!("{name} {kept:?} record={recorded}");
+                    assert!(detect(&cx).await.is_none(), "{case}");
+                    let row = attempt(&CURSOR, &cx).await.to_value();
+                    assert_eq!(
+                        pair(&row, "status", "messageCode"),
+                        ("not_installed".into(), "not_installed".into()),
+                        "{case}"
+                    );
+                    assert_eq!(row["diagnostics"], json!({"cause": "none"}), "{case}");
+                }
+            }
+        }
     }
 
     #[tokio::test]
