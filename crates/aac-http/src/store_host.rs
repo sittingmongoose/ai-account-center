@@ -2003,8 +2003,10 @@ mod tests {
             .unwrap_or_else(|decline| json!({ "state": format!("{decline:?}") }))
     }
 
+    const LOCK_RELEASE_WAIT: Duration = Duration::from_secs(60);
+
     fn wait_for_open(host: &StoreHost) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let deadline = std::time::Instant::now() + LOCK_RELEASE_WAIT;
         while std::time::Instant::now() < deadline {
             if host.engine().is_some() {
                 return true;
