@@ -6045,12 +6045,21 @@ mod tests {
         let id = "00000000-0000-4000-8000-000000000000";
         let key = aac_usage::read::codex::file_key_for(id);
         let rollout = |path: &std::path::Path, turns: u64| {
-            std::fs::create_dir_all(path.parent().expect("rollout parent")).expect("rollout folder");
+            std::fs::create_dir_all(path.parent().expect("rollout parent"))
+                .expect("rollout folder");
             let mut file = std::fs::File::create(path).expect("rollout file");
-            writeln!(file, "{}", json!({"type":"session_meta","payload":{"id":id,"model_provider":"openai"}}))
-                .expect("rollout header");
-            writeln!(file, "{}", json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}))
-                .expect("rollout model");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":id,"model_provider":"openai"}})
+            )
+            .expect("rollout header");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
+            )
+            .expect("rollout model");
             for turn in 1..=turns {
                 writeln!(file, "{}", json!({"timestamp":"2026-11-20T20:00:00Z","type":"event_msg","payload":{
                     "type":"token_count","info":{"total_token_usage":{"input_tokens":100*turn,"output_tokens":turn}}
@@ -6060,7 +6069,9 @@ mod tests {
         };
         let codex = home.path().join(".codex");
         rollout(
-            &codex.join(format!("archived_sessions/rollout-2026-11-14T12-00-00-{id}.jsonl")),
+            &codex.join(format!(
+                "archived_sessions/rollout-2026-11-14T12-00-00-{id}.jsonl"
+            )),
             3,
         );
         let kinds = ["codex".to_owned()];
@@ -6101,10 +6112,13 @@ mod tests {
         assert_eq!(tokens(&cache), 300);
 
         rollout(
-            &codex.join(format!("sessions/2026/11/20/rollout-2026-11-20T12-00-00-{id}.jsonl")),
+            &codex.join(format!(
+                "sessions/2026/11/20/rollout-2026-11-20T12-00-00-{id}.jsonl"
+            )),
             1,
         );
-        let slow_header = zstd::bulk::compress(&vec![b'a'; 8 * 1024 * 1024], 3).expect("filler archive");
+        let slow_header =
+            zstd::bulk::compress(&vec![b'a'; 8 * 1024 * 1024], 3).expect("filler archive");
         let fillers = codex.join("sessions/2026/11/19");
         std::fs::create_dir_all(&fillers).expect("filler folder");
         for index in 0..150 {
@@ -6117,9 +6131,14 @@ mod tests {
             .expect("filler rollout");
         }
         let cut = scan(&cache, Some(0.2));
-        assert_eq!(cut["truncated"], true, "the fixture must expire before the saved copy");
-        let readable = super::super::has_readable_records(&Answer::from_value(&cut), &cache, "codex");
-        let complete = super::super::scan_state(&Answer::from_value(&cut), "codex", readable).0 == "ok";
+        assert_eq!(
+            cut["truncated"], true,
+            "the fixture must expire before the saved copy"
+        );
+        let readable =
+            super::super::has_readable_records(&Answer::from_value(&cut), &cache, "codex");
+        let complete =
+            super::super::scan_state(&Answer::from_value(&cut), "codex", readable).0 == "ok";
         assert!(!complete);
         cache.apply_value("codex", &cut, complete, 0);
         assert_eq!(
