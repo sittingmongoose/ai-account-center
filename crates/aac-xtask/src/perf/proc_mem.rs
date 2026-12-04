@@ -495,6 +495,78 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    const TURNS_HELPER_PY: &str = "\
+import sys
+import time
+
+delay = float(sys.argv[1])
+hold = float(sys.argv[2])
+mib = int(sys.argv[3])
+time.sleep(delay)
+blob = bytearray(mib * 1024 * 1024)
+for offset in range(0, len(blob), 4096):
+    blob[offset] = 1
+time.sleep(hold)
+del blob
+time.sleep(0.35)
+";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tracker_sums_helper_rss_from_one_poll_not_helper_lifetime_peaks() {
+        const HOLD_MIB: u64 = 96;
+        const SLACK_KIB: u64 = 48 * 1024;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("turns.py");
+        std::fs::write(&script, TURNS_HELPER_PY).expect("write helper");
+        let quoted = format!("'{}'", script.display());
+        let mut root = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "python3 {quoted} 0.0 0.6 {HOLD_MIB} & python3 {quoted} 0.7 0.6 {HOLD_MIB} & wait"
+            ))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn helper wrapper");
+        let root_pid = i32::try_from(root.id()).expect("pid fits i32");
+        let mut tracker = PeakTracker::new(root_pid);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            tracker.poll();
+            if !is_pid_alive(root_pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = root.kill();
+        let _ = root.wait();
+        let readings = tracker.readings();
+        let hold_kib = HOLD_MIB * 1024;
+        assert!(
+            readings.helpers_seen >= 2,
+            "both helpers polled: {readings:?}"
+        );
+        assert!(
+            readings.children_peak_rss_kib >= hold_kib,
+            "the {HOLD_MIB} MiB hold must show up: {readings:?}"
+        );
+        assert!(
+            readings.children_peak_rss_kib <= hold_kib + SLACK_KIB,
+            "the helpers hold in turn, so the children peak is one hold plus interpreter pages: {readings:?}"
+        );
+        assert!(
+            readings.total_peak_rss_kib >= readings.children_peak_rss_kib,
+            "the total includes the children: {readings:?}"
+        );
+        assert!(
+            readings.total_peak_rss_kib <= readings.children_peak_rss_kib + SLACK_KIB,
+            "the total is the wrapper plus the same simultaneous children: {readings:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn tracker_keeps_a_helper_peak_after_the_helper_exits() {
         let mut helper = std::process::Command::new("sleep")
