@@ -6,11 +6,7 @@ use super::{
 };
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    sync::LazyLock,
-    time::Duration,
-};
+use std::{path::Path, sync::LazyLock, time::Duration};
 
 const APP: &str = "grok-build";
 const PROBE: Duration = Duration::from_secs(20);
@@ -344,6 +340,7 @@ mod tests {
     use super::*;
     use crate::apps::updater::tests::{FakeSystem, host};
     use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     const PROMOTE_STAGED: &str = "# cursor-agent-promote-staged\r\n$ErrorActionPreference='Stop'\r\n& \"$PSScriptRoot\\versions\\2026.12.02-8b70b6c\\node.exe\" $args\r\n";

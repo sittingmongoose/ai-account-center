@@ -128,8 +128,6 @@ impl Status {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureCause {
-    Shadowed,
-    AuthRequired,
     SigninNeeded,
     PolicyBlocked,
     WrongPrefix,
@@ -147,8 +145,6 @@ pub(crate) enum FailureCause {
 impl FailureCause {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Shadowed => "shadowed",
-            Self::AuthRequired => "auth_required",
             Self::SigninNeeded => "signin_needed",
             Self::PolicyBlocked => "policy_blocked",
             Self::WrongPrefix => "wrong_prefix",
@@ -222,7 +218,6 @@ pub(crate) struct Installed {
     pub strays: Vec<Value>,
     pub owner: Option<Value>,
     pub runtime_kind: Option<&'static str>,
-    pub shadow: Option<Value>,
 }
 
 impl Installed {
@@ -247,7 +242,6 @@ impl Installed {
             strays: Vec::new(),
             owner: None,
             runtime_kind: None,
-            shadow: None,
         }
     }
 }

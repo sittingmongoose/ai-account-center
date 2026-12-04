@@ -205,9 +205,8 @@ impl Job {
             .filter(|app| !SINCE_RELEASE_77.contains(app))
             .collect();
         let older = kept.len() + RETIRED_SINCE_RELEASE_77.len();
-        let in_release_76 = |app: &str| {
-            kept.iter().any(|known| *known == app) || RETIRED_SINCE_RELEASE_77.contains(&app)
-        };
+        let in_release_76 =
+            |app: &str| kept.contains(&app) || RETIRED_SINCE_RELEASE_77.contains(&app);
         let exactly_one = |app: &str| {
             let mut matching = results.iter().filter(|row| row["appId"] == app);
             let first = matching.next();

@@ -44,7 +44,7 @@ struct Idle;
 
 impl Probe for Idle {
     async fn run(&self, _: &Path, _: &[OsString], _: u64) -> ProbeResult {
-        ProbeResult::Failed(String::new())
+        ProbeResult::Failed
     }
 }
 
@@ -91,7 +91,7 @@ impl Probe for NoCursorProbe {
             !words.contains("cursor-agent"),
             "the inventory never runs a Cursor CLI: {words}"
         );
-        ProbeResult::Failed(String::new())
+        ProbeResult::Failed
     }
 }
 

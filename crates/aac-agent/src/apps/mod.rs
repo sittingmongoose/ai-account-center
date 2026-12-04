@@ -315,7 +315,7 @@ fn row(app_id: &str, install: Option<Install>) -> Value {
 #[derive(Debug)]
 enum ProbeResult {
     Output(String),
-    Failed(String),
+    Failed,
     Timeout,
 }
 
@@ -360,26 +360,25 @@ impl Probe for NativeProbe {
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         if !program.is_absolute() {
-            return Failed(String::new());
+            return Failed;
         }
         let Ok(mut child) = command.spawn() else {
-            return Failed(String::new());
+            return Failed;
         };
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            return Failed(String::new());
+            return Failed;
         };
         let capture = async {
-            let (out, err, status) =
-                tokio::try_join!(capped(stdout), capped(stderr), child.wait())?;
+            let (out, _, status) = tokio::try_join!(capped(stdout), capped(stderr), child.wait())?;
             Ok::<_, std::io::Error>(if status.success() {
                 Output(out)
             } else {
-                Failed(err)
+                Failed
             })
         };
         match tokio::time::timeout(Duration::from_secs(seconds), capture).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Failed(String::new()),
+            Ok(Err(_)) => Failed,
             Err(_) => Timeout,
         }
     }
@@ -408,10 +407,6 @@ async fn capped(stream: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<St
 
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
-}
-
-fn ps_quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
 }
 
 fn ps_command(script: String) -> Vec<OsString> {

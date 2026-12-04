@@ -585,12 +585,6 @@ async fn a_timed_out_windows_child_never_reaches_its_next_line() {
     );
 }
 
-#[cfg(windows)]
-#[test]
-fn a_non_utf8_console_byte_keeps_its_value_on_windows() {
-    assert_eq!(common::decode(&[0xE9], true), "\u{e9}");
-}
-
 fn write_zip(path: &Path, entries: &[(&str, Option<&str>)]) {
     let mut body = Vec::new();
     let mut directory = Vec::new();
@@ -1187,6 +1181,9 @@ async fn a_leftover_cursor_cli_is_never_probed_and_reads_not_installed() {
                 "appId": "cursor-cli",
                 "platform": row["platform"],
                 "status": "not_installed",
+                "previousVersion": null,
+                "version": null,
+                "manager": null,
                 "messageCode": "not_installed",
                 "updateAttempted": false,
                 "restartedProcesses": 0,

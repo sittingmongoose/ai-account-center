@@ -48,7 +48,6 @@ pub(crate) struct CommandSpec {
     pub label: Option<&'static str>,
     pub stderr_tail: bool,
     pub quiet: bool,
-    pub console: bool,
 }
 
 impl CommandSpec {
@@ -73,7 +72,6 @@ impl CommandSpec {
             label: None,
             stderr_tail: true,
             quiet: false,
-            console: false,
         }
     }
 
@@ -131,11 +129,6 @@ impl CommandSpec {
     #[cfg(windows)]
     pub(crate) fn visible(mut self) -> Self {
         self.visible = true;
-        self
-    }
-
-    pub(crate) fn console(mut self) -> Self {
-        self.console = true;
         self
     }
 }
@@ -403,18 +396,6 @@ pub(crate) fn version_tuple(value: &str) -> Vec<u64> {
         .collect()
 }
 
-pub(crate) fn version_build<F>(part: &F) -> Option<(u32, Option<u32>)>
-where
-    F: Fn(usize) -> Option<u32>,
-{
-    let day = part(1)? * 10_000 + part(2)? * 100 + part(3)?;
-    let time = match (part(4), part(5), part(6)) {
-        (Some(hour), Some(minute), Some(second)) => Some(hour * 10_000 + minute * 100 + second),
-        _ => None,
-    };
-    Some((day, time))
-}
-
 pub(crate) fn is_junction(info: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -512,11 +493,11 @@ impl System for Native {
                     if code != 0 {
                         ran(Some(code), None, None);
                         let text = if spec.merge_errors {
-                            let text = decode(&stdout, spec.console);
+                            let text = decode(&stdout);
                             let start = text.len().saturating_sub(262_144);
                             text[text.floor_char_boundary(start)..].to_owned()
                         } else {
-                            decode(&stderr, spec.console)
+                            decode(&stderr)
                         };
                         return Err(UpdateFailure {
                             output: text,
@@ -530,7 +511,7 @@ impl System for Native {
                     }
                     Ok(CommandOutput {
                         stdout: if spec.capture {
-                            decode(&stdout, spec.console)
+                            decode(&stdout)
                         } else {
                             String::new()
                         },
@@ -773,12 +754,8 @@ async fn read_tail(
     kept
 }
 
-pub(crate) fn decode(bytes: &[u8], console: bool) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) if console && cfg!(windows) => bytes.iter().map(|byte| char::from(*byte)).collect(),
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
-    }
+pub(crate) fn decode(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn client(timeout: Duration) -> Result<reqwest::Client, UpdateFailure> {

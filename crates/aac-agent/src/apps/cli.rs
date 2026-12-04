@@ -1,5 +1,4 @@
 use super::*;
-use std::cmp::Reverse;
 
 const MANAGED_AGY: &str = ".local/share/ai-account-center/antigravity-runtime/bin/agy";
 const CODEX_PACKAGE: &str = "@openai/codex";
@@ -241,8 +240,10 @@ pub(super) async fn grok(host: &Host, probe: &impl Probe) -> Option<Install> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     struct Idle;
 
+    #[cfg(unix)]
     impl Probe for Idle {
         async fn run(&self, _: &Path, _: &[OsString], _: u64) -> ProbeResult {
             ProbeResult::Output("grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]\n".into())
