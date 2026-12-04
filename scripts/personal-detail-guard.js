@@ -13,6 +13,7 @@ const BLOCKED_WORDS = new Set([
   '27d300fe53b3b94f115cfd63be02d868bcb8f755e56893709418084c1bfab1cd',
   '8137bce2aa40deb8ef397346bb798ac40b16f98138b1e9a0205860653e7980ba',
   '49449cc1bb8fdaff47febe7ad8762087e7feaccbc5321935f39204ba1c496db8',
+  '4cbf3bb7cc33b9c3e9ccd3cfd9c29cfd423aab010f86516a93dd8a074ffe8098',
 ]);
 
 const BLOCKED_IPV4_PREFIXES = new Set([
