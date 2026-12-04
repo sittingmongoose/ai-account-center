@@ -248,3 +248,116 @@ fn unavailable_t3_quota_window_in_an_archive_never_becomes_a_reading() {
     drop(engine);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_no_quota_account_is_kept_as_no_reading_and_never_fails_the_sample() {
+    let now = 1_794_700_800_000;
+    let later = now + 600_000;
+    let at = |ms| aac_num::ecma::to_iso_string(ms).expect("timestamp");
+    let codex = |sampled, used| {
+        json!({
+            "id": "codex:fixture", "provider": "codex", "email": null, "status": "ok",
+            "source": "fixture", "platform": "mac", "sampledAt": at(sampled), "windows": [{
+                "key": "five_hour", "label": "5 hour", "usedPercent": used, "remainingPercent": 100 - used,
+                "resetAt": at(sampled + 3_600_000),
+            }]
+        })
+    };
+    let antigravity = |status: &str| {
+        let reading = status == "ok";
+        let sampled = if reading { json!(at(now)) } else { Value::Null };
+        json!({
+            "id": "antigravity:profile:fixture", "provider": "antigravity", "email": "fixture@example.test",
+            "label": "Fixture", "platform": "ubuntu", "source": "Antigravity saved login on Ubuntu",
+            "status": status, "fetchedAt": sampled, "sampledAt": sampled, "isActive": true,
+            "message": "No Antigravity quota on this plan",
+            "windows": if reading { json!([{
+                "key": "cli-gemini-weekly", "label": "Gemini weekly", "poolId": "cli-gemini",
+                "usedPercent": 29.68, "remainingPercent": 70.32, "resetAt": at(now + 3_600_000),
+                "windowMinutes": 10080, "kind": "rate_limit",
+            }]) } else { json!([]) },
+        })
+    };
+    let account = "antigravity:profile:fixture";
+    let no_quota = antigravity("no_quota");
+    let mut no_reading = no_quota.clone();
+    no_reading["status"] = json!("unavailable");
+    no_reading.as_object_mut().expect("row").remove("message");
+    assert_eq!(
+        sampler::sample_observations(&[no_quota.clone()], later),
+        sampler::sample_observations(&[no_reading], later),
+        "the Store keeps a no-quota account exactly as an account with no reading"
+    );
+
+    let first_dir = temp_dir("no-quota-first-sample");
+    let first_engine = ops::open_engine(first_dir.to_str().unwrap(), None, None).expect("open engine");
+    let first = sampler::record_sample(&first_engine, &[codex(now, 10), no_quota.clone()], now)
+        .expect("a first sample beside a no-quota account");
+    assert_eq!(
+        (first.sampled, first.rejected),
+        (1, 0),
+        "the reading is kept and the no-quota account is no rejection"
+    );
+    let untouched = ops::call(
+        &first_engine,
+        "historyRecords",
+        &json!({ "fromMs": 0, "toMs": later, "nowMs": later, "thinning": { "kind": "none" } }).to_string(),
+    )
+    .expect("history");
+    assert!(
+        !untouched
+            .as_array()
+            .expect("records")
+            .iter()
+            .any(|record| record["accountId"] == account),
+        "an account that never had a reading keeps none: {untouched}"
+    );
+    drop(first_engine);
+    std::fs::remove_dir_all(&first_dir).ok();
+
+    let dir = temp_dir("no-quota-departure");
+    let engine = ops::open_engine(dir.to_str().unwrap(), None, None).expect("open engine");
+    let reading =
+        sampler::record_sample(&engine, &[codex(now, 10), antigravity("ok")], now).expect("the reading sample");
+    assert_eq!((reading.sampled, reading.rejected), (2, 0));
+    let departure = sampler::record_sample(&engine, &[codex(later, 12), no_quota.clone()], later)
+        .expect("a no-quota sample beside a healthy account");
+    assert_eq!(
+        (departure.sampled, departure.rejected),
+        (2, 0),
+        "the next tick keeps both accounts and rejects none"
+    );
+    let history = ops::call(
+        &engine,
+        "historyRecords",
+        &json!({ "fromMs": now, "toMs": later, "nowMs": later, "thinning": { "kind": "none" } }).to_string(),
+    )
+    .expect("history");
+    let records = history.as_array().expect("records");
+    let of = |id: &str| {
+        records
+            .iter()
+            .filter(|record| record["accountId"] == id)
+            .collect::<Vec<_>>()
+    };
+    let gone = of(account)
+        .into_iter()
+        .filter(|record| record["status"] == "unavailable")
+        .collect::<Vec<_>>();
+    assert!(!gone.is_empty(), "{records:?}");
+    assert!(
+        gone.iter().all(|record| record["windows"] == json!([])),
+        "a no-quota account shows no window: {gone:?}"
+    );
+    assert_eq!(gone[0]["sampledAt"].as_str(), Some(at(later).as_str()));
+    let codex_records = of("codex:fixture");
+    assert_eq!(
+        codex_records
+            .last()
+            .and_then(|record| record["windows"][0]["usedPercent"].as_f64()),
+        Some(12.0),
+        "the healthy account in the same batch is stored: {codex_records:?}"
+    );
+    drop(engine);
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -990,4 +990,171 @@ mod tests {
         assert_eq!(public["message"], Value::Null, "{public}");
         assert_eq!(public["windows"], json!([]));
     }
+
+    #[test]
+    fn a_no_quota_row_never_fails_the_store_batch_and_is_kept_as_no_reading() {
+        let cases: Value = serde_json::from_str(CASES).unwrap();
+        let (_temp, ccs) = materialize(&cases["registry"]);
+        let state = read_state(&ccs).unwrap();
+        let now = js_date("2026-10-01T17:00:00.000Z").unwrap();
+        let later = now + REFRESH_DEBOUNCE_MS + 1;
+        let record = &state.profiles[0];
+        let id = format!("antigravity:profile:{}", record.id);
+        let read = |now| Read {
+            ccs: &ccs,
+            state: &state,
+            live: None,
+            now,
+        };
+        let ask = crate::antigravity_agy::ProfileAsk {
+            profile_id: &record.id,
+            email: &record.email,
+            identity_key: &record.identity_key,
+            credential_revision: &record.credential.fingerprint,
+        };
+        let quota_reply = json!({
+            "status": "ok",
+            "quotaMethod": "agy-usage",
+            "windows": [{
+                "key": "cli-gemini-weekly",
+                "label": "Gemini weekly",
+                "usedPercent": 29.68,
+                "remainingPercent": 70.32,
+                "resetAt": "2026-10-05T04:00:00.000Z",
+                "windowMinutes": 10080,
+                "kind": "rate_limit",
+            }]
+        });
+        let no_quota_reply = json!({
+            "status": "no_quota_plan",
+            "reason": "This Antigravity plan does not include bundled coding quota."
+        });
+        let mut service = QuotaService::default();
+        let mut cooldowns = Cooldowns::default();
+        let mut with_quota = |_: &str| -> Option<Value> {
+            Some(crate::antigravity_agy::snapshot(
+                &ask,
+                Some(&quota_reply),
+                now,
+            ))
+        };
+        let rows = service.get_accounts(&read(now), &mut with_quota, &mut cooldowns, false);
+        let reading = rows.iter().find(|row| row["id"] == id).cloned().unwrap();
+        assert_eq!(reading["status"], "ok", "{reading}");
+        let mut without_quota = |_: &str| -> Option<Value> {
+            Some(crate::antigravity_agy::snapshot(
+                &ask,
+                Some(&no_quota_reply),
+                later,
+            ))
+        };
+        let rows = service.get_accounts(&read(later), &mut without_quota, &mut cooldowns, true);
+        let no_quota = rows.iter().find(|row| row["id"] == id).cloned().unwrap();
+        assert_eq!(no_quota["status"], "no_quota", "{no_quota}");
+
+        let at = |ms: i64| aac_num::ecma::to_iso_string(ms).unwrap();
+        let codex = |sampled: i64, used: i64| {
+            json!({
+                "id": "codex:fixture", "provider": "codex", "email": null, "providerLabel": "Codex",
+                "label": "Codex fixture", "platform": "windows", "source": "Fixture",
+                "status": "ok", "fetchedAt": at(sampled), "sampledAt": at(sampled), "isActive": true,
+                "windows": [{
+                    "key": "five_hour", "label": "5 hour", "usedPercent": used, "remainingPercent": 100 - used,
+                    "resetAt": at(sampled + 3_600_000), "windowMinutes": 300,
+                }]
+            })
+        };
+        let reading_tick = json!({ "now": now, "accounts": [codex(now, 10), reading] });
+        let no_quota_tick =
+            json!({ "now": later, "accounts": [codex(later, 12), no_quota.clone()] });
+
+        let root = tempfile::tempdir().unwrap();
+        let host = crate::store_host::StoreHost::new(crate::store_host::StoreBoot {
+            binding_identity: aac_store::build_identity(),
+            dir: root.path().join("store"),
+            retention_days: 0,
+            cache_bytes: None,
+            activity_retention_days: None,
+            snapshot_directory: None,
+            share_backup_dir: None,
+            share_backup_off: true,
+        });
+        host.open_at_boot();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dashboard =
+            |tick: &Value| runtime.block_on(host.call("recordDashboard".into(), tick.to_string()));
+        dashboard(&reading_tick).expect("the reading tick");
+        let kept = dashboard(&no_quota_tick)
+            .expect("a no-quota account never fails the dashboard batch")
+            .parse::<Value>()
+            .unwrap();
+        assert_eq!(kept["rejected"].as_u64(), Some(0), "{kept}");
+        let mut no_reading = no_quota.clone();
+        no_reading["status"] = json!("unavailable");
+        no_reading.as_object_mut().unwrap().remove("message");
+        assert_eq!(
+            crate::dashboard_observations::observations(&[no_quota.clone()], later, i64::MIN)
+                .expect("the no-quota row is an observation"),
+            crate::dashboard_observations::observations(&[no_reading], later, i64::MIN)
+                .expect("the same row without a reading"),
+            "the Store keeps a no-quota account exactly as an account with no reading"
+        );
+        let history = runtime
+            .block_on(host.call(
+                "historyRecords".into(),
+                json!({ "fromMs": now, "toMs": later, "nowMs": later, "thinning": { "kind": "none" } })
+                    .to_string(),
+            ))
+            .unwrap()
+            .parse::<Value>()
+            .unwrap();
+        let records = history.as_array().unwrap();
+        let of = |id: &str| {
+            records
+                .iter()
+                .filter(|record| record["accountId"] == id)
+                .collect::<Vec<_>>()
+        };
+        let gone = of(&id)
+            .into_iter()
+            .filter(|record| record["status"] == "unavailable")
+            .collect::<Vec<_>>();
+        assert!(!gone.is_empty(), "{records:?}");
+        assert!(
+            gone.iter().all(|record| record["windows"] == json!([])),
+            "a no-quota account shows no window: {gone:?}"
+        );
+        assert_eq!(
+            of("codex:fixture")
+                .last()
+                .and_then(|record| record["windows"][0]["usedPercent"].as_f64()),
+            Some(12.0),
+            "the healthy account in the same batch is stored: {records:?}"
+        );
+        host.close_engine().unwrap();
+
+        let sampler_root = tempfile::tempdir().unwrap();
+        let sampler_dir = sampler_root.path().join("store");
+        let engine =
+            aac_store::ops::open_engine(sampler_dir.to_str().unwrap(), None, None).unwrap();
+        let quota_pass = |tick: &Value| {
+            let dashboards = vec![json!({ "accounts": tick["accounts"] })];
+            aac_store::sampler::record_sample(
+                &engine,
+                &aac_store::sampler::merge_accounts(&dashboards),
+                tick["now"].as_i64().unwrap(),
+            )
+        };
+        quota_pass(&reading_tick).expect("the reading pass");
+        let pass = quota_pass(&no_quota_tick).expect("the no-quota pass");
+        assert_eq!(
+            (pass.sampled, pass.rejected),
+            (2, 0),
+            "the live quota pass keeps both accounts and rejects none"
+        );
+        drop(engine);
+    }
 }
