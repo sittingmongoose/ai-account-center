@@ -5654,6 +5654,72 @@ mod tests {
     }
 
     #[test]
+    fn r76_lows_a_marked_complete_cursor_answer_replaces_on_a_truncated_page() {
+        let row = |file: &str, tokens: u64| json!({"k":"cursor","f":file,"m":"fixture-model","h":"2026-11-03 03:00","i":tokens,"n":1,"c":0});
+        let prints = json!({
+            "a-orig": {
+                "size": 4096, "mtimeMs": 10, "head": "schema", "tail": "t1", "fileIdentity": "1:1",
+                "readThrough": 2, "msgThrough": 3, "msgHead": "t1"
+            },
+            "b-copy": {
+                "size": 4096, "mtimeMs": 11, "head": "schema", "tail": "t2", "fileIdentity": "1:2",
+                "readThrough": 2, "msgThrough": 3, "msgHead": "t2"
+            }
+        });
+        let seeded = || {
+            let mut cache = Cache::default();
+            assert!(cache.apply_value(
+                "cursor",
+                &json!({
+                    "kinds": {"cursor": {"state": "ok", "fingerprints": prints}},
+                    "rows": [row("a-orig", 100), row("b-copy", 100)],
+                }),
+                true,
+                0
+            ));
+            cache
+        };
+        let tokens = |cache: &Cache| -> u64 { cache.rows.iter().map(|r| r.tokens[0]).sum() };
+        let saved = |cache: &Cache| cache.fingerprints["cursor"].to_value();
+        let mut grown = json!({});
+        grown["a-orig"] = prints["a-orig"].clone();
+        grown["a-orig"]["msgThrough"] = json!(9);
+        let page = |meta: Value| {
+            json!({
+                "truncated": true,
+                "kinds": {"cursor": meta},
+                "rows": [row("a-orig", 150)],
+            })
+        };
+        for (meta, kept) in [
+            (
+                json!({
+                    "state": "ok", "cursorSnapshot": "whole", "cursorComplete": true,
+                    "replacedFiles": ["a-orig", "b-copy"], "fingerprints": grown}),
+                (150, 1),
+            ),
+            (
+                json!({
+                    "state": "ok", "cursorSnapshot": "whole",
+                    "replacedFiles": ["a-orig", "b-copy"], "fingerprints": grown}),
+                (250, 2),
+            ),
+        ] {
+            let mut cache = seeded();
+            assert_eq!(tokens(&cache), 200);
+            cache.apply_value("cursor", &page(meta.clone()), false, 0);
+            assert_eq!(
+                (
+                    tokens(&cache),
+                    saved(&cache).as_object().expect("prints").len() as u64
+                ),
+                kept,
+                "{meta}"
+            );
+        }
+    }
+
+    #[test]
     fn r75_whole_flag_on_a_partial_or_failed_cursor_answer_keeps_cached_rows_and_prints() {
         let row = |file: &str, tokens: u64| json!({"k":"cursor","f":file,"m":"fixture-model","h":"2026-11-03 03:00","i":tokens,"n":1,"c":0});
         let prints = json!({

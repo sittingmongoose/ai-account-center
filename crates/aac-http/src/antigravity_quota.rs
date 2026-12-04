@@ -994,6 +994,10 @@ mod tests {
             json!("Antigravity limits\ncould not be read."),
             json!(""),
             json!("   "),
+            json!("token sk-live-FAKE {x}"),
+            json!("read https://example.test/limits"),
+            json!("access_token expired"),
+            json!("eyJhbGciOiJIUzI1NiJ9.payload.signature"),
         ] {
             let mut sample = crate::antigravity_agy::snapshot(&ask, Some(&reply), now);
             sample["message"] = hostile.clone();
@@ -1015,6 +1019,43 @@ mod tests {
                 "{row} {hostile}"
             );
         }
+    }
+
+    #[test]
+    fn a_fresh_sample_with_no_usable_window_shows_the_generic_word() {
+        let cases: Value = serde_json::from_str(CASES).unwrap();
+        let (_temp, ccs) = materialize(&cases["registry"]);
+        let state = read_state(&ccs).unwrap();
+        let now = js_date("2026-10-01T17:00:00.000Z").unwrap();
+        let record = &state.profiles[0];
+        let id = format!("antigravity:profile:{}", record.id);
+        let ask = crate::antigravity_agy::ProfileAsk {
+            profile_id: &record.id,
+            email: &record.email,
+            identity_key: &record.identity_key,
+            credential_revision: &record.credential.fingerprint,
+        };
+        let reply = json!({
+            "status": "ok",
+            "windows": [{"windowStart": "2026-10-01T15:00:00.000Z", "windowEnd": "2026-10-01T16:00:00.000Z"}]
+        });
+        let mut sample = crate::antigravity_agy::snapshot(&ask, Some(&reply), now);
+        assert_eq!(sample["status"], "fresh", "{sample}");
+        sample["windows"] = json!([]);
+        sample["message"] = json!("a fresh sample carries no reason");
+        let mut service = QuotaService::default();
+        let mut cooldowns = Cooldowns::default();
+        let mut worker = |_: &str| -> Option<Value> { Some(sample.clone()) };
+        let read = Read {
+            ccs: &ccs,
+            state: &state,
+            live: None,
+            now,
+        };
+        let rows = service.get_accounts(&read, &mut worker, &mut cooldowns, false);
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["status"], "error", "{row}");
+        assert_eq!(row["message"], json!(UNAVAILABLE_MESSAGE), "{row}");
     }
 
     #[test]
