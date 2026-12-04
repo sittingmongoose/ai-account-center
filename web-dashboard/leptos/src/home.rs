@@ -315,6 +315,17 @@ pub fn empty_cell_words(status: &str) -> &'static str {
     }
 }
 
+const NO_QUOTA_WORDS: &str = "No quota";
+
+pub fn blank_cells(row: &RowView) -> bool {
+    let no_quota = row.status == NO_QUOTA_WORDS
+        || row
+            .status
+            .strip_suffix(NO_QUOTA_WORDS)
+            .is_some_and(|lead| lead.ends_with(" · "));
+    (no_quota || !row.amounts_runs.is_empty()) && row.cells.iter().all(|c| c.key.is_empty())
+}
+
 #[component]
 fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
     let dash = expect_context::<DashCtx>();
@@ -352,9 +363,7 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
         }
     };
     let n_cells = Memo::new(move |_| row.with(|r| r.cells.len()));
-    let explained = Memo::new(move |_| {
-        row.with(|r| !r.amounts_runs.is_empty() && r.cells.iter().all(|c| c.key.is_empty()))
-    });
+    let explained = Memo::new(move |_| row.with(blank_cells));
     let empty_words = Memo::new(move |_| row.with(|r| empty_cell_words(&r.status)));
     let email = Memo::new(move |_| row.with(|r| r.email.clone()));
     let meta = Memo::new(move |_| row.with(|r| r.meta.clone()));
@@ -670,6 +679,30 @@ mod tests {
         assert_eq!(empty_cell_words("Sign-in needed"), "Unavailable");
         assert_eq!(empty_cell_words("Sign-in needed on Mac"), "Unavailable");
         assert_eq!(empty_cell_words(""), "Unavailable");
+    }
+
+    #[test]
+    fn a_no_quota_row_leaves_its_keyless_cells_blank_without_a_sentence() {
+        let row = |status: &str| RowView {
+            status: status.into(),
+            cells: vec![aac_api::home::MeterView::default(); 4],
+            ..RowView::default()
+        };
+        assert!(blank_cells(&row("No quota")));
+        assert!(blank_cells(&row("Saved login · No quota")));
+        assert!(blank_cells(&row("Selected · No quota")));
+        for status in [
+            "Refresh failed",
+            "Sign-in needed",
+            "Unavailable",
+            "Live",
+            "",
+        ] {
+            assert!(!blank_cells(&row(status)), "{status}");
+        }
+        let mut keyed = row("No quota");
+        keyed.cells[0].key = "antigravity:profile:a|cli-gemini-5h".into();
+        assert!(!blank_cells(&keyed));
     }
 
     #[test]
