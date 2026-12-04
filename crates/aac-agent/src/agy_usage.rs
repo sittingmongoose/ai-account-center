@@ -807,7 +807,9 @@ fn read_pipe(
                 Ok(n) => {
                     let take = n.min((limit + 1).saturating_sub(buf.len()));
                     buf.extend_from_slice(&chunk[..take]);
-                    if buf.len() > limit && let Some(flag) = &oversized {
+                    if buf.len() > limit
+                        && let Some(flag) = &oversized
+                    {
                         flag.store(true, Ordering::Relaxed);
                         break;
                     }
