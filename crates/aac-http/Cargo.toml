@@ -83,6 +83,7 @@ tempfile.workspace = true
 rusqlite = { version = "0.37", features = ["serialize"] }
 
 [dev-dependencies]
+aac-usage = { path = "../../native/aac-usage", features = ["test-seams"] }
 aac-renewal = { workspace = true, features = ["parity-fixtures"] }
 tokio-tungstenite = "0.29"
 

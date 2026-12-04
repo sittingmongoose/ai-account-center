@@ -100,6 +100,44 @@ fn header_id<R: Read>(reader: R) -> SessionPeek {
 }
 
 pub fn session_id_of(path: &Path) -> SessionPeek {
+    let peek = peek_session_header(path);
+    #[cfg(feature = "test-seams")]
+    seam::peeked(path);
+    peek
+}
+
+#[cfg(feature = "test-seams")]
+pub mod seam {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    type AfterPeek = Box<dyn FnOnce() + Send>;
+
+    static AFTER_PEEK: Mutex<Vec<(PathBuf, AfterPeek)>> = Mutex::new(Vec::new());
+
+    pub fn after_next_peek(path: &Path, action: impl FnOnce() + Send + 'static) {
+        AFTER_PEEK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((path.to_path_buf(), Box::new(action)));
+    }
+
+    pub(super) fn peeked(path: &Path) {
+        let due = {
+            let mut waiting = AFTER_PEEK.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(index) = waiting
+                .iter()
+                .position(|(at, _)| at.file_name() == path.file_name())
+            else {
+                return;
+            };
+            waiting.remove(index).1
+        };
+        due();
+    }
+}
+
+fn peek_session_header(path: &Path) -> SessionPeek {
     let Ok(file) = fsx::open_regular(path) else {
         return SessionPeek::Unreadable;
     };

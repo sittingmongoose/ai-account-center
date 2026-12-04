@@ -6220,4 +6220,275 @@ mod tests {
             "a cut pass must not replace a saved session with a shorter copy"
         );
     }
+
+    fn r77_write_rollout(path: &std::path::Path, id: &str) {
+        std::fs::create_dir_all(path.parent().expect("rollout parent")).expect("rollout folder");
+        let body = [
+            json!({"type":"session_meta","payload":{"id":id,"model_provider":"openai"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}),
+            json!({"timestamp":"2026-11-20T20:00:00Z","type":"event_msg","payload":{
+                "type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":1}}
+            }}),
+        ]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+        std::fs::write(path, body).expect("write rollout");
+    }
+
+    fn r77_merge(store: &Engine, answer: &Value, complete: bool) {
+        let mut checkpoint = Checkpoint::load(store, "fixture").expect("load checkpoint");
+        checkpoint
+            .change(store, "fixture", 0, None, |change| {
+                let mut cache = change.tool("codex")?;
+                change.apply(
+                    "codex",
+                    &mut cache,
+                    &mut Answer::from_value(answer),
+                    complete,
+                )?;
+                change.put("codex", cache)?;
+                Ok(((), true))
+            })
+            .expect("merge scan answer")
+            .saved
+            .expect("checkpoint saved")
+            .expect("checkpoint write");
+    }
+
+    fn r77_scan(home: &std::path::Path, prints: Value, cap: usize) -> (Vec<u8>, Value) {
+        let ccs = home.join("ccs");
+        std::fs::create_dir_all(&ccs).expect("ccs home");
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("CCS_HOME".into(), ccs.to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let wire = json!({
+            "kinds":["codex"],"minDateMs":0,"messages":false,"cwd":false,
+            "fingerprints":{"_store":{"settledSlot":1,"settledBefore":{"codex":0}},"codex":prints}
+        });
+        let request =
+            aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("scan request");
+        let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(request, home, &env, cap);
+        let answer = serde_json::from_slice(&bytes).expect("scan answer");
+        (bytes, answer)
+    }
+
+    fn r77_write_hourly_rollout(path: &std::path::Path, id: &str, hours: u64) {
+        std::fs::create_dir_all(path.parent().expect("rollout parent")).expect("rollout folder");
+        let mut body = format!(
+            "{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":id,"model_provider":"openai"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
+        );
+        for hour in 0..hours {
+            body.push_str(&format!(
+                "{}\n",
+                json!({"timestamp":format!("2026-11-20T{hour:02}:00:00Z"),"type":"event_msg","payload":{
+                    "type":"token_count","info":{"total_token_usage":{"input_tokens":100*(hour+1),"output_tokens":1}}
+                }})
+            ));
+        }
+        std::fs::write(path, body).expect("write hourly rollout");
+    }
+
+    fn r77_put_hourly_rollout(path: &std::path::Path, id: &str, mtime: std::time::SystemTime) {
+        r77_write_hourly_rollout(path, id, 20);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open hourly rollout")
+            .set_modified(mtime)
+            .expect("mtime");
+    }
+
+    #[test]
+    fn r77_mismatch_never_acknowledges_an_unread_aggregate_continuation() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let id = "00000000-0000-4000-8000-000000000003";
+        let replacement_id = "00000000-0000-4000-8000-000000000004";
+        let key = aac_usage::read::codex::file_key_for(id);
+        let path = home.path().join(format!(
+            ".codex/sessions/2026/11/20/rollout-2026-11-20T12-00-00-{id}.jsonl"
+        ));
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_794_747_600_000);
+        r77_put_hourly_rollout(&path, id, mtime);
+        let original = std::fs::read(&path).expect("original bytes");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+
+        let full = r77_scan(home.path(), json!({}), usize::MAX).0.len();
+        let first = r77_scan(home.path(), json!({}), full / 2).1;
+        let print = &first["kinds"]["codex"]["fingerprints"][&key];
+        assert!(
+            print["readThrough"].is_u64(),
+            "fixture must page aggregate rows: {first}"
+        );
+        assert_eq!(print["readState"]["aggregatePage"], true, "{first}");
+        assert!(
+            print["changeStamp"].is_string(),
+            "the capped page saves a stamped print: {first}"
+        );
+        r77_merge(&store, &first, false);
+        let continued = checkpoint_prints(&store, "fixture", "codex");
+        assert!(continued[&key]["readThrough"].is_u64(), "{continued}");
+
+        let replaced = path.clone();
+        aac_usage::read::codex::seam::after_next_peek(&path, move || {
+            r77_put_hourly_rollout(&replaced, replacement_id, mtime);
+        });
+        let mismatch = r77_scan(home.path(), continued, usize::MAX).1;
+        assert_eq!(
+            mismatch["truncated"], true,
+            "the re-peek mismatch cuts the pass: {mismatch}"
+        );
+        r77_merge(&store, &mismatch, false);
+        let after_mismatch = checkpoint_prints(&store, "fixture", "codex");
+        let continuation_kept = after_mismatch[&key]["readThrough"].is_u64();
+
+        std::fs::write(&path, &original).expect("restore original");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open restored")
+            .set_modified(mtime)
+            .expect("mtime");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let mut prints = after_mismatch.clone();
+        for pass in 1..=4 {
+            let answer = r77_scan(home.path(), prints, usize::MAX).1;
+            let finished = answer["truncated"] == false;
+            r77_merge(&store, &answer, finished);
+            prints = checkpoint_prints(&store, "fixture", "codex");
+            if finished {
+                break;
+            }
+            assert!(pass < 4, "no complete pass after the restore: {answer}");
+        }
+        let cache = Cache::load(&store, "fixture").expect("final cache");
+        let total: u64 = cache.rows.iter().map(|row| row.tokens[0]).sum();
+        assert_eq!(
+            total,
+            20 * 100,
+            "the restored rollout must still read the rows the capped page left"
+        );
+        assert!(
+            continuation_kept,
+            "a mismatch must not acknowledge the unread continuation: {after_mismatch}"
+        );
+    }
+
+    #[test]
+    fn r77_aggregate_paging_keeps_the_stamp_invalidation() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let quiet_id = "00000000-0000-4000-8000-000000000007";
+        let old_id = "00000000-0000-4000-8000-000000000001";
+        let new_id = "00000000-0000-4000-8000-000000000002";
+        let quiet_key = aac_usage::read::codex::file_key_for(quiet_id);
+        let old_key = aac_usage::read::codex::file_key_for(old_id);
+        assert!(quiet_key < old_key, "the fixture needs the quiet key first");
+        let codex = home.path().join(".codex/sessions/2026/11/20");
+        let quiet = codex.join(format!("rollout-2026-11-20T12-00-00-{quiet_id}.jsonl"));
+        let restored = codex.join(format!("rollout-2026-11-20T12-00-01-{old_id}.jsonl"));
+        r77_write_rollout(&quiet, quiet_id);
+        r77_write_rollout(&restored, old_id);
+        let older = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_794_747_600_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&restored)
+            .expect("open restored")
+            .set_modified(older)
+            .expect("mtime");
+        std::fs::File::options()
+            .write(true)
+            .open(&quiet)
+            .expect("open quiet")
+            .set_modified(older + std::time::Duration::from_secs(2))
+            .expect("mtime");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+
+        let first = r77_scan(home.path(), json!({}), usize::MAX).1;
+        assert_eq!(first["truncated"], false, "{first}");
+        r77_merge(&store, &first, true);
+        let mut cache = Cache::load(&store, "fixture").expect("load cache");
+        r77_write_rollout(&restored, new_id);
+        std::fs::File::options()
+            .write(true)
+            .open(&restored)
+            .expect("open restored")
+            .set_modified(older)
+            .expect("mtime");
+        let stamp = aac_usage::fsx::identity_and_change_stamp(
+            &restored,
+            &std::fs::metadata(&restored).expect("restored metadata"),
+        )
+        .expect("change stamp")
+        .1;
+        let raw = serde_json::value::RawValue::from_string(json!(stamp.to_string()).to_string())
+            .expect("raw stamp");
+        let print = cache
+            .fingerprints
+            .0
+            .get_mut("codex")
+            .expect("codex prints")
+            .0
+            .get_mut(old_key.as_str())
+            .expect("old print");
+        *print = print.with("changeStamp", &raw);
+        cache.save(&store, "fixture").expect("save coarse stamp");
+        let coarse = checkpoint_prints(&store, "fixture", "codex");
+
+        let full = r77_scan(home.path(), coarse.clone(), usize::MAX);
+        assert_eq!(
+            full.1["truncated"], true,
+            "the mismatch must cut the scan: {}",
+            full.1
+        );
+        assert_eq!(
+            full.1["kinds"]["codex"]["fingerprints"]
+                .as_object()
+                .map_or(0, Map::len),
+            2,
+            "the uncapped page carries both prints: {}",
+            full.1
+        );
+        let cap = full.0.len() - 1;
+        let capped = r77_scan(home.path(), coarse, cap).1;
+        let prints = capped["kinds"]["codex"]["fingerprints"]
+            .as_object()
+            .expect("capped prints");
+        assert_eq!(
+            prints.len(),
+            1,
+            "the cap must fit exactly one print: {capped}"
+        );
+        assert!(
+            prints.contains_key(&old_key),
+            "the stamp removal lost to the quiet print at cap {cap}: {capped}"
+        );
+        assert!(prints[&old_key].get("changeStamp").is_none(), "{capped}");
+        r77_merge(&store, &capped, false);
+        let merged = checkpoint_prints(&store, "fixture", "codex");
+        assert!(
+            merged[&old_key].get("changeStamp").is_none(),
+            "the dashboard kept the stamped print: {merged}"
+        );
+
+        let recovered = r77_scan(home.path(), merged, usize::MAX).1;
+        assert_eq!(
+            recovered["truncated"], false,
+            "the next scan must finish: {recovered}"
+        );
+        r77_merge(&store, &recovered, true);
+        let new_key = aac_usage::read::codex::file_key_for(new_id);
+        let finished = checkpoint_prints(&store, "fixture", "codex");
+        assert!(
+            finished.get(&new_key).is_some(),
+            "the restored rollout is saved under its own session: {finished}"
+        );
+    }
 }
