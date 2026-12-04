@@ -97,18 +97,57 @@ fn cli(path: &Path) -> Option<String> {
     auth.get("accessToken")?.as_str().map(str::to_owned)
 }
 
-pub(super) fn load(test_root: Option<&Path>, now: i64) -> Result<Option<Session>, ()> {
-    let (desktop_path, cli_path) = match test_root {
-        Some(root) => (Some(desktop_file(root)), Some(root.join("auth.json"))),
-        None => paths(),
+fn grok_file(grok_home: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    grok_home
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".grok")))
+        .map(|root| root.join("auth.json"))
+}
+
+fn grok_session(path: &Path) -> Option<String> {
+    let Read::Bytes(bytes, _) = aac_files::read::read(path, &ReadPolicy::capped(MAX_AUTH)) else {
+        return None;
     };
-    let tokens = [
+    let auth: Value = serde_json::from_slice(&bytes).ok()?;
+    auth.get("cursor::session")?.get("key")?.as_str().map(str::to_owned)
+}
+
+fn owner(token: &str) -> Option<(String, Option<String>)> {
+    let payload = util::base64url_decode(token.split('.').nth(1)?)?;
+    let claims: Value = serde_json::from_slice(&payload).ok()?;
+    let subject = claims.get("sub")?.as_str().filter(|s| !s.is_empty())?.to_owned();
+    Some((subject, claims.get("iss").and_then(Value::as_str).map(str::to_owned)))
+}
+
+pub(super) fn load(test_root: Option<&Path>, now: i64) -> Result<Option<Session>, ()> {
+    let (desktop_path, cli_path, grok_path) = match test_root {
+        Some(root) => (
+            Some(desktop_file(root)),
+            Some(root.join("auth.json")),
+            Some(root.join(".grok").join("auth.json")),
+        ),
+        None => {
+            let (desktop_path, cli_path) = paths();
+            (
+                desktop_path,
+                cli_path,
+                grok_file(env::var_os("GROK_HOME"), env::home_dir()),
+            )
+        }
+    };
+    let cursor = [
         desktop_path.as_deref().and_then(desktop),
         cli_path.as_deref().and_then(cli),
     ];
+    let grok = grok_path.as_deref().and_then(grok_session).filter(|token| {
+        let signed_in = owner(token);
+        signed_in.is_some() && cursor.iter().flatten().any(|known| owner(known) == signed_in)
+    });
     let mut expired_or_invalid = false;
-    let latest = tokens
+    let latest = cursor
         .into_iter()
+        .chain([grok])
         .flatten()
         .filter_map(|token| {
             let session = Session::from_token(&token).filter(|session| session.expires > now / 1000);
@@ -119,5 +158,164 @@ pub(super) fn load(test_root: Option<&Path>, now: i64) -> Result<Option<Session>
     match latest {
         None if expired_or_invalid => Err(()),
         value => Ok(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    const NOW: i64 = 1_794_067_200_000;
+    const PAST: i64 = NOW / 1000 - 3_600;
+    const SOON: i64 = NOW / 1000 + 3 * 86_400;
+    const LATER: i64 = NOW / 1000 + 60 * 86_400;
+    const ISSUER: &str = "https://issuer.example.invalid";
+
+    fn token(sub: &str, iss: &str, exp: i64) -> String {
+        let claims = json!({"sub": sub, "iss": iss, "exp": exp, "type": "session"}).to_string();
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut payload = String::new();
+        for chunk in claims.as_bytes().chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+            for i in 0..chunk.len() + 1 {
+                payload.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            }
+        }
+        format!("e30.{payload}.synthetic_signature")
+    }
+
+    fn cli_signin(root: &Path, token: &str) {
+        fs::write(root.join("auth.json"), json!({"accessToken": token}).to_string()).unwrap();
+    }
+
+    fn grok_signin(root: &Path, token: &str) {
+        fs::create_dir_all(root.join(".grok")).unwrap();
+        let file = json!({"cursor::session": {"key": token, "refresh_token": "synthetic", "auth_mode": "synthetic"}});
+        fs::write(root.join(".grok/auth.json"), file.to_string()).unwrap();
+    }
+
+    fn expiry(root: &Path) -> Result<Option<(String, i64)>, ()> {
+        load(Some(root), NOW).map(|found| found.map(|session| (session.account, session.expires)))
+    }
+
+    #[test]
+    fn an_expired_cli_token_reads_on_through_the_grok_build_session_of_the_same_user() {
+        let root = tempfile::tempdir().unwrap();
+        cli_signin(root.path(), &token("auth0|user_A", ISSUER, PAST));
+        let fresh = token("auth0|user_A", ISSUER, LATER);
+        grok_signin(root.path(), &fresh);
+        assert_eq!(
+            expiry(root.path()),
+            Ok(Some((api::account_hash(&fresh).unwrap(), LATER)))
+        );
+    }
+
+    #[test]
+    fn the_later_of_a_live_cli_token_and_a_live_grok_session_is_used() {
+        let root = tempfile::tempdir().unwrap();
+        cli_signin(root.path(), &token("auth0|user_A", ISSUER, SOON));
+        grok_signin(root.path(), &token("auth0|user_A", ISSUER, LATER));
+        assert_eq!(expiry(root.path()).unwrap().unwrap().1, LATER);
+    }
+
+    #[test]
+    fn a_grok_session_for_another_user_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        cli_signin(root.path(), &token("auth0|user_A", ISSUER, PAST));
+        grok_signin(root.path(), &token("auth0|user_B", ISSUER, LATER));
+        assert_eq!(expiry(root.path()), Err(()));
+        cli_signin(root.path(), &token("auth0|user_A", ISSUER, SOON));
+        assert_eq!(expiry(root.path()).unwrap().unwrap().1, SOON);
+    }
+
+    #[test]
+    fn a_grok_session_from_another_issuer_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        cli_signin(root.path(), &token("auth0|user_A", ISSUER, PAST));
+        grok_signin(
+            root.path(),
+            &token("auth0|user_A", "https://other.example.invalid", LATER),
+        );
+        assert_eq!(expiry(root.path()), Err(()));
+    }
+
+    #[test]
+    fn a_grok_session_with_no_cursor_sign_in_to_match_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        grok_signin(root.path(), &token("auth0|user_A", ISSUER, LATER));
+        assert_eq!(expiry(root.path()), Ok(None));
+    }
+
+    #[test]
+    fn both_expired_is_needs_sign_in() {
+        let root = tempfile::tempdir().unwrap();
+        cli_signin(root.path(), &token("auth0|user_A", ISSUER, PAST));
+        grok_signin(root.path(), &token("auth0|user_A", ISSUER, PAST - 60));
+        assert_eq!(expiry(root.path()), Err(()));
+    }
+
+    #[test]
+    fn an_unreadable_or_foreign_grok_file_is_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let live = token("auth0|user_A", ISSUER, SOON);
+        cli_signin(root.path(), &live);
+        fs::create_dir_all(root.path().join(".grok")).unwrap();
+        for body in [
+            "not json",
+            "{}",
+            "{\"cursor::session\": {\"key\": 7}}",
+            "{\"cursor::session\": {\"key\": \"a.b\"}}",
+        ] {
+            fs::write(root.path().join(".grok/auth.json"), body).unwrap();
+            assert_eq!(
+                expiry(root.path()),
+                Ok(Some((api::account_hash(&live).unwrap(), SOON))),
+                "{body}"
+            );
+        }
+        fs::remove_file(root.path().join(".grok/auth.json")).unwrap();
+        fs::create_dir(root.path().join(".grok/auth.json")).unwrap();
+        assert_eq!(expiry(root.path()).unwrap().unwrap().1, SOON);
+    }
+
+    #[test]
+    fn the_grok_build_file_is_under_grok_home_or_the_home_folder() {
+        let home = std::env::temp_dir().join("home-u");
+        let grok_home = std::env::temp_dir().join("grok-home");
+        assert_eq!(
+            grok_file(Some(grok_home.clone().into_os_string()), Some(home.clone())),
+            Some(grok_home.join("auth.json"))
+        );
+        assert_eq!(
+            grok_file(Some("relative/grok".into()), Some(home.clone())),
+            Some(home.join(".grok").join("auth.json"))
+        );
+        assert_eq!(
+            grok_file(Some("".into()), Some(home.clone())),
+            Some(home.join(".grok").join("auth.json"))
+        );
+        assert_eq!(
+            grok_file(None, Some(home.clone())),
+            Some(home.join(".grok").join("auth.json"))
+        );
+        assert_eq!(grok_file(None, None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_grok_home_and_the_user_profile_folder_are_used() {
+        assert_eq!(
+            grok_file(Some(r"D:\grok".into()), Some(PathBuf::from(r"C:\Users\u"))),
+            Some(PathBuf::from(r"D:\grok\auth.json"))
+        );
+        assert_eq!(
+            grok_file(None, Some(PathBuf::from(r"C:\Users\u"))),
+            Some(PathBuf::from(r"C:\Users\u\.grok\auth.json"))
+        );
     }
 }
