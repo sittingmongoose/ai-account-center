@@ -122,6 +122,8 @@ struct Claim {
     lost: AtomicBool,
     releasing: Mutex<()>,
     lost_signal: Mutex<Option<LostSignal>>,
+    #[cfg(test)]
+    release_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl SessionOwner {
@@ -135,6 +137,14 @@ impl SessionOwner {
     }
 
     fn take_with(root: &Path, patience: Patience) -> Result<Self, Failure> {
+        Self::take_with_heartbeat(root, patience, HEARTBEAT)
+    }
+
+    fn take_with_heartbeat(
+        root: &Path,
+        patience: Patience,
+        heartbeat: Duration,
+    ) -> Result<Self, Failure> {
         let path = root.join(SESSION_OWNER);
         let parent = path.parent().ok_or_else(busy)?;
         #[cfg(unix)]
@@ -184,7 +194,7 @@ impl SessionOwner {
             let Some((held, metadata)) = Self::read_claim(root, &path)? else {
                 pending.as_file().set_modified(SystemTime::now())?;
                 let file = pending.persist_noclobber(&path).map_err(|_| busy())?;
-                return Self::start(published, file);
+                return Self::start(published, file, heartbeat);
             };
             match Self::verdict(&held, &identity) {
                 Verdict::Dead => break held,
@@ -225,7 +235,7 @@ impl SessionOwner {
         }
         pending.as_file().set_modified(SystemTime::now())?;
         let file = pending.persist(&path).map_err(|_| busy())?;
-        Self::start(published, file)
+        Self::start(published, file, heartbeat)
     }
 
     /// A handle that releases this claim from a thread that cannot reach the auth runtime.
@@ -233,7 +243,7 @@ impl SessionOwner {
         ClaimRelease(Arc::clone(&self.claim))
     }
 
-    fn start(published: Published<'_>, file: File) -> Result<Self, Failure> {
+    fn start(published: Published<'_>, file: File, heartbeat: Duration) -> Result<Self, Failure> {
         live_tokens().insert(published.token.clone());
         let claim = Arc::new(Claim {
             root: published.root.to_owned(),
@@ -244,13 +254,15 @@ impl SessionOwner {
             lost: AtomicBool::new(false),
             releasing: Mutex::new(()),
             lost_signal: Mutex::new(None),
+            #[cfg(test)]
+            release_probe: Mutex::new(None),
         });
         let (stop, stopped) = mpsc::channel();
         let beat = Arc::clone(&claim);
         let heartbeat = thread::Builder::new()
             .name("aac-session-owner".into())
             .spawn(move || {
-                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(HEARTBEAT) {
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(heartbeat) {
                     if beat.refresh(&file).is_err() {
                         break;
                     }
@@ -387,10 +399,19 @@ impl Claim {
         if fs2::FileExt::lock_exclusive(&lease).is_err() {
             return;
         }
+        self.lost.store(true, Ordering::Release);
         if self.still_ours().is_some() {
             let _ = fs::remove_file(&self.path);
         }
-        self.lost.store(true, Ordering::Release);
+        #[cfg(test)]
+        if let Some(probe) = self
+            .release_probe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            probe();
+        }
     }
 
     fn refresh(&self, file: &File) -> Result<(), Failure> {
@@ -1017,6 +1038,59 @@ mod tests {
         owner.verify().expect("the reclaimed claim is ours");
         drop(owner);
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_release_with_a_live_heartbeat_never_reports_the_claim_lost() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner =
+            SessionOwner::take_with_heartbeat(root.path(), BRIEF, Duration::from_millis(10))
+                .expect("claim taken");
+        let (lost, signalled) = mpsc::channel();
+        owner.release_handle().on_lost(move || {
+            let _ = lost.send(());
+        });
+        let (removed, remove_seen) = mpsc::channel();
+        let (resume, wait_resume) = mpsc::channel();
+        *owner
+            .claim
+            .release_probe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+            let _ = removed.send(());
+            let _ = wait_resume.recv();
+        }));
+        let release = owner.release_handle();
+        let releasing = thread::spawn(move || release.release());
+        remove_seen
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the release reached the claim removal window");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while owner
+            .heartbeat
+            .as_ref()
+            .is_some_and(|heartbeat| !heartbeat.is_finished())
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            owner
+                .heartbeat
+                .as_ref()
+                .is_some_and(JoinHandle::is_finished),
+            "the live heartbeat did not observe the removed claim"
+        );
+        let _ = resume.send(());
+        releasing.join().expect("release thread");
+        assert!(!marker.exists(), "the released claim is removed");
+        assert!(
+            signalled.try_recv().is_err(),
+            "a clean release reported the claim as lost"
+        );
+        drop(owner);
     }
 
     #[test]
