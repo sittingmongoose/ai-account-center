@@ -28,6 +28,7 @@ const CACHED_MESSAGE: &str = "Showing the last successful Antigravity usage read
 const LAST_SAVED_MESSAGE: &str =
     "Live Antigravity usage is temporarily unavailable; showing the last saved sample.";
 const OLDER_SAMPLE_MESSAGE: &str = "The latest read returned an older sample; showing the last successful Antigravity usage reading.";
+const MAX_REASON_CHARS: usize = 200;
 
 #[derive(Clone, Debug)]
 struct Profile {
@@ -94,6 +95,14 @@ fn text(value: Option<&Value>) -> Option<String> {
     value.and_then(Value::as_str).map(str::to_owned)
 }
 
+fn reason_word(value: Option<&Value>) -> Option<String> {
+    let word = value.and_then(Value::as_str)?.trim();
+    (!word.is_empty()
+        && word.chars().count() <= MAX_REASON_CHARS
+        && !word.chars().any(|c| c < '\u{20}' || c == '\u{7f}'))
+    .then(|| word.to_owned())
+}
+
 impl Snapshot {
     pub fn from_value(value: &Value) -> Self {
         Self {
@@ -118,7 +127,7 @@ impl Snapshot {
             source: text(value.get("source")).unwrap_or_default(),
             quota_method: text(value.get("quotaMethod"))
                 .filter(|m| m.as_str() == aac_agent::agy_usage::METHOD_AGY_USAGE),
-            message: text(value.get("message")),
+            message: reason_word(value.get("message")),
         }
     }
 
@@ -959,6 +968,48 @@ mod tests {
             let row = rows.iter().find(|row| row["id"] == id).unwrap();
             assert_eq!(row["status"], "unavailable", "{row}");
             assert_eq!(row["message"], json!(expected), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_worker_message_outside_the_display_gates_shows_the_generic_word() {
+        let cases: Value = serde_json::from_str(CASES).unwrap();
+        let (_temp, ccs) = materialize(&cases["registry"]);
+        let state = read_state(&ccs).unwrap();
+        let now = js_date("2026-10-01T17:00:00.000Z").unwrap();
+        let record = &state.profiles[0];
+        let id = format!("antigravity:profile:{}", record.id);
+        let ask = crate::antigravity_agy::ProfileAsk {
+            profile_id: &record.id,
+            email: &record.email,
+            identity_key: &record.identity_key,
+            credential_revision: &record.credential.fingerprint,
+        };
+        let reply = json!({
+            "status": "unavailable",
+            "reason": "Antigravity limits could not be read in time."
+        });
+        for hostile in [
+            Value::String("x".repeat(MAX_REASON_CHARS + 1)),
+            json!("Antigravity limits\ncould not be read."),
+            json!(""),
+            json!("   "),
+        ] {
+            let mut sample = crate::antigravity_agy::snapshot(&ask, Some(&reply), now);
+            sample["message"] = hostile.clone();
+            let mut service = QuotaService::default();
+            let mut cooldowns = Cooldowns::default();
+            let mut worker = |_: &str| -> Option<Value> { Some(sample.clone()) };
+            let read = Read {
+                ccs: &ccs,
+                state: &state,
+                live: None,
+                now,
+            };
+            let rows = service.get_accounts(&read, &mut worker, &mut cooldowns, false);
+            let row = rows.iter().find(|row| row["id"] == id).unwrap();
+            assert_eq!(row["status"], "unavailable", "{row}");
+            assert_eq!(row["message"], json!(UNAVAILABLE_MESSAGE), "{row} {hostile}");
         }
     }
 
