@@ -1883,8 +1883,8 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
         fake.scans(tables);
         let cx = context(root.path(), Platform::Ubuntu, fake);
         let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill().expect("stop the desktop stand-in");
+        child.wait().expect("reap the desktop stand-in");
         if !reopens {
             assert_eq!(
                 (value.status.as_str(), value.message_code()),
