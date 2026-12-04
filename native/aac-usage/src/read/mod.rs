@@ -2919,7 +2919,10 @@ mod tests {
             ..R76Server::default()
         };
         let cut = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
-        assert!(cut.cut && cut.tokens.is_empty(), "the cut must fall before the first turn");
+        assert!(
+            cut.cut && cut.tokens.is_empty(),
+            "the cut must fall before the first turn"
+        );
         server.line_budget = None;
         let resumed = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
         assert!(!resumed.cut);
