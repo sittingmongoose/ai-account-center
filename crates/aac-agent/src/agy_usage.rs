@@ -9,8 +9,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    Arc, mpsc,
+    Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
 use std::time::{Duration, Instant, SystemTime};
 
@@ -618,7 +619,14 @@ pub fn run_agy_usage_with_runtime_dir(
     token_bytes: &[u8],
     timeout_ms: u64,
 ) -> AgyUsageOutcome {
-    run_agy_usage_stoppable(binary, home, runtime_dir, token_bytes, timeout_ms, stop_flag())
+    run_agy_usage_stoppable(
+        binary,
+        home,
+        runtime_dir,
+        token_bytes,
+        timeout_ms,
+        stop_flag(),
+    )
 }
 
 /// Run one `agy usage` read in its own process group, stopping the whole group and removing the
