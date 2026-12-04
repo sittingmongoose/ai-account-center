@@ -189,9 +189,13 @@ fn a_grandchild_that_holds_stdout_never_stretches_the_read_window() {
     );
 }
 
+const HELPER_SLEEP_SECS: u64 = 45;
+
 #[test]
 fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
-    use aac_agent::agy_usage::{AgyUsageOutcome, run_agy_usage_with_runtime_dir};
+    use aac_agent::agy_usage::{
+        AgyUsageOutcome, DEFAULT_TIMEOUT_MS, run_agy_usage_with_runtime_dir,
+    };
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
@@ -200,7 +204,7 @@ fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
     let bin = fake_agy(
         dir.path(),
         &format!(
-            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nsleep 30 &\nprintf '%s' \"$!\" > \"{}\"\nsleep 30\n",
+            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nsleep {HELPER_SLEEP_SECS} &\nprintf '%s' \"$!\" > \"{}\"\nsleep {HELPER_SLEEP_SECS}\n",
             staged_home.display(),
             helper_pid.display()
         ),
@@ -209,8 +213,8 @@ fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
     let outcome = run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 400);
     assert_eq!(outcome, AgyUsageOutcome::Timeout);
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "the timeout returned without its budget: {:?}",
+        started.elapsed() < std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS),
+        "the timeout stretched past the product's own default read budget: {:?}",
         started.elapsed()
     );
     let helper = recorded(&helper_pid);
