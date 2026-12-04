@@ -58,11 +58,15 @@ export const tests = {
 
 	async 'home server view: switch'(t) {
 		await t.app.open({ page: 'home' });
-		const cookie = (await t.page.context().cookies(t.run.baseURL)).map((c) => `${c.name}=${c.value}`).join('; ');
-		const get = (p, headers = {}) => fetch(new URL(p, t.run.baseURL), { headers: { cookie, ...headers } });
-		const dash = await (await get('/api/accounts/dashboard')).json();
-		const home = await get('/api/views/home', { 'X-AAC-Home-Context': 'x' });
-		const answer = { views: dash.server?.views ?? null, status: home.status, body: await home.json().catch(() => null) };
+		const answer = await t.page.evaluate(async () => {
+			const get = async (p, headers = {}) => {
+				const response = await fetch(p, { headers });
+				return { status: response.status, body: await response.json().catch(() => null) };
+			};
+			const dash = await get('/api/accounts/dashboard');
+			const home = await get('/api/views/home', { 'X-AAC-Home-Context': 'x' });
+			return { views: dash.body?.server?.views ?? null, status: home.status, body: home.body };
+		});
 		if (homeOffered(t)) {
 			await t.check('on: the dashboard offers Home', JSON.stringify(answer.views) === '["home"]', JSON.stringify(answer.views));
 			await t.check('on: the route answers the data and the decline for an unreadable context', answer.status === 200 && answer.body?.schemaVersion === 1 && answer.body.view === null && typeof answer.body.decline === 'string' && answer.body.decline.length > 20, `${answer.status} ${JSON.stringify(answer.body)?.slice(0, 160)}`);

@@ -128,36 +128,59 @@ export default (ctx) => {
 					stubs = new Map();
 					homeStubs.set(t.page, stubs);
 					await t.page.addInitScript(() => { try { localStorage.setItem('aac.homeServerView', '1'); } catch {} });
-					const read = async (route, p) => {
-						if (stubs.has(p)) return stubs.get(p);
+				let disposed = false;
+				const page = t.page;
+				const gone = () => disposed || page.isClosed();
+				const letGo = (err) => {
+					disposed ||= /has been (?:disposed|closed)/.test(String(err?.message));
+					return gone();
+				};
+				const read = async (route, p) => {
+					if (stubs.has(p)) return stubs.get(p);
+					try {
 						const answer = await route.fetch({ url: new URL(p, new URL(route.request().url())).href });
-						return answer.ok() ? answer.json() : null;
+						return answer.ok() ? await answer.json() : null;
+					} catch (err) {
+						if (letGo(err)) return null;
+						throw err;
+					}
+				};
+				const serve = async (route, answer) => {
+					if (gone()) return;
+					try {
+						await route.fulfill(answer);
+					} catch (err) {
+						if (!letGo(err)) throw err;
+					}
+				};
+				await t.page.route((u) => new URL(u).pathname === '/api/views/home', async (route) => {
+					const request = route.request();
+					const url = new URL(request.url());
+					const input = {
+						dashboard: await read(route, '/api/accounts/dashboard'),
+						profiles: (await read(route, '/api/claude/desktop-profiles'))?.profiles ?? null,
+						antigravity: await read(route, '/api/antigravity/profiles'),
+						contextHeader: request.headers()['x-aac-home-context'],
+						platform: url.searchParams.get('platform') ?? 'mac',
 					};
-					await t.page.route((u) => new URL(u).pathname === '/api/views/home', async (route) => {
-						const request = route.request();
-						const url = new URL(request.url());
-						const json = await builder.reply({
-							dashboard: await read(route, '/api/accounts/dashboard'),
-							profiles: (await read(route, '/api/claude/desktop-profiles'))?.profiles ?? null,
-							antigravity: await read(route, '/api/antigravity/profiles'),
-							contextHeader: request.headers()['x-aac-home-context'],
-							platform: url.searchParams.get('platform') ?? 'mac',
-						});
-						await route.fulfill({ json });
-					});
-					await t.page.route((u) => new URL(u).pathname === '/api/views/details', async (route) => {
-						const request = route.request();
-						const url = new URL(request.url());
-						const view = await builder.details({
-							id: url.searchParams.get('id') ?? '',
-							dashboard: await read(route, '/api/accounts/dashboard'),
-							profiles: (await read(route, '/api/claude/desktop-profiles'))?.profiles ?? null,
-							antigravity: await read(route, '/api/antigravity/profiles'),
-							contextHeader: request.headers()['x-aac-home-context'],
-							platform: url.searchParams.get('platform') ?? 'mac',
-						});
-						await route.fulfill(view ? { json: view } : { status: 404, json: { error: 'No account view is available.' } });
-					});
+					if (gone()) return;
+					await serve(route, { json: await builder.reply(input) });
+				});
+				await t.page.route((u) => new URL(u).pathname === '/api/views/details', async (route) => {
+					const request = route.request();
+					const url = new URL(request.url());
+					const input = {
+						id: url.searchParams.get('id') ?? '',
+						dashboard: await read(route, '/api/accounts/dashboard'),
+						profiles: (await read(route, '/api/claude/desktop-profiles'))?.profiles ?? null,
+						antigravity: await read(route, '/api/antigravity/profiles'),
+						contextHeader: request.headers()['x-aac-home-context'],
+						platform: url.searchParams.get('platform') ?? 'mac',
+					};
+					if (gone()) return;
+					const view = await builder.details(input);
+					await serve(route, view ? { json: view } : { status: 404, json: { error: 'No account view is available.' } });
+				});
 				}
 				const offered = apiPath === '/api/accounts/dashboard' ? builder.offered(json) : json;
 				stubs.set(apiPath, offered);

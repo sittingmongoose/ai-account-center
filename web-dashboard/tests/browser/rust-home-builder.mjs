@@ -13,8 +13,17 @@ export function analyticsRequestContext(request) {
 	return decodeURIComponent(request.headers()['x-aac-analytics-context'] ?? '');
 }
 
+const SOCKET_PATH_LIMIT = 100;
+const SOCKET_TAIL = path.join('aacr-XXXXXX', 'run', `aac-http-${'f'.repeat(24)}`, 'http.sock');
+const SOCKET_ROOTS = [os.tmpdir(), '/tmp'];
+
+const builderRoot = () => {
+	const base = SOCKET_ROOTS.find((dir) => fs.existsSync(dir) && Buffer.byteLength(path.join(dir, SOCKET_TAIL)) <= SOCKET_PATH_LIMIT);
+	return fs.realpathSync(fs.mkdtempSync(path.join(base ?? os.tmpdir(), 'aacr-')));
+};
+
 export async function startRustBuilder(binary, _repo) {
-	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aacr-')));
+	const root = builderRoot();
 	const bootId = randomBytes(12).toString('hex');
 	const secret = randomBytes(32).toString('hex');
 	const run = path.join(root, 'run');

@@ -34,6 +34,7 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 - **Build needed.** The kit runs the shipped native launcher in `dist/native`. Run `bun run build` on a Rust build host (Nas1 or the 1070ti; Rust never builds on the VM), or copy a built `dist/` from one. That includes the native reader modules: without `dist/native/aac-status.<platform>-<arch>.node` (`bun run status:build`) the dashboard refuses every Status card, and without `dist/native/aac-store.<platform>-<arch>.node` (`bun run store:build`) it cannot read answer history; the kit warns when either is missing.
 - **Compressed twins (kit-dist-stale-compressed).** `bun run build` precompresses the larger `dist/ui` files into byte-identical `.br`/`.gz` twins recorded in `ui-build-manifest.json`; the native server serves a twin only after verifying its size and SHA-256 and falls back to the original otherwise, so it never serves a stale twin. Editing a file under `dist/ui` by hand still needs a rebuild: the twin is generated state, not the source. After editing `dist/ui`, run `bun run build` on the build host again — or delete the stale `.br`/`.gz` twins — before the kit run, or the check sees the old bytes.
 - **Isolated home.** The server starts with `CCS_HOME` and every home-like variable pointing at a temporary folder: `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, the XDG folders, `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Some collectors read the real home, so with only `CCS_HOME` set, real account emails and usage appear. Never point `home=` at a real home.
+- **The builder's socket.** The kit's fixture builder runs its own `aac-http` on a Unix socket under a private temporary folder. When that address would pass 100 bytes (the default macOS `/var/folders` temp folder does), the folder is made under `/tmp` instead, so a Mac run needs no short `TMPDIR`.
 - **Real sign-in.** `t.app.signIn()` goes through the real loopback setup (`POST /api/auth/setup`), or logs in once setup has happened. It runs as a `fetch` inside the page, so the session cookie lands in that page's jar.
 - **Pages.** `t.app.open({ page })` opens `/app/<page>?e2e` and waits for the frame (or, with `signIn: false`, the sign-in page). With `?e2e` the controllers keep their last views and toasts on `window` (`__aacLastAccounts`, `__aacLastAnalytics`, `__aacToasts`) and controls carry `data-probe` names; checks judge the DOM, so `t.audit` checks every control itself.
 
@@ -50,6 +51,8 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 | `checks/refresh-button.check.mjs` | The header's Refresh on desktop (mouse) and phone (touch): `.pressed` from the pointer's down to its up; while its refresh runs the icon turns, aria-busy, "Refreshing", one read for two presses; it stops when Status' read or the dashboard controller's answers (at least ~600 ms); reduced motion pulses; light and dark crops. |
 
 The other files cover Home, Accounts & Settings, Analytics, Status, the Scoreboard, sign-in, overlays, reset claims and the pages together; each says what it asserts at its top.
+
+`checks/reset-claims.check.mjs` asserts an exact age by the fixture's own timestamp: it freezes the page's clock once the page is open and expects the served words for that stamp (`2h 29m ago`; served Details always print the minutes), so the stamp may predate the check by a whole kit run.
 
 **Loading and live updates.** `checks/splash.check.mjs` samples every frame from the navigation's start: signed in,
 the sign-in form never appears before the app (desktop, and a phone in standalone display mode); signed out, the
@@ -106,7 +109,11 @@ platform })` and answers `GET /api/views/home` with it; the inventory envelope i
 composer proves (`{ schemaVersion: 1, hostId, profiles }`), and Home's refresh reads only that route.
 `checks/home-server-view.check.mjs` covers the offer, the real front door, fixture Home on desktop and phone,
 and recovery from a server refusal. `checks/claude-signins.check.mjs` checks a 202 Open through completion and
-the resulting progress in served Details. The device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` and
+the resulting progress in served Details.
+The home stub lets a request go when its page or context closes mid-read: a fetch or fulfill on the closed target is
+caught, nothing is built for it and no rejection reaches the run. `checks/home-server-view.check.mjs` parks a read,
+closes the context and checks that the next page is still served. A check makes its own HTTP reads inside the page: a
+Node `fetch` in a test leaves keep-alive timers that write the test's `tests.jsonl` record as failed. The device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` and
 serves `/__d7/home-spec`, which runs the committed Home cases with the device's format probe.
 
 `--set rustHomeFed=1` is a deprecated alias (the switch is on by default). Use `--set cut=1` for the native shipping

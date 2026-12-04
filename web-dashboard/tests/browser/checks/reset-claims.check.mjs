@@ -210,6 +210,10 @@ const tableRows = (t) => t.page.evaluate(() => [...document.querySelectorAll('.d
 	probe: tr.dataset.probe, spent: tr.classList.contains('spent'), text: tr.innerText.replace(/\s+/g, ' ').trim(), button: !!tr.querySelector('[data-probe="reset-use"]'),
 })));
 const PARTIAL = 'Reset confirmed from the limits AAC could check. No comparable reading for Fable included usage.';
+const sampleAge = (t, sampledAt) => t.page.evaluate((ms) => {
+	const minutes = Math.floor((Date.now() - ms) / 60_000);
+	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
+}, Date.parse(sampledAt));
 
 export const tests = {
 	async 'resets: stale Claude, stale Codex and local Z.ai grants are last reported with the reading time, never ready'(t) {
@@ -271,6 +275,7 @@ export const tests = {
 			}),
 		});
 		await open(t, server);
+		await t.page.clock.setFixedTime(new Date());
 		await openDetails(t, 'claude:one');
 		const section = '.details [data-probe="resets"]';
 		await t.until('the Grants group says resets cannot be used from here',
@@ -282,7 +287,7 @@ export const tests = {
 		}), section);
 		await t.check('the reading is the newer live sample', /\d:\d\d.*, (just now|\dm ago)$/.test(seen.reading), seen.reading);
 		await t.check('the Grants head is not the quota reading time', seen.head !== `Last reported ${seen.reading}`, JSON.stringify(seen));
-		await t.check('the Grants head carries the grants\' own two-hour-old sample', /^Last reported .*\d:\d\d.*, 2h(?: [0-2]m)? ago$/.test(seen.head), seen.head);
+		await t.check('the Grants head carries the grants\' own two-hour-old sample', seen.head.endsWith(`, ${await sampleAge(t, sampledAt)}`), `${seen.head}; the sample was taken ${sampledAt}`);
 		await t.equal('one shared grant sample needs no row times', seen.rowTimes, 0);
 		await t.shot('grants-retained-sample', 'Retained Claude grants dated by their own two-hour-old sample under a live quota reading. Synthetic data only.');
 	},
@@ -300,11 +305,12 @@ export const tests = {
 		for (const [label, server, id, probe] of [['the retained Claude grants', claude.server, 'claude:one', 'resets'], ['the cached remote Z.ai reading', zai.server, 'zai:z1', 'details-reading']]) {
 			await t.step(label, async () => {
 				await open(t, server);
+				await t.page.clock.setFixedTime(new Date());
 				await openDetails(t, id);
 				const cap = `.details [data-probe="${probe}"] .fg-cap .end`;
 				await t.page.waitForFunction((sel) => /ago$/.test(document.querySelector(sel)?.textContent ?? ''), cap, { timeout: 10000 });
 				const text = await t.page.evaluate((sel) => document.querySelector(sel)?.textContent.trim() ?? '', cap);
-				await t.check(`${label}: the page dates the sample by its own stamp`, /\d:\d\d.*, 2h(?: [0-2]m)? ago$/.test(text), text);
+				await t.check(`${label}: the page dates the sample by its own stamp`, text.endsWith(`, ${await sampleAge(t, sampledAt)}`), `${text}; the sample was taken ${sampledAt}`);
 			});
 		}
 	},
@@ -582,12 +588,13 @@ export const tests = {
 			const sampledAt = at(-120);
 			const { server } = resetServer({ zaiAccount: (a) => ({ ...a, sampledAt, fetchedAt: at(-1) }) });
 			await open(t, server);
+			await t.page.clock.setFixedTime(new Date());
 			await openDetails(t, 'zai:z1');
 			await t.page.waitForSelector(`${section} a[href^="https://z.ai/"]`);
 			await t.until('cached: the inventory answered', () => /Check them in Z\.ai/.test(document.querySelector('.details [data-probe="resets"] .fg-sum')?.textContent ?? ''), null, { timeout: 10000 });
 			const seen = await seenZai();
 			await t.check('cached: the reading is cached', /Cached/.test(seen.state), seen.state);
-			await t.check('cached: the reading carries its two-hour-old sample', /\d:\d\d.*2h(?: [0-2]m)? ago$/.test(seen.reading), seen.reading);
+			await t.check('cached: the reading carries its two-hour-old sample', seen.reading.endsWith(`, ${await sampleAge(t, sampledAt)}`), `${seen.reading}; the sample was taken ${sampledAt}`);
 			await t.equal('cached: the head dates the cards by the reading', seen.head, `Last reported ${seen.reading}`);
 			await t.equal('cached: the summary counts what was last reported', seen.lead, '2 reset cards left when last reported.');
 			await t.check('cached: the summary still points to Z.ai', seen.sum.endsWith("Check them in Z.ai; AAC lists them but can't use them from here."), seen.sum);
