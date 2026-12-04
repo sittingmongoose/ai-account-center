@@ -686,3 +686,39 @@ mod watched_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod renewal_switch_tests {
+    use super::*;
+
+    #[test]
+    fn a_renewal_switched_off_reads_as_off_on_purpose_in_the_snapshot_markdown() {
+        let now = 1_792_065_600_000;
+        let snapshot = json!({
+            "version": 1, "generatedAt": "2026-10-15T06:00:00.000Z", "refreshSeconds": 60,
+            "staleAfterSeconds": 300, "accounts": [],
+            "signInRenewal": {
+                "runner": "ubuntu", "generatedAt": "2026-10-15T06:00:00.000Z", "stale": true,
+                "enabled": false, "needsYou": []
+            },
+            "signIn": [{
+                "name": "default", "provider": "claude", "machine": "ubuntu", "platform": "ubuntu",
+                "state": "ok", "fixCommand": "", "loggedOutAt": "2027-11-29T00:00:00Z",
+                "staticToken": "sha256:b5d781900a1859d1", "account": "runner", "renewedBy": "none"
+            }]
+        });
+        let text = render_snapshot_markdown(&snapshot, now);
+        assert!(
+            text.contains(
+                "**Claude sign-in renewal is turned off on purpose (enabled: false in its settings).**"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("renewals are not happening"), "{text}");
+        let mut on = snapshot.clone();
+        on["signInRenewal"]["enabled"] = json!(true);
+        let text = render_snapshot_markdown(&on, now);
+        assert!(text.contains("renewals are not happening"), "{text}");
+        assert!(!text.contains("turned off on purpose"), "{text}");
+    }
+}

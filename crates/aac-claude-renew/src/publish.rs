@@ -296,6 +296,24 @@ mod tests {
         assert_eq!(back, doc);
     }
     #[test]
+    fn the_published_document_carries_the_switch() {
+        let mut cfg = Config::parse(
+            r#"{"hosts":[{"name":"mac","os":"mac","ssh":"m"}],"publishDir":"/snapshot"}"#,
+        )
+        .expect("cfg");
+        let now = 1_800_000_000_000;
+        let st = State::default();
+        assert_eq!(document(&cfg, &st, "ubuntu", now)["enabled"], true);
+        cfg.enabled = false;
+        let doc = document(&cfg, &st, "ubuntu", now);
+        assert_eq!(doc["enabled"], false);
+        assert_eq!(
+            doc["generatedAt"], iso(now),
+            "the run time stays the run time"
+        );
+    }
+
+    #[test]
     fn an_ignored_historical_profile_does_not_win_renewal_publication() {
         let mut cfg = Config::parse(
             r#"{"hosts":[{"name":"mac","os":"mac","ssh":"m"}],"ignoreProfiles":["aaa"]}"#,

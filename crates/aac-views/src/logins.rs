@@ -950,6 +950,21 @@ mod tests {
     }
 
     #[test]
+    fn a_renewal_switched_off_on_purpose_is_not_reported_as_an_old_report() {
+        let off = json!({
+            "runner": "ubuntu", "generatedAt": iso(NOW - 5 * HOUR_MS), "stale": true,
+            "enabled": false, "needsYou": [],
+            "signIns": [{"host": "ubuntu", "profile": "default", "email": "a@example.com",
+                         "state": "ok", "signInEndsAt": iso(NOW + 30 * DAY_MS)}]
+        });
+        let view = compose(&[], Some(&off), &[], &[], &empty_inventory(), NOW);
+        assert_eq!(
+            view.notes,
+            vec!["Claude sign-in renewal is turned off on purpose (enabled: false in its settings).".to_owned()]
+        );
+    }
+
+    #[test]
     fn dashboard_accounts_read_their_kind_and_health_and_hidden_ones_stay_out() {
         let accounts = [
             json!({"id": "codex:1", "provider": "codex", "providerLabel": "Codex", "email": "a@example.com",

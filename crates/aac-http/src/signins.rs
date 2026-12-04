@@ -439,6 +439,75 @@ mod tests {
         assert!(projected[0].get("settingsWarning").is_none());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_renewal_host_profile_on_a_delivered_token_reads_as_that_token() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("tempdir");
+        let profile = home.path().join(".claude-t3").join("party");
+        std::fs::create_dir_all(&profile).expect("profile dir");
+        let token = "sk-ant-oat01-FIXTUREONLY-r75-ubuntu-profile";
+        std::fs::write(
+            profile.join("settings.json"),
+            serde_json::to_vec(&json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token}}))
+                .expect("serialize settings"),
+        )
+        .expect("write settings");
+        std::fs::set_permissions(
+            profile.join("settings.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("private settings");
+        std::fs::write(
+            profile.join(".credentials.json"),
+            br#"{"claudeAiOauth":{"accessToken":"fixture-access","refreshToken":"fixture-refresh","expiresAt":1790000000000,"refreshTokenExpiresAt":1796000000000}}"#,
+        )
+        .expect("write the monthly credentials");
+        let payload = json!({"protocol":1,"verb":"signin-expiry","id":"ubuntu-static","deadlineMs":1000,
+            "args":{"home":home.path(),"nowMs":AT}})
+        .to_string()
+            + "\n";
+        let mut output = Vec::new();
+        let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+            .await
+            .expect("agent run");
+        assert_eq!(code, 0);
+        let text = String::from_utf8(output).expect("utf8 event");
+        assert!(!text.contains(token), "{text}");
+        let event: Value = serde_json::from_str(&text).expect("agent event");
+        let fingerprint = aac_files::credential::fingerprint(token);
+        let rows = profile_rows::profiles(&event["value"], "ubuntu").expect("profiles");
+        let row = rows
+            .iter()
+            .find(|row| row["name"] == "party")
+            .expect("party row")
+            .clone();
+        assert_eq!(row["staticToken"], fingerprint);
+        assert_eq!(row["state"], "ok");
+        assert!(
+            row["refreshExpiresAt"]
+                .as_str()
+                .is_some_and(|stamp| stamp.starts_with("2026-11-30")),
+            "the monthly credentials reading is the one the scan reports: {row}"
+        );
+        assert!(row.get("renewedBy").is_none(), "{row}");
+        let ends = "2027-11-29T00:00:00Z";
+        let projected = project_static(
+            vec![row],
+            &Static::new(
+                "ubuntu",
+                &[("ubuntu", fingerprint.as_str(), "claude:fixture", Some(ends))],
+            ),
+            AT,
+        );
+        assert_eq!(projected[0]["state"], "ok");
+        assert_eq!(projected[0]["loggedOutAt"], ends);
+        assert_eq!(projected[0]["refreshExpiresAt"], Value::Null);
+        assert_eq!(projected[0]["account"], "fixture");
+        assert_eq!(projected[0]["renewedBy"], "none");
+        assert!(projected[0].get("error").is_none());
+    }
+
     #[test]
     fn f2_profile_rows_and_merge_keep_unsafe_settings_attention() {
         let raw = json!({

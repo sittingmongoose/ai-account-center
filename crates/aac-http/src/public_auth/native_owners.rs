@@ -256,6 +256,25 @@ fn signins_read_the_dashboard_host_in_place_and_the_vm_over_ssh_elsewhere() {
 
 #[cfg(test)]
 #[test]
+fn the_shared_snapshot_block_carries_the_renewal_switch() {
+    let full = json!({
+        "runner": "ubuntu", "runnerVersion": "2.0.0", "generatedAt": "2026-12-03T18:40:38.761Z",
+        "stale": true, "enabled": false, "renewWithinHours": 12, "needsYou": [],
+        "hosts": [], "signIns": [], "browserSessions": []
+    });
+    let block = renewal_block(&full);
+    assert_eq!(block["runner"], "ubuntu");
+    assert_eq!(block["generatedAt"], full["generatedAt"]);
+    assert_eq!(block["stale"], true);
+    assert_eq!(
+        block["enabled"], false,
+        "the snapshot says the renewal is off on purpose"
+    );
+    assert_eq!(block.as_object().expect("block").len(), 5);
+}
+
+#[cfg(test)]
+#[test]
 fn the_logins_read_is_a_lifecycle_route_and_reads_only() {
     assert!(NativeOwners::owns_lifecycle(
         &Method::GET,
@@ -961,14 +980,7 @@ impl Usage {
         } else {
             json!({ "rows": [], "failed": false, "since": now })
         };
-        let renewal = report.map(|full| {
-            json!({
-                "runner": full["runner"],
-                "generatedAt": full["generatedAt"],
-                "stale": full["stale"],
-                "needsYou": full["needsYou"],
-            })
-        });
+        let renewal = report.map(|full| renewal_block(&full));
         Some(json!({
             "event": { "accounts": accounts, "history": null, "sampledAt": now },
             "signIn": sign_in,
@@ -1040,6 +1052,15 @@ impl Usage {
             machines,
         })
     }
+}
+
+fn renewal_block(full: &Value) -> Value {
+    json!({
+        "runner": full["runner"],
+        "generatedAt": full["generatedAt"],
+        "stale": full["stale"],
+        "needsYou": full["needsYou"],
+    })
 }
 
 fn configured_signin_hosts() -> Vec<crate::signins::poll::Host> {

@@ -1185,6 +1185,24 @@ mod tests {
             facts[0].value,
             "Stopped: the runner on Mac last reported long ago"
         );
+        for extra in [
+            json!({"enabled": false}),
+            json!({"enabled": false, "stale": true}),
+        ] {
+            let off = data(renewal(
+                json!([sign_in("mac", "party", "2026-11-21T14:47:00Z", json!({}))]),
+                extra,
+            ));
+            let facts = claude_sign_in_facts(&ctx(), &off, Some("a@example.com")).expect("facts");
+            let renewal = facts
+                .iter()
+                .find(|f| f.label == "Sign-in renewal")
+                .expect("renewal fact");
+            assert_eq!(
+                renewal.value,
+                "Turned off on purpose (enabled: false in its settings)"
+            );
+        }
     }
 
     #[test]

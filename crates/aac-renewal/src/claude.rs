@@ -278,6 +278,8 @@ pub struct ClaudeSignInRenewal {
     pub generated_at: String,
     /// The runner has not written for longer than it promised.
     pub stale: bool,
+    /// Whether the runner's settings have renewals on.
+    pub enabled: bool,
     /// Fixed diagnostic for a runner that could not start its browser helper.
     pub browser_error: Option<String>,
     /// The renewal lead the runner works with, hours.
@@ -309,6 +311,7 @@ impl ClaudeSignInRenewal {
             Value::String(self.generated_at.clone()),
         );
         out.insert("stale".into(), Value::Bool(self.stale));
+        out.insert("enabled".into(), Value::Bool(self.enabled));
         if let Some(n) = js_number(self.renew_within_hours) {
             out.insert("renewWithinHours".into(), Value::Number(n));
         }
@@ -411,6 +414,7 @@ pub fn parse_claude_signin_renewal(text: &str, now: i64) -> Option<ClaudeSignInR
             .unwrap_or_else(|| "unknown".into()),
         generated_at,
         stale,
+        enabled: true,
         browser_error,
         renew_within_hours,
         needs_you,
@@ -691,6 +695,22 @@ mod tests {
         doc["browserError"] = json!("sk-ant-fixture-not-for-the-dashboard");
         let parsed = parse_claude_signin_renewal(&doc.to_string(), NOW).expect("parsed");
         assert!(parsed.browser_error.is_none());
+    }
+
+    #[test]
+    fn the_published_switch_reads_into_the_report() {
+        let parsed = parse_claude_signin_renewal(&file().to_string(), NOW).expect("parsed");
+        assert!(parsed.enabled, "a file that names no switch is on");
+        assert_eq!(parsed.to_json()["enabled"], json!(true));
+        let mut off = file();
+        off["enabled"] = json!(false);
+        let parsed = parse_claude_signin_renewal(&off.to_string(), NOW).expect("parsed");
+        assert!(!parsed.enabled);
+        assert_eq!(parsed.to_json()["enabled"], json!(false));
+        let mut wrong = file();
+        wrong["enabled"] = json!("no");
+        let parsed = parse_claude_signin_renewal(&wrong.to_string(), NOW).expect("parsed");
+        assert!(parsed.enabled, "only the boolean false turns it off");
     }
 
     #[test]
