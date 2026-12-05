@@ -94,54 +94,28 @@ impl Writer {
                 }
             }
         }
-        let mut empty_scope = false;
-        if let Some(scope) = legacy.scope.as_mut() {
-            scope.retain(|id, _| hosts().any(|host| host.id == id && host.legacy));
-            for apps in scope.values_mut() {
-                if let Some(list) = apps.as_array_mut() {
-                    list.retain(|app| {
-                        app.as_str()
-                            .is_some_and(|app| rows::legacy(app) && rows::app_known(app))
-                    });
-                }
-            }
-            scope.retain(|_, apps| apps.as_array().is_some_and(|apps| !apps.is_empty()));
-            empty_scope = scope.is_empty();
-        }
-        if empty_scope {
-            legacy.scope = None;
-        }
         legacy.active_platform = legacy
             .active_platform
             .filter(|id| hosts().any(|host| host.id == id && host.legacy));
-        let legacy_scope = job.scope.as_ref().map_or_else(
-            || {
+        let legacy_count = match legacy.scope.as_mut() {
+            Some(scope) => {
+                retain_legacy_scope(scope);
+                let count = scope_size(scope);
+                if scope.is_empty() {
+                    legacy.scope = None;
+                }
+                count
+            }
+            None => {
                 hosts().filter(|host| host.legacy).count()
                     * rows::app_ids().filter(|app| rows::legacy(app)).count()
-            },
-            |scope| {
-                hosts()
-                    .filter(|host| host.legacy)
-                    .map(|host| {
-                        scope
-                            .get(host.id)
-                            .and_then(Value::as_array)
-                            .map_or(0, |apps| {
-                                apps.iter()
-                                    .filter(|app| {
-                                        app.as_str().is_some_and(|app| {
-                                            rows::legacy(app) && rows::app_known(app)
-                                        })
-                                    })
-                                    .count()
-                            })
-                    })
-                    .sum()
-            },
-        );
-        legacy.expected_results = job.expected_results.map(|n| n.min(legacy_scope));
+            }
+        };
+        legacy.expected_results = job.expected_results.map(|n| n.min(legacy_count));
         let mut projected = json!({"job": legacy});
-        if job.scope.is_none() {
+        if let Some(scope) = &job.scope {
+            projected["retryScope"] = json!(scope);
+        } else {
             let scope: BTreeMap<_, _> = hosts().map(|host| (host.id, job.apps(host))).collect();
             projected["fullScope"] = json!(scope);
         }
@@ -158,6 +132,27 @@ impl Writer {
 }
 
 const RELEASE_77: &str = "release77";
+
+fn retain_legacy_scope(scope: &mut Map<String, Value>) {
+    scope.retain(|id, apps| {
+        hosts().any(|host| host.id == id && host.legacy)
+            && apps.as_array_mut().is_some_and(|apps| {
+                apps.retain(|app| {
+                    app.as_str()
+                        .is_some_and(|app| rows::legacy(app) && rows::app_known(app))
+                });
+                !apps.is_empty()
+            })
+    });
+}
+
+fn scope_size(scope: &Map<String, Value>) -> usize {
+    scope
+        .values()
+        .filter_map(Value::as_array)
+        .map(Vec::len)
+        .sum()
+}
 
 fn release_76_view(job: &Job) -> Job {
     let newer = |app: &str| SINCE_RELEASE_77.contains(&app);
@@ -178,11 +173,7 @@ fn release_76_view(job: &Job) -> Job {
             }
         }
         scope.retain(|_, apps| apps.as_array().is_some_and(|apps| !apps.is_empty()));
-        let remaining: usize = scope
-            .values()
-            .filter_map(Value::as_array)
-            .map(Vec::len)
-            .sum();
+        let remaining = scope_size(scope);
         view.expected_results = Some(remaining);
         if scope.is_empty() {
             view.scope = None;
@@ -224,7 +215,7 @@ pub(super) fn load(root: &Path) -> Option<Job> {
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             }
         });
-    let mut job = expanded
+    let (mut job, has_recorded_scope) = expanded
         .and_then(|expanded| {
             let id = expanded["job"]["id"].clone();
             expanded
@@ -238,11 +229,14 @@ pub(super) fn load(root: &Path) -> Option<Job> {
             old.and_then(|raw| serde_json::from_slice(&raw).ok())
                 .and_then(|saved| decode(saved, Origin::Legacy))
         })?;
-    if job.running() && !alive(&root.join("dashboard-update.lock")).unwrap_or(true) {
+    let interrupted = job.running() && !alive(&root.join("dashboard-update.lock")).unwrap_or(true);
+    if interrupted {
         job.state = "failed".into();
         job.finished_at = Some(clock());
         job.active_platform = None;
         job.hosts = None;
+    }
+    if interrupted || has_recorded_scope {
         for host in hosts() {
             if job.in_scope(host) {
                 job.fill(host, "unknown", "host_unknown");
@@ -279,7 +273,7 @@ fn release_76_scope(raw: &Value, origin: Origin) -> Option<Map<String, Value>> {
     Some(scope)
 }
 
-fn decode(saved: Value, origin: Origin) -> Option<Job> {
+fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
     let raw = &saved["job"];
     let id = raw["id"].as_str()?;
     let state = raw["state"].as_str()?;
@@ -291,21 +285,33 @@ fn decode(saved: Value, origin: Origin) -> Option<Job> {
     }
     let started_at = date(&raw["startedAt"])?;
     let full_scope = saved.get("fullScope").filter(|_| origin == Origin::Legacy);
+    let retry_scope = saved.get("retryScope").filter(|_| origin == Origin::Legacy);
+    let has_recorded_scope = full_scope.is_some() || retry_scope.is_some();
     let empty = raw["expectedResults"].as_u64() == Some(0)
         && raw["results"].as_array().is_some_and(Vec::is_empty);
-    let (scope, retired, recovered) = match (raw.get("scope"), full_scope) {
-        (Some(value), None) => {
+    let (scope, retired, recovered) = match (raw.get("scope"), full_scope, retry_scope) {
+        (Some(value), None, None) => {
             let (scope, retired) = decode_scope(value)?;
             (Some(scope), retired, false)
         }
-        (None, Some(value)) => {
+        (None, Some(value), None) => {
             let (scope, retired) = decode_scope(value)?;
             (Some(scope), retired, true)
         }
-        (Some(_), Some(_)) => return None,
-        (None, None) if empty => (Some(Map::new()), 0, false),
-        (None, None) if origin == Origin::Release77 => (None, 0, false),
-        (None, None) => (Some(release_76_scope(raw, origin)?), 0, true),
+        (projected, None, Some(value)) => {
+            let (scope, retired) = decode_scope(value)?;
+            let mut legacy = scope.clone();
+            retain_legacy_scope(&mut legacy);
+            let legacy = (!legacy.is_empty()).then_some(Value::Object(legacy));
+            if projected != legacy.as_ref() {
+                return None;
+            }
+            (Some(scope), retired, true)
+        }
+        (None, None, None) if empty => (Some(Map::new()), 0, false),
+        (None, None, None) if origin == Origin::Release77 => (None, 0, false),
+        (None, None, None) => (Some(release_76_scope(raw, origin)?), 0, true),
+        _ => return None,
     };
     let raw_results = raw["results"]
         .as_array()
@@ -326,13 +332,7 @@ fn decode(saved: Value, origin: Origin) -> Option<Job> {
         }
         results.push(rows::restore(host, app, row));
     }
-    let scoped_results = scope.as_ref().map_or_else(expected_results, |scope| {
-        scope
-            .values()
-            .filter_map(Value::as_array)
-            .map(Vec::len)
-            .sum()
-    });
+    let scoped_results = scope.as_ref().map_or_else(expected_results, scope_size);
     let expected_results = if retired > 0 || recovered {
         Some(scoped_results)
     } else {
@@ -355,7 +355,7 @@ fn decode(saved: Value, origin: Origin) -> Option<Job> {
             for host in hosts().filter(owns_host) {
                 let progress = match saved.get(host.id) {
                     Some(state) => restore_progress(state),
-                    None if full_scope.is_some() && !host.legacy => host_progress("waiting"),
+                    None if has_recorded_scope && !host.legacy => host_progress("waiting"),
                     None => return None,
                 };
                 map.insert(host.id.to_owned(), progress);
@@ -364,7 +364,7 @@ fn decode(saved: Value, origin: Origin) -> Option<Job> {
         }
         _ => return None,
     };
-    Some(Job {
+    let job = Job {
         id: id.into(),
         state: state.into(),
         started_at,
@@ -379,7 +379,8 @@ fn decode(saved: Value, origin: Origin) -> Option<Job> {
         expected_results,
         scope,
         newer_agents: Default::default(),
-    })
+    };
+    Some((job, has_recorded_scope))
 }
 
 fn restore_progress(state: &Value) -> Value {

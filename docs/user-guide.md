@@ -600,10 +600,10 @@ Update jobs retain the original four computers in
 `app-updates/dashboard-job-expanded.json`. The previous four-computer build
 therefore keeps its 40 results. The new build prefers the expanded copy when
 it matches the primary save and still accepts jobs written by an older build.
-New full jobs also record their scope in the primary file. If the expanded
+New jobs also record their original scope in the primary file. If the expanded
 copy is missing or stale after an interruption, the dashboard shows unrecorded
 results as unknown so they can be retried. Reading either copy never starts
-an update.
+or replays an update.
 The usage source and registry files (`account-usage-sources.json`,
 `account-usage-accounts.json`) keep their format, because a second Linux
 computer's source is stored as `ubuntu` plus `sshHost`, which earlier builds

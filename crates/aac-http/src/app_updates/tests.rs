@@ -602,7 +602,7 @@ fn a_scoped_retry_job_round_trips_through_storage() {
     assert!(hosts.contains_key("alexis"));
 }
 
-fn saved_release_76_retry(root: &std::path::Path, scope: Value, results: Vec<Value>) -> Job {
+fn write_saved_retry(root: &std::path::Path, scope: Value, results: Vec<Value>) {
     let writer = storage::Writer::claim(root).expect("job lease");
     let scope = scope.as_object().expect("scope").clone();
     let mut job = Job::retry(
@@ -612,8 +612,11 @@ fn saved_release_76_retry(root: &std::path::Path, scope: Value, results: Vec<Val
     );
     job.results = results;
     job.finish();
-    writer.save(&job).expect("save release 76 retry");
-    drop(writer);
+    writer.save(&job).expect("save retry fixture");
+}
+
+fn saved_release_76_retry(root: &std::path::Path, scope: Value, results: Vec<Value>) -> Job {
+    write_saved_retry(root, scope, results);
     storage::load(root).expect("the saved retry loads")
 }
 
@@ -692,22 +695,12 @@ fn a_saved_retry_with_an_unknown_app_is_still_refused() {
         json!({"alexis": ["omp", "cursor-agent"]}),
         json!({"alexis": ["omp", "cursor-cli", "cursor-cli"]}),
     ] {
-        let loaded = saved_release_76_retry(
+        write_saved_retry(
             &root,
             scope.clone(),
             vec![rows::blank(alexis, "omp", "failed", "update_failed")],
         );
-        assert!(
-            loaded.results.iter().all(|row| row["platform"] != "alexis"),
-            "{scope}: {:?}",
-            loaded.results
-        );
-        assert!(
-            loaded
-                .scope
-                .as_ref()
-                .is_none_or(|scope| !scope.contains_key("alexis"))
-        );
+        assert!(storage::load(&root).is_none(), "{scope}: damaged retry");
     }
 }
 
@@ -723,7 +716,7 @@ fn the_legacy_view_drops_non_legacy_scopes() {
     let job = Job::retry(
         "01234567-0123-4123-8123-0123456789ab".into(),
         clock(),
-        scope,
+        scope.clone(),
     );
     writer.save(&job).expect("save scoped job");
     drop(writer);
@@ -734,11 +727,16 @@ fn the_legacy_view_drops_non_legacy_scopes() {
     assert!(legacy["job"].get("scope").is_none());
     assert_eq!(legacy["job"]["expectedResults"], 0);
     assert_eq!(legacy["job"]["hosts"], json!({}));
+    assert_eq!(legacy["job"]["results"], json!([]));
     std::fs::remove_file(root.join("dashboard-job-expanded.json")).expect("drop expanded job");
     let loaded = storage::load(&root).expect("legacy retry");
-    assert!(loaded.results.is_empty());
-    assert_eq!(loaded.hosts.as_ref().map_or(0, |hosts| hosts.len()), 0);
-    assert!(loaded.scope.as_ref().is_some_and(|scope| scope.is_empty()));
+    assert_eq!(loaded.state, "failed");
+    assert!(loaded.hosts.is_none());
+    assert_eq!(loaded.scope.as_ref(), Some(&scope));
+    assert_eq!(loaded.expected_results, Some(3));
+    assert_eq!(loaded.results.len(), 3);
+    assert!(loaded.results.iter().all(|row| row["status"] == "unknown"));
+    assert_eq!(retry_scope(&loaded), Some(scope));
 }
 
 #[test]
@@ -1479,5 +1477,150 @@ fn a_scoped_job_with_a_missing_host_map_entry_is_damaged() {
         "results": [],
     }});
     write_saved_job(dir.path(), "dashboard-job.json", &saved);
+    assert!(storage::load(dir.path()).is_none());
+}
+
+fn legacy_fallback_with_written_scope(job: &Job) -> Job {
+    let mut recovered = None;
+    for stale in [false, true] {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path().join("work");
+        let writer = storage::Writer::claim(&root).expect("job writer");
+        let previous = Job::new("fedcba98-7654-4321-8765-4321098765ab".into(), clock());
+        writer.save(&previous).expect("save previous job");
+        let expanded_path = root.join("dashboard-job-expanded.json");
+        let previous_expanded =
+            aac_files::read_bounded(&expanded_path, 1024 * 1024).expect("previous expanded bytes");
+        writer.save(job).expect("save both views");
+        if stale {
+            std::fs::write(&expanded_path, &previous_expanded).expect("restore stale copy");
+        } else {
+            std::fs::remove_file(&expanded_path).expect("lose expanded file");
+        }
+        drop(writer);
+        let legacy_path = root.join("dashboard-job.json");
+        let legacy = aac_files::read_bounded(&legacy_path, 65_536).expect("legacy projection");
+        let loaded = storage::load(&root).expect("usable legacy projection");
+        assert_eq!(loaded.id, job.id);
+        assert_eq!(
+            aac_files::read_bounded(&legacy_path, 65_536).expect("legacy copy after read"),
+            legacy
+        );
+        if stale {
+            assert_eq!(
+                aac_files::read_bounded(&expanded_path, 1024 * 1024)
+                    .expect("expanded copy after read"),
+                previous_expanded
+            );
+            let absent: Job = recovered.expect("missing copy was tested first");
+            assert_eq!(loaded.state, absent.state);
+            assert_eq!(loaded.results, absent.results);
+            assert_eq!(loaded.expected_results, absent.expected_results);
+        } else {
+            assert!(!expanded_path.exists());
+        }
+        assert!(!root.join("dashboard-update.lock").exists());
+        recovered = Some(loaded);
+    }
+    recovered.expect("legacy fallback was tested")
+}
+
+#[test]
+fn legacy_fallback_recovers_an_acp_only_retry() {
+    let scope = Map::from_iter([("ubuntu".into(), json!([ACP]))]);
+    let job = Job::retry(
+        "01234567-0123-4123-8123-0123456789ab".into(),
+        clock(),
+        scope.clone(),
+    );
+    let loaded = legacy_fallback_with_written_scope(&job);
+    assert_eq!(loaded.state, "failed");
+    assert_eq!(loaded.expected_results, Some(1));
+    assert_eq!(loaded.results.len(), 1);
+    assert_eq!(loaded.results[0]["status"], "unknown");
+    assert_eq!(retry_scope(&loaded), Some(scope));
+}
+
+#[test]
+fn legacy_fallback_recovers_mixed_retry_rows_without_replacing_saved_results() {
+    let scope = Map::from_iter([
+        ("alexis".into(), json!(["omp", "grok-build"])),
+        ("ubuntu".into(), json!(["omp", ACP])),
+    ]);
+    let mut job = Job::retry(
+        "01234567-0123-4123-8123-0123456789ab".into(),
+        clock(),
+        scope,
+    );
+    let ubuntu = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let recorded = rows::blank(ubuntu, "omp", "current", "current");
+    job.results.push(recorded.clone());
+    let loaded = legacy_fallback_with_written_scope(&job);
+    assert_eq!(loaded.state, "failed");
+    assert_eq!(loaded.expected_results, Some(4));
+    assert_eq!(loaded.results.len(), 4);
+    assert!(loaded.results.contains(&recorded));
+    assert!(
+        loaded
+            .results
+            .iter()
+            .filter(|row| **row != recorded)
+            .all(|row| row["status"] == "unknown")
+    );
+    assert_eq!(
+        retry_scope(&loaded).map(Value::Object),
+        Some(json!({"alexis": ["omp", "grok-build"], "ubuntu": [ACP]}))
+    );
+}
+
+#[test]
+fn legacy_fallback_recovers_finished_full_jobs_without_guessing_lost_results() {
+    let mut job = Job::new("01234567-0123-4123-8123-0123456789ab".into(), clock());
+    for host in hosts() {
+        for app in rows::app_ids() {
+            job.results
+                .push(rows::blank(host, app, "current", "current"));
+        }
+    }
+    job.finish();
+    let loaded = legacy_fallback_with_written_scope(&job);
+    assert_eq!(loaded.state, "completed");
+    assert_eq!(loaded.finished_at, job.finished_at);
+    assert_eq!(loaded.expected_results, Some(expected_results()));
+    assert_eq!(loaded.results.len(), expected_results());
+    let retry = retry_scope(&loaded).expect("missing rows can be retried");
+    for host in hosts() {
+        let apps: Vec<_> = rows::app_ids()
+            .filter(|app| !host.legacy || !rows::legacy(app))
+            .collect();
+        assert_eq!(retry[host.id], json!(apps));
+        for app in rows::app_ids() {
+            let row = &loaded.results[loaded.has(host, app).expect("in-scope row")];
+            if host.legacy && rows::legacy(app) {
+                assert_eq!(row["status"], "current");
+            } else {
+                assert_eq!(row, &rows::blank(host, app, "unknown", "host_unknown"));
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_fallback_rejects_a_damaged_retry_projection() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path()).expect("job writer");
+    let scope = Map::from_iter([("ubuntu".into(), json!(["omp", ACP]))]);
+    let job = Job::retry(
+        "01234567-0123-4123-8123-0123456789ab".into(),
+        clock(),
+        scope,
+    );
+    writer.save(&job).expect("save both views");
+    drop(writer);
+    let bytes = aac_files::read_bounded(&dir.path().join("dashboard-job.json"), 65_536)
+        .expect("legacy projection");
+    let mut damaged: Value = serde_json::from_slice(&bytes).expect("job JSON");
+    damaged["job"]["scope"] = json!({"ubuntu": ["zcode"]});
+    write_saved_job(dir.path(), "dashboard-job.json", &damaged);
     assert!(storage::load(dir.path()).is_none());
 }
