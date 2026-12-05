@@ -396,3 +396,19 @@ async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_only_whole_tail_l
         "{output}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unterminated_grok_progress_tail_keeps_the_first_stderr_line() {
+    let (row, _) = grok_update_over_the_capture_cap(
+        "head -c 65535 /dev/zero | tr '\\0' '.'\n\
+         printf 'error: rolled back to 2.0.1\\r\\n' >&2",
+        "2.0.1",
+    )
+    .await;
+    assert_eq!(row["messageCode"], "version_went_down", "{row}");
+    assert_eq!(
+        row["diagnostics"]["output"], "error: rolled back to 2.0.1",
+        "{row}"
+    );
+}

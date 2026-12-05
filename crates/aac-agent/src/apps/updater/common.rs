@@ -1028,3 +1028,26 @@ pub(crate) async fn range_get(
         url: final_url,
     })
 }
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    const LINES: &[u8] = b"aaaa\nbbbb\ncccc\n";
+
+    #[tokio::test]
+    async fn a_stream_tail_cut_exactly_at_a_line_start_keeps_that_line() {
+        assert_eq!(read_tail(LINES, 10, true).await, b"bbbb\ncccc\n");
+    }
+
+    #[tokio::test]
+    async fn a_stream_tail_cut_inside_a_line_drops_only_that_partial_line() {
+        assert_eq!(read_tail(LINES, 8, true).await, b"cccc\n");
+    }
+
+    #[test]
+    fn a_joined_tail_cut_exactly_at_a_line_start_keeps_that_line() {
+        assert_eq!(whole_line_tail(LINES.to_vec(), 10), b"bbbb\ncccc\n");
+        assert_eq!(whole_line_tail(LINES.to_vec(), 8), b"cccc\n");
+    }
+}
