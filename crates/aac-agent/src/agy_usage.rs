@@ -1269,6 +1269,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
     fn must<T, E: std::fmt::Display>(result: Result<T, E>, action: &str) -> T {
@@ -1365,6 +1366,21 @@ mod tests {
         }
     }
 
+    fn wait_until_read(stdout: &PipeRead, wait: Duration) {
+        let cap = Instant::now() + wait;
+        while !stdout
+            .handle
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+        {
+            assert!(
+                Instant::now() < cap,
+                "the agy stdout reader did not finish within 5 seconds of the exit"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     impl ReleaseStdout {
         fn start(dir: &Path) -> (Self, PipeRead) {
             let ready = dir.join("stdout-held");
@@ -1445,14 +1461,20 @@ usleep(5_000) while -d $dir && !-e $release;
         let initialized = Cell::new(false);
         let probed_pending = Cell::new(false);
         let checked_pending = Cell::new(false);
-        let observe_drain: Option<ObserveDrain> = stdout_held.map(|held| {
-            Box::new(move |drain_deadline, stdout: &mut PipeRead| {
-                assert!(
-                    drain_deadline > deadline,
-                    "the finished agy read had no drain grace"
-                );
-                *stdout = held;
-            }) as _
+        let exited_at = Rc::new(Cell::new(None));
+        let exit_seen = Rc::clone(&exited_at);
+        let observe_drain: ObserveDrain = Box::new(move |drain_deadline, stdout: &mut PipeRead| {
+            let exited: Instant = exit_seen
+                .get()
+                .expect("the agy exit was seen before the drain");
+            assert!(
+                drain_deadline > deadline && drain_deadline >= exited + super::EXIT_DRAIN_GRACE,
+                "the finished agy read had no drain grace"
+            );
+            match stdout_held {
+                Some(held) => *stdout = held,
+                None => wait_until_read(stdout, Duration::from_secs(5)),
+            }
         });
         run_agy_usage_stoppable_inner(
             bin,
@@ -1470,10 +1492,10 @@ usleep(5_000) while -d $dir && !-e $release;
                         !expect_pending || checked_pending.get(),
                         "the agy deadline was not checked after the pending read"
                     );
-                    let status = wait_for_exit(child, Duration::from_secs(5))?;
-                    Ok(Some(
-                        status.expect("the agy child did not exit within 5 seconds"),
-                    ))
+                    let status = wait_for_exit(child, Duration::from_secs(5))?
+                        .expect("the agy child did not exit within 5 seconds");
+                    exited_at.set(Some(Instant::now()));
+                    Ok(Some(status))
                 },
                 now: || {
                     if !initialized.replace(true)
@@ -1484,7 +1506,7 @@ usleep(5_000) while -d $dir && !-e $release;
                         deadline + Duration::from_millis(1)
                     }
                 },
-                observe_drain,
+                observe_drain: Some(observe_drain),
             },
         )
     }
