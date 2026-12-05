@@ -244,11 +244,16 @@ impl Index {
                 }
             };
             let cached = self.listings.get(&frame.path).filter(|l| l.stamp == current.value);
-            let (names, snapshot, unchanged) = match cached {
-                Some(listing) if cfg!(unix) && listing.snapshot.is_some() => {
-                    (listing.names.clone(), listing.snapshot.clone(), true)
-                }
-                _ => {
+            let reusable = cached.filter(|listing| {
+                cfg!(unix)
+                    && listing
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| !snapshot.needs_recheck(&current))
+            });
+            let (names, snapshot, unchanged) = match reusable {
+                Some(listing) => (listing.names.clone(), listing.snapshot.clone(), true),
+                None => {
                     let names = match fsx::list_dir(&frame.path) {
                         Ok(names) => names,
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
