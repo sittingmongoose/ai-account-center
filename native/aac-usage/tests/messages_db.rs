@@ -26,7 +26,33 @@ fn scan_from(home: &Path, kinds: &[&str], prior: Option<&Value>, messages: bool,
         ("HOME".into(), home.to_string_lossy().into_owned()),
         ("PATH".into(), String::new()),
     ]);
-    protocol::scan(&ask, home, &env)
+    let answer = protocol::scan(&ask, home, &env);
+    until_a_later_write_time();
+    answer
+}
+
+fn until_a_later_write_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let probe = folder.path().join("write-time");
+    let write_time_ms = || {
+        fs::write(&probe, b"x").unwrap();
+        let written = fs::metadata(&probe).unwrap().modified().unwrap();
+        written.duration_since(UNIX_EPOCH).unwrap().as_millis()
+    };
+    let at_the_scan = write_time_ms();
+    let started = std::time::SystemTime::now();
+    loop {
+        let asked = std::time::SystemTime::now();
+        if write_time_ms() != at_the_scan {
+            return;
+        }
+        let waited = asked.duration_since(started).unwrap_or_default();
+        assert!(
+            waited < std::time::Duration::from_secs(2),
+            "a file written {waited:?} later kept the same write time"
+        );
+        std::thread::yield_now();
+    }
 }
 
 fn messages(answer: &Value) -> Vec<Value> {
