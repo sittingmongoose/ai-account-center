@@ -1054,3 +1054,32 @@ fn r77_astra_a_session_restored_in_place_before_the_pass_ends_is_never_kept_as_a
     assert_eq!(lab.inputs(), [100, 200, 70, 50]);
     assert_eq!(lab.hour_input(QUIET_HOUR), 10);
 }
+
+#[test]
+fn r77_astra_a_rollout_swapped_away_and_back_around_the_body_open_counts_once() {
+    let mut lab = Lab::new();
+    let path = day_rollout(&lab, "23-00-00", 0x4444_0001);
+    std::fs::write(&path, rollout_body(0x4444_0001, THIRD_HOUR, 70)).expect("first session");
+    std::fs::write(
+        day_rollout(&lab, "23-30-00", 0x4444_0002),
+        rollout_body(0x4444_0002, SECOND_HOUR, 200),
+    )
+    .expect("other session copy");
+    let other = lab.home.path().join("other.jsonl");
+    std::fs::write(&other, rollout_body(0x4444_0002, SECOND_HOUR, 200)).expect("other file");
+    let aside = lab.home.path().join("aside.jsonl");
+    let (grouped, second_read) = (path.clone(), path.clone());
+    aac_usage::read::codex::seam::after_next_peek(&path, move || {
+        let body_opened = grouped.clone();
+        aac_usage::read::codex::seam::after_next_peek(&grouped, move || {
+            std::fs::rename(&second_read, &aside).expect("first file aside");
+            std::fs::rename(&other, &second_read).expect("other file in");
+            let swapped = second_read.clone();
+            aac_usage::read::codex::seam::after_next_peek(&body_opened, move || {
+                std::fs::rename(&swapped, &other).expect("other file out");
+                std::fs::rename(&aside, &swapped).expect("first file back");
+            });
+        });
+    });
+    four_complete_passes(&mut lab, at("2026-12-04T00:00:00.000Z"), [100, 200, 70, 50]);
+}
