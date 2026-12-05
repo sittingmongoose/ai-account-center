@@ -380,6 +380,10 @@ impl AppRow {
 }
 
 pub(crate) trait System: Send + Sync {
+    fn in_service_cgroup(&self) -> bool {
+        false
+    }
+
     fn run<'a>(
         &'a self,
         spec: &'a CommandSpec,

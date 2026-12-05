@@ -455,6 +455,10 @@ pub(crate) struct Native;
 const USER_AGENT: &str = "CCS-Installed-App-Updater/1.0";
 
 impl System for Native {
+    fn in_service_cgroup(&self) -> bool {
+        super::shared::in_service_cgroup()
+    }
+
     fn run<'a>(
         &'a self,
         spec: &'a CommandSpec,

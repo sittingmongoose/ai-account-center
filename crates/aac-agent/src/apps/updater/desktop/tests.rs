@@ -28,6 +28,7 @@ struct Fake {
     scans: Mutex<usize>,
     fingerprint: Mutex<Option<Fingerprint>>,
     remote: Mutex<Vec<u8>>,
+    systemd_reopen: Option<bool>,
 }
 
 impl Fake {
@@ -43,6 +44,7 @@ impl Fake {
             scans: Mutex::new(0),
             fingerprint: Mutex::new(None),
             remote: Mutex::new(Vec::new()),
+            systemd_reopen: None,
         })
     }
 
@@ -88,6 +90,10 @@ impl Fake {
 }
 
 impl System for Fake {
+    fn in_service_cgroup(&self) -> bool {
+        self.systemd_reopen.is_some()
+    }
+
     fn run<'a>(
         &'a self,
         spec: &'a CommandSpec,
@@ -100,7 +106,16 @@ impl System for Fake {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
             self.runs.lock().expect("fixture").push(argv.clone());
-            let answer = (self.answer)(&argv);
+            let answer = match self.systemd_reopen {
+                Some(reopens) if argv[0].ends_with("/systemd-run") => {
+                    if reopens {
+                        Ok(String::new())
+                    } else {
+                        Err(UpdateFailure::new("restart_failed"))
+                    }
+                }
+                _ => (self.answer)(&argv),
+            };
             if !spec.quiet {
                 let exit = match &answer {
                     Ok(_) => Some(0),
@@ -1835,12 +1850,47 @@ async fn an_apt_lock_error_without_contention_keeps_the_real_failure() {
 }
 
 #[cfg(target_os = "linux")]
-fn desktop_stand_in() -> std::process::Child {
-    std::process::Command::new("sleep")
-        .args(["60"])
-        .env("DISPLAY", ":99")
-        .spawn()
-        .expect("a desktop stand-in")
+struct DesktopStandIn(Option<std::process::Child>);
+
+#[cfg(target_os = "linux")]
+impl DesktopStandIn {
+    fn start() -> Self {
+        let mut stand_in = Self(None);
+        stand_in.0 = Some(
+            std::process::Command::new("sleep")
+                .arg("20")
+                .env("DISPLAY", ":99")
+                .spawn()
+                .expect("start the desktop stand-in"),
+        );
+        stand_in
+    }
+
+    fn id(&self) -> u32 {
+        self.0.as_ref().expect("running desktop stand-in").id()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DesktopStandIn {
+    fn drop(&mut self) {
+        let Some(child) = &mut self.0 else { return };
+        let _ = child.kill();
+        let cap = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if child.try_wait().is_ok_and(|status| status.is_some()) {
+                return;
+            }
+            if std::time::Instant::now() >= cap {
+                assert!(
+                    std::thread::panicking(),
+                    "the desktop stand-in was not reaped within five seconds"
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1851,6 +1901,10 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
     let exe = root
         .path()
         .join("system/usr/lib/claude-desktop/claude-desktop");
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).expect("fixture bin");
+    aac_test_support::write_executable(&bin.join("systemd-run"), b"#!/bin/sh\nexit 1\n", 0o755)
+        .expect("fixture systemd-run");
     let table = |pid: u32| {
         ProcessTable::new(vec![Process {
             pid,
@@ -1861,11 +1915,7 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
         }])
     };
     for reopens in [false, true] {
-        let mut child = desktop_stand_in();
-        if reopens {
-            aac_test_support::write_executable(&exe, b"#!/bin/sh\nexec sleep 5\n", 0o755)
-                .expect("fixture");
-        }
+        let child = DesktopStandIn::start();
         let running = table(child.id());
         let mut tables = vec![
             Ok(running.clone()),
@@ -1878,12 +1928,26 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
             tables.extend((0..5).map(|_| Ok(ProcessTable::default())));
             tables.push(Ok(table(std::process::id())));
         }
-        let fake = apt_installs_refuse(APT_LOCK_REFUSED);
+        let mut fake = apt_installs_refuse(APT_LOCK_REFUSED);
+        Arc::get_mut(&mut fake).unwrap().systemd_reopen = Some(reopens);
         fake.scans(tables);
-        let cx = context(root.path(), Platform::Ubuntu, fake);
-        let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
-        child.kill().expect("stop the desktop stand-in");
-        child.wait().expect("reap the desktop stand-in");
+        let mut cx = context(root.path(), Platform::Ubuntu, fake.clone());
+        Arc::get_mut(&mut cx.host).unwrap().path = vec![bin.clone()];
+        let value = tokio::time::timeout(
+            Duration::from_secs(10),
+            attempt(updater("claude-desktop").expect("fixture"), &cx),
+        )
+        .await
+        .expect("finish the late apt-lock attempt within ten seconds");
+        drop(child);
+        assert!(
+            fake.ran("--only-upgrade"),
+            "the installer must encounter the lock"
+        );
+        assert!(
+            fake.ran("systemd-run"),
+            "the closed desktop must be reopened"
+        );
         if !reopens {
             assert_eq!(
                 (value.status.as_str(), value.message_code()),

@@ -40,13 +40,12 @@ fn until_a_later_write_time() {
         written.duration_since(UNIX_EPOCH).unwrap().as_millis()
     };
     let at_the_scan = write_time_ms();
-    let started = std::time::SystemTime::now();
+    let started = std::time::Instant::now();
     loop {
-        let asked = std::time::SystemTime::now();
         if write_time_ms() != at_the_scan {
             return;
         }
-        let waited = asked.duration_since(started).unwrap_or_default();
+        let waited = started.elapsed();
         assert!(
             waited < std::time::Duration::from_secs(2),
             "a file written {waited:?} later kept the same write time"
@@ -4438,6 +4437,7 @@ fn r74_devin_null_sweep_still_rescans_when_real_null_reply_arrives_mid_sweep() {
 #[test]
 fn zcode_late_earlier_sorting_row_in_full_page_millisecond_is_sent() {
     let home = tempfile::tempdir().unwrap();
+    let scan_page = |prior| aac_usage::with_fixture_clock(|| scan(home.path(), &["zcode"], prior, true));
     let mut conn = zcode_open(home.path());
     let t = (now_ms() / 3_600_000 - 3) * 3_600_000;
     let tx = conn.transaction().unwrap();
@@ -4452,20 +4452,20 @@ fn zcode_late_earlier_sorting_row_in_full_page_millisecond_is_sent() {
     }
     tx.commit().unwrap();
 
-    let first = scan(home.path(), &["zcode"], None, true);
+    let first = scan_page(None);
     assert_eq!(first["messagesCut"], true, "{first}");
     assert_eq!(messages(&first).len(), 20_000);
     let mut delivered = message_keys(&first);
 
     zcode_insert(&conn, "a-late-first", t);
-    let second = scan(home.path(), &["zcode"], Some(&first), true);
+    let second = scan_page(Some(&first));
     delivered.extend(message_keys(&second));
 
     zcode_insert(&conn, "s-after", t + 7_200_000);
-    let third = scan(home.path(), &["zcode"], Some(&second), true);
+    let third = scan_page(Some(&second));
     delivered.extend(message_keys(&third));
 
-    let fourth = scan(home.path(), &["zcode"], Some(&third), true);
+    let fourth = scan_page(Some(&third));
     delivered.extend(message_keys(&fourth));
 
     assert!(

@@ -1036,7 +1036,7 @@ pub(crate) async fn restart_desktops(
                     .spawn()
                     .map_err(|_| UpdateFailure::new("restart_failed"))?;
             }
-            Platform::Ubuntu if shared::in_service_cgroup() => {
+            Platform::Ubuntu if cx.system.in_service_cgroup() => {
                 let unit = format!(
                     "aac-launch-{}-{}",
                     shared::sanitize_unit_fragment(install.app_id),

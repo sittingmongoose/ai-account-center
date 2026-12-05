@@ -3893,6 +3893,7 @@ mod r74_wincodex_bounded_bytes {
     fn r74_wincodex_bounded_bytes_commits_appended_file_over_thousands_of_unchanged_files() {
         use std::io::Write as _;
 
+        let _clock = crate::clock::VirtualClock::install();
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".codex/sessions/2026/11/15");
         std::fs::create_dir_all(&dir).unwrap();
