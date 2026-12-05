@@ -3361,6 +3361,12 @@ mod tests {
         );
         assert_eq!(models(&stamped), models(&plain));
         assert_eq!(events(&stamped), json!(2));
+        assert!(
+            !stamped
+                .to_string()
+                .contains(aac_usage::read::grok::UNALLOCATED_MODEL),
+            "{stamped}"
+        );
         assert_eq!(events(&stamped), events(&plain));
         let cost = grok_cost(&stamped);
         assert!(
@@ -3513,6 +3519,12 @@ mod tests {
         )
         .join("usage.json");
         let read = |activity: &Value| {
+            assert!(
+                !activity
+                    .to_string()
+                    .contains(aac_usage::read::grok::UNALLOCATED_MODEL),
+                "unallocated spend has no name anywhere in the answer: {activity}"
+            );
             let grok = activity["providers"]
                 .as_array()
                 .expect("providers")
