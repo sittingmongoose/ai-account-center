@@ -420,6 +420,61 @@ time.sleep(3)
 }
 
 #[cfg(target_os = "linux")]
+#[tokio::test(flavor = "current_thread")]
+async fn controls_queued_while_the_transport_is_held_after_the_remote_command_left_keep_its_output()
+{
+    let fixture = Fixture::new();
+    fixture.scenario(json!({"mode": "execute"}));
+    let argv = [
+        "python3".into(),
+        "-c".into(),
+        "import sys; sys.stdout.write(sys.stdin.readline())".into(),
+    ];
+    for round in 0..4 {
+        let (control, controls) = tokio::sync::mpsc::channel(2);
+        let (output, mut streamed) = tokio::sync::mpsc::channel(4);
+        let options = fixture.options();
+        let call = fixture.computer.execute_controlled(
+            &argv,
+            b"initial\n".to_vec().into(),
+            &options,
+            controls,
+            output,
+        );
+        tokio::pin!(call);
+        let mut reply = Vec::new();
+        let finished_before_the_reply_was_seen = loop {
+            tokio::select! {
+                biased;
+                chunk = streamed.recv() => {
+                    let Some(chunk) = chunk else {
+                        break Some((&mut call).await);
+                    };
+                    reply.extend(chunk);
+                    if reply.ends_with(b"\n") {
+                        break None;
+                    }
+                }
+                result = &mut call => break Some(result),
+            }
+        };
+        let result = match finished_before_the_reply_was_seen {
+            Some(result) => result,
+            None => {
+                std::thread::sleep(Duration::from_millis(300));
+                for _ in 0..2 {
+                    control.try_send(b"late\n".to_vec()).unwrap();
+                }
+                call.await
+            }
+        };
+        let output = result.unwrap_or_else(|failure| panic!("round {round}: {failure:?}"));
+        assert_eq!(output.code, Some(0), "round {round}");
+        assert_eq!(output.stdout, b"initial\n", "round {round}");
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn remote_watchdog_preserves_control_bytes_and_redirected_background_work() {
     let fixture = Fixture::new();
