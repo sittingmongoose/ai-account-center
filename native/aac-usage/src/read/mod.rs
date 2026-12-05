@@ -1759,6 +1759,7 @@ struct CodexPass<'a> {
     deferred: HashSet<String>,
     handled: HashMap<String, CodexHandled>,
     outranked: bool,
+    rebound_before_read: bool,
 }
 
 impl<'a> CodexPass<'a> {
@@ -1773,6 +1774,7 @@ impl<'a> CodexPass<'a> {
             deferred: HashSet::new(),
             handled: HashMap::new(),
             outranked: false,
+            rebound_before_read: false,
         }
     }
 
@@ -2038,16 +2040,15 @@ fn scan_codex_groups_with(
         }
         let rank_until = phase_deadline(collector.deadline());
         let (work, step) = rank_codex_groups(collector, &mut pass, length, rank_until);
-        if step == CodexStep::Expired || scan_codex_work(collector, work, parse, flush, &pass.known, &mut pass.handled)
-        {
+        if step == CodexStep::Expired || scan_codex_work(collector, work, parse, flush, &mut pass) {
             return true;
         }
     }
     let parked = pass.confirm_parked(collector.min_date_ms);
-    if scan_codex_work(collector, parked, parse, flush, &pass.known, &mut pass.handled) {
+    if scan_codex_work(collector, parked, parse, flush, &mut pass) {
         return true;
     }
-    if pass.outranked {
+    if pass.outranked || pass.rebound_before_read {
         collector.truncated = true;
         return true;
     }
@@ -2059,8 +2060,7 @@ fn scan_codex_work(
     work: Vec<RankedCodexGroup>,
     parse: Parse,
     flush: Option<Flush>,
-    stamp_grouped: &HashMap<PathBuf, i128>,
-    handled: &mut HashMap<String, CodexHandled>,
+    pass: &mut CodexPass,
 ) -> bool {
     for (_, _, filekey, candidates) in work {
         let mut handled_as = CodexHandled::Failed;
@@ -2085,11 +2085,11 @@ fn scan_codex_work(
                 return true;
             };
             if codex::session_key_of(path).as_deref() != Some(key.as_str()) {
-                if !stamp_grouped.contains_key(path) || !collector.preserve_codex_prior_without_change_stamp(&key) {
+                if !pass.known.contains_key(path) || !collector.preserve_codex_prior_without_change_stamp(&key) {
                     collector.reopen_file("codex", &key);
                 }
-                collector.truncated = true;
-                return true;
+                pass.rebound_before_read = true;
+                break;
             }
             let (from, state) = collector.resume_point("codex", &key);
             let mut line_box = LineBox {
@@ -2133,7 +2133,7 @@ fn scan_codex_work(
                 }
             }
         }
-        handled.insert(filekey, handled_as);
+        pass.handled.insert(filekey, handled_as);
     }
     false
 }
@@ -3446,15 +3446,11 @@ mod tests {
             prior.insert("codex".to_owned(), Value::Object(prints.clone()));
             let mut collector = Collector::with_prior(0, 30.0, PriorState::from_map(&prior));
             let work = vec![(0i128, String::new(), key.clone(), vec![archive.clone()])];
-            let cut = scan_codex_work(
-                &mut collector,
-                work,
-                codex::parse_line,
-                None,
-                stamp_grouped,
-                &mut HashMap::new(),
-            );
-            assert!(cut, "a re-peek mismatch cuts the pass");
+            let mut pass = CodexPass::new(&[]);
+            pass.known = stamp_grouped.clone();
+            let cut = scan_codex_work(&mut collector, work, codex::parse_line, None, &mut pass);
+            assert!(!cut, "a re-peek mismatch leaves the rest of the pass its budget");
+            assert!(pass.rebound_before_read, "a re-peek mismatch keeps the pass partial");
             collector.fresh.get("codex").and_then(|fresh| fresh.get(&key)).cloned()
         };
         let stamp_grouped = HashMap::from([(archive.clone(), 0i128)]);
