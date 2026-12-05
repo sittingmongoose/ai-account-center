@@ -1498,6 +1498,9 @@ impl ScanAnswer {
                     if kind == "cursor" {
                         preserve_cursor_state(print, prior);
                     }
+                    if kind == read::grok::KIND {
+                        data.partial = true;
+                    }
                 }
             }
         }
@@ -1567,6 +1570,9 @@ impl ScanAnswer {
                         }
                         if kind == "cursor" {
                             preserve_cursor_state(print, prior);
+                        }
+                        if kind == read::grok::KIND {
+                            data.partial = true;
                         }
                     }
                 } else if print.msg_through.is_none() {
