@@ -673,6 +673,9 @@ async fn run_bounded(spec: &CommandSpec) -> Bounded {
         };
         let (mut out, err, status) = tokio::join!(out, err, child.wait());
         if merged {
+            if !err.is_empty() && out.last().is_some_and(|last| *last != b'\n') {
+                out.push(b'\n');
+            }
             out.extend_from_slice(&err);
         }
         if let Some(limit) = tail_limit {
@@ -741,6 +744,7 @@ async fn read_tail(
     let mut kept = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
     let mut cut = false;
+    let mut cut_at_line_start = false;
     loop {
         match stream.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
@@ -750,6 +754,7 @@ async fn read_tail(
                     cut = true;
                     if tail {
                         let start = kept.len() - cap;
+                        cut_at_line_start = kept[start - 1] == b'\n';
                         kept.drain(..start);
                     } else {
                         kept.truncate(cap + 1);
@@ -758,7 +763,7 @@ async fn read_tail(
             }
         }
     }
-    if tail && cut {
+    if tail && cut && !cut_at_line_start {
         drop_partial_head(&mut kept);
     }
     kept
@@ -777,8 +782,12 @@ fn whole_line_tail(mut kept: Vec<u8>, cap: usize) -> Vec<u8> {
     if kept.len() <= cap {
         return kept;
     }
-    kept.drain(..kept.len() - cap);
-    drop_partial_head(&mut kept);
+    let start = kept.len() - cap;
+    let cut_at_line_start = kept[start - 1] == b'\n';
+    kept.drain(..start);
+    if !cut_at_line_start {
+        drop_partial_head(&mut kept);
+    }
     kept
 }
 
