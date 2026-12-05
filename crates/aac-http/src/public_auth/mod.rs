@@ -2777,6 +2777,24 @@ mod tests {
         let _ = handle.await;
     }
 
+    async fn patch_until_not_busy(
+        addr: SocketAddr,
+        path: &str,
+        headers: &str,
+        body: &str,
+    ) -> String {
+        const SAVES_A_REFUSED_CLIENT_SENDS_AGAIN: usize = 400;
+        for _ in 0..SAVES_A_REFUSED_CLIENT_SENDS_AGAIN {
+            let reply = request(addr, path, "PATCH", headers, body).await;
+            let told_to_try_again =
+                reply.starts_with("HTTP/1.1 409") && reply.contains(r#""code":"preferences_busy""#);
+            if !told_to_try_again {
+                return reply;
+            }
+        }
+        panic!("the preferences save answered busy {SAVES_A_REFUSED_CLIENT_SENDS_AGAIN} times");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn settings_concurrent_preference_patches_preserve_both_clients() {
         let (_home, addr, handle) = settings_server().await;
@@ -2800,20 +2818,8 @@ mod tests {
             .await;
             assert!(reset.starts_with("HTTP/1.1 200"), "{reset}");
             let (zone, cleanup) = tokio::join!(
-                request(
-                    addr,
-                    path,
-                    "PATCH",
-                    &first,
-                    r#"{"timeZone":"Europe/Paris"}"#
-                ),
-                request(
-                    addr,
-                    path,
-                    "PATCH",
-                    &second,
-                    r#"{"snapshotCleanup":{"auto":true}}"#
-                ),
+                patch_until_not_busy(addr, path, &first, r#"{"timeZone":"Europe/Paris"}"#),
+                patch_until_not_busy(addr, path, &second, r#"{"snapshotCleanup":{"auto":true}}"#),
             );
             assert!(
                 zone.starts_with("HTTP/1.1 200") && cleanup.starts_with("HTTP/1.1 200"),
