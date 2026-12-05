@@ -171,7 +171,7 @@ pub fn card_providers() -> impl Iterator<Item = &'static Provider> {
 
 /// Scanner kinds the dashboard leaves dormant: the scanner still knows them, but the dashboard
 /// never asks for, reads, stores or shows their usage.
-pub static DORMANT_SCANNER_KINDS: [&str; 1] = ["grok"];
+pub static DORMANT_SCANNER_KINDS: [&str; 0] = [];
 
 fn awake_scanner_only_kinds() -> impl Iterator<Item = &'static str> {
     SCANNER_ONLY_KINDS
