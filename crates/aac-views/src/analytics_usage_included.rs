@@ -584,7 +584,10 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
             None if partial => "No complete read recorded.".to_owned(),
             None => "Never scanned.".to_owned(),
         };
-        let detail = text(r.get("detail"));
+        let detail = match text(r.get("cause")) {
+            "scanner_refused" => "",
+            _ => text(r.get("detail")),
+        };
         let why = if detail.is_empty() {
             String::new()
         } else {

@@ -3290,6 +3290,14 @@ mod tests {
     }
 
     #[test]
+    fn the_scanner_and_the_views_name_unallocated_spend_alike() {
+        assert_eq!(
+            aac_usage::read::grok::UNALLOCATED_MODEL,
+            aac_views::analytics_activity::UNALLOCATED_COST_MODEL
+        );
+    }
+
+    #[test]
     fn a_complete_grok_build_turn_stamp_covered_by_one_model_leaves_the_other_at_a_known_zero() {
         let activity = grok_turn_activity(grok_two_model_turn(
             grok_model_usage(1_000, 0, 10, Some(100_000_000)),

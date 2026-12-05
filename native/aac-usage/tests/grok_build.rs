@@ -579,21 +579,23 @@ fn a_complete_turn_stamp_on_several_models_is_kept_once_with_the_split_left_unkn
         "the turn's USD 0.01 is kept once: {total}"
     );
     assert_eq!(sums(&answer, "grok"), [1200, 30, 100, 0]);
-    let priced: Vec<&str> = rows(&answer, "grok")
-        .iter()
+    let priced: Vec<&Value> = rows(&answer, "grok")
+        .into_iter()
         .filter(|row| row["c"].as_f64().unwrap_or(0.0) > 0.0)
-        .filter_map(|row| row["m"].as_str())
         .collect();
+    assert_eq!(priced.len(), 1, "the stamp is not split between the models");
+    assert_eq!(priced[0]["m"], aac_usage::read::grok::UNALLOCATED_MODEL);
     assert_eq!(
-        priced,
-        vec!["grok-4.6+grok-code-fast-1"],
-        "the stamp is not split between the models"
+        (priced[0]["i"].as_u64(), priced[0]["o"].as_u64(), priced[0]["n"].as_u64()),
+        (Some(0), Some(0), Some(0)),
+        "the unallocated spend carries no tokens and no event"
     );
     assert!(
         rows(&answer, "grok")
             .iter()
-            .all(|row| row["c"].as_f64().unwrap_or(0.0) > 0.0),
-        "no model row is left to estimated pricing beside the stamp"
+            .all(|row| row["costBasis"] == "stamped"),
+        "no model row is left to estimated pricing beside the stamp: {:?}",
+        rows(&answer, "grok")
     );
 }
 

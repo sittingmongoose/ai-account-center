@@ -159,6 +159,14 @@ fn listed(unlogged: [f64; 4], rates: Rates) -> f64 {
         + (read / 1_000_000.0) * rates.cache_read
 }
 
+fn known_cost(row: &ScanRow) -> bool {
+    match row.cost_basis.as_deref() {
+        Some("stamped") => row.cost.is_finite() && row.cost >= 0.0,
+        Some("unknown") => false,
+        _ => row.cost > 0.0,
+    }
+}
+
 fn entry_tokens(row: &ScanRow) -> [u64; 4] {
     let [input, output, read, write] = row.tokens;
     [input, output, write, read]
@@ -255,7 +263,7 @@ fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dy
             *total += value;
         }
         slot.events += row.events;
-        if row.cost > 0.0 && row.cost_basis.as_deref() != Some("unknown") {
+        if known_cost(row) {
             slot.logged += row.cost;
         } else {
             for (pending, value) in slot.unlogged.iter_mut().zip(tokens) {
@@ -375,7 +383,7 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
         for (total, value) in model.tokens.iter_mut().zip(tokens) {
             *total += value;
         }
-        if row.cost > 0.0 {
+        if row.cost > 0.0 || row.cost_basis.as_deref() == Some("stamped") {
             model.logged += row.cost;
         } else {
             for (pending, value) in model.unlogged.iter_mut().zip(tokens) {
