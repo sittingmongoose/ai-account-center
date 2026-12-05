@@ -57,23 +57,30 @@ impl Service {
             .spawn()?;
         let boot = json!({"ccsDir":fs::canonicalize(root.path())?,"socketPath":socket,"secret":"b".repeat(64),"bootId":"a".repeat(24)});
         writeln!(child.stdin.as_mut().ok_or("stdin missing")?, "{boot}")?;
-        while !socket.exists() {
-            if child.try_wait()?.is_some() {
-                return Err("service failed to start".into());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
         let mut service = Self {
             child,
             root,
             socket,
         };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !service.socket.exists() {
+            if service.child.try_wait()?.is_some() {
+                return Err("service failed to start".into());
+            }
+            if Instant::now() >= deadline {
+                return Err("service did not create its socket within 60 seconds".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         while service
             .call("/api/health", &principal("session", "public"), None)
             .map_or(true, |(status, _)| status != 200)
         {
             if service.child.try_wait()?.is_some() {
                 return Err("service did not answer".into());
+            }
+            if Instant::now() >= deadline {
+                return Err("service did not answer within 60 seconds".into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }

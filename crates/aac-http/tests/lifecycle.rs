@@ -117,9 +117,13 @@ impl Service {
             root,
             _keep: keep,
         };
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(status) = service.child.try_wait()? {
                 return Err(format!("service exited: {status}").into());
+            }
+            if Instant::now() >= deadline {
+                return Err("service did not become healthy within 60 seconds".into());
             }
             if service.socket.exists()
                 && service

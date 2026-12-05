@@ -305,8 +305,9 @@ mod tests {
         net::TcpListener,
         os::unix::fs::PermissionsExt,
         path::PathBuf,
-        sync::{Arc, Mutex},
+        sync::{Arc, Condvar, Mutex},
         thread,
+        time::Instant,
     };
 
     const ACCOUNT: &str = "zai:acct:00000001";
@@ -370,10 +371,50 @@ mod tests {
             "weekResets":[{"recordId":251,"grantType":"GLOBAL","available":true}]}})
     }
 
-    fn mock(replies: Vec<(String, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    struct RequestLog {
+        requests: Mutex<Vec<String>>,
+        wake: Condvar,
+    }
+
+    impl RequestLog {
+        fn push(&self, request: String) {
+            self.requests.lock().unwrap().push(request);
+            self.wake.notify_all();
+        }
+
+        fn snapshot(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn wait_for(&self, count: usize) -> Vec<String> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut requests = self.requests.lock().unwrap();
+            while requests.len() < count {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !remaining.is_zero(),
+                    "mock recorded only {} of {count} requests",
+                    requests.len()
+                );
+                let (woken, timeout) = self.wake.wait_timeout(requests, remaining).unwrap();
+                requests = woken;
+                assert!(
+                    !timeout.timed_out() || requests.len() >= count,
+                    "mock recorded only {} of {count} requests",
+                    requests.len()
+                );
+            }
+            requests.clone()
+        }
+    }
+
+    fn mock(replies: Vec<(String, String)>) -> (String, Arc<RequestLog>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::new(RequestLog {
+            requests: Mutex::new(Vec::new()),
+            wake: Condvar::new(),
+        });
         let seen = Arc::clone(&requests);
         thread::spawn(move || {
             for (status, body) in replies {
@@ -394,7 +435,7 @@ mod tests {
                 let mut bytes = vec![0; len];
                 reader.read_exact(&mut bytes).unwrap();
                 request.push_str(&String::from_utf8(bytes).unwrap());
-                seen.lock().unwrap().push(request);
+                seen.push(request);
                 if status == "timeout" {
                     thread::sleep(Duration::from_millis(500));
                     continue;
@@ -429,7 +470,7 @@ mod tests {
         assert_eq!(value["readTicket"]["captureVersion"], 1);
         assert_eq!(value["accountLabel"], "Fixture plan");
         assert!(!value.to_string().contains("fixture-key-old"));
-        let requests = server.lock().unwrap();
+        let requests = server.wait_for(2);
         assert!(requests[0].starts_with(&format!("GET {LIST} ")));
         assert!(requests[0].contains("authorization: Bearer fixture-key-old"));
         assert!(requests[1].starts_with(&format!("GET {QUOTA} ")));
@@ -439,7 +480,7 @@ mod tests {
             read_from(&f.ctx, &db, ACCOUNT, &target, &Api::new(&url).unwrap()),
             Err(UNAVAILABLE)
         );
-        assert_eq!(server.lock().unwrap().len(), 1);
+        assert_eq!(server.wait_for(1).len(), 1);
         f.registry(Some("fixture-host"));
         assert_eq!(resolve(&f.ctx, ACCOUNT).err(), Some("provider-read-only"));
     }
@@ -486,7 +527,7 @@ mod tests {
             assert!(marked);
             assert_eq!(result["outcome"], outcome);
             assert_eq!(result["retryAfterMs"].as_i64(), retry);
-            let requests = server.lock().unwrap();
+            let requests = server.wait_for(2);
             assert_eq!(requests.len(), 2);
             let post = &requests[1];
             assert!(post.starts_with(&format!("POST {USE} ")));
@@ -510,7 +551,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(result["outcome"], "not-sent");
-            assert_eq!(server.lock().unwrap().len(), 1);
+            assert_eq!(server.wait_for(1).len(), 1);
         }
         f.key("fixture-key-new");
         let (url, server) = mock(vec![]);
@@ -520,7 +561,7 @@ mod tests {
         .unwrap();
         assert_eq!(result["outcome"], "not-sent");
         assert_eq!(result["reason"], "identity-changed");
-        assert!(server.lock().unwrap().is_empty());
+        assert!(server.snapshot().is_empty());
         let top = send(&f.ctx, &f.path, ACCOUNT, &write);
         assert_eq!(top["outcome"], "not-sent");
         assert_eq!(top["reason"], "identity-changed");

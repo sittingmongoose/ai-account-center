@@ -1346,22 +1346,38 @@ mod tests {
             fs::write(&out, ok_usage_json()),
             "write the agy usage fixture",
         );
+        let marker = dir.path().join("child-exited");
+        let release = dir.path().join("release-stdout");
         let bin = fake_agy(
             dir.path(),
-            &format!("#!/bin/sh\nsh -c 'sleep 45' &\ncat \"{}\"\n", out.display()),
+            &format!(
+                "#!/bin/sh\ntrap 'touch \"{}\"' EXIT\nsetsid sh -c 'while [ ! -e \"{}\" ]; do sleep 0.005; done; sleep 0.05' &\ncat \"{}\"\n",
+                marker.display(),
+                release.display(),
+                out.display()
+            ),
         );
-        let started = Instant::now();
+        let started = Instant::now() - Duration::from_secs(1);
         let deadline = started + Duration::from_millis(300);
         let clock = Rc::new(Cell::new(started));
-        let observed_clock = Rc::clone(&clock);
+        let phase = Rc::new(Cell::new(0_u8));
+        let try_phase = Rc::clone(&phase);
+        let try_marker = marker.clone();
+        let try_release = release.clone();
         let try_wait = move |child: &mut std::process::Child| {
-            let result = child.try_wait();
-            if result.as_ref().is_ok_and(|status| status.is_some()) {
-                observed_clock.set(deadline + Duration::from_millis(1));
+            if try_phase.get() == 2 {
+                if !try_release.exists() {
+                    fs::write(&try_release, b"")?;
+                }
+                return child.try_wait();
             }
-            result
+            if try_marker.exists() {
+                try_phase.set(1);
+            }
+            Ok(None)
         };
         let now_clock = Rc::clone(&clock);
+        let now_phase = Rc::clone(&phase);
         let outcome = run_agy_usage_stoppable_inner(
             &bin,
             &home,
@@ -1371,7 +1387,14 @@ mod tests {
             stop_flag(),
             AgyWaitModel {
                 try_wait,
-                now: move || now_clock.get(),
+                now: move || {
+                    let current = now_clock.get();
+                    if now_phase.get() == 1 {
+                        now_phase.set(2);
+                        now_clock.set(deadline + Duration::from_millis(1));
+                    }
+                    current
+                },
             },
         );
         assert!(
