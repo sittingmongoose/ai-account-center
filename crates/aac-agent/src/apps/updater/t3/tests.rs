@@ -1093,7 +1093,9 @@ fn a_different_journal_predating_the_pending_marker_cannot_restart_t3() {
         }),
     )
     .expect("journal");
-    std::fs::File::open(&journal)
+    std::fs::File::options()
+        .write(true)
+        .open(&journal)
         .expect("open journal")
         .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
         .expect("mark journal older");
