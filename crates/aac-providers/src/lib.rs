@@ -398,10 +398,18 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor",
-                "grok"
+                "cursor"
             ]
         );
+        assert_eq!(DORMANT_SCANNER_KINDS, ["grok"]);
+        assert!(
+            !scanner_kinds()
+                .chain(activity_tools())
+                .chain(composed_tools())
+                .any(|kind| kind == "grok"),
+            "the dashboard never asks for, reads or composes Grok Build usage"
+        );
+        assert!(SCANNER_ONLY_KINDS.iter().any(|kind| kind.id == "grok"));
         assert_eq!(
             CLI_TARGETS.to_vec(),
             [
