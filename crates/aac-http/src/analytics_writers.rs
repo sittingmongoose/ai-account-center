@@ -4137,7 +4137,7 @@ mod tests {
             &env,
         );
         assert!(
-            valid_scan_answer(&Answer::from_value(&answer), &["grok".into()]),
+            valid_scan_answer(&Answer::from_value(&answer), &kinds),
             "the backend answer is valid: {answer}"
         );
         let mut cache = scan_state::Cache::default();
