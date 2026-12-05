@@ -2735,6 +2735,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-test-support/tests/writer.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-transport/src/process.rs",
       "kind": "helper",
       "evidence": [
