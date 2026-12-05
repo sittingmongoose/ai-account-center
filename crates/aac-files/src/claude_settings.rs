@@ -436,6 +436,23 @@ pub fn remove_token(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_finished_settings_write_frees_its_lock_while_a_forked_child_still_holds_its_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = lock_settings(dir.path()).unwrap();
+        let child = crate::forked_child::HeldBeforeExec::fork();
+        drop(lease);
+        let next = lock_settings(dir.path())
+            .map(drop)
+            .map_err(|failure| failure.cause);
+        child.exec();
+        assert_eq!(
+            next,
+            Ok(()),
+            "a child forked during the write and not yet started kept the settings lock"
+        );
+    }
     use std::os::unix::fs::PermissionsExt;
 
     const TOKEN: &str = "sk-ant-oat01-TESTONLY-settings-token-cccccccccc";

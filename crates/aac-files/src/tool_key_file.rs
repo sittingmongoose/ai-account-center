@@ -583,6 +583,24 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_key_write_frees_its_lock_while_a_forked_child_still_holds_its_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = lock_tool(dir.path(), Tool::MistralVibe).unwrap();
+        let child = crate::forked_child::HeldBeforeExec::fork();
+        drop(lease);
+        let next = lock_tool(dir.path(), Tool::MistralVibe)
+            .map(drop)
+            .map_err(|failure| failure.cause);
+        child.exec();
+        assert_eq!(
+            next,
+            Ok(()),
+            "a child forked during the write and not yet started kept the key lock"
+        );
+    }
+
     const KEY_A: &str = "TESTONLYmistralkeyAAAAAAAAAAAAAAAA";
     const KEY_B: &str = "TESTONLYmistralkeyBBBBBBBBBBBBBBBB";
     const KEY_C: &str = "TESTONLYmistralkeyCCCCCCCCCCCCCCCC";

@@ -1861,10 +1861,112 @@ fn sync_directory(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+pub(crate) mod forked_child {
+    use std::{
+        io::{PipeWriter, Read, Write},
+        os::{fd::AsRawFd, unix::process::CommandExt},
+        process::{Command, ExitStatus},
+        sync::mpsc,
+        thread::{self, JoinHandle},
+        time::{Duration, Instant},
+    };
+
+    const CAP: Duration = Duration::from_secs(20);
+
+    pub(crate) struct HeldBeforeExec {
+        let_exec: Option<PipeWriter>,
+        child: Option<JoinHandle<std::io::Result<ExitStatus>>>,
+    }
+
+    impl HeldBeforeExec {
+        #[allow(unsafe_code)]
+        pub(crate) fn fork() -> Self {
+            let (mut forked, mut tell_forked) = std::io::pipe().expect("fork signal pipe");
+            let (mut may_exec, let_exec) = std::io::pipe().expect("exec gate pipe");
+            let parents_end = let_exec.as_raw_fd();
+            let child = thread::spawn(move || {
+                let mut command = Command::new("true");
+                unsafe {
+                    command.pre_exec(move || {
+                        libc::close(parents_end);
+                        tell_forked.write_all(b"f")?;
+                        may_exec.read_exact(&mut [0u8; 1])
+                    });
+                }
+                command.status()
+            });
+            let held = Self {
+                let_exec: Some(let_exec),
+                child: Some(child),
+            };
+            let (seen, forked_seen) = mpsc::channel();
+            thread::spawn(move || {
+                let _ = seen.send(forked.read_exact(&mut [0u8; 1]).map_err(|e| e.kind()));
+            });
+            match forked_seen.recv_timeout(CAP) {
+                Ok(Ok(())) => held,
+                other => panic!("no child was forked within {CAP:?}: {other:?}"),
+            }
+        }
+
+        pub(crate) fn exec(mut self) {
+            if let Some(mut gate) = self.let_exec.take() {
+                gate.write_all(b"g").expect("let the forked child start");
+            }
+            let child = self.child.take().expect("forked child");
+            let deadline = Instant::now() + CAP;
+            while !child.is_finished() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the forked child did not finish within {CAP:?}"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            let status = child.join().expect("fork thread").expect("child status");
+            assert!(status.success(), "{status:?}");
+        }
+    }
+
+    impl Drop for HeldBeforeExec {
+        fn drop(&mut self) {
+            self.let_exec.take();
+            if let Some(child) = self.child.take() {
+                let deadline = Instant::now() + CAP;
+                while !child.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                if child.is_finished() {
+                    let _ = child.join();
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_file_lease_is_free_while_a_forked_child_still_holds_its_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease.lock");
+        let lease = try_lock_file(&path).unwrap();
+        let child = forked_child::HeldBeforeExec::fork();
+        drop(lease);
+        let next = try_lock_file(&path)
+            .map(drop)
+            .map_err(|failure| failure.cause);
+        child.exec();
+        assert_eq!(
+            next,
+            Ok(()),
+            "a child forked under the lease and not yet started kept the lock"
+        );
+    }
 
     fn store(root: &Path, parents: Parents, lease: Lease) -> OwnedStore {
         OwnedStore::open(root, Path::new("d/state.json"), 64, parents, lease).unwrap()

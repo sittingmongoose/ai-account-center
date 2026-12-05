@@ -28,6 +28,12 @@ const OWN_FRESHNESS: Duration = Duration::from_secs(FOREIGN_QUIET.as_secs() - HE
 
 static LIVE_TOKENS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
+#[cfg(test)]
+thread_local! {
+    static TAKEOVER_PROBE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn live_tokens() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
     LIVE_TOKENS
         .lock()
@@ -222,6 +228,10 @@ impl SessionOwner {
         let lease = crate::open_lock(&published.takeover_lock)?;
         fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| busy())?;
         let _compatibility_gate = SessionTakeover::take(parent.join("sessions.owner.lock"))?;
+        #[cfg(test)]
+        if let Some(probe) = TAKEOVER_PROBE.with_borrow_mut(Option::take) {
+            probe();
+        }
         let (again, metadata) = Self::read_claim(root, &path)?.ok_or_else(busy)?;
         let still_dead = again == held
             && match Self::verdict(&again, &identity, boot_id.as_deref()) {
@@ -612,6 +622,69 @@ mod tests {
         root
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_takeover_frees_its_lock_while_a_forked_child_still_holds_its_handle() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let lock = root.path().join("auth").join(TAKEOVER_LOCK);
+        foreign_claim(root.path());
+        let forked = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = std::rc::Rc::clone(&forked);
+        TAKEOVER_PROBE.set(Some(Box::new(move || {
+            *slot.borrow_mut() = Some(crate::forked_child::HeldBeforeExec::fork());
+        })));
+        let owner = SessionOwner::take_with(root.path(), BRIEF);
+        TAKEOVER_PROBE.set(None);
+        let child = forked.borrow_mut().take();
+        let free =
+            crate::open_lock(&lock).map(|file| fs2::FileExt::try_lock_exclusive(&file).is_ok());
+        let child = child.expect("the takeover forked a child under its lock");
+        child.exec();
+        owner
+            .expect("the quiet foreign claim is reclaimed")
+            .verify()
+            .expect("ours");
+        assert!(
+            matches!(free, Ok(true)),
+            "a child forked during the takeover and not yet started kept the takeover lock"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_release_frees_the_takeover_lock_while_a_forked_child_still_holds_its_handle() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let lock = root.path().join("auth").join(TAKEOVER_LOCK);
+        let owner = SessionOwner::take_with(root.path(), BRIEF).expect("claim taken");
+        let forked = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&forked);
+        *owner
+            .claim
+            .release_probe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(crate::forked_child::HeldBeforeExec::fork());
+        }));
+        owner.release_handle().release();
+        let child = forked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .expect("the release forked a child under its lock");
+        let free =
+            crate::open_lock(&lock).map(|file| fs2::FileExt::try_lock_exclusive(&file).is_ok());
+        child.exec();
+        assert!(
+            matches!(free, Ok(true)),
+            "a child forked during the release and not yet started kept the takeover lock"
+        );
+    }
+
     #[test]
     fn samples_the_boot_identity_once_so_a_later_minute_never_makes_the_owner_stale() {
         let _source = boot_source();
@@ -678,11 +751,25 @@ mod tests {
             .expect("the live owner still holds the claim");
     }
 
-    #[test]
-    fn an_older_same_hostname_twin_keeps_its_claim_until_its_heartbeat_goes_quiet() {
-        let _source = boot_source();
-        let _restore = RestoreSource;
-        process::set_test_boot_source(Some(fixed_boot));
+    #[cfg(any(unix, windows))]
+    fn ended_pid() -> u32 {
+        #[cfg(unix)]
+        let mut command = std::process::Command::new("sh");
+        #[cfg(unix)]
+        command.args(["-c", "exit 0"]);
+        #[cfg(windows)]
+        let mut command = std::process::Command::new("cmd");
+        #[cfg(windows)]
+        command.args(["/D", "/C", "exit 0"]);
+        let mut ended = command.spawn().expect("fixture process");
+        let pid = ended.id();
+        assert!(ended.wait().expect("fixture process exited").success());
+        assert!(process::is_dead(pid), "fixture PID is dead");
+        pid
+    }
+
+    fn a_twin_claim_is_watched_until_its_heartbeat_goes_quiet(boot_minute: u64, pid: u32) {
+        let case = format!("twin booted at minute {boot_minute} with pid {pid}");
         let root = fixture_root();
         let marker = root.path().join(SESSION_OWNER);
         let other_boot = if process::boot_id().as_deref() == Some(OTHER_BOOT_ID) {
@@ -691,12 +778,12 @@ mod tests {
             OTHER_BOOT_ID
         };
         let held = serde_json::to_vec(&json!({
-            "pid": std::process::id(),
+            "pid": pid,
             "host": "owner-boot-test",
-            "boot": 995,
+            "boot": boot_minute,
             "bootId": other_boot,
             "writer": "rust",
-            "token": "older-twin-host",
+            "token": "same-name-twin",
         }))
         .expect("twin claim JSON");
         let mut options = fs::OpenOptions::new();
@@ -716,22 +803,56 @@ mod tests {
                 stopped.recv_timeout(Duration::from_millis(40))
             {
                 assert!(Instant::now() < deadline, "the twin heartbeat did not stop");
-                file.set_modified(SystemTime::now()).expect("twin heartbeat");
+                file.set_modified(SystemTime::now())
+                    .expect("twin heartbeat");
             }
         });
         let started = Instant::now();
         let second = SessionOwner::take_with(root.path(), BRIEF);
         drop(stop);
         heartbeat.join().expect("bounded twin heartbeat");
-        assert_eq!(second.err().map(|error| error.cause), Some(Cause::Busy));
-        assert!(started.elapsed() >= BRIEF.foreign_quiet);
-        assert_eq!(fs::read(&marker).expect("live twin claim"), held);
+        assert_eq!(
+            second.err().map(|error| error.cause),
+            Some(Cause::Busy),
+            "{case}"
+        );
+        assert!(started.elapsed() >= BRIEF.foreign_quiet, "{case}");
+        assert_eq!(fs::read(&marker).expect("live twin claim"), held, "{case}");
 
         let started = Instant::now();
         let owner = SessionOwner::take_with(root.path(), BRIEF)
-            .expect("reclaim once the twin heartbeat stays quiet");
-        assert!(started.elapsed() >= BRIEF.foreign_quiet);
+            .unwrap_or_else(|error| panic!("{case}: not reclaimed once quiet: {error:?}"));
+        assert!(started.elapsed() >= BRIEF.foreign_quiet, "{case}");
         owner.verify().expect("the new owner holds the claim");
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_same_hostname_twin_keeps_its_claim_until_its_heartbeat_goes_quiet() {
+        let _source = boot_source();
+        let _restore = RestoreSource;
+        process::set_test_boot_source(Some(fixed_boot));
+        let ended = ended_pid();
+        let this_pid = std::process::id();
+        for (boot_minute, pid) in [
+            (995, this_pid),
+            (995, ended),
+            (1000, this_pid),
+            (1000, ended),
+            (1005, this_pid),
+            (1005, ended),
+        ] {
+            a_twin_claim_is_watched_until_its_heartbeat_goes_quiet(boot_minute, pid);
+        }
+        #[cfg(unix)]
+        if process::boot_id().is_some() {
+            for boot_minute in [995, 1000, 1005] {
+                a_twin_claim_is_watched_until_its_heartbeat_goes_quiet(
+                    boot_minute,
+                    std::os::unix::process::parent_id(),
+                );
+            }
+        }
     }
 
     #[test]
@@ -1029,119 +1150,107 @@ mod tests {
         let owner = SessionOwner::take_with(root.path(), BRIEF).expect("owner acquires the claim");
         let mut claim: serde_json::Value =
             serde_json::from_slice(&owner.claim.bytes).expect("published claim JSON");
+        claim["token"] = json!("an-earlier-run-of-this-pid");
         let host = claim["host"].as_str().expect("claim host").to_owned();
         let minute = claim["boot"].as_u64().expect("claim boot minute");
-        for (our_minute, saved, expected) in [
-            (minute + 3, LOCAL_BOOT_ID, Verdict::Held),
-            (minute + 3, OTHER_BOOT_ID, Verdict::Dead),
-            (minute + 3, "invalid", Verdict::Dead),
-            (minute, OTHER_BOOT_ID, Verdict::Held),
-            (minute - 3, LOCAL_BOOT_ID, Verdict::Held),
-            (minute - 3, OTHER_BOOT_ID, Verdict::Held),
-            (minute - 3, "invalid", Verdict::Held),
+        for (our_minute, saved, ours, expected) in [
+            (
+                minute + 3,
+                LOCAL_BOOT_ID,
+                Some(LOCAL_BOOT_ID),
+                Verdict::Dead,
+            ),
+            (minute, LOCAL_BOOT_ID, Some(LOCAL_BOOT_ID), Verdict::Dead),
+            (
+                minute - 3,
+                LOCAL_BOOT_ID,
+                Some(LOCAL_BOOT_ID),
+                Verdict::Dead,
+            ),
+            (
+                minute + 3,
+                OTHER_BOOT_ID,
+                Some(LOCAL_BOOT_ID),
+                Verdict::ForeignFresh,
+            ),
+            (
+                minute,
+                OTHER_BOOT_ID,
+                Some(LOCAL_BOOT_ID),
+                Verdict::ForeignFresh,
+            ),
+            (
+                minute - 3,
+                OTHER_BOOT_ID,
+                Some(LOCAL_BOOT_ID),
+                Verdict::ForeignFresh,
+            ),
+            (
+                minute + 3,
+                "invalid",
+                Some(LOCAL_BOOT_ID),
+                Verdict::ForeignFresh,
+            ),
+            (
+                minute,
+                "invalid",
+                Some(LOCAL_BOOT_ID),
+                Verdict::ForeignFresh,
+            ),
+            (
+                minute - 3,
+                "invalid",
+                Some(LOCAL_BOOT_ID),
+                Verdict::ForeignFresh,
+            ),
+            (minute, LOCAL_BOOT_ID, None, Verdict::ForeignFresh),
+            (minute + 3, LOCAL_BOOT_ID, None, Verdict::ForeignFresh),
         ] {
             claim["bootId"] = json!(saved);
             let bytes = serde_json::to_vec(&claim).expect("claim JSON");
             assert_eq!(
-                SessionOwner::verdict(&bytes, &(host.clone(), our_minute), Some(LOCAL_BOOT_ID)),
+                SessionOwner::verdict(&bytes, &(host.clone(), our_minute), ours),
                 expected,
-                "saved {saved} judged from minute {our_minute} against {minute}"
+                "saved {saved} judged from minute {our_minute} against {minute} with ours {ours:?}"
             );
         }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn a_live_owner_on_another_boot_with_our_hostname_and_a_newer_minute_is_held() {
-        let _source = boot_source();
-        let _restore = RestoreSource;
-        process::set_test_boot_source(Some(fixed_boot));
-        let local = process::boot_id().expect("this host reports a boot UUID");
-        let other_boot = if local == OTHER_BOOT_ID {
-            LOCAL_BOOT_ID
-        } else {
-            OTHER_BOOT_ID
-        };
-        let mut ended = std::process::Command::new("sh")
-            .args(["-c", "exit 0"])
-            .spawn()
-            .expect("a process that ends");
-        let absent_here = ended.id();
-        assert!(ended.wait().expect("the process ended").success());
-        let live_here = std::os::unix::process::parent_id();
-        for pid in [absent_here, live_here] {
-            let root = fixture_root();
-            let marker = root.path().join(SESSION_OWNER);
-            let held = serde_json::to_vec(&json!({
-                "pid": pid,
-                "host": "owner-boot-test",
-                "boot": 1005,
-                "bootId": other_boot,
-                "writer": "rust",
-                "token": "twin-host",
-            }))
-            .expect("claim json");
-            let mut file = fs::OpenOptions::new();
-            file.write(true).create_new(true);
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                file.mode(0o600);
-            }
-            file.open(&marker)
-                .and_then(|mut file| file.write_all(&held))
-                .expect("twin host claim written");
-            beat(&marker, SystemTime::now());
-            assert_eq!(
-                SessionOwner::take_with(root.path(), BRIEF)
-                    .err()
-                    .map(|error| error.cause),
-                Some(Cause::Busy),
-                "pid {} on the twin host",
-                if pid == live_here { "running" } else { "ended" }
-            );
-            assert_eq!(fs::read(&marker).expect("claim bytes"), held);
-        }
+        drop(owner);
     }
 
     #[test]
     #[cfg(any(unix, windows))]
-    fn an_invalid_boot_uuid_uses_the_legacy_minute_rule_for_a_dead_owner() {
-        #[cfg(unix)]
-        let mut command = std::process::Command::new("sh");
-        #[cfg(unix)]
-        command.args(["-c", "exit 0"]);
-        #[cfg(windows)]
-        let mut command = std::process::Command::new("cmd");
-        #[cfg(windows)]
-        command.args(["/D", "/C", "exit 0"]);
-        let mut ended = command.spawn().expect("fixture process");
-        let pid = ended.id();
-        assert!(ended.wait().expect("fixture process exited").success());
-        assert!(process::is_dead(pid), "fixture PID is dead");
-        let identity = ("owner-boot-test".to_owned(), 50_000);
-        let legacy = json!({"pid": pid, "host": identity.0, "boot": 1000});
-        for local in [None, Some(LOCAL_BOOT_ID)] {
-            let legacy_bytes = serde_json::to_vec(&legacy).expect("legacy claim");
-            let expected = SessionOwner::verdict(&legacy_bytes, &identity, local);
-            assert_eq!(expected, Verdict::Dead);
-            for invalid in [json!("not-a-uuid"), json!(5)] {
-                let mut claim = legacy.clone();
-                claim["bootId"] = invalid;
-                let bytes = serde_json::to_vec(&claim).expect("extended claim");
-                assert_eq!(SessionOwner::verdict(&bytes, &identity, local), expected);
+    fn a_claim_without_a_valid_boot_uuid_and_a_dead_pid_is_watched_whatever_its_minute() {
+        let pid = ended_pid();
+        for (claim_minute, our_minute) in
+            [(1000, 50_000), (1000, 1000), (1000, 1002), (50_000, 1000)]
+        {
+            let identity = ("owner-boot-test".to_owned(), our_minute);
+            let legacy = json!({"pid": pid, "host": identity.0, "boot": claim_minute});
+            for local in [None, Some(LOCAL_BOOT_ID)] {
+                let legacy_bytes = serde_json::to_vec(&legacy).expect("legacy claim");
+                assert_eq!(
+                    SessionOwner::verdict(&legacy_bytes, &identity, local),
+                    Verdict::ForeignFresh,
+                    "claim minute {claim_minute} judged from {our_minute}"
+                );
+                for invalid in [json!("not-a-uuid"), json!(5)] {
+                    let mut claim = legacy.clone();
+                    claim["bootId"] = invalid;
+                    let bytes = serde_json::to_vec(&claim).expect("extended claim");
+                    assert_eq!(
+                        SessionOwner::verdict(&bytes, &identity, local),
+                        Verdict::ForeignFresh
+                    );
+                }
             }
         }
     }
 
     #[test]
     #[cfg(unix)]
-    fn a_same_host_claim_is_judged_by_its_boot_minute_within_two_minutes_of_ours() {
-        let mut ended = std::process::Command::new("sh")
-            .args(["-c", "exit 0"])
-            .spawn()
-            .expect("a process that ends");
-        let dead = ended.id();
-        assert!(ended.wait().expect("the process ended").success());
+    fn an_unproven_same_host_claim_is_refused_at_once_only_for_a_running_pid_near_our_boot_minute()
+    {
+        let dead = ended_pid();
         let live = std::os::unix::process::parent_id();
         let judged = |pid: u32, claim_boot: u64, our_boot: u64| {
             let claim = serde_json::to_vec(&json!({
@@ -1160,27 +1269,29 @@ mod tests {
                 serde_json::from_slice(&claim).expect("claim json");
             other_boot["bootId"] = json!(OTHER_BOOT_ID);
             let other_boot = serde_json::to_vec(&other_boot).expect("claim json");
-            for local in [None, Some(LOCAL_BOOT_ID)] {
-                assert_eq!(
-                    SessionOwner::verdict(&other_boot, &identity, local),
-                    fallback,
-                    "a different boot UUID keeps the minute rule"
-                );
-            }
+            assert_eq!(
+                SessionOwner::verdict(&other_boot, &identity, None),
+                fallback,
+                "without our own boot UUID a saved one proves nothing"
+            );
+            assert_eq!(
+                SessionOwner::verdict(&other_boot, &identity, Some(LOCAL_BOOT_ID)),
+                Verdict::ForeignFresh,
+                "a different boot UUID is never judged by a process here"
+            );
             fallback
         };
         for (pid, claim_boot, our_boot, verdict) in [
-            (dead, 1000, 1000, Verdict::Dead),
-            (dead, 1002, 1000, Verdict::Dead),
-            (dead, 1003, 1000, Verdict::Held),
-            (dead, 1003, 1001, Verdict::Dead),
-            (dead, 998, 1000, Verdict::Dead),
-            (dead, 997, 1000, Verdict::Dead),
+            (dead, 1000, 1000, Verdict::ForeignFresh),
+            (dead, 1002, 1000, Verdict::ForeignFresh),
+            (dead, 1003, 1000, Verdict::ForeignFresh),
+            (dead, 998, 1000, Verdict::ForeignFresh),
+            (dead, 997, 1000, Verdict::ForeignFresh),
             (live, 1000, 1000, Verdict::Held),
             (live, 1002, 1000, Verdict::Held),
-            (live, 1003, 1000, Verdict::Held),
+            (live, 1003, 1000, Verdict::ForeignFresh),
             (live, 998, 1000, Verdict::Held),
-            (live, 997, 1000, Verdict::Dead),
+            (live, 997, 1000, Verdict::ForeignFresh),
             (live, 997, 999, Verdict::Held),
         ] {
             assert_eq!(
@@ -1199,21 +1310,37 @@ mod tests {
         process::set_test_boot_source(Some(fixed_boot));
         let root = fixture_root();
         let marker = root.path().join(SESSION_OWNER);
-        let earlier = serde_json::to_vec(&json!({
+        let mut earlier = json!({
             "pid": std::process::id(),
             "host": "owner-boot-test",
             "boot": 1000,
             "writer": "rust",
             "token": "earlier-run-of-this-container",
-        }))
-        .expect("claim json");
+        });
+        if let Some(boot_id) = process::boot_id() {
+            earlier["bootId"] = json!(boot_id);
+        }
+        let earlier = serde_json::to_vec(&earlier).expect("claim json");
         fs::write(&marker, &earlier).expect("earlier claim");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
         }
-        let owner = SessionOwner::take(root.path()).expect("the earlier run's claim is dead");
+        let started = Instant::now();
+        let owner =
+            SessionOwner::take_with(root.path(), BRIEF).expect("the earlier run's claim is dead");
+        if process::boot_id().is_some() {
+            assert!(
+                started.elapsed() < BRIEF.foreign_quiet,
+                "a claim proven to be from this boot is judged at once"
+            );
+        } else {
+            assert!(
+                started.elapsed() >= BRIEF.foreign_quiet,
+                "without a boot identity the claim is watched first"
+            );
+        }
         assert_ne!(fs::read(&marker).expect("our claim"), earlier);
         assert_eq!(
             SessionOwner::take(root.path())

@@ -825,6 +825,24 @@ fn unapply_with_keys(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_profile_write_frees_its_lock_while_a_forked_child_still_holds_its_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = lock_profile(dir.path(), "fixture-profile").unwrap();
+        let child = crate::forked_child::HeldBeforeExec::fork();
+        drop(lease);
+        let next = lock_profile(dir.path(), "fixture-profile")
+            .map(drop)
+            .map_err(|failure| failure.cause);
+        child.exec();
+        assert_eq!(
+            next,
+            Ok(()),
+            "a child forked during the write and not yet started kept the profile lock"
+        );
+    }
     use serde_json::json;
 
     const TOKEN_A: &str = "sk-ant-oat01-TESTONLY-settings-token-aaaaaaaaaa";

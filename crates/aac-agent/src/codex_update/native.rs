@@ -635,6 +635,114 @@ fn inside_service_cgroup(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod forked_child {
+        use std::{
+            io::{PipeWriter, Read, Write},
+            os::{fd::AsRawFd, unix::process::CommandExt},
+            process::{Command, ExitStatus},
+            sync::mpsc,
+            thread::{self, JoinHandle},
+            time::{Duration, Instant},
+        };
+
+        const CAP: Duration = Duration::from_secs(20);
+
+        pub(crate) struct HeldBeforeExec {
+            let_exec: Option<PipeWriter>,
+            child: Option<JoinHandle<std::io::Result<ExitStatus>>>,
+        }
+
+        impl HeldBeforeExec {
+            #[allow(unsafe_code)]
+            pub(crate) fn fork() -> Self {
+                let (mut forked, mut tell_forked) = std::io::pipe().expect("fork signal pipe");
+                let (mut may_exec, let_exec) = std::io::pipe().expect("exec gate pipe");
+                let parents_end = let_exec.as_raw_fd();
+                let child = thread::spawn(move || {
+                    let mut command = Command::new("true");
+                    unsafe {
+                        command.pre_exec(move || {
+                            libc::close(parents_end);
+                            tell_forked.write_all(b"f")?;
+                            may_exec.read_exact(&mut [0u8; 1])
+                        });
+                    }
+                    command.status()
+                });
+                let held = Self {
+                    let_exec: Some(let_exec),
+                    child: Some(child),
+                };
+                let (seen, forked_seen) = mpsc::channel();
+                thread::spawn(move || {
+                    let _ = seen.send(forked.read_exact(&mut [0u8; 1]).map_err(|e| e.kind()));
+                });
+                match forked_seen.recv_timeout(CAP) {
+                    Ok(Ok(())) => held,
+                    other => panic!("no child was forked within {CAP:?}: {other:?}"),
+                }
+            }
+
+            pub(crate) fn exec(mut self) {
+                if let Some(mut gate) = self.let_exec.take() {
+                    gate.write_all(b"g").expect("let the forked child start");
+                }
+                let child = self.child.take().expect("forked child");
+                let deadline = Instant::now() + CAP;
+                while !child.is_finished() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the forked child did not finish within {CAP:?}"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let status = child.join().expect("fork thread").expect("child status");
+                assert!(status.success(), "{status:?}");
+            }
+        }
+
+        impl Drop for HeldBeforeExec {
+            fn drop(&mut self) {
+                self.let_exec.take();
+                if let Some(child) = self.child.take() {
+                    let deadline = Instant::now() + CAP;
+                    while !child.is_finished() && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    if child.is_finished() {
+                        let _ = child.join();
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn released_startup_locks_are_free_while_a_forked_child_still_holds_their_handles() {
+        let dir = tempfile::tempdir().expect("dir");
+        let control = dir.path().join("app-server-control");
+        fs::create_dir(&control).expect("control");
+        let socket = dir.path().join("native.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("socket");
+        std::os::unix::fs::symlink(&socket, control.join("app-server-control.sock")).expect("link");
+        let mut n = Native::new(dir.path().into(), "/fixture/codex".into());
+        n.lock().await.expect("locks");
+        let child = forked_child::HeldBeforeExec::fork();
+        n.release().await;
+        let native = File::open(dir.path().join("native.sock.lock")).expect("native lock");
+        let legacy = File::open(control.join("app-server-startup.lock")).expect("legacy");
+        let free = (
+            native.try_lock_exclusive().is_ok(),
+            legacy.try_lock_exclusive().is_ok(),
+        );
+        child.exec();
+        assert_eq!(
+            free,
+            (true, true),
+            "a child forked while the startup locks were held and not yet started kept them"
+        );
+    }
     #[tokio::test]
     async fn daemon_idle_rpc_rejects_busy_unknown_and_repeating_pages() {
         for (status, repeat, expected) in [
