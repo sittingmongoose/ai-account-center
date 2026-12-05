@@ -1,12 +1,12 @@
+use crate::util::{WriteTime, WriteTimeProof};
 use crate::{discover, fsx, util};
 use serde::{Deserialize, Serialize};
-#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const KINDS: [&str; 4] = ["codex", "claude", "omp", "muse"];
@@ -15,26 +15,25 @@ const KINDS: [&str; 4] = ["codex", "claude", "omp", "muse"];
 struct Listing {
     stamp: String,
     names: Vec<String>,
-    #[cfg(windows)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    windows: Option<WindowsListing>,
+    #[serde(rename = "windows", default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<ListingSnapshot>,
 }
 
-#[cfg(windows)]
-#[derive(Serialize, Deserialize)]
-struct WindowsListing {
+#[derive(Clone, Serialize, Deserialize)]
+struct ListingSnapshot {
     digest: String,
     recheck: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    future: Option<WriteTimeProof>,
 }
 
 struct DirectoryStamp {
     value: String,
-    #[cfg(windows)]
-    recent: bool,
+    observed: SystemTime,
+    write_time: WriteTime,
 }
 
-#[cfg(windows)]
-impl WindowsListing {
+impl ListingSnapshot {
     fn digest(names: &[String]) -> String {
         let mut hash = Sha256::new();
         for name in names {
@@ -44,11 +43,18 @@ impl WindowsListing {
         util::digest_hex(&hash.finalize())
     }
 
-    fn from_names(names: &[String], stamp: &DirectoryStamp) -> Self {
-        Self {
-            digest: Self::digest(names),
-            recheck: stamp.recent,
+    fn needs_recheck(&self, stamp: &DirectoryStamp) -> bool {
+        match stamp.write_time {
+            WriteTime::Settled => self.recheck,
+            WriteTime::Recent => true,
+            WriteTime::Future => self.future.as_ref().is_none_or(|proof| !proof.settled(stamp.observed)),
         }
+    }
+
+    fn observe(&mut self, stamp: &DirectoryStamp) {
+        self.future = (stamp.write_time == WriteTime::Future)
+            .then(|| WriteTimeProof::observe(stamp.value.clone(), stamp.observed, self.future.take()));
+        self.recheck = self.needs_recheck(stamp) && stamp.write_time != WriteTime::Settled;
     }
 }
 
@@ -57,23 +63,18 @@ impl Listing {
         if self.stamp != stamp.value {
             return false;
         }
-        #[cfg(windows)]
-        {
-            let Some(saved) = &mut self.windows else {
+        let Some(saved) = &mut self.snapshot else {
+            return false;
+        };
+        if saved.needs_recheck(stamp) {
+            let Ok(names) = fsx::list_dir(path) else {
                 return false;
             };
-            if saved.recheck {
-                let Ok(names) = fsx::list_dir(path) else {
-                    return false;
-                };
-                if saved.digest != WindowsListing::digest(&names) {
-                    return false;
-                }
-                saved.recheck = stamp.recent;
+            if saved.digest != ListingSnapshot::digest(&names) {
+                return false;
             }
+            saved.observe(stamp);
         }
-        #[cfg(not(windows))]
-        let _ = path;
         true
     }
 }
@@ -109,29 +110,27 @@ fn private_open(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 fn stamp(path: &Path) -> std::io::Result<DirectoryStamp> {
+    let observed = SystemTime::now();
     let meta = fsx::metadata(path)?;
     #[cfg(unix)]
-    {
+    let value = {
         use std::os::unix::fs::MetadataExt;
-        Ok(DirectoryStamp {
-            value: format!(
-                "{}:{}:{}:{}:{}",
-                meta.dev(),
-                meta.ino(),
-                meta.ctime(),
-                meta.ctime_nsec(),
-                util::mtime_ns(&meta)
-            ),
-        })
-    }
+        format!(
+            "{}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            util::mtime_ns(&meta)
+        )
+    };
     #[cfg(not(unix))]
-    {
-        Ok(DirectoryStamp {
-            value: format!("{}:{:?}:{}", util::mtime_ns(&meta), meta.created(), meta.len()),
-            #[cfg(windows)]
-            recent: !util::write_time_settled(&meta, std::time::SystemTime::now()),
-        })
-    }
+    let value = format!("{}:{:?}:{}", util::mtime_ns(&meta), meta.created(), meta.len());
+    Ok(DirectoryStamp {
+        value,
+        observed,
+        write_time: WriteTime::at(&meta, observed),
+    })
 }
 fn excluded(name: &str) -> bool {
     name.starts_with('.') || fsx::skipped(name) || name == "PM-Experiments" || fsx::personal_or_cloud(name)
@@ -231,26 +230,32 @@ impl Index {
                 }
             };
             let cached = self.listings.get(&frame.path).filter(|l| l.stamp == current.value);
-            let mut names = match cached {
-                Some(listing) if cfg!(unix) => listing.names.clone(),
-                _ => match fsx::list_dir(&frame.path) {
-                    Ok(names) => names,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(_) => {
-                        self.failure(&frame.path, frame.depth);
-                        continue;
-                    }
-                },
+            let (names, snapshot, unchanged) = match cached {
+                Some(listing) if cfg!(unix) && listing.snapshot.is_some() => {
+                    (listing.names.clone(), listing.snapshot.clone(), true)
+                }
+                _ => {
+                    let names = match fsx::list_dir(&frame.path) {
+                        Ok(names) => names,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(_) => {
+                            self.failure(&frame.path, frame.depth);
+                            continue;
+                        }
+                    };
+                    let digest = ListingSnapshot::digest(&names);
+                    let prior = cached
+                        .and_then(|listing| listing.snapshot.as_ref())
+                        .filter(|snapshot| snapshot.digest == digest);
+                    let mut snapshot = prior.cloned().unwrap_or(ListingSnapshot {
+                        digest,
+                        recheck: false,
+                        future: None,
+                    });
+                    snapshot.observe(&current);
+                    (names, Some(snapshot), prior.is_some())
+                }
             };
-            names.sort();
-            #[cfg(windows)]
-            let windows = WindowsListing::from_names(&names, &current);
-            #[cfg(windows)]
-            let unchanged = cached
-                .and_then(|listing| listing.windows.as_ref())
-                .is_some_and(|listing| listing.digest == windows.digest);
-            #[cfg(not(windows))]
-            let unchanged = cached.is_some();
             let after = frame.after.as_ref().filter(|_| unchanged);
             self.used.insert(frame.path.clone());
             self.listings.insert(
@@ -258,8 +263,7 @@ impl Index {
                 Listing {
                     stamp: current.value,
                     names: names.clone(),
-                    #[cfg(windows)]
-                    windows: Some(windows),
+                    snapshot,
                 },
             );
             let mut iter = names
