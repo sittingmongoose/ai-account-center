@@ -1062,6 +1062,16 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     }
 }
 
+#[test]
+fn an_empty_recorded_app_list_never_completes_an_agent_job() {
+    let job = "0123456789abcdef0123456789abcdef";
+    let raw = json!({"job":job, "platform":"ubuntu", "running":[], "results":{}, "apps":[]});
+    assert!(!crate::apps::update::ubuntu_job_finished(
+        &serde_json::to_vec(&raw).expect("journal JSON"),
+        job,
+    ));
+}
+
 #[cfg(unix)]
 #[test]
 fn restart_lock_owner_alive_and_claim_recover_dead_markers() {
@@ -1089,6 +1099,17 @@ fn restart_lock_owner_alive_and_claim_recover_dead_markers() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_restart_helper_restarts_t3_after_the_dashboards_twelve_app_agent_job() {
+    dashboard_restart(None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_restart_helper_waits_for_a_quick_retry_then_restarts_once() {
+    dashboard_restart(Some(14)).await;
+}
+
+#[cfg(unix)]
+async fn dashboard_restart(retry_finishes_at: Option<usize>) {
     let root = tempfile::tempdir().expect("root");
     let state = root.path().join("state");
     std::fs::create_dir_all(&state).expect("state");
@@ -1112,12 +1133,23 @@ async fn the_restart_helper_restarts_t3_after_the_dashboards_twelve_app_agent_jo
         .iter()
         .map(|app| ((*app).to_owned(), json!({"status": "current"})))
         .collect();
+    let journal_path = state.join("agent-journal.json");
     common::write_private_json(
-        &state.join("agent-journal.json"),
+        &journal_path,
         &json!({"job": job, "platform": "ubuntu", "running": [], "results": results, "apps": apps}),
     )
     .expect("journal");
-    let sys = Arc::new(MockSystem::new().on_run(|spec| {
+    let now = Arc::new(AtomicUsize::new(0));
+    let restart_times = Arc::new(Mutex::new(Vec::new()));
+    let observed_now = Arc::clone(&now);
+    let observed_restarts = Arc::clone(&restart_times);
+    let sys = Arc::new(MockSystem::new().on_run(move |spec| {
+        if spec.argv.get(2).is_some_and(|word| word == "restart") {
+            observed_restarts
+                .lock()
+                .expect("restart times")
+                .push(observed_now.load(Ordering::SeqCst));
+        }
         if spec.argv.iter().any(|w| w == "--property=MainPID") {
             return Ok(CommandOutput {
                 stdout: "4242\n".into(),
@@ -1125,34 +1157,54 @@ async fn the_restart_helper_restarts_t3_after_the_dashboards_twelve_app_agent_jo
         }
         Ok(CommandOutput::default())
     }));
-    let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys.clone());
-    let now = Arc::new(AtomicUsize::new(0));
-    let now_r = Arc::clone(&now);
-    let now_s = Arc::clone(&now);
-    let outcome = deferred_restart_core(
-        &cx,
-        12345,
-        &state,
-        false,
-        Some(job),
-        &proc,
-        |_| Some(false),
-        |_, _| async { Ok(()) },
-        move || now_r.load(Ordering::SeqCst) as u64,
-        move |d| {
-            now_s.fetch_add(d.as_secs() as usize, Ordering::SeqCst);
-            async {}
-        },
+    let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
+    let retry = "abcdef0123456789abcdef0123456789";
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        deferred_restart_core(
+            &cx,
+            12345,
+            &state,
+            false,
+            Some(job),
+            &proc,
+            |_| Some(false),
+            |_, _| async { Ok(()) },
+            || now.load(Ordering::SeqCst) as u64,
+            |delay| {
+                let at = now.fetch_add(delay.as_secs() as usize, Ordering::SeqCst)
+                    + delay.as_secs() as usize;
+                assert!(
+                    at <= 50,
+                    "restart did not finish within 50 simulated seconds"
+                );
+                if let Some(finish_at) = retry_finishes_at {
+                    let journal = match at {
+                        10 if finish_at > 10 => Some(json!({
+                            "job": retry, "platform":"ubuntu", "running":["zcode"],
+                            "results":{}, "apps":["zcode"],
+                        })),
+                        at if at == finish_at => Some(json!({
+                            "job": retry, "platform":"ubuntu", "running":[],
+                            "results":{"zcode":{"status":"current"}}, "apps":["zcode"],
+                        })),
+                        _ => None,
+                    };
+                    if let Some(journal) = journal {
+                        common::write_private_json(&journal_path, &journal).expect("retry journal");
+                    }
+                }
+                async {}
+            },
+        ),
     )
-    .await;
+    .await
+    .expect("helper failed to finish within ten seconds");
     assert!(outcome.is_ok(), "the helper gave up");
-    assert!(now.load(Ordering::SeqCst) < 35 * 60);
     assert!(!state.join(PENDING_MARKER).exists());
-    assert!(
-        sys.runs()
-            .iter()
-            .any(|argv| argv.get(2).is_some_and(|word| word == "restart")),
-        "T3 Code was restarted"
+    assert_eq!(
+        *restart_times.lock().expect("restart times"),
+        [retry_finishes_at.unwrap_or(0) + 30]
     );
 }
 

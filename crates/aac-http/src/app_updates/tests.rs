@@ -451,6 +451,52 @@ fn a_result_without_grok_build_owes_an_agent_update_only_after_the_agent_refused
 }
 
 #[test]
+fn newer_app_progress_stays_with_its_host_after_the_visible_phase_moves_on() {
+    let ubuntu = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let alexis = hosts().find(|host| host.id == "alexis").expect("Alexis PC");
+    let nas1 = hosts().find(|host| host.id == "nas1").expect("Nas1");
+    let mut job = Job::new("grok-progress".into(), clock());
+    job.event(
+        ubuntu,
+        &json!({"event":"app","appId":"grok-build","phase":"checking"}),
+    );
+    job.event(
+        ubuntu,
+        &json!({"event":"app","appId":"omp","phase":"updating"}),
+    );
+    job.event(
+        nas1,
+        &json!({"event":"app","appId":"grok-build","phase":"invalid"}),
+    );
+    finished_by(&mut job, alexis, release_76_retained_results(alexis), true);
+    finished_by(&mut job, nas1, release_76_retained_results(nas1), true);
+    assert_eq!(
+        message_of(&job, alexis, "grok-build"),
+        "This computer's AAC agent needs an update before Update apps can run here."
+    );
+    assert_eq!(
+        message_of(&job, nas1, "grok-build"),
+        "This computer's AAC agent needs an update before Update apps can run here."
+    );
+    assert_eq!(job.owned_host(ubuntu).expect("host")["currentApp"], "omp");
+    finished_by(&mut job, ubuntu, release_76_retained_results(ubuntu), true);
+    assert_eq!(message_of(&job, ubuntu, "grok-build"), UNSUPPORTED_RESULT);
+}
+
+#[test]
+fn a_terminal_app_catalog_disqualifies_the_legacy_fallback_without_progress() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("grok-capability".into(), clock());
+    let event = Event::Result {
+        protocol: 1,
+        id: "terminal".into(),
+        value: json!({"results": release_76_retained_results(host), "supportsGrokBuild": true}),
+    };
+    job.finish_host(host, Some(&event), false, true);
+    assert_eq!(message_of(&job, host, "grok-build"), UNSUPPORTED_RESULT);
+}
+
+#[test]
 fn a_release_76_agent_keeps_its_cursor_cli_row_out_of_the_job() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     let mut job = Job::new("r76-agent-cursor".into(), clock());
@@ -1309,4 +1355,119 @@ async fn a_failed_release_76_full_job_retries_only_its_own_apps() {
         retry_scope(&loaded).map(Value::Object),
         Some(json!({"ubuntu": ["zcode"]}))
     );
+}
+
+fn write_saved_job(root: &std::path::Path, name: &str, saved: &Value) {
+    std::fs::create_dir_all(root).expect("job directory");
+    let path = root.join(name);
+    std::fs::write(&path, serde_json::to_vec(saved).expect("job JSON")).expect("job file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("job file mode");
+    }
+}
+
+#[test]
+fn a_release_76_retry_fixture_preserves_omp_on_an_expanded_only_host() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let mut saved: Value = serde_json::from_str(include_str!("fixtures/release-76-retry.json"))
+        .expect("release 76 retry shape");
+    saved["legacyDigest"] = json!("0".repeat(64));
+    write_saved_job(dir.path(), "dashboard-job-expanded.json", &saved);
+    let loaded = storage::load(dir.path()).expect("old retry");
+    assert_eq!(loaded.expected_results, Some(1));
+    assert_eq!(loaded.results.len(), 1);
+    assert_eq!(loaded.results[0]["appId"], "omp");
+    assert_eq!(
+        retry_scope(&loaded).map(Value::Object),
+        Some(json!({"alexis": ["omp"]}))
+    );
+}
+
+#[test]
+fn a_release_77_retry_fixture_loads_both_supported_apps() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let mut saved: Value = serde_json::from_str(include_str!("fixtures/release-77-retry.json"))
+        .expect("release 77 retry shape");
+    saved["legacyDigest"] = json!("0".repeat(64));
+    write_saved_job(dir.path(), "dashboard-job-expanded.json", &saved);
+    let loaded = storage::load(dir.path()).expect("old retry");
+    assert_eq!(loaded.expected_results, Some(2));
+    assert_eq!(loaded.results.len(), 2);
+    assert_eq!(
+        retry_scope(&loaded).map(Value::Object),
+        Some(json!({"alexis": ["omp", "grok-build"]}))
+    );
+}
+
+#[test]
+fn a_legacy_full_job_reconstructs_its_scope_from_the_recorded_hosts() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let saved = json!({"job": {
+        "id": "01234567-0123-4123-8123-0123456789ab",
+        "state": "running",
+        "startedAt": clock(),
+        "hosts": {"ubuntu": host_progress("running")},
+        "expectedResults": 10,
+        "results": [],
+    }});
+    write_saved_job(dir.path(), "dashboard-job.json", &saved);
+    let loaded = storage::load(dir.path()).expect("projected job");
+    assert_eq!(loaded.state, "failed");
+    assert_eq!(loaded.expected_results, Some(10));
+    assert_eq!(loaded.results.len(), 10);
+    assert!(
+        loaded
+            .results
+            .iter()
+            .all(|row| row["platform"] == "ubuntu" && row["status"] == "unknown")
+    );
+}
+
+#[test]
+fn an_interrupted_full_job_keeps_its_whole_scope_when_the_expanded_file_is_lost() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let writer = storage::Writer::claim(&root).expect("job writer");
+    let mut job = Job::new("01234567-0123-4123-8123-0123456789ab".into(), clock());
+    let ubuntu = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    job.results
+        .push(rows::blank(ubuntu, "omp", "current", "current"));
+    writer.save(&job).expect("save both views");
+    std::fs::remove_file(root.join("dashboard-job-expanded.json")).expect("lose expanded file");
+    drop(writer);
+    let recovered = storage::load(&root).expect("legacy file has the original scope");
+    assert_eq!(recovered.state, "failed");
+    assert_eq!(recovered.expected_results, Some(expected_results()));
+    assert_eq!(recovered.results.len(), expected_results());
+    let retry = retry_scope(&recovered).expect("missing rows can be retried");
+    assert_eq!(retry.len(), hosts().count());
+    assert_eq!(
+        retry["alexis"].as_array().expect("Alexis apps").len(),
+        rows::app_ids().count()
+    );
+    assert!(
+        !retry["ubuntu"]
+            .as_array()
+            .expect("Ubuntu apps")
+            .contains(&json!("omp"))
+    );
+}
+
+#[test]
+fn a_scoped_job_with_a_missing_host_map_entry_is_damaged() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let saved = json!({"job": {
+        "id": "01234567-0123-4123-8123-0123456789ab",
+        "state": "running",
+        "startedAt": clock(),
+        "scope": {"ubuntu": ["omp"]},
+        "hosts": {},
+        "expectedResults": 1,
+        "results": [],
+    }});
+    write_saved_job(dir.path(), "dashboard-job.json", &saved);
+    assert!(storage::load(dir.path()).is_none());
 }

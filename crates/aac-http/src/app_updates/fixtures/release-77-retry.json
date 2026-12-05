@@ -1,0 +1,78 @@
+{
+  "job": {
+    "id": "01234567-0123-4123-8123-0123456789ab",
+    "state": "failed",
+    "startedAt": "2026-12-05T12:00:00.000Z",
+    "finishedAt": "2026-12-05T12:00:00.000Z",
+    "activePlatform": null,
+    "hosts": {
+      "alexis": {
+        "state": "done",
+        "currentApp": null,
+        "phase": null
+      }
+    },
+    "cancelRequested": false,
+    "results": [
+      {
+        "platform": "alexis",
+        "appId": "omp",
+        "status": "failed",
+        "messageCode": "update_failed",
+        "diagnostics": {
+          "cause": "unknown"
+        }
+      }
+    ],
+    "expectedResults": 1,
+    "scope": {
+      "alexis": [
+        "omp"
+      ]
+    }
+  },
+  "release77": {
+    "job": {
+      "id": "01234567-0123-4123-8123-0123456789ab",
+      "state": "failed",
+      "startedAt": "2026-12-05T12:00:00.000Z",
+      "finishedAt": "2026-12-05T12:00:00.000Z",
+      "activePlatform": null,
+      "hosts": {
+        "alexis": {
+          "state": "done",
+          "currentApp": null,
+          "phase": null
+        }
+      },
+      "cancelRequested": false,
+      "results": [
+        {
+          "platform": "alexis",
+          "appId": "omp",
+          "status": "failed",
+          "messageCode": "update_failed",
+          "diagnostics": {
+            "cause": "unknown"
+          }
+        },
+        {
+          "platform": "alexis",
+          "appId": "grok-build",
+          "status": "failed",
+          "messageCode": "update_failed",
+          "diagnostics": {
+            "cause": "unknown"
+          }
+        }
+      ],
+      "expectedResults": 2,
+      "scope": {
+        "alexis": [
+          "omp",
+          "grok-build"
+        ]
+      }
+    }
+  }
+}

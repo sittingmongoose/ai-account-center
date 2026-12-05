@@ -941,6 +941,7 @@ mod tests {
         assert_eq!(frames[3]["data"]["result"]["status"], "updated");
         assert_eq!(payload["results"].as_array().expect("rows").len(), 1);
         assert_eq!(payload["results"][0]["messageCode"], "updated");
+        assert_eq!(payload["supportsGrokBuild"], true);
         let journal: Journal = serde_json::from_slice(
             &std::fs::read(root.join("fixture-journal.json")).expect("saved journal"),
         )
@@ -956,6 +957,59 @@ mod tests {
             std::fs::read_to_string(root.join("fixture-installed-zcode.txt")).expect("receipt"),
             NEXT_VERSION
         );
+    }
+
+    #[cfg(feature = "parity-fixtures")]
+    #[tokio::test]
+    async fn the_agent_completes_the_journal_for_the_dashboard_catalog() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path();
+        let dashboard: Value =
+            serde_json::from_str(include_str!("../../../../config/tables/app-updates.json"))
+                .expect("dashboard app table");
+        let app_ids = Value::Array(
+            dashboard["labels"]
+                .as_object()
+                .expect("app labels")
+                .keys()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        );
+        let apps = scope(&app_ids).expect("dashboard scope");
+        assert!(apps.contains(&"grok-build"));
+        assert!(!apps.contains(&"cursor-cli"));
+        let worker = Worker {
+            root: root.to_path_buf(),
+            helper_lock_root: root.to_path_buf(),
+            installer: Installer::Fixture,
+        };
+        let job = "0123456789abcdef0123456789abcdef";
+        let request = Request {
+            protocol: aac_protocol::PROTOCOL_VERSION,
+            verb: "apps".into(),
+            id: "dashboard-update".into(),
+            deadline_ms: 60_000,
+            args: json!({"action":"update","platform":"ubuntu","jobId":job,"apps":app_ids}),
+        };
+        let mut sink = Vec::new();
+        let payload = tokio::time::timeout(
+            Duration::from_secs(10),
+            worker.update(&request, &mut sink, Platform::Ubuntu, job, Some(&apps)),
+        )
+        .await
+        .expect("fixture update timed out")
+        .expect("fixture update");
+        let raw = std::fs::read(root.join("fixture-journal.json")).expect("saved journal");
+        assert!(ubuntu_job_finished(&raw, job));
+        let journal: Journal = serde_json::from_slice(&raw).expect("journal JSON");
+        assert_eq!(journal.results.len(), apps.len());
+        assert_eq!(
+            payload["results"].as_array().expect("terminal rows").len(),
+            apps.len()
+        );
+        assert!(journal.running.is_empty());
+        assert!(apps.iter().all(|app| journal.results.contains_key(*app)));
     }
 
     #[tokio::test]
