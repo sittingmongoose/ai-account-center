@@ -159,26 +159,35 @@ async fn signin_fixture_is_read_only_and_reports_existing_expiry() {
     );
 }
 
+#[cfg(windows)]
+fn write_owner_only(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    aac_files::windows_acl::create_owner_only(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+#[cfg(not(windows))]
+fn write_owner_only(path: &std::path::Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join(".claude-t3/party");
     std::fs::create_dir_all(&dir).unwrap();
     let token = "sk-ant-oat01-FIXTURESTATICTOKEN";
-    std::fs::write(
-        dir.join("settings.json"),
-        json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token, "OTHER": "kept"}}).to_string(),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            dir.join("settings.json"),
-            std::fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-    }
+    write_owner_only(
+        &dir.join("settings.json"),
+        &json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token, "OTHER": "kept"}}).to_string(),
+    );
     let payload = json!({"protocol":1,"verb":"signin-expiry","id":"static","deadlineMs":1000,
         "args":{"home":home.path(),"nowMs":1800000000123_i64}})
     .to_string()
@@ -875,6 +884,8 @@ fn t3_helper_subcommands_run_before_agent_framing() {
     assert_eq!(status.code(), Some(125));
 }
 
+const SOONER_THAN_THE_AGENT_WAITS_FOR_ITS_OWN_WORK: Duration = Duration::from_millis(1500);
+
 #[test]
 fn the_agent_exits_after_its_terminal_frame_with_stdin_still_open() {
     use std::io::{BufRead, Write};
@@ -905,7 +916,7 @@ fn the_agent_exits_after_its_terminal_frame_with_stdin_still_open() {
         if let Some(status) = child.try_wait().unwrap() {
             break Some(status);
         }
-        if started.elapsed() > Duration::from_secs(3) {
+        if started.elapsed() > SOONER_THAN_THE_AGENT_WAITS_FOR_ITS_OWN_WORK {
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
