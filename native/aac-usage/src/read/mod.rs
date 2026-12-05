@@ -3527,6 +3527,59 @@ mod tests {
         r76_quiet(&home, &mut server, None, 30.0, 0, 0);
     }
 
+    fn r77_put_at(path: &Path, body: &str, mtime_ms: i64) {
+        std::fs::create_dir_all(path.parent().expect("rollout folder")).expect("create rollout folder");
+        std::fs::write(path, body).expect("write rollout");
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open rollout")
+            .set_modified(mtime)
+            .expect("set rollout mtime");
+    }
+
+    #[test]
+    fn r77_codexscan_a_rotating_rollout_never_starves_a_stable_rollout_ranked_after_it() {
+        let home = r76_home(&[]);
+        let day = home.sessions.join("2026").join("11").join("20");
+        let rotating = r76_rollout_path(&day, 1, "00-00");
+        let stable = r76_rollout_path(&home.sessions.with_file_name("archived_sessions"), 9, "00-30");
+        let newer = R76_RECENT_MS + 60_000;
+        r77_put_at(&rotating, &r76_restore_body(1, 100), newer);
+        let mut server = R76Server::default();
+        for pass_number in 1..=3usize {
+            let input = 300 * pass_number as u64;
+            r76_put(&stable, &r76_restore_body(9, input));
+            let (rewritten, trigger) = (rotating.clone(), stable.clone());
+            server.peek_hook = Some(Box::new(move |path: &Path| {
+                if path == trigger {
+                    r77_put_at(&rewritten, &r76_restore_body(pass_number + 1, 100), newer);
+                }
+            }));
+            let pass = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+            let stable_only = std::collections::BTreeMap::from([(r76_key(9), input)]);
+            assert_eq!(
+                pass.tokens, stable_only,
+                "pass {pass_number} reads the stable rollout and nothing from the rotating one"
+            );
+            assert!(
+                pass.cut,
+                "pass {pass_number}: the rotating rollout keeps the answer partial"
+            );
+            assert_eq!(
+                r76_stored(&server),
+                stable_only,
+                "pass {pass_number} stores the stable rollout"
+            );
+            assert_eq!(
+                server.prints.keys().collect::<Vec<_>>(),
+                [&r76_key(9)],
+                "pass {pass_number}: the rotating rollout saves no print"
+            );
+        }
+    }
+
     #[test]
     fn r76_fix5_restored_archive_is_not_grouped_under_its_saved_key() {
         let (home, mut server) = r76_restored_archive();
