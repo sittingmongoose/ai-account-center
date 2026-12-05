@@ -169,12 +169,24 @@ pub fn card_providers() -> impl Iterator<Item = &'static Provider> {
     PROVIDERS.iter().filter(|p| p.card)
 }
 
-/// Every scanner kind: the analytics tools, then the scanner-only kinds.
+/// Scanner kinds the dashboard leaves dormant: the scanner still knows them, but the dashboard
+/// never asks for, reads, stores or shows their usage.
+pub static DORMANT_SCANNER_KINDS: [&str; 1] = ["grok"];
+
+fn awake_scanner_only_kinds() -> impl Iterator<Item = &'static str> {
+    SCANNER_ONLY_KINDS
+        .iter()
+        .map(|kind| kind.id)
+        .filter(|id| !DORMANT_SCANNER_KINDS.contains(id))
+}
+
+/// Every scanner kind the dashboard asks for: the analytics tools, then the scanner-only kinds
+/// that are not [`DORMANT_SCANNER_KINDS`].
 pub fn scanner_kinds() -> impl Iterator<Item = &'static str> {
     ANALYTICS_TOOLS
         .iter()
         .map(|t| t.id)
-        .chain(SCANNER_ONLY_KINDS.iter().map(|k| k.id))
+        .chain(awake_scanner_only_kinds())
 }
 
 /// A tool an extra usage-log source may name.
@@ -220,18 +232,17 @@ pub fn activity_sources() -> impl Iterator<Item = &'static str> {
     ACTIVITY_SOURCES.iter().copied()
 }
 
-/// Every tool the activity collector reads: [`activity_sources`], then the scanner-only kinds.
+/// Every tool the activity collector reads: [`activity_sources`], then the scanner-only kinds
+/// that are not [`DORMANT_SCANNER_KINDS`].
 pub fn activity_tools() -> impl Iterator<Item = &'static str> {
-    activity_sources().chain(SCANNER_ONLY_KINDS.iter().map(|kind| kind.id))
+    activity_sources().chain(awake_scanner_only_kinds())
 }
 
 /// The tools whose stored hours Analytics composes into its totals: [`activity_sources`], then
 /// each scanner-only kind that is grouped under its own tool bucket.
 pub fn composed_tools() -> impl Iterator<Item = &'static str> {
     activity_sources().chain(
-        SCANNER_ONLY_KINDS
-            .iter()
-            .map(|kind| kind.id)
+        awake_scanner_only_kinds()
             .filter(|id| tool_provider(id).is_some_and(|group| tool_bucket_label(group).is_some())),
     )
 }
