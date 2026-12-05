@@ -2685,7 +2685,7 @@ fn finalize_kind(
         let count = collector.prior_kind(kind).map_or(0, |prior| {
             prior
                 .iter()
-                .filter(|(_, print)| print.optional_root())
+                .filter(|(_, print)| print.optional_root() && !print.session_rebound())
                 .filter(|(key, _)| {
                     if settled.is_some_and(|s| s.contains_key(key)) {
                         return false;

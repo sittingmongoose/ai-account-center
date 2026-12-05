@@ -76,6 +76,12 @@ pub struct Message {
     pub(crate) zcode_rowid: Option<i64>,
 }
 
+pub struct RolloutHeader {
+    pub path_key: String,
+    pub identity: (u64, u64),
+    pub session: String,
+}
+
 pub struct Collector {
     pub min_date_ms: i64,
     deadline: Instant,
@@ -1094,24 +1100,47 @@ impl Collector {
         true
     }
 
-    pub fn saved_path_owner(&self, kind: &str, path: &Path) -> Option<String> {
-        let prints = self.prior.kinds.get(kind)?;
-        let idx = self
-            .known_paths
-            .get(kind)?
-            .get_str(&util::filekey(kind, path), prints)?;
-        prints.get_index(idx).map(|(key, _)| key.to_hex_string())
-    }
-
-    pub fn keep_rebound_codex_sessions(&mut self, rebound: &HashSet<String>) {
+    pub fn keep_rebound_codex_sessions(&mut self, observed: &[RolloutHeader]) {
         let Some(prints) = self.prior.kinds.get("codex") else {
             return;
         };
         let fresh = self.fresh.get("codex");
         let settled = self.settled.get("codex");
         let window_start = self.min_date_ms.div_euclid(3_600_000) * 3_600_000;
-        let mut kept: Vec<String> = Vec::new();
-        let mut unbound: HashMap<String, Vec<String>> = HashMap::new();
+        let mut holders: HashMap<(String, (u64, u64)), Vec<String>> = HashMap::new();
+        for seen in observed {
+            holders
+                .entry((seen.path_key.clone(), seen.identity))
+                .or_default()
+                .push(seen.session.clone());
+        }
+        for (key, print) in fresh.into_iter().flatten() {
+            let identity = print.file_identity.as_deref().and_then(|text| {
+                let (device, inode) = text.split_once(':')?;
+                Some((
+                    u64::from_str_radix(device, 16).ok()?,
+                    u64::from_str_radix(inode, 16).ok()?,
+                ))
+            });
+            if let (Some(path_key), Some(identity)) = (&print.path_key, identity) {
+                holders
+                    .entry((path_key.clone(), identity))
+                    .or_default()
+                    .push(key.clone());
+            }
+        }
+        for (hash, _) in settled.into_iter().flatten() {
+            let Some(confirmed) = prints.get_hash(hash) else {
+                continue;
+            };
+            if let (Some(path_key), Some(identity)) = (confirmed.path_key_hash(), confirmed.file_identity_pair()) {
+                holders
+                    .entry((path_key.to_hex_string(), identity))
+                    .or_default()
+                    .push(hash.to_hex_string());
+            }
+        }
+        let mut marked: Vec<(String, Print)> = Vec::new();
         for (hash, prior) in prints.iter() {
             if settled.is_some_and(|confirmed| confirmed.contains_key(&hash))
                 || !prior.newest_usage_ms().is_some_and(|at| at >= window_start)
@@ -1122,37 +1151,20 @@ impl Collector {
             if fresh.is_some_and(|confirmed| confirmed.contains_key(&key)) {
                 continue;
             }
-            if prior.session_rebound() || rebound.contains(&key) {
-                kept.push(key);
-            } else if let Some(path_key) = prior.path_key_hash() {
-                unbound.entry(path_key.to_hex_string()).or_default().push(key);
-            }
-        }
-        if !unbound.is_empty() {
-            let held_fresh = fresh
-                .into_iter()
-                .flatten()
-                .filter_map(|(_, print)| print.path_key.clone());
-            let held_settled = settled
-                .into_iter()
-                .flatten()
-                .filter_map(|(hash, _)| prints.get_hash(hash)?.path_key_hash())
-                .map(|path_key| path_key.to_hex_string());
-            for path_key in held_fresh.chain(held_settled) {
-                kept.extend(unbound.remove(&path_key).unwrap_or_default());
-            }
-        }
-        let mut marked: Vec<(String, Print)> = Vec::new();
-        for key in kept {
-            let Some(prior) = prints.get_str(&key) else {
-                continue;
+            let rewritten_in_place = || {
+                let held = (prior.path_key_hash()?.to_hex_string(), prior.file_identity_pair()?);
+                Some(holders.get(&held)?.iter().any(|session| session != &key))
             };
+            if !prior.session_rebound() && rewritten_in_place() != Some(true) {
+                continue;
+            }
             let Some(mut print) = saved_codex_print_without_change_stamp(&prints.print_to_json(prior)) else {
                 continue;
             };
             print.path_key = None;
             print.append_state = None;
             print.progress = None;
+            print.optional_root = None;
             print.session_rebound = true;
             marked.push((key, print));
         }

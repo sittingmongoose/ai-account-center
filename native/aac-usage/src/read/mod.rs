@@ -1801,7 +1801,7 @@ struct CodexPass<'a> {
     handled: HashMap<String, CodexHandled>,
     outranked: bool,
     rebound_before_read: bool,
-    rebound: HashSet<String>,
+    observed: Vec<crate::collector::RolloutHeader>,
 }
 
 impl<'a> CodexPass<'a> {
@@ -1817,7 +1817,7 @@ impl<'a> CodexPass<'a> {
             handled: HashMap::new(),
             outranked: false,
             rebound_before_read: false,
-            rebound: HashSet::new(),
+            observed: Vec::new(),
         }
     }
 
@@ -1957,10 +1957,12 @@ fn group_codex_paths(
             codex::SessionPeek::Found(id) => {
                 peeked = true;
                 let key = codex::file_key_for(&id);
-                if let Some(owner) = collector.saved_path_owner("codex", path)
-                    && owner != key
-                {
-                    pass.rebound.insert(owner);
+                if let Some(identity) = crate::fsx::identity(path) {
+                    pass.observed.push(crate::collector::RolloutHeader {
+                        path_key: util::filekey("codex", path),
+                        identity,
+                        session: key.clone(),
+                    });
                 }
                 pass.add_member(collector, key, path, length);
             }
@@ -2103,7 +2105,7 @@ fn scan_codex_groups_with(
         return true;
     }
     if !collector.search_limits.contains_key("codex") {
-        collector.keep_rebound_codex_sessions(&pass.rebound);
+        collector.keep_rebound_codex_sessions(&pass.observed);
     }
     false
 }
