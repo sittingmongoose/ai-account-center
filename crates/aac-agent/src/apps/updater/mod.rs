@@ -23,6 +23,7 @@ mod grok_tests;
 mod tests;
 
 pub(crate) use common::{CommandOutput, CommandSpec, Diagnostics, Downloaded, Fingerprint};
+pub(crate) use grok::version_output as grok_version_line;
 pub(crate) use processes::{Process, ProcessTable};
 
 use super::{Host, Platform};

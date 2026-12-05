@@ -177,7 +177,7 @@ impl Worker {
             if journal.platform != platform.name() || !journal.same_scope(scope) {
                 return Err(refused());
             }
-            for &app in &expected {
+            for app in journal.expected(platform) {
                 if !journal.results.contains_key(app) {
                     let row = if RETIRED.contains(&app) {
                         retired_row(platform, app)
@@ -196,7 +196,7 @@ impl Worker {
             platform: platform.name().into(),
             results: serde_json::Map::new(),
             running: Vec::new(),
-            apps: scope.map(|_| expected.iter().map(|app| (*app).to_owned()).collect()),
+            apps: Some(expected.iter().map(|app| (*app).to_owned()).collect()),
         };
         journal.save(&journal_store)?;
         let mut progress = Progress {
@@ -706,6 +706,12 @@ impl Journal {
     fn same_scope(&self, scope: Option<&[&'static str]>) -> bool {
         match (&self.apps, scope) {
             (None, None) => true,
+            (Some(saved), None) => {
+                saved.len() == APP_INVENTORY.len()
+                    && APP_INVENTORY
+                        .iter()
+                        .all(|app| saved.iter().any(|saved| saved.as_str() == *app))
+            }
             (Some(saved), Some(incoming)) => {
                 saved.len() == incoming.len()
                     && incoming
@@ -720,8 +726,9 @@ impl Journal {
         let recorded = self.apps.as_deref();
         ordered(platform)
             .into_iter()
-            .filter(|app| {
-                recorded.is_none_or(|apps| apps.iter().any(|saved| saved.as_str() == *app))
+            .filter(|app| match recorded {
+                Some(apps) => apps.iter().any(|saved| saved.as_str() == *app),
+                None => !SINCE_RELEASE_77.contains(app),
             })
             .collect()
     }
@@ -758,6 +765,7 @@ impl Journal {
 }
 
 const RETIRED: [&str; 1] = ["cursor-cli"];
+const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
 
 fn retired_row(platform: Platform, app: &str) -> Value {
     result(

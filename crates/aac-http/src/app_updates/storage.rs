@@ -226,12 +226,12 @@ pub(super) fn load(root: &Path) -> Option<Job> {
                 .get(RELEASE_77)
                 .cloned()
                 .filter(|newer| newer["job"]["id"] == id)
-                .and_then(decode)
-                .or_else(|| decode(expanded))
+                .and_then(|newer| decode(newer, Origin::Release77))
+                .or_else(|| decode(expanded, Origin::Release76))
         })
         .or_else(|| {
             old.and_then(|raw| serde_json::from_slice(&raw).ok())
-                .and_then(decode)
+                .and_then(|saved| decode(saved, Origin::Legacy))
         })?;
     if job.running() && !alive(&root.join("dashboard-update.lock")).unwrap_or(true) {
         job.state = "failed".into();
@@ -247,7 +247,27 @@ pub(super) fn load(root: &Path) -> Option<Job> {
     Some(job)
 }
 
-fn decode(saved: Value) -> Option<Job> {
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Release77,
+    Release76,
+    Legacy,
+}
+
+fn release_76_scope(origin: Origin) -> Map<String, Value> {
+    let legacy = origin == Origin::Legacy;
+    hosts()
+        .filter(|host| !legacy || host.legacy)
+        .map(|host| {
+            let apps: Vec<&str> = rows::app_ids()
+                .filter(|app| !SINCE_RELEASE_77.contains(app) && (!legacy || rows::legacy(app)))
+                .collect();
+            (host.id.to_owned(), json!(apps))
+        })
+        .collect()
+}
+
+fn decode(saved: Value, origin: Origin) -> Option<Job> {
     let raw = &saved["job"];
     let id = raw["id"].as_str()?;
     let state = raw["state"].as_str()?;
@@ -258,21 +278,19 @@ fn decode(saved: Value) -> Option<Job> {
         return None;
     }
     let started_at = date(&raw["startedAt"])?;
-    let (mut scope, retired) = match raw.get("scope") {
-        None => (None, 0),
-        Some(value) => {
-            let (scope, retired) = decode_scope(value)?;
-            (Some(scope), retired)
-        }
-    };
-    if scope.is_none()
-        && raw["expectedResults"].as_u64() == Some(0)
+    let empty = raw["expectedResults"].as_u64() == Some(0)
         && raw["hosts"]
             .as_object()
-            .is_some_and(|hosts| hosts.is_empty())
-    {
-        scope = Some(Map::new());
-    }
+            .is_some_and(|hosts| hosts.is_empty());
+    let (scope, retired, recovered) = match raw.get("scope") {
+        Some(value) => {
+            let (scope, retired) = decode_scope(value)?;
+            (Some(scope), retired, false)
+        }
+        None if empty => (Some(Map::new()), 0, false),
+        None if origin == Origin::Release77 => (None, 0, false),
+        None => (Some(release_76_scope(origin)), 0, true),
+    };
     let raw_results = raw["results"]
         .as_array()
         .filter(|rows| rows.len() <= expected_results())?;
@@ -299,7 +317,7 @@ fn decode(saved: Value) -> Option<Job> {
             .map(Vec::len)
             .sum()
     });
-    let expected_results = if retired > 0 {
+    let expected_results = if retired > 0 || recovered {
         Some(scoped_results)
     } else {
         raw["expectedResults"]

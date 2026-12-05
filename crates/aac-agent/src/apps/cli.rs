@@ -231,7 +231,11 @@ pub(super) async fn grok(host: &Host, probe: &impl Probe) -> Option<Install> {
     let install = grok_install(host)?;
     let current = match install.recorded_version(host.platform) {
         Some(found) => version(Some(&found)),
-        None => probe.version(&install.entry).await,
+        None => probe
+            .run(&install.entry, &["--version".into()], 20)
+            .await
+            .output()
+            .and_then(super::updater::grok_version_line),
     };
     Some(Install::new("native", current))
 }

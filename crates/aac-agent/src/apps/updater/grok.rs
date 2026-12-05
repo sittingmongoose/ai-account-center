@@ -60,7 +60,7 @@ fn standard(cx: &Context, entry: &Path) -> Option<GrokInstall> {
     crate::apps::grok_install(&cx.host).filter(|found| found.entry == entry)
 }
 
-fn version_output(text: &str) -> Option<String> {
+pub(crate) fn version_output(text: &str) -> Option<String> {
     let found = VERSION_LINE.captures(text)?.get(1)?.as_str();
     Some(found.to_owned())
 }
