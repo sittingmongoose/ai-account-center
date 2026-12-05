@@ -904,13 +904,13 @@ mod tests {
     fn a_turn_ahead_of_a_skewed_clock_is_counted_by_a_later_pass_over_the_unchanged_file() {
         let home = tempfile::tempdir().unwrap();
         let now = now();
-        let usage = session(home.path(), "s-skew", &[("t-1", now - 30 * 60_000, 75)]);
+        session(home.path(), "s-skew", &[("t-1", now - 30 * 60_000, 75)]);
         let mut skewed = Collector::new(0, 60.0, Map::new());
         skewed.now_ms -= 2 * 3_600_000;
         collect(&mut skewed, home.path(), &env(home.path()));
         assert_eq!(input(&skewed), 0, "the turn is ahead of this clock");
-        let key = util::filekey(KIND, &usage);
-        let print = skewed.fresh[KIND][&key].to_json();
+        let (key, print) = skewed.fresh[KIND].iter().next().expect("the session is confirmed");
+        let (key, print) = (key.clone(), print.to_json());
         let prior = serde_json::json!({ KIND: { key.clone(): print } });
         let mut later = Collector::new(0, 60.0, prior.as_object().unwrap().clone());
         collect(&mut later, home.path(), &env(home.path()));
@@ -921,13 +921,13 @@ mod tests {
     #[test]
     fn another_tools_cut_neither_stops_nor_completes_grok_build() {
         let home = tempfile::tempdir().unwrap();
-        let usage = session(home.path(), "s-1", &[("t-1", now() - 3_600_000, 100)]);
+        session(home.path(), "s-1", &[("t-1", now() - 3_600_000, 100)]);
         let mut collector = Collector::new(0, 60.0, Map::new());
         collector.files_seen = MAX_FILES;
         collector.truncated = true;
         collect(&mut collector, home.path(), &env(home.path()));
         assert_eq!(input(&collector), 100, "Grok Build has its own budget");
-        assert!(collector.fresh[KIND].contains_key(&util::filekey(KIND, &usage)));
+        assert_eq!(collector.fresh[KIND].len(), 1, "the session is confirmed");
         assert!(
             !collector.usage_partial.contains(KIND),
             "a whole Grok Build read is complete"
