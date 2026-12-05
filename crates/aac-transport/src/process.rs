@@ -1172,13 +1172,17 @@ impl Computer {
                         input.write_all((*part).as_ref()).await?;
                     }
                     if let Some(controls) = controls.as_mut() {
+                        input.flush().await?;
                         let mut total = 0usize;
                         while let Some(frame) = controls.recv().await {
                             total = total.saturating_add(frame.len());
                             if frame.len() > 65536 || total > 1024 * 1024 {
                                 return Err(std::io::Error::other("control cap exceeded"));
                             }
-                            input.write_all(&frame).await?;
+                            match input.write_all(&frame).await {
+                                Err(error) if peer_closed_its_input(&error) => break,
+                                written => written?,
+                            }
                         }
                     }
                     drop(input);
@@ -1431,6 +1435,10 @@ fn supervise_remote_linux(command: &str, remaining: Duration) -> String {
         quote_remote_unix(include_str!("remote_deadline.py")),
         budget_millis(remaining).max(1),
     )
+}
+
+fn peer_closed_its_input(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::BrokenPipe
 }
 
 struct Pipes {
