@@ -542,6 +542,45 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct CliGroupOnFailure(Option<nix::unistd::Pid>);
+
+    #[cfg(unix)]
+    impl CliGroupOnFailure {
+        fn new(member: u32) -> Self {
+            let member = nix::unistd::Pid::from_raw(i32::try_from(member).expect("pid"));
+            Self(Some(
+                nix::unistd::getpgid(Some(member)).expect("the CLI group of a running process"),
+            ))
+        }
+
+        fn disarm(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for CliGroupOnFailure {
+        fn drop(&mut self) {
+            if let Some(group) = self.0.take() {
+                let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn catches_term(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("SigCgt:"))
+                    .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+            })
+            .is_some_and(|mask| mask & (1 << (libc::SIGTERM - 1)) != 0)
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn kill_stops_the_group() {
         let mut env = BTreeMap::new();
@@ -571,10 +610,23 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let sleep_pid = sleep_pid.expect("the shell wrote its sleep pid");
+        let mut leftover = CliGroupOnFailure::new(sleep_pid);
         assert!(
             process_alive(sleep_pid),
             "the sleep is running before the kill: {sleep_pid}"
         );
+        #[cfg(target_os = "linux")]
+        {
+            let relay = handle.pid().expect("relay pid");
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !catches_term(relay) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the relay {relay} did not install its stop handler within 10 s"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
         handle.kill();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut exit = None;
@@ -599,5 +651,6 @@ mod tests {
             !process_alive(sleep_pid),
             "the sleep outlived the group kill: {sleep_pid} still running"
         );
+        leftover.disarm();
     }
 }
