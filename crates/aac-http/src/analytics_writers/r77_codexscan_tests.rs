@@ -240,7 +240,7 @@ fn r77_codexscan_a_rebound_rollout_keeps_the_old_session_counted_once() {
         "the old session stays counted once beside the new one"
     );
     let saved = lab.prints(start + 10 * MINUTE);
-    assert_eq!(rebound_keys(&saved), [old.clone()]);
+    assert_eq!(rebound_keys(&saved), std::slice::from_ref(&old));
     assert_eq!(saved.len(), 3);
     for binding in ["pathKey", "changeStamp", "readThrough", "appendState"] {
         assert!(
@@ -282,7 +282,7 @@ fn r77_codexscan_a_rebound_rollout_keeps_the_old_session_counted_once() {
     assert_eq!(lab.inputs(), [100, 200, 0, 50]);
     assert_eq!(
         rebound_keys(&lab.prints(inside)),
-        [old.clone()],
+        std::slice::from_ref(&old),
         "the old session stays while its usage is inside the scan window"
     );
 
