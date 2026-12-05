@@ -2123,29 +2123,109 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
         let open = || DashboardAuth::open_with(root.to_path_buf(), Overrides::default(), 4, false);
-        drop(open().unwrap());
         let marker = root.join("auth/sessions.owner");
+        let ours: serde_json::Value = {
+            let auth = open().unwrap();
+            let ours = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+            drop(auth);
+            ours
+        };
+        assert!(!marker.exists());
         let (host, boot) = aac_files::process::host_boot().unwrap();
         let mut old_dashboard = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         let dead = old_dashboard.id();
         assert!(old_dashboard.wait().unwrap().success());
         let live = std::os::unix::process::parent_id();
+        const A_WEEK_OF_BOOT_MINUTES: u64 = 7 * 24 * 60;
         const ANOTHER_BOOT: &str = "a714dda9-c228-4620-9ae3-f46bd28e4546";
         const WATCHED: Duration = Duration::from_secs(44);
+        const AT_ONCE: Duration = Duration::from_secs(5);
         let this_boot = aac_files::process::boot_id().expect("this host reports a boot UUID");
+        assert_ne!(this_boot, ANOTHER_BOOT);
         let this_boot = Some(this_boot.as_str());
+        let this_machine = ours.get("machineId");
+        let now = std::time::SystemTime::now();
+        let before_this_boot = std::time::UNIX_EPOCH + Duration::from_secs((boot - 10) * 60);
         let at_once = Some(Duration::ZERO);
-        for (pid, hostname, boot_minute, boot_id, quiet_for, reclaimed_after) in [
-            (live, host.as_str(), boot, None, 600, None),
-            (live, host.as_str(), boot, this_boot, 600, None),
-            (dead, host.as_str(), boot, this_boot, 0, at_once),
-            (dead, "another-host.invalid", boot, None, 46, Some(WATCHED)),
+        for (row, pid, hostname, boot_minute, boot_id, machine, beat, reclaimed_after) in [
             (
+                "live, no proof",
+                live,
+                host.as_str(),
+                boot,
+                None,
+                None,
+                now - Duration::from_secs(600),
+                None,
+            ),
+            (
+                "live, this boot",
+                live,
+                host.as_str(),
+                boot,
+                this_boot,
+                this_machine,
+                now - Duration::from_secs(600),
+                None,
+            ),
+            (
+                "dead, this machine and boot",
+                dead,
+                host.as_str(),
+                boot,
+                this_boot,
+                this_machine,
+                now,
+                at_once,
+            ),
+            (
+                "dead, another host",
+                dead,
+                "another-host.invalid",
+                boot,
+                None,
+                None,
+                now - Duration::from_secs(46),
+                Some(WATCHED),
+            ),
+            (
+                "live twin, another boot, no machine",
                 live,
                 host.as_str(),
                 boot - 3,
                 Some(ANOTHER_BOOT),
-                0,
+                None,
+                now,
+                Some(WATCHED),
+            ),
+            (
+                "live pid, this machine, a boot a week older that ended",
+                live,
+                host.as_str(),
+                boot - A_WEEK_OF_BOOT_MINUTES,
+                Some(ANOTHER_BOOT),
+                this_machine,
+                before_this_boot,
+                at_once,
+            ),
+            (
+                "dead, this machine, a week newer minute, this boot",
+                dead,
+                host.as_str(),
+                boot + A_WEEK_OF_BOOT_MINUTES,
+                this_boot,
+                this_machine,
+                now,
+                at_once,
+            ),
+            (
+                "dead, this machine named, another boot still beating",
+                dead,
+                host.as_str(),
+                boot + A_WEEK_OF_BOOT_MINUTES,
+                Some(ANOTHER_BOOT),
+                this_machine,
+                now,
                 Some(WATCHED),
             ),
         ] {
@@ -2160,29 +2240,35 @@ mod tests {
             if let Some(boot_id) = boot_id {
                 claim["bootId"] = json!(boot_id);
             }
+            if let Some(machine) = machine {
+                claim["machineId"] = machine.clone();
+            }
             let claim = claim.to_string();
             owner.write_all(claim.as_bytes()).unwrap();
-            owner
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(quiet_for))
-                .unwrap();
+            owner.set_modified(beat).unwrap();
             drop(owner);
             let started = std::time::Instant::now();
             let result = open();
             let took = started.elapsed();
-            assert_eq!(result.is_ok(), reclaimed_after.is_some(), "claim: {claim}");
+            assert_eq!(result.is_ok(), reclaimed_after.is_some(), "row: {row}");
             if let Some(watched) = reclaimed_after {
-                assert!(
-                    took >= watched,
-                    "claim {claim} was reclaimed after {took:?}"
-                );
+                assert!(took >= watched, "row {row} was reclaimed after {took:?}");
                 if watched.is_zero() {
-                    assert!(took < Duration::from_secs(5), "claim {claim} took {took:?}");
+                    assert!(took < AT_ONCE, "row {row} took {took:?}");
                 }
-                assert_ne!(std::fs::read_to_string(&marker).unwrap(), claim);
+                assert_ne!(
+                    std::fs::read_to_string(&marker).unwrap(),
+                    claim,
+                    "row: {row}"
+                );
                 drop(result);
-                assert!(!marker.exists());
+                assert!(!marker.exists(), "row: {row}");
             } else {
-                assert_eq!(std::fs::read_to_string(&marker).unwrap(), claim);
+                assert_eq!(
+                    std::fs::read_to_string(&marker).unwrap(),
+                    claim,
+                    "row: {row}"
+                );
             }
         }
     }

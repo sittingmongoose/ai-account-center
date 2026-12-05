@@ -724,37 +724,190 @@ mod tests {
         assert!(!marker.exists(), "the owner removes its own claim");
     }
 
+    const AT_ONCE: Duration = Duration::from_secs(5);
+
+    static STEPPED_MINUTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1003);
+
+    fn stepped_boot() -> Option<(String, u64)> {
+        let read = BOOT_READS.fetch_add(1, Ordering::SeqCst);
+        let minute = if read == 0 {
+            1000
+        } else {
+            STEPPED_MINUTE.load(Ordering::SeqCst)
+        };
+        Some(("owner-boot-test".into(), minute))
+    }
+
     #[test]
     fn a_stepped_boot_minute_does_not_displace_a_live_owner() {
         let _source = boot_source();
         let _restore = RestoreSource;
-        BOOT_READS.store(0, Ordering::SeqCst);
-        process::set_test_boot_source(Some(|| {
-            let read = BOOT_READS.fetch_add(1, Ordering::SeqCst);
-            Some(("owner-boot-test".into(), 1000 + 3 * u64::from(read > 0)))
-        }));
+        for stepped_minute in [1003, 997] {
+            BOOT_READS.store(0, Ordering::SeqCst);
+            STEPPED_MINUTE.store(stepped_minute, Ordering::SeqCst);
+            process::set_test_boot_source(Some(stepped_boot));
+            let root = fixture_root();
+            let marker = root.path().join(SESSION_OWNER);
+            let owner =
+                SessionOwner::take_with_heartbeat(root.path(), BRIEF, Duration::from_millis(50))
+                    .expect("owner acquires the claim");
+            let held = fs::read(&marker).expect("claim bytes");
+            let stepped = ("owner-boot-test".to_owned(), stepped_minute);
+            assert_ne!(
+                SessionOwner::verdict(&held, &stepped, process::boot_id().as_deref()),
+                Verdict::Dead,
+                "the clock step to minute {stepped_minute} cannot establish that the live owner died"
+            );
+            let started = Instant::now();
+            let second = SessionOwner::take(root.path());
+            let took = started.elapsed();
+            assert_eq!(
+                second.err().map(|error| error.cause),
+                Some(Cause::Busy),
+                "a second start after a step to minute {stepped_minute}"
+            );
+            assert!(
+                took < AT_ONCE,
+                "a second start beside the live owner after a step to minute {stepped_minute} was refused only after {took:?}"
+            );
+            assert_eq!(fs::read(&marker).expect("claim bytes"), held);
+            owner
+                .verify()
+                .expect("the live owner still holds the claim");
+        }
+    }
+
+    fn crash_leftover_of_our_own_claim(
+        root: &Path,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) -> (PathBuf, Vec<u8>) {
+        let marker = root.join(SESSION_OWNER);
+        let owner = SessionOwner::take_with(root, BRIEF).expect("a claim written on this machine");
+        let mut claim: serde_json::Value =
+            serde_json::from_slice(&owner.claim.bytes).expect("published claim JSON");
+        drop(owner);
+        assert!(!marker.exists(), "the clean owner removed its claim");
+        claim["token"] = json!("crashed-before-release");
+        edit(&mut claim);
+        let leftover = serde_json::to_vec(&claim).expect("leftover claim JSON");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(&marker)
+            .and_then(|mut file| file.write_all(&leftover))
+            .expect("crash leftover written");
+        (marker, leftover)
+    }
+
+    fn reclaimed_at_once(root: &Path, marker: &Path, leftover: &[u8], case: &str) {
+        let started = Instant::now();
+        let owner = SessionOwner::take(root)
+            .unwrap_or_else(|error| panic!("{case}: not reclaimed: {error:?}"));
+        let took = started.elapsed();
+        assert!(
+            took < AT_ONCE,
+            "{case}: reclaimed only after {took:?}, not at once"
+        );
+        assert_ne!(fs::read(marker).expect("our claim"), leftover, "{case}");
+        owner.verify().expect("the reclaimed claim is ours");
+        drop(owner);
+        assert!(!marker.exists(), "{case}");
+    }
+
+    #[cfg(unix)]
+    fn running_pids_that_are_not_ours() -> Vec<u32> {
+        vec![std::os::unix::process::parent_id()]
+    }
+
+    #[cfg(not(unix))]
+    fn running_pids_that_are_not_ours() -> Vec<u32> {
+        Vec::new()
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_crash_leftover_of_this_machine_and_boot_with_a_dead_pid_is_reclaimed_at_once() {
+        let _source = boot_source();
         let root = fixture_root();
-        let marker = root.path().join(SESSION_OWNER);
-        let owner =
-            SessionOwner::take_with_heartbeat(root.path(), BRIEF, Duration::from_millis(50))
-                .expect("owner acquires the claim");
-        let held = fs::read(&marker).expect("claim bytes");
-        let stepped = ("owner-boot-test".to_owned(), 1003);
-        assert_ne!(
-            SessionOwner::verdict(&held, &stepped, process::boot_id().as_deref()),
-            Verdict::Dead,
-            "the clock step cannot establish that the live owner died"
+        let dead = ended_pid();
+        let (marker, leftover) = crash_leftover_of_our_own_claim(root.path(), |claim| {
+            claim["pid"] = json!(dead);
+        });
+        reclaimed_at_once(
+            root.path(),
+            &marker,
+            &leftover,
+            "a crash leftover of this machine and boot",
         );
-        assert_eq!(
-            SessionOwner::take_with(root.path(), BRIEF)
-                .err()
-                .map(|error| error.cause),
-            Some(Cause::Busy)
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_crash_leftover_from_an_earlier_boot_of_this_machine_is_reclaimed_at_once() {
+        let _source = boot_source();
+        let mut pids = vec![ended_pid(), std::process::id()];
+        pids.extend(running_pids_that_are_not_ours());
+        for pid in pids {
+            let root = fixture_root();
+            let mut our_minute = 0;
+            let (marker, leftover) = crash_leftover_of_our_own_claim(root.path(), |claim| {
+                our_minute = claim["boot"].as_u64().expect("claim boot minute");
+                claim["pid"] = json!(pid);
+                claim["boot"] = json!(our_minute - 30);
+                if let Some(boot_id) = claim.get("bootId").and_then(serde_json::Value::as_str) {
+                    let earlier = if boot_id == OTHER_BOOT_ID {
+                        LOCAL_BOOT_ID
+                    } else {
+                        OTHER_BOOT_ID
+                    };
+                    claim["bootId"] = json!(earlier);
+                }
+                if let Some(count) = claim.get("bootCount").and_then(serde_json::Value::as_u64) {
+                    claim["bootCount"] = json!(if count > 1 { count - 1 } else { count + 1 });
+                }
+            });
+            beat(
+                &marker,
+                SystemTime::UNIX_EPOCH + Duration::from_secs((our_minute - 10) * 60),
+            );
+            reclaimed_at_once(
+                root.path(),
+                &marker,
+                &leftover,
+                &format!("a leftover from an earlier boot of this machine naming pid {pid}"),
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_crash_leftover_without_a_machine_identity_is_watched_before_it_is_reclaimed() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let dead = ended_pid();
+        let (marker, leftover) = crash_leftover_of_our_own_claim(root.path(), |claim| {
+            claim["pid"] = json!(dead);
+            if let Some(fields) = claim.as_object_mut() {
+                fields.remove("machineId");
+                fields.remove("bootCount");
+                fields.remove("bootId");
+            }
+        });
+        let started = Instant::now();
+        let owner = SessionOwner::take_with(root.path(), BRIEF)
+            .expect("an unproven quiet leftover is reclaimed after the watch");
+        let took = started.elapsed();
+        assert!(
+            took >= BRIEF.foreign_quiet,
+            "an unproven leftover was reclaimed after {took:?}, without the watch"
         );
-        assert_eq!(fs::read(&marker).expect("claim bytes"), held);
-        owner
-            .verify()
-            .expect("the live owner still holds the claim");
+        assert_ne!(fs::read(&marker).expect("our claim"), leftover);
+        drop(owner);
     }
 
     #[cfg(any(unix, windows))]
@@ -1528,5 +1681,119 @@ mod tests {
         next.verify().expect("the next claim is intact");
         drop(next);
         assert!(!marker.exists());
+    }
+
+    struct LiveChild(std::process::Child);
+
+    impl LiveChild {
+        fn start() -> Self {
+            #[cfg(unix)]
+            let mut command = std::process::Command::new("cat");
+            #[cfg(windows)]
+            let mut command = {
+                let mut command = std::process::Command::new("findstr");
+                command.arg("never-typed");
+                command
+            };
+            command
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null());
+            let child = Self(command.spawn().expect("a live fixture process"));
+            assert!(!process::is_dead(child.0.id()), "the fixture process runs");
+            child
+        }
+    }
+
+    impl Drop for LiveChild {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    struct Heartbeat {
+        stop: Option<mpsc::Sender<()>>,
+        beating: Option<JoinHandle<()>>,
+    }
+
+    impl Heartbeat {
+        fn start(marker: &Path) -> Self {
+            let file = File::options()
+                .write(true)
+                .open(marker)
+                .expect("the live owner's claim");
+            let (stop, stopped) = mpsc::channel::<()>();
+            let beating = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while let Err(RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(Duration::from_millis(40))
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the owner heartbeat did not stop"
+                    );
+                    file.set_modified(SystemTime::now())
+                        .expect("owner heartbeat");
+                }
+            });
+            Self {
+                stop: Some(stop),
+                beating: Some(beating),
+            }
+        }
+    }
+
+    impl Drop for Heartbeat {
+        fn drop(&mut self) {
+            drop(self.stop.take());
+            if let Some(beating) = self.beating.take() {
+                let _ = beating.join();
+            }
+        }
+    }
+
+    fn refused_at_once_beside_a_live_owner_of_this_machine(owner_pid: u32, step: i64, case: &str) {
+        let root = fixture_root();
+        let (marker, claim) = crash_leftover_of_our_own_claim(root.path(), |claim| {
+            let minute = claim["boot"].as_u64().expect("claim boot minute");
+            claim["pid"] = json!(owner_pid);
+            claim["token"] = json!("a-live-dashboard");
+            claim["boot"] = json!(minute.saturating_add_signed(step));
+        });
+        let heartbeat = Heartbeat::start(&marker);
+        let started = Instant::now();
+        let second = SessionOwner::take(root.path());
+        let took = started.elapsed();
+        drop(heartbeat);
+        assert_eq!(
+            second.err().map(|error| error.cause),
+            Some(Cause::Busy),
+            "{case}: a second start beside the live owner"
+        );
+        assert!(
+            took < AT_ONCE,
+            "{case}: a second start beside the live owner was refused only after {took:?}"
+        );
+        assert_eq!(
+            fs::read(&marker).expect("the live owner's claim"),
+            claim,
+            "{case}"
+        );
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_second_start_beside_a_live_owner_of_this_machine_is_refused_at_once_after_a_boot_minute_step()
+     {
+        let _source = boot_source();
+        let live = LiveChild::start();
+        for step in [3, -3, 7 * 24 * 60, -7 * 24 * 60] {
+            refused_at_once_beside_a_live_owner_of_this_machine(
+                live.0.id(),
+                step,
+                &format!("the owner's boot minute is {step} minutes from ours"),
+            );
+        }
     }
 }
