@@ -702,7 +702,7 @@ export const tests = {
 		await t.until('the Update apps table is open', () => !!document.querySelector('[data-probe="update-card"] .upd-table'), null, { timeout: 15000, hard: true });
 		await t.check('the head counts updated, current and failed rows', await t.page.evaluate(() => {
 			const line = document.querySelector('[data-probe="update-card"] .uh-line')?.textContent || '';
-			return /3 updated, 32 current, 1 failed/.test(line);
+			return /3 updated, 36 current, 1 failed/.test(line);
 		}));
 		await t.check('Retry failed is offered for the failed row', await t.page.evaluate(() => {
 			const button = document.querySelector('[data-probe="update-retry"]');
@@ -860,6 +860,8 @@ export const tests = {
 			if (width === 1920) {
 				const cells = m?.rows.flatMap((r) => r.cells) || [];
 				await t.check(`${at}: the MSIX and the T3 nightly are named in full`, cells.some((c) => c.text === '→ 26.1113.36452.0') && cells.some((c) => c.text === '→ 0.1.10-nightly.20261113.4616'));
+				const apps = m?.rows.map((r) => r.app) || [];
+				await t.check(`${at}: Grok Build has its own row and the retired Cursor CLI has none`, apps.includes('Grok Build') && !apps.some((a) => /cursor/i.test(a)), apps.join(', '));
 			}
 			await t.shot(`update-apps-desktop-${width}`, `Update apps on a ${width} desktop`);
 		}
