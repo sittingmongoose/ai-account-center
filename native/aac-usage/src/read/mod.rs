@@ -668,6 +668,10 @@ pub fn read_lines<R: Read>(
             .read_until(b'\n', &mut chunk)
         {
             Ok(read) => read,
+            Err(error) if stopped_at_the_deadline(collector, &error) => {
+                collector.truncated = true;
+                return Outcome::Cut;
+            }
             Err(_) => return Outcome::Unreadable,
         };
         if read == 0 {
@@ -728,6 +732,10 @@ pub fn read_lines<R: Read>(
                         if let Some(hasher) = skipped_hash.as_mut() {
                             hasher.update(&chunk);
                         }
+                    }
+                    Err(error) if stopped_at_the_deadline(collector, &error) => {
+                        collector.truncated = true;
+                        return Outcome::Cut;
                     }
                     Err(_) => return Outcome::Unreadable,
                 }
@@ -1164,7 +1172,7 @@ fn read_into_inner(
             line_box.codex_prefix_state_saved = None;
             line_box.codex_archive_fp = None;
             line_box.codex_archive_bind_saved = None;
-            let Ok(decoder) = zstd::stream::read::Decoder::new(file) else {
+            let Ok(decoder) = zstd::stream::read::Decoder::new(UntilDeadline::over(file, collector)) else {
                 note_unreadable_log(collector, path);
                 return Outcome::Unreadable;
             };
@@ -1320,13 +1328,18 @@ fn read_into_inner(
         }
     }
     if compressed {
-        let Ok(decoder) = zstd::stream::read::Decoder::new(file) else {
+        let Ok(decoder) = zstd::stream::read::Decoder::new(UntilDeadline::over(file, collector)) else {
             note_unreadable_log(collector, path);
             return Outcome::Unreadable;
         };
         let mut reader = BufReader::with_capacity(1 << 16, decoder);
         let mut hasher = DualXxh64::new();
         let Some(head) = head_line(collector, kind, filekey, &mut reader, line_box, skip, Some(&mut hasher)) else {
+            if collector.expired() {
+                collector.truncated = true;
+                line_box.through = skip;
+                return Outcome::Cut;
+            }
             return restart(collector, line_box);
         };
         if expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref() {
@@ -1435,10 +1448,38 @@ fn discard<R: Read, W: Write>(collector: &Collector, reader: &mut R, count: u64,
         match io::copy(&mut reader.by_ref().take(step), &mut *writer) {
             Ok(0) => return Discarded::Short,
             Ok(read) => left -= read,
+            Err(error) if stopped_at_the_deadline(collector, &error) => return Discarded::Cut,
             Err(_) => return Discarded::Failed,
         }
     }
     Discarded::Done
+}
+
+struct UntilDeadline<R> {
+    source: R,
+    deadline: Instant,
+}
+
+impl<R> UntilDeadline<R> {
+    fn over(source: R, collector: &Collector) -> Self {
+        Self {
+            source,
+            deadline: collector.deadline(),
+        }
+    }
+}
+
+impl<R: Read> Read for UntilDeadline<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if crate::clock::now() >= self.deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "scan deadline"));
+        }
+        self.source.read(buffer)
+    }
+}
+
+fn stopped_at_the_deadline(collector: &Collector, error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::TimedOut && collector.expired()
 }
 
 pub fn copy_key(kind: &str, path: &Path) -> String {
@@ -2154,6 +2195,54 @@ fn scan_codex_work(
 mod tests {
     use super::*;
     use crate::prior::PriorState;
+
+    struct SlowTail {
+        bytes: io::Cursor<Vec<u8>>,
+        tail_from: u64,
+        tail_reads: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Read for SlowTail {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.bytes.position() >= self.tail_from {
+                self.tail_reads.set(self.tail_reads.get() + 1);
+                crate::clock::advance(std::time::Duration::from_millis(100));
+            }
+            self.bytes.read(buffer)
+        }
+    }
+
+    fn no_rows(_: &str, _: &mut Collector, _: &str, _: &str, _: &mut LineBox) {}
+
+    #[test]
+    fn a_skippable_archive_tail_stops_at_the_scan_deadline() {
+        const TAIL_BYTES: usize = 16 << 20;
+        let lines = b"{\"type\":\"first\"}\n{\"type\":\"last\"}\n";
+        let mut archive = zstd::bulk::compress(lines, 1).expect("compress the lines");
+        let tail_from = archive.len() as u64;
+        archive.extend_from_slice(&0x184d_2a50u32.to_le_bytes());
+        archive.extend_from_slice(&(TAIL_BYTES as u32).to_le_bytes());
+        archive.resize(archive.len() + TAIL_BYTES, 0);
+        let _clock = crate::clock::VirtualClock::install();
+        let mut collector = Collector::with_prior(0, 1.0, PriorState::default());
+        let tail_reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let source = SlowTail {
+            bytes: io::Cursor::new(archive),
+            tail_from,
+            tail_reads: tail_reads.clone(),
+        };
+        let decoder = zstd::stream::read::Decoder::new(UntilDeadline::over(source, &collector)).expect("decoder");
+        let mut line_box = LineBox::default();
+        let outcome = read_lines(&mut collector, "claude", decoder, "key", no_rows, None, &mut line_box);
+        assert_eq!(outcome, Outcome::Cut, "the tail read ended at the deadline");
+        assert!(collector.truncated);
+        assert_eq!(line_box.through, lines.len() as u64, "both lines stay read");
+        assert!(
+            (1..=11).contains(&tail_reads.get()),
+            "a one second scan reads the tail for one second, not to its end: {} reads",
+            tail_reads.get()
+        );
+    }
 
     fn ranking_pass(paths: &[PathBuf], order: Vec<String>, groups: HashMap<String, Vec<PathBuf>>) -> CodexPass<'_> {
         let mut pass = CodexPass::new(paths);
