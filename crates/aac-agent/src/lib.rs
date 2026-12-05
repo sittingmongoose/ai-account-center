@@ -408,8 +408,23 @@ async fn run_scan_request(
     tokio::select! {
         biased;
         result = control => result,
-        _ = tokio::time::sleep_until(deadline) => Err(Failure::new(Cause::Timeout, "agent deadline exceeded")),
-        result = work => result,
+        _ = tokio::time::sleep_until(deadline) => Err(agent_deadline_exceeded()),
+        result = work => answered_by(deadline, result),
+    }
+}
+
+fn agent_deadline_exceeded() -> Failure {
+    Failure::new(Cause::Timeout, "agent deadline exceeded")
+}
+
+fn answered_by<T>(
+    deadline: tokio::time::Instant,
+    result: Result<T, Failure>,
+) -> Result<T, Failure> {
+    if tokio::time::Instant::now() < deadline {
+        result
+    } else {
+        Err(agent_deadline_exceeded())
     }
 }
 
@@ -511,8 +526,8 @@ async fn run_request(
     tokio::select! {
         biased;
         result = control => result,
-        _ = tokio::time::sleep_until(deadline) => Err(Failure::new(Cause::Timeout, "agent deadline exceeded")),
-        result = work => result,
+        _ = tokio::time::sleep_until(deadline) => Err(agent_deadline_exceeded()),
+        result = work => answered_by(deadline, result),
     }
 }
 

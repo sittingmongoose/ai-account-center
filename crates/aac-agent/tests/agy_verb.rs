@@ -311,15 +311,27 @@ fn the_agent_deadline_stops_agy_and_its_staged_token_before_the_agent_exits() {
     let event: Value = serde_json::from_str(answer.trim()).unwrap();
     assert_eq!(event["type"], json!("failure"), "{answer}");
     assert_eq!(event["failure"]["cause"], json!("timeout"), "{answer}");
-    let staged = fs::read_to_string(&staged_home).unwrap();
-    let pid = recorded(&agy_pid);
+    if let Some(pid) = fs::read_to_string(&agy_pid)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+    {
+        assert!(
+            !process_runs(pid),
+            "agy {pid} outlived the agent deadline and is now an orphan"
+        );
+    }
+    if let Ok(staged) = fs::read_to_string(&staged_home) {
+        assert!(
+            !Path::new(&staged).exists(),
+            "the staged token home {staged} outlived the agent deadline"
+        );
+    }
+    let left_staged: Vec<PathBuf> = fs::read_dir(runtime.join("aac-agy-usage"))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
     assert!(
-        !process_runs(pid),
-        "agy {pid} outlived the agent deadline and is now an orphan"
-    );
-    assert!(
-        !Path::new(&staged).exists(),
-        "the staged token home {staged} outlived the agent deadline"
+        left_staged.is_empty(),
+        "staged token homes outlived the agent deadline: {left_staged:?}"
     );
 }
 
