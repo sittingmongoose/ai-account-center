@@ -1023,7 +1023,7 @@ pub fn read_into(
         && !filekey.is_empty()
         && !line_box.rebound
         && matches!(outcome, Outcome::Ok | Outcome::Cut)
-        && !codex::still_holds(path, filekey)
+        && !codex::still_holds(path, filekey, noted_file_identity(collector, filekey).as_deref())
     {
         line_box.rebound = true;
         outcome = Outcome::Unreadable;
@@ -1035,6 +1035,10 @@ pub fn read_into(
         cache.remove_finished(filekey);
     }
     outcome
+}
+
+fn noted_file_identity(collector: &Collector, filekey: &str) -> Option<String> {
+    collector.pending.get("codex")?.get(filekey)?.file_identity.clone()
 }
 
 fn read_into_inner(
@@ -1050,7 +1054,8 @@ fn read_into_inner(
         return Outcome::Unreadable;
     };
     if kind == "codex" && !filekey.is_empty() {
-        if !codex::opened_as(&file, path, filekey, collector.deadline()) {
+        let noted = noted_file_identity(collector, filekey);
+        if !codex::opened_as(&file, path, filekey, noted.as_deref(), collector.deadline()) {
             line_box.rebound = true;
             return Outcome::Unreadable;
         }
@@ -1991,12 +1996,18 @@ fn group_codex_paths(
             codex::SessionPeek::Found(id) => {
                 peeked = true;
                 let key = codex::file_key_for(&id);
-                if let Some(identity) = crate::fsx::identity(path) {
-                    pass.observed.push(crate::collector::RolloutHeader {
-                        path_key: util::filekey("codex", path),
-                        identity,
-                        session: key.clone(),
-                    });
+                match codex::opened_header(path, collector.deadline()) {
+                    Some((identity, session)) if session == key => {
+                        if let Some(identity) = identity {
+                            pass.observed.push(crate::collector::RolloutHeader {
+                                path: path.clone(),
+                                path_key: util::filekey("codex", path),
+                                identity,
+                                session,
+                            });
+                        }
+                    }
+                    _ => pass.rebound_before_read = true,
                 }
                 pass.add_member(collector, key, path, length);
             }
@@ -2145,6 +2156,14 @@ fn scan_codex_groups_with(
         return true;
     }
     if !collector.search_limits.contains_key("codex") {
+        let deadline = collector.deadline();
+        let moved = collector.rebind_witnesses(&pass.observed).into_iter().any(|seen| {
+            codex::opened_header(&seen.path, deadline) != Some((Some(seen.identity), seen.session.clone()))
+        });
+        if moved {
+            collector.truncated = true;
+            return true;
+        }
         collector.keep_rebound_codex_sessions(&pass.observed);
     }
     false

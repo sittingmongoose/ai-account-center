@@ -165,13 +165,34 @@ pub(super) fn archive_session_id<R: Read>(source: R, deadline: Option<Instant>) 
 
 const HEADER_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
-pub(super) fn opened_as(file: &File, path: &Path, key: &str, deadline: Instant) -> bool {
-    matches!(opened_session_id(file, path, Some(deadline)), SessionPeek::Found(id) if file_key_for(&id) == key)
+fn opened_file_identity(file: &File) -> Option<(u64, u64)> {
+    file.metadata().ok().and_then(|meta| fsx::opened_identity(file, &meta))
 }
 
-pub(super) fn still_holds(path: &Path, key: &str) -> bool {
+fn is_noted_file(noted: Option<&str>, opened: Option<(u64, u64)>) -> bool {
+    match (noted, opened) {
+        (Some(noted), Some((device, inode))) => noted == format!("{device:x}:{inode:x}"),
+        _ => true,
+    }
+}
+
+pub(super) fn opened_header(path: &Path, deadline: Instant) -> Option<(Option<(u64, u64)>, String)> {
+    let file = fsx::open_regular(path).ok()?;
+    let identity = opened_file_identity(&file);
+    match opened_session_id(&file, path, Some(deadline)) {
+        SessionPeek::Found(id) => Some((identity, file_key_for(&id))),
+        SessionPeek::NoHeader | SessionPeek::Unreadable => None,
+    }
+}
+
+pub(super) fn opened_as(file: &File, path: &Path, key: &str, noted: Option<&str>, deadline: Instant) -> bool {
+    is_noted_file(noted, opened_file_identity(file))
+        && matches!(opened_session_id(file, path, Some(deadline)), SessionPeek::Found(id) if file_key_for(&id) == key)
+}
+
+pub(super) fn still_holds(path: &Path, key: &str, noted: Option<&str>) -> bool {
     let until = crate::clock::now() + HEADER_RECHECK;
-    matches!(peek_session_header(path, Some(until)), SessionPeek::Found(id) if file_key_for(&id) == key)
+    opened_header(path, until).is_some_and(|(identity, session)| session == key && is_noted_file(noted, identity))
 }
 
 pub(crate) fn is_plain(kind: &str, path: &Path) -> bool {

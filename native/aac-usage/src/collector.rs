@@ -77,6 +77,7 @@ pub struct Message {
 }
 
 pub struct RolloutHeader {
+    pub path: PathBuf,
     pub path_key: String,
     pub identity: (u64, u64),
     pub session: String,
@@ -1098,6 +1099,29 @@ impl Collector {
             .or_default()
             .insert(key.to_string(), print);
         true
+    }
+
+    pub fn rebind_witnesses<'a>(&self, observed: &'a [RolloutHeader]) -> Vec<&'a RolloutHeader> {
+        let Some(prints) = self.prior.kinds.get("codex").filter(|_| !observed.is_empty()) else {
+            return Vec::new();
+        };
+        let mut saved: HashMap<(String, (u64, u64)), Vec<String>> = HashMap::new();
+        for (hash, prior) in prints.iter() {
+            if let (Some(path_key), Some(identity)) = (prior.path_key_hash(), prior.file_identity_pair()) {
+                saved
+                    .entry((path_key.to_hex_string(), identity))
+                    .or_default()
+                    .push(hash.to_hex_string());
+            }
+        }
+        observed
+            .iter()
+            .filter(|seen| {
+                saved
+                    .get(&(seen.path_key.clone(), seen.identity))
+                    .is_some_and(|keys| keys.iter().any(|key| key != &seen.session))
+            })
+            .collect()
     }
 
     pub fn keep_rebound_codex_sessions(&mut self, observed: &[RolloutHeader]) {
