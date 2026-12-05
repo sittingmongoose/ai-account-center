@@ -5395,7 +5395,10 @@ mod r77_wincodex_tests {
             [UNDER_CAP_REPLY_SHA256, OVER_CAP_REPLY_SHA256],
             "the under-cap and over-cap replies keep the bytes release 77 stack 10 sent"
         );
-        assert_eq!(over_rebuilds, 50, "an over-cap reply rebuilds each confirmed print once");
+        assert_eq!(
+            over_rebuilds, 50,
+            "an over-cap reply rebuilds each confirmed print once"
+        );
         assert_eq!(under_rebuilds, 0, "a reply under the cap rebuilds no saved print");
     }
 
