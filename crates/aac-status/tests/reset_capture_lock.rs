@@ -130,6 +130,48 @@ fn capture_lock_file_is_private_and_never_names_the_account() {
     assert!(bytes.is_empty(), "lock file stays empty");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_finished_capture_frees_the_lease_while_a_forked_child_still_holds_its_handle() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let (_dir, db) = claims_dir();
+    let (mut forked, mut tell_forked) = std::io::pipe().unwrap();
+    let (mut may_exec, mut let_exec) = std::io::pipe().unwrap();
+    let parents_end = let_exec.as_raw_fd();
+    let mut store = Store::open(&db).unwrap();
+    let (child, _) = store
+        .capture_identity_read("claude:dual", || {
+            let child = std::thread::spawn(move || {
+                let mut command = std::process::Command::new("true");
+                unsafe {
+                    command.pre_exec(move || {
+                        libc::close(parents_end);
+                        tell_forked.write_all(b"f")?;
+                        may_exec.read_exact(&mut [0u8; 1])
+                    });
+                }
+                command.status()
+            });
+            forked.read_exact(&mut [0u8; 1]).unwrap();
+            Ok((child, identity("account-a")))
+        })
+        .unwrap();
+
+    let next = store
+        .capture_identity_read("claude:dual", || Ok(((), identity("account-a"))))
+        .map(|_| ());
+    let_exec.write_all(b"g").unwrap();
+    assert!(child.join().unwrap().unwrap().success());
+    assert_eq!(
+        next,
+        Ok(()),
+        "a child forked during the capture and not yet started kept the finished capture's lease"
+    );
+}
+
 #[test]
 #[ignore = "child entry point: the crash test spawns this binary"]
 fn capture_lock_child_holder() {
