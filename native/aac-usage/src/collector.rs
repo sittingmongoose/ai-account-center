@@ -81,6 +81,7 @@ pub struct RolloutHeader {
     pub path_key: String,
     pub identity: (u64, u64),
     pub session: String,
+    pub(crate) settled_change_stamp: Option<i128>,
 }
 
 pub struct Collector {

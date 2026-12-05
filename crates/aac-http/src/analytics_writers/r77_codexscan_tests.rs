@@ -930,9 +930,9 @@ fn r77_astra_a_rollout_replaced_after_its_second_header_read_counts_once() {
     let (grouped, second_read) = (replaced.clone(), replaced.clone());
     aac_usage::read::codex::seam::after_next_peek(&replaced, move || {
         let rewritten = second_read.clone();
-        aac_usage::read::codex::seam::after_next_peek(&second_read, move || {
+        aac_usage::read::codex::seam::before_next_body_open(&second_read, move || {
             std::fs::write(&rewritten, rollout_body(0x9999_0002, SECOND_HOUR, 200))
-                .expect("replace after the second header read");
+                .expect("replace before opening the body");
         });
     });
     let last = four_complete_passes(&mut lab, at("2026-12-04T00:00:00.000Z"), [100, 200, 0, 50]);
@@ -954,7 +954,7 @@ fn r77_astra_a_rollout_rewritten_while_its_body_is_read_counts_once() {
     let grouped = replaced.clone();
     aac_usage::read::codex::seam::after_next_peek(&replaced, move || {
         let second_read = grouped.clone();
-        aac_usage::read::codex::seam::after_next_peek(&grouped, move || {
+        aac_usage::read::codex::seam::before_next_body_open(&grouped, move || {
             let rewritten = second_read.clone();
             aac_usage::read::codex::seam::after_next_peek(&second_read, move || {
                 std::fs::write(&rewritten, rollout_body(0x9999_0012, SECOND_HOUR, 200))
@@ -1071,7 +1071,7 @@ fn r77_astra_a_rollout_swapped_away_and_back_around_the_body_open_counts_once() 
     let (grouped, second_read) = (path.clone(), path.clone());
     aac_usage::read::codex::seam::after_next_peek(&path, move || {
         let body_opened = grouped.clone();
-        aac_usage::read::codex::seam::after_next_peek(&grouped, move || {
+        aac_usage::read::codex::seam::before_next_body_open(&grouped, move || {
             std::fs::rename(&second_read, &aside).expect("first file aside");
             std::fs::rename(&other, &second_read).expect("other file in");
             let swapped = second_read.clone();

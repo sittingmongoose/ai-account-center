@@ -1050,12 +1050,16 @@ fn read_into_inner(
     flush: Option<Flush>,
     line_box: &mut LineBox,
 ) -> Outcome {
+    let keyed_codex = kind == "codex" && !filekey.is_empty();
     let Ok(mut file) = fsx::open_regular(path) else {
+        line_box.rebound = keyed_codex;
         return Outcome::Unreadable;
     };
-    if kind == "codex" && !filekey.is_empty() {
+    let plain_codex = codex::is_plain(kind, path);
+    let before = (plain_codex || keyed_codex).then(|| codex::file_stamp(&file)).flatten();
+    if keyed_codex {
         let noted = noted_file_identity(collector, filekey);
-        if !codex::opened_as(&file, path, filekey, noted.as_deref(), collector.deadline()) {
+        if !codex::opened_as(&file, path, filekey, noted.as_deref(), before, collector.deadline()) {
             line_box.rebound = true;
             return Outcome::Unreadable;
         }
@@ -1065,8 +1069,31 @@ fn read_into_inner(
         #[cfg(feature = "test-seams")]
         codex::seam::peeked(path);
     }
+    let outcome = read_open_file(collector, kind, (path, &mut file), filekey, parse, flush, line_box);
+    if let Some(before) = before {
+        let unchanged = codex::file_stamp(&file) == Some(before);
+        if keyed_codex && !unchanged {
+            line_box.rebound = true;
+            return Outcome::Unreadable;
+        }
+        if plain_codex && unchanged && outcome == Outcome::Ok {
+            line_box.plain_file_stamp = Some(before);
+        }
+    }
+    outcome
+}
+
+fn read_open_file(
+    collector: &mut Collector,
+    kind: &str,
+    source: (&Path, &mut std::fs::File),
+    filekey: &str,
+    parse: Parse,
+    flush: Option<Flush>,
+    line_box: &mut LineBox,
+) -> Outcome {
+    let (path, file) = source;
     let plain_codex = codex::is_plain(kind, path);
-    let stamp_before = plain_codex.then(|| codex::file_stamp(&file)).flatten();
     let initial_skip = line_box.through;
     let initial_append =
         collector.store_incremental && initial_skip > 0 && collector.resume_point(kind, filekey).0 != initial_skip;
@@ -1084,7 +1111,7 @@ fn read_into_inner(
                     return None;
                 }
                 let midstate = prefix.midstate.as_deref()?;
-                codex::resume_plain_midstate(&mut file, initial_skip, &prefix.digest, midstate)?;
+                codex::resume_plain_midstate(file, initial_skip, &prefix.digest, midstate)?;
                 Some(util::CodexMessagePrefix::v2(
                     initial_skip,
                     prefix.digest,
@@ -1098,7 +1125,7 @@ fn read_into_inner(
                     print.set_codex_message_cursor(initial_skip, prefix, false);
                 });
             } else {
-                collector.restore_plain_codex_messages(filekey, &mut file);
+                collector.restore_plain_codex_messages(filekey, file);
             }
             line_box.message_from = collector
                 .pending
@@ -1114,7 +1141,7 @@ fn read_into_inner(
                     && !file
                         .metadata()
                         .ok()
-                        .and_then(|meta| fsx::opened_identity(&file, &meta))
+                        .and_then(|meta| fsx::opened_identity(file, &meta))
                         .is_some_and(|(device, inode)| prior.file_identity_eq_pair(device, inode))
                 {
                     return None;
@@ -1126,7 +1153,7 @@ fn read_into_inner(
                 if prefix.end != through || prefix.midstate.is_none() {
                     return None;
                 }
-                if !codex::line_boundary_ok(&mut file, through) {
+                if !codex::line_boundary_ok(file, through) {
                     return None;
                 }
                 Some((through, prefix.digest))
@@ -1137,7 +1164,7 @@ fn read_into_inner(
                 line_box.plain_message_verify = Some((through, digest));
                 inline_verify = true;
             } else {
-                restored_plain = collector.restore_plain_codex_messages(filekey, &mut file);
+                restored_plain = collector.restore_plain_codex_messages(filekey, file);
                 line_box.message_from = collector
                     .pending
                     .get(kind)
@@ -1146,7 +1173,7 @@ fn read_into_inner(
                     .unwrap_or(0);
             }
         } else {
-            restored_plain = collector.restore_plain_codex_messages(filekey, &mut file);
+            restored_plain = collector.restore_plain_codex_messages(filekey, file);
             let message_from = collector
                 .pending
                 .get(kind)
@@ -1178,7 +1205,7 @@ fn read_into_inner(
                 Some(DualXxh64::new())
             } else if let Some(hasher) = restored_plain.filter(|h| h.total_len() == skip) {
                 Some(hasher)
-            } else if let Some((hasher, _)) = codex::dual_prefix_hasher(&mut file, skip, 0, collector.deadline()) {
+            } else if let Some((hasher, _)) = codex::dual_prefix_hasher(file, skip, 0, collector.deadline()) {
                 Some(hasher)
             } else if collector.expired() {
                 collector.truncated = true;
@@ -1198,7 +1225,7 @@ fn read_into_inner(
             line_box.codex_prefix_state_saved = None;
             line_box.codex_archive_fp = None;
             line_box.codex_archive_bind_saved = None;
-            let Ok(decoder) = zstd::stream::read::Decoder::new(UntilDeadline::over(file, collector)) else {
+            let Ok(decoder) = zstd::stream::read::Decoder::new(UntilDeadline::over(&mut *file, collector)) else {
                 note_unreadable_log(collector, path);
                 return Outcome::Unreadable;
             };
@@ -1208,7 +1235,7 @@ fn read_into_inner(
             }
             return outcome;
         }
-        let outcome = read_lines(collector, kind, &mut file, filekey, parse, flush, line_box);
+        let outcome = read_lines(collector, kind, &mut *file, filekey, parse, flush, line_box);
         if inline_verify
             && (line_box.plain_message_mismatch || (outcome == Outcome::Ok && line_box.plain_message_verify.is_some()))
         {
@@ -1226,14 +1253,7 @@ fn read_into_inner(
             if file.seek(SeekFrom::Start(0)).is_err() {
                 return Outcome::Unreadable;
             }
-            let retry = read_lines(collector, kind, &mut file, filekey, parse, flush, line_box);
-            if retry == Outcome::Ok && stamp_before.is_some() && codex::file_stamp(&file) == stamp_before {
-                line_box.plain_file_stamp = stamp_before;
-            }
-            return retry;
-        }
-        if outcome == Outcome::Ok && plain_codex && stamp_before.is_some() && codex::file_stamp(&file) == stamp_before {
-            line_box.plain_file_stamp = stamp_before;
+            return read_lines(collector, kind, file, filekey, parse, flush, line_box);
         }
         return outcome;
     }
@@ -1246,7 +1266,6 @@ fn read_into_inner(
     }
     let append = collector.store_incremental && collector.resume_point(kind, filekey).0 != skip;
     if append && kind != "codex" {
-        let mut file = file;
         if file.seek(SeekFrom::Start(skip)).is_err() {
             return Outcome::Unreadable;
         }
@@ -1279,26 +1298,29 @@ fn read_into_inner(
         .as_ref()
         .and_then(|s| saved_hex64(s, "archiveBind"))
         .or_else(|| line_box.codex_archive_bind_saved.clone());
-    let restart = |collector: &mut Collector, line_box: &mut LineBox| {
+    let restart = |collector: &mut Collector, line_box: &mut LineBox, file: &mut std::fs::File| {
         *line_box = LineBox {
             message_from,
             restarted: true,
             ..LineBox::default()
         };
-        read_into_inner(collector, kind, path, filekey, parse, flush, line_box)
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Outcome::Unreadable;
+        }
+        read_open_file(collector, kind, (path, file), filekey, parse, flush, line_box)
     };
     if compressed {
         let Some(saved_prefix) = saved_prefix.as_deref() else {
-            return restart(collector, line_box);
+            return restart(collector, line_box, file);
         };
-        if let Some(copy) = collector.decoded_archive(&mut file, path, filekey, Some(skip)) {
+        if let Some(copy) = collector.decoded_archive(file, path, filekey, Some(skip)) {
             let mut reader = BufReader::with_capacity(1 << 16, copy.file);
             let head = head_line(collector, kind, filekey, &mut reader, line_box, skip, None);
             if skip > copy.len
                 || head.is_none()
                 || expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref()
             {
-                return restart(collector, line_box);
+                return restart(collector, line_box, file);
             }
             let verified_hasher = if let (Some(bind), Some(state_str)) =
                 (saved_archive_bind.as_deref(), saved_prefix_state.as_deref())
@@ -1310,15 +1332,15 @@ fn read_into_inner(
                 hasher
             } else if let Some(hasher) = copy.prefix_at_skip {
                 if hasher.total_len() != skip || hasher.finish_hex() != saved_prefix {
-                    return restart(collector, line_box);
+                    return restart(collector, line_box, file);
                 }
                 if reader.seek(SeekFrom::Start(copy.offset + skip)).is_err() {
-                    return restart(collector, line_box);
+                    return restart(collector, line_box, file);
                 }
                 hasher
             } else {
                 if reader.seek(SeekFrom::Start(copy.offset)).is_err() {
-                    return restart(collector, line_box);
+                    return restart(collector, line_box, file);
                 }
                 let mut hasher = DualXxh64::new();
                 let mut left = skip;
@@ -1331,16 +1353,16 @@ fn read_into_inner(
                     }
                     let take = left.min(buffer.len() as u64) as usize;
                     match reader.read(&mut buffer[..take]) {
-                        Ok(0) => return restart(collector, line_box),
+                        Ok(0) => return restart(collector, line_box, file),
                         Ok(read) => {
                             hasher.update(&buffer[..read]);
                             left -= read as u64;
                         }
-                        Err(_) => return restart(collector, line_box),
+                        Err(_) => return restart(collector, line_box, file),
                     }
                 }
                 if hasher.finish_hex() != saved_prefix {
-                    return restart(collector, line_box);
+                    return restart(collector, line_box, file);
                 }
                 hasher
             };
@@ -1354,7 +1376,7 @@ fn read_into_inner(
         }
     }
     if compressed {
-        let Ok(decoder) = zstd::stream::read::Decoder::new(UntilDeadline::over(file, collector)) else {
+        let Ok(decoder) = zstd::stream::read::Decoder::new(UntilDeadline::over(&mut *file, collector)) else {
             note_unreadable_log(collector, path);
             return Outcome::Unreadable;
         };
@@ -1366,10 +1388,10 @@ fn read_into_inner(
                 line_box.through = skip;
                 return Outcome::Cut;
             }
-            return restart(collector, line_box);
+            return restart(collector, line_box, file);
         };
         if expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref() {
-            return restart(collector, line_box);
+            return restart(collector, line_box, file);
         }
         match discard(collector, &mut reader, skip - head, &mut HashWriter(&mut hasher)) {
             Discarded::Done => {}
@@ -1378,17 +1400,17 @@ fn read_into_inner(
                 line_box.through = skip;
                 return Outcome::Cut;
             }
-            Discarded::Short => return restart(collector, line_box),
+            Discarded::Short => return restart(collector, line_box, file),
             Discarded::Failed => {
                 note_unreadable_log(collector, path);
                 return Outcome::Unreadable;
             }
         }
         let Some(saved_prefix) = saved_prefix.as_deref() else {
-            return restart(collector, line_box);
+            return restart(collector, line_box, file);
         };
         if hasher.finish_hex() != saved_prefix {
-            return restart(collector, line_box);
+            return restart(collector, line_box, file);
         }
         line_box.codex_prefix = Some(hasher);
         line_box.codex_archive_fp = None;
@@ -1400,23 +1422,19 @@ fn read_into_inner(
         return outcome;
     }
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut reader = BufReader::with_capacity(1 << 16, &mut file);
+    let mut reader = BufReader::with_capacity(1 << 16, &mut *file);
     let Some(_) = head_line(collector, kind, filekey, &mut reader, line_box, skip, None) else {
-        return restart(collector, line_box);
+        return restart(collector, line_box, file);
     };
     if (append && skip >= size)
         || skip > size
         || expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref()
         || reader.seek(SeekFrom::Start(skip)).is_err()
     {
-        return restart(collector, line_box);
+        return restart(collector, line_box, file);
     }
     line_box.through = skip;
-    let outcome = read_lines(collector, kind, reader, filekey, parse, flush, line_box);
-    if outcome == Outcome::Ok && plain_codex && stamp_before.is_some() && codex::file_stamp(&file) == stamp_before {
-        line_box.plain_file_stamp = stamp_before;
-    }
-    outcome
+    read_lines(collector, kind, reader, filekey, parse, flush, line_box)
 }
 
 fn head_line<R: BufRead>(
@@ -1964,7 +1982,7 @@ fn phase_deadline(deadline: Instant) -> Instant {
 fn group_codex_paths(
     collector: &mut Collector,
     pass: &mut CodexPass,
-    peek: &dyn Fn(&Path) -> codex::SessionPeek,
+    peek: &dyn Fn(&Path) -> codex::GroupingPeek,
     length: &dyn Fn(&Path) -> Option<u64>,
     pause_at: Instant,
 ) -> CodexStep {
@@ -1992,22 +2010,19 @@ fn group_codex_paths(
             pass.add_member(collector, key.to_hex_string(), path, length);
             continue;
         }
-        match peek(path) {
+        let (header, binding) = peek(path);
+        match header {
             codex::SessionPeek::Found(id) => {
                 peeked = true;
                 let key = codex::file_key_for(&id);
-                match codex::opened_header(path, collector.deadline()) {
-                    Some((identity, session)) if session == key => {
-                        if let Some(identity) = identity {
-                            pass.observed.push(crate::collector::RolloutHeader {
-                                path: path.clone(),
-                                path_key: util::filekey("codex", path),
-                                identity,
-                                session,
-                            });
-                        }
-                    }
-                    _ => pass.rebound_before_read = true,
+                if let Some(binding) = binding {
+                    pass.observed.push(crate::collector::RolloutHeader {
+                        path: path.clone(),
+                        path_key: util::filekey("codex", path),
+                        identity: binding.identity,
+                        session: key.clone(),
+                        settled_change_stamp: binding.settled_change_stamp,
+                    });
                 }
                 pass.add_member(collector, key, path, length);
             }
@@ -2123,7 +2138,7 @@ fn rank_codex_groups(
 
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
     let deadline = collector.deadline();
-    let peek = |path: &Path| codex::session_id_until(path, Some(deadline));
+    let peek = |path: &Path| codex::grouping_header(path, Some(deadline));
     scan_codex_groups_with(collector, paths, parse, flush, &peek, &content_length)
 }
 
@@ -2132,7 +2147,7 @@ fn scan_codex_groups_with(
     paths: &[PathBuf],
     parse: Parse,
     flush: Option<Flush>,
-    peek: &dyn Fn(&Path) -> codex::SessionPeek,
+    peek: &dyn Fn(&Path) -> codex::GroupingPeek,
     length: &dyn Fn(&Path) -> Option<u64>,
 ) -> bool {
     let mut pass = CodexPass::new(paths);
@@ -2157,9 +2172,10 @@ fn scan_codex_groups_with(
     }
     if !collector.search_limits.contains_key("codex") {
         let deadline = collector.deadline();
-        let moved = collector.rebind_witnesses(&pass.observed).into_iter().any(|seen| {
-            codex::opened_header(&seen.path, deadline) != Some((Some(seen.identity), seen.session.clone()))
-        });
+        let moved = collector
+            .rebind_witnesses(&pass.observed)
+            .into_iter()
+            .any(|seen| !codex::witness_holds(seen, deadline));
         if moved {
             collector.truncated = true;
             return true;
@@ -2198,12 +2214,8 @@ fn scan_codex_work(
                 collector.truncated = true;
                 return true;
             };
-            if codex::session_key_until(path, Some(collector.deadline())).as_deref() != Some(key.as_str()) {
-                if pass.leave_unread(collector, path, &key) {
-                    return true;
-                }
-                break;
-            }
+            #[cfg(feature = "test-seams")]
+            codex::seam::body_opening(path);
             let (from, state) = collector.resume_point("codex", &key);
             let mut line_box = LineBox {
                 through: from,
@@ -2280,6 +2292,69 @@ mod tests {
     }
 
     fn no_rows(_: &str, _: &mut Collector, _: &str, _: &str, _: &mut LineBox) {}
+
+    #[test]
+    fn codex_rejects_a_rollout_rewritten_and_restored_during_the_body_read() {
+        thread_local! {
+            static REWRITE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+        }
+
+        fn rewrite_once(_: &str, collector: &mut Collector, kind: &str, key: &str, _: &mut LineBox) {
+            let Some(path) = REWRITE.with(|rewrite| rewrite.borrow_mut().take()) else {
+                return;
+            };
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let original = std::fs::read(&path).unwrap();
+            let before = codex::file_stamp(&file).unwrap();
+            let mtime = file.metadata().unwrap().modified().unwrap();
+            let cap = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                std::fs::write(
+                    &path,
+                    b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"other-session\"}}\n",
+                )
+                .unwrap();
+                std::fs::write(&path, &original).unwrap();
+                file.set_modified(mtime).unwrap();
+                let after = codex::file_stamp(&file).unwrap();
+                if after.ctime_ns != before.ctime_ns {
+                    assert_eq!(
+                        (after.dev, after.ino, after.size, after.mtime_ns),
+                        (before.dev, before.ino, before.size, before.mtime_ns)
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < cap,
+                    "the rollout change stamp did not advance in five seconds"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            collector.add(kind, key, "fixture-model", None, "2026-11-15T13", [100, 0, 0, 0], 0.0);
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let original = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"original-session\"}}\n";
+        let _clock = crate::clock::VirtualClock::install();
+        for (name, bytes) in [
+            ("rollout-original.jsonl", original.to_vec()),
+            ("rollout-original.jsonl.zst", zstd::bulk::compress(original, 1).unwrap()),
+        ] {
+            let path = home.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            REWRITE.with(|rewrite| *rewrite.borrow_mut() = Some(path.clone()));
+            let mut collector = Collector::with_prior(0, 20.0, PriorState::default());
+            let partial = scan_codex_groups(&mut collector, &[path], rewrite_once, None);
+            assert!(
+                partial && collector.truncated,
+                "{name}: an in-place rewrite must leave the scan partial"
+            );
+            assert!(
+                collector.row_list.is_empty(),
+                "{name}: discard rows read during the rewrite"
+            );
+        }
+    }
 
     #[test]
     fn a_skippable_archive_tail_stops_at_the_scan_deadline() {
@@ -2374,7 +2449,7 @@ mod tests {
         let mut collector = Collector::with_prior(0, 1.0, PriorState::default());
         let peek = |_: &Path| {
             crate::clock::advance(std::time::Duration::from_secs(2));
-            codex::SessionPeek::Unreadable
+            (codex::SessionPeek::Unreadable, None)
         };
         let paths = [archive];
         let expired = scan_codex_groups_with(&mut collector, &paths, no_rows, None, &peek, &content_length);
@@ -2634,7 +2709,7 @@ mod tests {
             }
             let pause = slow_peeks.get(path).copied().unwrap_or(peek_ms);
             crate::clock::advance(std::time::Duration::from_millis(pause));
-            codex::session_id_of(path)
+            codex::grouping_header(path, None)
         };
         let length = |path: &Path| {
             lengths.set(lengths.get() + 1);

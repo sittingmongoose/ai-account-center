@@ -43,6 +43,13 @@ pub enum SessionPeek {
     Unreadable,
 }
 
+pub(super) struct HeaderBinding {
+    pub identity: (u64, u64),
+    pub settled_change_stamp: Option<i128>,
+}
+
+pub(super) type GroupingPeek = (SessionPeek, Option<HeaderBinding>);
+
 fn validated_id(value: Option<&Value>) -> Option<String> {
     let id = util::clean_text(value, util::SESSION_MAX_LEN)?;
     let bytes = id.as_bytes();
@@ -116,19 +123,37 @@ pub mod seam {
     use std::sync::{Mutex, PoisonError};
 
     type AfterPeek = Box<dyn FnOnce() + Send>;
+    type Hooks = Mutex<Vec<(PathBuf, AfterPeek)>>;
 
-    static AFTER_PEEK: Mutex<Vec<(PathBuf, AfterPeek)>> = Mutex::new(Vec::new());
+    static AFTER_PEEK: Hooks = Mutex::new(Vec::new());
+    static BEFORE_BODY_OPEN: Hooks = Mutex::new(Vec::new());
 
     pub fn after_next_peek(path: &Path, action: impl FnOnce() + Send + 'static) {
-        AFTER_PEEK
+        register(&AFTER_PEEK, path, action);
+    }
+
+    pub fn before_next_body_open(path: &Path, action: impl FnOnce() + Send + 'static) {
+        register(&BEFORE_BODY_OPEN, path, action);
+    }
+
+    fn register(hooks: &Hooks, path: &Path, action: impl FnOnce() + Send + 'static) {
+        hooks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((path.to_path_buf(), Box::new(action)));
     }
 
     pub(in crate::read) fn peeked(path: &Path) {
+        run(&AFTER_PEEK, path);
+    }
+
+    pub(in crate::read) fn body_opening(path: &Path) {
+        run(&BEFORE_BODY_OPEN, path);
+    }
+
+    fn run(hooks: &Hooks, path: &Path) {
         let due = {
-            let mut waiting = AFTER_PEEK.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut waiting = hooks.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(index) = waiting.iter().position(|(at, _)| at.file_name() == path.file_name()) else {
                 return;
             };
@@ -165,6 +190,26 @@ pub(super) fn archive_session_id<R: Read>(source: R, deadline: Option<Instant>) 
 
 const HEADER_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
+pub(super) fn grouping_header(path: &Path, deadline: Option<Instant>) -> GroupingPeek {
+    let Ok(file) = fsx::open_regular(path) else {
+        return (SessionPeek::Unreadable, None);
+    };
+    let binding = file.metadata().ok().and_then(|meta| {
+        let identity = fsx::opened_identity(&file, &meta)?;
+        let settled_change_stamp = fsx::opened_change_time_ns(&file, &meta)
+            .filter(|stamp| now_unix_ns().is_some_and(|now| now.saturating_sub(*stamp) >= BIND_SETTLE_NS));
+        Some(HeaderBinding {
+            identity,
+            settled_change_stamp,
+        })
+    });
+    let peek = opened_session_id(&file, path, deadline);
+    drop(file);
+    #[cfg(feature = "test-seams")]
+    seam::peeked(path);
+    (peek, binding)
+}
+
 fn opened_file_identity(file: &File) -> Option<(u64, u64)> {
     file.metadata().ok().and_then(|meta| fsx::opened_identity(file, &meta))
 }
@@ -185,9 +230,46 @@ pub(super) fn opened_header(path: &Path, deadline: Instant) -> Option<(Option<(u
     }
 }
 
-pub(super) fn opened_as(file: &File, path: &Path, key: &str, noted: Option<&str>, deadline: Instant) -> bool {
-    is_noted_file(noted, opened_file_identity(file))
+pub(super) fn opened_as(
+    file: &File,
+    path: &Path,
+    key: &str,
+    noted: Option<&str>,
+    stamp: Option<PlainFileStamp>,
+    deadline: Instant,
+) -> bool {
+    let identity = stamp
+        .map(|stamp| (stamp.dev, stamp.ino))
+        .or_else(|| opened_file_identity(file));
+    is_noted_file(noted, identity)
         && matches!(opened_session_id(file, path, Some(deadline)), SessionPeek::Found(id) if file_key_for(&id) == key)
+}
+
+pub(super) fn witness_holds(seen: &crate::collector::RolloutHeader, deadline: Instant) -> bool {
+    #[cfg(unix)]
+    if let Some(stamp) = seen.settled_change_stamp
+        && let Ok(meta) = fsx::metadata(&seen.path)
+        && meta.is_file()
+        && fsx::identity_and_change_stamp(&seen.path, &meta) == Some((seen.identity, stamp))
+    {
+        return true;
+    }
+
+    let Ok(file) = fsx::open_regular(&seen.path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if fsx::opened_identity(&file, &meta) != Some(seen.identity) {
+        return false;
+    }
+    if let Some(stamp) = seen.settled_change_stamp
+        && fsx::opened_change_time_ns(&file, &meta) == Some(stamp)
+    {
+        return true;
+    }
+    matches!(opened_session_id(&file, &seen.path, Some(deadline)), SessionPeek::Found(id) if file_key_for(&id) == seen.session)
 }
 
 pub(super) fn still_holds(path: &Path, key: &str, noted: Option<&str>) -> bool {
@@ -229,7 +311,8 @@ pub(crate) fn settled_change_stamp(path: &Path) -> Option<i128> {
     (now_unix_ns()?.saturating_sub(stamp) >= BIND_SETTLE_NS).then_some(stamp)
 }
 
-pub(crate) fn session_key_until(path: &Path, deadline: Option<Instant>) -> Option<String> {
+#[cfg(test)]
+pub(super) fn session_key_until(path: &Path, deadline: Option<Instant>) -> Option<String> {
     match session_id_until(path, deadline) {
         SessionPeek::Found(id) => Some(file_key_for(&id)),
         SessionPeek::NoHeader | SessionPeek::Unreadable => None,
