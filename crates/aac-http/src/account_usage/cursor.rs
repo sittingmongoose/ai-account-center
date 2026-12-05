@@ -672,7 +672,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_reader_child_receives_the_switch() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let fake = root.path().join("fake-reader");
         aac_test_support::write_executable(
@@ -699,7 +698,6 @@ mod tests {
     #[tokio::test]
     async fn the_reader_child_gets_the_saved_checkpoint_and_its_new_one_is_stored() {
         use super::super::cursor_billing::{self, BillingStore};
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
         let fake = root.join("fake-reader");

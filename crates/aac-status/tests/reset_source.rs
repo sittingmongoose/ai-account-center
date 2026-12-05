@@ -3,7 +3,6 @@
 fn codex_appserver_fixture_binds_profile_account_and_exact_credit() {
     use base64::Engine;
     use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("profile");
     std::fs::create_dir(&home).unwrap();

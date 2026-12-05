@@ -497,8 +497,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pm_mail_ring_over_ssh_quotes_arguments_passes_body_on_stdin_and_rejects_bad_names() {
-        use std::os::unix::fs::PermissionsExt;
-
         let temp = tempfile::tempdir().unwrap();
         let fake_ssh = temp.path().join("fake-ssh");
         let args_out = temp.path().join("args.txt");

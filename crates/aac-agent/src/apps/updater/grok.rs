@@ -848,9 +848,6 @@ error: update stopped"#,
                 streams.display()
             ), 0o700)
         .expect("entry");
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-        }
         let cx = context(
             root.path(),
             Platform::Ubuntu,

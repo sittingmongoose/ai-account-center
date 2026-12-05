@@ -1372,8 +1372,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn remote_simlock_gateway_reads_json_over_ssh_without_passing_tokens() {
-        use std::os::unix::fs::PermissionsExt;
-
         let temp = tempfile::tempdir().unwrap();
         let fake_ssh = temp.path().join("fake-ssh");
         let args_out = temp.path().join("args.txt");
@@ -1495,8 +1493,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn local_gpu_util_skips_spawn_without_nvidia_device_and_parses_when_present() {
-        use std::os::unix::fs::PermissionsExt;
-
         let temp = tempfile::tempdir().unwrap();
         let marker = temp.path().join("ran");
         let fake_smi = temp.path().join("fake-nvidia-smi");
@@ -1524,8 +1520,6 @@ mod tests {
         dir: &std::path::Path,
         answer: &str,
     ) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-
         let spawned = dir.join("spawned");
         let program = dir.join("fake-nvidia-smi");
         aac_test_support::write_executable(

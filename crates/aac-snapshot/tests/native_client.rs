@@ -26,7 +26,7 @@ fn publishes_the_python_reader_as_aac_usage_and_the_native_launchers_beside_it()
 #[cfg(unix)]
 #[test]
 fn published_posix_launcher_forwards_its_directory_and_arguments_to_native_reader() {
-    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use std::process::Command;
     let temp = tempfile::tempdir().expect("fixture").keep();
     let share = temp.join("share with ' quotes");
     let bin = temp.join("bin");

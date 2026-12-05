@@ -1847,7 +1847,6 @@ async fn discover_covers_unix_layouts_server_version_ipv6_windows_and_fail_close
 #[cfg(unix)]
 #[test]
 fn linux_desktop_cli_resolves_mounted_appimage_and_fails_closed() {
-    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().expect("root");
     let shim = root.path().join("t3");
     std::fs::write(

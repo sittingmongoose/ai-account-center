@@ -240,7 +240,6 @@ fn a_dropped_write_never_publishes() {
 #[cfg(unix)]
 #[test]
 fn the_doorbell_runs_pm_mail_with_the_body_on_stdin() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("inbox");
     let bin = dir.path().join("pm-mail");

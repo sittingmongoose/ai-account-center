@@ -6,7 +6,6 @@ use aac_core::{ComputerId, sha256_hex};
 use aac_protocol::{Handshake, Request};
 use aac_transport::{AgentArtifact, AgentClient, CallOptions, Computer, SshPolicy};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 #[test]

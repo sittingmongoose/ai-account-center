@@ -119,7 +119,6 @@ async fn a_damaged_stage_is_never_removed_and_reports_readiness_unknown() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_grok_worker_row_carries_no_vendor_text_and_keeps_its_exit_status() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().expect("root");
     let bin = root.path().join("home/.grok/bin");
     std::fs::create_dir_all(&bin).expect("Grok folder");
@@ -180,7 +179,6 @@ fn sanitize_keeps_no_vendor_output_for_any_app() {
 
 #[cfg(unix)]
 async fn grok_failure_row(lines: &[&str]) -> Value {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let bin = home.join(".grok/bin");
@@ -262,7 +260,6 @@ async fn a_grok_worker_row_shows_nothing_from_any_recheck_line() {
 
 #[cfg(unix)]
 async fn grok_update_over_the_capture_cap(update: &str, after: &str) -> (Value, String) {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let bin = home.join(".grok/bin");

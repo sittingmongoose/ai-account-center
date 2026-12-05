@@ -753,7 +753,6 @@ mod tests {
     }
     #[cfg(unix)]
     fn runnable_candidate(script: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let executed = script.with_extension("executed");
         aac_test_support::write_executable(
             script,

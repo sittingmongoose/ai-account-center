@@ -118,7 +118,6 @@ mod tests {
     use std::{
         fs,
         io::Write,
-        os::unix::fs::PermissionsExt,
         process::{Command, Stdio},
     };
 

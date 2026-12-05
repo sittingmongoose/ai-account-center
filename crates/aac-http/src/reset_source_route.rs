@@ -3179,8 +3179,6 @@ if action == 'read':
     #[cfg(target_os = "linux")]
     #[test]
     fn step3_m1_t3_swap_between_lookup_and_launch_never_starts_codex_on_account_b() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = Step3::new(Some(vec![("work", WORK)]));
         let now = now_ms();
         let t3 = fixture.t3_login("work", WORK, now + DAY_MS, Some(now));
@@ -3746,8 +3744,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
     #[cfg(unix)]
     #[test]
     fn step3_offhost_reset_refuses_overrides_ipv6_and_renewal_mismatch_before_ssh() {
-        use std::os::unix::fs::PermissionsExt;
-
         let cases = [
             (
                 "yaml-sequence",

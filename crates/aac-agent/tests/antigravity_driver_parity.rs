@@ -64,8 +64,6 @@ fn extract_url_matches_osc8_and_wrapped_plain_text_on_every_prefix() {
 #[cfg(unix)]
 #[tokio::test]
 async fn pty_driver_selects_menu_emits_url_forwards_code_and_stops_on_complete_token() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let token_path = dir.path().join("antigravity-oauth-token");
     let fake_cli = dir.path().join("fake-agy.sh");

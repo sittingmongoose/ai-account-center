@@ -9,7 +9,7 @@ use std::process::Command;
 fn a_written_fixture_is_exact_private_and_runnable_on_return() {
     let root = tempfile::tempdir().expect("fixture root");
     let path = root.path().join("fixture's command");
-    let initial = b"#!/bin/sh\nprintf initial\\n";
+    let initial = b"#!/bin/sh\nprintf initial\n";
     write_executable(&path, initial, 0o700).expect("fixture");
     assert_eq!(fs::read(&path).expect("script"), initial);
     assert_eq!(
@@ -52,6 +52,7 @@ fn the_test_process_never_owns_the_writable_fixture_descriptor() {
             .expect("mkfifo")
             .success()
     );
+    let path = path.canonicalize().expect("fixture identity");
     let write_path = path.clone();
     let writer = std::thread::spawn(move || {
         write_executable(write_path, vec![b'x'; 8 * 1024 * 1024], 0o700)

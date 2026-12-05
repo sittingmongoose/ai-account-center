@@ -4505,7 +4505,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn standalone_oversized_reply_retries_hours_and_recovers_settled_log_messages() {
-        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+        use std::{fs, process::Command};
 
         let home = tempfile::tempdir().expect("fixture root");
         let root = home.path().canonicalize().expect("canonical fixture root");

@@ -87,7 +87,7 @@ fn is_worker(path: &Value) -> bool {
 #[cfg(unix)]
 #[test]
 fn ui_build_uses_the_expected_wasm_pack_arguments_and_cache_paths() {
-    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use std::process::Command;
 
     let fixture = fixture();
     let root = fixture.path();

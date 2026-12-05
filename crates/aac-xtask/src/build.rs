@@ -989,7 +989,6 @@ mod tests {
 
     #[cfg(unix)]
     fn runnable_scanner(script: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let executed = script.with_extension("executed");
         aac_test_support::write_executable(script, format!(
                 "#!/bin/sh\ntouch '{}'\necho '{{\"name\":\"aac-usage-scan\",\"target\":\"{}\",\"version\":\"1\"}}'\n",

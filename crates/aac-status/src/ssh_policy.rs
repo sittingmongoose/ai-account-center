@@ -401,7 +401,6 @@ pub fn verify_launch(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn bounded_probe_uses_minus_g_minus_f_none_and_respects_tight_deadline() {
