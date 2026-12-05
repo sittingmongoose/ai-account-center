@@ -429,3 +429,48 @@ fn r77_codexscan_a_kept_session_lasts_while_the_agent_confirms_it() {
     }
     assert_eq!(saved.len(), if saved.contains_key(&old) { 3 } else { 2 });
 }
+
+#[test]
+fn r77_codexscan_a_rollout_that_matches_a_kept_print_is_read_again() {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    let first_written = std::fs::metadata(&lab.rebound)
+        .and_then(|rollout| rollout.modified())
+        .expect("rollout mtime");
+    let (old, new) = (file_key(0xaaaa_aaaa), file_key(0xbbbb_bbbb));
+
+    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
+    assert!(lab.pass(start + 10 * MINUTE).complete);
+    let kept = lab.prints(start + 10 * MINUTE)[&old].clone();
+    assert_eq!(kept["sessionRebound"], true);
+
+    lab.rebind(0xaaaa_aaaa, FIRST_HOUR, 100);
+    std::fs::File::options()
+        .write(true)
+        .open(&lab.rebound)
+        .and_then(|rollout| rollout.set_modified(first_written))
+        .expect("restore the first mtime");
+    let returned = lab.pass(start + 20 * MINUTE);
+    assert!(returned.complete);
+    let saved = lab.prints(start + 20 * MINUTE);
+    for same in ["size", "mtimeMs", "head", "tail", "fileIdentity"] {
+        assert_eq!(
+            saved[&old][same], kept[same],
+            "the returned rollout matches the kept print's {same}"
+        );
+    }
+    assert_ne!(
+        returned.answer["rows"],
+        json!([]),
+        "the returned rollout is read, never confirmed from the kept print"
+    );
+    assert!(
+        saved[&old]["pathKey"].is_string(),
+        "the session is bound to its rollout again"
+    );
+    assert!(saved[&old].get("sessionRebound").is_none());
+    assert_eq!(rebound_keys(&saved), [new]);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(lab.inputs(), [100, 200, 0, 50]);
+}
