@@ -222,7 +222,7 @@ fn grok_build_rows_normalize_and_restore() {
     assert_eq!(
         row["diagnostics"],
         json!({"cause": "installer_failed", "tool": "grok", "exitCode": 1,
-            "phases": {"updating": 1840}, "output": "Error: couldn't reach a Grok update source:"})
+            "phases": {"updating": 1840}})
     );
 }
 
@@ -996,52 +996,123 @@ fn update_apps_reaches_the_vm_over_ssh_only_when_the_dashboard_is_elsewhere() {
     assert_eq!(hosts_at(None).count(), 7);
 }
 
-fn shown_grok_output(output: &str) -> Value {
-    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
-    let row = json!({"appId": "grok-build", "platform": host.os, "status": "failed",
+const RECHECK_LINES: [&str; 18] = [
+    "error: could not write /home/example-user/.grok/bin/agent-host",
+    "error: could not write //home/example-user/.grok/bin/agent-host",
+    "error: mkdir: cannot create directory \u{2018}/home/example-user/.grok\u{2019}: Permission denied",
+    "error: grok is not on PATH /usr/local/bin:/home/example-user/.grok/bin",
+    "error: could not write /System/Volumes/Data/Users/example-user/.grok/x",
+    "error: could not write /mnt/c/Users/example-user/.grok/x",
+    "error: could not write /c/Users/example-user/.grok/x",
+    "error: could not write /var/home/example-user/.grok/x",
+    "error: could not write file:///C:/Users/example-user/.grok/x",
+    r"error: could not write \??\C:\Users\example-user\.grok\x",
+    r"error: could not write \\?\C:\Users\example-user\.grok\x",
+    "error: cc -I/home/example-user/.grok/include",
+    "error: response @/home/example-user/.grok/args",
+    r#"error: profile /home/example-user --device-code "inert-fixture-7f3a""#,
+    r#"error: profile /Users/example-user --session-key "inert-fixture-7f3a""#,
+    r#"error: profile C:\Users\example-user token="inert-fixture-7f3a""#,
+    "error: /home/example-user is not writable, free some space and retry",
+    "error: could not reach the update source",
+];
+
+fn grok_row_with_output(host: Host, output: &str) -> Value {
+    json!({"appId": "grok-build", "platform": host.os, "status": "failed",
         "messageCode": "update_failed", "previousVersion": "2.0.9", "version": "2.0.9",
         "manager": "native", "updateAttempted": true,
-        "diagnostics": {"cause": "installer_failed", "output": output}});
-    let public = rows::normalize(host, "grok-build", &row).expect("a valid Grok row");
-    assert!(!public.to_string().contains("example-user"), "{public}");
-    public["diagnostics"]["output"].clone()
+        "diagnostics": {"cause": "installer_failed", "tool": "grok", "exitCode": 1, "output": output}})
 }
 
-#[test]
-fn a_grok_output_line_shows_no_user_name_from_a_home_path() {
-    for output in [
-        "error: could not write /home/example-user/.grok/bin/agent-host",
-        "error: could not write /Users/example-user/.grok/bin/agent-host",
-        r"error: could not write C:\Users\example-user\.grok\bin\agent-host.exe",
-        "error: could not write /home//example-user/.grok/bin/agent-host",
-        "error: could not write /home/./example-user/.grok/bin/agent-host",
-        "error: could not write /Users//example-user/.grok/bin/agent-host",
-        "error: could not write /Users/example-user/../example-user/.grok/bin/agent-host",
-        r"error: could not write C:\Users\\example-user\.grok\bin\agent-host.exe",
-        "error: could not write C:/Users/example-user/.grok/bin/agent-host.exe",
-        r"error: could not write \\?\C:\Users\example-user\.grok\bin\agent-host.exe",
-        r"error: could not write \\fileserver\profiles\Users\example-user\.grok\bin\agent-host.exe",
-        "error: could not write /root/.grok/bin/agent-host",
+fn assert_no_vendor_text(row: &Value) {
+    assert!(row["diagnostics"].get("output").is_none(), "{row}");
+    assert_eq!(row["diagnostics"]["exitCode"], 1, "{row}");
+    let text = row.to_string();
+    for vendor in [
+        "example-user",
+        "inert-fixture",
+        "could not write",
+        "update source",
+        "Permission",
+        "not writable",
     ] {
-        assert_eq!(
-            shown_grok_output(output),
-            "error: could not write <user-home>",
-            "{output}"
-        );
+        assert!(!text.contains(vendor), "{vendor} in {text}");
     }
-    assert_eq!(
-        shown_grok_output("error: could not reach the update source"),
-        "error: could not reach the update source"
-    );
 }
 
 #[test]
-fn a_grok_output_line_with_a_profile_path_and_a_quoted_credential_is_removed() {
-    let shown =
-        shown_grok_output(r#"error: profile C:\Users\example-user token="inert-fixture-7f3a""#);
+fn a_grok_row_shows_no_vendor_text_from_any_agent() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    for output in RECHECK_LINES {
+        let public = rows::normalize(host, "grok-build", &grok_row_with_output(host, output))
+            .expect("a valid Grok row");
+        assert_eq!(public["status"], "failed", "{public}");
+        assert_no_vendor_text(&public);
+    }
+    let all = RECHECK_LINES.join(" | ");
+    let public = rows::normalize(host, "grok-build", &grok_row_with_output(host, &all))
+        .expect("a valid Grok row");
+    assert_no_vendor_text(&public);
+}
+
+#[test]
+fn a_saved_grok_row_keeps_no_vendor_text_in_the_journal_or_on_restore() {
+    let root = tempfile::tempdir().expect("root");
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let writer = storage::Writer::claim(root.path()).expect("job lease");
+    let mut job = Job::retry(
+        "01234567-0123-4123-8123-0123456789ab".into(),
+        clock(),
+        json!({"ubuntu": ["grok-build"]})
+            .as_object()
+            .expect("scope")
+            .clone(),
+    );
+    let all = RECHECK_LINES.join(" | ");
+    job.results.extend(rows::normalize(
+        host,
+        "grok-build",
+        &grok_row_with_output(host, &all),
+    ));
+    job.finish();
+    writer.save(&job).expect("save");
+    drop(writer);
+    for name in std::fs::read_dir(root.path()).expect("journal folder") {
+        let text = std::fs::read_to_string(name.expect("entry").path()).unwrap_or_default();
+        for vendor in ["example-user", "inert-fixture", "could not write"] {
+            assert!(!text.contains(vendor), "{vendor} in the journal");
+        }
+    }
+    let saved = rows::normalize(host, "grok-build", &grok_row_with_output(host, "x"))
+        .expect("a valid Grok row");
+    let mut tampered = saved.clone();
+    tampered["diagnostics"]["output"] = json!(all);
+    assert_no_vendor_text(&rows::restore(host, "grok-build", &tampered));
+}
+
+#[test]
+fn another_apps_failure_row_is_shown_as_release_76_showed_it() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let row = json!({"appId": "omp", "platform": host.os, "status": "failed",
+        "messageCode": "update_failed", "previousVersion": "1.2.3", "version": "1.2.3",
+        "manager": "bun", "updateAttempted": true,
+        "diagnostics": {"cause": "installer_failed", "tool": "bun", "exitCode": 1,
+            "output": "error: EACCES\nerror: could not write /home/example-user/.bun/install\n\terror: errno -13",
+            "owner": {"manager": "bun", "executable": "/root/.bun/bin/omp",
+                "firstOnPath": r"\\fileserver\tools\home\shared\bin\omp"}}});
+    let public = rows::normalize(host, "omp", &row).expect("a valid OMP row");
     assert_eq!(
-        shown, "<rest of output removed: may contain a credential>",
-        "{shown}"
+        public["diagnostics"]["output"],
+        "error: EACCESerror: could not write /home/example-user/.bun/installerror: errno -13",
+        "{public}"
+    );
+    assert_eq!(
+        public["diagnostics"]["owner"]["executable"], "/root/.bun/bin/omp",
+        "{public}"
+    );
+    assert_eq!(
+        public["diagnostics"]["owner"]["firstOnPath"], r"\\fileserver\tools\home\shared\bin\omp",
+        "{public}"
     );
 }
 

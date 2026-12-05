@@ -820,8 +820,7 @@
         "exitCode": 1,
         "phases": {
           "updating": 1840
-        },
-        "output": "Error: couldn't reach a Grok update source:"
+        }
       },
       "restartTargets": []
     }

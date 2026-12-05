@@ -351,7 +351,8 @@ async fn a_grok_build_version_that_went_down_is_a_failure_with_both_versions() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_grok_update_that_cannot_reach_its_source_fails_and_keeps_the_output() {
+async fn a_grok_update_that_cannot_reach_its_source_fails_with_its_exit_status_and_no_vendor_text()
+{
     let root = tempfile::tempdir().expect("root");
     migrated(root.path());
     let version = Arc::new(Mutex::new(OLD.to_owned()));
@@ -374,12 +375,8 @@ async fn a_grok_update_that_cannot_reach_its_source_fails_and_keeps_the_output()
     );
     assert_eq!(row["updateAttempted"], true);
     let diagnostics = &row["diagnostics"];
-    let output = diagnostics["output"]
-        .as_str()
-        .expect("the vendor's words are kept");
-    assert_eq!(output, "Error: couldn't reach a Grok update source:");
-    let shown = crate::apps::updater::runner::sanitize(row.clone());
-    assert_eq!(shown["diagnostics"]["output"], output, "{shown}");
+    assert!(diagnostics.get("output").is_none(), "{row}");
+    assert!(!row.to_string().contains("couldn't reach"), "{row}");
     assert_eq!(diagnostics["tool"], "grok");
     assert_eq!(diagnostics["exitCode"], 1);
     assert_eq!(diagnostics["cause"], "installer_failed");

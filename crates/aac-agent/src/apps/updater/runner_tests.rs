@@ -118,7 +118,7 @@ async fn a_damaged_stage_is_never_removed_and_reports_readiness_unknown() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_grok_worker_row_keeps_its_safe_output_line_and_drops_sensitive_ones() {
+async fn a_grok_worker_row_carries_no_vendor_text_and_keeps_its_exit_status() {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().expect("root");
     let bin = root.path().join("home/.grok/bin");
@@ -147,50 +147,39 @@ async fn a_grok_worker_row_keeps_its_safe_output_line_and_drops_sensitive_ones()
         panic!("a row");
     };
     assert_eq!(row["status"], "failed", "{row}");
-    assert_eq!(
-        row["diagnostics"]["output"], "error: could not reach the update source",
-        "{row}"
-    );
+    assert!(row["diagnostics"].get("output").is_none(), "{row}");
+    assert_eq!(row["diagnostics"]["exitCode"], 1, "{row}");
     let text = row.to_string();
-    for secret in ["sk-live", "supersecretvalue123", "Authorization", "api_key"] {
-        assert!(!text.contains(secret), "{secret} in {text}");
+    for vendor in [
+        "sk-live",
+        "supersecretvalue123",
+        "Authorization",
+        "api_key",
+        "update source",
+    ] {
+        assert!(!text.contains(vendor), "{vendor} in {text}");
     }
 }
 
 #[test]
-fn sanitize_keeps_output_only_for_grok_and_only_when_it_is_already_clean() {
-    let row = |app: &str, output: &str| {
-        json!({"appId": app, "platform": "ubuntu", "status": "failed",
-               "messageCode": "update_failed",
-               "diagnostics": {"cause": "installer_failed", "output": output}})
-    };
-    let kept = sanitize(row(
-        "grok-build",
-        "error: could not reach the update source",
-    ));
-    assert_eq!(
-        kept["diagnostics"]["output"],
-        "error: could not reach the update source"
-    );
+fn sanitize_keeps_no_vendor_output_for_any_app() {
     for (app, output) in [
+        ("grok-build", "error: could not reach the update source"),
         ("grok-build", "error: token=abcdefgh12345678"),
-        ("grok-build", "error: mail someone@example.com"),
         ("grok-build", "line one\nline two"),
-        ("grok-build", ""),
         ("omp", "error: could not reach the update source"),
     ] {
-        let clean = sanitize(row(app, output));
+        let clean = sanitize(
+            json!({"appId": app, "platform": "ubuntu", "status": "failed",
+               "messageCode": "update_failed",
+               "diagnostics": {"cause": "installer_failed", "output": output}}),
+        );
         assert!(
             clean["diagnostics"].get("output").is_none(),
             "{app} {output:?}"
         );
+        assert_eq!(clean["diagnostics"]["cause"], "installer_failed");
     }
-    let long = "e".repeat(301);
-    assert!(
-        sanitize(row("grok-build", &long))["diagnostics"]
-            .get("output")
-            .is_none()
-    );
 }
 
 #[cfg(unix)]
@@ -231,51 +220,52 @@ async fn grok_failure_row(lines: &[&str]) -> Value {
     else {
         panic!("a row");
     };
+    assert!(row["diagnostics"].get("output").is_none(), "{row}");
+    assert_eq!(row["diagnostics"]["exitCode"], 1, "{row}");
     let text = row.to_string();
-    assert!(!text.contains("example-user"), "{text}");
+    for vendor in [
+        "example-user",
+        "inert-fixture",
+        "not writable",
+        "Permission",
+    ] {
+        assert!(!text.contains(vendor), "{vendor} in {text}");
+    }
     assert!(!text.contains(&root.path().display().to_string()), "{text}");
     row
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_grok_worker_row_names_no_user_in_a_home_path() {
-    let row = grok_failure_row(&[
-        "error: could not write {home}/.grok/bin/agent-host",
-        "error: could not write /home/example-user/.grok/bin/agent-host",
-    ])
-    .await;
-    assert_eq!(
-        row["diagnostics"]["output"],
-        "error: could not write ~/.grok/bin/agent-host | error: could not write <user-home>",
-        "{row}"
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_grok_worker_row_names_no_user_in_an_equivalent_spelling_of_a_home_path() {
-    let row = grok_failure_row(&[
-        "error: could not write /home//example-user/.grok/bin/agent-host",
-        "error: could not write /home/./example-user/.grok/bin/agent-host",
-        "error: could not write /Users//example-user/.grok/bin/agent-host",
-    ])
-    .await;
-    assert_eq!(
-        row["diagnostics"]["output"],
-        "error: could not write <user-home> | error: could not write <user-home> | error: could not write <user-home>",
-        "{row}"
-    );
-    let row = grok_failure_row(&[
-        "error: could not write /Users/example-user/../example-user/.grok/bin/agent-host",
-        "error: could not write {root}//home/./.grok/bin/agent-host",
-    ])
-    .await;
-    assert_eq!(
-        row["diagnostics"]["output"],
-        "error: could not write <user-home> | error: could not write ~/.grok/bin/agent-host",
-        "{row}"
-    );
+async fn a_grok_worker_row_shows_nothing_from_any_recheck_line() {
+    for batch in [
+        &[
+            "error: could not write //home/example-user/.grok/bin/agent-host",
+            "error: mkdir: cannot create directory \u{2018}/home/example-user/.grok\u{2019}: Permission denied",
+            "error: grok is not on PATH /usr/local/bin:/home/example-user/.grok/bin",
+            "error: could not write /System/Volumes/Data/Users/example-user/.grok/x",
+        ][..],
+        &[
+            "error: could not write /mnt/c/Users/example-user/.grok/x",
+            "error: could not write /c/Users/example-user/.grok/x",
+            "error: could not write /var/home/example-user/.grok/x",
+            "error: could not write file:///C:/Users/example-user/.grok/x",
+            "error: could not write \\??\\C:\\Users\\example-user\\.grok\\x",
+            "error: cc -I/home/example-user/.grok/include",
+            "error: response @/home/example-user/.grok/args",
+        ][..],
+        &[
+            "error: profile /home/example-user --device-code \"inert-fixture-7f3a\"",
+            "error: profile /Users/example-user --session-key \"inert-fixture-7f3a\"",
+            "error: profile /home/example-user --credential \"inert-fixture-7f3a\"",
+            "error: profile /home/example-user --authorization \"inert-fixture-7f3a\"",
+            "error: /home/example-user is not writable, free some space and retry",
+            "\terror: could not replace the binary in {home}//.grok/bin",
+        ][..],
+    ] {
+        let row = grok_failure_row(batch).await;
+        assert_eq!(row["status"], "failed", "{row}");
+    }
 }
 
 #[cfg(unix)]
@@ -341,65 +331,34 @@ async fn a_zero_exit_grok_update_over_the_capture_cap_is_still_updated() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_the_vendor_line() {
-    let (row, home) = grok_update_over_the_capture_cap(
-        "i=0; while [ $i -lt 3000 ]; do echo \"downloading agent-host chunk $i of 3000\"; i=$((i+1)); done\n\
+async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_its_status_and_no_vendor_text() {
+    for update in [
+        "i=0; while [ $i -lt 3000 ]; do echo \"error: retrying agent-host chunk $i of 3000\"; i=$((i+1)); done\n\
          echo \"error: rolled back to 2.0.1 at $HOME_PATH/.grok/bin/agent-host\" >&2",
-        "2.0.1",
-    )
-    .await;
-    assert_eq!(
-        (row["status"].as_str(), row["messageCode"].as_str()),
-        (Some("failed"), Some("version_went_down")),
-        "{row}"
-    );
-    assert_eq!(row["diagnostics"]["exitCode"], 0, "{row}");
-    assert_eq!(
-        row["diagnostics"]["output"], "error: rolled back to 2.0.1 at ~/.grok/bin/agent-host",
-        "{row}"
-    );
-    assert!(!row.to_string().contains(&home), "{row}");
+        "printf 'x token=inert-fixture-7f3a error: refresh failed\\n'\n\
+         head -c 21831 /dev/zero | tr '\\0' '\\377'",
+        "head -c 70000 /dev/zero | tr '\\0' '\\377'\n\
+         printf 'x token=inert-fixture-7f3a error: refresh failed\\n' >&2",
+    ] {
+        let (row, home) = grok_update_over_the_capture_cap(update, "2.0.1").await;
+        assert_eq!(
+            (row["status"].as_str(), row["messageCode"].as_str()),
+            (Some("failed"), Some("version_went_down")),
+            "{row}"
+        );
+        assert_eq!(row["diagnostics"]["exitCode"], 0, "{row}");
+        assert!(row["diagnostics"].get("output").is_none(), "{row}");
+        let text = row.to_string();
+        for vendor in ["inert-fixture", "rolled back", "retrying", "refresh failed"] {
+            assert!(!text.contains(vendor), "{vendor} in {text}");
+        }
+        assert!(!text.contains(&home), "{text}");
+    }
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_only_whole_tail_lines() {
-    let (row, _) = grok_update_over_the_capture_cap(
-        "i=0; while [ $i -lt 3000 ]; do echo \"error: retrying agent-host chunk $i of 3000\"; i=$((i+1)); done",
-        "2.0.1",
-    )
-    .await;
-    assert_eq!(row["messageCode"], "version_went_down", "{row}");
-    let output = row["diagnostics"]["output"]
-        .as_str()
-        .expect("vendor output");
-    let whole =
-        regex::Regex::new(r"^error: retrying agent-host chunk (\d+) of 3000$").expect("line");
-    let chunks: Vec<u32> = output
-        .split(" | ")
-        .map(|line| {
-            whole
-                .captures(line)
-                .unwrap_or_else(|| panic!("a whole line: {line:?} in {output:?}"))[1]
-                .parse()
-                .expect("chunk")
-        })
-        .collect();
-    assert_eq!(chunks.len(), 3, "{output}");
-    assert!(
-        chunks[0] > 0,
-        "the head beyond the cap is dropped: {output}"
-    );
-    assert_eq!(
-        chunks,
-        [chunks[0], chunks[0] + 1, chunks[0] + 2],
-        "{output}"
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_unterminated_grok_progress_tail_keeps_the_first_stderr_line() {
+async fn an_unterminated_grok_progress_downgrade_keeps_its_status_and_no_vendor_text() {
     let (row, _) = grok_update_over_the_capture_cap(
         "head -c 65535 /dev/zero | tr '\\0' '.'\n\
          printf 'error: rolled back to 2.0.1\\r\\n' >&2",
@@ -407,8 +366,6 @@ async fn an_unterminated_grok_progress_tail_keeps_the_first_stderr_line() {
     )
     .await;
     assert_eq!(row["messageCode"], "version_went_down", "{row}");
-    assert_eq!(
-        row["diagnostics"]["output"], "error: rolled back to 2.0.1",
-        "{row}"
-    );
+    assert_eq!(row["diagnostics"]["exitCode"], 0, "{row}");
+    assert!(row["diagnostics"].get("output").is_none(), "{row}");
 }

@@ -716,60 +716,109 @@ mod tests {
             system,
             root.path(),
         );
-        let row = crate::apps::updater::runner::sanitize(attempt(&GROK, &cx).await.to_value());
+        let raw = attempt(&GROK, &cx).await.to_value();
+        assert!(raw["diagnostics"].get("output").is_none(), "{raw}");
+        let row = crate::apps::updater::runner::sanitize(raw);
         assert_eq!(row["status"], "failed", "{row}");
+        assert_eq!(row["diagnostics"]["exitCode"], 1, "{row}");
         let text = row.to_string();
-        assert!(!text.contains("example-user"), "{text}");
+        for vendor in [
+            "example-user",
+            "inert-fixture",
+            "could not write",
+            "update stopped",
+        ] {
+            assert!(!text.contains(vendor), "{vendor} in {text}");
+        }
         assert!(!text.contains(&root.path().display().to_string()), "{text}");
         row
     }
 
     #[tokio::test]
-    async fn a_windows_grok_failure_output_names_no_user() {
-        let row = windows_grok_failure(
-            "error: could not write {home}\\.grok\\bin\\agent-host.exe\nerror: could not write C:\\Users\\example-user\\.grok\\bin\\agent-host.exe\n".into(),
-        )
-        .await;
-        assert_eq!(
-            row["diagnostics"]["output"],
-            "error: could not write ~\\.grok\\bin\\agent-host.exe | error: could not write <user-home>",
-            "{row}"
-        );
+    async fn a_windows_grok_failure_row_carries_no_vendor_text() {
+        for output in [
+            "error: could not write {home}\\.grok\\bin\\agent-host.exe\nerror: could not write C:\\Users\\example-user\\.grok\\bin\\agent-host.exe",
+            r"error: could not write C:\Users\\example-user\.grok\bin\agent-host.exe
+error: could not write \\?\C:\Users\example-user\.grok\bin\agent-host.exe
+error: could not write \??\C:\Users\example-user\.grok\x
+error: could not write file:///C:/Users/example-user/.grok/x",
+            r#"error: profile C:\Users\example-user token="inert-fixture-7f3a"
+error: profile C:\Users\example-user --device-code "inert-fixture-7f3a"
+error: update stopped"#,
+        ] {
+            windows_grok_failure(output.into()).await;
+        }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn a_windows_grok_failure_names_no_user_in_any_spelling_of_a_profile_path() {
-        let row = windows_grok_failure(
-            [
-                r"error: could not write C:\Users\\example-user\.grok\bin\agent-host.exe",
-                "error: could not write C:/Users/example-user/.grok/bin/agent-host.exe",
-                r"error: could not write \\?\C:\Users\example-user\.grok\bin\agent-host.exe",
-            ]
-            .join("\n"),
+    async fn a_mac_grok_update_over_the_capture_cap_keeps_its_status_and_no_vendor_text() {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let bin = home.join(".grok/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        for version in ["2.0.8", "2.0.7"] {
+            executable(
+                &home.join(format!(".grok/downloads/agent-host-{version}-macos-arm64")),
+                "fixture",
+            );
+        }
+        std::os::unix::fs::symlink(
+            "../downloads/agent-host-2.0.8-macos-arm64",
+            bin.join("agent-host"),
         )
-        .await;
+        .expect("link");
+        let link = bin.join("agent-host");
+        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
+            let words: Vec<String> = spec
+                .argv
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            match words.get(1).map(String::as_str) {
+                Some("print") if words[2].matches('/').count() == 1 => Ok(CommandOutput::default()),
+                Some("print") => Ok(CommandOutput {
+                    stdout: "\tstate = not running\n\tlast exit code = 0\n".into(),
+                }),
+                Some("bootstrap") => {
+                    let folder = Path::new(&words[3]).parent().expect("job folder");
+                    let mut out = b"x token=inert-fixture-7f3a error: refresh failed\n".to_vec();
+                    out.extend(std::iter::repeat_n(b'.', 65_544));
+                    out.extend_from_slice(b"\n\xff\xfe error: /home/example-user\n");
+                    std::fs::write(folder.join("stdout"), out).expect("stdout");
+                    std::fs::write(
+                        folder.join("stderr"),
+                        "e: downloading agent-host chunk 0000 of 3000\n",
+                    )
+                    .expect("stderr");
+                    std::fs::remove_file(&link).expect("old link");
+                    std::os::unix::fs::symlink("../downloads/agent-host-2.0.7-macos-arm64", &link)
+                        .expect("new link");
+                    Ok(CommandOutput::default())
+                }
+                Some("bootout") => Ok(CommandOutput::default()),
+                other => panic!("only launchctl may run: {other:?}"),
+            }
+        });
+        let cx = context(root.path(), Platform::Mac, system);
+        let raw = attempt(&GROK, &cx).await.to_value();
+        assert!(raw["diagnostics"].get("output").is_none(), "{raw}");
+        let row = crate::apps::updater::runner::sanitize(raw);
         assert_eq!(
-            row["diagnostics"]["output"],
-            "error: could not write <user-home> | error: could not write <user-home> | error: could not write <user-home>",
+            (row["status"].as_str(), row["messageCode"].as_str()),
+            (Some("failed"), Some("version_went_down")),
             "{row}"
         );
-    }
-
-    #[tokio::test]
-    async fn a_windows_grok_line_with_a_profile_path_and_a_quoted_credential_is_dropped() {
-        let row = windows_grok_failure(
-            [
-                r#"error: profile C:\Users\example-user token="inert-fixture-7f3a""#,
-                "error: update stopped",
-            ]
-            .join("\n"),
-        )
-        .await;
-        assert_eq!(
-            row["diagnostics"]["output"], "error: update stopped",
-            "{row}"
-        );
-        assert!(!row.to_string().contains("inert-fixture-7f3a"), "{row}");
+        assert_eq!(row["diagnostics"]["exitCode"], 0, "{row}");
+        let text = row.to_string();
+        for vendor in [
+            "inert-fixture",
+            "refresh failed",
+            "downloading",
+            "example-user",
+        ] {
+            assert!(!text.contains(vendor), "{vendor} in {text}");
+        }
     }
 
     #[cfg(unix)]
@@ -802,7 +851,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_failed_update_that_left_a_lower_version_keeps_the_vendor_error() {
+    async fn a_failed_update_that_left_a_lower_version_keeps_no_vendor_text() {
         let root = tempfile::tempdir().expect("root");
         let cx = managed(
             root.path(),
@@ -830,10 +879,7 @@ mod tests {
                 Some("2.0.8")
             )
         );
-        assert_eq!(
-            row["diagnostics"]["output"],
-            "Error: couldn't reach a Grok update source:"
-        );
+        assert!(row["diagnostics"].get("output").is_none(), "{row}");
         assert_eq!(row["diagnostics"]["exitCode"], 1);
     }
 
@@ -988,7 +1034,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_zero_exit_update_that_left_a_lower_version_keeps_its_output() {
+    async fn a_zero_exit_update_that_left_a_lower_version_keeps_no_vendor_text() {
         let root = tempfile::tempdir().expect("root");
         let cx = managed(
             root.path(),
@@ -1008,15 +1054,12 @@ mod tests {
             ),
             (Some("failed"), Some("version_went_down"), Some("2.0.8"))
         );
-        assert_eq!(
-            row["diagnostics"]["output"],
-            "warning: kept 2.0.8 after a failed swap"
-        );
+        assert!(row["diagnostics"].get("output").is_none(), "{row}");
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_zero_exit_mac_update_that_left_a_lower_version_keeps_its_output() {
+    async fn a_zero_exit_mac_update_that_left_a_lower_version_keeps_no_vendor_text() {
         let root = tempfile::tempdir().expect("root");
         let bin = root.path().join("home/.grok/bin");
         std::fs::create_dir_all(&bin).expect("bin");
@@ -1081,10 +1124,7 @@ mod tests {
                 Some("2.0.8")
             )
         );
-        assert_eq!(
-            row["diagnostics"]["output"],
-            "warning: kept 2.0.8 after a failed swap"
-        );
+        assert!(row["diagnostics"].get("output").is_none(), "{row}");
     }
 
     #[cfg(unix)]
