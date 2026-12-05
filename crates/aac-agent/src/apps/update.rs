@@ -767,6 +767,25 @@ impl Journal {
 const RETIRED: [&str; 1] = ["cursor-cli"];
 const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
 
+pub(crate) fn ubuntu_job_finished(raw: &[u8], job: &str) -> bool {
+    let Ok(journal) = serde_json::from_slice::<Journal>(raw) else {
+        return false;
+    };
+    let expected = journal.expected(Platform::Ubuntu);
+    journal.job == job
+        && journal.platform == Platform::Ubuntu.name()
+        && journal.running.is_empty()
+        && journal
+            .apps
+            .as_ref()
+            .is_none_or(|apps| apps.len() == expected.len())
+        && journal.results.len() == expected.len()
+        && journal
+            .results
+            .keys()
+            .all(|app| expected.contains(&app.as_str()))
+}
+
 fn retired_row(platform: Platform, app: &str) -> Value {
     result(
         platform,

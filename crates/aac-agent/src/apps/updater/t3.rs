@@ -1716,20 +1716,7 @@ fn agent_job_finished(root: &Path, job: &str) -> bool {
     if limited.read_to_end(&mut raw).is_err() || raw.len() > 65_536 {
         return false;
     }
-    let Ok(value) = serde_json::from_slice::<Value>(&raw) else {
-        return false;
-    };
-    let labels: HashSet<&str> = aac_providers::app_inventory().collect();
-    value.get("job").and_then(Value::as_str) == Some(job)
-        && value.get("platform").and_then(Value::as_str) == Some("ubuntu")
-        && value.get("running") == Some(&Value::Array(Vec::new()))
-        && value
-            .get("results")
-            .and_then(Value::as_object)
-            .is_some_and(|results| {
-                results.len() == labels.len()
-                    && results.keys().all(|key| labels.contains(key.as_str()))
-            })
+    crate::apps::update::ubuntu_job_finished(&raw, job)
 }
 
 fn restart_lock_owner_alive(path: &Path, identity: &dyn Fn(u32) -> Option<String>) -> bool {
