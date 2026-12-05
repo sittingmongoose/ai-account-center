@@ -656,6 +656,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-files/src/process.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/src/profile_writes.rs",
       "kind": "internal",
       "evidence": [],
