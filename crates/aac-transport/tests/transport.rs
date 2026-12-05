@@ -420,58 +420,69 @@ time.sleep(3)
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test(flavor = "current_thread")]
-async fn controls_queued_while_the_transport_is_held_after_the_remote_command_left_keep_its_output()
-{
+#[tokio::test]
+async fn controls_written_after_the_remote_command_closed_its_input_keep_its_output() {
     let fixture = Fixture::new();
     fixture.scenario(json!({"mode": "execute"}));
+    let program = r#"
+import os, sys, time
+from pathlib import Path
+
+gate = Path(sys.argv[1])
+line = b''
+while not line.endswith(b'\n'):
+    part = os.read(0, 1)
+    assert part
+    line += part
+os.write(1, line)
+os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+(gate / 'input-closed').touch()
+until = time.monotonic() + 15
+while not (gate / 'release').exists():
+    assert time.monotonic() < until
+    time.sleep(.01)
+"#;
     let argv = [
         "python3".into(),
         "-c".into(),
-        "import sys; sys.stdout.write(sys.stdin.readline())".into(),
+        program.into(),
+        fixture.root.path().as_os_str().into(),
     ];
-    for round in 0..4 {
-        let (control, controls) = tokio::sync::mpsc::channel(2);
-        let (output, mut streamed) = tokio::sync::mpsc::channel(4);
-        let options = fixture.options();
-        let call = fixture.computer.execute_controlled(
-            &argv,
-            b"initial\n".to_vec().into(),
-            &options,
-            controls,
-            output,
-        );
-        tokio::pin!(call);
-        let mut reply = Vec::new();
-        let finished_before_the_reply_was_seen = loop {
-            tokio::select! {
-                biased;
-                chunk = streamed.recv() => {
-                    let Some(chunk) = chunk else {
-                        break Some((&mut call).await);
-                    };
-                    reply.extend(chunk);
-                    if reply.ends_with(b"\n") {
-                        break None;
-                    }
-                }
-                result = &mut call => break Some(result),
+    let (control, controls) = tokio::sync::mpsc::channel(2);
+    let (output, _streamed) = tokio::sync::mpsc::channel(4);
+    let options = fixture.options();
+    let call = fixture.computer.execute_controlled(
+        &argv,
+        b"initial\n".to_vec().into(),
+        &options,
+        controls,
+        output,
+    );
+    tokio::pin!(call);
+    let input_closed = fixture.root.path().join("input-closed");
+    tokio::select! {
+        biased;
+        ended = &mut call => panic!(
+            "the call ended while its remote command was held: {:?}",
+            ended.map(|output| output.code)
+        ),
+        _ = async {
+            while !input_closed.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        };
-        let result = match finished_before_the_reply_was_seen {
-            Some(result) => result,
-            None => {
-                std::thread::sleep(Duration::from_millis(300));
-                for _ in 0..2 {
-                    control.try_send(b"late\n".to_vec()).unwrap();
-                }
-                call.await
-            }
-        };
-        let output = result.unwrap_or_else(|failure| panic!("round {round}: {failure:?}"));
-        assert_eq!(output.code, Some(0), "round {round}");
-        assert_eq!(output.stdout, b"initial\n", "round {round}");
+        } => {}
     }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while control.send(b"late\n".to_vec()).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the transport met the closed input while the remote command was alive");
+    std::fs::write(fixture.root.path().join("release"), b"").unwrap();
+    let output = call.await.unwrap();
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, b"initial\n");
 }
 
 #[cfg(target_os = "linux")]

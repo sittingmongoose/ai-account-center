@@ -884,58 +884,68 @@ fn t3_helper_subcommands_run_before_agent_framing() {
     assert_eq!(status.code(), Some(125));
 }
 
-const LONG_ENOUGH_FOR_THE_AGENT_TO_LEAVE_AFTER_ITS_REPLY: Duration = Duration::from_millis(300);
+fn build_input_closing_wrapper(folder: &std::path::Path) -> std::path::PathBuf {
+    let wrapper = folder.join(format!("wrapper{}", std::env::consts::EXE_SUFFIX));
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let built = std::process::Command::new(rustc)
+        .args(["--edition", "2024"])
+        .arg("tests/fixtures/input_closing_wrapper.rs")
+        .arg("-o")
+        .arg(&wrapper)
+        .status()
+        .unwrap();
+    assert!(built.success(), "build the input-closing wrapper");
+    wrapper
+}
 
-#[tokio::test(flavor = "current_thread")]
-async fn controls_queued_while_the_transport_is_held_after_the_agent_left_keep_its_finished_reply()
-{
+#[tokio::test]
+async fn controls_written_after_the_peer_closed_its_input_keep_the_finished_reply() {
+    let gate = tempfile::tempdir().unwrap();
+    let wrapper = build_input_closing_wrapper(gate.path());
     let request = b"{\"protocol\":1,\"verb\":\"health\",\"id\":\"late-control\",\"deadlineMs\":1000,\"args\":{}}\n";
-    for round in 0..4 {
-        let computer = computer();
-        let options = CallOptions::new(Duration::from_secs(10), 4096);
-        let (control, controls) = tokio::sync::mpsc::channel(2);
-        let (output, mut streamed) = tokio::sync::mpsc::channel(4);
-        let argv = [env!("CARGO_BIN_EXE_aac-agent").into()];
-        let call =
-            computer.execute_controlled(&argv, request.to_vec().into(), &options, controls, output);
-        tokio::pin!(call);
-        let mut reply = Vec::new();
-        let finished_before_the_reply_was_seen = loop {
-            tokio::select! {
-                biased;
-                chunk = streamed.recv() => {
-                    let Some(chunk) = chunk else {
-                        break Some((&mut call).await);
-                    };
-                    reply.extend(chunk);
-                    if reply.ends_with(b"\n") {
-                        break None;
-                    }
-                }
-                result = &mut call => break Some(result),
+    let computer = computer();
+    let options = CallOptions::new(Duration::from_secs(20), 4096);
+    let (control, controls) = tokio::sync::mpsc::channel(2);
+    let (output, _streamed) = tokio::sync::mpsc::channel(4);
+    let argv = [
+        wrapper.into(),
+        env!("CARGO_BIN_EXE_aac-agent").into(),
+        gate.path().into(),
+    ];
+    let call =
+        computer.execute_controlled(&argv, request.to_vec().into(), &options, controls, output);
+    tokio::pin!(call);
+    let input_closed = gate.path().join("input-closed");
+    tokio::select! {
+        biased;
+        ended = &mut call => panic!(
+            "the call ended while its wrapper was held: {:?}",
+            ended.map(|output| output.code)
+        ),
+        _ = async {
+            while !input_closed.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        };
-        let result = match finished_before_the_reply_was_seen {
-            Some(result) => result,
-            None => {
-                std::thread::sleep(LONG_ENOUGH_FOR_THE_AGENT_TO_LEAVE_AFTER_ITS_REPLY);
-                for _ in 0..2 {
-                    control.try_send(b"{\"cancel\":true}\n".to_vec()).unwrap();
-                }
-                call.await
-            }
-        };
-        let output = result.unwrap_or_else(|failure| panic!("round {round}: {failure:?}"));
-        assert_eq!(output.code, Some(0), "round {round}");
-        assert!(
-            matches!(
-                serde_json::from_slice::<Event>(&output.stdout),
-                Ok(Event::Result { ref id, .. }) if id == "late-control"
-            ),
-            "round {round}: {}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        } => {}
     }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while control.send(b"{\"cancel\":true}\n".to_vec()).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the transport met the closed input while the wrapper was alive");
+    std::fs::write(gate.path().join("release"), b"").unwrap();
+    let output = call.await.unwrap();
+    assert_eq!(output.code, Some(0));
+    assert!(
+        matches!(
+            serde_json::from_slice::<Event>(&output.stdout),
+            Ok(Event::Result { ref id, .. }) if id == "late-control"
+        ),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 const SOONER_THAN_THE_AGENT_WAITS_FOR_ITS_OWN_WORK: Duration = Duration::from_millis(1500);
