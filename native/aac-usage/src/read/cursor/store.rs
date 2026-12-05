@@ -95,6 +95,7 @@ impl Store {
             return None;
         }
         let mut print = sqlite::print_of(db)?;
+        print.head.clear();
         print.file_identity = before.identity.map(|(dev, ino)| format!("{dev:x}:{ino:x}"));
         let wal = sidecar(db, "-wal");
         let shm = sidecar(db, "-shm");

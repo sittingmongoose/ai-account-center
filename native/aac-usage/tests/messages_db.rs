@@ -398,9 +398,10 @@ fn zcode_message_totals_match_the_hour_rows_at_the_boundary_hour() {
 #[test]
 fn devin_changed_store_sends_only_the_new_reply() {
     let home = devin_home();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let before = fs::metadata(&db).unwrap();
     let first = scan(home.path(), &["devin"], None, true);
     assert_eq!(messages(&first).len(), 1, "{first}");
-    let db = home.path().join(".local/share/devin/cli/sessions.db");
     let message = json!({"message_id": "m-2", "role": "assistant",
         "metadata": {"created_at": "2026-09-18T22:49:23.537068954Z", "generation_model": "swe-2-max",
                      "request_id": "r-m-2",
@@ -413,6 +414,16 @@ fn devin_changed_store_sends_only_the_new_reply() {
             [message.to_string()],
         )
         .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&db)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = fs::metadata(&db).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+
     let grown = scan(home.path(), &["devin"], Some(&first), true);
     let sent = messages(&grown);
     assert_eq!(
@@ -425,6 +436,9 @@ fn devin_changed_store_sends_only_the_new_reply() {
             .any(|m| m["key"] == key16("aac-msg-v1:devin:devin-session-1:m-2")),
         "{sent:?}"
     );
+    let quiet = scan(home.path(), &["devin"], Some(&grown), true);
+    assert!(messages(&quiet).is_empty(), "{quiet}");
+    assert!(quiet["rows"].as_array().unwrap().is_empty(), "{quiet}");
 }
 
 #[cfg(unix)]

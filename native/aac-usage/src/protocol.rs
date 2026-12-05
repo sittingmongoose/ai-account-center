@@ -1096,6 +1096,7 @@ fn same_aggregate_file(prior: &PriorPrint, print: &Print) -> bool {
         && prior.mtime_ms() == Some(print.mtime_ms)
         && prior.wal_size() == print.wal_size
         && prior.wal_mtime_ms() == print.wal_mtime_ms
+        && (print.wal_size.is_none() || prior.change_stamp() == print.change_stamp)
         && heads_match
         && identity_match
 }

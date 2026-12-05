@@ -3,32 +3,8 @@ use crate::discover::Env;
 use crate::util::{self, Print};
 use rusqlite::{Connection, OpenFlags, types::Value as Sql};
 use serde_json::Value;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-fn print_of(db: &Path) -> Option<Print> {
-    let meta = fs::metadata(db).ok()?;
-    let mut print = Print::plain(meta.len(), util::mtime_ms(&meta), String::new(), String::new());
-    print.wal_size = Some(0);
-    print.wal_mtime_ms = Some(0);
-    if let Ok(wal) = fs::metadata(format!("{}-wal", util::path_text(db))) {
-        print.wal_size = Some(wal.len());
-        print.wal_mtime_ms = Some(util::mtime_ms(&wal));
-    }
-    Some(print)
-}
-
-fn same_contents(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
-    let Some(prior) = prior else {
-        return false;
-    };
-    prior.size().unwrap_or(0) == current.size
-        && prior.wal_unread() == current.wal_unread.unwrap_or(false)
-        && prior.mtime_ms().unwrap_or(0) == current.mtime_ms
-        && prior.wal_size().unwrap_or(0) == current.wal_size.unwrap_or(0)
-        && prior.wal_mtime_ms().unwrap_or(0) == current.wal_mtime_ms.unwrap_or(0)
-}
 
 fn covers_window(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
     prior.is_some_and(|prior| {
@@ -39,11 +15,10 @@ fn covers_window(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> b
     })
 }
 
-fn same(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
-    same_contents(prior, current)
+fn same_contents(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
+    prior.is_some_and(|print| print.wal_unread() == current.wal_unread.unwrap_or(false))
+        && super::sqlite::same_contents(prior, current)
         && covers_window(prior, current)
-        && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)
-        && !prior.is_some_and(crate::prior::PriorPrint::has_read_through_key)
 }
 
 fn open(db: &Path, immutable: bool, deadline: Instant) -> rusqlite::Result<Connection> {
@@ -91,7 +66,7 @@ fn prior_started_ms(mark: u64) -> i64 {
 
 fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static str {
     let filekey = util::filekey("zcode", db);
-    let Some(mut current) = print_of(db) else {
+    let Some(mut current) = super::sqlite::print_of(db) else {
         collector.read_failure("zcode", filekey);
         return "error";
     };
@@ -101,8 +76,11 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     }
     current.sqlite_min_date_ms = Some(collector.min_date_ms);
     let prior = collector.prior_print("zcode", &filekey);
-    let contents_match = same_contents(prior, &current) && covers_window(prior, &current);
-    let unchanged = same(prior, &current) && !collector.store_messages_unsent("zcode", &filekey);
+    let contents_match = same_contents(prior, &current);
+    let unchanged = contents_match
+        && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)
+        && !prior.is_some_and(crate::prior::PriorPrint::has_read_through_key)
+        && !collector.store_messages_unsent("zcode", &filekey);
     collector
         .pending
         .entry("zcode".into())

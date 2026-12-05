@@ -3,18 +3,77 @@ use crate::prior::PriorPrint;
 use crate::util::{self, Print};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+const WRITE_TIME_MARGIN: Duration = Duration::from_secs(2);
+
+fn sidecar_metadata(db: &Path, suffix: &str) -> io::Result<Option<fs::Metadata>> {
+    let mut path = db.as_os_str().to_owned();
+    path.push(suffix);
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn change_counter(file: &mut fs::File) -> Option<u32> {
+    let mut header = [0; 28];
+    file.read_exact(&mut header).ok()?;
+    if &header[..16] != b"SQLite format 3\0" || header[18..20] != [1, 1] {
+        return None;
+    }
+    Some(u32::from_be_bytes(header[24..28].try_into().ok()?))
+}
+
+fn covers_clock_tick(metadata: &fs::Metadata, observed: SystemTime) -> bool {
+    metadata
+        .modified()
+        .and_then(|written| observed.duration_since(written).map_err(io::Error::other))
+        .is_ok_and(|age| age > WRITE_TIME_MARGIN)
+}
 
 pub fn print_of(db: &Path) -> Option<Print> {
-    let meta = fs::metadata(db).ok()?;
-    let mut print = Print::plain(meta.len(), util::mtime_ms(&meta), String::new(), String::new());
-    print.wal_size = Some(0);
-    print.wal_mtime_ms = Some(0);
-    if let Ok(wal) = fs::metadata(format!("{}-wal", util::path_text(db))) {
-        print.wal_size = Some(wal.len());
-        print.wal_mtime_ms = Some(util::mtime_ms(&wal));
-    }
+    print_at(db, SystemTime::now())
+}
+
+fn print_at(db: &Path, observed: SystemTime) -> Option<Print> {
+    let mut file = crate::fsx::open_regular(db).ok()?;
+    let meta = file.metadata().ok()?;
+    let counter = change_counter(&mut file);
+    let wal = sidecar_metadata(db, "-wal");
+    let journal = sidecar_metadata(db, "-journal");
+    let stable_revision = match (&wal, &journal) {
+        (Ok(None), Ok(None)) if counter.is_some() => counter.map(|counter| i128::from(counter) + 1),
+        (Ok(wal), Ok(journal))
+            if covers_clock_tick(&meta, observed)
+                && wal
+                    .iter()
+                    .chain(journal)
+                    .all(|sidecar| covers_clock_tick(sidecar, observed)) =>
+        {
+            Some(0)
+        }
+        _ => None,
+    };
+    let revision = stable_revision.unwrap_or_else(|| {
+        observed
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(i128::MIN, |time| -1 - time.as_nanos() as i128)
+    });
+    let mut print = Print::plain(
+        meta.len(),
+        util::mtime_ms(&meta),
+        format!("sqlite-{revision}"),
+        String::new(),
+    );
+    print.change_stamp = Some(revision);
+    print.file_identity = crate::fsx::opened_identity(&file, &meta).map(|(dev, ino)| format!("{dev:x}:{ino:x}"));
+    let wal = wal.ok().flatten();
+    print.wal_size = Some(wal.as_ref().map_or(0, fs::Metadata::len));
+    print.wal_mtime_ms = Some(wal.as_ref().map_or(0, util::mtime_ms));
     Some(print)
 }
 
@@ -26,7 +85,13 @@ pub(crate) fn same_contents(prior: Option<&PriorPrint>, current: &Print) -> bool
     let Some(prior) = prior else {
         return false;
     };
-    prior.size().unwrap_or(0) == current.size
+    current.change_stamp.is_some_and(|revision| revision >= 0)
+        && prior.change_stamp() == current.change_stamp
+        && current
+            .file_identity
+            .as_deref()
+            .is_some_and(|id| prior.file_identity_eq_str(id))
+        && prior.size().unwrap_or(0) == current.size
         && prior.mtime_ms().unwrap_or(0) == current.mtime_ms
         && prior.wal_size().unwrap_or(0) == current.wal_size.unwrap_or(0)
         && prior.wal_mtime_ms().unwrap_or(0) == current.wal_mtime_ms.unwrap_or(0)
@@ -217,6 +282,24 @@ mod tests {
         );
         drop(connection);
         assert_eq!(sidecars(&db), before);
+    }
+
+    #[test]
+    fn a_wal_observed_inside_a_file_clock_tick_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(v); INSERT INTO t VALUES(1);")
+            .unwrap();
+        let wal = fs::metadata(dir.path().join("state.sqlite-wal")).unwrap();
+        let observed = wal.modified().unwrap();
+        let recent = print_at(&db, observed).unwrap();
+        let prior = PriorPrint::from_value(&serde_json::to_value(recent).unwrap()).unwrap();
+        let quiet = print_at(&db, observed + WRITE_TIME_MARGIN + Duration::from_secs(1)).unwrap();
+        assert!(!same_contents(Some(&prior), &quiet));
+        let prior = PriorPrint::from_value(&serde_json::to_value(&quiet).unwrap()).unwrap();
+        assert!(same_contents(Some(&prior), &quiet));
     }
 
     #[test]
