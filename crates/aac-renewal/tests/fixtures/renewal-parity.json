@@ -4463,6 +4463,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T11:55:00Z",
         "stale": false,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {
@@ -4585,6 +4586,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T10:00:00Z",
         "stale": true,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {
@@ -4702,6 +4704,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T11:55:00Z",
         "stale": false,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {
@@ -4806,6 +4809,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T11:55:00Z",
         "stale": false,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {
@@ -5008,6 +5012,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T11:55:00Z",
         "stale": false,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {
@@ -5132,6 +5137,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T11:55:00Z",
         "stale": false,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {
@@ -5255,6 +5261,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T11:55:00Z",
         "stale": false,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {
@@ -5335,6 +5342,7 @@
         "runnerVersion": "1.0.0",
         "generatedAt": "2026-11-03T11:55:00Z",
         "stale": false,
+        "enabled": true,
         "renewWithinHours": 96,
         "needsYou": [
           {

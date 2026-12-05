@@ -651,13 +651,20 @@ pub fn run_agy_usage_stoppable(
         AgyWaitModel {
             try_wait: std::process::Child::try_wait,
             now: Instant::now,
+            #[cfg(all(test, unix))]
+            observe_drain: None,
         },
     )
 }
 
+#[cfg(all(test, unix))]
+type ObserveDrain = Box<dyn FnOnce(Instant, &mut PipeRead)>;
+
 struct AgyWaitModel<W, N> {
     try_wait: W,
     now: N,
+    #[cfg(all(test, unix))]
+    observe_drain: Option<ObserveDrain>,
 }
 
 fn run_agy_usage_stoppable_inner<W, N>(
@@ -676,6 +683,8 @@ where
     let AgyWaitModel {
         mut try_wait,
         mut now,
+        #[cfg(all(test, unix))]
+        observe_drain,
     } = wait_model;
     if !validate_agy_binary(binary) {
         return AgyUsageOutcome::UnsafeBinary;
@@ -780,6 +789,10 @@ where
         WaitResult::TimedOut | WaitResult::Stopped => AgyUsageOutcome::Timeout,
         WaitResult::Exited(code) => {
             let drain_deadline = deadline.max(Instant::now() + EXIT_DRAIN_GRACE);
+            #[cfg(all(test, unix))]
+            if let Some(observe) = observe_drain {
+                observe(drain_deadline, &mut stdout_read);
+            }
             let stdout_bytes = stdout_read.drain(drain_deadline);
             let stderr_bytes = stderr_read.drain(drain_deadline).unwrap_or_default();
             match stdout_bytes {
@@ -1248,14 +1261,14 @@ pub fn run_agy_usage_for_home(
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, AgyWaitModel,
-        run_agy_usage_stoppable_inner, stop_flag,
+        AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, AgyWaitModel, ObserveDrain, PipeRead,
+        read_pipe, run_agy_usage_stoppable_inner, stop_flag,
     };
     use std::cell::Cell;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::rc::Rc;
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
     fn must<T, E: std::fmt::Display>(result: Result<T, E>, action: &str) -> T {
@@ -1336,67 +1349,167 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_exit_at_the_deadline_edge_still_answers_its_finished_read() {
-        let dir = must(tempfile::tempdir(), "create the agy fixture directory");
-        let home = dir.path().join("home");
-        must(fs::create_dir_all(&home), "create the agy fixture home");
-        let out = dir.path().join("ok.json");
-        must(
-            fs::write(&out, ok_usage_json()),
-            "write the agy usage fixture",
-        );
-        let marker = dir.path().join("child-exited");
-        let release = dir.path().join("release-stdout");
-        let bin = fake_agy(
-            dir.path(),
-            &format!(
-                "#!/bin/sh\ntrap 'touch \"{}\"' EXIT\nsetsid sh -c 'while [ ! -e \"{}\" ]; do sleep 0.005; done; sleep 0.05' &\ncat \"{}\"\n",
-                marker.display(),
-                release.display(),
-                out.display()
-            ),
-        );
+    struct ReleaseStdout {
+        path: PathBuf,
+        child: Option<Child>,
+    }
+
+    fn wait_for_exit(child: &mut Child, wait: Duration) -> std::io::Result<Option<ExitStatus>> {
+        let cap = Instant::now() + wait;
+        loop {
+            let status = child.try_wait()?;
+            if status.is_some() || Instant::now() >= cap {
+                return Ok(status);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    impl ReleaseStdout {
+        fn start(dir: &Path) -> (Self, PipeRead) {
+            let ready = dir.join("stdout-held");
+            let mut holder = Self {
+                path: dir.join("release-stdout"),
+                child: None,
+            };
+            let child = holder.child.insert(must(
+                Command::new("/usr/bin/perl")
+                    .args([
+                        "-MPOSIX=setsid",
+                        "-MTime::HiRes=usleep",
+                        "-e",
+                        r#"
+my (undef, $dir, $ready, $release) = @ARGV;
+$SIG{ALRM} = sub { die "agy stdout was not released within 10 seconds\n" };
+alarm 10;
+my $session = setsid();
+die "could not start the agy stdout holder in a new session\n"
+    unless defined($session) && $session >= 0;
+exit unless -d $dir;
+open(my $signal, ">", $ready) or die "could not signal the agy stdout hold: $!\n";
+close($signal);
+usleep(5_000) while -d $dir && !-e $release;
+"#,
+                        "aac-agy-edge-stdout-holder",
+                    ])
+                    .arg(dir)
+                    .arg(&ready)
+                    .arg(&holder.path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .spawn(),
+                "start the agy stdout holder",
+            ));
+            let stdout = child
+                .stdout
+                .take()
+                .expect("the agy holder has a stdout pipe");
+            let cap = Instant::now() + Duration::from_secs(5);
+            while !ready.exists() {
+                assert!(
+                    Instant::now() < cap,
+                    "the agy stdout holder was not ready within 5 seconds"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (holder, read_pipe(stdout, super::OUTPUT_LIMIT, None))
+        }
+    }
+
+    impl Drop for ReleaseStdout {
+        fn drop(&mut self) {
+            let released = fs::write(&self.path, b"").is_ok();
+            if let Some(child) = &mut self.child {
+                let exited = wait_for_exit(child, Duration::from_secs(5))
+                    .is_ok_and(|status| status.is_some_and(|status| status.success()));
+                if !exited {
+                    let _ = child.kill();
+                    let _ = wait_for_exit(child, Duration::from_secs(5));
+                }
+                assert!(
+                    (released && exited) || std::thread::panicking(),
+                    "the agy stdout holder did not exit cleanly within 5 seconds of release"
+                );
+            }
+        }
+    }
+
+    fn read_at_deadline_edge(
+        bin: &Path,
+        home: &Path,
+        stdout_held: Option<PipeRead>,
+    ) -> AgyUsageOutcome {
         let started = Instant::now() - Duration::from_secs(1);
         let deadline = started + Duration::from_millis(300);
-        let clock = Rc::new(Cell::new(started));
-        let phase = Rc::new(Cell::new(0_u8));
-        let try_phase = Rc::clone(&phase);
-        let try_marker = marker.clone();
-        let try_release = release.clone();
-        let try_wait = move |child: &mut std::process::Child| {
-            if try_phase.get() == 2 {
-                if !try_release.exists() {
-                    fs::write(&try_release, b"")?;
-                }
-                return child.try_wait();
-            }
-            if try_marker.exists() {
-                try_phase.set(1);
-            }
-            Ok(None)
-        };
-        let now_clock = Rc::clone(&clock);
-        let now_phase = Rc::clone(&phase);
-        let outcome = run_agy_usage_stoppable_inner(
-            &bin,
-            &home,
+        let expect_pending = stdout_held.is_some();
+        let initialized = Cell::new(false);
+        let probed_pending = Cell::new(false);
+        let checked_pending = Cell::new(false);
+        let observe_drain: Option<ObserveDrain> = stdout_held.map(|held| {
+            Box::new(move |drain_deadline, stdout: &mut PipeRead| {
+                assert!(
+                    drain_deadline > deadline,
+                    "the finished agy read had no drain grace"
+                );
+                *stdout = held;
+            }) as _
+        });
+        run_agy_usage_stoppable_inner(
+            bin,
+            home,
             None,
             &credential_bytes(),
             300,
             stop_flag(),
             AgyWaitModel {
-                try_wait,
-                now: move || {
-                    let current = now_clock.get();
-                    if now_phase.get() == 1 {
-                        now_phase.set(2);
-                        now_clock.set(deadline + Duration::from_millis(1));
+                try_wait: |child: &mut std::process::Child| {
+                    if expect_pending && !probed_pending.replace(true) {
+                        return Ok(None);
                     }
-                    current
+                    assert!(
+                        !expect_pending || checked_pending.get(),
+                        "the agy deadline was not checked after the pending read"
+                    );
+                    let status = wait_for_exit(child, Duration::from_secs(5))?;
+                    Ok(Some(
+                        status.expect("the agy child did not exit within 5 seconds"),
+                    ))
                 },
+                now: || {
+                    if !initialized.replace(true)
+                        || (probed_pending.get() && !checked_pending.replace(true))
+                    {
+                        started
+                    } else {
+                        deadline + Duration::from_millis(1)
+                    }
+                },
+                observe_drain,
             },
+        )
+    }
+
+    #[test]
+    fn an_exit_at_the_deadline_edge_still_answers_its_finished_read() {
+        let dir = must(tempfile::tempdir(), "create the agy fixture directory");
+        let home = dir.path().join("home");
+        must(fs::create_dir_all(&home), "create the agy fixture home");
+        must(
+            fs::write(dir.path().join("ok.json"), ok_usage_json()),
+            "write the agy usage fixture",
         );
+        let bin = fake_agy(
+            dir.path(),
+            "#!/bin/sh\nexec cat \"${0%/bin/agy}/ok.json\"\n",
+        );
+        let (release, held_stdout) = ReleaseStdout::start(dir.path());
+        assert_eq!(
+            read_at_deadline_edge(&bin, &home, Some(held_stdout)),
+            AgyUsageOutcome::Timeout,
+            "an agy stdout pipe still held open at the end of the grace period times out"
+        );
+        drop(release);
+        let outcome = read_at_deadline_edge(&bin, &home, None);
         assert!(
             matches!(outcome, AgyUsageOutcome::Ok { .. }),
             "a read that exits at the deadline edge answers its finished output: {outcome:?}"
@@ -1428,6 +1541,7 @@ mod tests {
                     }
                     current
                 },
+                observe_drain: None,
             },
         );
         assert_eq!(outcome, AgyUsageOutcome::Timeout);

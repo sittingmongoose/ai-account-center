@@ -59,6 +59,8 @@ pub(super) struct WriteGate {
 
 #[cfg(test)]
 impl WriteGate {
+    pub(super) const WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(10);
+
     fn lock_state(&self) -> std::sync::MutexGuard<'_, (bool, bool)> {
         self.state
             .lock()
@@ -69,22 +71,25 @@ impl WriteGate {
         let mut state = self.lock_state();
         state.0 = true;
         self.wake.notify_all();
-        while !state.1 {
-            state = self
-                .wake
-                .wait(state)
-                .unwrap_or_else(|poison| poison.into_inner());
-        }
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, Self::WAIT_CAP, |state| !state.1)
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            state.1,
+            "the settings write gate was not released within 10 seconds"
+        );
     }
 
     pub(super) fn wait_entered(&self) {
-        let mut state = self.lock_state();
-        while !state.0 {
-            state = self
-                .wake
-                .wait(state)
-                .unwrap_or_else(|poison| poison.into_inner());
-        }
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(self.lock_state(), Self::WAIT_CAP, |state| !state.0)
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            state.0,
+            "no settings save entered the write gate within 10 seconds"
+        );
     }
 
     pub(super) fn release(&self) {

@@ -3198,7 +3198,16 @@ mod tests {
 
     #[tokio::test]
     async fn settings_busy_saves_leave_room_for_reads() {
-        let mut failures = Vec::new();
+        use crate::limits::READ_PERMITS;
+
+        struct ReleaseWriteGate(Arc<native_settings::WriteGate>);
+
+        impl Drop for ReleaseWriteGate {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+
         for (owner, path, method, body, code, message) in [
             (
                 "account-refresh-settings",
@@ -3218,8 +3227,13 @@ mod tests {
             ),
         ] {
             let write_gate = Arc::new(native_settings::WriteGate::default());
-            let (home, addr, handle, _) =
-                settings_server_with_limits_and_gate(Some(write_gate.clone())).await;
+            let release = ReleaseWriteGate(write_gate.clone());
+            let (home, addr, handle, _) = tokio::time::timeout(
+                Duration::from_secs(4),
+                settings_server_with_limits_and_gate(Some(write_gate.clone())),
+            )
+            .await
+            .expect("the settings test server did not start within 4 seconds");
             let headers = settings_write_headers(addr).await;
             let held = native_settings::owners()
                 .claim(
@@ -3230,32 +3244,46 @@ mod tests {
                 )
                 .unwrap();
             let mut saves = tokio::task::JoinSet::new();
-            for _ in 0..crate::limits::READ_PERMITS {
+            for _ in 0..READ_PERMITS {
                 let headers = headers.clone();
                 saves.spawn(async move { request(addr, path, method, &headers, body).await });
             }
-            let waiting = write_gate.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_entered())
-                .await
-                .unwrap();
-            for _ in 0..crate::limits::READ_PERMITS {
+            tokio::time::timeout(
+                native_settings::WriteGate::WAIT_CAP + Duration::from_secs(1),
+                tokio::task::spawn_blocking(move || write_gate.wait_entered()),
+            )
+            .await
+            .expect("the settings write gate wait did not finish")
+            .expect("the settings write gate was not entered");
+            for _ in 1..READ_PERMITS {
+                let reply = tokio::time::timeout(Duration::from_secs(5), saves.join_next())
+                    .await
+                    .expect("a competing settings save did not answer within 5 seconds")
+                    .expect("a competing settings save was missing")
+                    .expect("a competing settings save did not complete");
+                assert_settings_busy(&reply, code, message);
+            }
+            for _ in 0..READ_PERMITS {
                 let read = request(addr, "/api/accounts/preferences", "GET", &headers, "").await;
-                if !read.starts_with("HTTP/1.1 200") {
-                    failures.push(format!("{method} {path}: {}", read.lines().next().unwrap()));
-                }
+                assert!(
+                    read.starts_with("HTTP/1.1 200"),
+                    "dashboard read failed while {method} {path} held the write gate: {:?}",
+                    read.lines().next(),
+                );
             }
-            write_gate.release();
-            while let Some(reply) = saves.join_next().await {
-                assert_settings_busy(&reply.unwrap(), code, message);
-            }
+            drop(release);
+            let reply = tokio::time::timeout(Duration::from_secs(5), saves.join_next())
+                .await
+                .expect("the gated settings save did not answer within 5 seconds of release")
+                .expect("the gated settings save was missing")
+                .expect("the gated settings save did not complete");
+            assert_settings_busy(&reply, code, message);
             drop(held);
             handle.abort();
-            let _ = handle.await;
+            let _ = tokio::time::timeout(Duration::from_secs(4), handle)
+                .await
+                .expect("the settings test server did not stop within 4 seconds");
         }
-        assert!(
-            failures.is_empty(),
-            "dashboard reads failed during busy saves: {failures:?}"
-        );
     }
 
     #[tokio::test]
