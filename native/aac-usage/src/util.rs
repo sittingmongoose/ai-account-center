@@ -141,11 +141,51 @@ pub fn mtime_seconds(meta: &fs::Metadata) -> f64 {
 
 pub(crate) const WRITE_TIME_MARGIN: Duration = Duration::from_secs(2);
 
-pub(crate) fn write_time_settled(meta: &fs::Metadata, observed: SystemTime) -> bool {
-    meta.modified()
-        .ok()
-        .and_then(|written| observed.duration_since(written).ok())
-        .is_some_and(|age| age > WRITE_TIME_MARGIN)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum WriteTime {
+    Settled,
+    Future,
+    Recent,
+}
+
+impl WriteTime {
+    pub(crate) fn at(meta: &fs::Metadata, observed: SystemTime) -> Self {
+        let Ok(written) = meta.modified() else {
+            return Self::Recent;
+        };
+        match observed.duration_since(written) {
+            Ok(age) if age > WRITE_TIME_MARGIN => Self::Settled,
+            Err(ahead) if ahead.duration() > WRITE_TIME_MARGIN => Self::Future,
+            _ => Self::Recent,
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WriteTimeProof {
+    fingerprint: String,
+    since: SystemTime,
+}
+
+impl WriteTimeProof {
+    pub(crate) fn observe(fingerprint: String, observed: SystemTime, prior: Option<Self>) -> Self {
+        prior
+            .filter(|prior| prior.fingerprint == fingerprint && prior.since <= observed)
+            .unwrap_or_else(|| Self {
+                fingerprint,
+                since: observed.max(SystemTime::UNIX_EPOCH),
+            })
+    }
+
+    pub(crate) fn settled(&self, observed: SystemTime) -> bool {
+        observed
+            .duration_since(self.since)
+            .is_ok_and(|age| age > WRITE_TIME_MARGIN)
+    }
+
+    pub(crate) fn from_prior(prior: Option<&crate::prior::PriorPrint>) -> Option<Self> {
+        serde_json::from_str(prior?.extra("writeTimeProof")?.get()).ok()
+    }
 }
 
 pub fn mtime_ns(meta: &fs::Metadata) -> i128 {
@@ -367,6 +407,7 @@ pub struct Print {
     pub path_key: Option<String>,
     pub file_identity: Option<String>,
     pub change_stamp: Option<i128>,
+    pub(crate) write_time_proof: Option<WriteTimeProof>,
     pub settled_checked_slot: Option<u64>,
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
@@ -452,6 +493,7 @@ impl Print {
             path_key: None,
             file_identity: None,
             change_stamp: None,
+            write_time_proof: None,
             settled_checked_slot: None,
             append_state: None,
             optional_root: None,
@@ -573,6 +615,9 @@ impl Print {
         }
         if let Some(stamp) = self.change_stamp {
             map.insert("changeStamp".into(), json!(stamp.to_string()));
+        }
+        if let Some(proof) = &self.write_time_proof {
+            map.insert("writeTimeProof".into(), json!(proof));
         }
         if let Some(slot) = self.settled_checked_slot {
             map.insert("settledCheckedSlot".into(), Value::from(slot));
@@ -732,6 +777,9 @@ impl serde::Serialize for Print {
         }
         if let Some(stamp) = self.change_stamp {
             map.serialize_entry("changeStamp", &stamp.to_string())?;
+        }
+        if let Some(proof) = &self.write_time_proof {
+            map.serialize_entry("writeTimeProof", proof)?;
         }
         if let Some(slot) = self.settled_checked_slot {
             map.serialize_entry("settledCheckedSlot", &slot)?;

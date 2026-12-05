@@ -66,7 +66,8 @@ fn prior_started_ms(mark: u64) -> i64 {
 
 fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static str {
     let filekey = util::filekey("zcode", db);
-    let Some(mut current) = super::sqlite::print_of(db) else {
+    let prior = collector.prior_print("zcode", &filekey);
+    let Some(mut current) = super::sqlite::print_of(db, prior) else {
         collector.read_failure("zcode", filekey);
         return "error";
     };
@@ -75,7 +76,6 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         current.wal_unread = Some(true);
     }
     current.sqlite_min_date_ms = Some(collector.min_date_ms);
-    let prior = collector.prior_print("zcode", &filekey);
     let contents_match = same_contents(prior, &current);
     let unchanged = contents_match
         && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)

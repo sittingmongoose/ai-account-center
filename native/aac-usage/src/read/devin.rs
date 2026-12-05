@@ -523,11 +523,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         std::slice::from_ref(&db),
     );
     let filekey = util::filekey("devin", &db);
-    let Some(current) = sqlite::print_of(&db) else {
+    let prior = collector.prior_print("devin", &filekey);
+    let Some(current) = sqlite::print_of(&db, prior) else {
         collector.read_failure("devin", filekey);
         return "error";
     };
-    let prior = collector.prior_print("devin", &filekey);
     let prior_next_key = prior.and_then(PriorPrint::devin_next_key);
     let prior_cut_overlap_ms = prior.and_then(PriorPrint::devin_cut_overlap_ms);
     let prior_cut_replay = prior.and_then(PriorPrint::devin_cut_replay);

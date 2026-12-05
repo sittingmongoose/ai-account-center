@@ -1,15 +1,19 @@
 use crate::collector::Collector;
 use crate::prior::PriorPrint;
-use crate::util::{self, Print};
+use crate::util::{self, Print, WriteTime, WriteTimeProof};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-fn sidecar_metadata(db: &Path, suffix: &str) -> io::Result<Option<fs::Metadata>> {
+fn sidecar(db: &Path, suffix: &str) -> PathBuf {
     let mut path = db.as_os_str().to_owned();
     path.push(suffix);
+    path.into()
+}
+
+fn sidecar_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -37,6 +41,39 @@ pub(super) struct StoreRevision {
     pub wal: Option<fs::Metadata>,
     pub revision: i128,
     pub identity: Option<(u64, u64)>,
+    pub future_fingerprint: Option<String>,
+}
+
+fn observed_file(file: &fs::File, metadata: &fs::Metadata) -> Option<((u64, u64), u64, i128, i128)> {
+    Some((
+        crate::fsx::opened_identity(file, metadata)?,
+        metadata.len(),
+        util::mtime_ns(metadata),
+        crate::fsx::opened_change_time_ns(file, metadata)?,
+    ))
+}
+
+fn future_fingerprint(
+    file: &fs::File,
+    metadata: &fs::Metadata,
+    sidecars: [(&Path, Option<&fs::Metadata>); 2],
+) -> Option<String> {
+    let identity = observed_file(file, metadata)?;
+    let mut fingerprint = format!("{identity:?}");
+    for (path, metadata) in sidecars {
+        let Some(metadata) = metadata else {
+            fingerprint.push_str(":absent");
+            continue;
+        };
+        let sidecar = crate::fsx::open_regular(path).ok()?;
+        let actual = sidecar.metadata().ok()?;
+        if actual.len() != metadata.len() || actual.modified().ok()? != metadata.modified().ok()? {
+            return None;
+        }
+        let identity = observed_file(&sidecar, &actual)?;
+        fingerprint.push_str(&format!(":{identity:?}"));
+    }
+    Some(util::sha256_hex(fingerprint.as_bytes()))
 }
 
 pub(super) fn revision_at(db: &Path, observed: SystemTime) -> Option<StoreRevision> {
@@ -44,18 +81,27 @@ pub(super) fn revision_at(db: &Path, observed: SystemTime) -> Option<StoreRevisi
     let meta = file.metadata().ok()?;
     let identity = crate::fsx::opened_identity(&file, &meta);
     let counter = change_counter(&mut file);
-    let wal = sidecar_metadata(db, "-wal");
-    let journal = sidecar_metadata(db, "-journal");
+    let wal_path = sidecar(db, "-wal");
+    let journal_path = sidecar(db, "-journal");
+    let wal = sidecar_metadata(&wal_path);
+    let journal = sidecar_metadata(&journal_path);
+    let mut future = None;
     let stable_revision = match (&wal, &journal) {
         (Ok(None), Ok(None)) if counter.is_some() => counter.map(|counter| i128::from(counter) + 1),
-        (Ok(wal), Ok(journal))
-            if util::write_time_settled(&meta, observed)
-                && wal
-                    .iter()
-                    .chain(journal)
-                    .all(|sidecar| util::write_time_settled(sidecar, observed)) =>
-        {
-            Some(0)
+        (Ok(wal), Ok(journal)) => {
+            let state = std::iter::once(&meta)
+                .chain(wal)
+                .chain(journal)
+                .map(|meta| WriteTime::at(meta, observed))
+                .max();
+            if state == Some(WriteTime::Future) {
+                future = future_fingerprint(
+                    &file,
+                    &meta,
+                    [(&wal_path, wal.as_ref()), (&journal_path, journal.as_ref())],
+                );
+            }
+            (state == Some(WriteTime::Settled)).then_some(0)
         }
         _ => None,
     };
@@ -66,26 +112,34 @@ pub(super) fn revision_at(db: &Path, observed: SystemTime) -> Option<StoreRevisi
         revision: identity
             .and(stable_revision)
             .unwrap_or_else(|| unverified_revision(observed)),
+        future_fingerprint: future,
     })
 }
 
-pub fn print_of(db: &Path) -> Option<Print> {
-    print_at(db, SystemTime::now())
+pub fn print_of(db: &Path, prior: Option<&PriorPrint>) -> Option<Print> {
+    print_at(db, SystemTime::now(), prior)
 }
 
-fn print_at(db: &Path, observed: SystemTime) -> Option<Print> {
+fn print_at(db: &Path, observed: SystemTime, prior: Option<&PriorPrint>) -> Option<Print> {
     let StoreRevision {
         db,
         wal,
-        revision,
+        mut revision,
         identity,
+        future_fingerprint,
     } = revision_at(db, observed)?;
+    let proof = future_fingerprint
+        .map(|fingerprint| WriteTimeProof::observe(fingerprint, observed, WriteTimeProof::from_prior(prior)));
+    if proof.as_ref().is_some_and(|proof| proof.settled(observed)) {
+        revision = 0;
+    }
     let mut print = Print::plain(
         db.len(),
         util::mtime_ms(&db),
         format!("sqlite-{revision}"),
         String::new(),
     );
+    print.write_time_proof = proof;
     print.change_stamp = Some(revision);
     print.file_identity = identity.map(|(dev, ino)| format!("{dev:x}:{ino:x}"));
     print.wal_size = Some(wal.as_ref().map_or(0, fs::Metadata::len));
@@ -310,9 +364,14 @@ mod tests {
             .unwrap();
         let wal = fs::metadata(dir.path().join("state.sqlite-wal")).unwrap();
         let observed = wal.modified().unwrap();
-        let recent = print_at(&db, observed).unwrap();
+        let recent = print_at(&db, observed, None).unwrap();
         let prior = PriorPrint::from_value(&serde_json::to_value(recent).unwrap()).unwrap();
-        let quiet = print_at(&db, observed + util::WRITE_TIME_MARGIN + Duration::from_secs(1)).unwrap();
+        let quiet = print_at(
+            &db,
+            observed + util::WRITE_TIME_MARGIN + Duration::from_secs(1),
+            Some(&prior),
+        )
+        .unwrap();
         assert!(!same_contents(Some(&prior), &quiet));
         let prior = PriorPrint::from_value(&serde_json::to_value(&quiet).unwrap()).unwrap();
         assert!(same_contents(Some(&prior), &quiet));
@@ -341,7 +400,7 @@ mod tests {
         let mut reads = 0;
         for step in 0..30 {
             let observed = start + Duration::from_secs(step * 60);
-            let print = print_at(&db, observed).unwrap();
+            let print = print_at(&db, observed, prior.as_ref()).unwrap();
             if !same_contents(prior.as_ref(), &print) {
                 let (connection, _) = open(&db, Instant::now() + Duration::from_secs(5)).unwrap();
                 assert_eq!(

@@ -790,10 +790,15 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
     true
 }
 
-fn store_print(files: &[(PathBuf, String)], deadline: Instant) -> Option<util::Print> {
+fn store_print(
+    files: &[(PathBuf, String)],
+    deadline: Instant,
+    prior: Option<&crate::prior::PriorPrint>,
+) -> Option<util::Print> {
     let observed = SystemTime::now();
     let mut digest_input = String::new();
     let mut unverified = false;
+    let mut future = false;
     let (mut size, mut newest) = (0u64, 0i64);
     for (path, _) in files {
         if Instant::now() >= deadline {
@@ -808,7 +813,11 @@ fn store_print(files: &[(PathBuf, String)], deadline: Instant) -> Option<util::P
             ));
             continue;
         };
-        unverified |= snapshot.revision < 0;
+        future |= snapshot.future_fingerprint.is_some();
+        unverified |= snapshot.future_fingerprint.is_none() && snapshot.revision < 0;
+        let revision = snapshot
+            .future_fingerprint
+            .unwrap_or_else(|| snapshot.revision.to_string());
         let wal_size = snapshot.wal.as_ref().map_or(0, fs::Metadata::len);
         let wal_ns = snapshot.wal.as_ref().map_or(0, util::mtime_ns);
         size += snapshot.db.len();
@@ -819,13 +828,26 @@ fn store_print(files: &[(PathBuf, String)], deadline: Instant) -> Option<util::P
             "{key}\0{}\0{}\0{wal_size}\0{wal_ns}\0{}\0{:?}\n",
             snapshot.db.len(),
             util::mtime_ns(&snapshot.db),
-            snapshot.revision,
+            revision,
             snapshot.identity,
         ));
     }
+    let clock_proof = (future && !unverified).then(|| {
+        util::WriteTimeProof::observe(
+            util::sha256_hex(digest_input.as_bytes()),
+            observed,
+            util::WriteTimeProof::from_prior(prior),
+        )
+    });
+    unverified |= clock_proof.as_ref().is_some_and(|proof| !proof.settled(observed));
+    let change_stamp = unverified.then(|| super::sqlite::unverified_revision(observed));
+    if let Some(revision) = change_stamp {
+        digest_input.push_str(&revision.to_string());
+    }
     let head = util::sha256_hex(digest_input.as_bytes());
     let mut print = util::Print::plain(size, newest, head.clone(), head);
-    print.change_stamp = unverified.then(|| super::sqlite::unverified_revision(observed));
+    print.write_time_proof = clock_proof;
+    print.change_stamp = change_stamp;
     Some(print)
 }
 
@@ -1035,11 +1057,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         return if state.unreadable > 0 { "error" } else { "ok" };
     }
     let storekey = util::filekey("antigravity", home);
-    let Some(mut current) = store_print(&state.files, collector.deadline()) else {
+    let prior = collector.prior_print("antigravity", &storekey);
+    let Some(mut current) = store_print(&state.files, collector.deadline(), prior) else {
         collector.truncated = true;
         return "ok";
     };
-    let prior = collector.prior_print("antigravity", &storekey);
     current.msg_ids = prior
         .and_then(|prior| prior.extra("msgIds"))
         .and_then(|raw| serde_json::from_str(raw.get()).ok());

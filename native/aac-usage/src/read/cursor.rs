@@ -428,7 +428,7 @@ fn read_delta(
     if cutoff < previous_cutoff || prior.wal_unread() || !prior.has_newest_usage_key() {
         return None;
     }
-    let mut store = Store::open(db, collector.deadline())?;
+    let mut store = Store::open(db, collector.deadline(), Some(prior))?;
     let identity = store.print.file_identity.as_deref()?;
     if !prior.file_identity_eq_str(identity) || store.print.wal_unread == Some(true) {
         return None;
@@ -575,7 +575,7 @@ fn read_full_attempt(
     budget: &mut ReadBudget,
     allow_msg_resume: bool,
 ) -> ReadFull {
-    let Some(mut store) = Store::open(db, collector.deadline()) else {
+    let Some(mut store) = Store::open(db, collector.deadline(), collector.prior_print("cursor", key)) else {
         return ReadFull::Failed;
     };
     let mut unreadable = sqlite::Unreadable::default();

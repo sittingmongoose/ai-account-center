@@ -82,7 +82,7 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub(super) fn open(db: &Path, deadline: Instant) -> Option<Self> {
+    pub(super) fn open(db: &Path, deadline: Instant, prior: Option<&crate::prior::PriorPrint>) -> Option<Self> {
         #[cfg(not(windows))]
         let file = crate::fsx::open_regular(db).ok()?;
         #[cfg(windows)]
@@ -94,7 +94,7 @@ impl Store {
         if crate::fsx::metadata_identity(db, &file.metadata().ok()?) != before.identity {
             return None;
         }
-        let mut print = sqlite::print_of(db)?;
+        let mut print = sqlite::print_of(db, prior)?;
         print.head.clear();
         print.file_identity = before.identity.map(|(dev, ino)| format!("{dev:x}:{ino:x}"));
         let wal = sidecar(db, "-wal");
