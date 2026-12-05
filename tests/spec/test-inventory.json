@@ -40,13 +40,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-agent/src/apps/updater/common.rs",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP"
-      ]
-    },
-    {
       "file": "crates/aac-agent/src/apps/updater/desktop/tests.rs",
       "kind": "internal",
       "evidence": [],
@@ -95,12 +88,6 @@
       "evidence": [
         "helper"
       ]
-    },
-    {
-      "file": "crates/aac-agent/src/apps/updater/vendor_output.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-agent/src/apps/updater/windows_task_tests.rs",
