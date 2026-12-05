@@ -305,7 +305,7 @@ fn the_windows_wrapper_layout_launches_python_with_an_argument_array() {
     let cmd = dir.path().join("pm-mail.cmd");
     std::fs::write(
         &script,
-        "import sys\nfrom pathlib import Path\nroot = Path(__file__).resolve().parent\n(root / 'args').write_text('\\n'.join(sys.argv[1:]) + '\\n', encoding='utf-8')\n(root / 'stdin').write_bytes(sys.stdin.buffer.read())\n",
+        "import sys\nfrom pathlib import Path\nroot = Path(__file__).resolve().parent\n(root / 'args').write_text('\\n'.join(sys.argv[1:]) + '\\n', encoding='utf-8', newline='\\n')\n(root / 'stdin').write_bytes(sys.stdin.buffer.read())\n",
     )
     .unwrap();
     std::fs::write(&cmd, "@python \"%~dp0pm-mail\" %*\n").unwrap();
