@@ -3,6 +3,8 @@
 //! descriptor (503 for anything it cannot prove, a FIFO included, and never a write), the
 //! hardened part 3 file reads, and the five compositions over TS-read inputs.
 #![cfg(unix)]
+#[path = "support/socket_write.rs"]
+mod socket_write;
 #[path = "support/private_root.rs"]
 mod support;
 
@@ -55,24 +57,22 @@ impl Service {
             .spawn()?;
         let boot = json!({"ccsDir":fs::canonicalize(root.path())?,"socketPath":socket,"secret":"b".repeat(64),"bootId":"a".repeat(24)});
         writeln!(child.stdin.as_mut().ok_or("stdin missing")?, "{boot}")?;
-        let deadline = Instant::now() + Duration::from_secs(5);
         while !socket.exists() {
-            if child.try_wait()?.is_some() || Instant::now() >= deadline {
+            if child.try_wait()?.is_some() {
                 return Err("service failed to start".into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let service = Self {
+        let mut service = Self {
             child,
             root,
             socket,
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
         while service
             .call("/api/health", &principal("session", "public"), None)
             .map_or(true, |(status, _)| status != 200)
         {
-            if Instant::now() >= deadline {
+            if service.child.try_wait()?.is_some() {
                 return Err("service did not answer".into());
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -87,20 +87,23 @@ impl Service {
     fn call(&self, path: &str, principal: &str, body: Option<&str>) -> Result<(u16, String)> {
         let mut stream = UnixStream::connect(&self.socket)?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        write!(
-            stream,
+        let mut request = format!(
             "GET {path} HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {}\r\nx-aac-principal: {principal}\r\n",
             "b".repeat(64)
-        )?;
+        )
+        .into_bytes();
         if let Some(body) = body {
-            write!(
-                stream,
-                "content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-                body.len()
-            )?;
+            request.extend_from_slice(
+                format!(
+                    "content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
         } else {
-            write!(stream, "\r\n")?;
+            request.extend_from_slice(b"\r\n");
         }
+        socket_write::write_once(&mut stream, &request)?;
         let mut result = String::new();
         stream.read_to_string(&mut result)?;
         let status: u16 = result.get(9..12).ok_or("no status")?.parse()?;

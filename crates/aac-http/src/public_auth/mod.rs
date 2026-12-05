@@ -2726,6 +2726,17 @@ mod tests {
         tokio::task::JoinHandle<()>,
         crate::limits::Limits,
     ) {
+        settings_server_with_limits_and_gate(None).await
+    }
+
+    async fn settings_server_with_limits_and_gate(
+        write_gate: Option<Arc<native_settings::WriteGate>>,
+    ) -> (
+        tempfile::TempDir,
+        SocketAddr,
+        tokio::task::JoinHandle<()>,
+        crate::limits::Limits,
+    ) {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().to_path_buf();
         let hash = bcrypt::hash("fixture-password", 4).unwrap();
@@ -2735,7 +2746,10 @@ mod tests {
         )
         .unwrap();
         let auth = DashboardAuth::open_with(root.clone(), Overrides::default(), 4, false).unwrap();
-        let settings = native_settings::Settings::new(root.clone(), auth.events());
+        let mut settings = native_settings::Settings::new(root.clone(), auth.events());
+        if let Some(gate) = write_gate {
+            settings.set_write_gate(gate);
+        }
         let limits = settings.read_limits();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3203,12 +3217,10 @@ mod tests {
                 "Another visibility save is in progress. Try again.",
             ),
         ] {
-            let (home, addr, handle) = settings_server().await;
+            let write_gate = Arc::new(native_settings::WriteGate::default());
+            let (home, addr, handle, _) =
+                settings_server_with_limits_and_gate(Some(write_gate.clone())).await;
             let headers = settings_write_headers(addr).await;
-            let control_began = std::time::Instant::now();
-            let warm = request(addr, "/api/accounts/preferences", "GET", &headers, "").await;
-            assert!(warm.starts_with("HTTP/1.1 200"), "{warm}");
-            let control_read = control_began.elapsed();
             let held = native_settings::owners()
                 .claim(
                     aac_files::registry::rows().unwrap(),
@@ -3222,32 +3234,17 @@ mod tests {
                 let headers = headers.clone();
                 saves.spawn(async move { request(addr, path, method, &headers, body).await });
             }
-            let mut per_probe = control_read + Duration::from_millis(10);
-            let mut probes = 0;
-            let mut finished = None;
-            while probes < 10 {
-                if let Some(reply) = saves.try_join_next() {
-                    finished = Some(reply.unwrap());
-                    break;
-                }
-                let probe_began = std::time::Instant::now();
+            let waiting = write_gate.clone();
+            tokio::task::spawn_blocking(move || waiting.wait_entered())
+                .await
+                .unwrap();
+            for _ in 0..crate::limits::READ_PERMITS {
                 let read = request(addr, "/api/accounts/preferences", "GET", &headers, "").await;
-                per_probe = per_probe.max(probe_began.elapsed() + Duration::from_millis(10));
                 if !read.starts_with("HTTP/1.1 200") {
                     failures.push(format!("{method} {path}: {}", read.lines().next().unwrap()));
                 }
-                probes += 1;
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let required = (125 / control_read.as_millis().max(1)).clamp(1, 10) as usize;
-            assert!(
-                probes >= required,
-                "{path}: only {probes} of {required} budgeted reads ran while saves were pending \
-                 (control read {control_read:?}, slowest probe {per_probe:?})"
-            );
-            if let Some(reply) = finished {
-                assert_settings_busy(&reply, code, message);
-            }
+            write_gate.release();
             while let Some(reply) = saves.join_next().await {
                 assert_settings_busy(&reply.unwrap(), code, message);
             }

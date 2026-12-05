@@ -2,6 +2,8 @@
 //! Each one failed against the M3 service (7bc46ca90): no deadline or pool, no named declines,
 //! no build header, no short socket folder, no feeds or events.
 #![cfg(unix)]
+#[path = "support/socket_write.rs"]
+mod socket_write;
 #[path = "support/private_root.rs"]
 mod support;
 
@@ -109,7 +111,6 @@ impl Service {
         let mut child = command.spawn()?;
         let boot = json!({"ccsDir":root,"socketPath":socket,"secret":SECRET,"bootId":BOOT_ID});
         writeln!(child.stdin.as_mut().ok_or("stdin missing")?, "{boot}")?;
-        let deadline = Instant::now() + Duration::from_secs(10);
         let mut service = Self {
             child,
             socket,
@@ -130,9 +131,6 @@ impl Service {
             {
                 return Ok(service);
             }
-            if Instant::now() >= deadline {
-                return Err("service failed to start".into());
-            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -151,21 +149,23 @@ impl Service {
     fn call(&self, method: &str, path: &str, who: &str, body: Option<&[u8]>) -> Result<Reply> {
         let mut stream = UnixStream::connect(&self.socket)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut request = Vec::new();
         write!(
-            stream,
+            request,
             "{method} {path} HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {who}\r\n"
         )?;
         match body {
             Some(body) => {
                 write!(
-                    stream,
+                    request,
                     "content-type: application/json\r\ncontent-length: {}\r\n\r\n",
                     body.len()
                 )?;
-                stream.write_all(body)?;
+                request.extend_from_slice(body);
             }
-            None => write!(stream, "\r\n")?,
+            None => request.extend_from_slice(b"\r\n"),
         }
+        socket_write::write_once(&mut stream, &request)?;
         let mut raw = String::new();
         stream.read_to_string(&mut raw)?;
         parse(&raw)
@@ -463,11 +463,11 @@ fn feeds_and_events_reach_only_the_front_door() -> Result<()> {
     assert_eq!(s.get("/api/accounts/settings", &front_door())?.status, 401);
     let mut events = UnixStream::connect(&s.socket)?;
     events.set_read_timeout(Some(Duration::from_secs(5)))?;
-    write!(
-        events,
+    let request = format!(
         "GET /internal/events HTTP/1.1\r\nHost: private\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {}\r\n\r\n",
         front_door()
-    )?;
+    );
+    socket_write::write_once(&mut events, request.as_bytes())?;
     let mut reader = BufReader::new(events);
     let mut line = String::new();
     reader.read_line(&mut line)?;

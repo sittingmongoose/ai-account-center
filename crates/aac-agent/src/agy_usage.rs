@@ -641,6 +641,42 @@ pub fn run_agy_usage_stoppable(
     timeout_ms: u64,
     stop: &AtomicBool,
 ) -> AgyUsageOutcome {
+    run_agy_usage_stoppable_inner(
+        binary,
+        home,
+        runtime_dir,
+        token_bytes,
+        timeout_ms,
+        stop,
+        AgyWaitModel {
+            try_wait: std::process::Child::try_wait,
+            now: Instant::now,
+        },
+    )
+}
+
+struct AgyWaitModel<W, N> {
+    try_wait: W,
+    now: N,
+}
+
+fn run_agy_usage_stoppable_inner<W, N>(
+    binary: &Path,
+    home: &Path,
+    runtime_dir: Option<&Path>,
+    token_bytes: &[u8],
+    timeout_ms: u64,
+    stop: &AtomicBool,
+    wait_model: AgyWaitModel<W, N>,
+) -> AgyUsageOutcome
+where
+    W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+    N: FnMut() -> Instant,
+{
+    let AgyWaitModel {
+        mut try_wait,
+        mut now,
+    } = wait_model;
     if !validate_agy_binary(binary) {
         return AgyUsageOutcome::UnsafeBinary;
     }
@@ -715,7 +751,7 @@ pub fn run_agy_usage_stoppable(
     let mut stdout_read = read_pipe(stdout_pipe, OUTPUT_LIMIT, Some(Arc::clone(&oversized)));
     let mut stderr_read = read_pipe(stderr_pipe, STDERR_LIMIT, None);
 
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50));
+    let deadline = now() + Duration::from_millis(timeout_ms.max(50));
     enum WaitResult {
         Exited(Option<i32>),
         Oversized,
@@ -729,9 +765,9 @@ pub fn run_agy_usage_stoppable(
         if stop.load(Ordering::Acquire) {
             break WaitResult::Stopped;
         }
-        match running.child.try_wait() {
+        match try_wait(&mut running.child) {
             Ok(Some(status)) => break WaitResult::Exited(status.code()),
-            Ok(None) if Instant::now() < deadline => {
+            Ok(None) if now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             _ => break WaitResult::TimedOut,
@@ -1212,11 +1248,15 @@ pub fn run_agy_usage_for_home(
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, run_agy_usage_with_runtime_dir,
+        AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, AgyWaitModel,
+        run_agy_usage_stoppable_inner, stop_flag,
     };
+    use std::cell::Cell;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     fn must<T, E: std::fmt::Display>(result: Result<T, E>, action: &str) -> T {
         match result {
@@ -1308,15 +1348,65 @@ mod tests {
         );
         let bin = fake_agy(
             dir.path(),
-            &format!(
-                "#!/bin/sh\nsetsid sh -c 'sleep 0.32' &\ncat \"{}\"\nsleep 0.27\n",
-                out.display()
-            ),
+            &format!("#!/bin/sh\nsh -c 'sleep 45' &\ncat \"{}\"\n", out.display()),
         );
-        let outcome = run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 300);
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(300);
+        let clock = Rc::new(Cell::new(started));
+        let observed_clock = Rc::clone(&clock);
+        let try_wait = move |child: &mut std::process::Child| {
+            let result = child.try_wait();
+            if result.as_ref().is_ok_and(|status| status.is_some()) {
+                observed_clock.set(deadline + Duration::from_millis(1));
+            }
+            result
+        };
+        let now_clock = Rc::clone(&clock);
+        let outcome = run_agy_usage_stoppable_inner(
+            &bin,
+            &home,
+            None,
+            &credential_bytes(),
+            300,
+            stop_flag(),
+            AgyWaitModel {
+                try_wait,
+                now: move || now_clock.get(),
+            },
+        );
         assert!(
             matches!(outcome, AgyUsageOutcome::Ok { .. }),
             "a read that exits at the deadline edge answers its finished output: {outcome:?}"
         );
+    }
+
+    #[test]
+    fn a_read_that_outlives_the_deadline_times_out() {
+        let dir = must(tempfile::tempdir(), "create the agy fixture directory");
+        let home = dir.path().join("home");
+        must(fs::create_dir_all(&home), "create the agy fixture home");
+        let bin = fake_agy(dir.path(), "#!/bin/sh\nsleep 2\n");
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(300);
+        let clock = Cell::new(started);
+        let outcome = run_agy_usage_stoppable_inner(
+            &bin,
+            &home,
+            None,
+            &credential_bytes(),
+            300,
+            stop_flag(),
+            AgyWaitModel {
+                try_wait: std::process::Child::try_wait,
+                now: move || {
+                    let current = clock.get();
+                    if current < deadline {
+                        clock.set(deadline + Duration::from_millis(1));
+                    }
+                    current
+                },
+            },
+        );
+        assert_eq!(outcome, AgyUsageOutcome::Timeout);
     }
 }

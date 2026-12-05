@@ -50,6 +50,50 @@ pub(super) enum Family {
     Visibility,
 }
 
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct WriteGate {
+    state: std::sync::Mutex<(bool, bool)>,
+    wake: std::sync::Condvar,
+}
+
+#[cfg(test)]
+impl WriteGate {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, (bool, bool)> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn enter(&self) {
+        let mut state = self.lock_state();
+        state.0 = true;
+        self.wake.notify_all();
+        while !state.1 {
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+
+    pub(super) fn wait_entered(&self) {
+        let mut state = self.lock_state();
+        while !state.0 {
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+
+    pub(super) fn release(&self) {
+        let mut state = self.lock_state();
+        state.1 = true;
+        self.wake.notify_all();
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Settings {
     root: PathBuf,
@@ -57,6 +101,8 @@ pub(super) struct Settings {
     owners: Owners,
     limits: crate::limits::Limits,
     write_turns: [Arc<Mutex<()>>; 3],
+    #[cfg(test)]
+    write_gate: Option<Arc<WriteGate>>,
 }
 
 impl Settings {
@@ -67,7 +113,14 @@ impl Settings {
             owners: owners(),
             limits: crate::limits::Limits::new(),
             write_turns: Default::default(),
+            #[cfg(test)]
+            write_gate: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_write_gate(&mut self, gate: Arc<WriteGate>) {
+        self.write_gate = Some(gate);
     }
 
     async fn write_turn(&self, family: Family) -> Result<(OwnedMutexGuard<()>, Instant), Reply> {
@@ -155,10 +208,16 @@ impl Settings {
         };
         let root = self.root.clone();
         let owners = self.owners.clone();
+        #[cfg(test)]
+        let write_gate = self.write_gate.clone();
         let saved = self
             .limits
             .blocking(Pool::Reads, move || {
                 let _turn = turn;
+                #[cfg(test)]
+                if let Some(gate) = write_gate {
+                    gate.enter();
+                }
                 Ok(settings_write(&root, &owners, seconds, deadline))
             })
             .await;
@@ -211,10 +270,16 @@ impl Settings {
         };
         let root = self.root.clone();
         let owners = self.owners.clone();
+        #[cfg(test)]
+        let write_gate = self.write_gate.clone();
         let saved = self
             .limits
             .blocking(crate::table::Pool::Reads, move || {
                 let _turn = turn;
+                #[cfg(test)]
+                if let Some(gate) = write_gate {
+                    gate.enter();
+                }
                 Ok(crate::preferences_write::save_public(
                     &root, &owners, patch, &body, deadline,
                 ))
@@ -282,10 +347,16 @@ impl Settings {
         };
         let root = self.root.clone();
         let owners = self.owners.clone();
+        #[cfg(test)]
+        let write_gate = self.write_gate.clone();
         let saved = self
             .limits
             .blocking(crate::table::Pool::Reads, move || {
                 let _turn = turn;
+                #[cfg(test)]
+                if let Some(gate) = write_gate {
+                    gate.enter();
+                }
                 Ok(crate::visibility_write::save_public(
                     &root, &owners, patch, &body, deadline,
                 ))
