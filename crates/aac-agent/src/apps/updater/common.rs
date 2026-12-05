@@ -48,6 +48,7 @@ pub(crate) struct CommandSpec {
     pub label: Option<&'static str>,
     pub stderr_tail: bool,
     pub quiet: bool,
+    pub keep_output_tail: bool,
 }
 
 impl CommandSpec {
@@ -72,6 +73,7 @@ impl CommandSpec {
             label: None,
             stderr_tail: true,
             quiet: false,
+            keep_output_tail: false,
         }
     }
 
@@ -113,6 +115,11 @@ impl CommandSpec {
 
     pub(crate) fn quiet(mut self) -> Self {
         self.quiet = true;
+        self
+    }
+
+    pub(crate) fn output_tail(mut self) -> Self {
+        self.keep_output_tail = true;
         self
     }
 
@@ -506,7 +513,10 @@ impl System for Native {
                         });
                     }
                     ran(Some(0), None, None);
-                    if spec.capture && stdout.len() > spec.capture_limit.min(2 * 1024 * 1024) {
+                    if spec.capture
+                        && !spec.keep_output_tail
+                        && stdout.len() > spec.capture_limit.min(2 * 1024 * 1024)
+                    {
                         return Err(UpdateFailure::failed());
                     }
                     Ok(CommandOutput {
@@ -646,11 +656,13 @@ async fn run_bounded(spec: &CommandSpec) -> Bounded {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let merged = spec.merge_errors;
+    let tail_limit = spec.keep_output_tail.then_some(spec.capture_limit);
     let capture = async {
         let out = async {
-            match stdout {
-                Some(stream) => read_tail(stream, usize::MAX >> 1, false).await,
-                None => Vec::new(),
+            match (stdout, tail_limit) {
+                (Some(stream), Some(limit)) => read_tail(stream, limit, true).await,
+                (Some(stream), None) => read_tail(stream, usize::MAX >> 1, false).await,
+                (None, _) => Vec::new(),
             }
         };
         let err = async {
@@ -662,6 +674,9 @@ async fn run_bounded(spec: &CommandSpec) -> Bounded {
         let (mut out, err, status) = tokio::join!(out, err, child.wait());
         if merged {
             out.extend_from_slice(&err);
+        }
+        if let Some(limit) = tail_limit {
+            out = whole_line_tail(out, limit);
         }
         (out, err, status)
     };
@@ -744,13 +759,26 @@ async fn read_tail(
         }
     }
     if tail && cut {
-        match kept.iter().position(|byte| *byte == b'\n') {
-            Some(newline) => {
-                kept.drain(..=newline);
-            }
-            None => kept.clear(),
-        }
+        drop_partial_head(&mut kept);
     }
+    kept
+}
+
+fn drop_partial_head(kept: &mut Vec<u8>) {
+    match kept.iter().position(|byte| *byte == b'\n') {
+        Some(newline) => {
+            kept.drain(..=newline);
+        }
+        None => kept.clear(),
+    }
+}
+
+fn whole_line_tail(mut kept: Vec<u8>, cap: usize) -> Vec<u8> {
+    if kept.len() <= cap {
+        return kept;
+    }
+    kept.drain(..kept.len() - cap);
+    drop_partial_head(&mut kept);
     kept
 }
 

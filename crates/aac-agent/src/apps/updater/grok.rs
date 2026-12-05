@@ -88,6 +88,9 @@ async fn run(
         .errors()
         .label(label(argument));
     spec.quiet = quiet;
+    if argument == "update" {
+        spec = spec.output_tail();
+    }
     cx.run(&spec).await
 }
 
