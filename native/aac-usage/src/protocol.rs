@@ -1765,6 +1765,13 @@ impl ScanAnswer {
         moved
     }
 
+    fn omit_compact_confirmations(&mut self, kind_index: usize) -> bool {
+        let quiet = &mut self.kinds[kind_index].1.fingerprints.quiet;
+        let omitted = !quiet.is_empty();
+        quiet.clear();
+        omitted
+    }
+
     fn uncapped(mut self) -> Self {
         for (_, data) in &mut self.kinds {
             data.saved_prior = None;
@@ -2149,6 +2156,12 @@ impl ScanAnswer {
             if page.len() <= cap {
                 return page;
             }
+            if self.omit_compact_confirmations(active_idx) {
+                let page = encode(&self);
+                if page.len() <= cap {
+                    return page;
+                }
+            }
             return self.capped_pending_page(cap, current);
         }
 
@@ -2226,6 +2239,9 @@ impl ScanAnswer {
         if base > cap {
             self.discovery = json!({"kinds": {}});
             stripped_meta = true;
+            base = encode(&self).len();
+        }
+        if base > cap && self.omit_compact_confirmations(active_idx) {
             base = encode(&self).len();
         }
         if base > cap {
