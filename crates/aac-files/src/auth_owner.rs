@@ -306,7 +306,7 @@ impl SessionOwner {
             host: String,
             boot: u64,
             #[serde(rename = "bootId")]
-            boot_id: Option<String>,
+            boot_id: Option<serde_json::Value>,
             token: Option<String>,
         }
         let Ok(owner) = serde_json::from_slice::<SavedOwner>(held) else {
@@ -318,13 +318,11 @@ impl SessionOwner {
         if owner.host != *host {
             return Verdict::ForeignFresh;
         }
-        let saved_boot_id = match owner.boot_id.as_deref() {
-            Some(id) => match process::normalize_boot_id(id) {
-                Some(id) => Some(id),
-                None => return Verdict::Held,
-            },
-            None => None,
-        };
+        let saved_boot_id = owner
+            .boot_id
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .and_then(process::normalize_boot_id);
         let (same_boot, previous_boot) = match (saved_boot_id.as_deref(), boot_id) {
             (Some(saved), Some(local)) => (saved == local, saved != local),
             _ => (
