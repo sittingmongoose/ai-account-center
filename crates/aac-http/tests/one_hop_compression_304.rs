@@ -117,8 +117,7 @@ async fn start_fixture_server() -> RunningServer {
 
     for cmd in ["ssh", "simlock", "browser-check", "pm-mail"] {
         let path = stubs.join(cmd);
-        fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        aac_test_support::write_executable(&path, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
     }
 
     let password = "fixture-one-hop-password";

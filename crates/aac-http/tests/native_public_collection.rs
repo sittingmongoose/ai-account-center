@@ -123,9 +123,7 @@ async fn public_transport_fixture(agent_on: bool, history_only: bool) {
         aac_status::computers::registry().clone(),
     );
     let ssh = root.join("ssh");
-    fs::write(
-        &ssh,
-        r#"#!/usr/bin/python3
+    aac_test_support::write_executable(&ssh, r#"#!/usr/bin/python3
 import base64
 import json
 from pathlib import Path
@@ -209,10 +207,8 @@ else:
         assert host == windows
         assert "Start-ScheduledTask" in command and "fixture-win" in command
     (root / (host + "-open")).write_text(host)
-"#,
-    )
+"#, 0o700)
     .unwrap();
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
     if agent_on {
         let accounts = root.join("accounts");
         fs::create_dir(&accounts).unwrap();

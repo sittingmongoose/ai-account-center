@@ -31,4 +31,5 @@ serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"
 tempfile.workspace = true
 
 [dev-dependencies]
+aac-test-support = { path = "../aac-test-support" }
 tempfile.workspace = true

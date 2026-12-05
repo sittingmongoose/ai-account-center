@@ -837,9 +837,7 @@ error: update stopped"#,
         let bin = root.path().join("home").join(".grok").join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let entry = bin.join("agent-host");
-        std::fs::write(
-            &entry,
-            format!(
+        aac_test_support::write_executable(&entry, format!(
                 "#!/bin/sh\n\
                  if [ \"$1\" = update ]; then\n\
                  set -- \"$(readlink /proc/$$/fd/0)\" \"$(readlink /proc/$$/fd/1)\" \"$(readlink /proc/$$/fd/2)\"\n\
@@ -848,13 +846,10 @@ error: update stopped"#,
                  fi\n\
                  echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'\n",
                 streams.display()
-            ),
-        )
+            ), 0o700)
         .expect("entry");
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700))
-                .expect("executable");
         }
         let cx = context(
             root.path(),

@@ -1867,8 +1867,7 @@ fn linux_desktop_cli_resolves_mounted_appimage_and_fails_closed() {
     let mount = root.path().join("mounted image");
     std::fs::create_dir_all(mount.join("resources")).expect("res");
     let exe = mount.join("t3code");
-    std::fs::write(&exe, b"#!/bin/sh\n").expect("exe");
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    aac_test_support::write_executable(&exe, b"#!/bin/sh\n", 0o755).expect("exe");
     std::fs::write(mount.join("resources/app.asar"), b"asar").expect("asar");
     std::fs::write(
         &shim,

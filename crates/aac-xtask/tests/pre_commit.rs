@@ -34,8 +34,7 @@ fn run_hook(
     let scratch = dir.path();
     let write_tool = |name: &str, body: &str| {
         let path = scratch.join(name);
-        fs::write(&path, body).expect("fixture tool");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("fixture tool mode");
+        aac_test_support::write_executable(&path, body, 0o700).expect("fixture tool");
     };
     write_tool(
         "bun",

@@ -381,12 +381,7 @@ mod tests {
         );
         let agent = b"#!/bin/sh\nprintf x >> \"$(dirname \"$0\")/attempted\"\nexit 1\n";
         let agent_path = package.path().join("fake-agent");
-        write_file(&agent_path, agent);
-        let mut mode = std::fs::metadata(&agent_path)
-            .expect("fixture agent")
-            .permissions();
-        mode.set_mode(0o755);
-        std::fs::set_permissions(&agent_path, mode).expect("fixture agent mode");
+        aac_test_support::write_executable(&agent_path, agent, 0o755).expect("fixture agent");
         let catalog = json!({
             "artifacts": [{
                 "target": "x86_64-unknown-linux-gnu",

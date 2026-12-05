@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import writeExecutable from '../../support/write-executable.cjs';
 
 const repo = path.resolve(import.meta.dir, '../../..');
 const posixTest = process.platform === 'win32' ? test.skip : test;
@@ -21,7 +22,8 @@ function withHookFixture(check: (fixture: {
     const write = (name: string, contents: string, mode = 0o644) => {
       const file = path.join(dir, name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, contents, { mode });
+      if (mode & 0o111) writeExecutable(file, contents, mode);
+      else fs.writeFileSync(file, contents, { mode });
     };
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     write(hook, fs.readFileSync(path.join(repo, hook), 'utf8'));

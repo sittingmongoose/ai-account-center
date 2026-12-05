@@ -991,16 +991,12 @@ mod tests {
     fn runnable_scanner(script: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let executed = script.with_extension("executed");
-        fs::write(
-            script,
-            format!(
+        aac_test_support::write_executable(script, format!(
                 "#!/bin/sh\ntouch '{}'\necho '{{\"name\":\"aac-usage-scan\",\"target\":\"{}\",\"version\":\"1\"}}'\n",
                 executed.display(),
                 local_target().expect("target")
-            ),
-        )
+            ), 0o755)
         .expect("fixture");
-        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).expect("fixture");
         executed
     }
 

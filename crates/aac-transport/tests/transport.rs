@@ -32,21 +32,14 @@ impl Fixture {
     }
     fn for_endpoint(os: OperatingSystem, host: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("fake_ssh.src");
-        std::fs::write(&source, include_str!("fake_ssh.py")).unwrap();
         for tool in ["ssh", "scp"] {
-            let path = root.path().join(tool);
-            assert!(
-                Command::new("cp")
-                    .arg(&source)
-                    .arg(&path)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            aac_test_support::write_executable(
+                root.path().join(tool),
+                include_str!("fake_ssh.py"),
+                0o700,
+            )
+            .unwrap();
         }
-        let _ = std::fs::remove_file(&source);
         std::fs::write(root.path().join("scenario.json"), "{\"mode\":\"ok\"}").unwrap();
         let config = ComputerConfig {
             id: ComputerId::new("fixture").unwrap(),
@@ -178,8 +171,7 @@ sys.exit(subprocess.run(['/usr/bin/scp',*args]).returncode)
 "#;
     for (name, body) in [("scp", wrapper), ("scp-recorder", recorder)] {
         let path = fixture.root.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        aac_test_support::write_executable(&path, body, 0o700).unwrap();
     }
     let _ = AgentClient::new(fixture.computer.clone(), artifact)
         .ensure(&fixture.options())
@@ -1565,12 +1557,8 @@ async fn a_client_replaced_while_a_call_waits_for_a_channel_is_refused_not_launc
     let waiting = call(fixture.computer.clone());
     tokio::time::sleep(Duration::from_millis(300)).await;
     let staging = fixture.root.path().join("ssh.next");
-    std::fs::write(
-        &staging,
-        "#!/usr/bin/python3\nfrom pathlib import Path\nPath(__file__).with_name('replacement-ran').write_text('x')\n",
-    )
+    aac_test_support::write_executable(&staging, "#!/usr/bin/python3\nfrom pathlib import Path\nPath(__file__).with_name('replacement-ran').write_text('x')\n", 0o700)
     .unwrap();
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::rename(&staging, fixture.root.path().join("ssh")).unwrap();
     for call in busy {
         assert!(call.await.unwrap().is_ok());
@@ -1702,12 +1690,12 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("calls.log");
     let ssh = dir.path().join("ssh");
-    std::fs::write(
+    aac_test_support::write_executable(
         &ssh,
         format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n", log.display()),
+        0o700,
     )
     .unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let live_path = dir.path().join("cm-live-aaaa-%C");
     let _live = std::os::unix::net::UnixListener::bind(&live_path).unwrap();

@@ -1863,9 +1863,8 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
     for reopens in [false, true] {
         let mut child = desktop_stand_in();
         if reopens {
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(&exe, mode).expect("fixture");
-            std::fs::write(&exe, b"#!/bin/sh\nexec sleep 5\n").expect("fixture");
+            aac_test_support::write_executable(&exe, b"#!/bin/sh\nexec sleep 5\n", 0o755)
+                .expect("fixture");
         }
         let running = table(child.id());
         let mut tables = vec![

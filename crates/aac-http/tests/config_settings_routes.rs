@@ -90,8 +90,7 @@ impl DashboardFixture {
         fs::set_permissions(&xdg, fs::Permissions::from_mode(0o700)).unwrap();
         for cmd in ["ssh", "simlock", "browser-check", "pm-mail"] {
             let p = stubs.join(cmd);
-            fs::write(&p, "#!/bin/sh\nexit 1\n").unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            aac_test_support::write_executable(&p, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
         }
         write_private(
             &ccs.join("config.yaml"),

@@ -20,6 +20,11 @@ SECRET = 'c' * 64
 BOOT = 'abcdef' * 4
 PRINCIPAL = {'kind': 'session', 'id': 'front-door', 'role': 'service'}
 
+def write_executable(path, source, mode=0o700):
+    writer = ROOT / 'tests/support/write-executable.sh'
+    subprocess.run(['/bin/sh', str(writer), str(path), format(mode, 'o')],
+                   input=source.encode(), check=True)
+
 class UnixHttp(http.client.HTTPConnection):
     def __init__(self, path, timeout=30):
         super().__init__('localhost', timeout=timeout)
@@ -62,11 +67,9 @@ class Service:
             }
         (self.root / 'config.yaml').write_text(json.dumps(config))
         recorder = self.root / 'ssh'
-        recorder.write_text('#!/usr/bin/python3\nimport sys\nsys.path.insert(0,' + repr(str(Path(__file__).parent)) + ')\nfrom transport import record\nrecord(' + repr(str(self.root)) + ',' + repr(self.agent) + ',' + repr(json.dumps(dict(os.environ))) + ')\n')
-        recorder.chmod(0o700)
+        write_executable(recorder, '#!/usr/bin/python3\nimport sys\nsys.path.insert(0,' + repr(str(Path(__file__).parent)) + ')\nfrom transport import record\nrecord(' + repr(str(self.root)) + ',' + repr(self.agent) + ',' + repr(json.dumps(dict(os.environ))) + ')\n')
         scp = self.root / 'scp'
-        scp.write_text('#!/bin/sh\nexit 99\n')
-        scp.chmod(0o700)
+        write_executable(scp, '#!/bin/sh\nexit 99\n')
         env = {**os.environ, 'PATH': str(self.root) + ':' + os.environ.get('PATH', os.defpath),
                'AAC_AGENT_PACKAGE_ROOT': str(ROOT), 'AAC_AGENT_CATALOG': str(self.root / 'catalog.json')}
         if cursor_fixture:
@@ -162,8 +165,7 @@ print(json.dumps({'state':'read','readAt':bounds['untilMs'],'account':'fixture',
                   'key':{'last4':'long-ab12','fingerprint':'fixture'},'rows':rows,
                   'events':1,'unmeasured':2,'eventCounts':{'pages':1,'fetched':7,'kept':1,'droppedOutOfWindow':2,'droppedNoTokenUsage':1,'droppedDuplicate':1}}))
 """
-    binary.write_text(source.replace("ROOT", repr(str(root))))
-    binary.chmod(0o700)
+    write_executable(binary, source.replace("ROOT", repr(str(root))))
     body = binary.read_bytes()
     manifest = {'name':'aac-cursor-account','targets':{target:{
         'file':f'{target}/aac-cursor-account','size':len(body),

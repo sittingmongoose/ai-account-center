@@ -47,12 +47,12 @@ fn published_posix_launcher_forwards_its_directory_and_arguments_to_native_reade
     )
     .expect("snapshot");
     let command = bin.join("ai-account-center");
-    fs::write(
+    aac_test_support::write_executable(
         &command,
         "#!/bin/sh\n[ \"$1\" = usage ] || exit 23\nshift\nexec \"$AAC_READER_BIN\" \"$@\"\n",
+        0o755,
     )
     .expect("native command double");
-    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).expect("executable");
     let output = Command::new(share.join("aac-usage-native"))
         .args(["--provider", "openai", "--json"])
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))

@@ -615,12 +615,11 @@ fn dashboard_command_fixture(prebuilt: bool) -> tempfile::TempDir {
     fs::write(root.join("config/tables/providers.json"), "{}").expect("provider marker");
     fs::create_dir(root.join("bin")).expect("fake runner directory");
     let cargo = root.join("bin/cargo");
-    fs::write(
+    aac_test_support::write_executable(
         &cargo,
         "#!/bin/sh\nprintf '%s\\n' \"$@\" \"$CARGO_PROFILE_RELEASE_LTO/$CARGO_PROFILE_RELEASE_CODEGEN_UNITS\" > cargo.log\n",
-    )
-    .expect("fake Cargo");
-    build::mode(&cargo, 0o755).expect("executable fake Cargo");
+        0o755,
+    ).expect("fake Cargo");
     if prebuilt {
         let release = root.join("target/release");
         fs::create_dir_all(&release).expect("release directory");

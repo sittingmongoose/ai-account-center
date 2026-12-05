@@ -46,7 +46,7 @@ impl Fixture {
         )
         .unwrap();
         let binary = dir.path().join("fake-app-server");
-        std::fs::write(
+        aac_test_support::write_executable(
             &binary,
             r##"#!/usr/bin/python3
 import json,os,sys
@@ -79,9 +79,9 @@ for line in sys.stdin:
  else: result={}
  print(json.dumps({'id':r['id'],'result':result}),flush=True)
 "##,
+            0o700,
         )
         .unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("claims.sqlite");
         Self {
             _dir: dir,

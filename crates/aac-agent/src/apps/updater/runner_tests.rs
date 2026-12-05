@@ -124,18 +124,14 @@ async fn a_grok_worker_row_carries_no_vendor_text_and_keeps_its_exit_status() {
     let bin = root.path().join("home/.grok/bin");
     std::fs::create_dir_all(&bin).expect("Grok folder");
     let entry = bin.join("agent-host");
-    std::fs::write(
-        &entry,
-        "#!/bin/sh\n\
+    aac_test_support::write_executable(&entry, "#!/bin/sh\n\
          if [ \"$1\" = \"--version\" ]; then echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'; exit 0; fi\n\
          echo 'Checking for updates'\n\
          echo 'error: Authorization: Bearer sk-live-abcdefghijklmnop' >&2\n\
          echo 'error: api_key=supersecretvalue123' >&2\n\
          echo 'error: could not reach the update source' >&2\n\
-         exit 1\n",
-    )
+         exit 1\n", 0o700)
     .expect("fixture entry");
-    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).expect("executable");
     let (phases, _events) = tokio::sync::mpsc::unbounded_channel();
     let Outcome::Row(row) = run_app(
         "grok-build",
@@ -199,17 +195,13 @@ async fn grok_failure_row(lines: &[&str]) -> Value {
             format!("printf '%s\\n' '{line}' >&2\n")
         })
         .collect();
-    std::fs::write(
-        &entry,
-        format!(
+    aac_test_support::write_executable(&entry, format!(
             "#!/bin/sh\n\
              if [ \"$1\" = \"--version\" ]; then echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'; exit 0; fi\n\
              {printed}\
              exit 1\n"
-        ),
-    )
+        ), 0o700)
     .expect("fixture entry");
-    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).expect("executable");
     let (phases, _events) = tokio::sync::mpsc::unbounded_channel();
     let Outcome::Row(row) = run_app(
         "grok-build",
@@ -277,9 +269,7 @@ async fn grok_update_over_the_capture_cap(update: &str, after: &str) -> (Value, 
     std::fs::create_dir_all(&bin).expect("Grok folder");
     let updated = root.path().join("updated");
     let entry = bin.join("agent-host");
-    std::fs::write(
-        &entry,
-        format!(
+    aac_test_support::write_executable(&entry, format!(
             "#!/bin/sh\n\
              if [ \"$1\" = \"--version\" ]; then\n\
              if [ -f '{updated}' ]; then echo 'grok {after} (a43f92cc35ed, public 1.0.100) [unified]'; \
@@ -292,10 +282,8 @@ async fn grok_update_over_the_capture_cap(update: &str, after: &str) -> (Value, 
              exit 0\n",
             updated = updated.display(),
             home = home.display(),
-        ),
-    )
+        ), 0o700)
     .expect("fixture entry");
-    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).expect("executable");
     let (phases, _events) = tokio::sync::mpsc::unbounded_channel();
     let Outcome::Row(row) = run_app(
         "grok-build",

@@ -2040,28 +2040,12 @@ mod tests {
 
     #[cfg(unix)]
     fn write_fake_ssh(bin_dir: &Path, body: &str) {
-        executable_no_fork_of_this_process_holds_open(
-            &bin_dir.join("ssh"),
-            &format!("#!/usr/bin/python3\n{body}\n"),
-        );
-    }
-
-    #[cfg(unix)]
-    fn executable_no_fork_of_this_process_holds_open(path: &Path, text: &str) {
-        use std::io::Write;
-        let mut writer = std::process::Command::new("/bin/sh")
-            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-            .arg(path)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        writer
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(text.as_bytes())
-            .unwrap();
-        assert!(writer.wait().unwrap().success());
+        aac_test_support::write_executable(
+            bin_dir.join("ssh"),
+            format!("#!/usr/bin/python3\n{body}\n"),
+            0o755,
+        )
+        .unwrap();
     }
 
     #[cfg(unix)]
@@ -3209,7 +3193,7 @@ if action == 'read':
         let launched_log = fixture.root.path().join("launched-accounts.jsonl");
         let consume_log = fixture.root.path().join("consumed.jsonl");
         let fake_codex = fixture.root.path().join("fake-codex-m1");
-        std::fs::write(
+        aac_test_support::write_executable(
             &fake_codex,
             format!(
                 r#"#!/usr/bin/python3
@@ -3259,9 +3243,9 @@ for line in sys.stdin:
                 work_acct = WORK.0,
                 other_email = OTHER.1,
             ),
+            0o700,
         )
         .unwrap();
-        std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let db = fixture.root.path().join("claims.sqlite");
         let snapshot =
@@ -3528,7 +3512,7 @@ for line in sys.stdin:
         .unwrap();
         let ssh_log = dir.path().join("ssh-called.log");
         let fake_ssh = bin.join("ssh");
-        std::fs::write(
+        aac_test_support::write_executable(
             &fake_ssh,
             format!(
                 r#"#!/usr/bin/python3
@@ -3541,9 +3525,9 @@ print('{{"result": {{"outcome": "reset"}}}}')
 "#,
                 log = ssh_log.to_string_lossy()
             ),
+            0o755,
         )
         .unwrap();
-        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let ctx = SourceContext {
             ccs: ccs.clone(),
@@ -3641,15 +3625,15 @@ print('{{"result": {{"outcome": "reset"}}}}')
         let on_target = resolve(&on_ctx, "codex:work").unwrap();
         let launched = dir.path().join("codex-launched.log");
         let fake_codex = dir.path().join("fake-codex-h2");
-        std::fs::write(
+        aac_test_support::write_executable(
             &fake_codex,
             format!(
                 "#!/usr/bin/python3\nopen({log:?}, 'a').write('launched\\n')\n",
                 log = launched.to_string_lossy()
             ),
+            0o755,
         )
         .unwrap();
-        std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
         let on_write = json!({
             "method": "account/rateLimitResetCredit/consume",
             "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
@@ -3819,15 +3803,15 @@ print('{{"result": {{"outcome": "reset"}}}}')
             std::fs::create_dir_all(&bin).unwrap();
             let ssh_log = fixture.ccs().join("ssh-called.log");
             let fake_ssh = bin.join("ssh");
-            std::fs::write(
+            aac_test_support::write_executable(
                 &fake_ssh,
                 format!(
                     "#!/usr/bin/python3\nopen({:?}, 'a').write('ssh\\n')\n",
                     ssh_log.to_string_lossy()
                 ),
+                0o755,
             )
             .unwrap();
-            std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
             let mut ctx = fixture.ctx();
             ctx.dashboard_computer = None;
@@ -3951,17 +3935,16 @@ print('{{"result": {{"outcome": "reset"}}}}')
                 let exec_log = fixture.ccs().join("exec-called.log");
                 for tool in ["ssh", "codex"] {
                     let fake = bin.join(tool);
-                    std::fs::write(
+                    aac_test_support::write_executable(
                         &fake,
                         format!(
                             "#!/usr/bin/python3\nopen({:?}, 'a').write({:?} + '\\n')\n",
                             exec_log.to_string_lossy(),
                             tool,
                         ),
+                        0o755,
                     )
                     .unwrap();
-                    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
-                        .unwrap();
                 }
 
                 let reg_path = fixture.ccs().join("codex-profiles.yaml");

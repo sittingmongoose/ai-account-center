@@ -19,9 +19,7 @@ impl Fixture {
         let mode = dir.path().join("mode");
         std::fs::write(&mode, "unavailable").unwrap();
         let script = dir.path().join("fake-helper");
-        std::fs::write(
-            &script,
-            format!(
+        aac_test_support::write_executable(&script, format!(
                 r##"#!/usr/bin/python3
 import json,sys
 payload=json.loads(sys.stdin.buffer.read().decode('utf-8'))
@@ -41,10 +39,8 @@ else:
   print(json.dumps({{'savedLoginBinding':'b'*64,'identity':{{'provider':'claude','account':'fixture-account','organization':'fixture-organization','profile':'fixture-profile','host':'mac:fixture'}}}}))
 "##,
                 mode = mode.to_string_lossy(),
-            ),
-        )
+            ), 0o700)
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let command = HelperCommand {
             executable: script.to_string_lossy().into_owned(),
             args: vec![],
@@ -100,9 +96,7 @@ fn fallback_read_requires_matching_account_and_organization() {
     let log = dir.path().join("calls.log");
     let cfg = dir.path().join("cfg.json");
     let script = dir.path().join("fake-helper");
-    std::fs::write(
-        &script,
-        format!(
+    aac_test_support::write_executable(&script, format!(
             r##"#!/usr/bin/python3
 import json,sys
 from pathlib import Path
@@ -121,10 +115,8 @@ else:
 "##,
             log = log.to_string_lossy(),
             cfg = cfg.to_string_lossy(),
-        ),
-    )
+        ), 0o700)
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cmd = |host: &str| HelperCommand {
         executable: script.to_string_lossy().into_owned(),
         args: vec![],
@@ -214,9 +206,7 @@ fn ineligible_reasons_pass_through_and_unknown_reason_stays_stale_inventory() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let reason_file = dir.path().join("reason");
     let script = dir.path().join("fake-helper");
-    std::fs::write(
-        &script,
-        format!(
+    aac_test_support::write_executable(&script, format!(
             r##"#!/usr/bin/python3
 import json,sys
 payload=json.loads(sys.stdin.buffer.read().decode('utf-8'))
@@ -228,10 +218,8 @@ else:
  print(json.dumps({{'unavailable':True,'reason':reason}}))
 "##,
             reason_file = reason_file.to_string_lossy(),
-        ),
-    )
+        ), 0o700)
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let command = HelperCommand {
         executable: script.to_string_lossy().into_owned(),
         args: vec![],

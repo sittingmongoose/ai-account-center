@@ -18,8 +18,7 @@ struct Home(tempfile::TempDir);
 impl Home {
     fn new() -> Self {
         let home = Home(tempfile::tempdir().expect("temp home"));
-        home.write("bin/claude", "#!/bin/sh\nexit 0\n");
-        set_mode(&home.path().join("bin/claude"), 0o755);
+        home.program("bin/claude", "#!/bin/sh\nexit 0\n", 0o755);
         home
     }
 
@@ -35,6 +34,12 @@ impl Home {
         let path = self.path().join(rel);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(path, text).expect("write");
+    }
+
+    fn program(&self, rel: &str, text: &str, mode: u32) {
+        let path = self.path().join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        aac_test_support::write_executable(path, text, mode).expect("program");
     }
 
     fn read(&self) -> LocalRead {
@@ -524,8 +529,7 @@ fn claude_is_found_as_the_scan_script_finds_it() {
         Some("/opt/claude/bin/claude")
     );
     set_mode(&home.path().join("bin/claude"), 0o644);
-    home.write(".local/bin/claude", "#!/bin/sh\n");
-    set_mode(&home.path().join(".local/bin/claude"), 0o700);
+    home.program(".local/bin/claude", "#!/bin/sh\n", 0o700);
     assert_eq!(
         read.find_claude(&host(None)),
         Some(format!("{}/.local/bin/claude", home.text()))
@@ -542,8 +546,7 @@ fn claude_is_found_as_the_scan_script_finds_it() {
     assert_eq!(out, Err("claude_not_found".into()));
     assert_eq!(remote.runs.load(Ordering::SeqCst), 0);
     read.system = vec![home.path().join("system/bin/claude")];
-    home.write("system/bin/claude", "#!/bin/sh\n");
-    set_mode(&home.path().join("system/bin/claude"), 0o700);
+    home.program("system/bin/claude", "#!/bin/sh\n", 0o700);
     assert_eq!(
         read.find_claude(&host(None)),
         Some(format!("{}/system/bin/claude", home.text()))

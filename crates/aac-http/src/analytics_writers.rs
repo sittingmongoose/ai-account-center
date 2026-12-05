@@ -4175,8 +4175,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         let worker = root.join("worker");
         let ssh = root.join("ssh");
         for path in [&worker, &ssh] {
-            fs::write(path, &script).expect("write fixture script");
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("script mode");
+            aac_test_support::write_executable(path, &script, 0o700).expect("write fixture script");
         }
         let sha = aac_core::sha256_hex(script.as_bytes());
         let catalog = json!({"artifacts": [
@@ -4373,8 +4372,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         let worker = root.join("worker");
         let ssh = root.join("ssh");
         for path in [&worker, &ssh] {
-            fs::write(path, &script).expect("write fixture script");
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("script mode");
+            aac_test_support::write_executable(path, &script, 0o700).expect("write fixture script");
         }
         let sha = aac_core::sha256_hex(script.as_bytes());
         let catalog = json!({"artifacts": [
@@ -4534,9 +4532,7 @@ if request.get("messages"):
 else:
     sys.stdout.buffer.write(Path(os.environ["CCS_HOME"], "hours.json").read_bytes())
 "#;
-        fs::write(&scanner, script).expect("write scanner stub");
-        fs::set_permissions(scanner, fs::Permissions::from_mode(0o700))
-            .expect("make scanner executable");
+        aac_test_support::write_executable(&scanner, script, 0o700).expect("write scanner stub");
         fs::write(
             directory.join("manifest.json"),
             json!({

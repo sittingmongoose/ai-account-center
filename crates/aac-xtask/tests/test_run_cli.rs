@@ -34,10 +34,14 @@ impl Workspace {
     }
 
     fn fake_bun(&self, script: &str) {
-        self.write("bin/bun", &format!("#!/bin/sh\nset -eu\n{script}"));
-        let path = self.root().join("bin/bun");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .expect("make fixture Bun executable");
+        let path = self.root().join("bin");
+        fs::create_dir_all(&path).expect("fixture bin");
+        aac_test_support::write_executable(
+            path.join("bun"),
+            format!("#!/bin/sh\nset -eu\n{script}"),
+            0o700,
+        )
+        .expect("make fixture Bun executable");
     }
 
     fn command(&self, bucket: &str) -> Command {
@@ -75,13 +79,12 @@ fn resolves_node_before_starting_the_cleanup_suite() {
         "tests/unit/shared/test-environment-cleanup.test.ts",
         BUN_SUITE,
     );
-    workspace.write(
-        "bin/node",
+    let bin = workspace.root().join("bin");
+    fs::create_dir_all(&bin).expect("fixture bin");
+    aac_test_support::write_executable(
+        bin.join("node"),
         "#!/bin/sh\nset -eu\ntest \"$*\" = '-p process.execPath'\necho node >> calls\necho /fixture/runtime/node\n",
-    );
-    fs::set_permissions(
-        workspace.root().join("bin/node"),
-        fs::Permissions::from_mode(0o700),
+        0o700,
     )
     .expect("make fixture Node launcher executable");
     workspace.fake_bun(

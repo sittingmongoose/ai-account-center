@@ -244,16 +244,12 @@ fn the_doorbell_runs_pm_mail_with_the_body_on_stdin() {
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("inbox");
     let bin = dir.path().join("pm-mail");
-    std::fs::write(
-        &bin,
-        format!(
+    aac_test_support::write_executable(&bin, format!(
             "#!/bin/sh\nmode=$(cat '{0}/mode' 2>/dev/null)\nprintf '%s\\n' \"$@\" > '{0}/args'\ncat > '{0}/stdin'\n[ \"$mode\" = sleep ] && sleep 5\n[ \"$mode\" = fail ] && exit 3\nmkdir -p '{1}' && cp '{0}/stdin' '{1}/mail'\nexit 0\n",
             dir.path().display(),
             inbox.display()
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let body = "line one\nline two ✓";
     let ok = pm_mail_ring(
         &bin,

@@ -508,10 +508,7 @@ mod tests {
             args_out.display(),
             stdin_out.display()
         );
-        std::fs::write(&fake_ssh, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_ssh).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_ssh, perms).unwrap();
+        aac_test_support::write_executable(&fake_ssh, script, 0o755).unwrap();
 
         let res = pm_mail_ring_over_ssh_with(
             &fake_ssh,
@@ -546,10 +543,7 @@ mod tests {
         assert_eq!(bad_name.detail, "pm-mail failed.");
 
         let fail_ssh = temp.path().join("fail-ssh");
-        std::fs::write(&fail_ssh, "#!/bin/sh\nexit 1\n").unwrap();
-        let mut fp = std::fs::metadata(&fail_ssh).unwrap().permissions();
-        fp.set_mode(0o755);
-        std::fs::set_permissions(&fail_ssh, fp).unwrap();
+        aac_test_support::write_executable(&fail_ssh, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
         let failed = pm_mail_ring_over_ssh_with(
             &fail_ssh,
             "ubuntu-vm",

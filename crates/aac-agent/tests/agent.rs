@@ -1065,9 +1065,7 @@ fn codex_reset_subcommand_runs_isolated_step3_read_and_send_with_guards() {
     let mode_file = dir.path().join("mode.txt");
     std::fs::write(&mode_file, "ok").unwrap();
     let fake_codex = local_bin.join("codex");
-    std::fs::write(
-        &fake_codex,
-        format!(
+    aac_test_support::write_executable(&fake_codex, format!(
             r#"#!/usr/bin/python3
 import json, os, stat, sys
 home = os.environ['CODEX_HOME']
@@ -1114,10 +1112,8 @@ for line in sys.stdin:
 "#,
             launches = launches_log.to_string_lossy(),
             mode = mode_file.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let call_agent = |req: serde_json::Value| -> (i32, String, serde_json::Value) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
@@ -1440,9 +1436,7 @@ fn logins_quarantine_offhost_verifies_t3_codex_over_ssh_and_data_root_and_renewa
 
     let ssh_log = dir.path().join("ssh-calls.jsonl");
     let fake_ssh = bin_dir.join("ssh");
-    std::fs::write(
-        &fake_ssh,
-        format!(
+    aac_test_support::write_executable(&fake_ssh, format!(
             r#"#!/usr/bin/python3
 import json, os, subprocess, sys
 argv = sys.argv[1:]
@@ -1468,10 +1462,8 @@ sys.exit(p.returncode)
             sha = agent_sha,
             vm_home = vm_home.to_string_lossy(),
             agent = agent_bin.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let path_env =
         std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
@@ -1687,7 +1679,7 @@ fn codex_reset_send_preconsume_refusals_and_before_grants_proof() {
 
     let launches_log = dir.path().join("launches.jsonl");
     let fake_codex = local_bin.join("codex");
-    std::fs::write(
+    aac_test_support::write_executable(
         &fake_codex,
         format!(
             r#"#!/usr/bin/python3
@@ -1720,9 +1712,9 @@ for line in sys.stdin:
 "#,
             launches = launches_log.to_string_lossy(),
         ),
+        0o755,
     )
     .unwrap();
-    std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let call_agent = |req: serde_json::Value| -> (i32, serde_json::Value) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
@@ -1972,9 +1964,7 @@ fn logins_quarantine_offhost_claude_cut_refuses_stale_or_unreadable_delivery() {
 
     let ssh_log = dir.path().join("ssh-h3.jsonl");
     let fake_ssh = bin_dir.join("ssh");
-    std::fs::write(
-        &fake_ssh,
-        format!(
+    aac_test_support::write_executable(&fake_ssh, format!(
             r#"#!/usr/bin/python3
 import json, os, subprocess, sys
 argv = sys.argv[1:]
@@ -2001,10 +1991,8 @@ sys.exit(p.returncode)
             log = ssh_log.to_string_lossy(),
             vm_home = vm_home.to_string_lossy(),
             agent = agent_bin.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let path_env =
         std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
@@ -2195,9 +2183,7 @@ fn logins_quarantine_offhost_follows_private_computers_json_and_refuses_stale_en
 
     let ssh_log = dir.path().join("ssh-h4.jsonl");
     let fake_ssh = bin_dir.join("ssh");
-    std::fs::write(
-        &fake_ssh,
-        format!(
+    aac_test_support::write_executable(&fake_ssh, format!(
             r#"#!/usr/bin/python3
 import json, os, subprocess, sys
 argv = sys.argv[1:]
@@ -2224,10 +2210,8 @@ sys.exit(p.returncode)
             stale = stale_vm_home.to_string_lossy(),
             replacement = replacement_vm_home.to_string_lossy(),
             agent = agent_bin.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let path_env =
         std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
@@ -2382,9 +2366,7 @@ fn logins_quarantine_offhost_ssh_bounds_probe_and_strips_caller_environment() {
     let ssh_log = dir.path().join("ssh-m4.jsonl");
     std::fs::write(&probe_mode, "ok").unwrap();
     let fake_ssh = bin_dir.join("ssh");
-    std::fs::write(
-        &fake_ssh,
-        format!(
+    aac_test_support::write_executable(&fake_ssh, format!(
             r#"#!/usr/bin/python3
 import json, os, subprocess, sys, time
 argv = sys.argv[1:]
@@ -2413,10 +2395,8 @@ sys.exit(p.returncode)
             mode = probe_mode.to_string_lossy(),
             vm_home = vm_home.to_string_lossy(),
             agent = agent_bin.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let path_env =
         std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
@@ -2532,9 +2512,7 @@ fn codex_reset_send_same_jsonrpc_error_pre_vs_post_consume() {
     let consume_log = dir.path().join("consume.log");
     std::fs::write(&mode_file, "ok").unwrap();
     let fake_codex = local_bin.join("codex");
-    std::fs::write(
-        &fake_codex,
-        format!(
+    aac_test_support::write_executable(&fake_codex, format!(
             r#"#!/usr/bin/python3
 import json, sys
 mode = open({mode:?}).read().strip()
@@ -2570,10 +2548,8 @@ for line in sys.stdin:
 "#,
             mode = mode_file.to_string_lossy(),
             consume = consume_log.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let call_agent = |req: serde_json::Value| -> (i32, serde_json::Value) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
@@ -2838,9 +2814,7 @@ fn logins_quarantine_offhost_refuses_yaml_sequence_hostname_override_ipv6_and_re
 
     let ssh_log = dir.path().join("ssh-f23.jsonl");
     let fake_ssh = bin_dir.join("ssh");
-    std::fs::write(
-        &fake_ssh,
-        format!(
+    aac_test_support::write_executable(&fake_ssh, format!(
             r#"#!/usr/bin/python3
 import json, os, subprocess, sys
 argv = sys.argv[1:]
@@ -2868,10 +2842,8 @@ sys.exit(p.returncode)
             old = old_vm_home.to_string_lossy(),
             repl = repl_vm_home.to_string_lossy(),
             agent = agent_bin.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let path_env =
         std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
@@ -3059,15 +3031,15 @@ fn logins_quarantine_offhost_ssh_probe_bounds_descendant_holding_stderr() {
 
     let descendant_pid = dir.path().join("descendant.pid");
     let ssh_wrapper = bin_dir.join("ssh");
-    std::fs::write(
+    aac_test_support::write_executable(
         &ssh_wrapper,
         format!(
             "#!/bin/sh\nsleep 12 </dev/null >/dev/null &\necho $! > '{}'\nsleep 12\n",
             descendant_pid.display()
         ),
+        0o755,
     )
     .unwrap();
-    std::fs::set_permissions(&ssh_wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let path_env =
         std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();

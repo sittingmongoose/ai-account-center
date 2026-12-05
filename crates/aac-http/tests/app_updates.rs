@@ -40,8 +40,7 @@ fn fixture_transport_and_service_api() {
     fs::create_dir(&run).expect("private boot run directory");
     fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("private boot directory");
     for path in [&bin, &root.join("ssh")] {
-        fs::write(path, SOURCE).expect("write fixture command");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("fixture executable");
+        aac_test_support::write_executable(path, SOURCE, 0o700).expect("fixture command");
     }
     fs::write(
         root.join("fixture-computers.json"),

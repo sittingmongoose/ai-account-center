@@ -111,10 +111,14 @@ else
 fi"#,
         ),
     ] {
-        let relative = format!("bin/{tool}");
-        write(root, &relative, format!("#!/bin/sh\nset -eu\n{script}\n"));
-        fs::set_permissions(root.join(relative), fs::Permissions::from_mode(0o700))
-            .expect("tool mode");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).expect("stub tools");
+        aac_test_support::write_executable(
+            bin.join(tool),
+            format!("#!/bin/sh\nset -eu\n{script}\n"),
+            0o700,
+        )
+        .expect("tool");
     }
 
     for (cache, target) in [

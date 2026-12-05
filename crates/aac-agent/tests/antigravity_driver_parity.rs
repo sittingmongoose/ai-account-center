@@ -83,8 +83,7 @@ sleep 30
 "#,
         token_path.display()
     );
-    fs::write(&fake_cli, script).unwrap();
-    fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o700)).unwrap();
+    aac_test_support::write_executable(&fake_cli, script, 0o700).unwrap();
 
     let mut env = BTreeMap::new();
     env.insert("PATH".into(), "/usr/bin:/bin".into());

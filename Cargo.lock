@@ -13,6 +13,7 @@ dependencies = [
  "aac-protocol",
  "aac-providers",
  "aac-status",
+ "aac-test-support",
  "aac-transport",
  "aac-usage",
  "base64 0.22.1",
@@ -52,6 +53,7 @@ dependencies = [
 name = "aac-claude-renew"
 version = "0.1.0"
 dependencies = [
+ "aac-test-support",
  "base64 0.22.1",
  "regex",
  "serde",
@@ -126,6 +128,7 @@ dependencies = [
  "aac-snapshot",
  "aac-status",
  "aac-store",
+ "aac-test-support",
  "aac-transport",
  "aac-usage",
  "aac-views",
@@ -245,6 +248,7 @@ dependencies = [
  "aac-num",
  "aac-providers",
  "aac-store",
+ "aac-test-support",
  "aac-views",
  "chrono",
  "indexmap",
@@ -261,6 +265,7 @@ dependencies = [
  "aac-files",
  "aac-num",
  "aac-presentation",
+ "aac-test-support",
  "base64 0.22.1",
  "ed25519-dalek",
  "indexmap",
@@ -304,6 +309,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aac-test-support"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "aac-transport"
 version = "0.1.0"
 dependencies = [
@@ -311,6 +323,7 @@ dependencies = [
  "aac-core",
  "aac-files",
  "aac-protocol",
+ "aac-test-support",
  "nix",
  "serde_json",
  "sha2 0.11.1",
@@ -357,6 +370,7 @@ dependencies = [
  "aac-files",
  "aac-num",
  "aac-store",
+ "aac-test-support",
  "aac-views",
  "axum",
  "base64 0.22.1",

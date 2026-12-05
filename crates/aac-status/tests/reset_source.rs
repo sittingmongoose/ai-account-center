@@ -35,8 +35,7 @@ for line in sys.stdin:
  else: result={}
  print(json.dumps({'id':r['id'],'result':result}),flush=True)
 "##;
-    std::fs::write(&binary, script).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    aac_test_support::write_executable(&binary, script, 0o700).unwrap();
     let read = aac_status::reset_source::codex_with_binary(
         home.to_str().unwrap(),
         "exact-profile",
@@ -235,8 +234,7 @@ for line in sys.stdin:
 "##,
         launched = launched.to_string_lossy()
     );
-    std::fs::write(&binary, script).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    aac_test_support::write_executable(&binary, script, 0o700).unwrap();
 
     let write_a = json!({
         "identity": {

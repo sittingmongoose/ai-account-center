@@ -63,6 +63,7 @@ windows-sys = { version = "0.61", features = [
 nix = { version = "0.31", features = ["signal", "process", "term", "poll", "user", "fs"] }
 
 [dev-dependencies]
+aac-test-support = { path = "../aac-test-support" }
 aac-config.workspace = true
 aac-transport.workspace = true
 sha2.workspace = true

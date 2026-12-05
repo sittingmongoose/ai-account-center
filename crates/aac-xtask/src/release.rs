@@ -755,15 +755,15 @@ mod tests {
     fn runnable_candidate(script: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let executed = script.with_extension("executed");
-        fs::write(
+        aac_test_support::write_executable(
             script,
             format!(
                 "#!/bin/sh\ntouch '{}'\necho 0123456789abcdef\n",
                 executed.display()
             ),
+            0o755,
         )
         .expect("fixture");
-        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).expect("fixture");
         executed
     }
     #[cfg(unix)]

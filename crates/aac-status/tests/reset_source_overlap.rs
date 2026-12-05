@@ -193,7 +193,7 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     std::fs::create_dir(&home).unwrap();
     login(&home, "account-x");
     let binary = dir.path().join("fake-app-server");
-    std::fs::write(&binary,r##"#!/usr/bin/python3
+    aac_test_support::write_executable(&binary, r##"#!/usr/bin/python3
 import json,os,sys,time
 home=os.environ['CODEX_HOME']
 who=json.load(open(os.path.join(home,'auth.json')))['tokens']['account_id']
@@ -217,8 +217,7 @@ for line in sys.stdin:
   result={'outcome':'reset'}
  else: result={}
  print(json.dumps({'id':r['id'],'result':result}),flush=True)
-"##).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+"##, 0o700).unwrap();
     (dir, home, binary)
 }
 

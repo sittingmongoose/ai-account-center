@@ -1381,10 +1381,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' '{{\"daemon\":{{\"health\":\"running\",\"mode\":\"gateway\"}},\"capacity\":{{\"ios\":{{\"running\":0,\"reserved\":0,\"maxRunning\":2}},\"android\":{{\"running\":0,\"reserved\":0,\"maxRunning\":2}}}},\"workers\":[],\"devices\":[],\"leases\":[]}}'\n",
             args_out.display()
         );
-        std::fs::write(&fake_ssh, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_ssh).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_ssh, perms).unwrap();
+        aac_test_support::write_executable(&fake_ssh, script, 0o755).unwrap();
 
         let raw = read_remote_simlock_gateway_with(&fake_ssh, "ubuntu-vm", "vm")
             .await
@@ -1400,10 +1397,7 @@ mod tests {
         assert!(remote_simlock_command("vm;id").is_err());
 
         let exit90 = temp.path().join("exit90");
-        std::fs::write(&exit90, "#!/bin/sh\nexit 90\n").unwrap();
-        let mut p90 = std::fs::metadata(&exit90).unwrap().permissions();
-        p90.set_mode(0o755);
-        std::fs::set_permissions(&exit90, p90).unwrap();
+        aac_test_support::write_executable(&exit90, "#!/bin/sh\nexit 90\n", 0o755).unwrap();
         let err = read_remote_simlock_gateway_with(&exit90, "ubuntu-vm", "vm")
             .await
             .unwrap_err();
@@ -1413,10 +1407,7 @@ mod tests {
         );
 
         let exit22 = temp.path().join("exit22");
-        std::fs::write(&exit22, "#!/bin/sh\nexit 22\n").unwrap();
-        let mut p22 = std::fs::metadata(&exit22).unwrap().permissions();
-        p22.set_mode(0o755);
-        std::fs::set_permissions(&exit22, p22).unwrap();
+        aac_test_support::write_executable(&exit22, "#!/bin/sh\nexit 22\n", 0o755).unwrap();
         let err22 = read_remote_simlock_gateway_with(&exit22, "ubuntu-vm", "vm")
             .await
             .unwrap_err();
@@ -1509,14 +1500,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let marker = temp.path().join("ran");
         let fake_smi = temp.path().join("fake-nvidia-smi");
-        std::fs::write(
+        aac_test_support::write_executable(
             &fake_smi,
             format!("#!/bin/sh\ntouch '{}'\nprintf '37\\n'\n", marker.display()),
+            0o755,
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&fake_smi).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_smi, perms).unwrap();
 
         let missing_dev = temp.path().join("no-nvidiactl");
         let absent = local_gpu_util_with(&fake_smi, &[missing_dev.as_path()]).await;
@@ -1539,17 +1528,15 @@ mod tests {
 
         let spawned = dir.join("spawned");
         let program = dir.join("fake-nvidia-smi");
-        std::fs::write(
+        aac_test_support::write_executable(
             &program,
             format!(
                 "#!/bin/sh\nprintf 'x\\n' >> '{}'\n{answer}\n",
                 spawned.display()
             ),
+            0o755,
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&program).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&program, perms).unwrap();
         (program, spawned)
     }
 

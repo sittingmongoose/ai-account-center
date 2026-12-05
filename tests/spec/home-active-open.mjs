@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import writeExecutable from '../support/write-executable.cjs';
 
 const launcher = process.env.AAC_M6_TARGET_CLI;
 assert(launcher && path.isAbsolute(launcher), 'set AAC_M6_TARGET_CLI to a native build');
@@ -113,10 +114,10 @@ try {
   });
   await writeFile(path.join(root, 'fixture-key'), 'test identity', { mode: 0o600 });
   await writeFile(path.join(root, 'fixture-known-hosts'), 'test pin', { mode: 0o600 });
-  await writeFile(
+  writeExecutable(
     path.join(root, 'ssh'),
     '#!/bin/sh\nif [ "$1" = "-G" ]; then exit 0; fi\nsleep 4\nexit 0\n',
-    { mode: 0o700 }
+    0o700
   );
   await registry('Before');
   const socket = createServer().listen(0, '127.0.0.1');

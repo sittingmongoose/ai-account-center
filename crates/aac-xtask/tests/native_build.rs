@@ -82,11 +82,11 @@ fn dashboard_command(root: &Path, mode: Option<&str>, assets: bool) -> std::proc
     fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("workspace");
     fs::write(root.join("config/tables/providers.json"), "[]").expect("workspace marker");
     let cargo = tools.join("cargo");
-    fs::write(
+    aac_test_support::write_executable(
         &cargo,
         "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$CARGO_PROFILE_RELEASE_LTO/$CARGO_PROFILE_RELEASE_CODEGEN_UNITS\" \"$CARGO_TARGET_DIR\" > cargo.log\n",
-    ).expect("fake cargo");
-    build::mode(&cargo, 0o755).expect("executable fixture");
+        0o755,
+    ).expect("fake Cargo");
     if assets {
         let release = target.join("release");
         fs::create_dir_all(&release).expect("release");

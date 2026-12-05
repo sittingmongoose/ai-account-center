@@ -155,8 +155,7 @@ mod tests {
         let directory = home.path().join(".cache/ai-account-center/bin");
         fs::create_dir_all(&directory).expect("scanner cache");
         let scanner = directory.join(format!("aac-usage-scan-{}", &hash[..12]));
-        fs::write(&scanner, body).expect("scanner fixture");
-        fs::set_permissions(&scanner, fs::Permissions::from_mode(0o700)).expect("executable");
+        aac_test_support::write_executable(&scanner, body, 0o700).expect("scanner fixture");
         let mut child = Command::new(&argv[0])
             .args(&argv[1..])
             .args(["--max-output-bytes", "4096"])
@@ -174,7 +173,8 @@ mod tests {
         let output = child.wait_with_output().expect("fixture read");
         assert!(output.status.success());
         assert_eq!(output.stdout, b"fixture request\n");
-        fs::write(scanner, b"#!/bin/sh\nexit 99\n").expect("mismatched fixture");
+        aac_test_support::write_executable(scanner, b"#!/bin/sh\nexit 99\n", 0o700)
+            .expect("mismatched fixture");
         let status = Command::new(&argv[0])
             .args(&argv[1..])
             .env("HOME", home.path())

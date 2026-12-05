@@ -410,15 +410,11 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let log = dir.path().join("probe.jsonl");
         let ssh = bin.join("ssh");
-        std::fs::write(
-            &ssh,
-            format!(
+        aac_test_support::write_executable(&ssh, format!(
                 "#!/usr/bin/python3\nimport json, sys\nwith open({log:?}, 'a') as f:\n    f.write(json.dumps(sys.argv[1:]) + '\\n')\n",
                 log = log.to_string_lossy()
-            ),
-        )
+            ), 0o755)
         .unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (exe, opts) = capabilities(bin.as_os_str(), Some(Instant::now() + Duration::from_secs(5)), |_| {})
             .expect("probe must succeed");
@@ -439,8 +435,8 @@ mod tests {
 
         let hang_dir = tempfile::tempdir().unwrap();
         let hang_ssh = hang_dir.path().join("ssh");
-        std::fs::write(&hang_ssh, "#!/usr/bin/python3\nimport time\ntime.sleep(30)\n").unwrap();
-        std::fs::set_permissions(&hang_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        aac_test_support::write_executable(&hang_ssh, "#!/usr/bin/python3\nimport time\ntime.sleep(30)\n", 0o755)
+            .unwrap();
         let start = Instant::now();
         let err = capabilities(
             hang_dir.path().as_os_str(),
@@ -473,15 +469,15 @@ mod tests {
         let d1 = tempfile::tempdir().unwrap();
         let pid1 = d1.path().join("child.pid");
         let ssh1 = d1.path().join("ssh");
-        std::fs::write(
+        aac_test_support::write_executable(
             &ssh1,
             format!(
                 "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\n/bin/sleep 8\n",
                 pid1.display()
             ),
+            0o755,
         )
         .unwrap();
-        std::fs::set_permissions(&ssh1, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path1 = std::env::join_paths([d1.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let start1 = Instant::now();
         let err1 = capabilities(
@@ -501,15 +497,15 @@ mod tests {
         let d2 = tempfile::tempdir().unwrap();
         let pid2 = d2.path().join("child.pid");
         let ssh2 = d2.path().join("ssh");
-        std::fs::write(
+        aac_test_support::write_executable(
             &ssh2,
             format!(
                 "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\nexit 1\n",
                 pid2.display()
             ),
+            0o755,
         )
         .unwrap();
-        std::fs::set_permissions(&ssh2, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path2 = std::env::join_paths([d2.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let start2 = Instant::now();
         let err2 = capabilities(

@@ -618,8 +618,7 @@ fn container_package_requires_the_current_local_scanner() {
 
     let answer = json!({"name":"aac-usage-scan","target":target,"version":"0.1.0","protocol":7});
     let script = format!("#!/bin/sh\nprintf '%s\\n' '{answer}'\n");
-    fs::write(scanner.join(&binary), &script).expect("scanner");
-    build::mode(&scanner.join(&binary), 0o755).expect("executable");
+    aac_test_support::write_executable(scanner.join(&binary), &script, 0o755).expect("scanner");
     let mut manifest = json!({
         "name": "aac-usage-scan",
         "version": "0.1.0",

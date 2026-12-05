@@ -101,9 +101,7 @@ fn install(source: &std::path::Path, path: &std::path::Path) {
 }
 
 fn client(path: &std::path::Path, body: &str) {
-    let staging = path.with_extension("staging");
-    std::fs::write(&staging, body).unwrap();
-    install(&staging, path);
+    aac_test_support::write_executable(path, body, 0o700).unwrap();
 }
 
 fn fixture_policy(root: &std::path::Path, bin: &std::path::Path) -> SshPolicy {

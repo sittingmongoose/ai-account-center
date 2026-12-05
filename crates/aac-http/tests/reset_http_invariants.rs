@@ -147,8 +147,7 @@ impl ResetServer {
 
         if let Some(script) = fake_codex_script {
             let codex_bin = bin_dir.join("codex");
-            fs::write(&codex_bin, script).unwrap();
-            fs::set_permissions(&codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            aac_test_support::write_executable(&codex_bin, script, 0o755).unwrap();
         }
         setup_before_boot(&ccs);
 
@@ -2202,8 +2201,7 @@ elif action == 'send':
         |ccs| {
             let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
             let ssh_bin = bin_dir.join("ssh");
-            fs::write(&ssh_bin, &fake_ssh).unwrap();
-            fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            aac_test_support::write_executable(&ssh_bin, &fake_ssh, 0o755).unwrap();
 
             let profile =
                 json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
@@ -2566,8 +2564,7 @@ elif action == 'send':
         |ccs| {
             let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
             let ssh_bin = bin_dir.join("ssh");
-            fs::write(&ssh_bin, &fake_ssh).unwrap();
-            fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            aac_test_support::write_executable(&ssh_bin, &fake_ssh, 0o755).unwrap();
             let profile =
                 json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
             write_private(
@@ -3264,12 +3261,12 @@ for line in sys.stdin:
         let consume_log = work_root.join("off-consume.log");
         fs::write(&mode_file, "ok").unwrap();
         let fake_codex_bin = vm_bin.join("codex");
-        fs::write(
+        aac_test_support::write_executable(
             &fake_codex_bin,
             make_fake_codex(&mode_file, &consume_log, account_id, email),
+            0o755,
         )
         .unwrap();
-        fs::set_permissions(&fake_codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -3359,8 +3356,7 @@ sys.stdout.buffer.write(b''.join(chunks))
             |ccs| {
                 let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
                 let ssh_bin = bin_dir.join("ssh");
-                fs::write(&ssh_bin, &fake_ssh).unwrap();
-                fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+                aac_test_support::write_executable(&ssh_bin, &fake_ssh, 0o755).unwrap();
                 let profile =
                     json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
                 write_private(
@@ -3556,9 +3552,7 @@ async fn step3_offhost_local_registry_lookup_failure_settles_not_sent_without_ss
     let consume_log = work_root.join("consume.log");
     fs::write(&mode_file, "ok").unwrap();
     let fake_codex_bin = vm_bin.join("codex");
-    fs::write(
-        &fake_codex_bin,
-        format!(
+    aac_test_support::write_executable(&fake_codex_bin, format!(
             r#"#!/usr/bin/python3
 import json, os, sys
 home = os.environ['CODEX_HOME']
@@ -3593,10 +3587,8 @@ for line in sys.stdin:
 "#,
             mode = mode_file.to_string_lossy(),
             consume = consume_log.to_string_lossy(),
-        ),
-    )
+        ), 0o755)
     .unwrap();
-    fs::set_permissions(&fake_codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
     let armed_fault: Arc<Mutex<Option<(PathBuf, LookupFault)>>> = Arc::new(Mutex::new(None));
     let ssh_send_count = Arc::new(AtomicUsize::new(0));
@@ -3751,8 +3743,7 @@ sys.stdout.buffer.write(b''.join(chunks))
         move |ccs| {
             let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
             let ssh_bin = bin_dir.join("ssh");
-            fs::write(&ssh_bin, &fake_ssh).unwrap();
-            fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            aac_test_support::write_executable(&ssh_bin, &fake_ssh, 0o755).unwrap();
             write_private(&ccs.join("codex-profiles.yaml"), &healthy_registry_boot);
             write_private(&ccs.join("logins-step3.json"), &healthy_switch_boot);
         },

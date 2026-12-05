@@ -2699,19 +2699,15 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     let xdg_record = home.join("recorded-xdg.txt");
     let xdg_mode_record = home.join("recorded-xdg-mode.txt");
     let agy_bin = bin_dir.join("agy");
-    fs::write(
-        &agy_bin,
-        format!(
+    aac_test_support::write_executable(&agy_bin, format!(
             "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nprintf '%s' \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" > \"{}\"\nprintf '%s' \"${{XDG_RUNTIME_DIR:-}}\" > \"{}\"\nstat -c '%a' \"${{XDG_RUNTIME_DIR:-/nonexistent}}\" > \"{}\" 2>/dev/null || true\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\nbus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\nif [ -e \"$bus_path\" ]; then exit 97; fi\ncase \"${{XDG_RUNTIME_DIR:-}}\" in \"$HOME/\"*) ;; *) exit 96 ;; esac\nif [ ! -d \"$XDG_RUNTIME_DIR\" ]; then exit 96; fi\ncat \"{}\"\nexit 0\n",
             record_file.display(),
             dbus_record.display(),
             xdg_record.display(),
             xdg_mode_record.display(),
             ok_out.display()
-        ),
-    )
+        ), 0o700)
     .unwrap();
-    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
 
     let token_bytes = br#"{"auth_method":"consumer","token":{"access_token":"fixture-access","refresh_token":"fixture-refresh","token_type":"Bearer","expiry":"2026-12-03T10:00:00Z"}}"#;
     let out_tmp_rt = run_agy_usage_with_runtime_dir(
@@ -2760,15 +2756,15 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
 
     let slow_record = home.join("slow-home.txt");
     let slow_bin = bin_dir.join("agy-slow");
-    fs::write(
+    aac_test_support::write_executable(
         &slow_bin,
         format!(
             "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nexec sleep 30\n",
             slow_record.display()
         ),
+        0o700,
     )
     .unwrap();
-    fs::set_permissions(&slow_bin, fs::Permissions::from_mode(0o700)).unwrap();
     let start = std::time::Instant::now();
     let timeout_out =
         run_agy_usage_with_runtime_dir(&slow_bin, &home, Some(rt_dir.path()), token_bytes, 250);

@@ -3,6 +3,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import writeExecutable from '../../support/write-executable.cjs';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const posixTest = process.platform === 'win32' ? test.skip : test;
@@ -17,7 +18,8 @@ function withFixture(
   const write = (file: string, body: string, mode = 0o600) => {
     const dest = path.join(dir, file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, body, { mode });
+    if (mode & 0o111) writeExecutable(dest, body, mode);
+    else fs.writeFileSync(dest, body, { mode });
   };
   try {
     const { scripts } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));

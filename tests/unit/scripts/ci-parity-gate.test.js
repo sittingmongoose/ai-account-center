@@ -3,15 +3,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const writeExecutable = require('../../support/write-executable.cjs');
 
 const gate = path.resolve(__dirname, '../../../scripts/ci-parity-gate.sh');
 
 function runGate({ rustDiff = '', baseKnown = true, native = true, host = 'ubuntuserver' } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-gate-fixture-'));
   try {
-    fs.writeFileSync(path.join(directory, 'hostname'),
-      `#!/bin/sh\nprintf "%s\\n" "${host}"\n`, { mode: 0o700 });
-    fs.writeFileSync(path.join(directory, 'git'),
+    writeExecutable(path.join(directory, 'hostname'),
+      `#!/bin/sh\nprintf "%s\\n" "${host}"\n`, 0o700);
+    writeExecutable(path.join(directory, 'git'),
       '#!/bin/sh\n' +
       'printf "%s\\n" "$*" >> "$AAC_GATE_FIXTURE_LOG"\n' +
       'case "$*" in\n' +
@@ -23,15 +24,15 @@ function runGate({ rustDiff = '', baseKnown = true, native = true, host = 'ubunt
       '  "merge-base --is-ancestor origin/tools63 HEAD") exit 0 ;;\n' +
       `  "diff --name-only origin/tools63...HEAD -- crates/ Cargo.toml Cargo.lock") printf "%s" '${rustDiff}'; ;;\n` +
       '  *) exit 0 ;;\n' +
-      'esac\n', { mode: 0o700 });
-    fs.writeFileSync(path.join(directory, 'bun'),
+      'esac\n', 0o700);
+    writeExecutable(path.join(directory, 'bun'),
       '#!/bin/sh\n' +
       'printf "AAC_RUST_PUBLIC_BINARY=%s args:%s\\n" "$AAC_RUST_PUBLIC_BINARY" "$*" >> "$AAC_GATE_FIXTURE_LOG"\n' +
       `printf "%s\\n" "bun $*" >> "$AAC_GATE_FIXTURE_LOG"\n` +
-      'exit 0\n', { mode: 0o700 });
+      'exit 0\n', 0o700);
     let nativePath = path.join(directory, 'aac-http');
     if (native) {
-      fs.writeFileSync(nativePath, '#!/bin/sh\n', { mode: 0o700 });
+      writeExecutable(nativePath, '#!/bin/sh\n', 0o700);
     } else {
       nativePath = path.join(directory, 'missing-native');
     }

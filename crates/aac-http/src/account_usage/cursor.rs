@@ -675,12 +675,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let fake = root.path().join("fake-reader");
-        std::fs::write(
+        aac_test_support::write_executable(
             &fake,
             "#!/bin/sh\nprintf '{\"enabled\":\"%s\"}\\n' \"${AAC_CURSOR_BILLING_ENABLED-unset}\"\n",
+            0o755,
         )
         .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         for (billing, seen) in [(true, "1"), (false, "0")] {
             let answer = execute(
                 root.path(),
@@ -703,15 +703,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
         let fake = root.join("fake-reader");
-        std::fs::write(
-            &fake,
-            "#!/bin/sh\ninput=$(cat)\npasses=$(printf '%s' \"$input\" | sed -n 's/.*\"passes\":\\([0-9]*\\).*/\\1/p')\n\
+        aac_test_support::write_executable(&fake, "#!/bin/sh\ninput=$(cat)\npasses=$(printf '%s' \"$input\" | sed -n 's/.*\"passes\":\\([0-9]*\\).*/\\1/p')\n\
              printf '{\"state\":\"read\",\"rows\":[],\"seen\":%s,\"billingState\":{\"account\":\"0123456789abcdef\",\
              \"checkpoint\":{\"from\":0,\"through\":1,\"hours\":{},\"passes\":%s}}}\\n' \
-             \"${passes:-0}\" \"$(( ${passes:-0} + 1 ))\"\n",
-        )
+             \"${passes:-0}\" \"$(( ${passes:-0} + 1 ))\"\n", 0o755)
         .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let request = Request {
             since_ms: 0,
             until_ms: 1_794_067_200_000,

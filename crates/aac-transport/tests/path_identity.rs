@@ -67,16 +67,14 @@ else
 fi
 "#;
     let trusted_path = verified.join("fixture-agent");
-    std::fs::write(&trusted_path, script).unwrap();
-    std::fs::set_permissions(&trusted_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    aac_test_support::write_executable(&trusted_path, script, 0o700).unwrap();
     let conflict_path = conflicting.join("fixture-agent");
     let conflict = script.replacen(
         "#!/bin/sh\n",
         "#!/bin/sh\nprintf invoked > ../path-was-executed\n",
         1,
     );
-    std::fs::write(&conflict_path, conflict).unwrap();
-    std::fs::set_permissions(&conflict_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    aac_test_support::write_executable(&conflict_path, conflict, 0o700).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
