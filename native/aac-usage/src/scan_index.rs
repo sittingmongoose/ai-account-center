@@ -116,19 +116,29 @@ fn stamp(path: &Path) -> std::io::Result<DirectoryStamp> {
     let observed = SystemTime::now();
     let meta = fsx::metadata(path)?;
     #[cfg(unix)]
-    let value = {
+    let (value, write_time) = {
         use std::os::unix::fs::MetadataExt;
-        format!(
+        let seconds = Duration::from_secs(meta.ctime().unsigned_abs());
+        let epoch = SystemTime::UNIX_EPOCH;
+        let changed = if meta.ctime() >= 0 {
+            epoch.checked_add(seconds)
+        } else {
+            epoch.checked_sub(seconds)
+        }
+        .and_then(|time| time.checked_add(Duration::from_nanos(meta.ctime_nsec() as u64)));
+        let value = format!(
             "{}:{}:{}:{}:{}",
             meta.dev(),
             meta.ino(),
             meta.ctime(),
             meta.ctime_nsec(),
             util::mtime_ns(&meta)
-        )
+        );
+        (value, WriteTime::at_with_change_time(&meta, observed, changed))
     };
     #[cfg(not(unix))]
     let value = format!("{}:{:?}:{}", util::mtime_ns(&meta), meta.created(), meta.len());
+    #[cfg(not(unix))]
     let write_time = WriteTime::at(&meta, observed);
     #[cfg(windows)]
     let (value, write_time) = if write_time == WriteTime::Future {
@@ -431,6 +441,31 @@ mod tests {
     #[test]
     fn a_pending_listing_is_rechecked_when_the_unix_stamp_stays_equal() {
         a_same_stamp_child_is_discovered(1, true);
+    }
+
+    #[test]
+    fn a_child_added_with_an_old_mtime_restored_is_discovered_in_the_same_unix_tick() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        fs::create_dir(path.join("zzz")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3_600);
+        let directory = File::open(path).unwrap();
+        let times = fs::FileTimes::new().set_modified(old);
+        directory.set_times(times).unwrap();
+        let mut index = Index {
+            home: path.into(),
+            ..Index::default()
+        };
+        index.walk(path, Duration::from_secs(5), 20_000);
+
+        let added = path.join("aaa/codex");
+        fs::create_dir_all(&added).unwrap();
+        fs::write(added.join("rollout-test.jsonl"), "{}\n").unwrap();
+        directory.set_times(times).unwrap();
+        index.listings.get_mut(path).unwrap().stamp = stamp(path).unwrap().value;
+
+        index.walk(path, Duration::from_secs(5), 20_000);
+        assert_eq!(index.result().found.get("codex"), Some(&vec![added]));
     }
 
     fn a_same_stamp_child_is_discovered(cap: usize, pending: bool) {

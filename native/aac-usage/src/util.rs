@@ -150,10 +150,14 @@ pub(crate) enum WriteTime {
 
 impl WriteTime {
     pub(crate) fn at(meta: &fs::Metadata, observed: SystemTime) -> Self {
+        Self::at_with_change_time(meta, observed, None)
+    }
+
+    pub(crate) fn at_with_change_time(meta: &fs::Metadata, observed: SystemTime, changed: Option<SystemTime>) -> Self {
         let Ok(written) = meta.modified() else {
             return Self::Recent;
         };
-        match observed.duration_since(written) {
+        match observed.duration_since(changed.map_or(written, |time| written.max(time))) {
             Ok(age) if age > WRITE_TIME_MARGIN => Self::Settled,
             Err(ahead) if ahead.duration() > WRITE_TIME_MARGIN => Self::Future,
             _ => Self::Recent,
