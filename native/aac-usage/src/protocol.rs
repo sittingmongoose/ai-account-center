@@ -5355,6 +5355,40 @@ mod r77_wincodex_tests {
         }
     }
 
+    const UNDER_CAP_REPLY_SHA256: &str = "dafa1d33ed1559e8b598f52dbefd600412401e323416fcb8352ffbe745d28d2b";
+    const OVER_CAP_REPLY_SHA256: &str = "d3c8b6fee04c57ee86497b1195f5ec3529f458c46e0f4b946b53ed00317b08c6";
+
+    fn reply_sha256(bytes: &[u8]) -> String {
+        let text = std::str::from_utf8(bytes).expect("reply text");
+        let reader = format!("\"reader\":{}", version_json());
+        assert_eq!(text.matches(&reader).count(), 1, "the reply names its reader once");
+        util::sha256_hex(text.replace(&reader, "\"reader\":{}").as_bytes())
+    }
+
+    #[test]
+    fn r77_codexscan_a_packed_reply_rebuilds_saved_prints_only_over_the_cap() {
+        let inventory = Inventory::quiet(50, 5);
+        let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
+
+        let before = crate::prior::saved_print_rebuilds();
+        let under = inventory.answer(true).bounded_bytes(uncapped.len());
+        let under_rebuilds = crate::prior::saved_print_rebuilds() - before;
+
+        let before = crate::prior::saved_print_rebuilds();
+        let over = inventory.answer(true).bounded_bytes(uncapped.len() - 1);
+        let over_rebuilds = crate::prior::saved_print_rebuilds() - before;
+
+        assert_eq!(under, uncapped, "a reply under the cap is the uncapped reply");
+        assert!(over.len() < uncapped.len());
+        assert_eq!(
+            [reply_sha256(&under).as_str(), reply_sha256(&over).as_str()],
+            [UNDER_CAP_REPLY_SHA256, OVER_CAP_REPLY_SHA256],
+            "the under-cap and over-cap replies keep the bytes release 77 stack 10 sent"
+        );
+        assert_eq!(over_rebuilds, 50, "an over-cap reply rebuilds each confirmed print once");
+        assert_eq!(under_rebuilds, 0, "a reply under the cap rebuilds no saved print");
+    }
+
     #[test]
     fn r77_wincodex_a_reply_under_the_cap_keeps_every_full_print() {
         let inventory = Inventory::quiet(50, 5);

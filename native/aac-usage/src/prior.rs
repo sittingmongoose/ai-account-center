@@ -18,6 +18,15 @@ const NO_APPEND_BLOCK: u16 = u16::MAX;
 const MAX_APPEND_BLOCK: usize = (u16::MAX as usize) - 1;
 const APPEND_BLOCK_CAP: usize = u16::MAX as usize;
 
+std::thread_local! {
+    static SAVED_PRINT_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[doc(hidden)]
+pub fn saved_print_rebuilds() -> u64 {
+    SAVED_PRINT_REBUILDS.with(std::cell::Cell::get)
+}
+
 const FLAG_HAS_SIZE: u32 = 1 << 0;
 const FLAG_HAS_MTIME: u32 = 1 << 1;
 const FLAG_HAS_NEWEST_USAGE_KEY: u32 = 1 << 2;
@@ -1998,6 +2007,7 @@ impl PriorKindMap {
     }
 
     pub fn saved_print_json(&self, print: &PriorPrint) -> Value {
+        SAVED_PRINT_REBUILDS.with(|count| count.set(count.get() + 1));
         print.to_json_inner(None, self.append_state_json(print))
     }
 
