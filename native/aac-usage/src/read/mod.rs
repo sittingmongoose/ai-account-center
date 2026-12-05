@@ -49,6 +49,7 @@ pub struct LineBox {
     pub message_from: u64,
     pub through: u64,
     pub restarted: bool,
+    pub(crate) rebound: bool,
     pub line_ended: bool,
     pub claude_checkpoint: Option<String>,
     pub claude_previous: Option<String>,
@@ -1017,7 +1018,16 @@ pub fn read_into(
     flush: Option<Flush>,
     line_box: &mut LineBox,
 ) -> Outcome {
-    let outcome = read_into_inner(collector, kind, path, filekey, parse, flush, line_box);
+    let mut outcome = read_into_inner(collector, kind, path, filekey, parse, flush, line_box);
+    if kind == "codex"
+        && !filekey.is_empty()
+        && !line_box.rebound
+        && matches!(outcome, Outcome::Ok | Outcome::Cut)
+        && !codex::still_holds(path, filekey)
+    {
+        line_box.rebound = true;
+        outcome = Outcome::Unreadable;
+    }
     if matches!(outcome, Outcome::Ok | Outcome::Unreadable)
         && kind == "codex"
         && let Some(cache) = &collector.decoded
@@ -1039,6 +1049,17 @@ fn read_into_inner(
     let Ok(mut file) = fsx::open_regular(path) else {
         return Outcome::Unreadable;
     };
+    if kind == "codex" && !filekey.is_empty() {
+        if !codex::opened_as(&file, path, filekey, collector.deadline()) {
+            line_box.rebound = true;
+            return Outcome::Unreadable;
+        }
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Outcome::Unreadable;
+        }
+        #[cfg(feature = "test-seams")]
+        codex::seam::peeked(path);
+    }
     let plain_codex = codex::is_plain(kind, path);
     let stamp_before = plain_codex.then(|| codex::file_stamp(&file)).flatten();
     let initial_skip = line_box.through;
@@ -1462,10 +1483,11 @@ struct UntilDeadline<R> {
 
 impl<R> UntilDeadline<R> {
     fn over(source: R, collector: &Collector) -> Self {
-        Self {
-            source,
-            deadline: collector.deadline(),
-        }
+        Self::until(source, collector.deadline())
+    }
+
+    fn until(source: R, deadline: Instant) -> Self {
+        Self { source, deadline }
     }
 }
 
@@ -1805,6 +1827,18 @@ struct CodexPass<'a> {
 }
 
 impl<'a> CodexPass<'a> {
+    fn leave_unread(&mut self, collector: &mut Collector, path: &Path, key: &str) -> bool {
+        if !self.known.contains_key(path) || !collector.preserve_codex_prior_without_change_stamp(key) {
+            collector.reopen_file("codex", key);
+        }
+        if collector.expired() {
+            collector.truncated = true;
+            return true;
+        }
+        self.rebound_before_read = true;
+        false
+    }
+
     fn new(paths: &'a [PathBuf]) -> Self {
         CodexPass {
             paths,
@@ -1982,6 +2016,10 @@ fn group_codex_paths(
                 collector.read_failure("codex", util::filekey("codex", path));
             }
             codex::SessionPeek::Unreadable => {
+                if collector.expired() {
+                    collector.truncated = true;
+                    return CodexStep::Expired;
+                }
                 if gone(path) {
                     continue;
                 }
@@ -2073,7 +2111,9 @@ fn rank_codex_groups(
 }
 
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
-    scan_codex_groups_with(collector, paths, parse, flush, &codex::session_id_of, &content_length)
+    let deadline = collector.deadline();
+    let peek = |path: &Path| codex::session_id_until(path, Some(deadline));
+    scan_codex_groups_with(collector, paths, parse, flush, &peek, &content_length)
 }
 
 fn scan_codex_groups_with(
@@ -2139,11 +2179,10 @@ fn scan_codex_work(
                 collector.truncated = true;
                 return true;
             };
-            if codex::session_key_of(path).as_deref() != Some(key.as_str()) {
-                if !pass.known.contains_key(path) || !collector.preserve_codex_prior_without_change_stamp(&key) {
-                    collector.reopen_file("codex", &key);
+            if codex::session_key_until(path, Some(collector.deadline())).as_deref() != Some(key.as_str()) {
+                if pass.leave_unread(collector, path, &key) {
+                    return true;
                 }
-                pass.rebound_before_read = true;
                 break;
             }
             let (from, state) = collector.resume_point("codex", &key);
@@ -2160,6 +2199,13 @@ fn scan_codex_work(
                 0
             };
             let outcome = read_into(collector, "codex", path, &key, parse, flush, &mut line_box);
+            if line_box.rebound {
+                collector.drop_file_rows(&HashSet::from([key.clone()]));
+                if pass.leave_unread(collector, path, &key) {
+                    return true;
+                }
+                break;
+            }
             let from = if line_box.restarted { 0 } else { from };
             let append = if line_box.restarted { 0 } else { append };
             match outcome {
@@ -2246,6 +2292,19 @@ mod tests {
         );
     }
 
+    struct SlowSource {
+        bytes: io::Cursor<Vec<u8>>,
+        reads: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Read for SlowSource {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.reads.set(self.reads.get() + 1);
+            crate::clock::advance(std::time::Duration::from_millis(100));
+            self.bytes.read(buffer)
+        }
+    }
+
     fn archive_behind_a_skippable_frame() -> Vec<u8> {
         const SKIPPED_BYTES: usize = 16 << 20;
         let header = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"late-header\"}}\n";
@@ -2255,6 +2314,36 @@ mod tests {
         archive.resize(archive.len() + SKIPPED_BYTES, 0);
         archive.extend_from_slice(&zstd::bulk::compress(header, 1).expect("compress the header"));
         archive
+    }
+
+    #[test]
+    fn r77_astra_an_archive_header_read_stops_at_the_scan_deadline() {
+        let _clock = crate::clock::VirtualClock::install();
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let source = SlowSource {
+            bytes: io::Cursor::new(archive_behind_a_skippable_frame()),
+            reads: reads.clone(),
+        };
+        let deadline = crate::clock::now() + std::time::Duration::from_secs(1);
+        let peek = codex::archive_session_id(source, Some(deadline));
+        assert!(
+            matches!(peek, codex::SessionPeek::Unreadable),
+            "the header behind the skipped frame is not reached inside the budget"
+        );
+        assert!(
+            (1..=11).contains(&reads.get()),
+            "a one second budget reads for one second, not to the header: {} reads",
+            reads.get()
+        );
+
+        let unhurried = SlowSource {
+            bytes: io::Cursor::new(archive_behind_a_skippable_frame()),
+            reads: std::rc::Rc::new(std::cell::Cell::new(0)),
+        };
+        assert!(
+            matches!(codex::archive_session_id(unhurried, None), codex::SessionPeek::Found(id) if id == "late-header"),
+            "the same archive names its session when nothing limits the read"
+        );
     }
 
     #[test]
@@ -3815,7 +3904,7 @@ mod tests {
         };
         let before = stamp(&path);
         assert_eq!(stamp(&path), before, "reading the stamp leaves it in place");
-        assert_eq!(codex::session_key_of(&path), Some(r76_key(1)));
+        assert_eq!(codex::session_key_until(&path, None), Some(r76_key(1)));
         std::thread::sleep(std::time::Duration::from_millis(20));
         let size = std::fs::metadata(&path).expect("rollout").len();
         r76_put(&path, &r76_restore_body(2, 200));
@@ -3825,7 +3914,7 @@ mod tests {
             before,
             "an in-place restore that keeps the length and mtime moves the stamp"
         );
-        assert_eq!(codex::session_key_of(&path), Some(r76_key(2)));
+        assert_eq!(codex::session_key_until(&path, None), Some(r76_key(2)));
         std::thread::sleep(R76_STAMP_SETTLE);
         assert_eq!(codex::settled_change_stamp(&path), Some(stamp(&path)));
     }

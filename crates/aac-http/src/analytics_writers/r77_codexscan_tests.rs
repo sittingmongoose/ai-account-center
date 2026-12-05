@@ -945,3 +945,26 @@ fn r77_astra_a_rollout_replaced_after_its_second_header_read_counts_once() {
     assert!(saved[&file_key(0x9999_0002)]["pathKey"].is_string());
     assert!(grouped.exists());
 }
+
+#[test]
+fn r77_astra_a_rollout_rewritten_while_its_body_is_read_counts_once() {
+    let mut lab = Lab::new();
+    let replaced = day_rollout(&lab, "17-00-00", 0x9999_0011);
+    std::fs::write(&replaced, rollout_body(0x9999_0011, THIRD_HOUR, 70)).expect("first session");
+    let grouped = replaced.clone();
+    aac_usage::read::codex::seam::after_next_peek(&replaced, move || {
+        let second_read = grouped.clone();
+        aac_usage::read::codex::seam::after_next_peek(&grouped, move || {
+            let rewritten = second_read.clone();
+            aac_usage::read::codex::seam::after_next_peek(&second_read, move || {
+                std::fs::write(&rewritten, rollout_body(0x9999_0012, SECOND_HOUR, 200))
+                    .expect("rewrite once the body is open");
+            });
+        });
+    });
+    let last = four_complete_passes(&mut lab, at("2026-12-04T00:00:00.000Z"), [100, 200, 0, 50]);
+    let saved = lab.prints(last);
+    assert!(saved.get(&file_key(0x9999_0011)).is_none());
+    assert!(rebound_keys(&saved).is_empty());
+    assert!(saved[&file_key(0x9999_0012)]["pathKey"].is_string());
+}

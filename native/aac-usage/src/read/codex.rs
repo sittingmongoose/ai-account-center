@@ -100,7 +100,11 @@ fn header_id<R: Read>(reader: R) -> SessionPeek {
 }
 
 pub fn session_id_of(path: &Path) -> SessionPeek {
-    let peek = peek_session_header(path);
+    session_id_until(path, None)
+}
+
+pub fn session_id_until(path: &Path, deadline: Option<Instant>) -> SessionPeek {
+    let peek = peek_session_header(path, deadline);
     #[cfg(feature = "test-seams")]
     seam::peeked(path);
     peek
@@ -122,7 +126,7 @@ pub mod seam {
             .push((path.to_path_buf(), Box::new(action)));
     }
 
-    pub(super) fn peeked(path: &Path) {
+    pub(in crate::read) fn peeked(path: &Path) {
         let due = {
             let mut waiting = AFTER_PEEK.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(index) = waiting.iter().position(|(at, _)| at.file_name() == path.file_name()) else {
@@ -134,18 +138,40 @@ pub mod seam {
     }
 }
 
-fn peek_session_header(path: &Path) -> SessionPeek {
-    let Ok(file) = fsx::open_regular(path) else {
-        return SessionPeek::Unreadable;
-    };
+fn peek_session_header(path: &Path, deadline: Option<Instant>) -> SessionPeek {
+    match fsx::open_regular(path) {
+        Ok(file) => opened_session_id(&file, path, deadline),
+        Err(_) => SessionPeek::Unreadable,
+    }
+}
+
+pub(super) fn opened_session_id(file: &File, path: &Path, deadline: Option<Instant>) -> SessionPeek {
     if path_text(path).ends_with(".jsonl.zst") {
-        let Ok(decoder) = zstd::stream::read::Decoder::new(file) else {
-            return SessionPeek::Unreadable;
-        };
-        header_id(decoder)
+        archive_session_id(file, deadline)
     } else {
         header_id(file)
     }
+}
+
+pub(super) fn archive_session_id<R: Read>(source: R, deadline: Option<Instant>) -> SessionPeek {
+    fn decoded<R: Read>(source: R) -> SessionPeek {
+        zstd::stream::read::Decoder::new(source).map_or(SessionPeek::Unreadable, header_id)
+    }
+    match deadline {
+        Some(deadline) => decoded(super::UntilDeadline::until(source, deadline)),
+        None => decoded(source),
+    }
+}
+
+const HEADER_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(super) fn opened_as(file: &File, path: &Path, key: &str, deadline: Instant) -> bool {
+    matches!(opened_session_id(file, path, Some(deadline)), SessionPeek::Found(id) if file_key_for(&id) == key)
+}
+
+pub(super) fn still_holds(path: &Path, key: &str) -> bool {
+    let until = crate::clock::now() + HEADER_RECHECK;
+    matches!(peek_session_header(path, Some(until)), SessionPeek::Found(id) if file_key_for(&id) == key)
 }
 
 pub(crate) fn is_plain(kind: &str, path: &Path) -> bool {
@@ -182,8 +208,8 @@ pub(crate) fn settled_change_stamp(path: &Path) -> Option<i128> {
     (now_unix_ns()?.saturating_sub(stamp) >= BIND_SETTLE_NS).then_some(stamp)
 }
 
-pub(crate) fn session_key_of(path: &Path) -> Option<String> {
-    match session_id_of(path) {
+pub(crate) fn session_key_until(path: &Path, deadline: Option<Instant>) -> Option<String> {
+    match session_id_until(path, deadline) {
         SessionPeek::Found(id) => Some(file_key_for(&id)),
         SessionPeek::NoHeader | SessionPeek::Unreadable => None,
     }
