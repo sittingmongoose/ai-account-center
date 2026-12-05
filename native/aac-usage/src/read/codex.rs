@@ -259,7 +259,7 @@ pub(super) fn dual_prefix_hasher(
     let mut boundary = 0;
     let mut buffer = [0; 64 * 1024];
     while offset < end {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return None;
         }
         let chunk = (end - offset).min(buffer.len() as u64) as usize;
@@ -289,7 +289,7 @@ fn verify_v1_and_upgrade(
     let mut boundary = 0;
     let mut buffer = [0; 64 * 1024];
     while offset < end {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return None;
         }
         let chunk = (end - offset).min(buffer.len() as u64) as usize;
@@ -454,7 +454,7 @@ fn tail_digest(file: &mut File, start: u64, len: u64, deadline: Instant) -> Opti
     let mut left = len;
     let mut buffer = [0; 64 * 1024];
     while left > 0 {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return None;
         }
         let chunk = left.min(buffer.len() as u64) as usize;

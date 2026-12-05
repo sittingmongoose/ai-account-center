@@ -1462,7 +1462,7 @@ pub fn deps_print(kind: &str, copies: &[PathBuf], deadline: Instant) -> Option<S
     sorted.sort_by_key(|p| path_text(p));
     let mut lines: Vec<String> = Vec::with_capacity(sorted.len());
     for path in sorted {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return None;
         }
         let print = util::fingerprint(path);
@@ -1877,7 +1877,7 @@ fn saved_copy_unwalked(collector: &Collector, filekey: &str, members: &[PathBuf]
 }
 
 fn phase_deadline(deadline: Instant) -> Instant {
-    let now = Instant::now();
+    let now = crate::clock::now();
     now + deadline.saturating_duration_since(now) / 2
 }
 
@@ -1895,7 +1895,7 @@ fn group_codex_paths(
             collector.truncated = true;
             return CodexStep::Expired;
         }
-        if peeked && Instant::now() >= pause_at {
+        if peeked && crate::clock::now() >= pause_at {
             return CodexStep::Paused;
         }
         let path = &paths[pass.next_path];
@@ -1976,7 +1976,7 @@ fn rank_codex_groups(
             step = CodexStep::Expired;
             break;
         }
-        if !work.is_empty() && Instant::now() >= pause_at {
+        if !work.is_empty() && crate::clock::now() >= pause_at {
             pass.order.push_front(filekey);
             step = CodexStep::Paused;
             break;
@@ -2205,12 +2205,13 @@ mod tests {
     }
 
     fn slow_length(_: &Path) -> Option<u64> {
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        crate::clock::advance(std::time::Duration::from_millis(40));
         Some(1)
     }
 
     #[test]
     fn r75_expired_ranking_keeps_the_groups_it_ranked() {
+        let _clock = crate::clock::VirtualClock::install();
         let (_dir, order, groups) = ranking_fixture(8);
         let total = order.len();
         let mut collector = Collector::with_prior(0, 0.11, PriorState::default());
@@ -2226,6 +2227,7 @@ mod tests {
 
     #[test]
     fn r76_wincodex_ranking_pauses_at_its_phase_and_resumes() {
+        let _clock = crate::clock::VirtualClock::install();
         let (_dir, order, groups) = ranking_fixture(8);
         let total = order.len();
         let mut collector = Collector::with_prior(0, 30.0, PriorState::default());
@@ -2235,7 +2237,7 @@ mod tests {
         while !pass.finished() {
             rounds += 1;
             assert!(rounds <= total, "ranking made no progress between phases");
-            let pause_at = Instant::now() + std::time::Duration::from_millis(50);
+            let pause_at = crate::clock::now() + std::time::Duration::from_millis(50);
             let (work, step) = rank_codex_groups(&mut collector, &mut pass, &slow_length, pause_at);
             assert!(!work.is_empty(), "round {rounds} ranked nothing");
             assert_ne!(step, CodexStep::Expired);
@@ -2390,6 +2392,7 @@ mod tests {
         archive_found: bool,
     ) -> R76Pass {
         std::thread::sleep(R76_STAMP_SETTLE);
+        let _clock = crate::clock::VirtualClock::install();
         let peeks = std::cell::Cell::new(0usize);
         let lengths = std::cell::Cell::new(0usize);
         let slow_peeks = server.slow_peeks.clone();
@@ -2400,12 +2403,12 @@ mod tests {
                 hook(path);
             }
             let pause = slow_peeks.get(path).copied().unwrap_or(peek_ms);
-            std::thread::sleep(std::time::Duration::from_millis(pause));
+            crate::clock::advance(std::time::Duration::from_millis(pause));
             codex::session_id_of(path)
         };
         let length = |path: &Path| {
             lengths.set(lengths.get() + 1);
-            std::thread::sleep(std::time::Duration::from_millis(length_ms));
+            crate::clock::advance(std::time::Duration::from_millis(length_ms));
             content_length(path)
         };
         let mut store = json!({"settledSlot": R76_NOW_MS / R76_SLOT_MS, "settledBefore": {}});

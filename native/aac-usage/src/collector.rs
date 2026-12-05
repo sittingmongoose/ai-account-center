@@ -318,7 +318,7 @@ impl Collector {
         let settled_slot = prior.settled_slot.unwrap_or(now_ms as u64 / SETTLED_CHECK_MS);
         Collector {
             min_date_ms,
-            deadline: Instant::now() + std::time::Duration::from_secs_f64(budget_seconds.max(0.0)),
+            deadline: crate::clock::now() + std::time::Duration::from_secs_f64(budget_seconds.max(0.0)),
             budget: budget_seconds,
             now_ms,
             prior,
@@ -386,7 +386,7 @@ impl Collector {
     }
 
     pub fn expired(&self) -> bool {
-        self.lines_left == Some(0) || Instant::now() >= self.deadline
+        self.lines_left == Some(0) || crate::clock::now() >= self.deadline
     }
 
     pub fn count_line(&mut self) {
@@ -1540,7 +1540,7 @@ impl Collector {
     fn probe_wait(&self) -> std::time::Duration {
         std::time::Duration::from_secs(2).min(
             self.deadline()
-                .saturating_duration_since(Instant::now())
+                .saturating_duration_since(crate::clock::now())
                 .max(std::time::Duration::from_millis(100)),
         )
     }
