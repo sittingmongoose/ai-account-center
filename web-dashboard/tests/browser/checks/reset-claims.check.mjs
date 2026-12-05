@@ -595,10 +595,14 @@ export const tests = {
 			await t.equal('Z.ai opens the coding-plan usage page', await link.getAttribute('href', { timeout: 10000 }),
 				'https://z.ai/manage-apikey/coding-plan/personal/usage');
 			await t.equal('Z.ai opens in a new tab', await link.getAttribute('target', { timeout: 10000 }), '_blank');
-			await t.check('Z.ai has the filled dashboard button style', await link.evaluate((a) => {
+			const button = await link.evaluate((a) => {
 				const style = getComputedStyle(a);
-				return a.matches('.btn.primary') && style.display === 'inline-flex' && style.backgroundColor !== 'rgba(0, 0, 0, 0)';
-			}, null, { timeout: 10000 }));
+				return { primary: a.matches('.btn.sm.primary'), display: style.display, fill: style.backgroundColor,
+					height: a.getBoundingClientRect().height };
+			}, null, { timeout: 10000 });
+			await t.check('Z.ai has the filled dashboard button style',
+				button.primary && ['flex', 'inline-flex'].includes(button.display) &&
+					button.fill !== 'rgba(0, 0, 0, 0)' && button.height >= 28, JSON.stringify(button));
 			await t.check('live: no Use reset for Z.ai', await t.page.evaluate(() => !document.querySelector('.details [data-probe="reset-use"]')));
 		});
 		await t.step('cached', async () => {
