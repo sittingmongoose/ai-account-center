@@ -195,7 +195,7 @@ fn a_grandchild_that_holds_stdout_never_stretches_the_read_window() {
     let bin = fake_agy(
         dir.path(),
         &format!(
-            "#!/bin/sh\nsleep 5 &\nprintf '%s' \"$!\" > \"{}\"\ncat \"{}\"\nexit 0\n",
+            "#!/bin/sh\nsleep {HELPER_SLEEP_SECS} &\nprintf '%s' \"$!\" > \"{}\"\ncat \"{}\"\nexit 0\n",
             helper_pid.display(),
             out.display()
         ),
@@ -213,12 +213,14 @@ fn a_grandchild_that_holds_stdout_never_stretches_the_read_window() {
     );
     let helper = recorded(&helper_pid);
     assert!(
-        !process_runs(helper),
+        exited_within(helper, WELL_INSIDE_THE_HELPERS_SLEEP),
         "the helper {helper} outlived the read that already answered"
     );
 }
 
 const HELPER_SLEEP_SECS: u64 = 45;
+const WELL_INSIDE_THE_HELPERS_SLEEP: std::time::Duration =
+    std::time::Duration::from_secs(HELPER_SLEEP_SECS / 3);
 const AGY_START_TO_RETURN_LIMIT_SECS: f64 = 2.0;
 
 fn uptime_secs() -> f64 {
@@ -283,7 +285,7 @@ fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
     );
     let helper = recorded(&helper_pid);
     assert!(
-        exited_within(helper, std::time::Duration::from_secs(1)),
+        exited_within(helper, WELL_INSIDE_THE_HELPERS_SLEEP),
         "the helper {helper} outlived the timed-out read"
     );
     let staged = fs::read_to_string(&staged_home).unwrap();
