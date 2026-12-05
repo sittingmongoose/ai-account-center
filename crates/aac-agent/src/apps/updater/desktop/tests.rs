@@ -1903,7 +1903,7 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
         .join("system/usr/lib/claude-desktop/claude-desktop");
     let bin = root.path().join("bin");
     std::fs::create_dir(&bin).expect("fixture bin");
-    aac_test_support::write_executable(&bin.join("systemd-run"), b"#!/bin/sh\nexit 1\n", 0o755)
+    aac_test_support::write_executable(bin.join("systemd-run"), b"#!/bin/sh\nexit 1\n", 0o755)
         .expect("fixture systemd-run");
     let table = |pid: u32| {
         ProcessTable::new(vec![Process {
@@ -1929,10 +1929,14 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
             tables.push(Ok(table(std::process::id())));
         }
         let mut fake = apt_installs_refuse(APT_LOCK_REFUSED);
-        Arc::get_mut(&mut fake).unwrap().systemd_reopen = Some(reopens);
+        Arc::get_mut(&mut fake)
+            .expect("unshared apt fixture")
+            .systemd_reopen = Some(reopens);
         fake.scans(tables);
         let mut cx = context(root.path(), Platform::Ubuntu, fake.clone());
-        Arc::get_mut(&mut cx.host).unwrap().path = vec![bin.clone()];
+        Arc::get_mut(&mut cx.host)
+            .expect("unshared host fixture")
+            .path = vec![bin.clone()];
         let value = tokio::time::timeout(
             Duration::from_secs(10),
             attempt(updater("claude-desktop").expect("fixture"), &cx),
