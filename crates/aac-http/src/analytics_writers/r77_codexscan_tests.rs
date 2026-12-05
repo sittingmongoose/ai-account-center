@@ -1,0 +1,379 @@
+use super::scan_state::Checkpoint;
+use super::*;
+
+const HOST: &str = "linux";
+const SETTLED_BEFORE: &str = "2026-11-20T00:00:00.000Z";
+const FIRST_HOUR: &str = "2026-12-01T10:00:00.000Z";
+const SECOND_HOUR: &str = "2026-12-02T10:00:00.000Z";
+const THIRD_HOUR: &str = "2026-12-02T15:00:00.000Z";
+const BYSTANDER_HOUR: &str = "2026-12-03T10:00:00.000Z";
+const REPLY_CAP: usize = 64 * 1024 * 1024;
+const MINUTE: i64 = 60_000;
+
+fn at(text: &str) -> i64 {
+    aac_store::contract::parse_iso(text).expect("fixture time") as i64
+}
+
+fn session_id(tag: u32) -> String {
+    format!("{tag:08x}-7777-4777-8777-000000000077")
+}
+
+fn file_key(tag: u32) -> String {
+    aac_usage::read::codex::file_key_for(&session_id(tag))
+}
+
+fn rollout_body(tag: u32, hour: &str, input: u64) -> String {
+    let when = hour.replace(".000Z", "Z");
+    [
+        json!({"type": "session_meta", "payload": {"id": session_id(tag), "originator": "codex_cli_rs", "cli_version": "1"}}),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+        json!({"timestamp": when, "type": "event_msg", "payload": {"type": "token_count",
+            "info": {"total_token_usage": {"input_tokens": input, "output_tokens": 1}}}}),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect()
+}
+
+struct Lab {
+    home: tempfile::TempDir,
+    ccs: tempfile::TempDir,
+    _store: tempfile::TempDir,
+    engine: Arc<aac_store::engine::Engine>,
+    pricing: ResolverPricing,
+    ingestor: Ingestor,
+    rebound: PathBuf,
+}
+
+struct Pass {
+    answer: Value,
+    complete: bool,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let home = tempfile::tempdir().expect("home");
+        let ccs = tempfile::tempdir().expect("ccs home");
+        let store = tempfile::tempdir().expect("store");
+        let day = home.path().join(".codex/sessions/2026/12/01");
+        std::fs::create_dir_all(&day).expect("rollout dir");
+        let rebound = day.join(format!(
+            "rollout-2026-12-01T10-00-00-{}.jsonl",
+            session_id(0xaaaa_aaaa)
+        ));
+        std::fs::write(&rebound, rollout_body(0xaaaa_aaaa, FIRST_HOUR, 100)).expect("first session");
+        let bystander = day.join(format!(
+            "rollout-2026-12-01T11-00-00-{}.jsonl",
+            session_id(0x5555_5555)
+        ));
+        std::fs::write(&bystander, rollout_body(0x5555_5555, BYSTANDER_HOUR, 50))
+            .expect("bystander session");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(store.path().to_str().expect("store path"), None, None)
+                .expect("open store"),
+        );
+        let pricing = ResolverPricing::new(ccs.path());
+        Lab {
+            home,
+            ccs,
+            _store: store,
+            engine,
+            pricing,
+            ingestor: Ingestor::new(),
+            rebound,
+        }
+    }
+
+    fn rebind(&self, tag: u32, hour: &str, input: u64) {
+        std::fs::write(&self.rebound, rollout_body(tag, hour, input)).expect("rebind in place");
+    }
+
+    fn env(&self) -> aac_usage::discover::Env {
+        aac_usage::discover::Env::from([
+            (
+                "HOME".into(),
+                self.home.path().to_string_lossy().into_owned(),
+            ),
+            (
+                "CCS_HOME".into(),
+                self.ccs.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ])
+    }
+
+    fn request(&self, now: i64) -> (String, HashSet<String>) {
+        let kinds = ["codex".to_owned()];
+        let args = scan_request(&kinds, now - 31 * DAY, json!({}), false, None, true);
+        let settled = HashMap::from([("codex".to_owned(), at(SETTLED_BEFORE) as u64)]);
+        let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
+        let requests = checkpoint
+            .requests(&self.engine, HOST, args, &kinds, &settled, now)
+            .expect("requests");
+        let scan_args = checkpoint
+            .args(&self.engine, HOST, &requests, &kinds)
+            .expect("args")
+            .expect("request fits");
+        (scan_args.text.get().to_owned(), scan_args.packed)
+    }
+
+    fn scan(&self, now: i64) -> (HashSet<String>, Vec<u8>) {
+        let (text, packed) = self.request(now);
+        let request = aac_usage::protocol::parse_request(text.as_bytes()).expect("agent request");
+        let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(
+            request,
+            self.home.path(),
+            &self.env(),
+            REPLY_CAP,
+        );
+        (packed, bytes)
+    }
+
+    fn pass(&mut self, now: i64) -> Pass {
+        let (packed, bytes) = self.scan(now);
+        self.merge(now, packed, bytes)
+    }
+
+    fn merge(&mut self, now: i64, packed: HashSet<String>, bytes: Vec<u8>) -> Pass {
+        let answer: Value = serde_json::from_slice(&bytes).expect("answer json");
+        let mut states = Vec::new();
+        let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
+        let (applied, saved) = apply_calls(
+            &mut checkpoint,
+            &self.engine,
+            HOST,
+            (now, now - 31 * DAY),
+            vec![(
+                vec!["codex".to_owned()],
+                Call::Answered {
+                    packed,
+                    answer: Ok(scan_answer::Held::plain(bytes)),
+                },
+            )],
+            &|_| (false, false),
+            &self.pricing,
+            &mut states,
+        )
+        .expect("apply calls");
+        saved.expect("saved option").expect("saved checkpoint");
+        let scanner_owned = HashSet::from(["codex".to_owned()]);
+        let no_local = HashSet::new();
+        let frame = ReportFrame {
+            window_from_ms: now - 31 * DAY,
+            now,
+            local_complete: &no_local,
+            scanner_owned: &scanner_owned,
+        };
+        let mut shaped = Shaped::default();
+        shaped.keep(
+            &self.ingestor,
+            Shaped::build(&frame, &states, vec![0], HashMap::new(), applied.remote),
+        );
+        let (typed, remember) = shaped.finish().expect("shaped live report");
+        let complete = typed[0].complete;
+        let result = ingest_live_reports(&self.engine, &typed).expect("ingest live report");
+        assert!(result.refused.is_empty());
+        self.ingestor.accept(remember, &result);
+        Pass { answer, complete }
+    }
+
+    fn prints(&self, now: i64) -> Map<String, Value> {
+        let (text, _) = self.request(now);
+        let frame: Value = serde_json::from_str(&text).expect("request json");
+        frame["fingerprints"]["codex"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn hour_input(&self, hour: &str) -> u64 {
+        let from = at(hour);
+        aac_store::ops::call(
+            &self.engine,
+            "activityRange",
+            &json!({"fromMs": from, "toMs": from + 3_600_000}).to_string(),
+        )
+        .expect("activity range")["rows"]
+            .as_array()
+            .expect("range rows")
+            .iter()
+            .map(|row| row[5].as_u64().expect("input tokens"))
+            .sum()
+    }
+
+    fn inputs(&self) -> [u64; 4] {
+        [FIRST_HOUR, SECOND_HOUR, THIRD_HOUR, BYSTANDER_HOUR].map(|hour| self.hour_input(hour))
+    }
+}
+
+fn rebound_keys(prints: &Map<String, Value>) -> Vec<String> {
+    let mut keys: Vec<String> = prints
+        .iter()
+        .filter(|(_, print)| print["sessionRebound"] == true)
+        .map(|(key, _)| key.clone())
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn r77_codexscan_a_rebound_rollout_keeps_the_old_session_counted_once() {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    let cold = lab.pass(start);
+    assert!(cold.complete, "the cold read completes");
+    assert_eq!(lab.inputs(), [100, 0, 0, 50]);
+    let (old, new) = (file_key(0xaaaa_aaaa), file_key(0xbbbb_bbbb));
+    let live_print = lab.prints(start)[&old].clone();
+    assert!(live_print["pathKey"].is_string());
+
+    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
+    let rebind = lab.pass(start + 10 * MINUTE);
+    assert!(rebind.complete, "the rebind pass completes");
+    assert_eq!(
+        lab.inputs(),
+        [100, 200, 0, 50],
+        "the old session stays counted once beside the new one"
+    );
+    let saved = lab.prints(start + 10 * MINUTE);
+    assert_eq!(rebound_keys(&saved), [old.clone()]);
+    assert_eq!(saved.len(), 3);
+    for binding in ["pathKey", "changeStamp", "readThrough", "appendState"] {
+        assert!(
+            saved[&old].get(binding).is_none(),
+            "the old session keeps no {binding}"
+        );
+    }
+    for kept in ["size", "mtimeMs", "head", "tail", "fileIdentity", "newestUsageMs"] {
+        assert_eq!(saved[&old][kept], live_print[kept], "{kept}");
+    }
+    assert_eq!(saved[&new]["pathKey"], live_print["pathKey"]);
+
+    let quiet = lab.pass(start + 20 * MINUTE);
+    assert!(quiet.complete, "a quiet follow-up stays complete");
+    assert_eq!(quiet.answer["rows"], json!([]));
+    assert_eq!(quiet.answer["srows"], json!([]));
+    assert_eq!(
+        lab.inputs(),
+        [100, 200, 0, 50],
+        "a quiet scan neither drops nor doubles"
+    );
+    assert_eq!(lab.prints(start + 20 * MINUTE), saved);
+
+    let inside = at("2026-12-31T09:30:00.000Z");
+    assert!(lab.pass(inside).complete);
+    assert_eq!(lab.inputs(), [100, 200, 0, 50]);
+    assert_eq!(
+        rebound_keys(&lab.prints(inside)),
+        [old.clone()],
+        "the old session stays while its usage is inside the scan window"
+    );
+
+    let outside = at("2027-01-01T12:30:00.000Z");
+    let aged = lab.pass(outside);
+    assert!(aged.complete);
+    let after = lab.prints(outside);
+    assert!(
+        !after.contains_key(&old),
+        "the old session's print leaves once its usage has left the scan window"
+    );
+    assert_eq!(after.len(), 2);
+    assert_eq!(
+        lab.inputs(),
+        [100, 200, 0, 50],
+        "the hours that left the window stay in the Store"
+    );
+}
+
+#[test]
+fn r77_codexscan_a_deleted_rollout_still_leaves_the_live_window() {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.inputs(), [100, 0, 0, 50]);
+
+    std::fs::remove_file(&lab.rebound).expect("delete the rollout");
+    let gone = lab.pass(start + 10 * MINUTE);
+    assert!(gone.complete);
+    let saved = lab.prints(start + 10 * MINUTE);
+    assert_eq!(saved.len(), 1, "the deleted rollout's print is removed");
+    assert!(rebound_keys(&saved).is_empty());
+    assert_eq!(
+        lab.inputs(),
+        [0, 0, 0, 50],
+        "a deleted rollout's unsettled hours go, as before"
+    );
+    assert!(lab.pass(start + 20 * MINUTE).complete);
+    assert_eq!(lab.inputs(), [0, 0, 0, 50]);
+}
+
+#[test]
+fn r77_codexscan_a_second_rebind_adds_one_kept_session_and_no_more() {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
+    assert!(lab.pass(start + 10 * MINUTE).complete);
+    lab.rebind(0xcccc_cccc, THIRD_HOUR, 300);
+    assert!(lab.pass(start + 20 * MINUTE).complete);
+    assert_eq!(lab.inputs(), [100, 200, 300, 50]);
+    let mut kept = vec![file_key(0xaaaa_aaaa), file_key(0xbbbb_bbbb)];
+    kept.sort();
+    let saved = lab.prints(start + 20 * MINUTE);
+    assert_eq!(rebound_keys(&saved), kept);
+    assert_eq!(saved.len(), 4);
+
+    for minutes in [30, 40, 50] {
+        let quiet = lab.pass(start + minutes * MINUTE);
+        assert!(quiet.complete);
+        assert_eq!(quiet.answer["rows"], json!([]));
+        assert_eq!(lab.inputs(), [100, 200, 300, 50]);
+        assert_eq!(
+            lab.prints(start + minutes * MINUTE),
+            saved,
+            "the kept sessions neither grow nor change on a quiet scan"
+        );
+    }
+
+    lab.rebind(0xaaaa_aaaa, FIRST_HOUR, 100);
+    assert!(lab.pass(start + 60 * MINUTE).complete);
+    assert_eq!(
+        lab.inputs(),
+        [100, 200, 300, 50],
+        "a session restored to its rollout is read again and counted once"
+    );
+    let mut kept = vec![file_key(0xbbbb_bbbb), file_key(0xcccc_cccc)];
+    kept.sort();
+    let restored = lab.prints(start + 60 * MINUTE);
+    assert_eq!(rebound_keys(&restored), kept);
+    assert_eq!(restored.len(), 4);
+}
+
+#[test]
+fn r77_codexscan_a_release_76_agent_reply_drops_a_kept_session_as_before() {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
+    let rebind = lab.pass(start + 10 * MINUTE);
+    assert!(rebind.complete);
+    assert_eq!(lab.inputs(), [100, 200, 0, 50]);
+    let old = file_key(0xaaaa_aaaa);
+
+    let (packed, bytes) = lab.scan(start + 20 * MINUTE);
+    let mut older_agent: Value = serde_json::from_slice(&bytes).expect("answer json");
+    older_agent["kinds"]["codex"]["fingerprints"]
+        .as_object_mut()
+        .expect("prints")
+        .remove(&old)
+        .expect("the release 77 agent re-emits the kept session");
+    let reply = serde_json::to_vec(&older_agent).expect("reply");
+    let dropped = lab.merge(start + 20 * MINUTE, packed, reply);
+    assert!(dropped.complete);
+    assert_eq!(
+        lab.inputs(),
+        [0, 200, 0, 50],
+        "an agent that never confirms the kept session drops it once, and nothing doubles"
+    );
+    assert!(!lab.prints(start + 20 * MINUTE).contains_key(&old));
+}

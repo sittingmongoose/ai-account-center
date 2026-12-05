@@ -25,6 +25,8 @@ mod local_inventory;
 pub(crate) mod memory_twin;
 mod migration;
 #[cfg(test)]
+mod r77_codexscan_tests;
+#[cfg(test)]
 mod r77_wincodex_tests;
 mod scan_answer;
 mod scan_print;
