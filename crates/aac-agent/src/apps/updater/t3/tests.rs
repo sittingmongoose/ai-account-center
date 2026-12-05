@@ -953,20 +953,113 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     }
 
     let job_id = "0123456789abcdef0123456789abcdef";
-    let mut results = Map::new();
-    for app in aac_providers::app_inventory() {
-        results.insert(app.into(), json!({"status": "current"}));
+    let other = "ffffffffffffffffffffffffffffffff";
+    let journal = |apps: Option<Vec<&str>>, finished: &[&str], running: &[&str], platform: &str| {
+        let results: Map<String, Value> = finished
+            .iter()
+            .map(|app| ((*app).to_owned(), json!({"status": "current"})))
+            .collect();
+        let mut value =
+            json!({"job": job_id, "platform": platform, "running": running, "results": results});
+        if let Some(apps) = apps {
+            value["apps"] = json!(apps);
+        }
+        common::write_private_json(&root.path().join("agent-journal.json"), &value)
+            .expect("journal");
+    };
+    let catalog: Vec<&str> = aac_providers::app_inventory().collect();
+    let dashboard: Vec<&str> = catalog
+        .iter()
+        .copied()
+        .filter(|app| *app != "cursor-cli")
+        .collect();
+    let release_76: Vec<&str> = catalog
+        .iter()
+        .copied()
+        .filter(|app| *app != "grok-build")
+        .collect();
+    assert_eq!(
+        (catalog.len(), dashboard.len(), release_76.len()),
+        (13, 12, 12)
+    );
+
+    journal(Some(dashboard.clone()), &dashboard, &[], "ubuntu");
+    assert!(
+        agent_job_finished(root.path(), job_id),
+        "the release 77 dashboard's twelve apps"
+    );
+    assert!(!agent_job_finished(root.path(), other));
+
+    journal(Some(catalog.clone()), &catalog, &[], "ubuntu");
+    assert!(agent_job_finished(root.path(), job_id), "the whole catalog");
+
+    journal(None, &release_76, &[], "ubuntu");
+    assert!(
+        agent_job_finished(root.path(), job_id),
+        "a release 76 journal at its own twelve"
+    );
+    journal(None, &catalog, &[], "ubuntu");
+    assert!(
+        !agent_job_finished(root.path(), job_id),
+        "a release 76 journal never holds Grok Build"
+    );
+
+    let mut short = dashboard.clone();
+    short.retain(|app| *app != "zcode");
+    for (apps, finished, running, platform, why) in [
+        (
+            Some(dashboard.clone()),
+            short.clone(),
+            vec![],
+            "ubuntu",
+            "one row missing",
+        ),
+        (
+            None,
+            short.clone(),
+            vec![],
+            "ubuntu",
+            "a release 76 journal missing a row",
+        ),
+        (
+            Some(dashboard.clone()),
+            short.clone(),
+            vec!["zcode"],
+            "ubuntu",
+            "still running",
+        ),
+        (
+            Some(dashboard.clone()),
+            dashboard.clone(),
+            vec![],
+            "mac",
+            "another platform",
+        ),
+        (
+            Some(short.clone()),
+            dashboard.clone(),
+            vec![],
+            "ubuntu",
+            "a row outside the list",
+        ),
+        (
+            Some(vec!["zcode", "zcode"]),
+            vec!["zcode"],
+            vec![],
+            "ubuntu",
+            "a repeated app",
+        ),
+        (
+            Some(vec!["zcode", "not-an-app"]),
+            vec!["zcode", "not-an-app"],
+            vec![],
+            "ubuntu",
+            "an unknown app",
+        ),
+    ] {
+        journal(apps, &finished, &running, platform);
+        assert!(!agent_job_finished(root.path(), job_id), "{why}");
     }
-    common::write_private_json(
-        &root.path().join("agent-journal.json"),
-        &json!({"job": job_id, "platform": "ubuntu", "running": [], "results": results}),
-    )
-    .expect("journal");
-    assert!(agent_job_finished(root.path(), job_id));
-    assert!(!agent_job_finished(
-        root.path(),
-        "ffffffffffffffffffffffffffffffff"
-    ));
 }
 
 #[cfg(unix)]
@@ -991,6 +1084,76 @@ fn restart_lock_owner_alive_and_claim_recover_dead_markers() {
     drop(claimed);
     common::write_private_json(&path, &json!({"pid": my_pid})).expect("live");
     assert!(claim_restart_lock(&path, &|p| restart_lock_owner_alive(p, &|_| None)).is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_restart_helper_restarts_t3_after_the_dashboards_twelve_app_agent_job() {
+    let root = tempfile::tempdir().expect("root");
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&state).expect("state");
+    let new_bin = create_runtime(&root.path().join("home"), NEW);
+    let proc = create_fake_proc(
+        root.path(),
+        &[(
+            "4242",
+            Some(&new_bin),
+            &[&new_bin.to_string_lossy(), "serve"],
+            &[],
+        )],
+    );
+    common::write_private_json(&state.join(PENDING_MARKER), &json!({"version": NEW}))
+        .expect("marker");
+    let job = "0123456789abcdef0123456789abcdef";
+    let apps: Vec<&str> = aac_providers::app_inventory()
+        .filter(|app| *app != "cursor-cli")
+        .collect();
+    let results: Map<String, Value> = apps
+        .iter()
+        .map(|app| ((*app).to_owned(), json!({"status": "current"})))
+        .collect();
+    common::write_private_json(
+        &state.join("agent-journal.json"),
+        &json!({"job": job, "platform": "ubuntu", "running": [], "results": results, "apps": apps}),
+    )
+    .expect("journal");
+    let sys = Arc::new(MockSystem::new().on_run(|spec| {
+        if spec.argv.iter().any(|w| w == "--property=MainPID") {
+            return Ok(CommandOutput {
+                stdout: "4242\n".into(),
+            });
+        }
+        Ok(CommandOutput::default())
+    }));
+    let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys.clone());
+    let now = Arc::new(AtomicUsize::new(0));
+    let now_r = Arc::clone(&now);
+    let now_s = Arc::clone(&now);
+    let outcome = deferred_restart_core(
+        &cx,
+        12345,
+        &state,
+        false,
+        Some(job),
+        &proc,
+        |_| Some(false),
+        |_, _| async { Ok(()) },
+        move || now_r.load(Ordering::SeqCst) as u64,
+        move |d| {
+            now_s.fetch_add(d.as_secs() as usize, Ordering::SeqCst);
+            async {}
+        },
+    )
+    .await;
+    assert!(outcome.is_ok(), "the helper gave up");
+    assert!(now.load(Ordering::SeqCst) < 35 * 60);
+    assert!(!state.join(PENDING_MARKER).exists());
+    assert!(
+        sys.runs()
+            .iter()
+            .any(|argv| argv.get(2).is_some_and(|word| word == "restart")),
+        "T3 Code was restarted"
+    );
 }
 
 #[cfg(unix)]
