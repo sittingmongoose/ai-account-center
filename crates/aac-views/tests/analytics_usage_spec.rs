@@ -819,3 +819,55 @@ fn a_source_paging_message_recovery_says_catching_up_in_included_usage() {
     assert!(tip.contains("Catching up on message history."), "{tip}");
     assert!(!ubuntu["text"].as_str().expect("text").contains("Cached"));
 }
+
+#[test]
+fn a_grok_build_source_an_older_scanner_refused_shows_its_state_with_no_sentence() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|v| v.as_str().expect("a probe word").to_owned())
+        .collect();
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let payload = serde_json::json!({
+        "activity": {
+            "sources": [
+                {"host": "ubuntu", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
+                    "detail": "this computer's usage scanner does not read this tool yet",
+                    "lastScanAt": null, "rowCount": 3},
+                {"host": "mac", "tool": "grok", "state": "cached", "detail": null,
+                    "lastScanAt": "2026-12-03T12:16:56.535Z", "rowCount": 5},
+            ],
+            "discovery": {"hosts": {}, "sources": []},
+        }
+    });
+    let included = analytics_usage_included::included_view(&payload, facts.now, &facts.zone, style)
+        .expect("included");
+    let grok = included["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["tool"] == "Grok Build")
+        .expect("Grok Build row");
+    for cell in grok["cells"].as_array().expect("cells") {
+        let tip = cell["tip"].as_str().expect("tip");
+        assert!(!tip.contains("scanner") && !tip.contains("does not read"), "{tip}");
+    }
+    let recorded: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web-dashboard/leptos/fixtures/analytics-included-grok.json"),
+        )
+        .expect("the page's recorded Grok Build row"),
+    )
+    .expect("fixture parses");
+    let page_row = recorded["usage"]["included"]["rows"]
+        .as_array()
+        .expect("recorded rows")
+        .iter()
+        .find(|row| row["tool"] == "Grok Build")
+        .expect("recorded Grok Build row");
+    assert_eq!(grok, page_row, "the page fixture is this composer's answer");
+}

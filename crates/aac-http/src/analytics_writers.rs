@@ -2836,6 +2836,41 @@ mod tests {
         assert_eq!(state("grok")["cause"], "scanner_refused");
         assert_ne!(state("codex")["state"], "unreadable", "{states:?}");
         assert_eq!(states.len(), 2);
+
+        let engine = Arc::new(engine);
+        let pricing = ResolverPricing::new(dir.path());
+        let worker = collect::worker_from_scan(&[], &[], "grok", "mac", now, &pricing);
+        let reports = report::build_activity_reports(&ReportArgs {
+            local: &HashMap::new(),
+            remote: &[json!({"tool": "grok", "host": "mac", "data": worker})],
+            states: &[state("grok")],
+            window_from_ms: now - DAY,
+            now,
+            local_complete: &HashSet::new(),
+            scanner_owned: &["grok".into()].into_iter().collect(),
+        });
+        let receipt = ingest_reports(&engine, &reports).expect("ingest the refusal");
+        assert_eq!(receipt["refused"], json!([]));
+        let activity = crate::analytics_route::compose(
+            engine.clone(),
+            dir.path(),
+            None,
+            &crate::analytics_live::Live::default(),
+            Some("range=7d&tz=UTC"),
+            now,
+        )
+        .expect("native Analytics answer")["activity"]
+            .clone();
+        let grok = activity["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["tool"] == "grok" && source["host"] == "mac")
+            .cloned()
+            .unwrap_or_else(|| panic!("grok source: {}", activity["sources"]));
+        assert_eq!(grok["state"], "unreadable");
+        assert_eq!(grok["cause"], "scanner_refused");
+        assert_eq!(grok["detail"], Value::Null, "no explanatory line: {grok}");
     }
 
     #[test]
@@ -3130,6 +3165,468 @@ mod tests {
             !detail.contains("readable usage included"),
             "no readable-usage claim without published cells: {detail}"
         );
+    }
+
+    fn grok_turn_activity(turn: Value) -> Value {
+        struct Rated;
+        impl Pricing for Rated {
+            fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+                PricingResolution {
+                    rates: Rates {
+                        input: 3.0,
+                        output: 15.0,
+                        cache_creation: 3.75,
+                        cache_read: 0.3,
+                    },
+                    source: "catalog".into(),
+                }
+            }
+        }
+        let dir = tempfile::tempdir().expect("fixture home");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("fixture path"),
+                None,
+                None,
+            )
+            .expect("open activity store"),
+        );
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T12:50:00Z")
+            .expect("clock")
+            .timestamp_millis();
+        let id = "78eef469-7f05-41ae-a0c8-8289db557342";
+        let session = dir.path().join(".grok/agent-host/sessions").join(id);
+        std::fs::create_dir_all(&session).expect("fixture folder");
+        let mut turn = turn;
+        turn["endedAt"] = json!(aac_num::ecma::to_iso_string(now - 2 * 3_600_000).expect("turn date"));
+        std::fs::write(
+            session.join("usage.json"),
+            json!({"sessionId": id, "turns": [turn]}).to_string(),
+        )
+        .expect("fixture usage");
+        let env = aac_usage::discover::Env::from([
+            (
+                "HOME".to_string(),
+                dir.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".to_string(), String::new()),
+        ]);
+        let answer = aac_usage::protocol::scan(
+            &aac_usage::protocol::parse_request(
+                json!({"kinds":["grok"],"minDateMs":now - DAY,"fingerprints":{}})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("scanner request"),
+            dir.path(),
+            &env,
+        );
+        let mut cache = scan_state::Cache::default();
+        let (source, kind_rows, _) = scanned_kind(
+            &answer,
+            "grok",
+            "ubuntu",
+            (now, now - 31 * DAY),
+            (false, false, false),
+            &mut cache,
+        );
+        let worker = collect::worker_from_scan(&kind_rows, &[], "grok", "ubuntu", now, &Rated);
+        let reports = report::build_activity_reports(&ReportArgs {
+            local: &HashMap::new(),
+            remote: &[json!({"tool":"grok", "host":"ubuntu", "data":worker})],
+            states: &[source],
+            window_from_ms: now - DAY,
+            now,
+            local_complete: &HashSet::new(),
+            scanner_owned: &["grok".into()].into_iter().collect(),
+        });
+        let receipt = ingest_reports(&engine, &reports).expect("ingest scanner report");
+        assert_eq!(receipt["refused"], json!([]), "{receipt}");
+        crate::analytics_route::compose(
+            engine.clone(),
+            dir.path(),
+            None,
+            &crate::analytics_live::Live::default(),
+            Some("range=7d&tz=UTC"),
+            now,
+        )
+        .expect("native Analytics answer")["activity"]
+            .clone()
+    }
+
+    fn grok_model_usage(input: u64, read: u64, output: u64, ticks: Option<u64>) -> Value {
+        let mut usage = json!({"inputTokens": input, "outputTokens": output, "cachedReadTokens": read,
+            "cacheCreationTokens": 0, "reasoningTokens": 0, "totalTokens": input + output, "modelCalls": 1});
+        if let Some(ticks) = ticks {
+            usage["costUsdTicks"] = json!(ticks);
+        }
+        usage
+    }
+
+    fn grok_two_model_turn(first: Value, second: Value, ticks: Option<u64>) -> Value {
+        let mut row = json!({"turnId": "t-1", "turnNumber": 1, "primaryModelId": "grok-4.6",
+            "modelUsage": {"grok-4.6": first, "grok-code-fast-1": second}});
+        for key in ["inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "reasoningTokens", "totalTokens"] {
+            row[key] = json!(
+                row["modelUsage"]["grok-4.6"][key].as_u64().unwrap_or(0)
+                    + row["modelUsage"]["grok-code-fast-1"][key].as_u64().unwrap_or(0)
+            );
+        }
+        if let Some(ticks) = ticks {
+            row["costUsdTicks"] = json!(ticks);
+        }
+        row
+    }
+
+    fn grok_cost(activity: &Value) -> f64 {
+        activity["providers"]
+            .as_array()
+            .expect("providers")
+            .iter()
+            .find(|row| row["provider"] == "grok")
+            .unwrap_or_else(|| panic!("grok provider: {activity}"))["totals"]["estimatedCostUsd"]
+            .as_f64()
+            .expect("cost")
+    }
+
+    #[test]
+    fn a_complete_grok_build_turn_stamp_covered_by_one_model_leaves_the_other_at_a_known_zero() {
+        let activity = grok_turn_activity(grok_two_model_turn(
+            grok_model_usage(1_000, 0, 10, Some(100_000_000)),
+            grok_model_usage(300, 100, 20, None),
+            Some(100_000_000),
+        ));
+        let cost = grok_cost(&activity);
+        assert!(
+            (cost - 0.01).abs() < 1e-12,
+            "the stamped turn cost is the Store's cost, with nothing estimated beside it: {cost}"
+        );
+    }
+
+    #[test]
+    fn a_grok_build_turn_stamp_changes_only_the_cost_never_the_models_or_events() {
+        let models = |activity: &Value| -> Vec<(String, u64, u64, u64)> {
+            let mut rows: Vec<(String, u64, u64, u64)> = activity["models"]
+                .as_array()
+                .expect("models")
+                .iter()
+                .map(|row| {
+                    (
+                        row["model"].as_str().expect("model").to_owned(),
+                        row["inputTokens"].as_u64().expect("input"),
+                        row["outputTokens"].as_u64().expect("output"),
+                        row["cacheReadTokens"].as_u64().expect("cache read"),
+                    )
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        let events = |activity: &Value| activity["providers"][0]["usageEvents"].clone();
+        let plain = grok_turn_activity(grok_two_model_turn(
+            grok_model_usage(1_000, 0, 10, None),
+            grok_model_usage(300, 100, 20, None),
+            None,
+        ));
+        let stamped = grok_turn_activity(grok_two_model_turn(
+            grok_model_usage(1_000, 0, 10, None),
+            grok_model_usage(300, 100, 20, None),
+            Some(100_000_000),
+        ));
+        assert_eq!(
+            models(&stamped),
+            vec![
+                ("grok-4.6".to_owned(), 1_000, 10, 0),
+                ("grok-code-fast-1".to_owned(), 200, 20, 100),
+            ],
+            "{stamped}"
+        );
+        assert_eq!(models(&stamped), models(&plain));
+        assert_eq!(events(&stamped), json!(2));
+        assert_eq!(events(&stamped), events(&plain));
+        let cost = grok_cost(&stamped);
+        assert!((cost - 0.01).abs() < 1e-12, "the turn stamp is the cost: {cost}");
+        assert!((grok_cost(&plain) - 0.01).abs() > 1e-6, "without it the rates price the turn");
+    }
+
+    fn grok_scan_pass(engine: &Arc<aac_store::engine::Engine>, home: &Path, at: i64) -> Value {
+        let env = aac_usage::discover::Env::from([
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("PATH".to_string(), String::new()),
+        ]);
+        let cutoff = at - 31 * DAY;
+        let kinds = vec!["grok".to_owned()];
+        let pricing = ResolverPricing::new(home);
+        let owned: HashSet<String> = HashSet::from(["grok".to_owned()]);
+        let none: HashSet<String> = HashSet::new();
+        let mut checkpoint =
+            scan_state::Checkpoint::load(engine, "ubuntu").expect("load checkpoint");
+        let args = scan_request(&kinds, cutoff, json!({}), false, None, true);
+        let settled = activity::settled_before(engine, "ubuntu").unwrap_or_default();
+        let requests = checkpoint
+            .requests(engine, "ubuntu", args, &kinds, &settled, at)
+            .expect("requests");
+        let mut calls = Vec::new();
+        for batch in &requests.batches {
+            let scan_args = checkpoint
+                .args(engine, "ubuntu", &requests, batch)
+                .expect("args")
+                .expect("a request");
+            let request = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
+                .expect("scanner request");
+            let answer = aac_usage::protocol::scan(&request, home, &env);
+            calls.push((
+                batch.clone(),
+                Call::Answered {
+                    packed: scan_args.packed,
+                    answer: Ok(scan_answer::Held::plain(
+                        serde_json::to_vec(&answer).expect("answer bytes"),
+                    )),
+                },
+            ));
+        }
+        let mut states = Vec::new();
+        let (applied, saved) = apply_calls(
+            &mut checkpoint,
+            engine,
+            "ubuntu",
+            (at, cutoff),
+            calls,
+            &|_| (false, false),
+            &pricing,
+            &mut states,
+        )
+        .expect("apply");
+        if let Some(Err(error)) = saved {
+            panic!("checkpoint not saved: {}", error.code);
+        }
+        drop(checkpoint);
+        let frame = ReportFrame {
+            window_from_ms: cutoff,
+            now: at,
+            local_complete: &none,
+            scanner_owned: &owned,
+        };
+        let early = Shaped::computer_sources(&states, 0, &owned);
+        let built = Shaped::build(&frame, &states, early, HashMap::new(), applied.remote);
+        let ingestor = Ingestor::default();
+        let mut shaped = Shaped::default();
+        shaped.keep(&ingestor, built);
+        if let Some((typed, _)) = shaped.finish() {
+            ingest_live_reports(engine, &typed).expect("ingest");
+        }
+        crate::analytics_route::compose(
+            engine.clone(),
+            home,
+            None,
+            &crate::analytics_live::Live::default(),
+            Some("range=7d&tz=UTC"),
+            at,
+        )
+        .expect("native Analytics answer")["activity"]
+            .clone()
+    }
+
+    fn grok_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {
+        let folder = home.join(".grok/agent-host/sessions").join(id);
+        std::fs::create_dir_all(&folder).expect("session folder");
+        std::fs::write(
+            folder.join("usage.json"),
+            json!({"sessionId": id, "turns": turns}).to_string(),
+        )
+        .expect("session usage");
+        folder
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_grok_build_turn_stamp_without_a_model_survives_rescans_saves_and_the_partial_hour_rule() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("fixture home");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("fixture path"),
+                None,
+                None,
+            )
+            .expect("open activity store"),
+        );
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let hour = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        let at = |row: &mut Value, ms: i64, id: &str| {
+            row["turnId"] = json!(id);
+            row["endedAt"] = json!(aac_num::ecma::to_iso_string(ms).expect("turn date"));
+        };
+        let stamped = |ticks: u64| {
+            let mut row = grok_two_model_turn(
+                grok_model_usage(1_000, 0, 10, None),
+                grok_model_usage(300, 100, 20, None),
+                Some(ticks),
+            );
+            at(&mut row, hour, "t-1");
+            row
+        };
+        let single = |id: &str, ms: i64, ticks: u64| {
+            let mut row = grok_two_model_turn(
+                grok_model_usage(50, 0, 5, Some(ticks)),
+                grok_model_usage(0, 0, 0, None),
+                None,
+            );
+            row["modelUsage"]
+                .as_object_mut()
+                .expect("models")
+                .remove("grok-code-fast-1");
+            at(&mut row, ms, id);
+            row
+        };
+        let first = "78eef469-7f05-41ae-a0c8-8289db557342";
+        let other = "9c0d6e1f-2a3b-4c5d-8e9f-0a1b2c3d4e5f";
+        grok_session(dir.path(), first, vec![stamped(100_000_000)]);
+        let locked = grok_session(
+            dir.path(),
+            other,
+            vec![single("t-x", now - 4 * 3_600_000, 50_000_000)],
+        )
+        .join("usage.json");
+        let read = |activity: &Value| {
+            let grok = activity["providers"]
+                .as_array()
+                .expect("providers")
+                .iter()
+                .find(|row| row["provider"] == "grok")
+                .cloned()
+                .unwrap_or_else(|| panic!("grok provider: {activity}"));
+            let mut models: Vec<String> = activity["models"]
+                .as_array()
+                .expect("models")
+                .iter()
+                .map(|row| row["model"].as_str().expect("model").to_owned())
+                .collect();
+            models.sort();
+            (
+                grok["totals"]["estimatedCostUsd"].as_f64().expect("cost"),
+                grok["usageEvents"].as_u64().expect("events"),
+                models,
+            )
+        };
+        let models = vec!["grok-4.6".to_owned(), "grok-code-fast-1".to_owned()];
+        let near = |cost: f64, want: f64| (cost - want).abs() < 1e-9;
+
+        let (cost, events, names) = read(&grok_scan_pass(&engine, dir.path(), now));
+        assert!(near(cost, 0.015), "clean read: {cost}");
+        assert_eq!((events, &names), (3, &models));
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("lock the other session");
+        if std::fs::read(&locked).is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600))
+                .expect("unlock");
+            return;
+        }
+        grok_session(dir.path(), first, vec![stamped(200_000_000)]);
+        let (cost, events, names) = read(&grok_scan_pass(&engine, dir.path(), now + 60_000));
+        assert!(
+            near(cost, 0.015) || near(cost, 0.025),
+            "a cost-only change in a partial read is neither lost nor doubled: {cost}"
+        );
+        assert_eq!((events, &names), (3, &models));
+
+        grok_session(
+            dir.path(),
+            first,
+            vec![stamped(200_000_000), single("t-3", hour + 60_000, 30_000_000)],
+        );
+        let (cost, events, names) = read(&grok_scan_pass(&engine, dir.path(), now + 120_000));
+        assert!(near(cost, 0.028), "a partial hour that grows keeps the stamp once: {cost}");
+        assert_eq!((events, &names), (4, &models));
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600))
+            .expect("unlock the other session");
+        let (cost, events, names) = read(&grok_scan_pass(&engine, dir.path(), now + 180_000));
+        assert!(near(cost, 0.028), "a clean read again: {cost}");
+        assert_eq!((events, &names), (4, &models));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_grok_build_fork_never_doubles_a_shared_turn_while_its_parent_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("fixture home");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("fixture path"),
+                None,
+                None,
+            )
+            .expect("open activity store"),
+        );
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let parent = "78eef469-7f05-41ae-a0c8-8289db557342";
+        let fork = "5b79a1ec-6c7a-4f6a-bd1c-325403eef94a";
+        let turn = |id: &str, at: i64, input: u64, read: u64, output: u64| {
+            let usage = json!({"inputTokens": input, "outputTokens": output, "cachedReadTokens": read,
+                "cacheCreationTokens": 0, "reasoningTokens": 0, "totalTokens": input + output, "modelCalls": 1});
+            let mut row = usage.clone();
+            row["turnId"] = json!(id);
+            row["turnNumber"] = json!(1);
+            row["endedAt"] = json!(aac_num::ecma::to_iso_string(at).expect("turn date"));
+            row["primaryModelId"] = json!("grok-4.6");
+            row["modelUsage"] = json!({ "grok-4.6": usage });
+            row
+        };
+        let session = |id: &str, turns: Vec<Value>| grok_session(dir.path(), id, turns);
+        let shared = turn("t-1", now - 2 * 3_600_000, 1_200, 1_000, 30);
+        let parent_folder = session(parent, vec![shared.clone()]);
+        let fork_folder = session(
+            fork,
+            vec![shared, turn("t-fork", now - 3_600_000, 400, 0, 40)],
+        );
+        std::fs::write(fork_folder.join("grok-fork"), parent).expect("fork mark");
+        let pass = |at: i64| grok_scan_pass(&engine, dir.path(), at);
+        let totals = |activity: &Value| {
+            let grok = activity["providers"]
+                .as_array()
+                .expect("providers")
+                .iter()
+                .find(|row| row["provider"] == "grok")
+                .unwrap_or_else(|| panic!("grok provider: {activity}"));
+            (
+                grok["totals"]["inputTokens"].as_u64(),
+                grok["totals"]["outputTokens"].as_u64(),
+                grok["totals"]["cacheReadTokens"].as_u64(),
+            )
+        };
+        let once = (Some(600), Some(70), Some(1_000));
+        let clean = pass(now);
+        assert_eq!(totals(&clean), once, "a clean read counts each turn once");
+
+        let usage = parent_folder.join("usage.json");
+        std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o000))
+            .expect("lock the parent");
+        if std::fs::read(&usage).is_ok() {
+            std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o600))
+                .expect("unlock");
+            return;
+        }
+        let locked = pass(now + 60_000);
+        std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o600))
+            .expect("unlock the parent");
+        assert_eq!(
+            totals(&locked),
+            once,
+            "an unreadable parent's turn is not counted again through its fork"
+        );
+        let source = locked["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["tool"] == "grok")
+            .cloned()
+            .expect("the Grok Build source");
+        assert_ne!(source["state"], "ok", "the locked read is partial: {source}");
+
+        let again = pass(now + 120_000);
+        assert_eq!(totals(&again), once, "a clean read again counts each turn once");
     }
 
     #[test]

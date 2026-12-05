@@ -3002,6 +3002,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_or_partly_read_grok_build_source_keeps_its_state_and_cause_with_no_sentence() {
+        let grid = grid_from_store(&json!({"sources": [
+            {"host": "ubuntu", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
+                "lastReadAt": "2026-12-04T18:00:00.000Z"},
+            {"host": "mac", "tool": "grok", "state": "partial", "unreadUsage": true,
+                "lastFullReadAt": "2026-12-04T17:00:00.000Z", "lastReadAt": "2026-12-04T18:00:00.000Z"},
+            {"host": "ubuntu", "tool": "cursor", "state": "partial", "unreadUsage": true,
+                "lastFullReadAt": "2026-12-04T17:00:00.000Z", "lastReadAt": "2026-12-04T18:00:00.000Z"},
+        ]}))
+        .expect("grid");
+        assert_eq!(grid[0]["state"], "unreadable");
+        assert_eq!(grid[0]["cause"], "scanner_refused");
+        assert_eq!(grid[0]["detail"], Value::Null, "{}", grid[0]);
+        assert_eq!(grid[1]["state"], "cached");
+        assert_eq!(grid[1]["detail"], Value::Null, "{}", grid[1]);
+        assert!(
+            grid[2]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("usage-shaped record")),
+            "older tools keep their disclosure: {}",
+            grid[2]
+        );
+    }
+
+    #[test]
     fn a_source_read_every_minute_with_unreadable_records_shows_its_last_read() {
         let last_full_read = "2026-11-26T00:00:01.000Z";
         let last_read = "2026-12-03T16:40:48.000Z";

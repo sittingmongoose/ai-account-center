@@ -333,6 +333,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_grok_build_cell_an_older_scanner_refused_opens_no_sentence_on_hover_or_press() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/analytics-included-grok.json"
+        ))
+        .expect("fixtures/analytics-included-grok.json (the composer's recorded Grok Build row)");
+        let view = parse(&text).expect("a version 7 view");
+        let grok = view
+            .usage
+            .included
+            .rows
+            .iter()
+            .find(|row| row.tool == "Grok Build")
+            .expect("the Grok Build row");
+        let refused = grok.cells.iter().find(|cell| cell.id == "ubuntu").expect("the refused cell");
+        assert_eq!(refused.text, "Read, partial");
+        assert_eq!(refused.tone, "cached");
+        for cell in &grok.cells {
+            assert!(
+                !cell.tip.contains("scanner") && !cell.tip.contains("does not read") && !cell.tip.contains("not counted"),
+                "{}: {}",
+                cell.id,
+                cell.tip
+            );
+        }
+    }
+
+    #[test]
     fn ninety_days_sits_between_thirty_days_and_month() {
         let ids: Vec<&str> = RANGES.iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, ["24h", "7d", "30d", "90d", "month", "all"]);

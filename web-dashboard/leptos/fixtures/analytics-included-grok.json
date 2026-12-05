@@ -1,0 +1,1 @@
+{"version":7,"usage":{"included":{"shown":true,"label":"Included usage","line":"","hosts":["UBUNTU","MAC"],"rows":[{"tool":"Grok Build","cells":[{"id":"ubuntu","text":"Read, partial","tone":"cached","tip":"No complete read recorded."},{"id":"mac","text":"Cached","tone":"cached","tip":"Usage from readable logs is included. Last full read."}]}],"foot":""}}}

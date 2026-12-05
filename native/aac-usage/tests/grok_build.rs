@@ -682,3 +682,112 @@ fn counters_that_cannot_make_the_vendor_total_read_partial() {
     assert_eq!(sums(&answer, "grok"), [1000, 100, 0, 0], "observed counters are kept");
     assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let grok = h.join(".grok");
+    let copied = turn(1, "t-1", AT, &[("grok-4.6", counts(1200, 30, 1000, 0))]);
+    let parent = host_session(&grok, PARENT, std::slice::from_ref(&copied));
+    let fork = host_session(
+        &grok,
+        FORK,
+        &[
+            copied.clone(),
+            turn(2, "t-fork", LATER, &[("grok-4.6", counts(400, 40, 0, 0))]),
+        ],
+    );
+    write(&fork.join("grok-fork"), PARENT);
+    let other = host_session(
+        &grok,
+        SIBLING,
+        &[turn(1, "t-other", AT, &[("grok-4.6", counts(5, 1, 0, 0))])],
+    );
+    write(&other.join("grok-fork"), "0f0e0d0c-0b0a-4909-8807-060504030201");
+    let clean = scan(h, &["grok"]);
+    assert_eq!(sums(&clean, "grok"), [605, 71, 1000, 0], "{:?}", rows(&clean, "grok"));
+
+    let usage = parent.join("usage.json");
+    fs::set_permissions(&usage, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&usage).is_ok() {
+        fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
+        return;
+    }
+    let locked = protocol::scan(&ask(&["grok"], Some(&clean)), h, &env(h));
+    let cold = scan(h, &["grok"]);
+    fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
+    for answer in [&locked, &cold] {
+        assert_eq!(
+            sums(answer, "grok")[2],
+            0,
+            "the shared turn is not moved to the fork while its parent exists: {:?}",
+            rows(answer, "grok")
+        );
+        assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
+    }
+    assert_eq!(
+        sums(&cold, "grok"),
+        [5, 1, 0, 0],
+        "another fork group is read as usual: {:?}",
+        rows(&cold, "grok")
+    );
+
+    let readable = scan(h, &["grok"]);
+    assert_eq!(sums(&readable, "grok"), [605, 71, 1000, 0], "{:?}", rows(&readable, "grok"));
+}
+
+fn by_model(answer: &Value) -> std::collections::BTreeMap<String, [u64; 5]> {
+    let mut out = std::collections::BTreeMap::new();
+    for row in rows(answer, "grok") {
+        let tokens: Vec<u64> = ["i", "o", "cr", "cw"].iter().map(|key| row[*key].as_u64().unwrap()).collect();
+        if tokens.iter().all(|count| *count == 0) {
+            continue;
+        }
+        let entry: &mut [u64; 5] = out.entry(row["m"].as_str().unwrap().to_owned()).or_default();
+        for (slot, count) in entry.iter_mut().zip(tokens) {
+            *slot += count;
+        }
+        entry[4] += row["n"].as_u64().unwrap();
+    }
+    out
+}
+
+fn events(answer: &Value) -> u64 {
+    rows(answer, "grok").iter().map(|row| row["n"].as_u64().unwrap()).sum()
+}
+
+#[test]
+fn a_turn_stamp_never_changes_the_turns_model_rows_or_events() {
+    let answer = |ticks: Option<u64>| {
+        let home = tempfile::tempdir().unwrap();
+        let mut both = turn(
+            1,
+            "t-1",
+            AT,
+            &[
+                ("grok-4.6", counts(1000, 10, 0, 0)),
+                ("grok-code-fast-1", counts(300, 20, 100, 0)),
+            ],
+        );
+        if let Some(ticks) = ticks {
+            both["costUsdTicks"] = json!(ticks);
+        }
+        host_session(&home.path().join(".grok"), PARENT, &[both]);
+        scan(home.path(), &["grok"])
+    };
+    let plain = answer(None);
+    let stamped = answer(Some(100_000_000));
+    assert_eq!(by_model(&stamped), by_model(&plain), "{:?}", rows(&stamped, "grok"));
+    assert_eq!(
+        by_model(&plain).keys().cloned().collect::<Vec<_>>(),
+        vec!["grok-4.6".to_owned(), "grok-code-fast-1".to_owned()]
+    );
+    assert_eq!(events(&stamped), 2, "{:?}", rows(&stamped, "grok"));
+    assert_eq!(events(&stamped), events(&plain));
+    assert_eq!(messages(&stamped, "grok").len(), messages(&plain, "grok").len());
+    assert!((cost(&stamped, "grok") - 0.01).abs() < 1e-12, "{:?}", rows(&stamped, "grok"));
+    assert_eq!(cost(&plain, "grok"), 0.0);
+}
