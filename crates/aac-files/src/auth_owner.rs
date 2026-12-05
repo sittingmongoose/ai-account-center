@@ -645,7 +645,6 @@ mod tests {
         assert!(!marker.exists(), "the owner removes its own claim");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_stepped_boot_minute_does_not_displace_a_live_owner() {
         let _source = boot_source();
@@ -657,10 +656,18 @@ mod tests {
         }));
         let root = fixture_root();
         let marker = root.path().join(SESSION_OWNER);
-        let owner = SessionOwner::take(root.path()).expect("owner acquires the claim");
+        let owner =
+            SessionOwner::take_with_heartbeat(root.path(), BRIEF, Duration::from_millis(50))
+                .expect("owner acquires the claim");
         let held = fs::read(&marker).expect("claim bytes");
+        let stepped = ("owner-boot-test".to_owned(), 1003);
+        assert_ne!(
+            SessionOwner::verdict(&held, &stepped, process::boot_id().as_deref()),
+            Verdict::Dead,
+            "the clock step cannot establish that the live owner died"
+        );
         assert_eq!(
-            SessionOwner::take(root.path())
+            SessionOwner::take_with(root.path(), BRIEF)
                 .err()
                 .map(|error| error.cause),
             Some(Cause::Busy)
@@ -669,6 +676,62 @@ mod tests {
         owner
             .verify()
             .expect("the live owner still holds the claim");
+    }
+
+    #[test]
+    fn an_older_same_hostname_twin_keeps_its_claim_until_its_heartbeat_goes_quiet() {
+        let _source = boot_source();
+        let _restore = RestoreSource;
+        process::set_test_boot_source(Some(fixed_boot));
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let other_boot = if process::boot_id().as_deref() == Some(OTHER_BOOT_ID) {
+            LOCAL_BOOT_ID
+        } else {
+            OTHER_BOOT_ID
+        };
+        let held = serde_json::to_vec(&json!({
+            "pid": std::process::id(),
+            "host": "owner-boot-test",
+            "boot": 995,
+            "bootId": other_boot,
+            "writer": "rust",
+            "token": "older-twin-host",
+        }))
+        .expect("twin claim JSON");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&marker).expect("twin claim file");
+        file.write_all(&held).expect("publish twin claim");
+        file.set_modified(SystemTime::now()).expect("first beat");
+        let (stop, stopped) = mpsc::channel::<()>();
+        let heartbeat = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while let Err(RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Duration::from_millis(40))
+            {
+                assert!(Instant::now() < deadline, "the twin heartbeat did not stop");
+                file.set_modified(SystemTime::now()).expect("twin heartbeat");
+            }
+        });
+        let started = Instant::now();
+        let second = SessionOwner::take_with(root.path(), BRIEF);
+        drop(stop);
+        heartbeat.join().expect("bounded twin heartbeat");
+        assert_eq!(second.err().map(|error| error.cause), Some(Cause::Busy));
+        assert!(started.elapsed() >= BRIEF.foreign_quiet);
+        assert_eq!(fs::read(&marker).expect("live twin claim"), held);
+
+        let started = Instant::now();
+        let owner = SessionOwner::take_with(root.path(), BRIEF)
+            .expect("reclaim once the twin heartbeat stays quiet");
+        assert!(started.elapsed() >= BRIEF.foreign_quiet);
+        owner.verify().expect("the new owner holds the claim");
     }
 
     #[test]
