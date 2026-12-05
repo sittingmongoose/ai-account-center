@@ -983,6 +983,36 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(unix, windows))]
+    fn an_invalid_boot_uuid_uses_the_legacy_minute_rule_for_a_dead_owner() {
+        #[cfg(unix)]
+        let mut command = std::process::Command::new("sh");
+        #[cfg(unix)]
+        command.args(["-c", "exit 0"]);
+        #[cfg(windows)]
+        let mut command = std::process::Command::new("cmd");
+        #[cfg(windows)]
+        command.args(["/D", "/C", "exit 0"]);
+        let mut ended = command.spawn().expect("fixture process");
+        let pid = ended.id();
+        assert!(ended.wait().expect("fixture process exited").success());
+        assert!(process::is_dead(pid), "fixture PID is dead");
+        let identity = ("owner-boot-test".to_owned(), 50_000);
+        let legacy = json!({"pid": pid, "host": identity.0, "boot": 1000});
+        for local in [None, Some(LOCAL_BOOT_ID)] {
+            let legacy_bytes = serde_json::to_vec(&legacy).expect("legacy claim");
+            let expected = SessionOwner::verdict(&legacy_bytes, &identity, local);
+            assert_eq!(expected, Verdict::Dead);
+            for invalid in [json!("not-a-uuid"), json!(5)] {
+                let mut claim = legacy.clone();
+                claim["bootId"] = invalid;
+                let bytes = serde_json::to_vec(&claim).expect("extended claim");
+                assert_eq!(SessionOwner::verdict(&bytes, &identity, local), expected);
+            }
+        }
+    }
+
+    #[test]
     #[cfg(unix)]
     fn a_same_host_claim_is_judged_by_its_boot_minute_within_two_minutes_of_ours() {
         let mut ended = std::process::Command::new("sh")

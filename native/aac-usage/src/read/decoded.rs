@@ -965,6 +965,37 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_over_cap_archive_stays_refused_after_the_retry_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        let index = dir.path().join("scan");
+        let mut cache = Cache::beside(&index);
+        fs::write(&path, zstd::bulk::compress(&[b'a'; 8192], 1).unwrap()).unwrap();
+        cache.max_decoded = 4096;
+        let mut source = fsx::open_regular(&path).unwrap();
+        assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
+        let marker = cache.root.join(format!("{KEY}.skip"));
+        let older = std::time::SystemTime::now() - SKIP_TTL - Duration::from_secs(1);
+        File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+        let stamped = marker.metadata().unwrap().modified().unwrap();
+
+        let mut resumed = Cache::beside(&index);
+        resumed.max_decoded = 4096;
+        let mut source = fsx::open_regular(&path).unwrap();
+        assert!(resumed.open(&mut source, &path, KEY, far(), None).0.is_none());
+        assert_eq!(
+            marker.metadata().unwrap().modified().unwrap(),
+            stamped,
+            "no preparation was retried"
+        );
+    }
+
+    #[test]
     fn concurrent_preparations_never_serve_a_torn_copy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rollout.jsonl.zst");

@@ -395,3 +395,25 @@ pub(crate) fn walk(home: &Path, cache: &Path, budget: Duration, cap: usize) -> d
     };
     attempt().unwrap_or_else(|_| discover::experiment_roots(home, budget))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_completed_listing_is_rechecked_when_the_unix_stamp_stays_equal() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        fs::create_dir(path.join("zzz")).unwrap();
+        let mut index = Index::default();
+        index.walk(path, Duration::from_secs(5), 1);
+
+        let added = path.join("aaa/codex");
+        fs::create_dir_all(&added).unwrap();
+        fs::write(added.join("rollout-test.jsonl"), "{}\n").unwrap();
+        index.listings.get_mut(path).unwrap().stamp = stamp(path).unwrap().value;
+
+        index.walk(path, Duration::from_secs(5), 20_000);
+        assert_eq!(index.result().found.get("codex"), Some(&vec![added]));
+    }
+}

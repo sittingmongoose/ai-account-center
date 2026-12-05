@@ -319,6 +319,45 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_wal_one_hour_ahead_stops_triggering_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let wal = dir.path().join("state.sqlite-wal");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(v); INSERT INTO t VALUES(1);")
+            .unwrap();
+        let start = SystemTime::now();
+        let future = start + Duration::from_secs(3600);
+        for path in [&db, &wal] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(future)
+                .unwrap();
+        }
+        let mut prior = None;
+        let mut reads = 0;
+        for step in 0..30 {
+            let observed = start + Duration::from_secs(step * 60);
+            let print = print_at(&db, observed).unwrap();
+            if !same_contents(prior.as_ref(), &print) {
+                let (connection, _) = open(&db, Instant::now() + Duration::from_secs(5)).unwrap();
+                assert_eq!(
+                    connection
+                        .query_row("SELECT count(*) FROM t", [], |row| row.get::<_, u64>(0))
+                        .unwrap(),
+                    1
+                );
+                reads += 1;
+            }
+            prior = PriorPrint::from_value(&serde_json::to_value(print).unwrap());
+        }
+        assert!(reads <= 2, "quiet WAL triggered {reads} reads");
+    }
+
+    #[test]
     fn a_database_with_a_log_is_read_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("state.sqlite");
