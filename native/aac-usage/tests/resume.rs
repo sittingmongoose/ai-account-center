@@ -685,6 +685,8 @@ fn a_giant_archive_resume_stops_inside_a_one_second_deadline() {
     let counted = totals.sessions[4];
 
     let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 1_000, None);
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert!(!cache.exists(), "a giant resume must bypass decoded-copy preparation");
     assert!(
         elapsed <= Duration::from_millis(1_250),
         "a 1000 ms scan must stop at its deadline, took {elapsed:?}"

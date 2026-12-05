@@ -12,6 +12,7 @@ const PARTS: usize = 8 + 8 + 8 + 16;
 const HEADER: usize = 8 + 64 + 8 + PARTS + 4;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_DECODED: u64 = 256 * 1024 * 1024;
+const MAX_PACKED_SOURCE: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 8;
 const ALLOWANCE: Duration = Duration::from_secs(1);
 const SKIP_TTL: Duration = Duration::from_secs(600);
@@ -147,7 +148,11 @@ impl Cache {
         scan_deadline: Instant,
         capture_prefix_at: Option<u64>,
     ) -> (Option<Copy>, Duration) {
-        if !valid_key(key) || fsx::avoided(&self.root) || decoded_files::directory(&self.root).is_err() {
+        if !valid_key(key)
+            || !source.metadata().is_ok_and(|meta| meta.len() <= MAX_PACKED_SOURCE)
+            || fsx::avoided(&self.root)
+            || decoded_files::directory(&self.root).is_err()
+        {
             return (None, Duration::ZERO);
         }
         let start = Instant::now();
