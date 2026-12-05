@@ -1455,21 +1455,62 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_child_that_ignores_term_is_killed_and_counted_once() {
-        use std::os::unix::process::ExitStatusExt as _;
-        let mut child = spawned("trap '' TERM; exec sleep 5");
-        let target = target_of(child.id()).await;
-        let system = Arc::new(Live(vec![child.id()]));
-        let cx = context(system, Platform::Ubuntu);
-        let survivors = terminate_cli(
-            &cx,
-            &install(Platform::Ubuntu),
-            &[target],
-            Duration::from_millis(300),
-            true,
+        use std::{os::unix::process::ExitStatusExt as _, process::Stdio};
+        use tokio::io::AsyncReadExt as _;
+
+        let mut child = tokio::process::Command::new("/usr/bin/perl")
+            .args([
+                "-e",
+                r#"$SIG{TERM} = 'IGNORE'; alarm 30; syswrite STDOUT, "R"; sysread STDIN, my $release, 1;"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn the TERM-ignoring child");
+        let _keep_open = child.stdin.take().expect("release pipe");
+        let mut ready = [0];
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            child
+                .stdout
+                .as_mut()
+                .expect("ready pipe")
+                .read_exact(&mut ready),
         )
         .await
-        .expect("the kill leaves the table");
-        let status = child.wait().expect("wait");
+        .expect("the child did not install its TERM handler within 10 seconds")
+        .expect("read the child readiness byte");
+        assert_eq!(&ready, b"R", "the child acknowledged its TERM handler");
+        let pid = child.id().expect("live child PID");
+        let system = Arc::new(Live(vec![pid]));
+        let target =
+            tokio::time::timeout(Duration::from_secs(10), system.processes(Platform::Ubuntu))
+                .await
+                .expect("the process table did not answer within 10 seconds")
+                .expect("the process table")
+                .items
+                .into_iter()
+                .find(|item| item.pid == pid)
+                .expect("the ready child is present in the process table");
+        let cx = context(system, Platform::Ubuntu);
+        let terminate = async {
+            terminate_cli(
+                &cx,
+                &install(Platform::Ubuntu),
+                &[target],
+                Duration::from_millis(300),
+                true,
+            )
+            .await
+            .expect("the kill leaves the table")
+        };
+        let (survivors, status) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(terminate, child.wait())
+        })
+        .await
+        .expect("the updater and child exit did not finish within 15 seconds");
+        let status = status.expect("reap the TERM-ignoring child");
         assert_eq!(survivors, 1, "the survivor is counted");
         assert_eq!(status.signal(), Some(9), "the survivor is SIGKILLed");
     }

@@ -472,27 +472,48 @@ async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline(
 }
 
 #[cfg(not(feature = "parity-fixtures"))]
-#[tokio::test]
-async fn production_verbs_refuse_fixture_injection() {
-    for (verb, args) in [
-        ("signin-expiry", json!({"keychain":{}})),
-        ("inventory", json!({"probe":"cores=1","platform":"linux"})),
-        (
-            "scan-usage",
-            json!({"kinds":["codex"],"minDateMs":0,"_scanFixture":{"home":"/unused","env":{}}}),
-        ),
-    ] {
-        let payload = json!({"protocol":1,"verb":verb,"id":"fixture","deadlineMs":1000,"args":args})
-            .to_string() + "\n";
-        let mut output = Vec::new();
-        assert_eq!(
-            aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
-                .await
-                .unwrap(),
-            1
-        );
+#[test]
+fn production_verbs_refuse_fixture_injection() {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let clock = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("agent test runtime");
+        let home = tempfile::tempdir().expect("synthetic home");
+        let replies = clock.block_on(async {
+            let mut replies = Vec::new();
+            for (verb, args) in [
+                ("signin-expiry", json!({"home": home.path(), "keychain":{}})),
+                ("inventory", json!({"probe":"cores=1","platform":"linux"})),
+                (
+                    "scan-usage",
+                    json!({"kinds":["codex"],"minDateMs":0,"_scanFixture":{"home":home.path(),"env":{}}}),
+                ),
+            ] {
+                let payload = json!({"protocol":1,"verb":verb,"id":"fixture","deadlineMs":1000,"args":args})
+                    .to_string() + "\n";
+                let mut output = Vec::new();
+                let code = aac_agent::run(
+                    tokio::io::BufReader::new(payload.as_bytes()),
+                    &mut output,
+                )
+                .await;
+                replies.push((verb, code, output));
+            }
+            replies
+        });
+        clock.shutdown_timeout(Duration::from_secs(1));
+        let _ = send.send(replies);
+    });
+    let replies = receive
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the fixture refusal replies did not arrive within 15 seconds");
+    for (verb, code, output) in replies {
+        assert_eq!(code.unwrap(), 1, "{verb} must decline fixture arguments");
         let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(event["failure"]["cause"], "refused");
+        assert_eq!(event["failure"]["cause"], "refused", "{verb}");
     }
 }
 
