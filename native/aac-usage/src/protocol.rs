@@ -433,7 +433,10 @@ struct RowWire<'a>(&'a Row);
 impl Serialize for RowWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.0;
-        let len = 10 + usize::from(row.provider.is_some()) + usize::from(row.session.is_some());
+        let len = 10
+            + usize::from(row.provider.is_some())
+            + usize::from(row.session.is_some())
+            + usize::from(row.stamped);
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("k", &row.kind)?;
         map.serialize_entry("f", &row.filekey)?;
@@ -451,6 +454,9 @@ impl Serialize for RowWire<'_> {
         map.serialize_entry("cw", &row.tokens[3])?;
         map.serialize_entry("c", &row.cost)?;
         map.serialize_entry("n", &row.events)?;
+        if row.stamped {
+            map.serialize_entry("costBasis", "stamped")?;
+        }
         map.end()
     }
 }
@@ -460,7 +466,7 @@ struct SessionRowWire<'a>(&'a SessionRow);
 impl Serialize for SessionRowWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.0;
-        let len = if row.provider.is_some() { 13 } else { 12 };
+        let len = 12 + usize::from(row.provider.is_some()) + usize::from(row.stamped);
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("k", &row.kind)?;
         map.serialize_entry("f", &row.filekey)?;
@@ -477,6 +483,9 @@ impl Serialize for SessionRowWire<'_> {
         map.serialize_entry("cw", &row.tokens[3])?;
         map.serialize_entry("c", &row.cost)?;
         map.serialize_entry("n", &row.events)?;
+        if row.stamped {
+            map.serialize_entry("costBasis", "stamped")?;
+        }
         map.end()
     }
 }
@@ -3668,6 +3677,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
         tokens: [10, 5, 0, 0],
         cost: 0.0,
         events: 1,
+        stamped: false,
     };
     let mut rows = vec![row0.clone()];
     for i in 1..=10 {
@@ -3681,6 +3691,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             tokens: [10, 5, 0, 0],
             cost: 0.0,
             events: 1,
+            stamped: false,
         });
     }
     let srow0 = SessionRow {
@@ -3694,6 +3705,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
         tokens: [20, 10, 0, 0],
         cost: 0.0,
         events: 2,
+        stamped: false,
     };
     let build = |include_items: bool, placeholder: Option<AggregateKey>| {
         let mut p = print.clone();
@@ -4631,6 +4643,7 @@ mod r76_scanner_tests {
                 tokens: [10, 5, 0, 0],
                 cost: 0.0,
                 events: 1,
+                stamped: false,
             })
             .collect()
     }
@@ -5114,6 +5127,7 @@ mod r76_scanner_tests {
             tokens: [10, 5, 0, 0],
             cost: 0.0,
             events: 1,
+            stamped: false,
         }];
         let cap = 2_048usize;
         let bytes = answer(kind, rows).bounded_bytes(cap);
@@ -5341,6 +5355,7 @@ mod r77_wincodex_tests {
             tokens: [1, 0, 0, 0],
             cost: 0.0,
             events: 1,
+            stamped: false,
         });
         let through = ReadProgress {
             through: Some(40_007),
