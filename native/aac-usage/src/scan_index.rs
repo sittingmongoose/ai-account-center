@@ -59,7 +59,7 @@ impl ListingSnapshot {
 }
 
 impl Listing {
-    fn still_current(&mut self, path: &Path, stamp: &DirectoryStamp) -> bool {
+    fn still_current(&mut self, home: &Path, path: &Path, stamp: &DirectoryStamp) -> bool {
         if self.stamp != stamp.value {
             return false;
         }
@@ -67,6 +67,9 @@ impl Listing {
             return false;
         };
         if saved.needs_recheck(stamp) {
+            if !within_home(home, path) || (path != home && fsx::exists(&path.join(".git"))) {
+                return false;
+            }
             let Ok(names) = fsx::list_dir(path) else {
                 return false;
             };
@@ -212,7 +215,7 @@ impl Index {
             .filter(|path| {
                 self.listings
                     .get_mut(*path)
-                    .is_some_and(|listing| !stamp(path).is_ok_and(|stamp| listing.still_current(path, &stamp)))
+                    .is_some_and(|listing| !stamp(path).is_ok_and(|stamp| listing.still_current(home, path, &stamp)))
             })
             .cloned()
             .collect();
