@@ -298,6 +298,8 @@ export const tests = {
 
   async 'status report collection: malformed thread file from the server scan'(t) {
     await t.viewport(1440, 900);
+    const SCAN_ATTEMPTS = 30;
+    const SCAN_PAUSE_MS = 500;
     const writer = 'vm.review-malformed';
     const folder = path.join(t.state.reports, 'v1', 'writers', writer);
     fs.mkdirSync(path.join(folder, 'cards'), { recursive: true });
@@ -305,11 +307,11 @@ export const tests = {
     await t.app.signIn();
     await t.page.route((u) => new URL(u).pathname === '/api/status', async (route) => {
       let view;
-      for (let attempt = 0; attempt < 30; attempt += 1) {
+      for (let attempt = 0; attempt < SCAN_ATTEMPTS; attempt += 1) {
         const response = await route.fetch();
         view = await response.json();
         if (view.reportProblems?.some((p) => p.file === `writers/${writer}/thread.json`)) break;
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await new Promise((resolve) => setTimeout(resolve, SCAN_PAUSE_MS));
       }
       view.pinned = {
         ...fixture('status-design-view.json').pinned,
@@ -323,7 +325,7 @@ export const tests = {
       if (view.reportProblems) view.reportProblems = view.reportProblems.filter((p) => p.file === `writers/${writer}/thread.json`);
       await route.fulfill({ json: view });
     });
-    const answer = t.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/status');
+    const answer = t.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/status', { timeout: SCAN_ATTEMPTS * SCAN_PAUSE_MS * 2 });
     await t.goto('/app/status', { settleMs: 300 });
     const view = await (await answer).json();
     const source = view.sources.find((s) => s.id === 'agent-reports');
