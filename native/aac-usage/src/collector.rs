@@ -424,6 +424,10 @@ impl Collector {
         self.prior.kinds.get(kind)
     }
 
+    pub fn take_prior_kind(&mut self, kind: &str) -> Option<PriorKindMap> {
+        self.prior.kinds.remove(kind)
+    }
+
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
         if self.settled_paths.is_empty() {
             return false;

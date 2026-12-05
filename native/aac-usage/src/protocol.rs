@@ -727,7 +727,7 @@ struct KindAnswer {
     prior_msg_state: HashMap<String, MsgState>,
     prior_unchanged: HashSet<String>,
     prior_quiet: HashSet<String>,
-    prior_same: HashSet<String>,
+    saved_prior: Option<crate::prior::PriorKindMap>,
     settled_packed: bool,
     partial: bool,
     message_recovery_deferred: bool,
@@ -1206,7 +1206,7 @@ impl KindAnswer {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
-            prior_same: HashSet::new(),
+            saved_prior: None,
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,
@@ -1725,11 +1725,15 @@ impl ScanAnswer {
         let active = self.active_file_keys();
         let mut moved = false;
         for (kind, data) in &mut self.kinds {
-            if kind.as_str() != "codex"
-                || !data.settled_packed
-                || data.cursor_snapshot.is_some()
-                || data.prior_same.is_empty()
-            {
+            if kind.as_str() != "codex" || !data.settled_packed || data.cursor_snapshot.is_some() {
+                continue;
+            }
+            let Some(saved_prior) = data.saved_prior.take() else {
+                continue;
+            };
+            let prior_same = same_saved_prints(&saved_prior, &data.fingerprints.fresh);
+            drop(saved_prior);
+            if prior_same.is_empty() {
                 continue;
             }
             let settled: HashSet<String> = match &data.fingerprints.settled {
@@ -1743,7 +1747,7 @@ impl ScanAnswer {
                 .fresh
                 .iter()
                 .filter(|(file, print)| {
-                    data.prior_same.contains(*file)
+                    prior_same.contains(*file)
                         && print.progress.is_none()
                         && !active_files.is_some_and(|files| files.contains(*file))
                         && !replaced.contains(*file)
@@ -1758,6 +1762,13 @@ impl ScanAnswer {
             }
         }
         moved
+    }
+
+    fn uncapped(mut self) -> Self {
+        for (_, data) in &mut self.kinds {
+            data.saved_prior = None;
+        }
+        self
     }
 
     fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
@@ -2814,10 +2825,9 @@ fn finalize_kind(
         }
         collector.fresh.remove(kind).unwrap_or_default()
     };
-    let prior_same = match collector.prior_kind(kind) {
-        Some(prior_map) if packed && kind == "codex" => same_saved_prints(prior_map, &fresh),
-        _ => HashSet::new(),
-    };
+    let saved_prior = (packed && kind == "codex")
+        .then(|| collector.take_prior_kind(kind))
+        .flatten();
 
     let answer = KindAnswer {
         state,
@@ -2831,7 +2841,7 @@ fn finalize_kind(
         prior_msg_state,
         prior_unchanged,
         prior_quiet,
-        prior_same,
+        saved_prior,
         settled_packed: packed,
         partial,
         message_recovery_deferred: collector.message_recovery_deferred.remove(kind),
@@ -3159,12 +3169,12 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
 }
 
 pub fn scan(request: &Request, home: &Path, env: &Env) -> Value {
-    let answer = scan_inner(request.clone(), home, env, None);
+    let answer = scan_inner(request.clone(), home, env, None).uncapped();
     serde_json::to_value(&answer).unwrap_or(Value::Null)
 }
 
 pub fn scan_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
-    let answer = scan_inner(request, home, env, None);
+    let answer = scan_inner(request, home, env, None).uncapped();
     serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec())
 }
 
@@ -3178,13 +3188,13 @@ fn persistent_index(home: &Path, env: &Env) -> PathBuf {
 
 pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
     let index = persistent_index(home, env);
-    let answer = scan_inner(request.clone(), home, env, Some(&index));
+    let answer = scan_inner(request.clone(), home, env, Some(&index)).uncapped();
     serde_json::to_value(&answer).unwrap_or(Value::Null)
 }
 
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
-    let answer = scan_inner(request, home, env, Some(&index));
+    let answer = scan_inner(request, home, env, Some(&index)).uncapped();
     serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec())
 }
 
@@ -3538,7 +3548,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         prior_msg_state: HashMap::new(),
         prior_unchanged: HashSet::new(),
         prior_quiet: HashSet::new(),
-        prior_same: HashSet::new(),
+        saved_prior: None,
         settled_packed: packed,
         partial: false,
         message_recovery_deferred: false,
@@ -3700,7 +3710,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     prior_msg_state: HashMap::new(),
                     prior_unchanged: HashSet::new(),
                     prior_quiet: HashSet::new(),
-                    prior_same: HashSet::new(),
+                    saved_prior: None,
                     settled_packed: false,
                     partial: !include_items,
                     message_recovery_deferred: false,
@@ -4173,7 +4183,7 @@ mod r75_paging_tests {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
-            prior_same: HashSet::new(),
+            saved_prior: None,
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,
@@ -4560,7 +4570,7 @@ mod r76_scanner_tests {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
-            prior_same: HashSet::new(),
+            saved_prior: None,
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,
