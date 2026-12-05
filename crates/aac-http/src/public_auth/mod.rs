@@ -2130,12 +2130,13 @@ mod tests {
         let dead = old_dashboard.id();
         assert!(old_dashboard.wait().unwrap().success());
         let live = std::os::unix::process::parent_id();
+        const A_WEEK_OF_BOOT_MINUTES: u64 = 7 * 24 * 60;
         for (pid, hostname, boot_minute, quiet_for, can_reclaim) in [
             (live, host.as_str(), boot, 600, false),
             (dead, "another-host.invalid", boot, 46, true),
-            (dead, host.as_str(), boot + 3, 0, false),
+            (dead, host.as_str(), boot + A_WEEK_OF_BOOT_MINUTES, 0, false),
             (dead, host.as_str(), boot, 0, true),
-            (live, host.as_str(), boot - 3, 0, true),
+            (live, host.as_str(), boot - A_WEEK_OF_BOOT_MINUTES, 0, true),
         ] {
             let mut owner = std::fs::OpenOptions::new()
                 .write(true)

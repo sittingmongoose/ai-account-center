@@ -910,6 +910,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_same_host_claim_is_judged_by_its_boot_minute_within_two_minutes_of_ours() {
+        let mut ended = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("a process that ends");
+        let dead = ended.id();
+        assert!(ended.wait().expect("the process ended").success());
+        let live = std::os::unix::process::parent_id();
+        let judged = |pid: u32, claim_boot: u64, our_boot: u64| {
+            let claim = serde_json::to_vec(&json!({
+                "pid": pid,
+                "host": "owner-boot-test",
+                "boot": claim_boot,
+            }))
+            .expect("claim json");
+            SessionOwner::verdict(&claim, &("owner-boot-test".to_owned(), our_boot))
+        };
+        for (pid, claim_boot, our_boot, verdict) in [
+            (dead, 1000, 1000, Verdict::Dead),
+            (dead, 1002, 1000, Verdict::Dead),
+            (dead, 1003, 1000, Verdict::Held),
+            (dead, 1003, 1001, Verdict::Dead),
+            (dead, 998, 1000, Verdict::Dead),
+            (dead, 997, 1000, Verdict::Dead),
+            (live, 1000, 1000, Verdict::Held),
+            (live, 1002, 1000, Verdict::Held),
+            (live, 1003, 1000, Verdict::Held),
+            (live, 998, 1000, Verdict::Held),
+            (live, 997, 1000, Verdict::Dead),
+            (live, 997, 999, Verdict::Held),
+        ] {
+            assert_eq!(
+                judged(pid, claim_boot, our_boot),
+                verdict,
+                "pid {} with claim boot {claim_boot} judged from boot {our_boot}",
+                if pid == dead { "ended" } else { "running" }
+            );
+        }
+    }
+
+    #[test]
     fn a_claim_naming_this_pid_that_this_process_did_not_write_is_from_an_earlier_run() {
         let _source = boot_source();
         let _restore = RestoreSource;
