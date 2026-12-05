@@ -2303,7 +2303,7 @@ mod tests {
             let Some(path) = REWRITE.with(|rewrite| rewrite.borrow_mut().take()) else {
                 return;
             };
-            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let file = std::fs::File::open(&path).unwrap();
             let original = std::fs::read(&path).unwrap();
             let before = codex::file_stamp(&file).unwrap();
             let mtime = file.metadata().unwrap().modified().unwrap();
@@ -2314,8 +2314,11 @@ mod tests {
                     b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"other-session\"}}\n",
                 )
                 .unwrap();
-                std::fs::write(&path, &original).unwrap();
-                file.set_modified(mtime).unwrap();
+                {
+                    let mut writer = std::fs::File::create(&path).unwrap();
+                    writer.write_all(&original).unwrap();
+                    writer.set_modified(mtime).unwrap();
+                }
                 let after = codex::file_stamp(&file).unwrap();
                 if after.ctime_ns != before.ctime_ns {
                     assert_eq!(
