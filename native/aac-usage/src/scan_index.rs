@@ -420,6 +420,15 @@ mod tests {
 
     #[test]
     fn a_completed_listing_is_rechecked_when_the_unix_stamp_stays_equal() {
+        a_same_stamp_child_is_discovered(20_000, false);
+    }
+
+    #[test]
+    fn a_pending_listing_is_rechecked_when_the_unix_stamp_stays_equal() {
+        a_same_stamp_child_is_discovered(1, true);
+    }
+
+    fn a_same_stamp_child_is_discovered(cap: usize, pending: bool) {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
         fs::create_dir(path.join("zzz")).unwrap();
@@ -427,7 +436,8 @@ mod tests {
             home: path.into(),
             ..Index::default()
         };
-        index.walk(path, Duration::from_secs(5), 1);
+        index.walk(path, Duration::from_secs(5), cap);
+        assert_eq!(!index.pending.is_empty(), pending);
 
         let added = path.join("aaa/codex");
         fs::create_dir_all(&added).unwrap();
