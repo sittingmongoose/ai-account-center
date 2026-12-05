@@ -46,6 +46,7 @@ struct Lab {
     pricing: ResolverPricing,
     ingestor: Ingestor,
     rebound: PathBuf,
+    messages: bool,
 }
 
 struct Pass {
@@ -85,6 +86,7 @@ impl Lab {
             pricing,
             ingestor: Ingestor::new(),
             rebound,
+            messages: true,
         }
     }
 
@@ -151,7 +153,14 @@ impl Lab {
 
     fn request(&self, now: i64) -> (String, HashSet<String>) {
         let kinds = ["codex".to_owned()];
-        let args = scan_request(&kinds, now - 31 * DAY, json!({}), false, None, true);
+        let args = scan_request(
+            &kinds,
+            now - 31 * DAY,
+            json!({}),
+            false,
+            None,
+            self.messages,
+        );
         let settled = HashMap::from([("codex".to_owned(), at(SETTLED_BEFORE) as u64)]);
         let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
         let requests = checkpoint
@@ -614,6 +623,88 @@ fn r77_codexscan_compact_confirmations_make_room_for_a_stamp_removal() {
         "the omitted confirmations cost no rows"
     );
     assert_eq!(lab.prints(finished).len(), 43);
+}
+
+#[test]
+fn r77_codexscan_compact_confirmations_make_room_for_the_first_row() {
+    let mut lab = Lab::new();
+    lab.messages = false;
+    lab.quiet_rollouts(40);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert!(lab.pass(start + 10 * MINUTE).complete);
+    assert_eq!(lab.hour_input(QUIET_HOUR), 400);
+    let confirmed = file_key(0xaaaa_aaaa);
+    let grown = file_key(0x5555_5555);
+    let grown_path = day_rollout(&lab, "11-00-00", 0x5555_5555);
+    let mut body = std::fs::read_to_string(&grown_path).expect("bystander rollout");
+    body.push_str(&format!(
+        "{}\n",
+        json!({"timestamp": QUIET_HOUR.replace(".000Z", "Z"), "type": "event_msg", "payload": {"type": "token_count",
+            "info": {"total_token_usage": {"input_tokens": 80, "output_tokens": 2}}}})
+    ));
+    std::fs::write(&grown_path, body).expect("grow the bystander");
+
+    let paged_at = start + 20 * MINUTE;
+    let (text, packed) = lab.packed_request(paged_at, |_| {});
+    let carried_rows = |reply: &Value| {
+        reply["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["f"] == grown.as_str()))
+    };
+    let confirms = |reply: &Value| !reply["kinds"]["codex"]["fingerprints"][&confirmed].is_null();
+    let read_at = |cap: usize| {
+        let bytes = lab.scan_text(&text, cap);
+        let reply: Value = serde_json::from_slice(&bytes).expect("capped answer");
+        (bytes, reply)
+    };
+    let (whole, reply) = read_at(REPLY_CAP);
+    assert!(carried_rows(&reply) && confirms(&reply), "{reply}");
+    let (mut too_small, mut roomy) = (0, whole.len());
+    while roomy - too_small > 1 {
+        let cap = too_small + (roomy - too_small) / 2;
+        let (bytes, reply) = read_at(cap);
+        if bytes.len() <= cap && carried_rows(&reply) && confirms(&reply) {
+            roomy = cap;
+        } else {
+            too_small = cap;
+        }
+    }
+
+    let cap = roomy - 1;
+    let (bytes, reply) = read_at(cap);
+    assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+    assert!(
+        carried_rows(&reply),
+        "one byte under the room for rows and confirmations together, the rows still travel: {reply}"
+    );
+    assert!(!confirms(&reply), "{reply}");
+    assert_eq!(reply["truncated"], true, "{reply}");
+    assert_eq!(reply["kinds"]["codex"]["partial"], true, "{reply}");
+    assert!(!lab.merge(paged_at, packed, bytes).complete);
+    assert_eq!(
+        lab.prints(paged_at).len(),
+        42,
+        "the omitted confirmations stay cached"
+    );
+
+    let mut finished = None;
+    for step in 1..=8 {
+        let now = paged_at + step * 10 * MINUTE;
+        if lab.pass(now).complete {
+            finished = Some(now);
+            break;
+        }
+    }
+    let finished = finished.expect("the inventory completes within eight passes");
+    assert_eq!(lab.inputs(), [100, 0, 0, 50]);
+    assert_eq!(
+        lab.hour_input(QUIET_HOUR),
+        430,
+        "the grown rollout adds its 30 once and the omitted confirmations cost no rows"
+    );
+    assert_eq!(lab.prints(finished).len(), 42);
 }
 
 fn day_rollout(lab: &Lab, clock: &str, tag: u32) -> PathBuf {
