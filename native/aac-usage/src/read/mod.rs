@@ -2246,6 +2246,37 @@ mod tests {
         );
     }
 
+    fn archive_behind_a_skippable_frame() -> Vec<u8> {
+        const SKIPPED_BYTES: usize = 16 << 20;
+        let header = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"late-header\"}}\n";
+        let mut archive = Vec::new();
+        archive.extend_from_slice(&0x184d_2a50u32.to_le_bytes());
+        archive.extend_from_slice(&(SKIPPED_BYTES as u32).to_le_bytes());
+        archive.resize(archive.len() + SKIPPED_BYTES, 0);
+        archive.extend_from_slice(&zstd::bulk::compress(header, 1).expect("compress the header"));
+        archive
+    }
+
+    #[test]
+    fn r77_astra_a_header_read_that_meets_the_deadline_leaves_the_scan_partial() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("rollout-2026-11-15T13-00-00-late.jsonl.zst");
+        std::fs::write(&archive, archive_behind_a_skippable_frame()).expect("write the archive");
+        let _clock = crate::clock::VirtualClock::install();
+        let mut collector = Collector::with_prior(0, 1.0, PriorState::default());
+        let peek = |_: &Path| {
+            crate::clock::advance(std::time::Duration::from_secs(2));
+            codex::SessionPeek::Unreadable
+        };
+        let paths = [archive];
+        let expired = scan_codex_groups_with(&mut collector, &paths, no_rows, None, &peek, &content_length);
+        assert!(expired && collector.truncated, "the pass ends partial");
+        assert!(
+            collector.unreadable_logs.is_empty() && collector.codex_compressed_unread.is_empty(),
+            "a header read cut by the deadline is not a damaged rollout"
+        );
+    }
+
     fn ranking_pass(paths: &[PathBuf], order: Vec<String>, groups: HashMap<String, Vec<PathBuf>>) -> CodexPass<'_> {
         let mut pass = CodexPass::new(paths);
         pass.next_path = paths.len();

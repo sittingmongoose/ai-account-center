@@ -899,3 +899,49 @@ fn r77_codexscan_an_aged_kept_session_from_an_optional_root_lets_the_scan_comple
     );
     assert_eq!(lab.hour_input(QUIET_HOUR), 30);
 }
+
+fn four_complete_passes(lab: &mut Lab, start: i64, expected: [u64; 4]) -> i64 {
+    let (mut complete, mut now) = (0, start);
+    for step in 0..12 {
+        now = start + step * 10 * MINUTE;
+        let pass = lab.pass(now);
+        assert!(
+            lab.hour_input(SECOND_HOUR) <= expected[1],
+            "pass {step} never counts the replacement twice: {:?}",
+            lab.inputs()
+        );
+        if pass.complete {
+            complete += 1;
+            assert_eq!(lab.inputs(), expected, "complete pass {complete}");
+            if complete == 4 {
+                break;
+            }
+        }
+    }
+    assert_eq!(complete, 4, "four complete passes inside twelve");
+    now
+}
+
+#[test]
+fn r77_astra_a_rollout_replaced_after_its_second_header_read_counts_once() {
+    let mut lab = Lab::new();
+    let replaced = day_rollout(&lab, "16-00-00", 0x9999_0001);
+    std::fs::write(&replaced, rollout_body(0x9999_0001, THIRD_HOUR, 70)).expect("first session");
+    let (grouped, second_read) = (replaced.clone(), replaced.clone());
+    aac_usage::read::codex::seam::after_next_peek(&replaced, move || {
+        let rewritten = second_read.clone();
+        aac_usage::read::codex::seam::after_next_peek(&second_read, move || {
+            std::fs::write(&rewritten, rollout_body(0x9999_0002, SECOND_HOUR, 200))
+                .expect("replace after the second header read");
+        });
+    });
+    let last = four_complete_passes(&mut lab, at("2026-12-04T00:00:00.000Z"), [100, 200, 0, 50]);
+    let saved = lab.prints(last);
+    assert!(
+        saved.get(&file_key(0x9999_0001)).is_none(),
+        "the replaced session was never read, so nothing is saved for it"
+    );
+    assert!(rebound_keys(&saved).is_empty());
+    assert!(saved[&file_key(0x9999_0002)]["pathKey"].is_string());
+    assert!(grouped.exists());
+}
