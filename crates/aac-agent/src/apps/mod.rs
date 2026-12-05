@@ -234,7 +234,8 @@ const GROK_SIDECAR: &str = "agent-host.version";
 
 fn grok_entry(host: &Host) -> PathBuf {
     host.home
-        .join(".grok/bin")
+        .join(".grok")
+        .join("bin")
         .join(if host.platform == Platform::Windows {
             "agent-host.exe"
         } else {
