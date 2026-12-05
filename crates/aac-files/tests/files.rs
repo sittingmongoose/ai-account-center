@@ -296,7 +296,8 @@ fn an_aged_legacy_takeover_gate_does_not_block_the_next_session_owner() {
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
     let claim = serde_json::json!({
-        "pid": dead_pid(), "host": host, "boot": boot, "writer": "rust", "token": "crashed"
+        "pid": dead_pid(), "host": host, "boot": boot, "writer": "rust", "token": "crashed",
+        "bootId": aac_files::process::boot_id().expect("this host reports a boot UUID")
     });
     private_file(
         &auth.join("sessions.owner"),
@@ -320,7 +321,8 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
     let claim = serde_json::json!({
-        "pid": dead_pid(), "host": host, "boot": boot, "writer": "rust", "token": "crashed"
+        "pid": dead_pid(), "host": host, "boot": boot, "writer": "rust", "token": "crashed",
+        "bootId": aac_files::process::boot_id().expect("this host reports a boot UUID")
     });
     private_file(
         &auth.join("sessions.owner"),

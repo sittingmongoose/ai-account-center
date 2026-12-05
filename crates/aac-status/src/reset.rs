@@ -7,14 +7,6 @@ use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
-struct CaptureLease(std::fs::File);
-
-impl Drop for CaptureLease {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 fn hash(v: &str) -> String {
     Sha256::digest(v.as_bytes())
         .iter()
@@ -371,13 +363,13 @@ impl Store {
         })
     }
 
-    fn capture_lease(db_path: &Path, account: &str) -> Result<CaptureLease> {
+    fn capture_lease(db_path: &Path, account: &str) -> Result<aac_files::FileLease> {
         let dir = db_path.parent().ok_or("storage-unavailable")?;
         let lock = dir.join(format!("reset-capture-{}.lock", hash(account)));
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
         loop {
             match aac_files::try_lock_file(&lock) {
-                Ok(file) => return Ok(CaptureLease(file)),
+                Ok(lease) => return Ok(lease),
                 Err(failure) if failure.cause == aac_core::Cause::Busy => {
                     if std::time::Instant::now() >= deadline {
                         return Err("already-running");

@@ -1,5 +1,4 @@
 use super::*;
-use fs2::FileExt;
 use futures_util::{SinkExt, StreamExt};
 use std::{
     fs::{self, File},
@@ -19,7 +18,7 @@ use tokio_tungstenite::{
 pub struct Native {
     home: PathBuf,
     executable: PathBuf,
-    locks: Vec<File>,
+    locks: Vec<aac_files::FileLease>,
     native_lock: Option<PathBuf>,
     epoch: Instant,
 }
@@ -38,15 +37,15 @@ impl Native {
         self.home.join("app-server-control/app-server-control.sock")
     }
     async fn acquire(&mut self, path: &Path) -> Result<()> {
-        let file = aac_files::kernel::open_lock(path).map_err(|_| Error::RestartFailed)?;
+        let mut file = aac_files::kernel::open_lock(path).map_err(|_| Error::RestartFailed)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match file.try_lock_exclusive() {
-                Ok(()) => {
-                    self.locks.push(file);
+            match aac_files::FileLease::try_hold(file) {
+                Ok(lease) => {
+                    self.locks.push(lease);
                     return Ok(());
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err((refused, e)) if e.kind() == std::io::ErrorKind::WouldBlock => file = refused,
                 Err(_) => return Err(Error::RestartFailed),
             }
             if Instant::now() >= deadline {
@@ -635,6 +634,7 @@ fn inside_service_cgroup(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs2::FileExt;
 
     mod forked_child {
         use std::{

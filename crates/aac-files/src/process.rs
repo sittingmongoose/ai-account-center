@@ -70,14 +70,16 @@ pub(crate) fn normalize_boot_id(value: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn boot_id() -> Option<String> {
+/// This boot's random identity (Linux boot_id, macOS kern.bootsessionuuid); none elsewhere.
+pub fn boot_id() -> Option<String> {
     let value = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     normalize_boot_id(value.trim())
 }
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-pub(crate) fn boot_id() -> Option<String> {
+/// This boot's random identity (Linux boot_id, macOS kern.bootsessionuuid); none elsewhere.
+pub fn boot_id() -> Option<String> {
     let mut value = [0u8; 37];
     let mut len = value.len();
     let result = unsafe {
@@ -97,7 +99,8 @@ pub(crate) fn boot_id() -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn boot_id() -> Option<String> {
+/// This boot's random identity (Linux boot_id, macOS kern.bootsessionuuid); none elsewhere.
+pub fn boot_id() -> Option<String> {
     None
 }
 

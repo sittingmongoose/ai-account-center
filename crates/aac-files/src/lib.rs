@@ -1594,14 +1594,40 @@ fn open_lock(path: &Path) -> Result<File, Failure> {
     Ok(file)
 }
 
+/// An exclusive kernel lock on one open lock file. Dropping it unlocks the file before
+/// closing it, so a child process forked meanwhile, still holding a copy of the handle
+/// until it starts its program, cannot keep the lock. A process that ends without
+/// dropping it still releases the lock when its handles close.
+#[derive(Debug)]
+pub struct FileLease(File);
+
+impl FileLease {
+    /// Lock `file` exclusively without waiting; a refusal hands the file back with the error.
+    pub fn try_hold(file: File) -> Result<Self, (File, io::Error)> {
+        match FileExt::try_lock_exclusive(&file) {
+            Ok(()) => Ok(Self(file)),
+            Err(error) => Err((file, error)),
+        }
+    }
+
+    pub(crate) fn hold(file: File) -> io::Result<Self> {
+        FileExt::lock_exclusive(&file)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for FileLease {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 /// Take a nonblocking kernel lease on one lock file, the same `open_lock` + exclusive-lock
 /// scheme [`OwnedStore`] holds for its writer lease. The parent folder must already exist.
-/// The returned file is the lease: dropping it (or the process ending, however it ends)
-/// releases the lock. A held lease is [`Cause::Busy`], never a wait.
-pub fn try_lock_file(path: &Path) -> Result<File, Failure> {
-    let file = open_lock(path)?;
-    FileExt::try_lock_exclusive(&file).map_err(|_| Failure::new(Cause::Busy, "file lease busy"))?;
-    Ok(file)
+/// Dropping the lease (or the process ending, however it ends) releases the lock.
+/// A held lease is [`Cause::Busy`], never a wait.
+pub fn try_lock_file(path: &Path) -> Result<FileLease, Failure> {
+    FileLease::try_hold(open_lock(path)?).map_err(|_| Failure::new(Cause::Busy, "file lease busy"))
 }
 
 fn open_folder(path: &Path) -> Result<File, Failure> {

@@ -2,10 +2,10 @@ use crate::claude_profile_settings::{
     check_root_and_dir, read_owner_only_file, read_private_file, write_private_atomic,
 };
 use crate::credential::{self, Kind};
-use crate::{ensure_directory, require_absolute, sync_directory, try_lock_file};
+use crate::{FileLease, ensure_directory, require_absolute, sync_directory, try_lock_file};
 use aac_core::{Cause, Failure};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -352,7 +352,7 @@ pub fn inspect(home: &Path, tool: Tool) -> Inspect {
     }
 }
 
-fn lock_tool(ccs_root: &Path, tool: Tool) -> Result<File, Failure> {
+fn lock_tool(ccs_root: &Path, tool: Tool) -> Result<FileLease, Failure> {
     require_absolute(ccs_root)?;
     let locks_dir = ccs_root.join(STORAGE_FOLDER).join(LOCKS_FOLDER);
     ensure_directory(&locks_dir)?;

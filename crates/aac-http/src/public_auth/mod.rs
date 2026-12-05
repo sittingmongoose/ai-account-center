@@ -2130,31 +2130,24 @@ mod tests {
         let dead = old_dashboard.id();
         assert!(old_dashboard.wait().unwrap().success());
         let live = std::os::unix::process::parent_id();
-        const A_WEEK_OF_BOOT_MINUTES: u64 = 7 * 24 * 60;
         const ANOTHER_BOOT: &str = "a714dda9-c228-4620-9ae3-f46bd28e4546";
-        for (pid, hostname, boot_minute, boot_id, quiet_for, can_reclaim) in [
-            (live, host.as_str(), boot, None, 600, false),
-            (dead, "another-host.invalid", boot, None, 46, true),
-            (
-                dead,
-                host.as_str(),
-                boot + A_WEEK_OF_BOOT_MINUTES,
-                None,
-                0,
-                false,
-            ),
-            (dead, host.as_str(), boot, None, 0, true),
+        const WATCHED: Duration = Duration::from_secs(44);
+        let this_boot = aac_files::process::boot_id().expect("this host reports a boot UUID");
+        let this_boot = Some(this_boot.as_str());
+        let at_once = Some(Duration::ZERO);
+        for (pid, hostname, boot_minute, boot_id, quiet_for, reclaimed_after) in [
+            (live, host.as_str(), boot, None, 600, None),
+            (live, host.as_str(), boot, this_boot, 600, None),
+            (dead, host.as_str(), boot, this_boot, 0, at_once),
+            (dead, "another-host.invalid", boot, None, 46, Some(WATCHED)),
             (
                 live,
                 host.as_str(),
-                boot - A_WEEK_OF_BOOT_MINUTES,
-                None,
+                boot - 3,
+                Some(ANOTHER_BOOT),
                 0,
-                true,
+                Some(WATCHED),
             ),
-            (live, host.as_str(), boot + 3, Some(ANOTHER_BOOT), 0, false),
-            (dead, host.as_str(), boot + 3, Some(ANOTHER_BOOT), 0, false),
-            (live, host.as_str(), boot - 3, Some(ANOTHER_BOOT), 0, true),
         ] {
             let mut owner = std::fs::OpenOptions::new()
                 .write(true)
@@ -2173,9 +2166,18 @@ mod tests {
                 .set_modified(std::time::SystemTime::now() - Duration::from_secs(quiet_for))
                 .unwrap();
             drop(owner);
+            let started = std::time::Instant::now();
             let result = open();
-            assert_eq!(result.is_ok(), can_reclaim, "claim: {claim}");
-            if can_reclaim {
+            let took = started.elapsed();
+            assert_eq!(result.is_ok(), reclaimed_after.is_some(), "claim: {claim}");
+            if let Some(watched) = reclaimed_after {
+                assert!(
+                    took >= watched,
+                    "claim {claim} was reclaimed after {took:?}"
+                );
+                if watched.is_zero() {
+                    assert!(took < Duration::from_secs(5), "claim {claim} took {took:?}");
+                }
                 assert_ne!(std::fs::read_to_string(&marker).unwrap(), claim);
                 drop(result);
                 assert!(!marker.exists());

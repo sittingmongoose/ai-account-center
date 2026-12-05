@@ -1,11 +1,13 @@
 use crate::credential::{self, Kind};
 use crate::read::{self, Ancestors, Mode, Owner, Read, ReadPolicy};
 use crate::step3_switch::valid_name;
-use crate::{ensure_directory, require_absolute, single_link_file, sync_directory, try_lock_file};
+use crate::{
+    FileLease, ensure_directory, require_absolute, single_link_file, sync_directory, try_lock_file,
+};
 use aac_core::{Cause, Failure};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -339,7 +341,7 @@ pub fn has_signin_file(allowed_root: &Path, profile_dir: &Path) -> bool {
     )
 }
 
-fn lock_profile(ccs_root: &Path, key: &str) -> Result<File, Failure> {
+fn lock_profile(ccs_root: &Path, key: &str) -> Result<FileLease, Failure> {
     require_absolute(ccs_root)?;
     let locks_dir = ccs_root.join(STORAGE_FOLDER).join(LOCKS_FOLDER);
     ensure_directory(&locks_dir)?;
@@ -372,7 +374,7 @@ impl Drop for RemoveOnDrop {
 #[cfg(windows)]
 fn stage_private_with(
     parent: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> Result<(PathBuf, RemoveOnDrop), Failure> {
     let mut raw = [0u8; 8];
     getrandom::fill(&mut raw).map_err(|_| refused("no random source"))?;

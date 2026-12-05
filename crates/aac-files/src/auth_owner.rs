@@ -135,7 +135,9 @@ struct Claim {
 impl SessionOwner {
     /// Publish a complete claim atomically, reclaiming a verified dead owner.
     /// The caller has already established the private auth directory.
-    /// A claim from another host is reclaimed once its heartbeat has been watched
+    /// Only a claim proven to come from this machine's current boot is judged by its
+    /// process; any other claim, from another host or a same-named twin, from an earlier
+    /// boot or without a boot identity, is reclaimed once its heartbeat has been watched
     /// unchanged for three beats of this host's own time; while it keeps beating this
     /// waits and re-reads for up to that long before refusing.
     pub fn take(root: &Path) -> Result<Self, Failure> {
@@ -225,8 +227,8 @@ impl SessionOwner {
                 Verdict::Held => return Err(busy()),
             }
         };
-        let lease = crate::open_lock(&published.takeover_lock)?;
-        fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| busy())?;
+        let _lease = crate::FileLease::try_hold(crate::open_lock(&published.takeover_lock)?)
+            .map_err(|_| busy())?;
         let _compatibility_gate = SessionTakeover::take(parent.join("sessions.owner.lock"))?;
         #[cfg(test)]
         if let Some(probe) = TAKEOVER_PROBE.with_borrow_mut(Option::take) {
@@ -333,24 +335,28 @@ impl SessionOwner {
             .as_ref()
             .and_then(serde_json::Value::as_str)
             .and_then(process::normalize_boot_id);
-        let proven_same_boot = saved_boot_id.is_some() && saved_boot_id.as_deref() == boot_id;
-        let (same_boot, previous_boot) = if proven_same_boot {
-            (true, false)
-        } else {
-            (
-                owner.boot.abs_diff(*boot) <= 2,
-                owner.boot.saturating_add(2) < *boot,
-            )
-        };
-        if previous_boot {
-            return Verdict::Dead;
+        let this_process_wrote_it = owner
+            .token
+            .is_some_and(|token| live_tokens().contains(&token));
+        if this_process_wrote_it {
+            return Verdict::Held;
         }
-        let earlier_run_of_this_pid = owner.pid == std::process::id()
-            && !owner
-                .token
-                .is_some_and(|token| live_tokens().contains(&token));
-        let dead = same_boot && (earlier_run_of_this_pid || process::is_dead(owner.pid));
-        if dead { Verdict::Dead } else { Verdict::Held }
+        if saved_boot_id.is_some() && saved_boot_id.as_deref() == boot_id {
+            let earlier_run_of_this_pid = owner.pid == std::process::id();
+            return if earlier_run_of_this_pid || process::is_dead(owner.pid) {
+                Verdict::Dead
+            } else {
+                Verdict::Held
+            };
+        }
+        let proven_another_boot = saved_boot_id.is_some() && boot_id.is_some();
+        let same_boot_minute = owner.boot.abs_diff(*boot) <= 2;
+        let running_here = owner.pid != std::process::id() && !process::is_dead(owner.pid);
+        if !proven_another_boot && same_boot_minute && running_here {
+            Verdict::Held
+        } else {
+            Verdict::ForeignFresh
+        }
     }
 }
 
@@ -426,9 +432,9 @@ impl Claim {
         let Ok(lease) = crate::open_lock(&self.takeover_lock) else {
             return;
         };
-        if fs2::FileExt::lock_exclusive(&lease).is_err() {
+        let Ok(_lease) = crate::FileLease::hold(lease) else {
             return;
-        }
+        };
         self.lost.store(true, Ordering::Release);
         if self.still_ours().is_some() {
             let _ = fs::remove_file(&self.path);

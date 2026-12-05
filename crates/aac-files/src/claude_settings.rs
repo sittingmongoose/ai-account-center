@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 use crate::credential::{self, Kind};
 use crate::read::{self, Ancestors, Mode, Owner, Read, ReadPolicy};
-use crate::{single_link, sync_directory, try_lock_file};
+use crate::{FileLease, single_link, sync_directory, try_lock_file};
 use aac_core::{Cause, Failure};
 use serde_json::{Map, Value};
 use std::fs;
@@ -233,7 +233,7 @@ fn verify_dir(root: &Path, dir: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn lock_settings(dir: &Path) -> Result<fs::File, Failure> {
+fn lock_settings(dir: &Path) -> Result<FileLease, Failure> {
     let path = dir.join(".settings.json.lock");
     let start = Instant::now();
     loop {
