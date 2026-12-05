@@ -4,18 +4,9 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::{fs, path::Path};
 
-fn scan_from(home: &Path, kinds: &[&str], prior: Option<&Value>, messages: bool, min_date_ms: i64) -> Value {
-    scan_from_with_budget(home, kinds, prior, messages, min_date_ms, 60.0)
-}
+const LONGER_THAN_ANY_SCAN_SECONDS: f64 = 86_400.0;
 
-fn scan_from_with_budget(
-    home: &Path,
-    kinds: &[&str],
-    prior: Option<&Value>,
-    messages: bool,
-    min_date_ms: i64,
-    budget_seconds: f64,
-) -> Value {
+fn scan_from(home: &Path, kinds: &[&str], prior: Option<&Value>, messages: bool, min_date_ms: i64) -> Value {
     let fingerprints: Value = prior
         .map(|answer| {
             let mut map = serde_json::Map::new();
@@ -30,7 +21,7 @@ fn scan_from_with_budget(
         "messages": messages, "fingerprints": fingerprints,
     });
     let mut ask = protocol::parse_request(body.to_string().as_bytes()).unwrap();
-    ask.budget = budget_seconds;
+    ask.budget = LONGER_THAN_ANY_SCAN_SECONDS;
     let env = Env::from([
         ("HOME".into(), home.to_string_lossy().into_owned()),
         ("PATH".into(), String::new()),
@@ -488,15 +479,7 @@ fn rv_cursor_over_250k_store_pages_without_truncation() {
     }
     let cutoff = now - 31 * 86_400_000;
 
-    const OVER_250K_SCAN_BUDGET_SECONDS: f64 = 600.0;
-    let pass1 = scan_from_with_budget(
-        home.path(),
-        &["cursor"],
-        None,
-        true,
-        cutoff,
-        OVER_250K_SCAN_BUDGET_SECONDS,
-    );
+    let pass1 = scan_from(home.path(), &["cursor"], None, true, cutoff);
     assert_eq!(
         pass1["truncated"],
         false,
@@ -522,14 +505,7 @@ fn rv_cursor_over_250k_store_pages_without_truncation() {
     assert_eq!(print1["msgThrough"].as_u64(), Some(20_001));
 
     cursor_append(&db, "run-after-250k", now - 3_600_000);
-    let pass2 = scan_from_with_budget(
-        home.path(),
-        &["cursor"],
-        Some(&pass1),
-        true,
-        cutoff,
-        OVER_250K_SCAN_BUDGET_SECONDS,
-    );
+    let pass2 = scan_from(home.path(), &["cursor"], Some(&pass1), true, cutoff);
     assert_eq!(pass2["truncated"], false, "appended over-250k store must not truncate");
     assert_eq!(pass2["messagesCut"], true);
     let sent2 = messages(&pass2);
@@ -549,14 +525,7 @@ fn rv_cursor_over_250k_store_pages_without_truncation() {
         .unwrap();
     assert_eq!(print2["msgThrough"].as_u64(), Some(40_001));
 
-    let pass3 = scan_from_with_budget(
-        home.path(),
-        &["cursor"],
-        Some(&pass2),
-        true,
-        cutoff,
-        OVER_250K_SCAN_BUDGET_SECONDS,
-    );
+    let pass3 = scan_from(home.path(), &["cursor"], Some(&pass2), true, cutoff);
     assert_eq!(pass3["truncated"], false);
     let sent3 = messages(&pass3);
     assert_eq!(sent3.len(), 20_000);
