@@ -1272,10 +1272,9 @@ mod tests {
             "protect the fake agy directory",
         );
         let bin = bin_dir.join("agy");
-        must(fs::write(&bin, body), "write the fake agy");
         must(
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)),
-            "protect the fake agy",
+            aac_test_support::write_executable(&bin, body, 0o700),
+            "write the fake agy",
         );
         bin
     }
