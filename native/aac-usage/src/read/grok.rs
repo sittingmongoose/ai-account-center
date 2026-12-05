@@ -344,7 +344,9 @@ impl Owners {
             .iter()
             .map(|index| {
                 let (folder, id) = root(*index);
-                let folder = folder.map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = folder
+                    .map(|folder| folder.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 (*index, format!("{folder}\0{id}"))
             })
             .collect();

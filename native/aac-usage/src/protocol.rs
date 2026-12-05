@@ -433,10 +433,8 @@ struct RowWire<'a>(&'a Row);
 impl Serialize for RowWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.0;
-        let len = 10
-            + usize::from(row.provider.is_some())
-            + usize::from(row.session.is_some())
-            + usize::from(row.stamped);
+        let len =
+            10 + usize::from(row.provider.is_some()) + usize::from(row.session.is_some()) + usize::from(row.stamped);
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("k", &row.kind)?;
         map.serialize_entry("f", &row.filekey)?;

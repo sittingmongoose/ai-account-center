@@ -586,14 +586,16 @@ fn a_complete_turn_stamp_on_several_models_is_kept_once_with_the_split_left_unkn
     assert_eq!(priced.len(), 1, "the stamp is not split between the models");
     assert_eq!(priced[0]["m"], aac_usage::read::grok::UNALLOCATED_MODEL);
     assert_eq!(
-        (priced[0]["i"].as_u64(), priced[0]["o"].as_u64(), priced[0]["n"].as_u64()),
+        (
+            priced[0]["i"].as_u64(),
+            priced[0]["o"].as_u64(),
+            priced[0]["n"].as_u64()
+        ),
         (Some(0), Some(0), Some(0)),
         "the unallocated spend carries no tokens and no event"
     );
     assert!(
-        rows(&answer, "grok")
-            .iter()
-            .all(|row| row["costBasis"] == "stamped"),
+        rows(&answer, "grok").iter().all(|row| row["costBasis"] == "stamped"),
         "no model row is left to estimated pricing beside the stamp: {:?}",
         rows(&answer, "grok")
     );
@@ -738,13 +740,21 @@ fn a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
     );
 
     let readable = scan(h, &["grok"]);
-    assert_eq!(sums(&readable, "grok"), [605, 71, 1000, 0], "{:?}", rows(&readable, "grok"));
+    assert_eq!(
+        sums(&readable, "grok"),
+        [605, 71, 1000, 0],
+        "{:?}",
+        rows(&readable, "grok")
+    );
 }
 
 fn by_model(answer: &Value) -> std::collections::BTreeMap<String, [u64; 5]> {
     let mut out = std::collections::BTreeMap::new();
     for row in rows(answer, "grok") {
-        let tokens: Vec<u64> = ["i", "o", "cr", "cw"].iter().map(|key| row[*key].as_u64().unwrap()).collect();
+        let tokens: Vec<u64> = ["i", "o", "cr", "cw"]
+            .iter()
+            .map(|key| row[*key].as_u64().unwrap())
+            .collect();
         if tokens.iter().all(|count| *count == 0) {
             continue;
         }
@@ -790,6 +800,10 @@ fn a_turn_stamp_never_changes_the_turns_model_rows_or_events() {
     assert_eq!(events(&stamped), 2, "{:?}", rows(&stamped, "grok"));
     assert_eq!(events(&stamped), events(&plain));
     assert_eq!(messages(&stamped, "grok").len(), messages(&plain, "grok").len());
-    assert!((cost(&stamped, "grok") - 0.01).abs() < 1e-12, "{:?}", rows(&stamped, "grok"));
+    assert!(
+        (cost(&stamped, "grok") - 0.01).abs() < 1e-12,
+        "{:?}",
+        rows(&stamped, "grok")
+    );
     assert_eq!(cost(&plain, "grok"), 0.0);
 }

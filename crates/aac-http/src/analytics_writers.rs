@@ -3198,7 +3198,8 @@ mod tests {
         let session = dir.path().join(".grok/agent-host/sessions").join(id);
         std::fs::create_dir_all(&session).expect("fixture folder");
         let mut turn = turn;
-        turn["endedAt"] = json!(aac_num::ecma::to_iso_string(now - 2 * 3_600_000).expect("turn date"));
+        turn["endedAt"] =
+            json!(aac_num::ecma::to_iso_string(now - 2 * 3_600_000).expect("turn date"));
         std::fs::write(
             session.join("usage.json"),
             json!({"sessionId": id, "turns": [turn]}).to_string(),
@@ -3266,10 +3267,19 @@ mod tests {
     fn grok_two_model_turn(first: Value, second: Value, ticks: Option<u64>) -> Value {
         let mut row = json!({"turnId": "t-1", "turnNumber": 1, "primaryModelId": "grok-4.6",
             "modelUsage": {"grok-4.6": first, "grok-code-fast-1": second}});
-        for key in ["inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "reasoningTokens", "totalTokens"] {
+        for key in [
+            "inputTokens",
+            "outputTokens",
+            "cachedReadTokens",
+            "cacheCreationTokens",
+            "reasoningTokens",
+            "totalTokens",
+        ] {
             row[key] = json!(
                 row["modelUsage"]["grok-4.6"][key].as_u64().unwrap_or(0)
-                    + row["modelUsage"]["grok-code-fast-1"][key].as_u64().unwrap_or(0)
+                    + row["modelUsage"]["grok-code-fast-1"][key]
+                        .as_u64()
+                        .unwrap_or(0)
             );
         }
         if let Some(ticks) = ticks {
@@ -3353,8 +3363,14 @@ mod tests {
         assert_eq!(events(&stamped), json!(2));
         assert_eq!(events(&stamped), events(&plain));
         let cost = grok_cost(&stamped);
-        assert!((cost - 0.01).abs() < 1e-12, "the turn stamp is the cost: {cost}");
-        assert!((grok_cost(&plain) - 0.01).abs() > 1e-6, "without it the rates price the turn");
+        assert!(
+            (cost - 0.01).abs() < 1e-12,
+            "the turn stamp is the cost: {cost}"
+        );
+        assert!(
+            (grok_cost(&plain) - 0.01).abs() > 1e-6,
+            "without it the rates price the turn"
+        );
     }
 
     fn grok_scan_pass(engine: &Arc<aac_store::engine::Engine>, home: &Path, at: i64) -> Value {
@@ -3542,10 +3558,16 @@ mod tests {
         grok_session(
             dir.path(),
             first,
-            vec![stamped(200_000_000), single("t-3", hour + 60_000, 30_000_000)],
+            vec![
+                stamped(200_000_000),
+                single("t-3", hour + 60_000, 30_000_000),
+            ],
         );
         let (cost, events, names) = read(&grok_scan_pass(&engine, dir.path(), now + 120_000));
-        assert!(near(cost, 0.028), "a partial hour that grows keeps the stamp once: {cost}");
+        assert!(
+            near(cost, 0.028),
+            "a partial hour that grows keeps the stamp once: {cost}"
+        );
         assert_eq!((events, &names), (4, &models));
 
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600))
@@ -3631,10 +3653,17 @@ mod tests {
             .find(|source| source["tool"] == "grok")
             .cloned()
             .expect("the Grok Build source");
-        assert_ne!(source["state"], "ok", "the locked read is partial: {source}");
+        assert_ne!(
+            source["state"], "ok",
+            "the locked read is partial: {source}"
+        );
 
         let again = pass(now + 120_000);
-        assert_eq!(totals(&again), once, "a clean read again counts each turn once");
+        assert_eq!(
+            totals(&again),
+            once,
+            "a clean read again counts each turn once"
+        );
     }
 
     #[test]

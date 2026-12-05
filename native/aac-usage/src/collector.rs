@@ -47,11 +47,7 @@ type RowKey = (String, String, String, String, String, Option<String>, u8);
 type SessionRowKey = (String, String, String, String, String, u8);
 
 fn cost_class(cost: f64, stamped: bool) -> u8 {
-    if stamped {
-        2
-    } else {
-        u8::from(cost > 0.0)
-    }
+    if stamped { 2 } else { u8::from(cost > 0.0) }
 }
 
 #[derive(Clone, Debug, Default)]

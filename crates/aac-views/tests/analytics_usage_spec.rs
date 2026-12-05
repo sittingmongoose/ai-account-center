@@ -853,7 +853,10 @@ fn a_grok_build_source_an_older_scanner_refused_shows_its_state_with_no_sentence
         .expect("Grok Build row");
     for cell in grok["cells"].as_array().expect("cells") {
         let tip = cell["tip"].as_str().expect("tip");
-        assert!(!tip.contains("scanner") && !tip.contains("does not read"), "{tip}");
+        assert!(
+            !tip.contains("scanner") && !tip.contains("does not read"),
+            "{tip}"
+        );
     }
     let recorded: Value = serde_json::from_str(
         &std::fs::read_to_string(

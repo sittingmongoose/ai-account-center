@@ -347,12 +347,18 @@ mod tests {
             .iter()
             .find(|row| row.tool == "Grok Build")
             .expect("the Grok Build row");
-        let refused = grok.cells.iter().find(|cell| cell.id == "ubuntu").expect("the refused cell");
+        let refused = grok
+            .cells
+            .iter()
+            .find(|cell| cell.id == "ubuntu")
+            .expect("the refused cell");
         assert_eq!(refused.text, "Read, partial");
         assert_eq!(refused.tone, "cached");
         for cell in &grok.cells {
             assert!(
-                !cell.tip.contains("scanner") && !cell.tip.contains("does not read") && !cell.tip.contains("not counted"),
+                !cell.tip.contains("scanner")
+                    && !cell.tip.contains("does not read")
+                    && !cell.tip.contains("not counted"),
                 "{}: {}",
                 cell.id,
                 cell.tip
