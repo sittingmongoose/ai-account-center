@@ -3256,7 +3256,9 @@ mod tests {
             .clone();
         let rows = |field: &str| activity[field].as_array().cloned().unwrap_or_default();
         assert!(
-            rows("providers").iter().all(|row| row["provider"] != "grok"),
+            rows("providers")
+                .iter()
+                .all(|row| row["provider"] != "grok"),
             "no Grok Build provider: {activity}"
         );
         assert!(
@@ -3266,7 +3268,9 @@ mod tests {
             "no Grok Build model: {activity}"
         );
         assert!(
-            rows("sources").iter().all(|source| source["tool"] != "grok"),
+            rows("sources")
+                .iter()
+                .all(|source| source["tool"] != "grok"),
             "no Grok Build source, state or sentence: {activity}"
         );
     }
