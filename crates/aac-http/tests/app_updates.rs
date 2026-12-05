@@ -234,16 +234,17 @@ async fn service_fixture_child() {
     }
     fs::write(root.join("hold-windows-connection"), "fixture").expect("hold Windows SSH");
     assert_eq!(owner.start().await.status, 202);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !trace(&root, host_alias("windows"))
-            .iter()
-            .any(|row| row["stage"] == "connecting")
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("Windows run channel reached the held connection");
+    while !trace(&root, host_alias("windows"))
+        .iter()
+        .any(|row| row["stage"] == "connecting")
+    {
+        let state = owner.status().await.body["job"]["state"].clone();
+        assert_eq!(
+            state, "running",
+            "the job ended before the Windows run channel reached the held connection"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(owner.cancel().await.status, 202);
     fs::write(root.join("release-windows-connection"), "fixture").expect("release Windows SSH");
     let done = until(&owner, |job| job["state"] == "completed").await;
@@ -730,25 +731,25 @@ fn trace(root: &Path, host: &str) -> Vec<Value> {
 }
 
 async fn until(owner: &AppUpdates, check: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let job = owner.status().await.body["job"].clone();
-            if check(&job) {
-                return job;
-            }
-            if job["state"] == "failed" {
-                let rows: Vec<_> = job["results"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| row["status"] == "unknown" && row["appId"] == "codex-desktop")
-                    .map(|row| row["platform"].as_str())
-                    .collect();
-                panic!("fixture job failed with unavailable hosts {rows:?}");
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    loop {
+        let job = owner.status().await.body["job"].clone();
+        if check(&job) {
+            return job;
         }
-    })
-    .await
-    .expect("fixture job phase deadline")
+        if job["state"] == "failed" {
+            let rows: Vec<_> = job["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["status"] == "unknown" && row["appId"] == "codex-desktop")
+                .map(|row| row["platform"].as_str())
+                .collect();
+            panic!("fixture job failed with unavailable hosts {rows:?}");
+        }
+        assert_eq!(
+            job["state"], "running",
+            "the fixture job ended before the awaited phase"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

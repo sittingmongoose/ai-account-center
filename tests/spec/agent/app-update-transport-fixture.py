@@ -9,6 +9,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
+STARTED_BY = os.getppid()
 COMPUTERS = json.loads((ROOT / "fixture-computers.json").read_text(encoding="utf-8"))
 MAC = COMPUTERS["mac"]["sshAlias"]
 WINDOWS = COMPUTERS["windows"]["sshAlias"]
@@ -40,6 +41,11 @@ def trace(host, stage, warm=False):
         out.write(json.dumps(entry, separators=(",", ":")) + "\n")
 
 
+def hold_until(released):
+    while not released() and ROOT.exists() and os.getppid() == STARTED_BY:
+        time.sleep(0.01)
+
+
 def messages(host, request):
     os_name = HOSTS[host][0]
     token = request["args"]["jobId"]
@@ -66,9 +72,7 @@ def messages(host, request):
         assert saved["hosts"][machine]["state"] == "done" and saved["state"] == "running"
         marker.touch()
         if (ROOT / "hold-acp").exists():
-            until = time.monotonic() + 8
-            while not flag.exists() and time.monotonic() < until:
-                time.sleep(0.01)
+            hold_until(flag.exists)
         status, code = ("skipped", "skipped_cancelled") if flag.exists() else ("updated", "antigravity_acp_updated")
         row = {"appId": "antigravity-acp", "platform": os_name, "status": status,
                "messageCode": code, "previousVersion": "1.5.12", "version": "1.5.13",
@@ -95,9 +99,7 @@ def messages(host, request):
     if "codex-desktop" in selected:
         emit("progress", data={"event": "app", "appId": "codex-desktop", "phase": "downloading"})
         if (ROOT / "hold").exists():
-            until = time.monotonic() + 8
-            while not flag.exists() and time.monotonic() < until:
-                time.sleep(0.01)
+            hold_until(flag.exists)
 
     rows = []
     for app in selected:
@@ -170,9 +172,7 @@ def main():
     else:
         if host == WINDOWS and (ROOT / "hold-windows-connection").exists():
             trace(host, "connecting", True)
-            until = time.monotonic() + 5
-            while not (ROOT / "release-windows-connection").exists() and time.monotonic() < until:
-                time.sleep(0.01)
+            hold_until((ROOT / "release-windows-connection").exists)
         request = json.loads(sys.stdin.buffer.readline())
         assert request["verb"] == "apps" and request["args"]["platform"] == HOSTS[host][0]
         if host == "ubuntu":
