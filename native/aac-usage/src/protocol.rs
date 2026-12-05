@@ -5054,7 +5054,9 @@ mod r76_scanner_tests {
     fn r76_middle_deadline_drain_delivers_a_late_message_behind_the_floor() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        const BACKLOG: i64 = 20_005;
+        const BACKLOG: i64 = 2_048;
+        const DEADLINE: Duration = Duration::from_millis(1);
+        let _clock = crate::clock::VirtualClock::install();
         let home = tempfile::tempdir().unwrap();
         let env = zcode_drain_env(home.path());
         let conn = zcode_drain_fixture(home.path());
@@ -5068,7 +5070,16 @@ mod r76_scanner_tests {
         let initial = zcode_drain_page(home.path(), &env, None, 60_000, None);
         assert_eq!(zcode_drain_keys(&initial).len(), 1, "{initial}");
         zcode_backlog_inserts(&conn, t_prior, BACKLOG);
-        let first = zcode_drain_page(home.path(), &env, Some(&initial), 1_000, None);
+        let ask = json!({
+            "kinds": ["zcode"], "minDateMs": 0, "messages": true,
+            "fingerprints": {"zcode": initial["kinds"]["zcode"]["fingerprints"]},
+        });
+        let mut ask = parse_request(ask.to_string().as_bytes()).unwrap();
+        ask.budget = DEADLINE.as_secs_f64();
+        let first = scan_persistent(&ask, home.path(), &env);
+        assert_eq!(first["truncated"], true);
+        let sent = zcode_drain_keys(&first).len();
+        assert!((1..BACKLOG as usize).contains(&sent), "deadline cut at {sent}");
         assert_ne!(
             zcode_drain_print(&first)["msgHead"],
             "store",
@@ -5078,7 +5089,7 @@ mod r76_scanner_tests {
             .as_i64()
             .expect("the floor stayed");
         assert!(
-            floor > t_prior,
+            floor > t_prior + 600_000,
             "the expired pass sent nothing, so no floor moved: {first}"
         );
         let t_late = floor - 600_000;

@@ -220,7 +220,7 @@ pub fn open_mode(db: &Path, deadline: Instant, immutable: bool) -> Option<Connec
     )
     .ok()?;
     connection.busy_timeout(Duration::from_millis(500)).ok()?;
-    connection.progress_handler(20_000, Some(move || Instant::now() >= deadline));
+    connection.progress_handler(20_000, Some(move || crate::clock::now() >= deadline));
     connection
         .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
         .ok()?;

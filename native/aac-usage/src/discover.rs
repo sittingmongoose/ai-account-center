@@ -151,7 +151,7 @@ fn signature_of(path: &Path) -> std::io::Result<(bool, bool)> {
 }
 
 pub fn signature_homes(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
-    signature_homes_checked(home, &mut Vec::new(), Instant::now() + SIGNATURE_BUDGET)
+    signature_homes_checked(home, &mut Vec::new(), crate::clock::now() + SIGNATURE_BUDGET)
 }
 
 fn signature_homes_checked(
@@ -173,7 +173,7 @@ fn signature_homes_checked(
     let mut raw_seen = 0usize;
     let mut raw_limited = false;
     for entry in reader {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return (codex, claude, Some((0, dirs.len().max(1))));
         }
         let entry = match entry {
@@ -233,7 +233,7 @@ fn signature_homes_checked(
         None
     };
     for (looked, (_, path)) in dirs.into_iter().take(SIGNATURE_MAX_CHILDREN).enumerate() {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return (codex, claude, Some((looked, total)));
         }
         match signature_of(&path) {
@@ -578,7 +578,7 @@ fn count_files(root: &Path, accept: &dyn Fn(&str) -> bool, deadline: Instant) ->
     let mut incomplete = false;
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     while let Some((directory, depth)) = pending.pop() {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return (files, newest, true);
         }
         if fsx::avoided(&directory) {
@@ -695,7 +695,7 @@ struct Spec {
 }
 
 pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Duration) -> Map<String, Value> {
-    let deadline = Instant::now() + budget;
+    let deadline = crate::clock::now() + budget;
     let data = env_dir(env, "XDG_DATA_HOME", home).unwrap_or_else(|| home.join(".local").join("share"));
     let win_opencode = windows_data_dirs(env, "opencode");
     let win_kiro = windows_data_dirs(env, "kiro-cli");
@@ -1007,7 +1007,9 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
     let mut activity_limited = collector.usage_partial.contains(kind) || unread_usage || wal_unread;
     let mut unmeasured_files = 0usize;
     if kind == "cursor" {
-        let deadline = collector.deadline().min(Instant::now() + Duration::from_millis(750));
+        let deadline = collector
+            .deadline()
+            .min(crate::clock::now() + Duration::from_millis(750));
         for root in cursor_chat_roots(home, env) {
             let (files, _, cut) = count_files(&root, &|n| n == "store.db" || n == "store.db-wal", deadline);
             activity_limited |= cut;
@@ -1164,7 +1166,7 @@ fn unlistable_experiment_folder(result: &mut ExperimentRoots, folder: &Path, dep
 }
 
 pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
-    let deadline = Instant::now() + budget;
+    let deadline = crate::clock::now() + budget;
     let mut result = ExperimentRoots {
         optional_limited: false,
         found: HashMap::new(),
@@ -1176,7 +1178,7 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
     let mut pending: Vec<(PathBuf, usize)> = vec![(home.to_path_buf(), 0)];
     let mut cut = false;
     'walk: while let Some((folder, depth)) = pending.pop() {
-        if Instant::now() >= deadline || entries >= EXPERIMENT_MAX_ENTRIES {
+        if crate::clock::now() >= deadline || entries >= EXPERIMENT_MAX_ENTRIES {
             cut = true;
             break;
         }

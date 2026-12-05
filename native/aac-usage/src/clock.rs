@@ -1,13 +1,16 @@
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "fixture-clock")))]
 #[inline]
 pub(crate) fn now() -> std::time::Instant {
     std::time::Instant::now()
 }
 
 #[cfg(test)]
-pub(crate) use virtual_clock::{VirtualClock, advance, now};
+pub(crate) use virtual_clock::advance;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fixture-clock"))]
+pub(crate) use virtual_clock::{VirtualClock, now};
+
+#[cfg(any(test, feature = "fixture-clock"))]
 mod virtual_clock {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
@@ -29,6 +32,7 @@ mod virtual_clock {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn advance(by: Duration) {
         VIRTUAL_NOW.with(|virtual_now| {
             let at = virtual_now

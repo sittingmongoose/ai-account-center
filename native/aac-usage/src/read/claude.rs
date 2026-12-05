@@ -235,7 +235,7 @@ fn is_prefix(small: &Path, large: &Path, deadline: Instant) -> bool {
     };
     let mut x = vec![0u8; 1024 * 1024];
     let mut y = vec![0u8; 1024 * 1024];
-    while Instant::now() < deadline {
+    while crate::clock::now() < deadline {
         let read = match read_full(&mut left, &mut x) {
             Ok(0) => return true,
             Ok(read) => read,
@@ -434,7 +434,9 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         let member_set: HashSet<String> = members.iter().cloned().collect();
         let mut kept: Vec<PathBuf> = Vec::new();
         let mut covered: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let prefix_deadline = collector.deadline().min(Instant::now() + Duration::from_millis(100));
+        let prefix_deadline = collector
+            .deadline()
+            .min(crate::clock::now() + Duration::from_millis(100));
         stamped.sort_by(|a, b| b.0.cmp(&a.0).then(path_text(&a.1).cmp(&path_text(&b.1))));
         for (_, path) in &stamped {
             match kept.iter().find(|larger| is_prefix(path, larger, prefix_deadline)) {
@@ -572,7 +574,7 @@ fn last_line_end(path: &Path, end: u64, deadline: Instant) -> u64 {
     };
     let mut buffer = vec![0; 64 * 1024];
     let mut stop = end;
-    while stop > 0 && Instant::now() < deadline {
+    while stop > 0 && crate::clock::now() < deadline {
         let start = stop.saturating_sub(buffer.len() as u64);
         let chunk = &mut buffer[..(stop - start) as usize];
         if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(chunk).is_err() {

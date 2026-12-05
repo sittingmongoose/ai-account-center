@@ -27,7 +27,7 @@ fn open(db: &Path, immutable: bool, deadline: Instant) -> rusqlite::Result<Conne
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(Duration::from_secs(5))?;
-    connection.progress_handler(20_000, Some(move || Instant::now() >= deadline));
+    connection.progress_handler(20_000, Some(move || crate::clock::now() >= deadline));
     Ok(connection)
 }
 

@@ -1388,6 +1388,11 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
         }
     };
 
+    let scan_page = |req: &[u8]| {
+        aac_usage::with_fixture_clock(|| {
+            protocol::scan_persistent_bounded_bytes(protocol::parse_request(req).expect("parse"), h, &env, CAP)
+        })
+    };
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut dups = 0usize;
     let mut pages = 0usize;
@@ -1400,8 +1405,7 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
         );
         let (req, half_packed) = build_req(&prints);
         assert_eq!(half_packed, 0, "a half-paged print was packed as settled");
-        let reply =
-            protocol::scan_persistent_bounded_bytes(protocol::parse_request(&req).expect("parse"), h, &env, CAP);
+        let reply = scan_page(&req);
         assert!(reply.len() <= CAP, "page {pages}: reply {} > cap {CAP}", reply.len());
         let answer: Value = serde_json::from_slice(&reply).expect("decode");
         let msgs = answer["messages"].as_array().cloned().unwrap_or_default();
@@ -1463,7 +1467,7 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
     assert_eq!(seen.len(), expected, "every usage line delivered once");
 
     let (req, _) = build_req(&prints);
-    let reply = protocol::scan_persistent_bounded_bytes(protocol::parse_request(&req).expect("parse"), h, &env, CAP);
+    let reply = scan_page(&req);
     let answer: Value = serde_json::from_slice(&reply).expect("decode steady");
     assert_eq!(answer["messages"].as_array().map_or(0, Vec::len), 0);
     assert!(reply.len() < CAP / 2);
@@ -1479,7 +1483,7 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
         }
     }
     let (req, _) = build_req(&prints);
-    let reply = protocol::scan_persistent_bounded_bytes(protocol::parse_request(&req).expect("parse"), h, &env, CAP);
+    let reply = scan_page(&req);
     let answer: Value = serde_json::from_slice(&reply).expect("decode r65");
     let confirmed: usize = KINDS
         .iter()

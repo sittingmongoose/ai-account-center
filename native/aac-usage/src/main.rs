@@ -45,10 +45,15 @@ fn main() {
         eprintln!("aac-usage-scan: home directory is unavailable");
         std::process::exit(1);
     };
-    aac_usage::protocol::watchdog(&request);
-    let response = match output_budget {
+    let scan = |request| match output_budget {
         Some(bytes) => aac_usage::protocol::scan_persistent_bounded_bytes(request, &home, &env, bytes),
         None => aac_usage::protocol::scan_persistent_owned_bytes(request, &home, &env),
     };
-    aac_usage::protocol::answer_bytes(&response);
+    #[cfg(feature = "fixture-clock")]
+    if std::env::var_os("AAC_USAGE_FIXTURE_CLOCK").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        aac_usage::protocol::answer_bytes(&aac_usage::with_fixture_clock(|| scan(request)));
+        return;
+    }
+    aac_usage::protocol::watchdog(&request);
+    aac_usage::protocol::answer_bytes(&scan(request));
 }

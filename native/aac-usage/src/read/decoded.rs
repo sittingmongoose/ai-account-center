@@ -92,7 +92,7 @@ impl Cache {
             return;
         };
         for entry in entries.filter_map(Result::ok) {
-            if Instant::now() >= deadline {
+            if crate::clock::now() >= deadline {
                 break;
             }
             let path = entry.path();
@@ -155,7 +155,7 @@ impl Cache {
         {
             return (None, Duration::ZERO);
         }
-        let start = Instant::now();
+        let start = crate::clock::now();
         let budget = self.remaining.min(scan_deadline.saturating_duration_since(start) / 2);
         if budget.is_zero() {
             return (None, Duration::ZERO);
@@ -193,7 +193,7 @@ impl Cache {
                     }
                 }
             }
-            if Instant::now() >= deadline {
+            if crate::clock::now() >= deadline {
                 write_negative_cache(&skip_marker, &parts, SkipReason::TimedOut(budget_ms));
                 return None;
             }
@@ -214,7 +214,7 @@ impl Cache {
                 Err(PrepareError::Io(_)) => None,
             }
         })();
-        let spent = start.elapsed();
+        let spent = crate::clock::now().duration_since(start);
         self.remaining = self.remaining.saturating_sub(spent);
         (copy, spent)
     }
@@ -325,7 +325,7 @@ impl Cache {
                 decoder.window_log_max(28)?;
                 let mut buffer = vec![0; IO_BUF_BYTES];
                 loop {
-                    if Instant::now() >= deadline {
+                    if crate::clock::now() >= deadline {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "archive preparation deadline").into());
                     }
                     let read = decoder.read(&mut buffer)?;
@@ -463,7 +463,7 @@ struct HashReader<'a> {
 
 impl Read for HashReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if Instant::now() >= self.deadline {
+        if crate::clock::now() >= self.deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "archive hash deadline"));
         }
         let read = self.inner.read(buffer)?;
@@ -537,7 +537,7 @@ fn hash_whole(source: &mut File, size: u64, deadline: Instant) -> io::Result<Str
     let mut left = size;
     let mut buffer = vec![0u8; IO_BUF_BYTES];
     while left > 0 {
-        if Instant::now() >= deadline {
+        if crate::clock::now() >= deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "archive hash deadline"));
         }
         let take = left.min(buffer.len() as u64) as usize;

@@ -2579,10 +2579,32 @@ fn zcode_hourly_usage_keeps_each_session_in_the_same_and_next_hour() {
 }
 
 fn standalone_scan(home: &Path, request: &Value, budget: Option<usize>) -> Vec<u8> {
-    standalone_scan_with(Path::new(env!("CARGO_BIN_EXE_aac-usage-scan")), home, request, budget)
+    standalone_scan_with(
+        Path::new(env!("CARGO_BIN_EXE_aac-usage-scan")),
+        home,
+        request,
+        budget,
+        false,
+    )
 }
 
-fn standalone_scan_with(executable: &Path, home: &Path, request: &Value, budget: Option<usize>) -> Vec<u8> {
+fn standalone_scan_with_fixture_clock(home: &Path, request: &Value, budget: Option<usize>) -> Vec<u8> {
+    standalone_scan_with(
+        Path::new(env!("CARGO_BIN_EXE_aac-usage-scan")),
+        home,
+        request,
+        budget,
+        true,
+    )
+}
+
+fn standalone_scan_with(
+    executable: &Path,
+    home: &Path,
+    request: &Value,
+    budget: Option<usize>,
+    fixture_clock: bool,
+) -> Vec<u8> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -2590,8 +2612,11 @@ fn standalone_scan_with(executable: &Path, home: &Path, request: &Value, budget:
     if let Some(budget) = budget {
         cmd.args(["--max-output-bytes", &budget.to_string()]);
     }
+    cmd.env_clear();
+    if fixture_clock {
+        cmd.env("AAC_USAGE_FIXTURE_CLOCK", "1");
+    }
     let mut child = cmd
-        .env_clear()
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("CCS_HOME", home.join("ccs"))
@@ -2704,7 +2729,8 @@ fn devin_reply_finalized_behind_cursor(last_metric: &str) {
     tx.commit().unwrap();
 
     let mut request = json!({"kinds": ["devin"], "minDateMs": 1789000000000i64, "messages": true});
-    let first: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    let first: Value =
+        serde_json::from_slice(&standalone_scan_with_fixture_clock(home.path(), &request, None)).unwrap();
     assert_eq!(messages(&first).len(), cap);
     assert_eq!(first["messagesCut"], true);
     streaming["metadata"]["metrics"][last_metric] = if last_metric == "input_tokens" {
@@ -2723,8 +2749,8 @@ fn devin_reply_finalized_behind_cursor(last_metric: &str) {
     request["fingerprints"]["devin"] = first["kinds"]["devin"]["fingerprints"].clone();
     let mut hours_request = request.clone();
     hours_request["messages"] = json!(false);
-    let budget = standalone_scan(home.path(), &hours_request, None).len() + 96;
-    let bounded_bytes = standalone_scan(home.path(), &request, Some(budget));
+    let budget = standalone_scan_with_fixture_clock(home.path(), &hours_request, None).len() + 96;
+    let bounded_bytes = standalone_scan_with_fixture_clock(home.path(), &request, Some(budget));
     assert!(bounded_bytes.len() <= budget);
     let bounded: Value = serde_json::from_slice(&bounded_bytes).unwrap();
     assert_eq!(bounded["messagesCut"], true);
@@ -2739,7 +2765,7 @@ fn devin_reply_finalized_behind_cursor(last_metric: &str) {
     let mut previous = bounded;
     for _ in 0..2 {
         request["fingerprints"]["devin"] = previous["kinds"]["devin"]["fingerprints"].clone();
-        previous = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+        previous = serde_json::from_slice(&standalone_scan_with_fixture_clock(home.path(), &request, None)).unwrap();
         sent.extend(messages(&previous));
     }
     let key = key16("aac-msg-v1:devin:devin-session-1:streaming");
@@ -2779,8 +2805,14 @@ fn r70_upgrade_recovers_an_old_hours_only_print_once() {
     let prior_scanner = std::env::var_os("AAC_TEST_PRIOR_SCANNER")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_aac-usage-scan").into());
-    let old: Value =
-        serde_json::from_slice(&standalone_scan_with(&prior_scanner, home.path(), &request, None)).unwrap();
+    let old: Value = serde_json::from_slice(&standalone_scan_with(
+        &prior_scanner,
+        home.path(),
+        &request,
+        None,
+        false,
+    ))
+    .unwrap();
     let prints = old["kinds"]["omp"]["fingerprints"].as_object().unwrap();
     assert_eq!(prints.len(), 1);
     let print = prints.values().next().unwrap();
@@ -2816,8 +2848,14 @@ fn r70_upgrade_recovers_an_old_hours_only_print_once() {
     }
     request["messages"] = json!(false);
     request["fingerprints"].as_object_mut().unwrap().remove("omp");
-    let prior: Value =
-        serde_json::from_slice(&standalone_scan_with(&prior_scanner, home.path(), &request, None)).unwrap();
+    let prior: Value = serde_json::from_slice(&standalone_scan_with(
+        &prior_scanner,
+        home.path(),
+        &request,
+        None,
+        false,
+    ))
+    .unwrap();
     request["messages"] = json!(true);
     request["fingerprints"]["omp"] = prior["kinds"]["omp"]["fingerprints"].clone();
     let first: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
@@ -3168,7 +3206,7 @@ fn r71_continuous_devin_writes_advance_new_replies_and_overflow_replay() {
     drop(connection);
     let cap = 16 * 1024 * 1024;
     let mut request = json!({"kinds":["devin"],"minDateMs":(early - 3600) * 1000,"messages":true,"cwd":false});
-    let page0_bytes = standalone_scan(home.path(), &request, Some(cap));
+    let page0_bytes = standalone_scan_with_fixture_clock(home.path(), &request, Some(cap));
     assert!(page0_bytes.len() <= cap);
     let page0: Value = serde_json::from_slice(&page0_bytes).unwrap();
     assert_eq!(messages(&page0).len(), 20_000);
@@ -3205,7 +3243,7 @@ fn r71_continuous_devin_writes_advance_new_replies_and_overflow_replay() {
             .unwrap();
         drop(connection);
         bump_mtime(&db);
-        let bytes = standalone_scan(home.path(), &request, Some(cap));
+        let bytes = standalone_scan_with_fixture_clock(home.path(), &request, Some(cap));
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let batch: std::collections::HashSet<String> = messages(&page)
@@ -3225,7 +3263,7 @@ fn r71_continuous_devin_writes_advance_new_replies_and_overflow_replay() {
     }
     let mut quiet = false;
     for _ in 0..8 {
-        let bytes = standalone_scan(home.path(), &request, Some(cap));
+        let bytes = standalone_scan_with_fixture_clock(home.path(), &request, Some(cap));
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let batch = messages(&page);
@@ -3875,8 +3913,14 @@ fn devin_byte_cut_checkpoint_resumes_in_the_prior_scanner() {
         "kinds": ["devin"], "minDateMs": 0, "messages": true, "presence": false,
         "fingerprints": {"devin": prints},
     });
-    let resumed: Value =
-        serde_json::from_slice(&standalone_scan_with(&prior_scanner, home.path(), &request, None)).unwrap();
+    let resumed: Value = serde_json::from_slice(&standalone_scan_with(
+        &prior_scanner,
+        home.path(),
+        &request,
+        None,
+        false,
+    ))
+    .unwrap();
     assert_ne!(resumed["messagesCut"], true);
     assert!(messages(&resumed).len() >= 3);
     let mut sent = message_keys(&page);

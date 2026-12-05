@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const SCAN_MAX_DEPTH: usize = 12;
 const SCAN_MAX_DIRS: usize = 100_000;
@@ -139,7 +139,7 @@ fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
     }
     let deadline = collector
         .deadline()
-        .min(Instant::now() + Duration::from_secs_f64(collector.budget * SCAN_BUDGET_SHARE));
+        .min(crate::clock::now() + Duration::from_secs_f64(collector.budget * SCAN_BUDGET_SHARE));
     let mut pending: VecDeque<(PathBuf, usize)> = VecDeque::from([(base.to_path_buf(), 0)]);
     let (mut visited, mut examined) = (0usize, 0usize);
     fn read(collector: &mut Collector, dir: &Path) -> Option<Vec<fs::DirEntry>> {
@@ -175,7 +175,7 @@ fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
             pending.push_front((directory, depth));
             break;
         }
-        if visited >= SCAN_MAX_DIRS || examined > SCAN_MAX_ENTRIES || Instant::now() >= deadline {
+        if visited >= SCAN_MAX_DIRS || examined > SCAN_MAX_ENTRIES || crate::clock::now() >= deadline {
             collector.search_limit("omp", found.len(), None);
             break;
         }
@@ -217,7 +217,7 @@ fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
                     if found.len() >= SCAN_MAX_ROOTS
                         || visited >= SCAN_MAX_DIRS
                         || examined > SCAN_MAX_ENTRIES
-                        || Instant::now() >= deadline
+                        || crate::clock::now() >= deadline
                     {
                         break;
                     }
