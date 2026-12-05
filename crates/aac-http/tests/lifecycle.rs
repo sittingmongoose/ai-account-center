@@ -108,34 +108,36 @@ impl Service {
         for (k, v) in env {
             command.env(k, v);
         }
-        let mut child = command.spawn()?;
-        let boot = json!({"ccsDir":root,"socketPath":socket,"secret":SECRET,"bootId":BOOT_ID});
-        writeln!(child.stdin.as_mut().ok_or("stdin missing")?, "{boot}")?;
+        let startup = socket_write::Startup::new()?;
         let mut service = Self {
-            child,
+            child: command.spawn()?,
             socket,
             root,
             _keep: keep,
         };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let boot = json!({"ccsDir":service.root,"socketPath":service.socket,"secret":SECRET,"bootId":BOOT_ID});
+        startup.write_boot(service.child.stdin.as_ref().ok_or("stdin missing")?, &boot)?;
+        let request = Self::request(
+            "GET",
+            "/api/health",
+            &principal("session", "public-health", "public"),
+            None,
+        )?;
         loop {
             if let Some(status) = service.child.try_wait()? {
                 return Err(format!("service exited: {status}").into());
             }
-            if Instant::now() >= deadline {
+            if startup.expired() {
                 return Err("service did not become healthy within 60 seconds".into());
             }
             if service.socket.exists()
-                && service
-                    .get(
-                        "/api/health",
-                        &principal("session", "public-health", "public"),
-                    )
-                    .is_ok_and(|r| r.status == 200)
+                && startup
+                    .exchange(&service.socket, &request)
+                    .is_ok_and(|raw| parse(&raw).is_ok_and(|reply| reply.status == 200))
             {
                 return Ok(service);
             }
-            std::thread::sleep(Duration::from_millis(20));
+            startup.pause(Duration::from_millis(20));
         }
     }
 
@@ -150,9 +152,7 @@ impl Service {
         Self::start_at(root, boot.join("http.sock"), env, vec![dir])
     }
 
-    fn call(&self, method: &str, path: &str, who: &str, body: Option<&[u8]>) -> Result<Reply> {
-        let mut stream = UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    fn request(method: &str, path: &str, who: &str, body: Option<&[u8]>) -> Result<Vec<u8>> {
         let mut request = Vec::new();
         write!(
             request,
@@ -169,6 +169,13 @@ impl Service {
             }
             None => request.extend_from_slice(b"\r\n"),
         }
+        Ok(request)
+    }
+
+    fn call(&self, method: &str, path: &str, who: &str, body: Option<&[u8]>) -> Result<Reply> {
+        let request = Self::request(method, path, who, body)?;
+        let mut stream = UnixStream::connect(&self.socket)?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         socket_write::write_once(&mut stream, &request)?;
         let mut raw = String::new();
         stream.read_to_string(&mut raw)?;

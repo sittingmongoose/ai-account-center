@@ -301,7 +301,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        io::{BufRead, BufReader, Write as _},
+        io::{BufRead, BufReader, ErrorKind, Write as _},
         net::TcpListener,
         os::unix::fs::PermissionsExt,
         path::PathBuf,
@@ -380,10 +380,6 @@ mod tests {
         fn push(&self, request: String) {
             self.requests.lock().unwrap().push(request);
             self.wake.notify_all();
-        }
-
-        fn snapshot(&self) -> Vec<String> {
-            self.requests.lock().unwrap().clone()
         }
 
         fn wait_for(&self, count: usize) -> Vec<String> {
@@ -554,14 +550,19 @@ mod tests {
             assert_eq!(server.wait_for(1).len(), 1);
         }
         f.key("fixture-key-new");
-        let (url, server) = mock(vec![]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
         let result = send_to(&f.ctx, &target, &write, &Api::new(&url).unwrap(), || {
             panic!("must not mark")
         })
         .unwrap();
         assert_eq!(result["outcome"], "not-sent");
         assert_eq!(result["reason"], "identity-changed");
-        assert!(server.snapshot().is_empty());
+        listener.set_nonblocking(true).unwrap();
+        match listener.accept() {
+            Ok(_) => panic!("mock received an unexpected connection after the key changed"),
+            Err(err) => assert_eq!(err.kind(), ErrorKind::WouldBlock),
+        }
         let top = send(&f.ctx, &f.path, ACCOUNT, &write);
         assert_eq!(top["outcome"], "not-sent");
         assert_eq!(top["reason"], "identity-changed");

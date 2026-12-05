@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::{
     error::Error,
     fs,
-    io::{Read, Write},
+    io::Read,
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -48,52 +48,52 @@ impl Service {
         }
         let socket = directory.join("http.sock");
         let runtime = support::runtime_dir(root.path())?;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
+        let startup = socket_write::Startup::new()?;
+        let child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("AAC_RUST_RUN_DIR", &runtime)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let boot = json!({"ccsDir":fs::canonicalize(root.path())?,"socketPath":socket,"secret":"b".repeat(64),"bootId":"a".repeat(24)});
-        writeln!(child.stdin.as_mut().ok_or("stdin missing")?, "{boot}")?;
         let mut service = Self {
             child,
             root,
             socket,
         };
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !service.socket.exists() {
+        let boot = json!({"ccsDir":fs::canonicalize(service.dir())?,"socketPath":service.socket,"secret":"b".repeat(64),"bootId":"a".repeat(24)});
+        startup.write_boot(service.child.stdin.as_ref().ok_or("stdin missing")?, &boot)?;
+        let request = Self::request("/api/health", &principal("session", "public"), None);
+        let mut socket_created = false;
+        loop {
+            socket_created |= service.socket.exists();
             if service.child.try_wait()?.is_some() {
-                return Err("service failed to start".into());
+                return Err("service exited before it became healthy".into());
             }
-            if Instant::now() >= deadline {
-                return Err("service did not create its socket within 60 seconds".into());
+            if startup.expired() {
+                return Err(if socket_created {
+                    "service did not answer within 60 seconds"
+                } else {
+                    "service did not create its socket within 60 seconds"
+                }
+                .into());
             }
-            std::thread::sleep(Duration::from_millis(10));
+            if socket_created
+                && startup
+                    .exchange(&service.socket, &request)
+                    .is_ok_and(|raw| Self::parse_reply(&raw).is_ok_and(|(status, _)| status == 200))
+            {
+                return Ok(service);
+            }
+            startup.pause(Duration::from_millis(10));
         }
-        while service
-            .call("/api/health", &principal("session", "public"), None)
-            .map_or(true, |(status, _)| status != 200)
-        {
-            if service.child.try_wait()?.is_some() {
-                return Err("service did not answer".into());
-            }
-            if Instant::now() >= deadline {
-                return Err("service did not answer within 60 seconds".into());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        Ok(service)
     }
 
     fn dir(&self) -> &Path {
         self.root.path()
     }
 
-    fn call(&self, path: &str, principal: &str, body: Option<&str>) -> Result<(u16, String)> {
-        let mut stream = UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    fn request(path: &str, principal: &str, body: Option<&str>) -> Vec<u8> {
         let mut request = format!(
             "GET {path} HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {}\r\nx-aac-principal: {principal}\r\n",
             "b".repeat(64)
@@ -110,9 +110,20 @@ impl Service {
         } else {
             request.extend_from_slice(b"\r\n");
         }
+        request
+    }
+
+    fn call(&self, path: &str, principal: &str, body: Option<&str>) -> Result<(u16, String)> {
+        let request = Self::request(path, principal, body);
+        let mut stream = UnixStream::connect(&self.socket)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         socket_write::write_once(&mut stream, &request)?;
         let mut result = String::new();
         stream.read_to_string(&mut result)?;
+        Self::parse_reply(&result)
+    }
+
+    fn parse_reply(result: &str) -> Result<(u16, String)> {
         let status: u16 = result.get(9..12).ok_or("no status")?.parse()?;
         let body = result.split_once("\r\n\r\n").ok_or("no body")?.1.to_owned();
         Ok((status, body))
