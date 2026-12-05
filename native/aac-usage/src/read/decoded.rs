@@ -166,7 +166,9 @@ impl Cache {
         let skip_marker = self.root.join(format!("{key}.skip"));
         let copy = (|| {
             let parts = source_parts(source).ok()?;
-            if read_negative_cache(&skip_marker, &parts).is_some_and(|reason| reason.suppresses(budget_ms)) {
+            if read_negative_cache(&skip_marker)
+                .is_some_and(|(saved, reason)| saved == parts && reason.suppresses(budget_ms))
+            {
                 return None;
             }
 
@@ -234,7 +236,7 @@ impl Cache {
             } else if path.extension().is_some_and(|ext| ext == "skip")
                 && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(valid_key)
             {
-                if meta.modified()?.elapsed().is_ok_and(|age| age >= SKIP_TTL) {
+                if read_negative_cache(&path).is_none() {
                     let _ = decoded_files::remove(path);
                 } else {
                     skips.push((meta.modified()?, path));
@@ -388,11 +390,10 @@ fn valid_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn read_negative_cache(path: &Path, parts: &SourceParts) -> Option<SkipReason> {
+fn read_negative_cache(path: &Path) -> Option<(SourceParts, SkipReason)> {
     let file = decoded_files::open(path).ok()?;
-    if file.metadata().ok()?.modified().ok()?.elapsed().ok()? >= SKIP_TTL {
-        return None;
-    }
+    let modified = file.metadata().ok()?.modified().ok()?;
+
     let mut bytes = Vec::new();
     file.take(128).read_to_end(&mut bytes).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?.trim();
@@ -411,7 +412,18 @@ fn read_negative_cache(path: &Path, parts: &SourceParts) -> Option<SkipReason> {
     if fields.next().is_some() {
         return None;
     }
-    (dev == parts.dev && ino == parts.ino && len == parts.len && mtime_ns == parts.mtime_ns).then_some(reason)
+    if matches!(reason, SkipReason::TimedOut(_)) && modified.elapsed().ok()? >= SKIP_TTL {
+        return None;
+    }
+    Some((
+        SourceParts {
+            dev,
+            ino,
+            len,
+            mtime_ns,
+        },
+        reason,
+    ))
 }
 
 fn write_negative_cache(path: &Path, parts: &SourceParts, reason: SkipReason) {
