@@ -730,7 +730,7 @@ fn r77_codexscan_an_aged_kept_session_from_an_optional_root_lets_the_scan_comple
         session_id(0xeeee_0001)
     ));
     std::fs::write(&optional, rollout_body(0xeeee_0001, THIRD_HOUR, 70)).expect("optional rollout");
-    let locked = lab.home.path().join("locked");
+    let locked = lab.home.path().join("work/locked");
     std::fs::create_dir_all(&locked).expect("locked folder");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock");
     let unlock = || {
@@ -771,10 +771,12 @@ fn r77_codexscan_an_aged_kept_session_from_an_optional_root_lets_the_scan_comple
     let again = lab.pass(outside + 10 * MINUTE);
     unlock();
 
+    let mut shown = cold.answer.clone();
+    shown["kinds"]["codex"]["fingerprints"] = json!({});
     assert!(
         cold.complete && limited && optional_print,
-        "{}",
-        cold.answer["kinds"]["codex"]
+        "{} {limited} {optional_print} {shown}",
+        cold.complete
     );
     assert_eq!(cold_inputs, [100, 0, 70, 50]);
     assert!(rebound.complete && marked);
