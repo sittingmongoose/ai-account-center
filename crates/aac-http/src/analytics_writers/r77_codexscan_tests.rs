@@ -968,3 +968,48 @@ fn r77_astra_a_rollout_rewritten_while_its_body_is_read_counts_once() {
     assert!(rebound_keys(&saved).is_empty());
     assert!(saved[&file_key(0x9999_0012)]["pathKey"].is_string());
 }
+
+fn complete_pass_from(lab: &mut Lab, start: i64) -> i64 {
+    (0..6)
+        .map(|step| start + step * 10 * MINUTE)
+        .find(|now| lab.pass(*now).complete)
+        .expect("a complete pass inside six")
+}
+
+#[test]
+fn r77_astra_a_live_rollout_swapped_back_after_a_header_read_is_not_kept_past_its_deletion() {
+    let mut lab = Lab::new();
+    let path = day_rollout(&lab, "18-00-00", 0x8888_0001);
+    std::fs::write(&path, rollout_body(0x8888_0001, THIRD_HOUR, 70)).expect("live session");
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.inputs(), [100, 0, 70, 50]);
+
+    let aside = lab.home.path().join("moved-aside.jsonl");
+    std::fs::rename(&path, &aside).expect("move the live session aside");
+    std::fs::write(&path, rollout_body(0x8888_0002, SECOND_HOUR, 200))
+        .expect("another file at the path");
+    let longer = format!(
+        "{}{}\n",
+        rollout_body(0x8888_0002, SECOND_HOUR, 200),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+    );
+    std::fs::write(day_rollout(&lab, "19-00-00", 0x8888_0002), longer).expect("longer copy");
+    let restored = path.clone();
+    aac_usage::read::codex::seam::after_next_peek(&path, move || {
+        std::fs::rename(&aside, &restored).expect("the live session returns to its path");
+    });
+    let swapped = complete_pass_from(&mut lab, start + 10 * MINUTE);
+    assert_eq!(lab.inputs(), [100, 200, 70, 50]);
+
+    std::fs::remove_file(&path).expect("delete the live session");
+    let deleted = complete_pass_from(&mut lab, swapped + 10 * MINUTE);
+    assert_eq!(
+        lab.inputs(),
+        [100, 200, 0, 50],
+        "a deleted rollout leaves the live window"
+    );
+    let saved = lab.prints(deleted);
+    assert!(rebound_keys(&saved).is_empty());
+    assert!(saved.get(&file_key(0x8888_0001)).is_none());
+}
