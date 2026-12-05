@@ -2940,7 +2940,12 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let env_map = test_env(&home);
-    let expired = cursor_jwt("auth0|one", Some(GROK_ISSUER), GROK_NOW - 3600.0, "expired_omp");
+    let expired = cursor_jwt(
+        "auth0|one",
+        Some(GROK_ISSUER),
+        GROK_NOW - 3600.0,
+        "expired_omp",
+    );
     let row = json!({"access": expired, "refresh": "synthetic", "expires": (GROK_NOW - 3600.0) * 1000.0, "email": "one@example.test"})
         .to_string();
     write_omp_db(&home, &[(1, "cursor", "oauth", Some(&row), None)]);
@@ -2956,7 +2961,13 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
     write_private(
         &home,
         ".grok/auth.json",
-        grok(&cursor_jwt("auth0|one", Some(GROK_ISSUER), later, "grok_same")).as_bytes(),
+        grok(&cursor_jwt(
+            "auth0|one",
+            Some(GROK_ISSUER),
+            later,
+            "grok_same",
+        ))
+        .as_bytes(),
     );
     let (matched, matched_cookie) = status_cookie(&home, &env_map).await;
     assert!(
@@ -2969,7 +2980,12 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
     for (name, body) in [
         (
             "another subject",
-            grok(&cursor_jwt("auth0|two", Some(GROK_ISSUER), later, "grok_other")),
+            grok(&cursor_jwt(
+                "auth0|two",
+                Some(GROK_ISSUER),
+                later,
+                "grok_other",
+            )),
         ),
         (
             "another issuer",
