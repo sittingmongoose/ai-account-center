@@ -9,6 +9,7 @@ const FIRST_HOUR: &str = "2026-12-01T10:00:00.000Z";
 const SECOND_HOUR: &str = "2026-12-02T10:00:00.000Z";
 const THIRD_HOUR: &str = "2026-12-02T15:00:00.000Z";
 const BYSTANDER_HOUR: &str = "2026-12-03T10:00:00.000Z";
+const QUIET_HOUR: &str = "2026-12-03T15:00:00.000Z";
 const REPLY_CAP: usize = 64 * 1024 * 1024;
 const MINUTE: i64 = 60_000;
 
@@ -89,6 +90,49 @@ impl Lab {
 
     fn rebind(&self, tag: u32, hour: &str, input: u64) {
         std::fs::write(&self.rebound, rollout_body(tag, hour, input)).expect("rebind in place");
+    }
+
+    fn quiet_rollouts(&self, count: u32) {
+        let day = self.rebound.parent().expect("rollout dir");
+        for index in 0..count {
+            let tag = 0x1000_0000 + index;
+            std::fs::write(
+                day.join(format!(
+                    "rollout-2026-12-01T12-00-00-{}.jsonl",
+                    session_id(tag)
+                )),
+                rollout_body(tag, QUIET_HOUR, 10),
+            )
+            .expect("quiet session");
+        }
+    }
+
+    fn packed_request(
+        &self,
+        now: i64,
+        edit: impl FnOnce(&mut Map<String, Value>),
+    ) -> (String, HashSet<String>) {
+        let (text, _) = self.request(now);
+        let mut frame: Value = serde_json::from_str(&text).expect("request json");
+        let mut prints = frame["fingerprints"]["codex"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        edit(&mut prints);
+        let packed = aac_usage::protocol::pack_settled(&prints).expect("pack");
+        frame["fingerprints"]["_store"]["settledPacked"] = json!({"codex": packed});
+        frame["fingerprints"]["codex"] = json!({});
+        (frame.to_string(), HashSet::from(["codex".to_owned()]))
+    }
+
+    fn scan_text(&self, text: &str, cap: usize) -> Vec<u8> {
+        let request = aac_usage::protocol::parse_request(text.as_bytes()).expect("agent request");
+        aac_usage::protocol::scan_persistent_bounded_bytes(
+            request,
+            self.home.path(),
+            &self.env(),
+            cap,
+        )
     }
 
     fn env(&self) -> aac_usage::discover::Env {
@@ -474,4 +518,100 @@ fn r77_codexscan_a_rollout_that_matches_a_kept_print_is_read_again() {
     assert_eq!(rebound_keys(&saved), [new]);
     assert_eq!(saved.len(), 3);
     assert_eq!(lab.inputs(), [100, 200, 0, 50]);
+}
+
+#[test]
+fn r77_codexscan_compact_confirmations_make_room_for_a_stamp_removal() {
+    let mut lab = Lab::new();
+    lab.quiet_rollouts(40);
+    let settle = std::time::Duration::from_millis(60);
+    std::thread::sleep(settle);
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert!(lab.pass(start + 10 * MINUTE).complete);
+    let old = file_key(0xaaaa_aaaa);
+    assert!(
+        lab.prints(start + 10 * MINUTE)[&old]["changeStamp"].is_string(),
+        "the fixture needs a stamped saved print"
+    );
+    assert_eq!(lab.hour_input(QUIET_HOUR), 400);
+    let first_written = std::fs::metadata(&lab.rebound)
+        .and_then(|rollout| rollout.modified())
+        .expect("rollout mtime");
+
+    let (text, _) = lab.packed_request(start + 20 * MINUTE, |_| {});
+    let whole = lab.scan_text(&text, REPLY_CAP);
+    let compact = lab.scan_text(&text, whole.len() - 1);
+    let quiet: Value = serde_json::from_slice(&compact).expect("quiet answer");
+    assert_ne!(
+        quiet["kinds"]["codex"]["partial"], true,
+        "the quiet inventory confirms compactly"
+    );
+    assert_eq!(
+        quiet["kinds"]["codex"]["fingerprints"][&old],
+        json!({"settledConfirmed": true})
+    );
+    let cap = compact.len();
+
+    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
+    std::fs::File::options()
+        .write(true)
+        .open(&lab.rebound)
+        .and_then(|rollout| rollout.set_modified(first_written))
+        .expect("restore the first mtime");
+    std::thread::sleep(settle);
+    let coarse = aac_usage::fsx::identity_and_change_stamp(
+        &lab.rebound,
+        &std::fs::metadata(&lab.rebound).expect("rollout metadata"),
+    )
+    .expect("change stamp")
+    .1
+    .to_string();
+    let removal_at = start + 30 * MINUTE;
+    let (text, packed) = lab.packed_request(removal_at, |prints| {
+        prints[&old]["changeStamp"] = json!(coarse);
+    });
+    let bytes = lab.scan_text(&text, cap);
+    assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+    let reply: Value = serde_json::from_slice(&bytes).expect("capped answer");
+    let sent = &reply["kinds"]["codex"]["fingerprints"][&old];
+    assert!(
+        sent["size"].is_u64(),
+        "the reply at cap {cap} carries the changed print: {reply}"
+    );
+    assert!(sent.get("changeStamp").is_none(), "{reply}");
+    assert!(!lab.merge(removal_at, packed, bytes).complete);
+    let saved = lab.prints(removal_at);
+    assert!(
+        saved[&old].get("changeStamp").is_none(),
+        "the dashboard drops the stale stamp"
+    );
+    assert_eq!(saved.len(), 42, "the omitted confirmations stay cached");
+    assert_eq!(lab.inputs(), [100, 0, 0, 50]);
+    assert_eq!(lab.hour_input(QUIET_HOUR), 400);
+
+    let roomier = cap + 200;
+    let mut finished = None;
+    for step in 1..=8 {
+        let now = removal_at + step * 10 * MINUTE;
+        let (text, packed) = lab.packed_request(now, |_| {});
+        let bytes = lab.scan_text(&text, roomier);
+        assert!(bytes.len() <= roomier, "{} > {roomier}", bytes.len());
+        if lab.merge(now, packed, bytes).complete {
+            finished = Some(now);
+            break;
+        }
+    }
+    let finished = finished.expect("the inventory completes within eight passes");
+    assert_eq!(
+        lab.inputs(),
+        [100, 200, 0, 50],
+        "the restored rollout is read once and the old session stays"
+    );
+    assert_eq!(
+        lab.hour_input(QUIET_HOUR),
+        400,
+        "the omitted confirmations cost no rows"
+    );
+    assert_eq!(lab.prints(finished).len(), 43);
 }
