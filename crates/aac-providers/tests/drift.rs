@@ -1166,8 +1166,10 @@ fn native_hand_lists_equal_the_table() {
     let kinds = literals(&protocol, "pub const KINDS: [&str; ", "];", "protocol.rs");
     assert_eq!(
         kinds,
-        scanner_kinds().collect::<Vec<_>>(),
-        "aac-usage KINDS"
+        scanner_kinds()
+            .chain(DORMANT_SCANNER_KINDS)
+            .collect::<Vec<_>>(),
+        "aac-usage KINDS: the requested kinds, then the dormant ones the scanner still knows"
     );
     let extra = literals_after(
         &protocol,
