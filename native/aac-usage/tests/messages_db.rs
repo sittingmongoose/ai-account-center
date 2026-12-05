@@ -396,6 +396,45 @@ fn zcode_message_totals_match_the_hour_rows_at_the_boundary_hour() {
 }
 
 #[test]
+fn a_future_dated_devin_wal_converges_without_new_reply_keys() {
+    use std::time::{Duration, SystemTime};
+
+    let home = devin_home();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let writer = Connection::open(&db).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE fixture(v); INSERT INTO fixture VALUES(1);")
+        .unwrap();
+    let future = SystemTime::now() + Duration::from_secs(3600);
+    for path in [&db, &db.with_file_name("sessions.db-wal")] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+    }
+    let mut prior = scan(home.path(), &["devin"], None, true);
+    let first = messages(&prior);
+    assert_eq!(first.len(), 1, "{prior}");
+    let prints = prior["kinds"]["devin"]["fingerprints"].as_object_mut().unwrap();
+    let print = prints.values_mut().next().unwrap();
+    assert!(print["writeTimeProof"].is_object());
+    print["writeTimeProof"]["since"] = json!(SystemTime::now() - Duration::from_secs(60));
+
+    let settled = scan(home.path(), &["devin"], Some(&prior), true);
+    for message in messages(&settled) {
+        assert_eq!(message["key"], first[0]["key"], "{settled}");
+    }
+    prior = settled;
+    for _ in 2..30 {
+        prior = scan(home.path(), &["devin"], Some(&prior), true);
+        assert!(messages(&prior).is_empty(), "{prior}");
+        assert!(prior["rows"].as_array().unwrap().is_empty(), "{prior}");
+    }
+}
+
+#[test]
 fn devin_changed_store_sends_only_the_new_reply() {
     let home = devin_home();
     let db = home.path().join(".local/share/devin/cli/sessions.db");

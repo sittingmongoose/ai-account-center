@@ -161,7 +161,7 @@ impl WriteTime {
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct WriteTimeProof {
     fingerprint: String,
     since: SystemTime,
