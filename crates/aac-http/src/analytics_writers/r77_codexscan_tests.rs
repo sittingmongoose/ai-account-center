@@ -1013,3 +1013,44 @@ fn r77_astra_a_live_rollout_swapped_back_after_a_header_read_is_not_kept_past_it
     assert!(rebound_keys(&saved).is_empty());
     assert!(saved.get(&file_key(0x8888_0001)).is_none());
 }
+
+#[test]
+fn r77_astra_a_session_restored_in_place_before_the_pass_ends_is_never_kept_as_an_old_one() {
+    let mut lab = Lab::new();
+    let path = day_rollout(&lab, "20-00-00", 0x6666_0001);
+    std::fs::write(&path, rollout_body(0x6666_0001, THIRD_HOUR, 70)).expect("live session");
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.inputs(), [100, 0, 70, 50]);
+
+    std::fs::write(&path, rollout_body(0x6666_0002, SECOND_HOUR, 200)).expect("rebind in place");
+    let longer = format!(
+        "{}{}\n",
+        rollout_body(0x6666_0002, SECOND_HOUR, 200),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+    );
+    std::fs::write(day_rollout(&lab, "21-00-00", 0x6666_0002), longer).expect("longer copy");
+    let walked_later = day_rollout(&lab, "22-00-00", 0x6666_0003);
+    std::fs::write(&walked_later, rollout_body(0x6666_0003, QUIET_HOUR, 10))
+        .expect("later rollout");
+    let restored = path.clone();
+    aac_usage::read::codex::seam::after_next_peek(&walked_later, move || {
+        std::fs::write(&restored, rollout_body(0x6666_0001, THIRD_HOUR, 70))
+            .expect("restore in place");
+    });
+    let mut finished = false;
+    for step in 1..=6 {
+        let now = start + step * 10 * MINUTE;
+        finished = lab.pass(now).complete;
+        assert!(
+            rebound_keys(&lab.prints(now)).is_empty(),
+            "pass {step}: a session that is live at its path is never kept as an old one"
+        );
+        if finished {
+            break;
+        }
+    }
+    assert!(finished, "a complete pass inside six");
+    assert_eq!(lab.inputs(), [100, 200, 70, 50]);
+    assert_eq!(lab.hour_input(QUIET_HOUR), 10);
+}
