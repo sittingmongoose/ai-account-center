@@ -10,6 +10,7 @@ const add = (into, t) => {
 };
 
 const TOOLS = [
+	{ provider: 'grok', label: 'Grok Build', tool: 'grok', model: 'grok-4.6', share: 0.6, usdPerMillion: 2.2 },
 	{ provider: 'cursor', label: 'Cursor', tool: 'cursor', model: 'composer-2', share: 0.3, usdPerMillion: 1.4 },
 ];
 
@@ -48,12 +49,20 @@ function withSwitchedComputer(view) {
 	return view;
 }
 
-async function open(t, theme) {
+function withRefusedGrok(view) {
+	const sources = view.activity.sources.filter((row) => row.tool !== 'grok');
+	sources.push({ tool: 'grok', host: 'ubuntu', state: 'unreadable', cause: 'scanner_refused', detail: "this computer's usage scanner does not read this tool yet", lastScanAt: null, rowCount: 3 });
+	sources.push({ tool: 'grok', host: 'mac', state: 'cached', detail: null, lastScanAt: new Date(Date.now() - 40 * 60_000).toISOString(), rowCount: 5 });
+	view.activity.sources = sources;
+	return view;
+}
+
+async function open(t, theme, shape = withSwitchedComputer) {
 	await t.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
 	await t.page.addInitScript((value) => { try { localStorage.setItem('aac-theme', value); } catch {} }, theme);
 	await t.app.signIn();
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-	await serveView(t, (url) => withSwitchedComputer(analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: ACCOUNTS })));
+	await serveView(t, (url) => shape(analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: ACCOUNTS })));
 	await t.goto('/app/analytics?e2e', { settleMs: 300 });
 	await t.until('Analytics drawn from its view', () => {
 		const page = document.querySelector('.ax-page');
@@ -63,42 +72,86 @@ async function open(t, theme) {
 
 const providerRow = (t) => t.page.evaluate(() => [...document.querySelectorAll('.ax-page .prov-item .q2')].map((el) => el.textContent.trim()));
 
-const grokText = (t) => t.page.evaluate(() => {
-	const page = document.querySelector('.ax-page');
-	const words = (page?.innerText || '').split('\n').filter((line) => /grok/i.test(line));
-	const marks = [...(page?.querySelectorAll('[data-model], [data-provider], [data-tool], [style]') || [])]
-		.map((el) => [el.getAttribute('data-model'), el.getAttribute('data-provider'), el.getAttribute('data-tool'), el.getAttribute('style')].filter(Boolean).join(' '))
-		.filter((text) => /grok/i.test(text));
-	return [...words, ...marks];
+const grokSwatch = (t) => t.page.evaluate(() => {
+	const row = document.querySelector('.donut-legend .dl-row[data-model="grok-4.6"]');
+	const sw = row?.querySelector('.sw');
+	const probe = document.createElement('span');
+	probe.style.background = 'var(--h-grok)';
+	document.body.append(probe);
+	const token = getComputedStyle(probe).backgroundColor;
+	probe.remove();
+	return { found: !!row, style: sw?.getAttribute('style') || '', painted: sw ? getComputedStyle(sw).backgroundColor : '', token, cursor: getComputedStyle(document.documentElement).getPropertyValue('--h-cursor').trim(), grok: getComputedStyle(document.documentElement).getPropertyValue('--h-grok').trim() };
 });
 
 export const tests = {
-	async 'analytics: release 77 shows no Grok Build source anywhere, in light and dark'(t) {
-		for (const theme of ['light', 'dark']) {
+	async 'analytics: Grok Build is its own tool beside Cursor, with its own colour in light and dark'(t) {
+		for (const [theme, hex, rgb] of [['light', '#B4234F', 'rgb(180, 35, 79)'], ['dark', '#FF7A9C', 'rgb(255, 122, 156)']]) {
 			await t.step(theme, async () => {
 				await open(t, theme);
 				const row = await providerRow(t);
-				await t.check(`${theme}: the provider row names no Grok Build`, !row.some((x) => /grok/i.test(x)), JSON.stringify(row));
+				await t.check(`${theme}: the provider row names Grok Build once`, row.filter((x) => x === 'Grok Build').length === 1, JSON.stringify(row));
 				await t.check(`${theme}: the provider row still names Cursor`, row.includes('Cursor'), JSON.stringify(row));
 
 				await t.page.click('[data-probe="included-usage"]');
 				await t.until('the Included usage grid is open', () => document.querySelectorAll('.inc-tool').length > 0, null, { timeout: 10000, hard: true });
 				const tools = await t.page.evaluate(() => [...document.querySelectorAll('.inc-tool')].map((el) => el.textContent.trim()));
-				await t.check(`${theme}: Included usage lists no Grok Build row`, !tools.some((x) => /grok/i.test(x)), JSON.stringify(tools));
+				await t.check(`${theme}: Included usage lists Grok Build once`, tools.filter((x) => x === 'Grok Build').length === 1, JSON.stringify(tools));
 				await t.check(`${theme}: Included usage still lists Cursor`, tools.includes('Cursor'), JSON.stringify(tools));
+				await t.check(`${theme}: no Grok CLI no-reader entry is left`, !tools.some((x) => /Grok CLI/.test(x)), JSON.stringify(tools));
 
-				await t.check(`${theme}: no Grok text or Grok-coloured mark on the page`, (await grokText(t)).length === 0, JSON.stringify(await grokText(t)));
+				const sw = await grokSwatch(t);
+				await t.check(`${theme}: the grok-4.6 legend row is drawn`, sw.found, JSON.stringify(sw));
+				await t.check(`${theme}: its swatch uses the Grok Build hue`, sw.style.includes('var(--h-grok)'), sw.style);
+				await t.equal(`${theme}: the --h-grok token`, sw.grok.toUpperCase(), hex);
+				await t.equal(`${theme}: the hue paints`, sw.token, rgb);
+				await t.check(`${theme}: Grok Build and Cursor differ in colour`, sw.grok.toUpperCase() !== sw.cursor.toUpperCase(), `${sw.grok} vs ${sw.cursor}`);
 				await t.check(`${theme}: no sideways scroll`, await t.page.evaluate(() => document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth + 1));
 			});
 		}
 	},
 
-	async 'analytics: the provider picker offers no Grok Build'(t) {
+	async 'analytics: a Grok Build cell an older scanner refused shows its state and no sentence on hover or press'(t) {
+		await open(t, 'light', (view) => withRefusedGrok(withSwitchedComputer(view)));
+		await t.page.click('[data-probe="included-usage"]');
+		await t.until('the Included usage grid is open', () => document.querySelectorAll('.inc-tool').length > 0, null, { timeout: 10000, hard: true });
+		const cells = await t.page.evaluate(() => {
+			const tool = [...document.querySelectorAll('.inc-tool')].find((el) => el.textContent.trim() === 'Grok Build');
+			const out = [];
+			for (let el = tool?.nextElementSibling; el && el.classList.contains('inc-cell'); el = el.nextElementSibling) {
+				out.push({ host: el.querySelector('.inc-host')?.textContent.trim() || '', text: el.textContent.trim(), tip: el.getAttribute('data-tip') || '' });
+			}
+			return out;
+		});
+		await t.check('the Grok Build row has its cells', cells.length >= 2, JSON.stringify(cells));
+		const refused = cells.find((cell) => cell.host === 'ubuntu');
+		await t.check('the refused cell keeps its state', !!refused && /Read, partial/.test(refused.text), JSON.stringify(refused));
+		const words = /scanner|does not read|not counted|could not be read/i;
+		for (const [index, cell] of cells.entries()) {
+			await t.check(`${cell.host}: no sentence on hover`, !words.test(cell.tip), cell.tip);
+			await t.page.evaluate((at) => {
+				const tool = [...document.querySelectorAll('.inc-tool')].find((el) => el.textContent.trim() === 'Grok Build');
+				let el = tool?.nextElementSibling;
+				for (let i = 0; i < at && el; i++) el = el.nextElementSibling;
+				el?.click();
+			}, index);
+			await t.until(`${cell.host}: the pressed cell's detail is shown`, (tip) => document.querySelector('.inc-detail')?.textContent.trim() === tip, cell.tip, { timeout: 5000 });
+			const detail = await t.page.evaluate(() => document.querySelector('.inc-detail')?.textContent.trim() || '');
+			await t.check(`${cell.host}: no sentence on press`, !words.test(detail), detail);
+		}
+	},
+
+	async 'analytics: the provider picker offers Grok Build and narrows the page to it'(t) {
 		await open(t, 'light');
 		await t.page.click('.prov-btn');
 		await t.until('the provider list is open', () => document.querySelectorAll('.pick-row').length > 0, null, { timeout: 10000, hard: true });
 		const labels = await t.page.evaluate(() => [...document.querySelectorAll('.pick-row .pick-label')].map((el) => el.textContent.trim()));
-		await t.check('the picker lists no Grok Build', !labels.some((x) => /grok/i.test(x)), JSON.stringify(labels));
+		await t.check('the picker lists Grok Build once', labels.filter((x) => x === 'Grok Build').length === 1, JSON.stringify(labels));
 		await t.check('the picker still lists Cursor', labels.includes('Cursor'), JSON.stringify(labels));
+		await t.page.click('.pick-row:has-text("Grok Build")');
+		await t.until('the picker shows Grok Build', () => document.querySelector('[data-probe="analytics-provider"]')?.textContent.trim() === 'Grok Build', null, { timeout: 15000, hard: true });
+		await t.equal('the controller holds the grok provider', await t.page.evaluate(() => window.__aacLastAnalytics?.state?.prov ?? null), 'grok');
+		await t.until('the model list narrows to Grok Build', () => [...document.querySelectorAll('.donut-legend .dl-row[data-model]')].every((el) => el.getAttribute('data-model') === 'grok-4.6'), null, { timeout: 15000 });
+		const models = await t.page.evaluate(() => [...document.querySelectorAll('.donut-legend .dl-row[data-model]')].map((el) => el.getAttribute('data-model')));
+		await t.check('the model list shows only Grok Build models', models.length > 0 && models.every((m) => m === 'grok-4.6'), JSON.stringify(models));
 	},
 };
