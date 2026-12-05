@@ -2570,6 +2570,7 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
             hour,
             row.session.clone(),
             row.cost > 0.0,
+            row.cost_basis.clone(),
         );
         match positions.get(&key) {
             Some(&position) => {
