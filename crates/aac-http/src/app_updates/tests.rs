@@ -1197,3 +1197,116 @@ fn a_release_77_retry_of_only_grok_build_shows_release_76_nothing_to_do() {
     assert_eq!(loaded.results.len(), 1);
     assert_eq!(loaded.expected_results, Some(1));
 }
+
+fn saved_release_76_full_job(root: &std::path::Path, state: &str, expanded: bool) {
+    let mut results = Vec::new();
+    for host in hosts() {
+        for app in RELEASE_76_APPS {
+            results.push(if app == "cursor-cli" {
+                release_76_row(host, app, "current", "current")
+            } else {
+                rows::blank(host, app, "current", "current")
+            });
+        }
+    }
+    assert_eq!(results.len(), 84);
+    let finished = (state != "running").then(clock);
+    let job = |legacy: bool| {
+        let kept = |row: &Value| {
+            hosts().any(|host| row["platform"] == host.id && (!legacy || host.legacy))
+                && (!legacy || row["appId"].as_str().is_some_and(rows::legacy))
+        };
+        let hosts_kept: Map<String, Value> = hosts()
+            .filter(|host| !legacy || host.legacy)
+            .map(|host| (host.id.to_owned(), host_progress("done")))
+            .collect();
+        let rows: Vec<Value> = results.iter().filter(|row| kept(row)).cloned().collect();
+        json!({
+            "id": "01234567-0123-4123-8123-0123456789ab", "state": state,
+            "startedAt": clock(), "finishedAt": finished, "activePlatform": null,
+            "hosts": hosts_kept, "cancelRequested": false,
+            "expectedResults": rows.len(), "results": rows,
+        })
+    };
+    std::fs::create_dir_all(root).expect("journal folder");
+    let legacy = serde_json::to_vec(&json!({"job": job(true)})).expect("legacy");
+    let mut files = vec![("dashboard-job.json", legacy.clone())];
+    if expanded {
+        files.push((
+            "dashboard-job-expanded.json",
+            serde_json::to_vec(&json!({
+                "legacyDigest": aac_core::sha256_hex(&legacy),
+                "job": job(false),
+            }))
+            .expect("expanded"),
+        ));
+    }
+    for (name, bytes) in files {
+        let path = root.join(name);
+        std::fs::write(&path, bytes).expect("release 76 journal");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("journal mode");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_release_76_full_job_offers_release_77_exactly_the_retries_release_76_offered() {
+    for (state, expanded) in [
+        ("running", true),
+        ("completed", true),
+        ("running", false),
+        ("completed", false),
+    ] {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path().join("work");
+        saved_release_76_full_job(&root.join("app-updates"), state, expanded);
+        let loaded = storage::load(&root.join("app-updates")).expect("the release 76 job loads");
+        let kept = if expanded {
+            hosts().count() * 11
+        } else {
+            hosts().filter(|host| host.legacy).count() * 10
+        };
+        assert!(
+            loaded
+                .results
+                .iter()
+                .all(|row| row["appId"] != "grok-build" && row["appId"] != "cursor-cli"),
+            "{state} {expanded}"
+        );
+        assert_eq!(loaded.results.len(), kept, "{state} {expanded}");
+        assert_eq!(loaded.expected_results, Some(kept), "{state} {expanded}");
+        assert!(retry_scope(&loaded).is_none(), "{state} {expanded}");
+        let reply = AppUpdates::new(root).retry().await;
+        assert_eq!(reply.status, 409, "{state} {expanded}");
+        assert_eq!(reply.body["error"], "There is nothing to retry.");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_release_76_full_job_retries_only_its_own_apps() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    saved_release_76_full_job(&root.join("app-updates"), "running", true);
+    let mut raw: Value = serde_json::from_slice(
+        &aac_files::read_bounded(
+            &root.join("app-updates/dashboard-job-expanded.json"),
+            1024 * 1024,
+        )
+        .expect("expanded"),
+    )
+    .expect("expanded JSON");
+    let rows = raw["job"]["results"].as_array_mut().expect("rows");
+    rows.retain(|row| !(row["platform"] == "ubuntu" && row["appId"] == "zcode"));
+    let path = root.join("app-updates/dashboard-job-expanded.json");
+    std::fs::write(&path, serde_json::to_vec(&raw).expect("expanded")).expect("expanded");
+    let loaded = storage::load(&root.join("app-updates")).expect("the release 76 job loads");
+    assert_eq!(loaded.state, "failed");
+    assert_eq!(
+        retry_scope(&loaded).map(Value::Object),
+        Some(json!({"ubuntu": ["zcode"]}))
+    );
+}

@@ -1170,6 +1170,128 @@ mod tests {
         assert!(!ready_to_start(ACP, Platform::Ubuntu, &journal));
     }
 
+    fn native(root: &Path) -> Worker {
+        Worker {
+            root: root.to_path_buf(),
+            helper_lock_root: root.to_path_buf(),
+            installer: Installer::Native(Arc::new(Host {
+                platform: Platform::Ubuntu,
+                home: root.join("home"),
+                local: root.join("home/.local"),
+                roaming: root.join("home/.config"),
+                program_files: root.join("opt"),
+                path: Vec::new(),
+                path_ext: Vec::new(),
+                powershell: None,
+                npm_prefix: None,
+                arch: "x86_64",
+                system_root: None,
+            })),
+        }
+    }
+
+    fn release_76_journal(missing: Option<&str>) -> Journal {
+        let mut journal = saved(Platform::Ubuntu, None);
+        for app in APP_INVENTORY {
+            if app != "grok-build" && Some(app) != missing {
+                journal.finish(app, row(Platform::Ubuntu, app, "current", "current"));
+            }
+        }
+        journal.finish(
+            "t3-code",
+            row(
+                Platform::Ubuntu,
+                "t3-code",
+                "updated",
+                "t3_restart_scheduled",
+            ),
+        );
+        journal.finish(
+            ACP,
+            row(
+                Platform::Ubuntu,
+                ACP,
+                "action_required",
+                "t3_restart_pending",
+            ),
+        );
+        journal
+    }
+
+    fn put_journal(root: &Path, journal: &Journal) {
+        let path = root.join("agent-journal.json");
+        std::fs::write(&path, serde_json::to_vec(journal).expect("journal JSON")).expect("journal");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("journal mode");
+        }
+        std::fs::write(root.join("agent-cancel-job.json"), "true").expect("cancel marker");
+    }
+
+    #[tokio::test]
+    async fn a_complete_release_76_journal_admits_its_pending_acp_follow_up() {
+        let dir = tempfile::tempdir().expect("root");
+        let journal = release_76_journal(None);
+        assert_eq!(journal.results.len(), 12);
+        put_journal(dir.path(), &journal);
+        let reply = native(dir.path())
+            .follow_up("job", 60_000)
+            .await
+            .expect("the release 76 follow-up is admitted");
+        assert_eq!(reply["results"][0]["appId"], ACP);
+        assert_eq!(reply["results"][0]["messageCode"], "skipped_cancelled");
+        let saved = native(dir.path())
+            .journal()
+            .expect("journal")
+            .expect("saved");
+        assert_eq!(saved.results[ACP]["messageCode"], "skipped_cancelled");
+        assert!(saved.apps.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_release_76_journal_still_refuses_the_follow_up() {
+        let dir = tempfile::tempdir().expect("root");
+        put_journal(dir.path(), &release_76_journal(Some("zcode")));
+        assert!(native(dir.path()).follow_up("job", 60_000).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_release_77_full_journal_without_grok_build_still_refuses_the_follow_up() {
+        let dir = tempfile::tempdir().expect("root");
+        let mut journal = release_76_journal(None);
+        journal.apps = Some(
+            ordered(Platform::Ubuntu)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        );
+        put_journal(dir.path(), &journal);
+        assert!(native(dir.path()).follow_up("job", 60_000).await.is_err());
+        journal.finish(
+            "grok-build",
+            row(Platform::Ubuntu, "grok-build", "current", "current"),
+        );
+        put_journal(dir.path(), &journal);
+        let reply = native(dir.path())
+            .follow_up("job", 60_000)
+            .await
+            .expect("the complete release 77 follow-up is admitted");
+        assert_eq!(reply["results"][0]["messageCode"], "skipped_cancelled");
+    }
+
+    #[test]
+    fn a_full_journal_records_its_catalog_and_an_unscoped_replay_accepts_it() {
+        let full = saved(Platform::Ubuntu, Some(ordered(Platform::Ubuntu).as_slice()));
+        assert!(full.same_scope(None));
+        assert!(!full.same_scope(Some(&["zcode"])));
+        let mut fewer = ordered(Platform::Ubuntu);
+        fewer.retain(|app| *app != "zcode");
+        assert!(!saved(Platform::Ubuntu, Some(fewer.as_slice())).same_scope(None));
+        assert!(!saved(Platform::Ubuntu, Some(&["zcode"])).same_scope(None));
+    }
+
     #[test]
     fn a_recovery_request_must_repeat_the_same_scope() {
         let journal = saved(Platform::Ubuntu, Some(&["zcode"]));

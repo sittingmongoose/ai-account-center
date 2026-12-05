@@ -250,6 +250,16 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    struct Answers(&'static str);
+
+    #[cfg(unix)]
+    impl Probe for Answers {
+        async fn run(&self, _: &Path, _: &[OsString], _: u64) -> ProbeResult {
+            ProbeResult::Output(self.0.into())
+        }
+    }
+
     struct Refused;
 
     impl Probe for Refused {
@@ -306,6 +316,34 @@ mod tests {
             grok(&ubuntu, &Idle).await.map(|found| found.version),
             Some(Some("2.0.9".into()))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_probed_grok_build_takes_only_its_own_version_line() {
+        let root = tempfile::tempdir().expect("root");
+        let bin = root.path().join("home/.grok/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::fs::write(bin.join("agent-host"), "fixture").expect("fixture");
+        let ubuntu = home(root.path(), Platform::Ubuntu);
+        for (output, expected) in [
+            (
+                "dependency 7.6.5-build-note\ngrok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]\n",
+                Some("2.0.9"),
+            ),
+            ("grok 2.0.9 (a43f92cc35ed)\n", Some("2.0.9")),
+            ("dependency 7.6.5-build-note\n", None),
+            ("grok 2.0.9-build-note (a43f92cc35ed)\n", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                grok(&ubuntu, &Answers(output))
+                    .await
+                    .map(|found| (found.manager, found.version)),
+                Some((Some("native"), expected.map(str::to_owned))),
+                "{output}"
+            );
+        }
     }
 
     #[tokio::test]

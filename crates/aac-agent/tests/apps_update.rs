@@ -219,9 +219,16 @@ async fn without_apps_keeps_the_full_sweep() {
                 .expect("fixture journal"),
         )
         .expect("journal JSON");
-        assert!(
-            journal.get("apps").is_none(),
-            "{platform}: an unscoped request keeps the full sweep"
+        let ran: Vec<Value> = payload["results"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["appId"].clone())
+            .collect();
+        assert_eq!(
+            journal["apps"],
+            Value::Array(ran),
+            "{platform}: an unscoped request records the catalog it started with"
         );
     }
 }
