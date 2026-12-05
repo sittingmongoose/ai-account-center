@@ -80,12 +80,33 @@ fn changed_directory_rewinds_its_partial_listing() {
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join("zzz")).unwrap();
+    #[cfg(windows)]
+    let original = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+        let directory = fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(home.path())
+            .unwrap();
+        directory.set_modified(std::time::SystemTime::now()).unwrap();
+        let stamp = directory.metadata().unwrap().modified().unwrap();
+        (directory, stamp)
+    };
     let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 1);
     let _ = first;
     fs::create_dir_all(home.path().join("aaa/codex")).unwrap();
     fs::write(home.path().join("aaa/codex/rollout-test.jsonl"), "{}\n").unwrap();
+    #[cfg(windows)]
+    {
+        let (directory, stamp) = original;
+        directory.set_modified(stamp).unwrap();
+        assert_eq!(fs::metadata(home.path()).unwrap().modified().unwrap(), stamp);
+    }
     let changed = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
-    assert_eq!(changed.found["codex"].len(), 1);
+    assert_eq!(changed.found["codex"], vec![home.path().join("aaa/codex")]);
+    let next = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert_eq!(next.found, changed.found);
 }
 
 #[cfg(unix)]

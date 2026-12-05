@@ -1,5 +1,7 @@
 use crate::{discover, fsx, util};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -13,6 +15,67 @@ const KINDS: [&str; 4] = ["codex", "claude", "omp", "muse"];
 struct Listing {
     stamp: String,
     names: Vec<String>,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows: Option<WindowsListing>,
+}
+
+#[cfg(windows)]
+#[derive(Serialize, Deserialize)]
+struct WindowsListing {
+    digest: String,
+    recheck: bool,
+}
+
+struct DirectoryStamp {
+    value: String,
+    #[cfg(windows)]
+    recent: bool,
+}
+
+#[cfg(windows)]
+impl WindowsListing {
+    fn digest(names: &[String]) -> String {
+        let mut hash = Sha256::new();
+        for name in names {
+            hash.update(name.as_bytes());
+            hash.update([0]);
+        }
+        util::digest_hex(&hash.finalize())
+    }
+
+    fn from_names(names: &[String], stamp: &DirectoryStamp) -> Self {
+        Self {
+            digest: Self::digest(names),
+            recheck: stamp.recent,
+        }
+    }
+}
+
+impl Listing {
+    fn still_current(&mut self, path: &Path, stamp: &DirectoryStamp) -> bool {
+        if self.stamp != stamp.value {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            let Some(saved) = &mut self.windows else {
+                return false;
+            };
+            if saved.recheck {
+                let Ok(names) = fsx::list_dir(path) else {
+                    return false;
+                };
+                if saved.digest != WindowsListing::digest(&names) {
+                    return false;
+                }
+                saved.recheck = stamp.recent;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = path;
+        true
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Frame {
@@ -45,23 +108,33 @@ fn private_open(path: &Path) -> std::io::Result<File> {
     }
     options.open(path)
 }
-fn stamp(path: &Path) -> std::io::Result<String> {
+fn stamp(path: &Path) -> std::io::Result<DirectoryStamp> {
     let meta = fsx::metadata(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok(format!(
-            "{}:{}:{}:{}:{}",
-            meta.dev(),
-            meta.ino(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-            util::mtime_ns(&meta)
-        ))
+        Ok(DirectoryStamp {
+            value: format!(
+                "{}:{}:{}:{}:{}",
+                meta.dev(),
+                meta.ino(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                util::mtime_ns(&meta)
+            ),
+        })
     }
     #[cfg(not(unix))]
     {
-        Ok(format!("{}:{:?}:{}", util::mtime_ns(&meta), meta.created(), meta.len()))
+        Ok(DirectoryStamp {
+            value: format!("{}:{:?}:{}", util::mtime_ns(&meta), meta.created(), meta.len()),
+            #[cfg(windows)]
+            recent: !meta
+                .modified()
+                .ok()
+                .and_then(|written| written.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(2)),
+        })
     }
 }
 fn excluded(name: &str) -> bool {
@@ -133,8 +206,8 @@ impl Index {
             .take_while(|_| Instant::now() < deadline)
             .filter(|path| {
                 self.listings
-                    .get(*path)
-                    .is_some_and(|listing| stamp(path).ok().as_ref() != Some(&listing.stamp))
+                    .get_mut(*path)
+                    .is_some_and(|listing| !stamp(path).is_ok_and(|stamp| listing.still_current(path, &stamp)))
             })
             .cloned()
             .collect();
@@ -161,8 +234,7 @@ impl Index {
                     continue;
                 }
             };
-            let cached = self.listings.get(&frame.path).filter(|l| l.stamp == current);
-            let after = if cached.is_some() { frame.after.as_ref() } else { None };
+            let cached = self.listings.get(&frame.path).filter(|l| l.stamp == current.value);
             let mut names = match cached {
                 Some(listing) if cfg!(unix) => listing.names.clone(),
                 _ => match fsx::list_dir(&frame.path) {
@@ -175,12 +247,23 @@ impl Index {
                 },
             };
             names.sort();
+            #[cfg(windows)]
+            let windows = WindowsListing::from_names(&names, &current);
+            #[cfg(windows)]
+            let unchanged = cached
+                .and_then(|listing| listing.windows.as_ref())
+                .is_some_and(|listing| listing.digest == windows.digest);
+            #[cfg(not(windows))]
+            let unchanged = cached.is_some();
+            let after = frame.after.as_ref().filter(|_| unchanged);
             self.used.insert(frame.path.clone());
             self.listings.insert(
                 frame.path.clone(),
                 Listing {
-                    stamp: current,
+                    stamp: current.value,
                     names: names.clone(),
+                    #[cfg(windows)]
+                    windows: Some(windows),
                 },
             );
             let mut iter = names
