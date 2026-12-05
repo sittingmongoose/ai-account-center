@@ -165,20 +165,24 @@ impl SessionOwner {
             .filter(|(_, boot)| *boot > 0)
             .ok_or_else(busy)?;
         let (host, boot) = &identity;
+        let boot_id = process::boot_id();
         let token = pending
             .path()
             .file_name()
             .ok_or_else(busy)?
             .to_string_lossy()
             .into_owned();
-        let claim = serde_json::to_vec(&json!({
+        let mut claim = json!({
             "pid": std::process::id(),
             "host": host,
             "boot": boot,
             "writer": "rust",
             "token": token,
-        }))
-        .map_err(|_| busy())?;
+        });
+        if let Some(boot_id) = &boot_id {
+            claim["bootId"] = json!(boot_id);
+        }
+        let claim = serde_json::to_vec(&claim).map_err(|_| busy())?;
         pending.write_all(&claim)?;
         pending.as_file().sync_all()?;
         let published = Published {
@@ -196,7 +200,7 @@ impl SessionOwner {
                 let file = pending.persist_noclobber(&path).map_err(|_| busy())?;
                 return Self::start(published, file, heartbeat);
             };
-            match Self::verdict(&held, &identity) {
+            match Self::verdict(&held, &identity, boot_id.as_deref()) {
                 Verdict::Dead => break held,
                 Verdict::ForeignFresh => {
                     if watch.quiet(
@@ -220,7 +224,7 @@ impl SessionOwner {
         let _compatibility_gate = SessionTakeover::take(parent.join("sessions.owner.lock"))?;
         let (again, metadata) = Self::read_claim(root, &path)?.ok_or_else(busy)?;
         let still_dead = again == held
-            && match Self::verdict(&again, &identity) {
+            && match Self::verdict(&again, &identity, boot_id.as_deref()) {
                 Verdict::Dead => true,
                 Verdict::ForeignFresh => watch.quiet(
                     &again,
@@ -295,16 +299,17 @@ impl SessionOwner {
         }
     }
 
-    fn verdict(held: &[u8], (host, boot): &(String, u64)) -> Verdict {
+    fn verdict(held: &[u8], (host, boot): &(String, u64), boot_id: Option<&str>) -> Verdict {
         #[derive(Deserialize)]
-        struct LegacyOwner {
+        struct SavedOwner {
             pid: u32,
             host: String,
             boot: u64,
-            #[serde(default)]
+            #[serde(rename = "bootId")]
+            boot_id: Option<String>,
             token: Option<String>,
         }
-        let Ok(owner) = serde_json::from_slice::<LegacyOwner>(held) else {
+        let Ok(owner) = serde_json::from_slice::<SavedOwner>(held) else {
             return Verdict::Held;
         };
         if owner.pid == 0 || i32::try_from(owner.pid).is_err() || owner.boot == 0 {
@@ -313,13 +318,28 @@ impl SessionOwner {
         if owner.host != *host {
             return Verdict::ForeignFresh;
         }
-        let same_boot = owner.boot.abs_diff(*boot) <= 2;
+        let saved_boot_id = match owner.boot_id.as_deref() {
+            Some(id) => match process::normalize_boot_id(id) {
+                Some(id) => Some(id),
+                None => return Verdict::Held,
+            },
+            None => None,
+        };
+        let (same_boot, previous_boot) = match (saved_boot_id.as_deref(), boot_id) {
+            (Some(saved), Some(local)) => (saved == local, saved != local),
+            _ => (
+                owner.boot.abs_diff(*boot) <= 2,
+                owner.boot.saturating_add(2) < *boot,
+            ),
+        };
+        if previous_boot {
+            return Verdict::Dead;
+        }
         let earlier_run_of_this_pid = owner.pid == std::process::id()
             && !owner
                 .token
                 .is_some_and(|token| live_tokens().contains(&token));
-        let dead = owner.boot.saturating_add(2) < *boot
-            || (same_boot && (earlier_run_of_this_pid || process::is_dead(owner.pid)));
+        let dead = same_boot && (earlier_run_of_this_pid || process::is_dead(owner.pid));
         if dead { Verdict::Dead } else { Verdict::Held }
     }
 }
@@ -625,6 +645,32 @@ mod tests {
         assert!(!marker.exists(), "the owner removes its own claim");
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_stepped_boot_minute_does_not_displace_a_live_owner() {
+        let _source = boot_source();
+        let _restore = RestoreSource;
+        BOOT_READS.store(0, Ordering::SeqCst);
+        process::set_test_boot_source(Some(|| {
+            let read = BOOT_READS.fetch_add(1, Ordering::SeqCst);
+            Some(("owner-boot-test".into(), 1000 + 3 * u64::from(read > 0)))
+        }));
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner = SessionOwner::take(root.path()).expect("owner acquires the claim");
+        let held = fs::read(&marker).expect("claim bytes");
+        assert_eq!(
+            SessionOwner::take(root.path())
+                .err()
+                .map(|error| error.cause),
+            Some(Cause::Busy)
+        );
+        assert_eq!(fs::read(&marker).expect("claim bytes"), held);
+        owner
+            .verify()
+            .expect("the live owner still holds the claim");
+    }
+
     #[test]
     fn a_fresh_claim_from_another_host_is_waited_for_and_reclaimed_once_its_heartbeat_goes_quiet() {
         let _source = boot_source();
@@ -662,7 +708,7 @@ mod tests {
             let (held, _metadata) = SessionOwner::read_claim(root.path(), &marker)
                 .expect("claim readable")
                 .expect("claim present");
-            SessionOwner::verdict(&held, &second_dashboard)
+            SessionOwner::verdict(&held, &second_dashboard, None)
         };
         assert_eq!(
             verdict_for_second_dashboard(),
@@ -735,7 +781,7 @@ mod tests {
             .unwrap_or_default();
         assert!(age < Duration::from_secs(1), "published claim age {age:?}");
         assert_eq!(
-            SessionOwner::verdict(&held, &third_dashboard),
+            SessionOwner::verdict(&held, &third_dashboard, None),
             Verdict::ForeignFresh
         );
         owner.verify().expect("the reclaimed claim is ours");
@@ -909,6 +955,33 @@ mod tests {
         Some(("owner-boot-test".into(), 1000))
     }
 
+    const LOCAL_BOOT_ID: &str = "c3334dcc-144b-4d34-a2c6-e92d106355c4";
+
+    #[test]
+    fn a_previous_boot_uuid_proves_the_claim_dead_even_if_the_minute_matches() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let owner = SessionOwner::take_with(root.path(), BRIEF).expect("owner acquires the claim");
+        let mut claim: serde_json::Value =
+            serde_json::from_slice(&owner.claim.bytes).expect("published claim JSON");
+        let identity = (
+            claim["host"].as_str().expect("claim host").to_owned(),
+            claim["boot"].as_u64().expect("claim boot minute"),
+        );
+        for (saved, expected) in [
+            (LOCAL_BOOT_ID, Verdict::Held),
+            ("a714dda9-c228-4620-9ae3-f46bd28e4546", Verdict::Dead),
+            ("invalid", Verdict::Held),
+        ] {
+            claim["bootId"] = json!(saved);
+            let bytes = serde_json::to_vec(&claim).expect("claim JSON");
+            assert_eq!(
+                SessionOwner::verdict(&bytes, &identity, Some(LOCAL_BOOT_ID)),
+                expected
+            );
+        }
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_same_host_claim_is_judged_by_its_boot_minute_within_two_minutes_of_ours() {
@@ -926,7 +999,13 @@ mod tests {
                 "boot": claim_boot,
             }))
             .expect("claim json");
-            SessionOwner::verdict(&claim, &("owner-boot-test".to_owned(), our_boot))
+            let identity = ("owner-boot-test".to_owned(), our_boot);
+            let fallback = SessionOwner::verdict(&claim, &identity, None);
+            assert_eq!(
+                SessionOwner::verdict(&claim, &identity, Some(LOCAL_BOOT_ID)),
+                fallback
+            );
+            fallback
         };
         for (pid, claim_boot, our_boot, verdict) in [
             (dead, 1000, 1000, Verdict::Dead),

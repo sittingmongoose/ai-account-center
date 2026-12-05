@@ -56,6 +56,51 @@ pub fn host_boot() -> Option<(String, u64)> {
     Some((hostname()?, boot_ms()?.checked_add(30_000)? / 60_000))
 }
 
+pub(crate) fn normalize_boot_id(value: &str) -> Option<String> {
+    let parts = value.split('-');
+    if !parts.clone().map(str::len).eq([8, 4, 4, 4, 12])
+        || !parts
+            .clone()
+            .all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        || !value.bytes().any(|byte| byte != b'0' && byte != b'-')
+    {
+        return None;
+    }
+    Some(value.to_ascii_lowercase())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn boot_id() -> Option<String> {
+    let value = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    normalize_boot_id(value.trim())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) fn boot_id() -> Option<String> {
+    let mut value = [0u8; 37];
+    let mut len = value.len();
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            value.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    let value = std::ffi::CStr::from_bytes_with_nul(value.get(..len)?).ok()?;
+    normalize_boot_id(value.to_str().ok()?)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn boot_id() -> Option<String> {
+    None
+}
+
 #[cfg(unix)]
 #[allow(unsafe_code)]
 /// The local machine hostname reported by the operating system.
