@@ -126,10 +126,20 @@ fn stamp(path: &Path) -> std::io::Result<DirectoryStamp> {
     };
     #[cfg(not(unix))]
     let value = format!("{}:{:?}:{}", util::mtime_ns(&meta), meta.created(), meta.len());
+    let write_time = WriteTime::at(&meta, observed);
+    #[cfg(windows)]
+    let (value, write_time) = if write_time == WriteTime::Future {
+        match fsx::metadata_identity(path, &meta) {
+            Some((device, inode)) => (format!("{value}:{device}:{inode}"), write_time),
+            None => (value, WriteTime::Recent),
+        }
+    } else {
+        (value, write_time)
+    };
     Ok(DirectoryStamp {
         value,
         observed,
-        write_time: WriteTime::at(&meta, observed),
+        write_time,
     })
 }
 fn excluded(name: &str) -> bool {
