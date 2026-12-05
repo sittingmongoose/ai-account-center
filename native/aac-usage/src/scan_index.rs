@@ -129,11 +129,7 @@ fn stamp(path: &Path) -> std::io::Result<DirectoryStamp> {
         Ok(DirectoryStamp {
             value: format!("{}:{:?}:{}", util::mtime_ns(&meta), meta.created(), meta.len()),
             #[cfg(windows)]
-            recent: !meta
-                .modified()
-                .ok()
-                .and_then(|written| written.elapsed().ok())
-                .is_some_and(|age| age > Duration::from_secs(2)),
+            recent: !util::write_time_settled(&meta, std::time::SystemTime::now()),
         })
     }
 }

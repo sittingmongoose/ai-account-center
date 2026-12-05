@@ -279,6 +279,7 @@ fn r75_h1_antigravity_lookback_cut_preserves_omitted_late_messages_and_converges
     let conn = agy_conversation(&conv_path);
     agy_step(&conn, 1, agy_copy(Some(t_prior), Some(b"rec-prior"), b"call-prior"));
 
+    let before = std::fs::metadata(&conv_path).unwrap();
     let initial = scan(home.path(), "antigravity", None, true);
     assert_eq!(messages(&initial).len(), 1, "{initial}");
 
@@ -286,6 +287,17 @@ fn r75_h1_antigravity_lookback_cut_preserves_omitted_late_messages_and_converges
     let t2 = t_prior - 600;
     agy_step(&conn, 2, agy_copy(Some(t1), Some(b"rec-late-1"), b"call-late-1"));
     agy_step(&conn, 3, agy_copy(Some(t2), Some(b"rec-late-2"), b"call-late-2"));
+
+    drop(conn);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&conv_path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = std::fs::metadata(&conv_path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
 
     let cap = cap_for_messages(home.path(), "antigravity", Some(&initial), 1);
     let mut prior = initial;

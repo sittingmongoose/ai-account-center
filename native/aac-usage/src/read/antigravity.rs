@@ -6,7 +6,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef as SqlRef};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const AGY_MAX_DBS: usize = 2000;
 const AGY_MAX_CANDIDATES: usize = 200_000;
@@ -790,31 +790,43 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
     true
 }
 
-fn store_print(files: &[(PathBuf, String)]) -> util::Print {
+fn store_print(files: &[(PathBuf, String)], deadline: Instant) -> Option<util::Print> {
+    let observed = SystemTime::now();
     let mut digest_input = String::new();
+    let mut unverified = false;
     let (mut size, mut newest) = (0u64, 0i64);
     for (path, _) in files {
-        let Ok(meta) = fs::metadata(path) else {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let key = util::filekey("antigravity", path);
+        let Some(snapshot) = super::sqlite::revision_at(path, observed) else {
+            unverified = true;
+            digest_input.push_str(&format!(
+                "{key}\0unverified\0{}\n",
+                super::sqlite::unverified_revision(observed)
+            ));
             continue;
         };
-        let (mut wal_size, mut wal_ns) = (0u64, 0i128);
-        if let Ok(wal) = fs::metadata(format!("{}-wal", path_text(path))) {
-            wal_size = wal.len();
-            wal_ns = util::mtime_ns(&wal);
-        }
-        size += meta.len();
-        newest = newest.max(util::mtime_ms(&meta)).max((wal_ns / 1_000_000) as i64);
+        unverified |= snapshot.revision < 0;
+        let wal_size = snapshot.wal.as_ref().map_or(0, fs::Metadata::len);
+        let wal_ns = snapshot.wal.as_ref().map_or(0, util::mtime_ns);
+        size += snapshot.db.len();
+        newest = newest
+            .max(util::mtime_ms(&snapshot.db))
+            .max((wal_ns / 1_000_000) as i64);
         digest_input.push_str(&format!(
-            "{}\0{}\0{}\0{}\0{}\n",
-            util::filekey("antigravity", path),
-            meta.len(),
-            util::mtime_ns(&meta),
-            wal_size,
-            wal_ns
+            "{key}\0{}\0{}\0{wal_size}\0{wal_ns}\0{}\0{:?}\n",
+            snapshot.db.len(),
+            util::mtime_ns(&snapshot.db),
+            snapshot.revision,
+            snapshot.identity,
         ));
     }
     let head = util::sha256_hex(digest_input.as_bytes());
-    util::Print::plain(size, newest, head.clone(), head)
+    let mut print = util::Print::plain(size, newest, head.clone(), head);
+    print.change_stamp = unverified.then(|| super::sqlite::unverified_revision(observed));
+    Some(print)
 }
 
 struct Group {
@@ -1023,12 +1035,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         return if state.unreadable > 0 { "error" } else { "ok" };
     }
     let storekey = util::filekey("antigravity", home);
-    let mut current = store_print(&state.files);
+    let Some(mut current) = store_print(&state.files, collector.deadline()) else {
+        collector.truncated = true;
+        return "ok";
+    };
     let prior = collector.prior_print("antigravity", &storekey);
     current.msg_ids = prior
         .and_then(|prior| prior.extra("msgIds"))
         .and_then(|raw| serde_json::from_str(raw.get()).ok());
-    let same_contents = util::same_prior_print(prior, &current);
+    let same_contents = current.change_stamp.is_none() && util::same_prior_print(prior, &current);
     let unchanged = same_contents
         && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)
         && !prior.is_some_and(crate::prior::PriorPrint::has_read_through_key)

@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 pub const MODEL_MAX_LEN: usize = 160;
 pub const PROVIDER_MAX_LEN: usize = 64;
@@ -136,6 +137,15 @@ pub fn mtime_seconds(meta: &fs::Metadata) -> f64 {
         },
         Err(_) => 0.0,
     }
+}
+
+pub(crate) const WRITE_TIME_MARGIN: Duration = Duration::from_secs(2);
+
+pub(crate) fn write_time_settled(meta: &fs::Metadata, observed: SystemTime) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|written| observed.duration_since(written).ok())
+        .is_some_and(|age| age > WRITE_TIME_MARGIN)
 }
 
 pub fn mtime_ns(meta: &fs::Metadata) -> i128 {

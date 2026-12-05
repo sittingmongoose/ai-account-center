@@ -7,8 +7,6 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-const WRITE_TIME_MARGIN: Duration = Duration::from_secs(2);
-
 fn sidecar_metadata(db: &Path, suffix: &str) -> io::Result<Option<fs::Metadata>> {
     let mut path = db.as_os_str().to_owned();
     path.push(suffix);
@@ -28,11 +26,47 @@ fn change_counter(file: &mut fs::File) -> Option<u32> {
     Some(u32::from_be_bytes(header[24..28].try_into().ok()?))
 }
 
-fn covers_clock_tick(metadata: &fs::Metadata, observed: SystemTime) -> bool {
-    metadata
-        .modified()
-        .and_then(|written| observed.duration_since(written).map_err(io::Error::other))
-        .is_ok_and(|age| age > WRITE_TIME_MARGIN)
+pub(super) fn unverified_revision(observed: SystemTime) -> i128 {
+    observed
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(i128::MIN, |time| -1 - time.as_nanos() as i128)
+}
+
+pub(super) struct StoreRevision {
+    pub db: fs::Metadata,
+    pub wal: Option<fs::Metadata>,
+    pub revision: i128,
+    pub identity: Option<(u64, u64)>,
+}
+
+pub(super) fn revision_at(db: &Path, observed: SystemTime) -> Option<StoreRevision> {
+    let mut file = crate::fsx::open_regular(db).ok()?;
+    let meta = file.metadata().ok()?;
+    let identity = crate::fsx::opened_identity(&file, &meta);
+    let counter = change_counter(&mut file);
+    let wal = sidecar_metadata(db, "-wal");
+    let journal = sidecar_metadata(db, "-journal");
+    let stable_revision = match (&wal, &journal) {
+        (Ok(None), Ok(None)) if counter.is_some() => counter.map(|counter| i128::from(counter) + 1),
+        (Ok(wal), Ok(journal))
+            if util::write_time_settled(&meta, observed)
+                && wal
+                    .iter()
+                    .chain(journal)
+                    .all(|sidecar| util::write_time_settled(sidecar, observed)) =>
+        {
+            Some(0)
+        }
+        _ => None,
+    };
+    Some(StoreRevision {
+        identity,
+        db: meta,
+        wal: wal.ok().flatten(),
+        revision: identity
+            .and(stable_revision)
+            .unwrap_or_else(|| unverified_revision(observed)),
+    })
 }
 
 pub fn print_of(db: &Path) -> Option<Print> {
@@ -40,38 +74,20 @@ pub fn print_of(db: &Path) -> Option<Print> {
 }
 
 fn print_at(db: &Path, observed: SystemTime) -> Option<Print> {
-    let mut file = crate::fsx::open_regular(db).ok()?;
-    let meta = file.metadata().ok()?;
-    let counter = change_counter(&mut file);
-    let wal = sidecar_metadata(db, "-wal");
-    let journal = sidecar_metadata(db, "-journal");
-    let stable_revision = match (&wal, &journal) {
-        (Ok(None), Ok(None)) if counter.is_some() => counter.map(|counter| i128::from(counter) + 1),
-        (Ok(wal), Ok(journal))
-            if covers_clock_tick(&meta, observed)
-                && wal
-                    .iter()
-                    .chain(journal)
-                    .all(|sidecar| covers_clock_tick(sidecar, observed)) =>
-        {
-            Some(0)
-        }
-        _ => None,
-    };
-    let revision = stable_revision.unwrap_or_else(|| {
-        observed
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(i128::MIN, |time| -1 - time.as_nanos() as i128)
-    });
+    let StoreRevision {
+        db,
+        wal,
+        revision,
+        identity,
+    } = revision_at(db, observed)?;
     let mut print = Print::plain(
-        meta.len(),
-        util::mtime_ms(&meta),
+        db.len(),
+        util::mtime_ms(&db),
         format!("sqlite-{revision}"),
         String::new(),
     );
     print.change_stamp = Some(revision);
-    print.file_identity = crate::fsx::opened_identity(&file, &meta).map(|(dev, ino)| format!("{dev:x}:{ino:x}"));
-    let wal = wal.ok().flatten();
+    print.file_identity = identity.map(|(dev, ino)| format!("{dev:x}:{ino:x}"));
     print.wal_size = Some(wal.as_ref().map_or(0, fs::Metadata::len));
     print.wal_mtime_ms = Some(wal.as_ref().map_or(0, util::mtime_ms));
     Some(print)
@@ -296,7 +312,7 @@ mod tests {
         let observed = wal.modified().unwrap();
         let recent = print_at(&db, observed).unwrap();
         let prior = PriorPrint::from_value(&serde_json::to_value(recent).unwrap()).unwrap();
-        let quiet = print_at(&db, observed + WRITE_TIME_MARGIN + Duration::from_secs(1)).unwrap();
+        let quiet = print_at(&db, observed + util::WRITE_TIME_MARGIN + Duration::from_secs(1)).unwrap();
         assert!(!same_contents(Some(&prior), &quiet));
         let prior = PriorPrint::from_value(&serde_json::to_value(&quiet).unwrap()).unwrap();
         assert!(same_contents(Some(&prior), &quiet));
