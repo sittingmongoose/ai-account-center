@@ -2016,13 +2016,20 @@ fn group_codex_paths(
                 peeked = true;
                 let key = codex::file_key_for(&id);
                 if let Some(binding) = binding {
-                    pass.observed.push(crate::collector::RolloutHeader {
+                    let observation = crate::collector::RolloutHeader {
                         path: path.clone(),
                         path_key: util::filekey("codex", path),
                         identity: binding.identity,
                         session: key.clone(),
                         settled_change_stamp: binding.settled_change_stamp,
-                    });
+                    };
+                    if codex::witness_holds(&observation, collector.deadline()) {
+                        pass.observed.push(observation);
+                    } else {
+                        pass.rebound_before_read = true;
+                    }
+                } else if !codex::opened_header(path, collector.deadline()).is_some_and(|(_, session)| session == key) {
+                    pass.rebound_before_read = true;
                 }
                 pass.add_member(collector, key, path, length);
             }
