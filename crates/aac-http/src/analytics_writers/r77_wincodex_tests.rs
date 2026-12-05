@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::scan_state::Checkpoint;
 use super::*;
 use std::io::Write as _;
