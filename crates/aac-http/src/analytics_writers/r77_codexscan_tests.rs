@@ -615,3 +615,194 @@ fn r77_codexscan_compact_confirmations_make_room_for_a_stamp_removal() {
     );
     assert_eq!(lab.prints(finished).len(), 43);
 }
+
+fn day_rollout(lab: &Lab, clock: &str, tag: u32) -> PathBuf {
+    lab.rebound.parent().expect("rollout dir").join(format!(
+        "rollout-2026-12-01T{clock}-{}.jsonl",
+        session_id(tag)
+    ))
+}
+
+#[test]
+fn r77_codexscan_an_interrupted_rebind_chain_keeps_every_earlier_session() {
+    let mut lab = Lab::new();
+    let unstable = day_rollout(&lab, "13-00-00", 0x7777_0001);
+    std::fs::write(&unstable, rollout_body(0x7777_0001, QUIET_HOUR, 10)).expect("unstable rollout");
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.inputs(), [100, 0, 0, 50]);
+
+    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
+    std::fs::write(&unstable, rollout_body(0x7777_0001, QUIET_HOUR, 11)).expect("changed rollout");
+    let rotated = unstable.clone();
+    aac_usage::read::codex::seam::after_next_peek(&unstable, move || {
+        std::fs::write(&rotated, rollout_body(0x7777_0002, QUIET_HOUR, 20)).expect("rotate");
+    });
+    let interrupted = lab.pass(start + 10 * MINUTE);
+    assert!(
+        !interrupted.complete,
+        "the first rebind lands on a partial pass"
+    );
+    let (first, second) = (file_key(0xaaaa_aaaa), file_key(0xbbbb_bbbb));
+    let saved = lab.prints(start + 10 * MINUTE);
+    assert!(saved[&first]["pathKey"].is_string());
+    assert_eq!(
+        saved[&first]["pathKey"], saved[&second]["pathKey"],
+        "the partial pass leaves two saved sessions on one path"
+    );
+
+    lab.rebind(0xcccc_cccc, THIRD_HOUR, 300);
+    let longer = format!(
+        "{}{}\n",
+        rollout_body(0xcccc_cccc, THIRD_HOUR, 300),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+    );
+    std::fs::write(day_rollout(&lab, "14-00-00", 0xcccc_cccc), longer).expect("longer copy");
+    let mut finished = None;
+    for step in 2..=6 {
+        let now = start + step * 10 * MINUTE;
+        if lab.pass(now).complete {
+            finished = Some(now);
+            break;
+        }
+    }
+    let finished = finished.expect("a complete pass follows the second rebind");
+    assert_eq!(
+        lab.inputs(),
+        [100, 200, 300, 50],
+        "both earlier sessions of the rollout stay counted once"
+    );
+    let kept = rebound_keys(&lab.prints(finished));
+    assert!(kept.contains(&first) && kept.contains(&second), "{kept:?}");
+    assert!(lab.pass(finished + 10 * MINUTE).complete);
+    assert_eq!(lab.inputs(), [100, 200, 300, 50]);
+}
+
+#[test]
+fn r77_codexscan_deleting_one_of_a_plain_and_compressed_pair_drops_its_usage() {
+    let mut lab = Lab::new();
+    let plain = day_rollout(&lab, "13-00-00", 0xdddd_0001);
+    std::fs::write(&plain, rollout_body(0xdddd_0001, THIRD_HOUR, 70)).expect("plain rollout");
+    let mut compressed = plain.clone().into_os_string();
+    compressed.push(".zst");
+    std::fs::write(
+        &compressed,
+        zstd::bulk::compress(rollout_body(0xdddd_0002, QUIET_HOUR, 30).as_bytes(), 3)
+            .expect("compress"),
+    )
+    .expect("compressed rollout");
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.inputs(), [100, 0, 70, 50]);
+    assert_eq!(lab.hour_input(QUIET_HOUR), 30);
+    let saved = lab.prints(start);
+    assert_eq!(
+        saved[&file_key(0xdddd_0001)]["pathKey"],
+        saved[&file_key(0xdddd_0002)]["pathKey"],
+        "the pair shares one path key"
+    );
+
+    std::fs::remove_file(&plain).expect("delete the plain rollout");
+    for minutes in [10, 20] {
+        let now = start + minutes * MINUTE;
+        assert!(lab.pass(now).complete);
+        assert_eq!(
+            lab.inputs(),
+            [100, 0, 0, 50],
+            "the deleted rollout's unsettled usage goes, as in release 76"
+        );
+        assert_eq!(lab.hour_input(QUIET_HOUR), 30);
+        let after = lab.prints(now);
+        assert!(rebound_keys(&after).is_empty());
+        assert_eq!(after.len(), 3);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn r77_codexscan_an_aged_kept_session_from_an_optional_root_lets_the_scan_complete() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lab = Lab::new();
+    let root = lab.home.path().join("work/codex/sessions");
+    std::fs::create_dir_all(&root).expect("optional root");
+    let optional = root.join(format!(
+        "rollout-2026-12-02T15-00-00-{}.jsonl",
+        session_id(0xeeee_0001)
+    ));
+    std::fs::write(&optional, rollout_body(0xeeee_0001, THIRD_HOUR, 70)).expect("optional rollout");
+    let locked = lab.home.path().join("locked");
+    std::fs::create_dir_all(&locked).expect("locked folder");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock");
+    let unlock = || {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("unlock");
+    };
+    if std::fs::read_dir(&locked).is_ok() {
+        unlock();
+        return;
+    }
+
+    let start = at("2026-12-04T00:00:00.000Z");
+    let cold = lab.pass(start);
+    let old = file_key(0xeeee_0001);
+    let saved = lab.prints(start);
+    let limited = cold.answer["kinds"]["codex"]["optionalSearchLimited"] == true;
+    let optional_print = saved[&old]["optionalRoot"] == true;
+    let cold_inputs = lab.inputs();
+
+    std::fs::write(&optional, rollout_body(0xeeee_0002, QUIET_HOUR, 30)).expect("rebind");
+    let rebind_at = start + 10 * MINUTE;
+    let (packed, bytes) = lab.scan(rebind_at);
+    let mut reply: Value = serde_json::from_slice(&bytes).expect("answer json");
+    let marked = reply["kinds"]["codex"]["fingerprints"][&old]["sessionRebound"] == true;
+    if marked {
+        reply["kinds"]["codex"]["fingerprints"][&old]["optionalRoot"] = json!(true);
+    }
+    let rebound = lab.merge(
+        rebind_at,
+        packed,
+        serde_json::to_vec(&reply).expect("reply"),
+    );
+    let rebound_inputs = lab.inputs();
+    let kept = lab.prints(rebind_at)[&old].clone();
+
+    let outside = at("2027-01-03T00:00:00.000Z");
+    let aged = lab.pass(outside);
+    let after = lab.prints(outside);
+    let again = lab.pass(outside + 10 * MINUTE);
+    unlock();
+
+    assert!(
+        cold.complete && limited && optional_print,
+        "{}",
+        cold.answer["kinds"]["codex"]
+    );
+    assert_eq!(cold_inputs, [100, 0, 70, 50]);
+    assert!(rebound.complete && marked);
+    assert_eq!(rebound_inputs, [100, 0, 70, 50]);
+    assert_eq!(kept["sessionRebound"], true);
+    assert_eq!(
+        kept["optionalRoot"], true,
+        "the saved marker carries the optional-root flag"
+    );
+    assert!(
+        aged.complete,
+        "an aged marker is not an unconfirmed live file: {}",
+        aged.answer["kinds"]["codex"]
+    );
+    assert!(
+        aged.answer["kinds"]["codex"]
+            .get("unconfirmedFiles")
+            .is_none()
+    );
+    assert!(
+        !after.contains_key(&old),
+        "the aged marker leaves the checkpoint"
+    );
+    assert!(again.complete);
+    assert_eq!(
+        lab.inputs(),
+        [100, 0, 70, 50],
+        "hours outside the window stay in the Store"
+    );
+    assert_eq!(lab.hour_input(QUIET_HOUR), 30);
+}
