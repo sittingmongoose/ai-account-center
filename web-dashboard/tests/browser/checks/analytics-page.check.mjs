@@ -398,12 +398,14 @@ export const tests = {
 		});
 		await t.step('a model row opens its detail; Escape closes it', async () => {
 			await t.page.click('.cbm-row >> nth=0');
+			await painted(t, '.pop .mdetail', 'model detail painted');
 			await t.visible('.pop .mdetail', 'model detail open');
 			await t.page.keyboard.press('Escape');
 			await t.hidden('.pop .mdetail', 'model detail closed');
 		});
 		await t.step('the provider picker narrows every block to one provider', async () => {
 			await t.page.click('.prov-btn');
+			await painted(t, '.pick-list', 'picker painted');
 			await t.visible('.pick-list', 'picker open');
 			await t.page.click('.pick-row:has-text("Codex")');
 			await t.until('Codex picked', () => document.querySelector('.prov-btn')?.textContent.includes('Codex'), null, { timeout: 15000 });
@@ -414,8 +416,8 @@ export const tests = {
 		});
 		await t.step('a custom range from the calendar', async () => {
 			await t.page.click('.date-btn');
-			await t.visible('.cal', 'calendar open');
 			await painted(t, '.cal', 'calendar painted');
+			await t.visible('.cal', 'calendar open');
 			await t.page.click('.cal-quick button:has-text("7 days")');
 			await t.page.click('.cal-acts .btn.primary');
 			await t.until('custom range drawn', () => document.querySelector('.date-btn .on') !== null, null, { timeout: 15000 });
@@ -428,8 +430,8 @@ export const tests = {
 		});
 		await t.step('a custom range across months, from the month grid', async () => {
 			await t.page.click('.date-btn');
-			await t.visible('.cal', 'calendar open');
 			await painted(t, '.cal', 'calendar painted');
+			await t.visible('.cal', 'calendar open');
 			const thisMonth = await t.page.textContent('.cal-month');
 			await t.page.click('.cal-nav button[aria-label="Previous month"]');
 			await t.until('the previous month is shown', (m) => document.querySelector('.cal-month')?.textContent !== m, thisMonth, { timeout: 5000 });
