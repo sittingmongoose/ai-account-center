@@ -33,9 +33,25 @@ fn fake_agy(dir: &Path, body: &str) -> PathBuf {
     fs::create_dir_all(&bin_dir).unwrap();
     fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o755)).unwrap();
     let bin = bin_dir.join("agy");
-    fs::write(&bin, body).unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    executable_no_fork_of_this_process_holds_open(&bin, body);
     bin
+}
+
+fn executable_no_fork_of_this_process_holds_open(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 700 "$1""#, "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
 }
 
 fn verb_args(home: &Path, bin: &Path) -> Value {
