@@ -144,9 +144,50 @@ pub fn native(cx: &super::Ctx, accounts: &[Value], inventory: Option<&Value>) ->
     Ok(Native { accounts: bound })
 }
 
+pub(super) const AGY_COLUMNS: [(&str, &str, &str); 4] = [
+    ("gemini-5h", "Gemini Models · 5-hour", "Gemini 5hr"),
+    ("gemini-weekly", "Gemini Models · Weekly", "Gemini wk"),
+    ("3p-5h", "Claude and GPT models · 5-hour", "Claude GPT 5hr"),
+    (
+        "3p-weekly",
+        "Claude and GPT models · Weekly",
+        "Claude GPT wk",
+    ),
+];
+
+pub(super) fn uses_agy(account: Acc) -> bool {
+    is_str(account.get("quotaMethod"), "agy-usage")
+}
+
+pub(super) fn is_agy_key(key: Option<&str>) -> bool {
+    AGY_COLUMNS.iter().any(|(k, _, _)| Some(*k) == key)
+}
+
+pub(super) fn column_key(key: &str, agy: bool) -> &str {
+    if agy
+        && let Some(plain) = key.strip_prefix("cli-")
+        && is_agy_key(Some(plain))
+    {
+        return plain;
+    }
+    key
+}
+
+pub(super) fn column_window<'a, 'w>(meters: &'w [Win<'a>], key: &str) -> Option<&'w Win<'a>> {
+    meters.iter().find(|w| w.key() == Some(key)).or_else(|| {
+        is_agy_key(Some(key)).then_some(())?;
+        meters
+            .iter()
+            .find(|w| w.key().and_then(|k| k.strip_prefix("cli-")) == Some(key))
+    })
+}
+
 /// antigravity-data.mjs `antigravityMissingWindow`.
 pub fn missing_window(account: Acc, key: &str) -> R<&'static str> {
-    if !antigravity_canonical(key) && has_live_reading(account, antigravity_service(Some(key)))? {
+    if !antigravity_canonical(key)
+        && !is_agy_key(Some(key))
+        && has_live_reading(account, antigravity_service(Some(key)))?
+    {
         return Ok("Not reported");
     }
     Ok("Unavailable")

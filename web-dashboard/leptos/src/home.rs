@@ -375,6 +375,10 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
                     row.with(|r| r.cells.get(i).cloned().unwrap_or_default())
                 });
                 let empty = Memo::new(move |_| view.with(|v| v.key.is_empty()));
+                let blank = Memo::new(move |_| {
+                    explained.get() || row.with(|r| r.provider == "antigravity")
+                        && view.with(|v| v.key.is_empty() && v.na_text.is_empty())
+                });
                 let words = Memo::new(move |_| {
                     view.with(|v| {
                         if v.na_text.is_empty() {
@@ -406,7 +410,7 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
                                 <span class="cap hcell-cap">{caption}</span>
                                 <UsageMeter view=view delay=delay + i as u32 * 16 owner=owner.clone()/>
                             }.into_any()
-                        } else if !explained.get() {
+                        } else if !blank.get() {
                             view! {
                                 <span class="cap hcell-cap">{caption}</span>
                                 <span class="hcell-nr">{move || words.get()}</span>

@@ -2266,6 +2266,11 @@ pub fn claim_line(said: Option<Said>, lock: &Unresolved) -> Option<Said> {
     })
 }
 
+fn zai_external_href(mode: &str, load: &Load) -> Option<&'static str> {
+    (mode == "zai" && matches!(load, Load::Ready(i) if i.reason == "provider-read-only"))
+        .then_some("https://z.ai/manage-apikey/coding-plan/personal/usage")
+}
+
 #[component]
 pub fn ResetsGroup(
     rc: ResetCtx,
@@ -2286,15 +2291,13 @@ pub fn ResetsGroup(
     let has_rows = move || rows.with(|(rows, _)| !rows.is_empty());
     let mode_s = StoredValue::new(mode.clone());
     let zai_external = move || {
-        mode_s.get_value() == "zai"
-            && rc
-                .load
-                .with(|load| matches!(load, Load::Ready(i) if i.reason == "provider-read-only"))
+        rc.load
+            .with(|load| zai_external_href(&mode_s.get_value(), load))
     };
     let summary_v = move || {
         let mode = mode_s.get_value();
         let (lead, rest) = rows.with(|(r, last_reported)| {
-            if mode != "zai" || zai_external() {
+            if mode != "zai" || zai_external().is_some() {
                 if *last_reported {
                     return (
                         last_reported_summary(r, &mode),
@@ -2333,7 +2336,7 @@ pub fn ResetsGroup(
         let mode = mode_s.get_value();
         let provider = rc.provider.get();
         if mode == "zai" {
-            if zai_external() {
+            if zai_external().is_some() {
                 return None;
             }
             return rc.load.with(|l| match l {
@@ -2424,8 +2427,8 @@ pub fn ResetsGroup(
                 }
             })}
             {pending_line}
-            {move || zai_external().then(|| view! {
-                <p class="fg-line"><a class="btn sm ghost" href="https://z.ai/manage-apikey/subscription" target="_blank" rel="noopener noreferrer">"Use in Z.ai \u{2197}"</a></p>
+            {move || zai_external().map(|href| view! {
+                <p class="fg-line"><a class="btn sm primary" href=href target="_blank" rel="noopener noreferrer">"Use in Z.ai \u{2197}"</a></p>
             })}
             {(n_bal > 0).then(|| view! {
                 <dl class="fp num">
@@ -2671,6 +2674,25 @@ pub fn ResetHistory(rc: ResetCtx) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zai_external_action_targets_coding_plan_only_for_read_only_inventory() {
+        let external = Load::Ready(inv(
+            r#"{"status":"unavailable","reason":"provider-read-only"}"#,
+        ));
+        let local = Load::Ready(inv(r#"{"status":"ok","grants":[]}"#));
+        let failed = Load::Ready(inv(
+            r#"{"status":"unavailable","reason":"reset-inventory-unavailable"}"#,
+        ));
+        assert_eq!(
+            zai_external_href("zai", &external),
+            Some("https://z.ai/manage-apikey/coding-plan/personal/usage")
+        );
+        assert_eq!(zai_external_href("claim", &external), None);
+        for load in [Load::Idle, Load::Loading, local, failed] {
+            assert_eq!(zai_external_href("zai", &load), None);
+        }
+    }
 
     const NOW: f64 = 1_700_000_000_000.0;
     const DAY: f64 = 86_400_000.0;

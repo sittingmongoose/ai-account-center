@@ -31,6 +31,9 @@ public partial class MainWindow : Window
         ("cli-3p-5h", "T3 Claude GPT 5hr"), ("cli-3p-weekly", "T3 Claude GPT wk"),
     ];
 
+    private static readonly (string Key, string Caption)[] AgyQuotaKeys = AntigravityKeys
+        .Select(item => (item.Key["cli-".Length..], item.Caption["T3 ".Length..])).ToArray();
+
     private DashboardClient? client;
     private ConnectionSettings? connection;
     private AccountDashboard? dashboard;
@@ -546,18 +549,29 @@ public partial class MainWindow : Window
             return new() { new("5h", "5-hour", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "five_hour")), new("week", "Weekly", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "seven_day")) };
         var windows = accounts.SelectMany(Meters).DistinctBy(window => window.Key).ToArray();
         var keys = windows.Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
+        bool agy = accounts.Any(account => account.UsesAgyQuota);
         bool noCli = keys.Count == 0 && accounts.Any(account => account.Status != "needs_sign_in");
-        bool showCanonical = noCli || AntigravityKeys.Any(item => keys.Contains(item.Key));
-        var result = AntigravityKeys.Where(_ => showCanonical)
-            .Select(item => new Column(item.Key, item.Caption, a => Meters(a).FirstOrDefault(w => w.Key == item.Key))).ToList();
+        bool hasLegacy = AntigravityKeys.Any(item => keys.Contains(item.Key));
+        var canonical = agy ? AgyQuotaKeys.Where(item => hasLegacy || keys.Contains(item.Key))
+            : AntigravityKeys.Where(_ => noCli || hasLegacy);
+        var result = canonical
+            .Select(item => new Column(item.Key, item.Caption, a => AntigravityWindow(a, item.Key))).ToList();
         foreach (var sample in windows)
         {
             if (result.Count >= 5) break;
-            if (result.Any(column => column.Key == sample.Key)) continue;
+            if (result.Any(column => column.Key == sample.Key
+                || (agy && Formatting.IsAgyQuotaKey(column.Key) && "cli-" + column.Key == sample.Key))) continue;
             var caption = sample.Label.Replace(" · " + AntigravityCliLabel, "", StringComparison.Ordinal);
             result.Add(new Column(sample.Key, caption, a => Meters(a).FirstOrDefault(w => w.Key == sample.Key)));
         }
         return result;
+    }
+
+    private static QuotaWindow? AntigravityWindow(DashboardAccount account, string key)
+    {
+        var windows = Meters(account);
+        return windows.FirstOrDefault(window => window.Key == key)
+            ?? (Formatting.IsAgyQuotaKey(key) ? windows.FirstOrDefault(window => window.Key == "cli-" + key) : null);
     }
 
     internal static DashboardAccount[] DetailAccounts(AccountDashboard sample, string provider) =>
@@ -599,10 +613,13 @@ public partial class MainWindow : Window
             var line = new DockPanel { Margin = new Thickness(12, 6, 10, 0), MinHeight = 22, LastChildFill = false };
             var head = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var mark2 = Ui.Mark(provider, 16); mark2.Margin = new Thickness(3, 0, 17, 0); head.Children.Add(mark2); head.Children.Add(identity);
-            var source = Ui.Text(AntigravityCliLabel, 12, "Ink3");
-            source.Margin = new Thickness(9, 0, 0, 0);
-            source.VerticalAlignment = VerticalAlignment.Center;
-            head.Children.Add(source);
+            if (!accounts.Any(account => account.UsesAgyQuota))
+            {
+                var source = Ui.Text(AntigravityCliLabel, 12, "Ink3");
+                source.Margin = new Thickness(9, 0, 0, 0);
+                source.VerticalAlignment = VerticalAlignment.Center;
+                head.Children.Add(source);
+            }
             line.Children.Add(head);
             return line;
         }
@@ -713,9 +730,9 @@ public partial class MainWindow : Window
         var window = column.Pick(account);
         if (window is null)
         {
-            if (provider != "antigravity") return null;
+            if (provider != "antigravity" || (account.UsesAgyQuota && account.Status is "ok" or "cached")) return null;
             var label = AntigravityMissingLabel(account, column.Key);
-            return MutedMeter(key, AntigravityCliLabel, label);
+            return MutedMeter(key, Formatting.IsAgyQuotaKey(column.Key) ? column.Caption : AntigravityCliLabel, label);
         }
         if (provider == "antigravity" && window.Status == "unavailable")
             return MutedMeter(key, Formatting.WindowLabel(account, window), "Unavailable");
@@ -738,7 +755,7 @@ public partial class MainWindow : Window
 
     internal static string AntigravityMissingLabel(DashboardAccount account, string key)
     {
-        if (account.Status == "ok" && !AntigravityKeys.Any(item => item.Key == key)
+        if (account.Status == "ok" && !Formatting.IsAgyQuotaKey(key) && !AntigravityKeys.Any(item => item.Key == key)
             && Meters(account).Any(window => window.Cached != true && window.Status is not ("cached" or "unavailable")))
             return "Not reported";
         return "Unavailable";
@@ -1237,8 +1254,10 @@ public partial class MainWindow : Window
 
     private static int AntigravityWindowOrder(QuotaWindow window)
     {
+        var agyIndex = Array.FindIndex(AgyQuotaKeys, item => item.Key == window.Key);
+        if (agyIndex >= 0) return agyIndex;
         var index = Array.FindIndex(AntigravityKeys, item => item.Key == window.Key);
-        return index >= 0 ? index : AntigravityKeys.Length;
+        return AgyQuotaKeys.Length + (index >= 0 ? index : AntigravityKeys.Length);
     }
 
     private static string AmountValue(QuotaWindow window)

@@ -591,6 +591,14 @@ export const tests = {
 			await t.equal('live: the head counts them ready', seen.head, '2 ready, 1 used');
 			await t.equal('live: each row\'s state word', JSON.stringify(seen.words), JSON.stringify(['Ready', 'Used']));
 			await t.visible(`${section} a[href^="https://z.ai/"]`, 'Use in Z.ai');
+			const link = t.page.locator(`${section} a`, { hasText: 'Use in Z.ai' });
+			await t.equal('Z.ai opens the coding-plan usage page', await link.getAttribute('href', { timeout: 10000 }),
+				'https://z.ai/manage-apikey/coding-plan/personal/usage');
+			await t.equal('Z.ai opens in a new tab', await link.getAttribute('target', { timeout: 10000 }), '_blank');
+			await t.check('Z.ai has the filled dashboard button style', await link.evaluate((a) => {
+				const style = getComputedStyle(a);
+				return a.matches('.btn.primary') && style.display === 'inline-flex' && style.backgroundColor !== 'rgba(0, 0, 0, 0)';
+			}, null, { timeout: 10000 }));
 			await t.check('live: no Use reset for Z.ai', await t.page.evaluate(() => !document.querySelector('.details [data-probe="reset-use"]')));
 		});
 		await t.step('cached', async () => {

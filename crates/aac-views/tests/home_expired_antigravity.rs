@@ -168,3 +168,115 @@ fn a_no_quota_enterprise_read_shows_no_sentence_and_no_meter() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn agy_usage_projects_full_and_weekly_only_accounts_onto_home() -> Result<(), String> {
+    let case = case("antigravity-plan#3");
+    let mut dashboard = case["dashboard"].clone();
+    let windows = [
+        ("gemini-5h", "Gemini Models · 5-hour", 21, 300),
+        ("gemini-weekly", "Gemini Models · Weekly", 32, 10080),
+        ("3p-5h", "Claude and GPT models · 5-hour", 43, 300),
+        ("3p-weekly", "Claude and GPT models · Weekly", 54, 10080),
+    ]
+    .map(|(key, label, used, minutes)| {
+        json!({"key": key, "label": label,
+        "kind": "rate_limit", "usedPercent": used, "remainingPercent": 100 - used,
+        "windowMinutes": minutes, "resetAt": null})
+    });
+    let mut template = dashboard["accounts"]
+        .as_array()
+        .ok_or("accounts")?
+        .iter()
+        .find(|account| account["provider"] == "antigravity")
+        .ok_or("Antigravity")?
+        .clone();
+    template["status"] = json!("ok");
+    template["quotaMethod"] = json!("agy-usage");
+    let mut full = template.clone();
+    full["id"] = json!("antigravity:profile:full");
+    full["windows"] = json!(windows);
+    let mut weekly = template;
+    weekly["id"] = json!("antigravity:profile:weekly");
+    weekly["windows"] = json!([windows[1]]);
+    let mut legacy = weekly.clone();
+    legacy["id"] = json!("antigravity:profile:legacy");
+    legacy
+        .as_object_mut()
+        .ok_or("legacy account")?
+        .remove("quotaMethod");
+    let mut legacy_cli = windows[1].clone();
+    legacy_cli["key"] = json!("cli-gemini-weekly");
+    legacy_cli["usedPercent"] = json!(63);
+    legacy_cli["remainingPercent"] = json!(37);
+    let mut legacy_app = windows[1].clone();
+    legacy_app["usedPercent"] = json!(99);
+    legacy_app["remainingPercent"] = json!(1);
+    legacy["windows"] = json!([legacy_app, legacy_cli]);
+    dashboard["accounts"] = json!([full, weekly, legacy]);
+    let view = build_case(&case, dashboard.clone())?;
+    let section = view
+        .sections
+        .iter()
+        .find(|s| s.id == "antigravity")
+        .ok_or("section")?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|c| (c.key.as_str(), c.short_label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("gemini-5h", "Gemini 5hr"),
+            ("gemini-weekly", "Gemini wk"),
+            ("3p-5h", "Claude GPT 5hr"),
+            ("3p-weekly", "Claude GPT wk")
+        ],
+    );
+    let readings = |id: &str| {
+        section.rows.iter().find(|r| r.id == id).map(|row| {
+            row.cells
+                .iter()
+                .map(|c| (c.has_value, c.value_text.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        readings("antigravity:profile:full"),
+        Some(
+            [21, 32, 43, 54]
+                .map(|value| (true, value.to_string()))
+                .to_vec()
+        )
+    );
+    assert_eq!(
+        readings("antigravity:profile:weekly"),
+        Some(vec![
+            (false, String::new()),
+            (true, "32".into()),
+            (false, String::new()),
+            (false, String::new()),
+        ])
+    );
+    let legacy_readings = readings("antigravity:profile:legacy").ok_or("legacy readings")?;
+    assert_eq!(legacy_readings[1], (true, "63".into()));
+    assert_eq!(legacy_readings.iter().filter(|c| c.0).count(), 1);
+
+    dashboard["accounts"] = json!([dashboard["accounts"][1]]);
+    let view = build_case(&case, dashboard)?;
+    let section = view
+        .sections
+        .iter()
+        .find(|s| s.id == "antigravity")
+        .ok_or("weekly section")?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|c| c.key.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-weekly"]
+    );
+    assert_eq!(section.rows[0].cells[0].value_text, "32");
+    Ok(())
+}

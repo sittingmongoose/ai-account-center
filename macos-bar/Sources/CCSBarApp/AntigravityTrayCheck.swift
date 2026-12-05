@@ -34,6 +34,33 @@ enum AntigravityTrayCheck {
     func noAppNumber(_ text: String) -> Bool { !appNumbers.contains { text.contains($0) } }
     let all = try dashboard()
 
+    let agy = try dashboard { rows in
+      let keys = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+      let labels = ["Gemini Models · 5-hour", "Gemini Models · Weekly",
+        "Claude and GPT models · 5-hour", "Claude and GPT models · Weekly"]
+      let quotas = zip(keys, labels).enumerated().map { index, pair -> [String: Any] in
+        ["key": pair.0, "label": pair.1, "kind": "rate_limit", "usedPercent": 21 + index * 11,
+          "windowMinutes": index.isMultiple(of: 2) ? 300 : 10080]
+      }
+      return rows.filter { $0["provider"] as? String == "antigravity" }.prefix(2).enumerated().map { index, row in
+        var row = row
+        row["status"] = "ok"
+        row["quotaMethod"] = "agy-usage"
+        row["windows"] = index == 0 ? quotas : [quotas[1]]
+        return row
+      }
+    }
+    let agyAccounts = agy.accounts
+    let agyColumns = TrayColumns.antigravity(agyAccounts)
+    check(agyColumns.map(\.label) == ["Gemini 5hr", "Gemini wk", "Claude GPT 5hr", "Claude GPT wk"],
+      "agy usage gets four labeled columns")
+    check(agyAccounts.first?.antigravityHeadlineWindow?.meterUsedPercent == 21
+      && agyAccounts.last?.antigravityHeadlineWindow?.meterUsedPercent == 32
+      && agyAccounts.last?.fiveHourWindow == nil, "agy usage drives the headline for both account shapes")
+    let agyPanel = try panelText(agy)
+    check(["21%", "43%", "54%"].allSatisfy(agyPanel.contains) && count(agyPanel, "32%") == 2,
+      "agy tray rows show the four full readings and the weekly-only reading")
+
     let panel = try panelText(all)
     check(panel.contains("29.68%") && panel.contains("8.48%") && panel.contains("6.25%"), "CLI rows show T3's readings")
     check(noAppNumber(panel), "no app number renders in the panel")

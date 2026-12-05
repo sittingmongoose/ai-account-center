@@ -1125,6 +1125,27 @@ public static partial class Checks
                         : meters.Select(meter => meter.Target).SequenceEqual(new double?[] { 20, 21, 22, 23 }));
             }
 
+            var agy = JsonSerializer.Deserialize<AccountDashboard>("""
+                {"accounts":[{"id":"agy-full","provider":"antigravity","status":"ok","quotaMethod":"agy-usage","windows":[
+                  {"key":"gemini-5h","label":"Gemini Models · 5-hour","kind":"rate_limit","usedPercent":21,"windowMinutes":300},
+                  {"key":"gemini-weekly","label":"Gemini Models · Weekly","kind":"rate_limit","usedPercent":32,"windowMinutes":10080},
+                  {"key":"3p-5h","label":"Claude and GPT models · 5-hour","kind":"rate_limit","usedPercent":43,"windowMinutes":300},
+                  {"key":"3p-weekly","label":"Claude and GPT models · Weekly","kind":"rate_limit","usedPercent":54,"windowMinutes":10080}]},
+                  {"id":"agy-weekly","provider":"antigravity","status":"ok","quotaMethod":"agy-usage","windows":[
+                  {"key":"gemini-weekly","label":"Gemini Models · Weekly","kind":"rate_limit","usedPercent":32,"windowMinutes":10080}]}]}
+                """, Formatting.Json)!;
+            window.ApplyDashboardSample(agy);
+            var agySection = FixtureRender.FindUid(window.ContentPanel, "section:antigravity");
+            var agyMeters = agySection is null ? Array.Empty<Meter>() : Walk(agySection).OfType<Meter>()
+                .Where(meter => meter.Kind == MeterKind.Compact && meter.Target.HasValue).ToArray();
+            var agyColumns = MainWindow.Columns("antigravity", agy.Accounts.ToArray());
+            report.Checks["antigravity_agy_full_and_weekly_only_rows"] =
+                agyColumns.Select(column => column.Caption).SequenceEqual(new[] { "Gemini 5hr", "Gemini wk", "Claude GPT 5hr", "Claude GPT wk" })
+                && agyMeters.Where(meter => meter.Key.StartsWith("agy-full|", StringComparison.Ordinal)).Select(meter => meter.Target)
+                    .SequenceEqual(new double?[] { 21, 32, 43, 54 })
+                && agyMeters.Where(meter => meter.Key.StartsWith("agy-weekly|", StringComparison.Ordinal)).Select(meter => meter.Target)
+                    .SequenceEqual(new double?[] { 32 });
+
             var retired = JsonSerializer.Deserialize<AccountDashboard>("""
                 {"accounts":[{"id":"codex:old","provider":"codex","isActive":true},
                  {"id":"antigravity:old","provider":"antigravity","isActive":true},

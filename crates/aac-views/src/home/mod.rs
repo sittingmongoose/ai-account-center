@@ -821,12 +821,16 @@ fn antigravity_section(
     inventory: &Value,
 ) -> R<SectionView> {
     let native = antigravity::native(cx, every, Some(inventory))?;
+    let agy = accounts.iter().copied().any(antigravity::uses_agy);
     let meters: Vec<Vec<Win>> = accounts
         .iter()
         .map(|a| {
             Ok(meters_of(cx, a)?
                 .into_iter()
-                .filter(|w| windows::antigravity_service(w.key()) == "cli")
+                .filter(|w| {
+                    windows::antigravity_service(w.key()) == "cli"
+                        || (antigravity::uses_agy(a) && antigravity::is_agy_key(w.key()))
+                })
                 .collect())
         })
         .collect::<R<_>>()?;
@@ -839,7 +843,13 @@ fn antigravity_section(
     let canonical = flat
         .iter()
         .any(|w| w.key().is_some_and(windows::antigravity_canonical));
-    let mut cols: Vec<(String, String)> = if canonical {
+    let mut cols: Vec<(String, String)> = if agy {
+        antigravity::AGY_COLUMNS
+            .into_iter()
+            .filter(|(key, _, _)| canonical || flat.iter().any(|w| w.key() == Some(*key)))
+            .map(|(key, label, _)| (key.into(), label.into()))
+            .collect()
+    } else if canonical {
         windows::antigravity_columns()
             .map(|(k, l)| (k.to_string(), l.to_string()))
             .collect()
@@ -847,22 +857,28 @@ fn antigravity_section(
         Vec::new()
     };
     for w in &flat {
-        let key = w.key().unwrap_or("");
+        let key = antigravity::column_key(w.key().unwrap_or(""), agy);
         if !cols.iter().any(|(k, _)| k == key) {
             cols.push((key.into(), windows::antigravity_window_label(w)));
         }
     }
     let mut columns = Vec::new();
     for (key, label) in &cols {
-        let short = match flat.iter().find(|w| w.key() == Some(key.as_str())) {
-            Some(w) => windows::short_window_label(Some("antigravity"), w)?,
-            None => {
-                let stand_in = serde_json::json!({ "key": key, "label": label });
-                let Value::Object(m) = &stand_in else {
-                    return Err(Decline("shape"));
-                };
-                let w = windows::stand_in(m);
-                windows::short_window_label(Some("antigravity"), &w)?
+        let short = if let Some((_, _, short)) =
+            antigravity::AGY_COLUMNS.iter().find(|(k, _, _)| *k == key)
+        {
+            (*short).to_string()
+        } else {
+            match flat.iter().find(|w| w.key() == Some(key.as_str())) {
+                Some(w) => windows::short_window_label(Some("antigravity"), w)?,
+                None => {
+                    let stand_in = serde_json::json!({ "key": key, "label": label });
+                    let Value::Object(m) = &stand_in else {
+                        return Err(Decline("shape"));
+                    };
+                    let w = windows::stand_in(m);
+                    windows::short_window_label(Some("antigravity"), &w)?
+                }
             }
         };
         columns.push(ColumnView {
@@ -882,7 +898,11 @@ fn antigravity_section(
                 cells.push(windows::empty_cell());
                 continue;
             }
-            let w = own.iter().find(|w| w.key() == Some(col.key.as_str()));
+            let w = antigravity::column_window(own, &col.key);
+            if w.is_none() && normal(account) && antigravity::uses_agy(account) {
+                cells.push(windows::empty_cell());
+                continue;
+            }
             if w.is_none() && !normal(account) {
                 cells.push(MeterView {
                     na_text: "Unavailable".into(),

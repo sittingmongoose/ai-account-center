@@ -160,8 +160,10 @@ struct AccountRow: View {
         Color.clear.frame(height: 1)
       }
     default:
-      if let window = account.visibleWindows.first(where: { $0.key == column }) {
+      if let window = account.antigravityWindow(for: column) {
         meter(window)
+      } else if account.usesAgyQuota && ["ok", "cached"].contains(account.status) {
+        Color.clear.frame(height: 1)
       } else {
         missingCell(column)
       }
@@ -300,7 +302,7 @@ struct SectionHeader: View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Text(ProviderMark.name(layout.provider)).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.label)
       Text("\(accounts.count)").font(.system(size: 12)).monospacedDigit().foregroundStyle(palette.label2)
-      if layout.provider == "antigravity" {
+      if layout.provider == "antigravity" && !accounts.contains(where: \.usesAgyQuota) {
         Text(long ? "In T3 (Antigravity CLI)" : "In T3 (CLI)").font(.system(size: 12)).foregroundStyle(palette.label2)
       }
     }.lineLimit(1)

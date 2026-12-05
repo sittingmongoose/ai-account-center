@@ -17,11 +17,12 @@ function nextHomeView(t) {
 
 const homeDom = (t) => t.page.evaluate(() => document.querySelector('.route:not([hidden]) .home')?.outerHTML ?? '');
 
-async function homeIn(t, { width, height, mobile }) {
+async function homeIn(t, { width, height, mobile }, dashboard = homeAccounts(NOW - 90_000)) {
 	await t.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.page.clock.setFixedTime(new Date(NOW));
 	await t.app.signIn();
-	await t.app.stub('/api/accounts/dashboard', homeAccounts(NOW - 90_000));
+	await t.app.stub('/api/accounts/dashboard', dashboard);
+	await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
 	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 	const reply = nextHomeView(t);
 	await t.goto('/app/home?e2e', { settleMs: 300 });
@@ -107,6 +108,34 @@ export const tests = {
 		}
 		const stats = t.app.rustHome();
 		await t.check('the kit\'s Rust service refused nothing it was given', stats.refused === 0 && stats.failed === 0 && stats.noContext === 0, JSON.stringify(stats));
+	},
+
+	async 'home server view: agy quota fills only the reported Antigravity cells'(t) {
+		if (!fixtureBuilderOn(t)) return;
+		const dashboard = homeAccounts(NOW - 90_000);
+		const full = dashboard.accounts.find((a) => a.provider === 'antigravity');
+		const windows = [
+			['gemini-5h', 'Gemini Models · 5-hour', 21, 300],
+			['gemini-weekly', 'Gemini Models · Weekly', 32, 10080],
+			['3p-5h', 'Claude and GPT models · 5-hour', 43, 300],
+			['3p-weekly', 'Claude and GPT models · Weekly', 54, 10080],
+		].map(([key, label, usedPercent, windowMinutes]) => ({
+			key, label, usedPercent, windowMinutes, remainingPercent: 100 - usedPercent, kind: 'rate_limit', resetAt: null,
+		}));
+		Object.assign(full, { quotaMethod: 'agy-usage', windows });
+		const weekly = { ...full, id: 'antigravity:two', label: 'Weekly fixture', email: null, windows: [windows[1]] };
+		dashboard.accounts.push(weekly);
+		for (const [width, height, mobile] of [[1440, 900, false], [390, 844, true]]) {
+			const reply = await homeIn(t, { width, height, mobile }, dashboard);
+			const columns = reply?.body?.view?.sections.find((section) => section.id === 'antigravity')?.columns;
+			await t.equal(`${width}: the served labels match the four pools`, columns?.map((c) => c.shortLabel),
+				['Gemini 5hr', 'Gemini wk', 'Claude GPT 5hr', 'Claude GPT wk']);
+			const reads = (id) => t.page.locator(`.hrow[data-row="${id}"] .um-num`).allTextContents();
+			await t.equal(`${width}: the full account draws all four readings`, await reads(full.id), ['21%', '32%', '43%', '54%']);
+			await t.equal(`${width}: the weekly account draws only its weekly reading`, await reads(weekly.id), ['32%']);
+			await t.equal(`${width}: unreported weekly-account cells stay blank`,
+				await t.page.locator(`.hrow[data-row="${weekly.id}"] .hcell-nr`).count(), 0);
+		}
 	},
 
 	async 'home server view: no generation prepares, a decline refuses, Refresh recovers'(t) {

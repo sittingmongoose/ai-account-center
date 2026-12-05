@@ -92,6 +92,8 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
     return TrayFormat.platformName(provenance)
   }
   public let source: String
+  public let quotaMethod: String?
+  public var usesAgyQuota: Bool { provider == "antigravity" && quotaMethod == "agy-usage" }
   public let status: String
   public let message: String?
   public let fetchedAt: String?
@@ -105,7 +107,7 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case id, provider, providerLabel, label, email, plan, platform, host, hostLabel, source, status, message
     case fetchedAt, sampledAt, isActive, windows, capabilities, trayHidden, signInNeeded
-    case planClass
+    case planClass, quotaMethod
   }
 
   public init(from decoder: Decoder) throws {
@@ -121,6 +123,7 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
     host = try container.decodeIfPresent(String.self, forKey: .host)
     hostLabel = (try? container.decodeIfPresent(String.self, forKey: .hostLabel)) ?? nil
     source = try container.decode(String.self, forKey: .source)
+    quotaMethod = (try? container.decodeIfPresent(String.self, forKey: .quotaMethod)) ?? nil
     status = try container.decode(String.self, forKey: .status)
     message = try container.decodeIfPresent(String.self, forKey: .message)
     fetchedAt = try container.decodeIfPresent(String.self, forKey: .fetchedAt)

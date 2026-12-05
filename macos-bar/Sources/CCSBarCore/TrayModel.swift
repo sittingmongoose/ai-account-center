@@ -170,7 +170,7 @@ extension DashboardAccount {
   }
 
   private func poolWindow(fiveHour: Bool) -> AccountQuotaWindow? {
-    for key in TrayColumns.antigravityKeys where key.hasSuffix(fiveHour ? "-5h" : "-weekly") {
+    for key in TrayColumns.antigravityKeys(for: self) where key.hasSuffix(fiveHour ? "-5h" : "-weekly") {
       if let window = meterWindows.first(where: { $0.key == key }) { return window }
     }
     let period: QuotaPeriod = fiveHour ? .fiveHour : .week
@@ -178,7 +178,7 @@ extension DashboardAccount {
   }
 
   public var antigravityHeadlineWindow: AccountQuotaWindow? {
-    for key in TrayColumns.antigravityKeys {
+    for key in TrayColumns.antigravityKeys(for: self) {
       if let window = meterWindows.first(where: { $0.key == key }) { return window }
     }
     return meterWindows.first
@@ -217,12 +217,22 @@ public enum TrayColumns {
 
   public static let antigravityKeys = ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"]
 
+  public static let agyKeys = antigravityKeys.map { String($0.dropFirst(antigravityCLIPrefix.count)) }
+
+  static func antigravityKeys(for account: DashboardAccount) -> [String] {
+    account.usesAgyQuota ? agyKeys + antigravityKeys : antigravityKeys
+  }
+
   public static func antigravity(_ accounts: [DashboardAccount]) -> [(key: String, label: String)] {
-    let known = Set(antigravityKeys)
-    let meters = accounts.flatMap(\.visibleWindows).filter { $0.isMeter && isAntigravityCLI($0.key) }
-    let showCanonical = meters.isEmpty || meters.contains { known.contains($0.key) }
-    var columns = showCanonical ? antigravityKeys.map { (key: $0, label: antigravityLabel($0)) } : []
-    for window in meters where !columns.contains(where: { $0.key == window.key }) {
+    let agy = accounts.contains(where: \.usesAgyQuota)
+    let meters = accounts.flatMap(\.visibleWindows).filter(\.isMeter)
+    let keys = Set(meters.map(\.key))
+    let hasLegacy = antigravityKeys.contains { keys.contains($0) }
+    let canonical = agy ? agyKeys.filter { hasLegacy || keys.contains($0) }
+      : (meters.isEmpty || hasLegacy ? antigravityKeys : [])
+    var columns = canonical.map { (key: $0, label: antigravityLabel($0)) }
+    for window in meters where !columns.contains(where: { $0.key == window.key ||
+      (agy && agyKeys.contains($0.key) && antigravityCLIPrefix + $0.key == window.key) }) {
       if columns.count == 5 { break }
       columns.append((key: window.key, label: shortLabel(provider: "antigravity", window)))
     }
@@ -231,6 +241,10 @@ public enum TrayColumns {
 
   public static func antigravityLabel(_ key: String) -> String {
     switch key {
+    case "gemini-5h": return "Gemini 5hr"
+    case "gemini-weekly": return "Gemini wk"
+    case "3p-5h": return "Claude GPT 5hr"
+    case "3p-weekly": return "Claude GPT wk"
     case "cli-gemini-5h": return "T3 Gemini 5hr"
     case "cli-gemini-weekly": return "T3 Gemini wk"
     case "cli-3p-5h": return "T3 Claude GPT 5hr"
@@ -254,10 +268,11 @@ public enum TrayColumns {
 
   public static func detailsMeterOrder(provider: String, _ windows: [AccountQuotaWindow]) -> [AccountQuotaWindow] {
     guard provider == "antigravity" else { return windows }
+    let order = agyKeys + antigravityKeys
     return windows.enumerated()
       .sorted { left, right in
-        let leftRank = antigravityKeys.firstIndex(of: left.element.key) ?? antigravityKeys.count
-        let rightRank = antigravityKeys.firstIndex(of: right.element.key) ?? antigravityKeys.count
+        let leftRank = order.firstIndex(of: left.element.key) ?? order.count
+        let rightRank = order.firstIndex(of: right.element.key) ?? order.count
         return leftRank == rightRank ? left.offset < right.offset : leftRank < rightRank
       }
       .map(\.element)
@@ -277,7 +292,7 @@ public enum TrayColumns {
     let periodLabel: String? = [.fiveHour: "5-hour", .week: "Weekly", .month: "Monthly"][window.period]
     switch provider {
     case "antigravity":
-      if antigravityKeys.contains(window.key) { return antigravityLabel(window.key) }
+      if antigravityKeys.contains(window.key) || agyKeys.contains(window.key) { return antigravityLabel(window.key) }
       if isAntigravityCLI(window.key), let pool = labelParts(window.label)?.title.split(separator: " ").last,
         let periodLabel {
         return "\(pool) \(periodLabel.lowercased())"
@@ -319,8 +334,16 @@ public enum AntigravityMissingCell: Sendable, Equatable {
 }
 
 extension DashboardAccount {
+  public func antigravityWindow(for columnKey: String) -> AccountQuotaWindow? {
+    let meters = visibleWindows.filter(\.isMeter)
+    return meters.first { $0.key == columnKey }
+      ?? (TrayColumns.agyKeys.contains(columnKey)
+        ? meters.first { $0.key == TrayColumns.antigravityCLIPrefix + columnKey } : nil)
+  }
+
   public func antigravityMissingCell(_ columnKey: String) -> AntigravityMissingCell {
-    if !TrayColumns.antigravityKeys.contains(columnKey), status == "ok", antigravityCLILive {
+    if !TrayColumns.antigravityKeys.contains(columnKey), !TrayColumns.agyKeys.contains(columnKey),
+      status == "ok", antigravityCLILive {
       return .notReported
     }
     return .unavailable
@@ -334,7 +357,7 @@ extension DashboardAccount {
   }
 
   public var antigravityCLINotice: String? {
-    guard provider == "antigravity", status != "needs_sign_in" else { return nil }
+    guard provider == "antigravity", !usesAgyQuota, status != "needs_sign_in" else { return nil }
     let cli = windows.filter { $0.isMeter && TrayColumns.isAntigravityCLI($0.key) }
     if cli.contains(where: { $0.status == "unavailable" }) && !antigravityCLILive {
       return "T3 (Antigravity CLI) quota could not be read this time, so its pools show Unavailable."

@@ -186,6 +186,8 @@ public sealed class DashboardAccount
     [JsonIgnore] public string Provenance => Host ?? Platform;
     [JsonIgnore] public string ProvenanceLabel => Host != null && !string.IsNullOrEmpty(HostLabel) ? HostLabel : Formatting.PlatformName(Provenance);
     public string Source { get; set; } = "";
+    public string? QuotaMethod { get; set; }
+    [JsonIgnore] public bool UsesAgyQuota => Provider == "antigravity" && QuotaMethod == "agy-usage";
     public string Status { get; set; } = "unavailable";
     public string? Message { get; set; }
     public string? FetchedAt { get; set; }
@@ -342,9 +344,12 @@ public static class Formatting
 
     public static bool IsChatPass(string? text) => Normalize(text).Contains("chatpass", StringComparison.Ordinal);
 
+    public static bool IsAgyQuotaKey(string key) => key is "gemini-5h" or "gemini-weekly" or "3p-5h" or "3p-weekly";
+
     public static QuotaWindow[] VisibleWindows(DashboardAccount account) => account.Windows.Where(window =>
     {
-        if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal)) return false;
+        if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal)
+            && !(account.UsesAgyQuota && IsAgyQuotaKey(window.Key))) return false;
         var key = Normalize(window.Key); var label = Normalize(window.Label);
         if (account.Provider == "claude" && IsFable(window) && window.DisplayPercent is null) return false;
         if (account.Provider == "codex")
