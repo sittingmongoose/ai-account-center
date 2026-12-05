@@ -234,3 +234,122 @@ async fn a_grok_worker_row_names_no_user_in_a_home_path() {
     assert!(!text.contains("example-user"), "{text}");
     assert!(!text.contains(&home.display().to_string()), "{text}");
 }
+
+#[cfg(unix)]
+async fn grok_update_over_the_capture_cap(update: &str, after: &str) -> (Value, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("root");
+    let home = root.path().join("home");
+    let bin = home.join(".grok/bin");
+    std::fs::create_dir_all(&bin).expect("Grok folder");
+    let updated = root.path().join("updated");
+    let entry = bin.join("agent-host");
+    std::fs::write(
+        &entry,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then\n\
+             if [ -f '{updated}' ]; then echo 'grok {after} (a43f92cc35ed, public 1.0.100) [unified]'; \
+             else echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'; fi\n\
+             exit 0\n\
+             fi\n\
+             HOME_PATH='{home}'\n\
+             {update}\n\
+             : > '{updated}'\n\
+             exit 0\n",
+            updated = updated.display(),
+            home = home.display(),
+        ),
+    )
+    .expect("fixture entry");
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).expect("executable");
+    let (phases, _events) = tokio::sync::mpsc::unbounded_channel();
+    let Outcome::Row(row) = run_app(
+        "grok-build",
+        job(root.path(), Platform::Ubuntu, false),
+        phases,
+    )
+    .await
+    else {
+        panic!("a row");
+    };
+    (row, home.display().to_string())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_zero_exit_grok_update_over_the_capture_cap_is_still_updated() {
+    let (row, _) = grok_update_over_the_capture_cap(
+        "i=0; while [ $i -lt 3000 ]; do echo \"downloading agent-host chunk $i of 3000\"; i=$((i+1)); done",
+        "2.1.0",
+    )
+    .await;
+    assert_eq!(
+        (
+            row["status"].as_str(),
+            row["messageCode"].as_str(),
+            row["version"].as_str()
+        ),
+        (Some("updated"), Some("grok_updated"), Some("2.1.0")),
+        "{row}"
+    );
+    assert_eq!(row["diagnostics"]["exitCode"], 0, "{row}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_the_vendor_line() {
+    let (row, home) = grok_update_over_the_capture_cap(
+        "i=0; while [ $i -lt 3000 ]; do echo \"downloading agent-host chunk $i of 3000\"; i=$((i+1)); done\n\
+         echo \"error: rolled back to 2.0.1 at $HOME_PATH/.grok/bin/agent-host\" >&2",
+        "2.0.1",
+    )
+    .await;
+    assert_eq!(
+        (row["status"].as_str(), row["messageCode"].as_str()),
+        (Some("failed"), Some("version_went_down")),
+        "{row}"
+    );
+    assert_eq!(row["diagnostics"]["exitCode"], 0, "{row}");
+    assert_eq!(
+        row["diagnostics"]["output"], "error: rolled back to 2.0.1 at ~/.grok/bin/agent-host",
+        "{row}"
+    );
+    assert!(!row.to_string().contains(&home), "{row}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_only_whole_tail_lines() {
+    let (row, _) = grok_update_over_the_capture_cap(
+        "i=0; while [ $i -lt 3000 ]; do echo \"error: retrying agent-host chunk $i of 3000\"; i=$((i+1)); done",
+        "2.0.1",
+    )
+    .await;
+    assert_eq!(row["messageCode"], "version_went_down", "{row}");
+    let output = row["diagnostics"]["output"]
+        .as_str()
+        .expect("vendor output");
+    let whole =
+        regex::Regex::new(r"^error: retrying agent-host chunk (\d+) of 3000$").expect("line");
+    let chunks: Vec<u32> = output
+        .split(" | ")
+        .map(|line| {
+            whole
+                .captures(line)
+                .unwrap_or_else(|| panic!("a whole line: {line:?} in {output:?}"))[1]
+                .parse()
+                .expect("chunk")
+        })
+        .collect();
+    assert_eq!(chunks.len(), 3, "{output}");
+    assert!(
+        chunks[0] > 0,
+        "the head beyond the cap is dropped: {output}"
+    );
+    assert_eq!(
+        chunks,
+        [chunks[0], chunks[0] + 1, chunks[0] + 2],
+        "{output}"
+    );
+}
