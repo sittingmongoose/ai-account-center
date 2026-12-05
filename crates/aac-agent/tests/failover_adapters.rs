@@ -2801,7 +2801,7 @@ async fn status_cookie(home: &Path, env_map: &BTreeMap<String, String>) -> (Valu
     let client = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "pro"})),
         Ok(
-            json!({"enabled": true, "billingCycleEnd": "1794697200000", "planUsage": {"totalPercentUsed": 1.0}}),
+            json!({"billingCycleEnd":"2026-11-14T23:00:00Z","individualUsage":{"plan":{"enabled":true,"totalPercentUsed":1.0}}}),
         ),
         Ok(json!({})),
         Ok(json!({})),
@@ -2980,7 +2980,7 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
     assert_eq!(matched_sample["status"], "ok");
     assert_eq!(matched_sample["plan"], alone_sample["plan"]);
     assert_eq!(matched_sample["windows"], alone_sample["windows"]);
-    assert!(!matched_sample["windows"].as_array().unwrap().is_empty());
+    assert_eq!(matched_sample["windows"][0]["usedPercent"], 1.0);
 
     for (name, body) in [
         (
