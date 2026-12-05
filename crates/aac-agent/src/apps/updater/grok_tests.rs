@@ -74,7 +74,7 @@ fn installed(root: &Path) -> PathBuf {
 }
 
 fn windows(root: &Path) -> (PathBuf, PathBuf) {
-    let bin = root.join("home").join(".grok/bin");
+    let bin = root.join("home").join(".grok").join("bin");
     for name in ["agent-host.exe", "grok.exe", "agent.exe"] {
         executable(&bin.join(name), "fixture");
     }

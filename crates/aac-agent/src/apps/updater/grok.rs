@@ -377,7 +377,7 @@ mod tests {
     }
 
     fn windows(root: &Path, shims: &[&str], version: Option<&str>) -> (PathBuf, PathBuf) {
-        let bin = root.join("home").join(".grok/bin");
+        let bin = root.join("home").join(".grok").join("bin");
         executable(&bin.join("agent-host.exe"), "fixture");
         if let Some(version) = version {
             executable(&bin.join("agent-host.version"), version);
@@ -790,6 +790,215 @@ error: update stopped"#,
             "example-user",
         ] {
             assert!(!text.contains(vendor), "{vendor} in {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_grok_update_keeps_none_of_its_streams_while_its_version_reads_keep_theirs() {
+        let root = tempfile::tempdir().expect("root");
+        windows(root.path(), &[], None);
+        let flags = Arc::new(Mutex::new(Vec::new()));
+        let seen = flags.clone();
+        let system = FakeSystem::answering(move |spec| {
+            seen.lock().expect("flags").push((
+                spec.argv[1].to_string_lossy().into_owned(),
+                spec.capture,
+                spec.merge_errors,
+                spec.stderr_tail,
+            ));
+            Ok(CommandOutput {
+                stdout: "grok 2.0.9 (abc)\n".into(),
+            })
+        });
+        let cx = context_with(
+            Platform::Windows,
+            host(root.path(), Platform::Windows),
+            system,
+            root.path(),
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(row["status"], "current", "{row}");
+        let read = ("--version".to_owned(), true, true, true);
+        assert_eq!(
+            *flags.lock().expect("flags"),
+            [
+                read.clone(),
+                ("update".to_owned(), false, false, false),
+                read
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_grok_update_process_gets_the_null_device_for_every_stream() {
+        let root = tempfile::tempdir().expect("root");
+        let streams = root.path().join("streams");
+        let bin = root.path().join("home").join(".grok").join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let entry = bin.join("agent-host");
+        std::fs::write(
+            &entry,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = update ]; then\n\
+                 set -- \"$(readlink /proc/$$/fd/0)\" \"$(readlink /proc/$$/fd/1)\" \"$(readlink /proc/$$/fd/2)\"\n\
+                 printf '%s\\n' \"$@\" > '{}'\n\
+                 exit 0\n\
+                 fi\n\
+                 echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'\n",
+                streams.display()
+            ),
+        )
+        .expect("entry");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700))
+                .expect("executable");
+        }
+        let cx = context(
+            root.path(),
+            Platform::Ubuntu,
+            Arc::new(crate::apps::updater::common::Native),
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(row["status"], "current", "{row}");
+        assert_eq!(
+            std::fs::read_to_string(&streams).expect("streams"),
+            "/dev/null\n/dev/null\n/dev/null\n"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_grok_row_shows_its_entry_with_windows_separators_only() {
+        let root = tempfile::tempdir().expect("root");
+        windows(root.path(), &[], Some("2.0.9"));
+        let system = FakeSystem::answering(|_| {
+            Ok(CommandOutput {
+                stdout: "grok 2.0.9 (abc)\n".into(),
+            })
+        });
+        let cx = context_with(
+            Platform::Windows,
+            host(root.path(), Platform::Windows),
+            system,
+            root.path(),
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            row["diagnostics"]["owner"]["executable"], r"~\.grok\bin\agent-host.exe",
+            "{row}"
+        );
+    }
+
+    #[cfg(unix)]
+    async fn mac_grok_failed_exit(stdout: Vec<u8>, stderr: Vec<u8>) -> (Value, PathBuf) {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let bin = home.join(".grok/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        executable(
+            &home.join(".grok/downloads/agent-host-2.0.8-macos-arm64"),
+            "fixture",
+        );
+        std::os::unix::fs::symlink(
+            "../downloads/agent-host-2.0.8-macos-arm64",
+            bin.join("agent-host"),
+        )
+        .expect("link");
+        let job = Arc::new(Mutex::new(None));
+        let seen = job.clone();
+        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
+            let words: Vec<String> = spec
+                .argv
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            match words.get(1).map(String::as_str) {
+                Some("print") if words[2].matches('/').count() == 1 => Ok(CommandOutput::default()),
+                Some("print") => Ok(CommandOutput {
+                    stdout: "\tstate = not running\n\tlast exit code = 1\n".into(),
+                }),
+                Some("bootstrap") => {
+                    let folder = Path::new(&words[3]).parent().expect("job folder");
+                    std::fs::write(folder.join("stdout"), &stdout).expect("stdout");
+                    std::fs::write(folder.join("stderr"), &stderr).expect("stderr");
+                    *seen.lock().expect("job") = Some(folder.to_path_buf());
+                    Ok(CommandOutput::default())
+                }
+                Some("bootout") => Ok(CommandOutput::default()),
+                other => panic!("only launchctl may run: {other:?}"),
+            }
+        });
+        let cx = context(root.path(), Platform::Mac, system);
+        let raw = attempt(&GROK, &cx).await.to_value();
+        assert!(raw.get("output").is_none(), "{raw}");
+        assert!(raw["diagnostics"].get("output").is_none(), "{raw}");
+        let row = crate::apps::updater::runner::sanitize(raw);
+        assert_eq!(row["status"], "failed", "{row}");
+        assert_eq!(row["version"], "2.0.8", "{row}");
+        assert_eq!(row["diagnostics"]["exitCode"], 1, "{row}");
+        let text = row.to_string();
+        for vendor in [
+            "inert-fixture",
+            "refresh failed",
+            "is locked",
+            "example-user",
+            "errSec",
+            "....",
+        ] {
+            assert!(!text.contains(vendor), "{vendor} in {text}");
+        }
+        assert!(!text.contains(&root.path().display().to_string()), "{text}");
+        let folder = job.lock().expect("job").clone().expect("the job ran");
+        assert!(!folder.exists(), "{}", folder.display());
+        assert_eq!(
+            std::fs::read_dir(root.path().join("stage"))
+                .expect("stage")
+                .count(),
+            0
+        );
+        (row, folder)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_mac_grok_exit_over_the_cap_reads_only_its_keychain_word_and_leaves_no_job() {
+        let padding = |head: &[u8], tail: &[u8]| {
+            let mut out = head.to_vec();
+            out.extend(std::iter::repeat_n(b'.', 70_000));
+            out.extend_from_slice(tail);
+            out
+        };
+        let failure = b"\nerror: refresh failed token=inert-fixture-7f3a /Users/example-user\n";
+        for (stdout, stderr, code) in [
+            (
+                padding(
+                    b"",
+                    b"\nerror: the keychain is locked token=inert-fixture-7f3a /Users/example-user\n",
+                ),
+                padding(b"", failure),
+                "mac_keychain_locked",
+            ),
+            (
+                padding(b"", failure),
+                b"errSecInteractionNotAllowed /Users/example-user\n".to_vec(),
+                "mac_keychain_locked",
+            ),
+            (
+                padding(b"the keychain is locked\n", failure),
+                padding(b"the keychain is locked\n", failure),
+                "update_failed",
+            ),
+            (
+                padding(b"", failure),
+                padding(b"\xff\xfe", failure),
+                "update_failed",
+            ),
+        ] {
+            let (row, _) = mac_grok_failed_exit(stdout, stderr).await;
+            assert_eq!(row["messageCode"], code, "{row}");
         }
     }
 
