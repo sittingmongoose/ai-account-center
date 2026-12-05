@@ -53,7 +53,7 @@ pub fn personal_or_cloud(name: &str) -> bool {
 static AVOID: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
-static PROBES_STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PROBES_STARTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 fn fold(text: &str) -> String {
     if cfg!(windows) {
@@ -1122,7 +1122,10 @@ fn probe_paths(paths: &[PathBuf], wait: Duration, folder: bool) -> Vec<(PathBuf,
         let path = path.clone();
         std::thread::spawn(move || {
             #[cfg(test)]
-            PROBES_STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            PROBES_STARTED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(path.clone());
             let linked = is_link(&path);
             let _ = sender.send(Heard::Linked(index, linked));
             let _ = sender.send(Heard::Done(index, probe_one(&path, folder, linked)));
@@ -1272,10 +1275,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("logs");
         std::fs::create_dir(&folder).unwrap();
-        PROBES_STARTED.store(0, std::sync::atomic::Ordering::SeqCst);
-        let probes = probe_dirs(&[folder.clone(), folder.clone(), folder], Duration::from_secs(5));
+        let probes = probe_dirs(
+            &[folder.clone(), folder.clone(), folder.clone()],
+            Duration::from_secs(5),
+        );
         assert_eq!(probes.len(), 3);
         assert!(probes.iter().all(|(_, probe)| matches!(probe, Probe::Readable(_))));
-        assert_eq!(PROBES_STARTED.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let started_for_this_folder = PROBES_STARTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|probed| **probed == folder)
+            .count();
+        assert_eq!(started_for_this_folder, 1);
     }
 }
