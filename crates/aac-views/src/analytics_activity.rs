@@ -131,6 +131,8 @@ fn hour_epoch(hour: &str) -> Option<f64> {
 fn hour_text(ms: f64) -> R<String> {
     Ok(iso(ms)?[..13].replace('T', " ") + ":00")
 }
+/// The model label of spend a complete turn stamp covers but no single model owns: counted in
+/// totals, never listed as a model.
 pub const UNALLOCATED_COST_MODEL: &str = "aac-unallocated-cost";
 
 fn valid_model_name(value: Option<&Value>) -> Option<&str> {
