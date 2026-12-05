@@ -625,6 +625,27 @@ pub(crate) fn grok_cursor_session(
     .then_some(token)
 }
 
+pub(crate) fn omp_cursor_through_grok(
+    home: &Path,
+    env_vars: Option<&BTreeMap<String, String>>,
+    omp: Credential,
+    now_secs: f64,
+) -> Credential {
+    let Some(access) = grok_cursor_session(home, env_vars, &omp.access, now_secs) else {
+        return omp;
+    };
+    let expires = jwt_claims(&access)
+        .get("exp")
+        .and_then(number)
+        .map(|exp| exp * 1000.0);
+    Credential {
+        access,
+        source: GROK_BUILD_SOURCE.to_owned(),
+        expires,
+        ..omp
+    }
+}
+
 pub(crate) fn read_json_file(path: &Path, tracker: &mut ReadTracker) -> Option<Value> {
     let policy = ReadPolicy::capped(MAX_RESPONSE_BYTES as u64);
     match aac_files::read::read(path, &policy) {

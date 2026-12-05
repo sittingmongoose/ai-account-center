@@ -67,7 +67,12 @@ pub fn cursor_credentials(
     }
     for row in sqlite::omp_desktop_oauth_rows(home, "cursor", tracker) {
         if let Some(cred) = credential_from_omp("cursor", &row) {
-            return Some(from_internal_cred(cred));
+            return Some(from_internal_cred(desktop::omp_cursor_through_grok(
+                home,
+                env_vars,
+                cred,
+                desktop::now_unix_secs(None),
+            )));
         }
     }
     None

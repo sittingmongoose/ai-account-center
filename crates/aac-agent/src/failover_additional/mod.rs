@@ -545,6 +545,16 @@ fn desktop_candidates(
             continue;
         }
         if let Some(cred) = credential_from_omp(provider_id.as_str(), &row.data) {
+            let cred = if provider_id == ProviderId::Cursor {
+                desktop::omp_cursor_through_grok(
+                    home,
+                    env.env_vars,
+                    cred,
+                    desktop::now_unix_secs(env.now_secs),
+                )
+            } else {
+                cred
+            };
             found.push((
                 format!("omp:{}", row.row_id),
                 discover.clone(),
