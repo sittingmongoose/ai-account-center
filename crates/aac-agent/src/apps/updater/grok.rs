@@ -82,15 +82,15 @@ async fn run(
 ) -> Result<CommandOutput, UpdateFailure> {
     let mut argv = vec![path.as_os_str().to_owned()];
     argv.push(argument.into());
-    let mut spec = CommandSpec::new(argv)
+    let spec = CommandSpec::new(argv)
         .timeout(timeout)
-        .capture()
-        .errors()
         .label(label(argument));
+    let mut spec = if argument == "update" {
+        spec.no_stderr()
+    } else {
+        spec.capture().errors()
+    };
     spec.quiet = quiet;
-    if argument == "update" {
-        spec = spec.output_tail();
-    }
     cx.run(&spec).await
 }
 
@@ -197,7 +197,7 @@ async fn self_update(
     cx: &Context,
     grok: &GrokInstall,
     remaining: Duration,
-) -> Result<String, UpdateFailure> {
+) -> Result<(), UpdateFailure> {
     if cx.platform == Platform::Mac {
         return super::desktop::mac_gui_argv(
             cx,
@@ -213,26 +213,12 @@ async fn self_update(
     }
     run(cx, &grok.entry, "update", remaining, false)
         .await
-        .map(|output| output.stdout)
-}
-
-const KEPT_OUTPUT: usize = 65_536;
-
-fn kept_tail(text: String) -> String {
-    if text.len() <= KEPT_OUTPUT {
-        return text;
-    }
-    let mut start = text.len() - KEPT_OUTPUT;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_owned()
+        .map(|_| ())
 }
 
 #[derive(Default)]
 struct Attempt {
     started: bool,
-    output: String,
     observed: Option<String>,
 }
 
@@ -260,7 +246,7 @@ async fn flow(
     };
     attempt.started = true;
     cx.phase("update");
-    attempt.output = kept_tail(self_update(cx, &grok, remaining).await?);
+    self_update(cx, &grok, remaining).await?;
     cx.phase("verify");
     let Some(grok) = standard(cx, &install.path) else {
         return Err(UpdateFailure::new("version_unknown"));
@@ -299,20 +285,6 @@ async fn failed(
     attempt: Attempt,
     error: UpdateFailure,
 ) -> AppRow {
-    let output = if error.output.is_empty() {
-        attempt.output.as_str()
-    } else {
-        error.output.as_str()
-    };
-    if !output.is_empty() {
-        let home = cx.host.home.to_string_lossy();
-        let output = output
-            .lines()
-            .filter_map(|line| super::vendor_output::private_vendor_line(line, &[&home]))
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.record(|record| record.installer_output(&output));
-    }
     if let Some(cause) = error.cause {
         cx.record(|record| record.blame(cause, error.reason));
     }

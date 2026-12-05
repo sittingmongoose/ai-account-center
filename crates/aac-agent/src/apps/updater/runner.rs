@@ -122,23 +122,7 @@ async fn acp_follow_up(cx: &Context, expected: Option<&str>) -> AppRow {
     super::antigravity::follow_up(cx, expected).await
 }
 
-const OUTPUT_APPS: [&str; 1] = ["grok-build"];
-const OUTPUT_CHARS: usize = 300;
-
-fn safe_output(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| {
-        !text.is_empty()
-            && text.chars().count() <= OUTPUT_CHARS
-            && !text.chars().any(char::is_control)
-            && scrub(text) == text
-            && aac_core::scrub(text).as_str() == text
-    })
-}
-
 pub(crate) fn sanitize(mut row: Value) -> Value {
-    let keeps_output = row["appId"]
-        .as_str()
-        .is_some_and(|app| OUTPUT_APPS.contains(&app));
     if let Some(fields) = row.as_object_mut() {
         fields.retain(|key, _| {
             matches!(
@@ -163,11 +147,11 @@ pub(crate) fn sanitize(mut row: Value) -> Value {
         });
     }
     if let Some(diagnostics) = row.get_mut("diagnostics").and_then(Value::as_object_mut) {
-        diagnostics.retain(|key, value| {
+        diagnostics.retain(|key, _| {
             matches!(
                 key.as_str(),
                 "cause" | "tool" | "reason" | "exitCode" | "phases" | "notes" | "owner"
-            ) || key == "output" && keeps_output && safe_output(value)
+            )
         });
         scrub_strings(diagnostics);
     }
@@ -242,10 +226,6 @@ static SECRETS: LazyLock<Vec<(regex::Regex, &'static str)>> = LazyLock::new(|| {
     })
     .collect()
 });
-
-pub(crate) fn names_a_secret(text: &str) -> bool {
-    SECRETS.iter().any(|(pattern, _)| pattern.is_match(text))
-}
 
 pub(crate) fn scrub(text: &str) -> String {
     let mut text: String = text.chars().take(1200).collect();

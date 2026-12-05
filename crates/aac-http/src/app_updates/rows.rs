@@ -66,6 +66,8 @@ pub(super) fn blank(host: Host, app: &str, status: &str, code: &str) -> Value {
     })
 }
 
+const NO_VENDOR_TEXT: [&str; 1] = ["grok-build"];
+
 pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
     if row["appId"] != app || !app_known(app) || row["platform"] != host.os {
         return None;
@@ -240,7 +242,14 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
     } else {
         Vec::new()
     };
-    let kept = diagnostics(&row["diagnostics"]);
+    let kept = diagnostics(&row["diagnostics"]).map(|mut kept| {
+        if NO_VENDOR_TEXT.contains(&app)
+            && let Some(fields) = kept.as_object_mut()
+        {
+            fields.remove("output");
+        }
+        kept
+    });
     let mut words = match code {
         "quit_first" => format!("Quit {label} to finish its update, then run Update apps again."),
         "in_use"
@@ -481,11 +490,8 @@ fn display_path(value: &Value) -> Option<String> {
     if FLAG.is_match(text) {
         return Some("<rest of output removed: may contain a credential>".into());
     }
-    let Some(private) = aac_agent::private_vendor_line(text, &[]) else {
-        return Some("<rest of output removed: may contain a credential>".into());
-    };
-    let scrubbed = aac_core::scrub(&private).as_str().to_owned();
-    let mut chars: Vec<_> = scrubbed.chars().rev().take(160).collect();
+    let scrubbed = aac_core::scrub(text);
+    let mut chars: Vec<_> = scrubbed.as_str().chars().rev().take(160).collect();
     chars.reverse();
     (!chars.is_empty()).then(|| chars.into_iter().collect())
 }

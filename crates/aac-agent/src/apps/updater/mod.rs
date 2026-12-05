@@ -7,7 +7,6 @@ pub(crate) mod processes;
 pub(crate) mod runner;
 pub(crate) mod shared;
 pub(crate) mod terminal;
-pub(crate) mod vendor_output;
 pub(crate) mod windows_task;
 
 mod antigravity;

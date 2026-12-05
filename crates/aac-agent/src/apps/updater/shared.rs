@@ -997,7 +997,7 @@ pub(crate) fn credential_flag(text: &str) -> bool {
     flag_in(text) || flag_in(&ANSI.replace_all(text, ""))
 }
 
-pub(crate) fn home_forms(home: &str) -> Vec<String> {
+fn home_forms(home: &str) -> Vec<String> {
     let mut forms = vec![
         home.to_owned(),
         home.replace('\\', "/"),
@@ -1022,7 +1022,26 @@ pub(crate) fn scrub_paths(host: &Host, text: &str) -> String {
     static LINUX_USER: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(/home/)[^/ \t\r\n\x0b\x0c"']{1,128}"#).expect("linux user")
     });
-    let text = super::vendor_output::own_home_to_tilde(text, &host.home.to_string_lossy());
+    let mut text = text.to_owned();
+    for form in home_forms(&host.home.to_string_lossy()) {
+        let Ok(pattern) = regex::Regex::new(&format!("(?i){}", regex::escape(&form))) else {
+            continue;
+        };
+        let mut out = String::new();
+        let mut last = 0;
+        for found in pattern.find_iter(&text) {
+            let next = text[found.end()..].chars().next();
+            if next.is_none_or(|ch| {
+                matches!(ch, '\\' | '/' | '"' | '\'' | ':' | ';' | ',' | ')') || ch.is_whitespace()
+            }) {
+                out.push_str(&text[last..found.start()]);
+                out.push('~');
+                last = found.end();
+            }
+        }
+        out.push_str(&text[last..]);
+        text = out;
+    }
     let text = WINDOWS_USER.replace_all(&text, "${1}<user>");
     let text = MAC_USER.replace_all(&text, "${1}<user>");
     LINUX_USER.replace_all(&text, "${1}<user>").into_owned()
