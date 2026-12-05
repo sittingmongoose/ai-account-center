@@ -4691,14 +4691,12 @@ mod tests {
     }
 
     async fn held_after_scan(owner: &ScoreboardOwned, at: u64) -> Arc<HeldRuns> {
-        for _ in 0..1_000 {
-            let held = owner.held(Some(at)).await.expect("held");
-            if owner.share_held_at.load(Ordering::SeqCst) >= at
-                && !owner.share_scan_running.load(Ordering::SeqCst)
-            {
-                return held;
+        for _ in 0..8 {
+            owner.held(Some(at)).await.expect("held");
+            owner.wait_share_scan_done().await;
+            if owner.share_held_at.load(Ordering::SeqCst) >= at {
+                return owner.held(Some(at)).await.expect("held");
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("share scan at {at} did not land");
     }
