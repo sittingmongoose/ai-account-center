@@ -4038,32 +4038,41 @@ mod tests {
     }
 
     #[test]
-    fn the_dashboards_scan_request_asks_no_scanner_for_grok_build_and_needs_no_retry() {
+    fn the_dashboards_scan_request_asks_the_scanner_for_grok_build() {
         let kinds = aac_providers::scanner_kinds()
             .map(str::to_owned)
             .collect::<Vec<_>>();
         let request = scan_request(&kinds, 0, json!({}), false, None, true);
-        let asked: Vec<&str> = request["kinds"]
-            .as_array()
-            .expect("kinds")
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        assert!(!asked.contains(&"grok"), "{asked:?}");
-        assert!(
-            asked
+        let kinds_of = |request: &Value| -> Vec<String> {
+            request["kinds"]
+                .as_array()
+                .expect("kinds")
                 .iter()
-                .all(|kind| !aac_providers::LATER_SCANNER_KINDS.contains(kind)),
-            "a release 76 agent accepts it on the first try: {asked:?}"
+                .filter_map(|kind| kind.as_str().map(str::to_owned))
+                .collect()
+        };
+        let asked = kinds_of(&request);
+        assert!(
+            asked.iter().any(|kind| kind == "grok"),
+            "the dashboard asks its scanner for Grok Build usage: {asked:?}"
         );
         let args = crate::agent_transport::ArgsText::new(
             serde_json::value::to_raw_value(&request).expect("raw args"),
         );
-        assert!(without_later_kinds(&args).is_none(), "nothing to ask again");
+        let (again, refused) = without_later_kinds(&args)
+            .expect("an agent from before Grok Build is asked again without it");
+        assert_eq!(refused, vec!["grok".to_owned()]);
+        let again: Value = serde_json::from_str(again.get()).expect("the second request");
+        let kept = kinds_of(&again);
+        assert!(
+            !kept.iter().any(|kind| kind == "grok"),
+            "the second request leaves Grok Build out: {kept:?}"
+        );
+        assert_eq!(kept.len() + 1, asked.len(), "{kept:?}");
     }
 
     #[test]
-    fn a_dormant_grok_build_reader_still_reads_while_analytics_shows_no_grok_build() {
+    fn the_dashboard_reads_grok_build_usage_and_analytics_shows_it_as_its_own_group() {
         let dir = tempfile::tempdir().expect("fixture home");
         let engine = Arc::new(
             aac_store::ops::open_engine(
@@ -4107,13 +4116,23 @@ mod tests {
             ),
             ("PATH".to_string(), String::new()),
         ]);
+        let kinds = aac_providers::scanner_kinds()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let request = scan_request(&kinds, now - DAY, json!({}), false, None, true);
+        let asked: Vec<&str> = request["kinds"]
+            .as_array()
+            .expect("kinds")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            asked.contains(&"grok"),
+            "the dashboard asks its scanner for Grok Build usage: {asked:?}"
+        );
         let answer = aac_usage::protocol::scan(
-            &aac_usage::protocol::parse_request(
-                json!({"kinds":["grok"],"minDateMs":now - DAY,"fingerprints":{}})
-                    .to_string()
-                    .as_bytes(),
-            )
-            .expect("scanner request"),
+            &aac_usage::protocol::parse_request(request.to_string().as_bytes())
+                .expect("scanner request"),
             dir.path(),
             &env,
         );
@@ -4148,7 +4167,8 @@ mod tests {
             local_complete: &HashSet::new(),
             scanner_owned: &["grok".into()].into_iter().collect(),
         });
-        ingest_reports(&engine, &reports).expect("ingest scanner report");
+        let receipt = ingest_reports(&engine, &reports).expect("ingest scanner report");
+        assert_eq!(receipt["refused"], json!([]), "{receipt}");
         let activity = crate::analytics_route::compose(
             engine.clone(),
             dir.path(),
@@ -4159,25 +4179,30 @@ mod tests {
         )
         .expect("native Analytics answer")["activity"]
             .clone();
-        let rows = |field: &str| activity[field].as_array().cloned().unwrap_or_default();
-        assert!(
-            rows("providers")
-                .iter()
-                .all(|row| row["provider"] != "grok"),
-            "no Grok Build provider: {activity}"
-        );
-        assert!(
-            rows("models").iter().all(|row| !row["model"]
-                .as_str()
-                .is_some_and(|model| model.starts_with("grok"))),
-            "no Grok Build model: {activity}"
-        );
-        assert!(
-            rows("sources")
-                .iter()
-                .all(|source| source["tool"] != "grok"),
-            "no Grok Build source, state or sentence: {activity}"
-        );
+        let providers = activity["providers"].as_array().expect("providers");
+        let grok = providers
+            .iter()
+            .find(|row| row["provider"] == "grok")
+            .unwrap_or_else(|| panic!("a Grok Build provider: {activity}"));
+        assert_eq!(grok["label"], "Grok Build");
+        assert_eq!(grok["tools"], json!(["grok"]));
+        assert_eq!(grok["totals"]["inputTokens"], json!(700));
+        assert_eq!(grok["totals"]["cacheReadTokens"], json!(1_000));
+        assert_eq!(grok["totals"]["outputTokens"], json!(100));
+        let models: HashSet<&str> = activity["models"]
+            .as_array()
+            .expect("models")
+            .iter()
+            .filter_map(|row| row["model"].as_str())
+            .collect();
+        assert_eq!(models, HashSet::from(["grok-4.6", "grok-code-fast-1"]));
+        let source = activity["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["tool"] == "grok")
+            .expect("the Grok Build source row");
+        assert_eq!(source["state"], "ok", "{source}");
     }
 
     #[test]

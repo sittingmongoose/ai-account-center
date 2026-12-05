@@ -2791,7 +2791,8 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor"
+                "cursor",
+                "grok"
             ]
         );
         assert!(aac_providers::is_cli_target("droid"));
@@ -2823,7 +2824,8 @@ mod tests {
                 "jsonl",
                 "antigravity",
                 "vibe",
-                "devin"
+                "devin",
+                "grok"
             ]
         );
         assert_eq!(

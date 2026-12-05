@@ -409,16 +409,19 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor"
+                "cursor",
+                "grok"
             ]
         );
-        assert_eq!(DORMANT_SCANNER_KINDS, ["grok"]);
         assert!(
-            !scanner_kinds()
-                .chain(activity_tools())
+            DORMANT_SCANNER_KINDS.as_slice().is_empty(),
+            "no scanner kind is left dormant: {DORMANT_SCANNER_KINDS:?}"
+        );
+        assert!(
+            scanner_kinds()
                 .chain(composed_tools())
                 .any(|kind| kind == "grok"),
-            "the dashboard never asks for, reads or composes Grok Build usage"
+            "the dashboard asks for and composes Grok Build usage"
         );
         assert!(SCANNER_ONLY_KINDS.iter().any(|kind| kind.id == "grok"));
         assert_eq!(
