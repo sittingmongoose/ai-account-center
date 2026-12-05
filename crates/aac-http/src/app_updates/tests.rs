@@ -996,35 +996,53 @@ fn update_apps_reaches_the_vm_over_ssh_only_when_the_dashboard_is_elsewhere() {
     assert_eq!(hosts_at(None).count(), 7);
 }
 
+fn shown_grok_output(output: &str) -> Value {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let row = json!({"appId": "grok-build", "platform": host.os, "status": "failed",
+        "messageCode": "update_failed", "previousVersion": "2.0.9", "version": "2.0.9",
+        "manager": "native", "updateAttempted": true,
+        "diagnostics": {"cause": "installer_failed", "output": output}});
+    let public = rows::normalize(host, "grok-build", &row).expect("a valid Grok row");
+    assert!(!public.to_string().contains("example-user"), "{public}");
+    public["diagnostics"]["output"].clone()
+}
+
 #[test]
 fn a_grok_output_line_shows_no_user_name_from_a_home_path() {
-    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
-    for (output, shown) in [
-        (
-            "error: could not write /home/example-user/.grok/bin/agent-host",
-            "error: could not write /home/<user>/.grok/bin/agent-host",
-        ),
-        (
-            "error: could not write /Users/example-user/.grok/bin/agent-host",
-            "error: could not write /Users/<user>/.grok/bin/agent-host",
-        ),
-        (
-            r"error: could not write C:\Users\example-user\.grok\bin\agent-host.exe",
-            r"error: could not write C:\Users\<user>\.grok\bin\agent-host.exe",
-        ),
-        (
-            "error: could not reach the update source",
-            "error: could not reach the update source",
-        ),
+    for output in [
+        "error: could not write /home/example-user/.grok/bin/agent-host",
+        "error: could not write /Users/example-user/.grok/bin/agent-host",
+        r"error: could not write C:\Users\example-user\.grok\bin\agent-host.exe",
+        "error: could not write /home//example-user/.grok/bin/agent-host",
+        "error: could not write /home/./example-user/.grok/bin/agent-host",
+        "error: could not write /Users//example-user/.grok/bin/agent-host",
+        "error: could not write /Users/example-user/../example-user/.grok/bin/agent-host",
+        r"error: could not write C:\Users\\example-user\.grok\bin\agent-host.exe",
+        "error: could not write C:/Users/example-user/.grok/bin/agent-host.exe",
+        r"error: could not write \\?\C:\Users\example-user\.grok\bin\agent-host.exe",
+        r"error: could not write \\fileserver\profiles\Users\example-user\.grok\bin\agent-host.exe",
+        "error: could not write /root/.grok/bin/agent-host",
     ] {
-        let row = json!({"appId": "grok-build", "platform": host.os, "status": "failed",
-            "messageCode": "update_failed", "previousVersion": "2.0.9", "version": "2.0.9",
-            "manager": "native", "updateAttempted": true,
-            "diagnostics": {"cause": "installer_failed", "output": output}});
-        let public = rows::normalize(host, "grok-build", &row).expect("a valid Grok row");
-        assert_eq!(public["diagnostics"]["output"], shown, "{public}");
-        assert!(!public.to_string().contains("example-user"), "{public}");
+        assert_eq!(
+            shown_grok_output(output),
+            "error: could not write <user-home>",
+            "{output}"
+        );
     }
+    assert_eq!(
+        shown_grok_output("error: could not reach the update source"),
+        "error: could not reach the update source"
+    );
+}
+
+#[test]
+fn a_grok_output_line_with_a_profile_path_and_a_quoted_credential_is_removed() {
+    let shown =
+        shown_grok_output(r#"error: profile C:\Users\example-user token="inert-fixture-7f3a""#);
+    assert_eq!(
+        shown, "<rest of output removed: may contain a credential>",
+        "{shown}"
+    );
 }
 
 fn saved_release_77_retry(root: &std::path::Path, scope: Value) -> Value {

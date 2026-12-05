@@ -693,15 +693,10 @@ mod tests {
         assert_eq!(row["diagnostics"]["tool"], "grok");
     }
 
-    #[tokio::test]
-    async fn a_windows_grok_failure_output_names_no_user() {
+    async fn windows_grok_failure(output: String) -> Value {
         let root = tempfile::tempdir().expect("root");
         windows(root.path(), &[], Some("2.0.9"));
-        let home = root.path().join("home");
-        let output = format!(
-            "error: could not write {}\\.grok\\bin\\agent-host.exe\nerror: could not write C:\\Users\\example-user\\.grok\\bin\\agent-host.exe\n",
-            home.display()
-        );
+        let output = output.replace("{home}", &root.path().join("home").display().to_string());
         let system = FakeSystem::answering(move |spec| {
             if spec.argv[1] == "update" {
                 return Err(UpdateFailure {
@@ -722,13 +717,58 @@ mod tests {
         );
         let row = crate::apps::updater::runner::sanitize(attempt(&GROK, &cx).await.to_value());
         assert_eq!(row["status"], "failed", "{row}");
-        assert_eq!(
-            row["diagnostics"]["output"],
-            "error: could not write ~\\.grok\\bin\\agent-host.exe | error: could not write C:\\Users\\<user>\\.grok\\bin\\agent-host.exe",
-            "{row}"
-        );
         let text = row.to_string();
         assert!(!text.contains("example-user"), "{text}");
+        assert!(!text.contains(&root.path().display().to_string()), "{text}");
+        row
+    }
+
+    #[tokio::test]
+    async fn a_windows_grok_failure_output_names_no_user() {
+        let row = windows_grok_failure(
+            "error: could not write {home}\\.grok\\bin\\agent-host.exe\nerror: could not write C:\\Users\\example-user\\.grok\\bin\\agent-host.exe\n".into(),
+        )
+        .await;
+        assert_eq!(
+            row["diagnostics"]["output"],
+            "error: could not write ~\\.grok\\bin\\agent-host.exe | error: could not write <user-home>",
+            "{row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_windows_grok_failure_names_no_user_in_any_spelling_of_a_profile_path() {
+        let row = windows_grok_failure(
+            [
+                r"error: could not write C:\Users\\example-user\.grok\bin\agent-host.exe",
+                "error: could not write C:/Users/example-user/.grok/bin/agent-host.exe",
+                r"error: could not write \\?\C:\Users\example-user\.grok\bin\agent-host.exe",
+            ]
+            .join("\n"),
+        )
+        .await;
+        assert_eq!(
+            row["diagnostics"]["output"],
+            "error: could not write <user-home> | error: could not write <user-home> | error: could not write <user-home>",
+            "{row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_windows_grok_line_with_a_profile_path_and_a_quoted_credential_is_dropped() {
+        let row = windows_grok_failure(
+            [
+                r#"error: profile C:\Users\example-user token="inert-fixture-7f3a""#,
+                "error: update stopped",
+            ]
+            .join("\n"),
+        )
+        .await;
+        assert_eq!(
+            row["diagnostics"]["output"], "error: update stopped",
+            "{row}"
+        );
+        assert!(!row.to_string().contains("inert-fixture-7f3a"), "{row}");
     }
 
     #[cfg(unix)]

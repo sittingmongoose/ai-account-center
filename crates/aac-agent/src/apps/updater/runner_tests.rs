@@ -194,23 +194,29 @@ fn sanitize_keeps_output_only_for_grok_and_only_when_it_is_already_clean() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn a_grok_worker_row_names_no_user_in_a_home_path() {
+async fn grok_failure_row(lines: &[&str]) -> Value {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let bin = home.join(".grok/bin");
     std::fs::create_dir_all(&bin).expect("Grok folder");
     let entry = bin.join("agent-host");
+    let printed: String = lines
+        .iter()
+        .map(|line| {
+            let line = line
+                .replace("{home}", &home.display().to_string())
+                .replace("{root}", &root.path().display().to_string());
+            format!("printf '%s\\n' '{line}' >&2\n")
+        })
+        .collect();
     std::fs::write(
         &entry,
         format!(
             "#!/bin/sh\n\
              if [ \"$1\" = \"--version\" ]; then echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'; exit 0; fi\n\
-             printf '%s\\n' 'error: could not write {}/.grok/bin/agent-host' >&2\n\
-             printf '%s\\n' 'error: could not write /home/example-user/.grok/bin/agent-host' >&2\n\
-             exit 1\n",
-            home.display()
+             {printed}\
+             exit 1\n"
         ),
     )
     .expect("fixture entry");
@@ -225,14 +231,51 @@ async fn a_grok_worker_row_names_no_user_in_a_home_path() {
     else {
         panic!("a row");
     };
-    assert_eq!(
-        row["diagnostics"]["output"],
-        "error: could not write ~/.grok/bin/agent-host | error: could not write /home/<user>/.grok/bin/agent-host",
-        "{row}"
-    );
     let text = row.to_string();
     assert!(!text.contains("example-user"), "{text}");
-    assert!(!text.contains(&home.display().to_string()), "{text}");
+    assert!(!text.contains(&root.path().display().to_string()), "{text}");
+    row
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_worker_row_names_no_user_in_a_home_path() {
+    let row = grok_failure_row(&[
+        "error: could not write {home}/.grok/bin/agent-host",
+        "error: could not write /home/example-user/.grok/bin/agent-host",
+    ])
+    .await;
+    assert_eq!(
+        row["diagnostics"]["output"],
+        "error: could not write ~/.grok/bin/agent-host | error: could not write <user-home>",
+        "{row}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_worker_row_names_no_user_in_an_equivalent_spelling_of_a_home_path() {
+    let row = grok_failure_row(&[
+        "error: could not write /home//example-user/.grok/bin/agent-host",
+        "error: could not write /home/./example-user/.grok/bin/agent-host",
+        "error: could not write /Users//example-user/.grok/bin/agent-host",
+    ])
+    .await;
+    assert_eq!(
+        row["diagnostics"]["output"],
+        "error: could not write <user-home> | error: could not write <user-home> | error: could not write <user-home>",
+        "{row}"
+    );
+    let row = grok_failure_row(&[
+        "error: could not write /Users/example-user/../example-user/.grok/bin/agent-host",
+        "error: could not write {root}//home/./.grok/bin/agent-host",
+    ])
+    .await;
+    assert_eq!(
+        row["diagnostics"]["output"],
+        "error: could not write <user-home> | error: could not write ~/.grok/bin/agent-host",
+        "{row}"
+    );
 }
 
 #[cfg(unix)]
