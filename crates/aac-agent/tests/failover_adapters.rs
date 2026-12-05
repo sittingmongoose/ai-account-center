@@ -2934,3 +2934,70 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
         "a folder in its place is skipped"
     );
 }
+
+#[tokio::test]
+async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let env_map = test_env(&home);
+    let expired = cursor_jwt("auth0|one", Some(GROK_ISSUER), GROK_NOW - 3600.0, "expired_omp");
+    let row = json!({"access": expired, "refresh": "synthetic", "expires": (GROK_NOW - 3600.0) * 1000.0, "email": "one@example.test"})
+        .to_string();
+    write_omp_db(&home, &[(1, "cursor", "oauth", Some(&row), None)]);
+    let (alone, alone_cookie) = status_cookie(&home, &env_map).await;
+    assert!(alone_cookie.contains("expired_omp"));
+    assert_eq!(alone["_credential"]["source"], "OMP");
+
+    let grok = |token: &str| {
+        json!({"cursor::session": {"key": token, "refresh_token": "synthetic", "auth_mode": "synthetic"}})
+            .to_string()
+    };
+    let later = GROK_NOW + 60.0 * 86_400.0;
+    write_private(
+        &home,
+        ".grok/auth.json",
+        grok(&cursor_jwt("auth0|one", Some(GROK_ISSUER), later, "grok_same")).as_bytes(),
+    );
+    let (matched, matched_cookie) = status_cookie(&home, &env_map).await;
+    assert!(
+        matched_cookie.contains("grok_same") && !matched_cookie.contains("expired_omp"),
+        "the matching Grok Build session stands in for the expired OMP one"
+    );
+    assert_eq!(matched["identity"], alone["identity"], "the same account");
+    assert_eq!(matched["_credential"]["source"], "Grok Build");
+
+    for (name, body) in [
+        (
+            "another subject",
+            grok(&cursor_jwt("auth0|two", Some(GROK_ISSUER), later, "grok_other")),
+        ),
+        (
+            "another issuer",
+            grok(&cursor_jwt(
+                "auth0|one",
+                Some("https://other.example.invalid"),
+                later,
+                "grok_other",
+            )),
+        ),
+        (
+            "already expired",
+            grok(&cursor_jwt(
+                "auth0|one",
+                Some(GROK_ISSUER),
+                GROK_NOW - 60.0,
+                "grok_other",
+            )),
+        ),
+        ("unreadable", "not json".to_owned()),
+    ] {
+        write_private(&home, ".grok/auth.json", body.as_bytes());
+        let (candidate, cookie) = status_cookie(&home, &env_map).await;
+        assert!(
+            cookie.contains("expired_omp") && !cookie.contains("grok_other"),
+            "{name}: the account keeps its own OMP sign-in"
+        );
+        assert_eq!(candidate["identity"], alone["identity"], "{name}");
+        assert_eq!(candidate["_credential"]["source"], "OMP", "{name}");
+    }
+}

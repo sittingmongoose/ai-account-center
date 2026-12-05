@@ -1169,3 +1169,69 @@ fn desktop_cursor_credentials_take_a_matching_grok_build_session_only() {
         expired
     );
 }
+
+#[test]
+fn desktop_cursor_credentials_take_a_matching_grok_build_session_for_an_omp_only_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let env_map = BTreeMap::new();
+    let issuer = "https://issuer.example.invalid";
+    let expired = fake_jwt(json!({"sub": "auth0|user_1", "iss": issuer, "exp": 1_000_000_000}));
+    let omp_path = home.join(".omp/agent/agent.db");
+    fs::create_dir_all(omp_path.parent().unwrap()).unwrap();
+    let conn = Connection::open(&omp_path).unwrap();
+    conn.execute(
+        "CREATE TABLE auth_credentials(provider TEXT,credential_type TEXT,data TEXT,disabled_cause TEXT)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO auth_credentials VALUES(?,?,?,?)",
+        rusqlite::params![
+            "cursor",
+            "oauth",
+            json!({"access": &expired, "refresh": "omp-cur-ref", "expires": 1_000_000_000_000u64, "email": "omp-cur@example.test"})
+                .to_string(),
+            Option::<String>::None
+        ],
+    )
+    .unwrap();
+    drop(conn);
+    let alone = du::cursor_credentials(home, "ubuntu", Some(&env_map)).expect("omp cursor");
+    assert_eq!(alone.source, "OMP");
+    assert_eq!(alone.access, expired);
+
+    let grok = |claims: Value| {
+        fs::create_dir_all(home.join(".grok")).unwrap();
+        fs::write(
+            home.join(".grok/auth.json"),
+            json!({"cursor::session": {"key": fake_jwt(claims), "refresh_token": "synthetic"}})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    grok(json!({"sub": "auth0|user_1", "iss": issuer, "exp": 4_000_000_000u64}));
+    let renewed = du::cursor_credentials(home, "ubuntu", Some(&env_map)).expect("cursor cred");
+    assert_ne!(renewed.access, expired);
+    assert_eq!(renewed.source, "Grok Build");
+    assert_eq!(renewed.expires, Some(4_000_000_000_000.0));
+    assert_eq!(renewed.email, alone.email, "the same account");
+    for claims in [
+        json!({"sub": "auth0|user_2", "iss": issuer, "exp": 4_000_000_000u64}),
+        json!({"sub": "auth0|user_1", "exp": 4_000_000_000u64}),
+        json!({"sub": "auth0|user_1", "iss": issuer, "exp": 1_000_000_001u64}),
+    ] {
+        grok(claims.clone());
+        let kept = du::cursor_credentials(home, "ubuntu", Some(&env_map)).expect("cursor cred");
+        assert_eq!(kept.access, expired, "{claims}");
+        assert_eq!(kept.source, "OMP", "{claims}");
+        assert_eq!(kept.expires, alone.expires, "{claims}");
+    }
+    fs::write(home.join(".grok/auth.json"), "not json").unwrap();
+    assert_eq!(
+        du::cursor_credentials(home, "ubuntu", Some(&env_map))
+            .unwrap()
+            .access,
+        expired
+    );
+}
