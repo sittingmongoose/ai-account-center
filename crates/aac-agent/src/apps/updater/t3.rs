@@ -1706,17 +1706,26 @@ fn job_finished(root: &Path, dashboard: bool) -> bool {
         }
 }
 
-fn agent_job_finished(root: &Path, job: &str) -> bool {
+fn finished_agent_job(root: &Path, job: &str) -> Option<String> {
     use std::io::Read as _;
-    let Ok(stream) = std::fs::File::open(root.join("agent-journal.json")) else {
-        return false;
-    };
+    let stream = std::fs::File::open(root.join("agent-journal.json")).ok()?;
     let mut raw = Vec::new();
-    let mut limited = stream.take(65_537);
-    if limited.read_to_end(&mut raw).is_err() || raw.len() > 65_536 {
-        return false;
+    (&stream).take(65_537).read_to_end(&mut raw).ok()?;
+    if raw.len() > 65_536 {
+        return None;
     }
-    crate::apps::update::ubuntu_job_finished(&raw, job)
+    let finished = crate::apps::update::finished_ubuntu_job(&raw)?;
+    if finished != job {
+        let journal_time = stream.metadata().ok()?.modified().ok()?;
+        let marker_time = std::fs::metadata(root.join(PENDING_MARKER))
+            .ok()?
+            .modified()
+            .ok()?;
+        if journal_time < marker_time {
+            return None;
+        }
+    }
+    Some(finished)
 }
 
 fn restart_lock_owner_alive(path: &Path, identity: &dyn Fn(u32) -> Option<String>) -> bool {
@@ -1871,6 +1880,12 @@ where
     Ok(true)
 }
 
+#[derive(PartialEq, Eq)]
+enum FinishedUpdate {
+    Dashboard,
+    Agent(String),
+}
+
 #[expect(clippy::too_many_arguments, reason = "testable clock/health/pid seam")]
 async fn deferred_restart_core<H, HF, S, SF>(
     cx: &Context,
@@ -1893,8 +1908,8 @@ where
     let lock_file = root.join("dashboard-update.lock");
     let dashboard = dashboard || agent_job.is_some();
     let finished = move || match agent_job {
-        Some(job) => agent_job_finished(root, job),
-        None => job_finished(root, dashboard),
+        Some(job) => finished_agent_job(root, job).map(FinishedUpdate::Agent),
+        None => job_finished(root, dashboard).then_some(FinishedUpdate::Dashboard),
     };
     let worker_lock = if dashboard {
         root.join("t3-restart.lock")
@@ -1903,7 +1918,7 @@ where
     };
     let marker = root.join(PENDING_MARKER);
     let deadline = now_secs().saturating_add(35 * 60);
-    let mut quiet_since: Option<u64> = None;
+    let mut quiet_since = None;
     while now_secs() < deadline {
         if !marker.exists() {
             return Ok(());
@@ -1919,14 +1934,21 @@ where
                 quiet_since = None;
                 return Ok(Turn::Wait);
             };
-            if parent_alive || (lock_file.exists() && !dashboard) || !finished() {
+            if parent_alive || (lock_file.exists() && !dashboard) {
                 quiet_since = None;
                 return Ok(Turn::Wait);
             }
-            let now = now_secs();
-            let Some(since) = quiet_since else {
-                quiet_since = Some(now);
+            let Some(job) = finished() else {
+                quiet_since = None;
                 return Ok(Turn::Wait);
+            };
+            let now = now_secs();
+            let since = match &quiet_since {
+                Some((previous, since)) if previous == &job => *since,
+                _ => {
+                    quiet_since = Some((job, now));
+                    return Ok(Turn::Wait);
+                }
             };
             if now.saturating_sub(since) < 30 {
                 return Ok(Turn::Wait);
@@ -1938,11 +1960,16 @@ where
                 quiet_since = None;
                 return Ok(Turn::Retry);
             };
-            let restarted =
-                restart_service(cx, &marker, claimed, &finished, proc, |seconds, svc| {
-                    health(seconds, svc)
-                })
-                .await;
+            let still_finished = || finished().as_ref() == Some(&job);
+            let restarted = restart_service(
+                cx,
+                &marker,
+                claimed,
+                &still_finished,
+                proc,
+                |seconds, svc| health(seconds, svc),
+            )
+            .await;
             let _ = std::fs::remove_file(&worker_lock);
             restarted.map(Turn::from)
         }

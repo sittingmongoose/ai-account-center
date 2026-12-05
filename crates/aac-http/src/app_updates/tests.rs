@@ -1381,6 +1381,10 @@ fn a_release_76_retry_fixture_preserves_omp_on_an_expanded_only_host() {
     assert_eq!(loaded.results.len(), 1);
     assert_eq!(loaded.results[0]["appId"], "omp");
     assert_eq!(
+        loaded.results[0]["message"],
+        saved["job"]["results"][0]["message"]
+    );
+    assert_eq!(
         retry_scope(&loaded).map(Value::Object),
         Some(json!({"alexis": ["omp"]}))
     );
@@ -1396,6 +1400,12 @@ fn a_release_77_retry_fixture_loads_both_supported_apps() {
     let loaded = storage::load(dir.path()).expect("old retry");
     assert_eq!(loaded.expected_results, Some(2));
     assert_eq!(loaded.results.len(), 2);
+    assert!(
+        loaded
+            .results
+            .iter()
+            .all(|row| row["message"] == saved["job"]["results"][0]["message"])
+    );
     assert_eq!(
         retry_scope(&loaded).map(Value::Object),
         Some(json!({"alexis": ["omp", "grok-build"]}))

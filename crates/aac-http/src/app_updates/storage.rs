@@ -9,7 +9,7 @@ use aac_files::{
     read::{self, Read, ReadPolicy},
 };
 use serde_json::{Map, Value, json};
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 const LEGACY: &str = "dashboard-job.json";
 const EXPANDED: &str = "dashboard-job-expanded.json";
@@ -140,7 +140,12 @@ impl Writer {
             },
         );
         legacy.expected_results = job.expected_results.map(|n| n.min(legacy_scope));
-        let bytes = serde_json::to_vec(&json!({"job":legacy})).map_err(|_| damaged())?;
+        let mut projected = json!({"job": legacy});
+        if job.scope.is_none() {
+            let scope: BTreeMap<_, _> = hosts().map(|host| (host.id, job.apps(host))).collect();
+            projected["fullScope"] = json!(scope);
+        }
+        let bytes = serde_json::to_vec(&projected).map_err(|_| damaged())?;
         let expanded = serde_json::to_vec(&json!({
             "legacyDigest": sha256_hex(&bytes),
             "job": release_76_view(job),
@@ -254,17 +259,24 @@ enum Origin {
     Legacy,
 }
 
-fn release_76_scope(origin: Origin) -> Map<String, Value> {
+fn release_76_scope(raw: &Value, origin: Origin) -> Option<Map<String, Value>> {
     let legacy = origin == Origin::Legacy;
-    hosts()
-        .filter(|host| !legacy || host.legacy)
-        .map(|host| {
-            let apps: Vec<&str> = rows::app_ids()
-                .filter(|app| !SINCE_RELEASE_77.contains(app) && (!legacy || rows::legacy(app)))
-                .collect();
-            (host.id.to_owned(), json!(apps))
+    let saved_hosts = raw["hosts"].as_object();
+    let apps = json!(
+        rows::app_ids()
+            .filter(|app| !SINCE_RELEASE_77.contains(app) && (!legacy || rows::legacy(app)))
+            .collect::<Vec<_>>()
+    );
+    let scope: Map<_, _> = hosts()
+        .filter(|host| {
+            !legacy || (host.legacy && saved_hosts.is_some_and(|saved| saved.contains_key(host.id)))
         })
-        .collect()
+        .map(|host| (host.id.to_owned(), apps.clone()))
+        .collect();
+    if legacy && scope.is_empty() {
+        return None;
+    }
+    Some(scope)
 }
 
 fn decode(saved: Value, origin: Origin) -> Option<Job> {
@@ -278,18 +290,22 @@ fn decode(saved: Value, origin: Origin) -> Option<Job> {
         return None;
     }
     let started_at = date(&raw["startedAt"])?;
+    let full_scope = saved.get("fullScope").filter(|_| origin == Origin::Legacy);
     let empty = raw["expectedResults"].as_u64() == Some(0)
-        && raw["hosts"]
-            .as_object()
-            .is_some_and(|hosts| hosts.is_empty());
-    let (scope, retired, recovered) = match raw.get("scope") {
-        Some(value) => {
+        && raw["results"].as_array().is_some_and(Vec::is_empty);
+    let (scope, retired, recovered) = match (raw.get("scope"), full_scope) {
+        (Some(value), None) => {
             let (scope, retired) = decode_scope(value)?;
             (Some(scope), retired, false)
         }
-        None if empty => (Some(Map::new()), 0, false),
-        None if origin == Origin::Release77 => (None, 0, false),
-        None => (Some(release_76_scope(origin)), 0, true),
+        (None, Some(value)) => {
+            let (scope, retired) = decode_scope(value)?;
+            (Some(scope), retired, true)
+        }
+        (Some(_), Some(_)) => return None,
+        (None, None) if empty => (Some(Map::new()), 0, false),
+        (None, None) if origin == Origin::Release77 => (None, 0, false),
+        (None, None) => (Some(release_76_scope(raw, origin)?), 0, true),
     };
     let raw_results = raw["results"]
         .as_array()
@@ -327,33 +343,59 @@ fn decode(saved: Value, origin: Origin) -> Option<Job> {
                 *count >= results.len() && *count <= expected_results() && *count <= scoped_results
             })
     };
+    let owns_host = |host: &super::Host| {
+        scope
+            .as_ref()
+            .is_none_or(|scope| scope.contains_key(host.id))
+    };
+    let hosts_map = match &raw["hosts"] {
+        Value::Null => None,
+        Value::Object(saved) => {
+            let mut map = Map::new();
+            for host in hosts().filter(owns_host) {
+                let progress = match saved.get(host.id) {
+                    Some(state) => restore_progress(state),
+                    None if full_scope.is_some() && !host.legacy => host_progress("waiting"),
+                    None => return None,
+                };
+                map.insert(host.id.to_owned(), progress);
+            }
+            Some(map)
+        }
+        _ => return None,
+    };
     Some(Job {
-        id: id.into(), state: state.into(), started_at, finished_at: date(&raw["finishedAt"]),
-        active_platform: hosts().find(|host| raw["activePlatform"] == host.id).map(|host| host.id.into()),
-        hosts: raw["hosts"].as_object().map(|saved| {
-            hosts()
-                .filter(|host| scope.as_ref().is_none_or(|scope| scope.contains_key(host.id)))
-                .map(|host| {
-                    let state = &saved[host.id];
-                    let progress = match state["state"].as_str() {
-                        Some("done") => host_progress("done"),
-                        Some("running") => {
-                            let app = state["currentApp"]
-                                .as_str()
-                                .filter(|app| rows::app_known(app));
-                            let phase = state["phase"].as_str().filter(|phase| {
-                                ["checking", "updating", "downloading"].contains(phase)
-                            });
-                            json!({"state":"running","currentApp":app,"phase":phase,"phaseSince":date(&state["phaseSince"])})
-                        }
-                        _ => host_progress("waiting"),
-                    };
-                    (host.id.into(), progress)
-                })
-                .collect()
-        }),
-        cancel_requested: raw["cancelRequested"] == true, results, expected_results, scope,
+        id: id.into(),
+        state: state.into(),
+        started_at,
+        finished_at: date(&raw["finishedAt"]),
+        active_platform: hosts()
+            .filter(owns_host)
+            .find(|host| raw["activePlatform"] == host.id)
+            .map(|host| host.id.into()),
+        hosts: hosts_map,
+        cancel_requested: raw["cancelRequested"] == true,
+        results,
+        expected_results,
+        scope,
+        newer_agents: Default::default(),
     })
+}
+
+fn restore_progress(state: &Value) -> Value {
+    match state["state"].as_str() {
+        Some("done") => host_progress("done"),
+        Some("running") => {
+            let app = state["currentApp"]
+                .as_str()
+                .filter(|app| rows::app_known(app));
+            let phase = state["phase"]
+                .as_str()
+                .filter(|phase| ["checking", "updating", "downloading"].contains(phase));
+            json!({"state":"running","currentApp":app,"phase":phase,"phaseSince":date(&state["phaseSince"])})
+        }
+        _ => host_progress("waiting"),
+    }
 }
 
 fn decode_scope(value: &Value) -> Option<(Map<String, Value>, usize)> {

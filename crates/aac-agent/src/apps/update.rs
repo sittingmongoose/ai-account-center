@@ -760,30 +760,34 @@ impl Journal {
     }
 
     fn payload(&self, platform: Platform) -> Value {
-        json!({"results": self.expected(platform).into_iter().filter_map(|app| self.results.get(app)).collect::<Vec<_>>()})
+        let results: Vec<_> = self
+            .expected(platform)
+            .into_iter()
+            .filter_map(|app| self.results.get(app))
+            .collect();
+        json!({"results": results, "supportsGrokBuild": true})
     }
 }
 
 const RETIRED: [&str; 1] = ["cursor-cli"];
 const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
 
-pub(crate) fn ubuntu_job_finished(raw: &[u8], job: &str) -> bool {
-    let Ok(journal) = serde_json::from_slice::<Journal>(raw) else {
-        return false;
-    };
+pub(crate) fn finished_ubuntu_job(raw: &[u8]) -> Option<String> {
+    let journal = serde_json::from_slice::<Journal>(raw).ok()?;
     let expected = journal.expected(Platform::Ubuntu);
-    journal.job == job
+    (valid_job(&journal.job)
         && journal.platform == Platform::Ubuntu.name()
         && journal.running.is_empty()
+        && !expected.is_empty()
         && journal
             .apps
             .as_ref()
             .is_none_or(|apps| apps.len() == expected.len())
         && journal.results.len() == expected.len()
-        && journal
-            .results
-            .keys()
-            .all(|app| expected.contains(&app.as_str()))
+        && expected
+            .iter()
+            .all(|app| journal.results.contains_key(*app)))
+    .then_some(journal.job)
 }
 
 fn retired_row(platform: Platform, app: &str) -> Value {
@@ -1001,7 +1005,7 @@ mod tests {
         .expect("fixture update timed out")
         .expect("fixture update");
         let raw = std::fs::read(root.join("fixture-journal.json")).expect("saved journal");
-        assert!(ubuntu_job_finished(&raw, job));
+        assert_eq!(finished_ubuntu_job(&raw).as_deref(), Some(job));
         let journal: Journal = serde_json::from_slice(&raw).expect("journal JSON");
         assert_eq!(journal.results.len(), apps.len());
         assert_eq!(
@@ -1060,7 +1064,10 @@ mod tests {
             "messageCode": "not_installed", "updateAttempted": false,
             "restartedProcesses": 0, "diagnostics": {"cause": "none"},
         });
-        assert_eq!(payload, json!({"results": [fixed]}));
+        assert_eq!(
+            payload,
+            json!({"results": [fixed], "supportsGrokBuild": true})
+        );
         let frames: Vec<Value> = String::from_utf8(sink)
             .expect("frames are UTF-8")
             .lines()

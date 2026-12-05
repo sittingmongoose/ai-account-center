@@ -14,6 +14,7 @@ use aac_transport::{CallOptions, CancellationToken};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, LazyLock},
     time::Duration,
@@ -107,6 +108,8 @@ struct Job {
     expected_results: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<Map<String, Value>>,
+    #[serde(skip)]
+    newer_agents: HashSet<&'static str>,
 }
 
 const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
@@ -129,6 +132,7 @@ impl Job {
             results: vec![],
             expected_results: Some(expected_results()),
             scope: None,
+            newer_agents: HashSet::new(),
         }
     }
 
@@ -154,6 +158,7 @@ impl Job {
             results: vec![],
             expected_results: Some(expected),
             scope: Some(scope),
+            newer_agents: HashSet::new(),
         }
     }
 
@@ -223,6 +228,12 @@ impl Job {
                 {
                     return;
                 }
+                if id
+                    .as_str()
+                    .is_some_and(|app| SINCE_RELEASE_77.contains(&app))
+                {
+                    self.newer_agents.insert(host.id);
+                }
                 if let Some(state) = self.owned_host(host) {
                     if state["currentApp"] != *id || state["phase"] != data["phase"] {
                         state["phaseSince"] = json!(clock());
@@ -256,7 +267,13 @@ impl Job {
         }
     }
 
+    fn has_newer_agent(&self, host: Host, terminal: Option<&Event>) -> bool {
+        self.newer_agents.contains(host.id)
+            || matches!(terminal, Some(Event::Result { value, .. }) if value["supportsGrokBuild"] == true)
+    }
+
     fn finish_host(&mut self, host: Host, terminal: Option<&Event>, timeout: bool, older: bool) {
+        let older = older && !self.has_newer_agent(host, terminal);
         match terminal {
             Some(Event::Result { value, .. }) if value["fallback"] == "python" => {
                 self.fill(host, "failed", "host_unavailable")
@@ -313,10 +330,17 @@ impl Job {
     }
 
     fn finish_call(&mut self, host: Host, call: &HostCall, older: bool) -> bool {
+        let newer = self.has_newer_agent(host, call.event());
+        let older = older && !newer;
         if older {
             self.owe_agent_update(host);
         }
         if let Some(message) = call.setup_message() {
+            let message = if newer && call.refused("invalid app update request") {
+                "helper_invalid"
+            } else {
+                message
+            };
             self.fill(host, "failed", message);
             self.host_done(host);
             false
@@ -794,7 +818,13 @@ impl AppUpdates {
         let older = call.refused("invalid app update request")
             && wanted
                 .iter()
-                .any(|app| SINCE_RELEASE_77.contains(&app.as_str()));
+                .any(|app| SINCE_RELEASE_77.contains(&app.as_str()))
+            && !self
+                .active
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|active| active.job.has_newer_agent(host, call.event()));
         if older {
             let retained: Vec<String> = wanted
                 .iter()

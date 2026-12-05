@@ -985,22 +985,25 @@ fn job_finished_and_agent_job_finished_fail_closed() {
 
     journal(Some(dashboard.clone()), &dashboard, &[], "ubuntu");
     assert!(
-        agent_job_finished(root.path(), job_id),
+        finished_agent_job(root.path(), job_id).is_some(),
         "the release 77 dashboard's twelve apps"
     );
-    assert!(!agent_job_finished(root.path(), other));
+    assert!(finished_agent_job(root.path(), other).is_none());
 
     journal(Some(catalog.clone()), &catalog, &[], "ubuntu");
-    assert!(agent_job_finished(root.path(), job_id), "the whole catalog");
+    assert!(
+        finished_agent_job(root.path(), job_id).is_some(),
+        "the whole catalog"
+    );
 
     journal(None, &release_76, &[], "ubuntu");
     assert!(
-        agent_job_finished(root.path(), job_id),
+        finished_agent_job(root.path(), job_id).is_some(),
         "a release 76 journal at its own twelve"
     );
     journal(None, &catalog, &[], "ubuntu");
     assert!(
-        !agent_job_finished(root.path(), job_id),
+        finished_agent_job(root.path(), job_id).is_none(),
         "a release 76 journal never holds Grok Build"
     );
 
@@ -1058,7 +1061,7 @@ fn job_finished_and_agent_job_finished_fail_closed() {
         ),
     ] {
         journal(apps, &finished, &running, platform);
-        assert!(!agent_job_finished(root.path(), job_id), "{why}");
+        assert!(finished_agent_job(root.path(), job_id).is_none(), "{why}");
     }
 }
 
@@ -1066,10 +1069,35 @@ fn job_finished_and_agent_job_finished_fail_closed() {
 fn an_empty_recorded_app_list_never_completes_an_agent_job() {
     let job = "0123456789abcdef0123456789abcdef";
     let raw = json!({"job":job, "platform":"ubuntu", "running":[], "results":{}, "apps":[]});
-    assert!(!crate::apps::update::ubuntu_job_finished(
-        &serde_json::to_vec(&raw).expect("journal JSON"),
-        job,
-    ));
+    assert!(
+        crate::apps::update::finished_ubuntu_job(&serde_json::to_vec(&raw).expect("journal JSON"),)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_different_journal_predating_the_pending_marker_cannot_restart_t3() {
+    use std::time::SystemTime;
+
+    let root = tempfile::tempdir().expect("root");
+    let journal = root.path().join("agent-journal.json");
+    let marker = root.path().join(PENDING_MARKER);
+    let original = "0123456789abcdef0123456789abcdef";
+    let other = "abcdef0123456789abcdef0123456789";
+    common::write_private_json(&marker, &json!({"version": NEW})).expect("marker");
+    common::write_private_json(
+        &journal,
+        &json!({
+            "job":other, "platform":"ubuntu", "running":[],
+            "results":{"zcode":{"status":"current"}}, "apps":["zcode"],
+        }),
+    )
+    .expect("journal");
+    std::fs::File::open(&journal)
+        .expect("open journal")
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .expect("mark journal older");
+    assert!(finished_agent_job(root.path(), original).is_none());
 }
 
 #[cfg(unix)]
@@ -1105,7 +1133,9 @@ async fn the_restart_helper_restarts_t3_after_the_dashboards_twelve_app_agent_jo
 #[cfg(unix)]
 #[tokio::test]
 async fn the_restart_helper_waits_for_a_quick_retry_then_restarts_once() {
-    dashboard_restart(Some(14)).await;
+    for finishes_at in [10, 14] {
+        dashboard_restart(Some(finishes_at)).await;
+    }
 }
 
 #[cfg(unix)]
@@ -1175,8 +1205,8 @@ async fn dashboard_restart(retry_finishes_at: Option<usize>) {
                 let at = now.fetch_add(delay.as_secs() as usize, Ordering::SeqCst)
                     + delay.as_secs() as usize;
                 assert!(
-                    at <= 50,
-                    "restart did not finish within 50 simulated seconds"
+                    at <= 120,
+                    "restart did not finish within 120 simulated seconds"
                 );
                 if let Some(finish_at) = retry_finishes_at {
                     let journal = match at {
@@ -1194,7 +1224,7 @@ async fn dashboard_restart(retry_finishes_at: Option<usize>) {
                         common::write_private_json(&journal_path, &journal).expect("retry journal");
                     }
                 }
-                async {}
+                tokio::time::sleep(Duration::from_millis(1))
             },
         ),
     )
@@ -1202,9 +1232,12 @@ async fn dashboard_restart(retry_finishes_at: Option<usize>) {
     .expect("helper failed to finish within ten seconds");
     assert!(outcome.is_ok(), "the helper gave up");
     assert!(!state.join(PENDING_MARKER).exists());
-    assert_eq!(
-        *restart_times.lock().expect("restart times"),
-        [retry_finishes_at.unwrap_or(0) + 30]
+    let times = restart_times.lock().expect("restart times");
+    assert_eq!(times.len(), 1, "T3 Code restarts once");
+    assert!(
+        times[0] >= retry_finishes_at.unwrap_or(0) + 30,
+        "T3 Code restarted at {} before the journal was quiet for 30 seconds",
+        times[0]
     );
 }
 

@@ -18,19 +18,35 @@
         "platform": "alexis",
         "appId": "omp",
         "status": "failed",
-        "messageCode": "update_failed",
         "diagnostics": {
           "cause": "unknown"
-        }
+        },
+        "appLabel": "OMP",
+        "previousVersion": null,
+        "version": null,
+        "manager": null,
+        "message": "The app update failed; check its supported installer.",
+        "updateAttempted": false,
+        "restartedProcesses": 0,
+        "forcedStops": 0,
+        "restartTargets": []
       },
       {
         "platform": "alexis",
         "appId": "cursor-cli",
         "status": "failed",
-        "messageCode": "update_failed",
         "diagnostics": {
           "cause": "unknown"
-        }
+        },
+        "appLabel": "Cursor CLI",
+        "previousVersion": null,
+        "version": null,
+        "manager": null,
+        "message": "The app update failed; check its supported installer.",
+        "updateAttempted": false,
+        "restartedProcesses": 0,
+        "forcedStops": 0,
+        "restartTargets": []
       }
     ],
     "expectedResults": 2,
