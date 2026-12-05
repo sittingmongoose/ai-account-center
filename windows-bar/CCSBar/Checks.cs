@@ -1146,6 +1146,26 @@ public static partial class Checks
                 && agyMeters.Where(meter => meter.Key.StartsWith("agy-weekly|", StringComparison.Ordinal)).Select(meter => meter.Target)
                     .SequenceEqual(new double?[] { 32 });
 
+            var failedAgy = new DashboardAccount { Id = "agy-failed", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { failedAgy } });
+            var failedControls = Walk(window.ContentPanel).ToArray();
+            var failedAgyMeters = failedControls.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToArray();
+            report.Checks["antigravity_agy_failed_first_read_shows_unavailable"] = !window.IsStale
+                && failedAgyMeters.Select(meter => meter.Key).SequenceEqual(keys.Select(key => "agy-failed|" + key))
+                && failedAgyMeters.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
+
+            var legacyWeekly = new DashboardAccount { Id = "legacy-weekly", Provider = "antigravity", Status = "ok" };
+            legacyWeekly.Windows.Add(new() { Key = "cli-gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 63, WindowMinutes = 10080 });
+            var mixedAgy = new AccountDashboard { Accounts = { agy.Accounts[1], legacyWeekly } };
+            window.ApplyDashboardSample(mixedAgy);
+            var mixedWeeklyKeys = MainWindow.Columns("antigravity", mixedAgy.Accounts.ToArray()).Select(column => column.Key)
+                .Where(key => key is "gemini-weekly" or "cli-gemini-weekly");
+            var mixedReadings = Walk(window.ContentPanel).OfType<Meter>()
+                .Where(meter => meter.Kind == MeterKind.Compact && meter.Target.HasValue)
+                .Select(meter => (meter.Key, meter.Target));
+            report.Checks["antigravity_agy_live_and_legacy_share_the_weekly_column"] = mixedWeeklyKeys.SequenceEqual(new[] { "gemini-weekly" })
+                && mixedReadings.SequenceEqual(new (string, double?)[] { ("agy-weekly|gemini-weekly", 32), ("legacy-weekly|gemini-weekly", 63) });
+
             var retired = JsonSerializer.Deserialize<AccountDashboard>("""
                 {"accounts":[{"id":"codex:old","provider":"codex","isActive":true},
                  {"id":"antigravity:old","provider":"antigravity","isActive":true},

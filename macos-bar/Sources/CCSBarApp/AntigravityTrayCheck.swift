@@ -61,6 +61,39 @@ enum AntigravityTrayCheck {
     check(["21%", "43%", "54%"].allSatisfy(agyPanel.contains) && count(agyPanel, "32%") == 2,
       "agy tray rows show the four full readings and the weekly-only reading")
 
+    let failedAgy = try dashboard { rows in
+      rows.filter { $0["id"] as? String == "antigravity:t3-down" }.map { row in
+        var row = row
+        row["status"] = "error"
+        row["quotaMethod"] = "agy-usage"
+        row["windows"] = [[String: Any]]()
+        return row
+      }
+    }
+    let failedAgyPanel = try panelText(failedAgy)
+    let failedAgyKeys = TrayColumns.antigravity(failedAgy.accounts).map(\.key)
+    let unavailableCells = count(failedAgyPanel, "Unavailable")
+    check(failedAgyKeys == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"] && unavailableCells == 4,
+      "a failed first agy read shows four Unavailable cells (read \(unavailableCells), keys \(failedAgyKeys))")
+
+    let mixedAgy = try dashboard { rows in
+      rows.filter { $0["provider"] as? String == "antigravity" }.prefix(2).enumerated().map { index, row in
+        var row = row
+        row["status"] = "ok"
+        row["quotaMethod"] = index == 0 ? "agy-usage" : nil
+        row["windows"] = [["key": index == 0 ? "gemini-weekly" : "cli-gemini-weekly", "label": "Gemini Models · Weekly",
+          "kind": "rate_limit", "usedPercent": index == 0 ? 32 : 63, "windowMinutes": 10080]]
+        return row
+      }
+    }
+    let mixedAgyPanel = try panelText(mixedAgy)
+    let mixedWeeklyKeys = TrayColumns.antigravity(mixedAgy.accounts).map(\.key)
+      .filter { $0 == "gemini-weekly" || $0 == "cli-gemini-weekly" }
+    check(mixedWeeklyKeys == ["gemini-weekly"]
+      && mixedAgy.accounts.compactMap { $0.antigravityWindow(for: "gemini-weekly")?.meterUsedPercent } == [32, 63]
+      && count(mixedAgyPanel, "32%") == 1 && count(mixedAgyPanel, "63%") == 1 && !mixedAgyPanel.contains("95%"),
+      "live and legacy Gemini weekly readings share one column without summing")
+
     let panel = try panelText(all)
     check(panel.contains("29.68%") && panel.contains("8.48%") && panel.contains("6.25%"), "CLI rows show T3's readings")
     check(noAppNumber(panel), "no app number renders in the panel")

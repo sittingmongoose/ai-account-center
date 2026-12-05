@@ -1058,6 +1058,100 @@ mod tests {
     }
 
     #[test]
+    fn agy_quota_method_reaches_the_rendered_desktop_dashboards_live_and_cached() {
+        use crate::account_usage::{Desktop, dashboard};
+        use aac_views::{home::fed, js_json};
+
+        let cases: Value = serde_json::from_str(CASES).unwrap();
+        let (_temp, ccs) = materialize(&cases["registry"]);
+        let state = read_state(&ccs).unwrap();
+        let record = &state.profiles[0];
+        let id = format!("antigravity:profile:{}", record.id);
+        let ask = crate::antigravity_agy::ProfileAsk {
+            profile_id: &record.id,
+            email: &record.email,
+            identity_key: &record.identity_key,
+            credential_revision: &record.credential.fingerprint,
+        };
+        let updated_at = "2026-10-01T17:00:00.000Z";
+        let now = js_date(updated_at).unwrap();
+        let quotas = [
+            ("gemini-5h", 21, 300),
+            ("gemini-weekly", 32, 10080),
+            ("3p-5h", 43, 300),
+            ("3p-weekly", 54, 10080),
+        ];
+        let windows: Vec<_> = quotas
+            .into_iter()
+            .map(|(key, used, minutes)| {
+                json!({"key": key, "label": key, "usedPercent": used, "windowMinutes": minutes, "kind": "rate_limit"})
+            })
+            .collect();
+        let live = crate::antigravity_agy::snapshot(
+            &ask,
+            Some(&json!({"status": "ok", "windows": windows})),
+            now,
+        );
+        assert_eq!(live["quotaMethod"], "agy-usage", "agy snapshot");
+        let later = now + TTL_MS + 1;
+        let failed =
+            crate::antigravity_agy::snapshot(&ask, Some(&json!({"status": "unavailable"})), later);
+        let mut service = QuotaService::default();
+        let mut cooldowns = Cooldowns::default();
+        for (at, snapshot, status) in [(now, live, "ok"), (later, failed, "cached")] {
+            let mut worker = |profile: &str| (profile == record.id).then(|| snapshot.clone());
+            let read = Read {
+                ccs: &ccs,
+                state: &state,
+                live: None,
+                now: at,
+            };
+            let rows = service.get_accounts(&read, &mut worker, &mut cooldowns, false);
+            let assert_row = |rows: &[Value], stage: &str| {
+                let row = rows.iter().find(|row| row["id"] == id).unwrap();
+                assert_eq!(row["status"], status, "{stage}");
+                assert_eq!(row["quotaMethod"], "agy-usage", "{stage} ({status})");
+                let windows = row["windows"].as_array().unwrap();
+                assert_eq!(windows.len(), quotas.len(), "{stage} ({status})");
+                for (window, (key, used, _)) in windows.iter().zip(quotas) {
+                    assert_eq!(window["key"], key, "{stage} ({status})");
+                    assert_eq!(window["usedPercent"].as_f64(), Some(f64::from(used)));
+                }
+            };
+            assert_row(&rows, "get_accounts");
+            for desktop in [Desktop::Mac, Desktop::Windows] {
+                let sample = dashboard::build(
+                    desktop,
+                    true,
+                    dashboard::Input {
+                        rows: rows.clone(),
+                        visibility: &json!({}),
+                        visibility_available: true,
+                        refresh_seconds: 60,
+                        lifecycle: &dashboard::Lifecycle::default(),
+                        signins: None,
+                        server: None,
+                        logins_step3: false,
+                    },
+                )
+                .unwrap();
+                assert_row(
+                    sample.dashboard["accounts"].as_array().unwrap(),
+                    "dashboard::build",
+                );
+                let prepared = fed::prepare_dashboard(
+                    &js_json::write(&sample.dashboard),
+                    &js_json::write(&sample.facts),
+                )
+                .unwrap();
+                let rendered: Value =
+                    serde_json::from_slice(&prepared.render(updated_at, at)).unwrap();
+                assert_row(rendered["accounts"].as_array().unwrap(), "fed render");
+            }
+        }
+    }
+
+    #[test]
     fn a_no_quota_read_is_shown_as_no_quota_and_replaces_an_older_reading() {
         let cases: Value = serde_json::from_str(CASES).unwrap();
         let (_temp, ccs) = materialize(&cases["registry"]);

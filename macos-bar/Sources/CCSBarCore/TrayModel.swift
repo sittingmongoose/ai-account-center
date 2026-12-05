@@ -228,7 +228,8 @@ public enum TrayColumns {
     let meters = accounts.flatMap(\.visibleWindows).filter(\.isMeter)
     let keys = Set(meters.map(\.key))
     let hasLegacy = antigravityKeys.contains { keys.contains($0) }
-    let canonical = agy ? agyKeys.filter { hasLegacy || keys.contains($0) }
+    let failedWithoutMeters = meters.isEmpty && accounts.contains { $0.status == "error" || $0.status == "unavailable" }
+    let canonical = agy ? agyKeys.filter { failedWithoutMeters || hasLegacy || keys.contains($0) }
       : (meters.isEmpty || hasLegacy ? antigravityKeys : [])
     var columns = canonical.map { (key: $0, label: antigravityLabel($0)) }
     for window in meters where !columns.contains(where: { $0.key == window.key ||

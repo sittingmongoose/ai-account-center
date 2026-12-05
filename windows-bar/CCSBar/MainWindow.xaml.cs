@@ -552,7 +552,8 @@ public partial class MainWindow : Window
         bool agy = accounts.Any(account => account.UsesAgyQuota);
         bool noCli = keys.Count == 0 && accounts.Any(account => account.Status != "needs_sign_in");
         bool hasLegacy = AntigravityKeys.Any(item => keys.Contains(item.Key));
-        var canonical = agy ? AgyQuotaKeys.Where(item => hasLegacy || keys.Contains(item.Key))
+        bool failedWithoutMeters = keys.Count == 0 && accounts.Any(account => account.Status is "error" or "unavailable");
+        var canonical = agy ? AgyQuotaKeys.Where(item => failedWithoutMeters || hasLegacy || keys.Contains(item.Key))
             : AntigravityKeys.Where(_ => noCli || hasLegacy);
         var result = canonical
             .Select(item => new Column(item.Key, item.Caption, a => AntigravityWindow(a, item.Key))).ToList();
