@@ -147,6 +147,35 @@ fn process_runs(pid: i32) -> bool {
     }
 }
 
+fn running_from(dir: &Path) -> Vec<i32> {
+    use std::os::unix::ffi::OsStrExt;
+    let marker = dir.as_os_str().as_bytes();
+    let names_the_folder = |file: String| {
+        fs::read(file).is_ok_and(|bytes| bytes.windows(marker.len()).any(|window| window == marker))
+    };
+    fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            process_runs(*pid)
+                && (names_the_folder(format!("/proc/{pid}/cmdline"))
+                    || names_the_folder(format!("/proc/{pid}/environ")))
+        })
+        .collect()
+}
+
+fn still_running_from(dir: &Path, after: std::time::Duration) -> Vec<i32> {
+    let deadline = std::time::Instant::now() + after;
+    loop {
+        let running = running_from(dir);
+        if running.is_empty() || std::time::Instant::now() >= deadline {
+            return running;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn recorded(pid_file: &Path) -> i32 {
     let text = fs::read_to_string(pid_file).unwrap_or_default();
     text.trim()
@@ -274,12 +303,15 @@ fn the_agent_deadline_stops_agy_and_its_staged_token_before_the_agent_exits() {
         fs::create_dir_all(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
+    const AGY_SLEEPS_SECS: u64 = 30;
+    const WELL_INSIDE_AGYS_SLEEP: std::time::Duration =
+        std::time::Duration::from_secs(AGY_SLEEPS_SECS / 3);
     let staged_home = dir.path().join("staged-home.txt");
     let agy_pid = dir.path().join("agy.pid");
     let bin = fake_agy(
         dir.path(),
         &format!(
-            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nprintf '%s' \"$$\" > \"{}\"\nsleep 30\n",
+            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nprintf '%s' \"$$\" > \"{}\"\nsleep {AGY_SLEEPS_SECS}\n",
             staged_home.display(),
             agy_pid.display()
         ),
@@ -326,9 +358,19 @@ fn the_agent_deadline_stops_agy_and_its_staged_token_before_the_agent_exits() {
             "the staged token home {staged} outlived the agent deadline"
         );
     }
-    let left_staged: Vec<PathBuf> = fs::read_dir(runtime.join("aac-agy-usage"))
-        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-        .unwrap_or_default();
+    let orphans = still_running_from(dir.path(), WELL_INSIDE_AGYS_SLEEP);
+    assert!(
+        orphans.is_empty(),
+        "processes started for agy outlived the agent deadline and are now orphans: {orphans:?}"
+    );
+    let left_staged: Vec<PathBuf> = [
+        runtime.join("aac-agy-usage"),
+        home.join(".cache/ai-account-center/agy-usage"),
+    ]
+    .iter()
+    .filter_map(|parent| fs::read_dir(parent).ok())
+    .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+    .collect();
     assert!(
         left_staged.is_empty(),
         "staged token homes outlived the agent deadline: {left_staged:?}"
