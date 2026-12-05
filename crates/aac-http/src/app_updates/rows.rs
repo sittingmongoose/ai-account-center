@@ -481,18 +481,10 @@ fn display_path(value: &Value) -> Option<String> {
     if FLAG.is_match(text) {
         return Some("<rest of output removed: may contain a credential>".into());
     }
-    static USER_HOME: LazyLock<[regex::Regex; 3]> = LazyLock::new(|| {
-        [
-            r#"(?i)([A-Z]:(?:\\\\|\\|/){1,4}Users(?:\\\\|\\|/){1,4})[^\\/"'\n]{1,128}"#,
-            r#"(/Users/)[^/"'\n]{1,128}"#,
-            r#"(/home/)[^/ \t\r\n\x0b\x0c"']{1,128}"#,
-        ]
-        .map(|pattern| regex::Regex::new(pattern).expect("user home pattern"))
-    });
-    let mut scrubbed = aac_core::scrub(text).as_str().to_owned();
-    for pattern in USER_HOME.iter() {
-        scrubbed = pattern.replace_all(&scrubbed, "${1}<user>").into_owned();
-    }
+    let Some(private) = aac_agent::private_vendor_line(text, &[]) else {
+        return Some("<rest of output removed: may contain a credential>".into());
+    };
+    let scrubbed = aac_core::scrub(&private).as_str().to_owned();
     let mut chars: Vec<_> = scrubbed.chars().rev().take(160).collect();
     chars.reverse();
     (!chars.is_empty()).then(|| chars.into_iter().collect())

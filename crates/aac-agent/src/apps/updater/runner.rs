@@ -243,6 +243,10 @@ static SECRETS: LazyLock<Vec<(regex::Regex, &'static str)>> = LazyLock::new(|| {
     .collect()
 });
 
+pub(crate) fn names_a_secret(text: &str) -> bool {
+    SECRETS.iter().any(|(pattern, _)| pattern.is_match(text))
+}
+
 pub(crate) fn scrub(text: &str) -> String {
     let mut text: String = text.chars().take(1200).collect();
     for (pattern, replacement) in SECRETS.iter() {

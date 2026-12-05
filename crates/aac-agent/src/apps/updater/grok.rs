@@ -305,9 +305,10 @@ async fn failed(
         error.output.as_str()
     };
     if !output.is_empty() {
+        let home = cx.host.home.to_string_lossy();
         let output = output
             .lines()
-            .map(|line| shared::scrub_paths(&cx.host, line))
+            .filter_map(|line| super::vendor_output::private_vendor_line(line, &[&home]))
             .collect::<Vec<_>>()
             .join("\n");
         cx.record(|record| record.installer_output(&output));

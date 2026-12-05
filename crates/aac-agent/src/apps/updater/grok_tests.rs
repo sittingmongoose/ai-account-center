@@ -377,11 +377,9 @@ async fn a_grok_update_that_cannot_reach_its_source_fails_and_keeps_the_output()
     let output = diagnostics["output"]
         .as_str()
         .expect("the vendor's words are kept");
-    assert!(
-        output.starts_with("Error: couldn't reach a Grok update source:"),
-        "{output}"
-    );
-    assert!(output.contains("Connection refused"), "{output}");
+    assert_eq!(output, "Error: couldn't reach a Grok update source:");
+    let shown = crate::apps::updater::runner::sanitize(row.clone());
+    assert_eq!(shown["diagnostics"]["output"], output, "{shown}");
     assert_eq!(diagnostics["tool"], "grok");
     assert_eq!(diagnostics["exitCode"], 1);
     assert_eq!(diagnostics["cause"], "installer_failed");
