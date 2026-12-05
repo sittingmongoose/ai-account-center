@@ -238,6 +238,7 @@ fn saved_codex_print_without_change_stamp(value: &Value) -> Option<Print> {
     print.settled_checked_slot = map.get("settledCheckedSlot").and_then(Value::as_u64);
     print.append_state = map.get("appendState").cloned();
     print.optional_root = boolean("optionalRoot");
+    print.session_rebound = boolean("sessionRebound") == Some(true);
     print.unread_usage = boolean("unreadUsage");
     print.estimated_clock = boolean("estimatedClock");
     let progress = ReadProgress {
@@ -758,6 +759,7 @@ impl Collector {
         }
         let prior = self.prior_print(kind, &key);
         let same = util::same_prior_print(prior, &current)
+            && prior.is_none_or(|p| !p.session_rebound())
             && prior.is_none_or(|p| {
                 !p.has_file_identity()
                     || current
@@ -1090,6 +1092,73 @@ impl Collector {
             .or_default()
             .insert(key.to_string(), print);
         true
+    }
+
+    pub fn saved_path_owner(&self, kind: &str, path: &Path) -> Option<String> {
+        let prints = self.prior.kinds.get(kind)?;
+        let idx = self
+            .known_paths
+            .get(kind)?
+            .get_str(&util::filekey(kind, path), prints)?;
+        prints.get_index(idx).map(|(key, _)| key.to_hex_string())
+    }
+
+    pub fn keep_rebound_codex_sessions(&mut self, rebound: &HashSet<String>) {
+        let Some(prints) = self.prior.kinds.get("codex") else {
+            return;
+        };
+        let fresh = self.fresh.get("codex");
+        let settled = self.settled.get("codex");
+        let window_start = self.min_date_ms.div_euclid(3_600_000) * 3_600_000;
+        let mut kept: Vec<String> = Vec::new();
+        let mut unbound: HashMap<String, Vec<String>> = HashMap::new();
+        for (hash, prior) in prints.iter() {
+            if settled.is_some_and(|confirmed| confirmed.contains_key(&hash))
+                || !prior.newest_usage_ms().is_some_and(|at| at >= window_start)
+            {
+                continue;
+            }
+            let key = hash.to_hex_string();
+            if fresh.is_some_and(|confirmed| confirmed.contains_key(&key)) {
+                continue;
+            }
+            if prior.session_rebound() || rebound.contains(&key) {
+                kept.push(key);
+            } else if let Some(path_key) = prior.path_key_hash() {
+                unbound.entry(path_key.to_hex_string()).or_default().push(key);
+            }
+        }
+        if !unbound.is_empty() {
+            let held_fresh = fresh
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, print)| print.path_key.clone());
+            let held_settled = settled
+                .into_iter()
+                .flatten()
+                .filter_map(|(hash, _)| prints.get_hash(hash)?.path_key_hash())
+                .map(|path_key| path_key.to_hex_string());
+            for path_key in held_fresh.chain(held_settled) {
+                kept.extend(unbound.remove(&path_key).unwrap_or_default());
+            }
+        }
+        let mut marked: Vec<(String, Print)> = Vec::new();
+        for key in kept {
+            let Some(prior) = prints.get_str(&key) else {
+                continue;
+            };
+            let Some(mut print) = saved_codex_print_without_change_stamp(&prints.print_to_json(prior)) else {
+                continue;
+            };
+            print.path_key = None;
+            print.append_state = None;
+            print.progress = None;
+            print.session_rebound = true;
+            marked.push((key, print));
+        }
+        if !marked.is_empty() {
+            self.fresh.entry("codex".to_string()).or_default().extend(marked);
+        }
     }
 
     pub fn is_pending(&self, kind: &str, key: &str) -> bool {

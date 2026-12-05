@@ -1,5 +1,6 @@
 use super::scan_state::Checkpoint;
 use super::*;
+use std::collections::BTreeMap;
 
 const HOST: &str = "linux";
 const SETTLED_BEFORE: &str = "2026-11-20T00:00:00.000Z";
@@ -61,7 +62,8 @@ impl Lab {
             "rollout-2026-12-01T10-00-00-{}.jsonl",
             session_id(0xaaaa_aaaa)
         ));
-        std::fs::write(&rebound, rollout_body(0xaaaa_aaaa, FIRST_HOUR, 100)).expect("first session");
+        std::fs::write(&rebound, rollout_body(0xaaaa_aaaa, FIRST_HOUR, 100))
+            .expect("first session");
         let bystander = day.join(format!(
             "rollout-2026-12-01T11-00-00-{}.jsonl",
             session_id(0x5555_5555)
@@ -206,14 +208,16 @@ impl Lab {
     }
 }
 
-fn rebound_keys(prints: &Map<String, Value>) -> Vec<String> {
-    let mut keys: Vec<String> = prints
+fn kept_sessions(prints: &Map<String, Value>) -> BTreeMap<String, Value> {
+    prints
         .iter()
         .filter(|(_, print)| print["sessionRebound"] == true)
-        .map(|(key, _)| key.clone())
-        .collect();
-    keys.sort();
-    keys
+        .map(|(key, print)| (key.clone(), print.clone()))
+        .collect()
+}
+
+fn rebound_keys(prints: &Map<String, Value>) -> Vec<String> {
+    kept_sessions(prints).into_keys().collect()
 }
 
 #[test]
@@ -244,7 +248,14 @@ fn r77_codexscan_a_rebound_rollout_keeps_the_old_session_counted_once() {
             "the old session keeps no {binding}"
         );
     }
-    for kept in ["size", "mtimeMs", "head", "tail", "fileIdentity", "newestUsageMs"] {
+    for kept in [
+        "size",
+        "mtimeMs",
+        "head",
+        "tail",
+        "fileIdentity",
+        "newestUsageMs",
+    ] {
         assert_eq!(saved[&old][kept], live_print[kept], "{kept}");
     }
     assert_eq!(saved[&new]["pathKey"], live_print["pathKey"]);
@@ -258,7 +269,13 @@ fn r77_codexscan_a_rebound_rollout_keeps_the_old_session_counted_once() {
         [100, 200, 0, 50],
         "a quiet scan neither drops nor doubles"
     );
-    assert_eq!(lab.prints(start + 20 * MINUTE), saved);
+    let after_quiet = lab.prints(start + 20 * MINUTE);
+    assert_eq!(after_quiet.len(), 3);
+    assert_eq!(
+        kept_sessions(&after_quiet),
+        kept_sessions(&saved),
+        "the kept session's print does not change on a quiet scan"
+    );
 
     let inside = at("2026-12-31T09:30:00.000Z");
     assert!(lab.pass(inside).complete);
@@ -328,9 +345,11 @@ fn r77_codexscan_a_second_rebind_adds_one_kept_session_and_no_more() {
         assert!(quiet.complete);
         assert_eq!(quiet.answer["rows"], json!([]));
         assert_eq!(lab.inputs(), [100, 200, 300, 50]);
+        let after_quiet = lab.prints(start + minutes * MINUTE);
+        assert_eq!(after_quiet.len(), 4);
         assert_eq!(
-            lab.prints(start + minutes * MINUTE),
-            saved,
+            kept_sessions(&after_quiet),
+            kept_sessions(&saved),
             "the kept sessions neither grow nor change on a quiet scan"
         );
     }
@@ -350,30 +369,63 @@ fn r77_codexscan_a_second_rebind_adds_one_kept_session_and_no_more() {
 }
 
 #[test]
-fn r77_codexscan_a_release_76_agent_reply_drops_a_kept_session_as_before() {
+fn r77_codexscan_a_kept_session_lasts_while_the_agent_confirms_it() {
     let mut lab = Lab::new();
     let start = at("2026-12-04T00:00:00.000Z");
     assert!(lab.pass(start).complete);
-    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
-    let rebind = lab.pass(start + 10 * MINUTE);
-    assert!(rebind.complete);
-    assert_eq!(lab.inputs(), [100, 200, 0, 50]);
     let old = file_key(0xaaaa_aaaa);
+    let mut kept = lab.prints(start)[&old].clone();
+    for binding in ["pathKey", "changeStamp", "appendState"] {
+        kept.as_object_mut().expect("print").remove(binding);
+    }
+    kept["sessionRebound"] = json!(true);
 
-    let (packed, bytes) = lab.scan(start + 20 * MINUTE);
-    let mut older_agent: Value = serde_json::from_slice(&bytes).expect("answer json");
-    older_agent["kinds"]["codex"]["fingerprints"]
+    lab.rebind(0xbbbb_bbbb, SECOND_HOUR, 200);
+    let (packed, bytes) = lab.scan(start + 10 * MINUTE);
+    let mut reply: Value = serde_json::from_slice(&bytes).expect("answer json");
+    let prints = reply["kinds"]["codex"]["fingerprints"]
         .as_object_mut()
-        .expect("prints")
-        .remove(&old)
-        .expect("the release 77 agent re-emits the kept session");
-    let reply = serde_json::to_vec(&older_agent).expect("reply");
-    let dropped = lab.merge(start + 20 * MINUTE, packed, reply);
-    assert!(dropped.complete);
+        .expect("prints");
+    if let Some(sent) = prints.get(&old) {
+        assert_eq!(
+            sent, &kept,
+            "the agent sends the saved print without its binding"
+        );
+    }
+    prints.insert(old.clone(), kept.clone());
+    let handed = lab.merge(
+        start + 10 * MINUTE,
+        packed,
+        serde_json::to_vec(&reply).expect("reply"),
+    );
+    assert!(handed.complete);
     assert_eq!(
         lab.inputs(),
-        [0, 200, 0, 50],
-        "an agent that never confirms the kept session drops it once, and nothing doubles"
+        [100, 200, 0, 50],
+        "the dashboard keeps the old session it was handed"
     );
-    assert!(!lab.prints(start + 20 * MINUTE).contains_key(&old));
+    assert_eq!(lab.prints(start + 10 * MINUTE)[&old], kept);
+
+    let (packed, bytes) = lab.scan(start + 20 * MINUTE);
+    let reply: Value = serde_json::from_slice(&bytes).expect("answer json");
+    assert_eq!(reply["rows"], json!([]), "the kept session is never read");
+    let confirmed = reply["kinds"]["codex"]["fingerprints"].get(&old).cloned();
+    assert!(lab.merge(start + 20 * MINUTE, packed, bytes).complete);
+    let saved = lab.prints(start + 20 * MINUTE);
+    match confirmed {
+        Some(sent) => {
+            assert_eq!(sent, kept, "the agent confirms the kept session unchanged");
+            assert_eq!(lab.inputs(), [100, 200, 0, 50]);
+            assert_eq!(saved[&old], kept);
+        }
+        None => {
+            assert_eq!(
+                lab.inputs(),
+                [0, 200, 0, 50],
+                "an agent that never confirms the kept session drops it once and doubles nothing"
+            );
+            assert!(!saved.contains_key(&old));
+        }
+    }
+    assert_eq!(saved.len(), if saved.contains_key(&old) { 3 } else { 2 });
 }

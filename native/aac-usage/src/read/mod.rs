@@ -1760,6 +1760,7 @@ struct CodexPass<'a> {
     handled: HashMap<String, CodexHandled>,
     outranked: bool,
     rebound_before_read: bool,
+    rebound: HashSet<String>,
 }
 
 impl<'a> CodexPass<'a> {
@@ -1775,6 +1776,7 @@ impl<'a> CodexPass<'a> {
             handled: HashMap::new(),
             outranked: false,
             rebound_before_read: false,
+            rebound: HashSet::new(),
         }
     }
 
@@ -1867,9 +1869,10 @@ fn outranks(collector: &Collector, chosen: &Path, late: &Path, length: &dyn Fn(&
 
 fn saved_copy_unwalked(collector: &Collector, filekey: &str, members: &[PathBuf]) -> bool {
     collector.prior_print("codex", filekey).is_some_and(|print| {
-        !members
-            .iter()
-            .any(|path| print.path_key_eq(&util::filekey("codex", path)))
+        !print.session_rebound()
+            && !members
+                .iter()
+                .any(|path| print.path_key_eq(&util::filekey("codex", path)))
     })
 }
 
@@ -1912,7 +1915,13 @@ fn group_codex_paths(
         match peek(path) {
             codex::SessionPeek::Found(id) => {
                 peeked = true;
-                pass.add_member(collector, codex::file_key_for(&id), path, length);
+                let key = codex::file_key_for(&id);
+                if let Some(owner) = collector.saved_path_owner("codex", path)
+                    && owner != key
+                {
+                    pass.rebound.insert(owner);
+                }
+                pass.add_member(collector, key, path, length);
             }
             codex::SessionPeek::NoHeader => {
                 if gone(path) {
@@ -2051,6 +2060,9 @@ fn scan_codex_groups_with(
     if pass.outranked || pass.rebound_before_read {
         collector.truncated = true;
         return true;
+    }
+    if !collector.search_limits.contains_key("codex") {
+        collector.keep_rebound_codex_sessions(&pass.rebound);
     }
     false
 }
@@ -3518,7 +3530,8 @@ mod tests {
         );
         assert_eq!(
             r76_stored(&server),
-            std::collections::BTreeMap::from([(r76_key(2), 200)])
+            std::collections::BTreeMap::from([(r76_key(1), 100), (r76_key(2), 200)]),
+            "the old session stays counted once beside the restored one"
         );
         r76_quiet(&home, &mut server, None, 30.0, 0, 0);
     }
@@ -3589,7 +3602,8 @@ mod tests {
         assert_eq!(restore.peeks, 1, "a restored archive is peeked again");
         assert_eq!(
             r76_stored(&server),
-            std::collections::BTreeMap::from([(r76_key(2), 200)])
+            std::collections::BTreeMap::from([(r76_key(1), 100), (r76_key(2), 200)]),
+            "the old session stays counted once beside the restored one"
         );
         r76_quiet(&home, &mut server, None, 30.0, 0, 0);
     }
@@ -3609,14 +3623,15 @@ mod tests {
         );
         assert_eq!(
             r76_stored(&server),
-            std::collections::BTreeMap::from([(r76_key(2), 200)])
+            std::collections::BTreeMap::from([(r76_key(1), 100), (r76_key(2), 200)]),
+            "the old session stays counted once beside the restored one"
         );
         let after = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
         assert!(!after.cut);
         assert_eq!(
             r76_stored(&server),
-            std::collections::BTreeMap::from([(r76_key(2), 200)]),
-            "a quiet pass keeps one row for the session"
+            std::collections::BTreeMap::from([(r76_key(1), 100), (r76_key(2), 200)]),
+            "a quiet pass keeps one row for each session"
         );
     }
 
@@ -3658,7 +3673,8 @@ mod tests {
         }
         assert_eq!(
             r76_stored(&server),
-            std::collections::BTreeMap::from([(r76_key(2), 200), (r76_key(3), 300)])
+            std::collections::BTreeMap::from([(r76_key(1), 100), (r76_key(2), 200), (r76_key(3), 300)]),
+            "the session the rollout held before the restore stays counted once"
         );
     }
 

@@ -1149,6 +1149,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.unread_usage() == (print.unread_usage == Some(true))
         && prior.estimated_clock() == (print.estimated_clock == Some(true))
         && prior.optional_root() == (print.optional_root == Some(true))
+        && prior.session_rebound() == print.session_rebound
         && prior.omp_oversized_checked() == print.omp_oversized_checked
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
@@ -2977,7 +2978,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         let optional_limited = found.as_ref().is_some_and(|f| f.optional_limited);
         if let Some(fresh) = collector.fresh.get(kind) {
             for (filekey, print) in fresh {
-                if let Some(prior) = collector.prior_print(kind, filekey)
+                if !print.session_rebound
+                    && let Some(prior) = collector.prior_print(kind, filekey)
                     && let Some(from) = prior.read_through()
                     && same_aggregate_file(prior, print)
                     && let Ok(cursor) = serde_json::from_value::<AggregateCursor>(prior.read_state_json())
@@ -5400,6 +5402,46 @@ mod r77_wincodex_tests {
             "an over-cap reply rebuilds each confirmed print once"
         );
         assert_eq!(under_rebuilds, 0, "a reply under the cap rebuilds no saved print");
+    }
+
+    #[test]
+    fn r77_codexscan_a_kept_session_print_confirms_compactly_once_saved() {
+        let mut inventory = Inventory::quiet(60, 0);
+        let key = hex("file", 0);
+        let live = serde_json::to_value(inventory.fresh_mut(&key).clone()).expect("live print");
+        let kept = inventory.fresh_mut(&key);
+        kept.path_key = None;
+        kept.change_stamp = None;
+        kept.append_state = None;
+        kept.session_rebound = true;
+        let marked = serde_json::to_value(kept.clone()).expect("kept print");
+        assert_eq!(marked["sessionRebound"], true);
+        for binding in ["pathKey", "changeStamp", "appendState"] {
+            assert!(
+                live.get(binding).is_some() && marked.get(binding).is_none(),
+                "{binding}"
+            );
+        }
+
+        let first = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
+        let over = inventory.answer(true).bounded_bytes(first.len() - 1);
+        let page: Value = serde_json::from_slice(&over).expect("page");
+        assert_eq!(
+            page["kinds"]["codex"]["fingerprints"][&key], marked,
+            "the pass that first keeps a session sends its print in full"
+        );
+
+        inventory.prior.insert(key.clone(), marked.clone());
+        let saved = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
+        let whole: Value = serde_json::from_slice(&saved).expect("whole");
+        assert_eq!(whole["kinds"]["codex"]["fingerprints"][&key], marked);
+        let over = inventory.answer(true).bounded_bytes(saved.len() - 1);
+        let page: Value = serde_json::from_slice(&over).expect("page");
+        assert_eq!(
+            page["kinds"]["codex"]["fingerprints"][&key],
+            compact_confirm(),
+            "a kept session that is already saved confirms compactly over the cap"
+        );
     }
 
     #[test]

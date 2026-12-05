@@ -360,6 +360,7 @@ pub struct Print {
     pub settled_checked_slot: Option<u64>,
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
+    pub session_rebound: bool,
     pub msg_ids: Option<Value>,
     pub msg_copies: Option<bool>,
     pub msg_future_after: Option<i64>,
@@ -444,6 +445,7 @@ impl Print {
             settled_checked_slot: None,
             append_state: None,
             optional_root: None,
+            session_rebound: false,
             msg_ids: None,
             msg_copies: None,
             msg_future_after: None,
@@ -570,6 +572,9 @@ impl Print {
         }
         if let Some(optional) = self.optional_root {
             map.insert("optionalRoot".into(), Value::from(optional));
+        }
+        if self.session_rebound {
+            map.insert("sessionRebound".into(), Value::Bool(true));
         }
         if let Some(unread) = self.unread_usage {
             map.insert("unreadUsage".into(), Value::from(unread));
@@ -726,6 +731,9 @@ impl serde::Serialize for Print {
         }
         if let Some(optional) = self.optional_root {
             map.serialize_entry("optionalRoot", &optional)?;
+        }
+        if self.session_rebound {
+            map.serialize_entry("sessionRebound", &true)?;
         }
         if let Some(unread) = self.unread_usage {
             map.serialize_entry("unreadUsage", &unread)?;

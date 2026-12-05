@@ -52,6 +52,7 @@ const FLAG_HAS_READ_THROUGH_KEY: u32 = 1 << 21;
 const FLAG_KEY_OTHER: u32 = 1 << 22;
 const FLAG_FILE_DEV_RARE: u32 = 1 << 23;
 const FLAG_SETTLED_SLOT_RARE: u32 = 1 << 24;
+const FLAG_SESSION_REBOUND: u32 = 1 << 25;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CompactHash {
@@ -1205,6 +1206,10 @@ impl PriorPrint {
         self.flags & FLAG_OPTIONAL_ROOT != 0
     }
 
+    pub fn session_rebound(&self) -> bool {
+        self.flags & FLAG_SESSION_REBOUND != 0
+    }
+
     pub fn wal_unread(&self) -> bool {
         self.flags & FLAG_WAL_UNREAD != 0
     }
@@ -1470,6 +1475,9 @@ impl PriorPrint {
         if self.flags & FLAG_HAS_OPTIONAL_ROOT != 0 {
             map.insert("optionalRoot".into(), Value::from(self.optional_root()));
         }
+        if self.session_rebound() {
+            map.insert("sessionRebound".into(), Value::Bool(true));
+        }
         if self.flags & FLAG_HAS_UNREAD_USAGE != 0 {
             map.insert("unreadUsage".into(), Value::from(self.unread_usage()));
         }
@@ -1692,6 +1700,13 @@ impl PriorPrint {
                     } else {
                         self.flags &= !FLAG_ESTIMATED_CLOCK;
                     }
+                }
+            }
+            "sessionRebound" => {
+                if v.as_bool() == Some(true) {
+                    self.flags |= FLAG_SESSION_REBOUND;
+                } else {
+                    self.flags &= !FLAG_SESSION_REBOUND;
                 }
             }
             "optionalRoot" => {
@@ -2130,6 +2145,13 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                                 } else {
                                     print.flags &= !FLAG_ESTIMATED_CLOCK;
                                 }
+                            }
+                        }
+                        "sessionRebound" => {
+                            if map.next_value::<LenientBool>()?.0 == Some(true) {
+                                print.flags |= FLAG_SESSION_REBOUND;
+                            } else {
+                                print.flags &= !FLAG_SESSION_REBOUND;
                             }
                         }
                         "optionalRoot" => {
