@@ -511,6 +511,8 @@ pub struct UsageReading {
     pub optional_extras: Option<Value>,
     /// The allowlisted Claude reset-ineligibility reason, when reported.
     pub reset_ineligible_reason: Option<String>,
+    /// Whether the reading came from an OMP-held Cursor login.
+    pub omp_cursor_login: bool,
 }
 
 impl UsageReading {
@@ -534,6 +536,9 @@ impl UsageReading {
         }
         if let Some(reason) = &self.reset_ineligible_reason {
             out.insert("resetIneligibleReason".into(), json!(reason));
+        }
+        if self.omp_cursor_login {
+            out.insert("loginLocation".into(), json!("omp"));
         }
         Value::Object(out)
     }
@@ -633,6 +638,9 @@ pub fn parse_reading(value: &Value, now: f64) -> Option<UsageReading> {
         optional_extras_context: None,
         optional_extras: None,
         reset_ineligible_reason: None,
+        omp_cursor_login: obj
+            .get("loginLocation")
+            .is_some_and(|location| location == "omp"),
     };
     if let Some(ctx) = obj.get("optionalExtrasContext").and_then(Value::as_str)
         && hex_digest(ctx)

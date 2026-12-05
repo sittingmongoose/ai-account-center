@@ -890,6 +890,94 @@ mod table_tests {
     }
 
     #[test]
+    fn omp_cursor_inventory_keeps_its_location_when_grok_supplies_the_session() {
+        struct CursorFixture;
+
+        impl Adapter for CursorFixture {
+            fn inventory(&mut self, context: &Context) -> Result<Value, ()> {
+                let env = BTreeMap::new();
+                let env = crate::failover_additional::AdditionalEnv {
+                    env_vars: Some(&env),
+                    now_secs: Some(1_794_067_200.0),
+                    ..Default::default()
+                };
+                Ok(crate::failover_additional::inventory_with(
+                    &context.provider,
+                    &context.home,
+                    context.platform,
+                    Some(&context.ccs),
+                    &env,
+                )
+                .into_inventory_value())
+            }
+
+            async fn collect(&mut self, _: &Value, _: &Context) -> Value {
+                panic!("inventory must never collect usage")
+            }
+        }
+
+        let home = tempfile::tempdir().expect("synthetic home");
+        let home = home.path().canonicalize().expect("canonical home");
+        let omp = home.join(".omp/agent");
+        let grok = home.join(".grok");
+        fs::create_dir_all(&omp).expect("OMP directory");
+        fs::create_dir_all(&grok).expect("Grok directory");
+        let now = 1_794_067_200_i64;
+        let token = |expiry, tag| {
+            let claims = json!({
+                "sub": "fixture-subject",
+                "iss": "https://issuer.example.invalid",
+                "exp": expiry,
+            });
+            let encoded =
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+            format!("fixture.{encoded}.{tag}")
+        };
+        let omp_token = token(now - 3600, "fixture-omp");
+        let grok_token = token(now + 3600, "fixture-grok");
+        let row = json!({
+            "access": omp_token,
+            "expires": (now - 3600) * 1000,
+            "email": "fixture@example.invalid",
+        });
+        let db = rusqlite::Connection::open(omp.join("agent.db")).expect("OMP database");
+        db.execute_batch("CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, provider TEXT, credential_type TEXT, data TEXT, disabled_cause TEXT)")
+            .expect("OMP schema");
+        db.execute(
+            "INSERT INTO auth_credentials VALUES (1, 'cursor', 'oauth', ?1, NULL)",
+            [row.to_string()],
+        )
+        .expect("OMP login");
+        drop(db);
+
+        let inventory = || {
+            run_with_adapter(
+                &json!({
+                    "version":1, "action":"inventory", "provider":"cursor",
+                    "homeDir":home, "ccsDir":home.join(".ccs"),
+                }),
+                CursorFixture,
+            )
+        };
+        let before = inventory();
+        assert_eq!(before["loginInventory"][0]["location"], "omp");
+        let auth = json!({"cursor::session":{"key":grok_token}}).to_string();
+        fs::write(grok.join("auth.json"), auth).expect("synthetic Grok login");
+        let after = inventory();
+        let first = &before["candidates"][0];
+        let current = &after["candidates"][0];
+        assert_eq!(first["identity"], current["identity"]);
+        assert_eq!(first["locator"], current["locator"]);
+        assert_ne!(first["revision"], current["revision"]);
+        assert!(!after.to_string().contains("fixture-grok"));
+        assert_eq!(after["loginInventory"][0]["location"], "omp");
+        assert!(
+            before["loginInventory"] == after["loginInventory"],
+            "the published login inventory stays the same"
+        );
+    }
+
+    #[test]
     fn synthetic_failover_row_declines_instead_of_reading_opencode_go() {
         if !cfg!(target_os = "linux") {
             return;

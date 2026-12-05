@@ -2013,6 +2013,11 @@ impl FailoverCoordinator {
         result["windows"] = Value::Array(reading.windows.clone());
         result.as_object_mut().map(|m| m.remove("antigravityPlan"));
         result["status"] = json!(if stale { "cached" } else { "ok" });
+        if target.provider == "cursor" && reading.omp_cursor_login {
+            result["loginLocation"] = json!("omp");
+        } else if let Some(account) = result.as_object_mut() {
+            account.remove("loginLocation");
+        }
         result["source"] = json!(format!(
             "Verified {}quota on {}{}",
             if native_muse_peer {
@@ -2207,6 +2212,7 @@ impl FailoverCoordinator {
             optional_extras_context: None,
             optional_extras: None,
             reset_ineligible_reason: None,
+            omp_cursor_login: false,
         };
         let projected = contract::project_claude_extras(&reading, self.now());
         account["windows"] = Value::Array(projected.windows);
@@ -2422,6 +2428,41 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn cursor_usage_keeps_the_omp_location_after_reloading_the_reading() {
+        let dir = tempfile::tempdir().expect("account root");
+        let mut target = peek_target(dir.path().to_owned());
+        target.account_id = "cursor:fixture".into();
+        target.provider = "cursor".into();
+        target.primary_sources[0].selector = "discover".into();
+        let owners = collection_owners();
+        let writer = FailoverCoordinator::new(Arc::new(NoReads), owners.clone());
+        let candidate = parse_candidate(&json!({
+            "locator":"1".repeat(64), "selectors":["discover"], "revision":"2".repeat(64),
+            "identity":{"kind":"cursor-subject","key":"a".repeat(64)}
+        }))
+        .expect("Cursor candidate");
+        let template = json!({
+            "id":target.account_id, "provider":"cursor", "platform":"ubuntu", "loginLocation":"omp",
+        });
+        for (location, expected) in [(json!("omp"), json!("omp")), (Value::Null, Value::Null)] {
+            let mut state = saved_state();
+            state.identity = Some(candidate.identity.clone());
+            let saved = state.saved.as_mut().expect("saved reading");
+            saved.candidate = candidate.clone();
+            let mut sample = saved.reading.value();
+            sample["loginLocation"] = location;
+            saved.reading = parse_reading(&sample, writer.now()).expect("Cursor sample");
+            writer.persist(&target, &mut state);
+
+            let reader = FailoverCoordinator::new(Arc::new(NoReads), owners.clone());
+            let row = reader.peek(&target, &template);
+            assert_eq!(row["loginLocation"], expected);
+            assert_eq!(row["windows"][0]["usedPercent"], 16.0);
+            assert_eq!(row["source"], "Verified quota on Ubuntu");
+        }
     }
 
     #[tokio::test]

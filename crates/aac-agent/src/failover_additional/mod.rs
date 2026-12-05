@@ -415,6 +415,9 @@ fn build_candidate(
     if provider_id == ProviderId::Muse {
         out["_muse_context"] = muse_ctx.unwrap_or(Value::Null);
     }
+    if provider_id == ProviderId::Cursor && locator.starts_with("omp:") {
+        out["_loginLocation"] = json!("omp");
+    }
     Some(out)
 }
 
@@ -1217,6 +1220,9 @@ pub async fn collect_with(
         .and_then(Value::as_str)
         .unwrap_or("Local credential store");
     result["source"] = json!(format!("{source} on {host_label}"));
+    if provider_id == ProviderId::Cursor && candidate["_loginLocation"] == "omp" {
+        result["loginLocation"] = json!("omp");
+    }
 
     let owned_client;
     let client: &dyn PlanTransport = if let Some(c) = env.plan_transport {

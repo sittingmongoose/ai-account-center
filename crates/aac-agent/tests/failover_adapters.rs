@@ -2788,7 +2788,7 @@ fn cursor_jwt(subject: &str, issuer: Option<&str>, expires: f64, suffix: &str) -
     )
 }
 
-async fn status_cookie(home: &Path, env_map: &BTreeMap<String, String>) -> (Value, String) {
+async fn status_cookie(home: &Path, env_map: &BTreeMap<String, String>) -> (Value, String, Value) {
     let ccs = home.join("scope");
     let env = AdditionalEnv {
         env_vars: Some(env_map),
@@ -2830,7 +2830,8 @@ async fn status_cookie(home: &Path, env_map: &BTreeMap<String, String>) -> (Valu
         .map(|(_, value)| value.clone())
         .collect();
     assert!(!cookies.is_empty(), "the collector called Cursor: {result}");
-    (candidate, cookies.join("\n"))
+    assert!(result["failureCode"].is_null(), "the usage read succeeds");
+    (candidate, cookies.join("\n"), result["sample"].clone())
 }
 
 #[tokio::test]
@@ -2849,7 +2850,7 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
         ".config/Cursor/auth.json",
         json!({"accessToken": expired}).to_string().as_bytes(),
     );
-    let (alone, alone_cookie) = status_cookie(&home, &env_map).await;
+    let (alone, alone_cookie, _) = status_cookie(&home, &env_map).await;
     assert!(alone_cookie.contains("expired_cursor"));
 
     let grok = |token: &str| {
@@ -2868,13 +2869,14 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
         ))
         .as_bytes(),
     );
-    let (matched, matched_cookie) = status_cookie(&home, &env_map).await;
+    let (matched, matched_cookie, sample) = status_cookie(&home, &env_map).await;
     assert!(
         matched_cookie.contains("grok_same") && !matched_cookie.contains("expired_cursor"),
         "the matching Grok Build session stands in for the expired Cursor one"
     );
     assert_eq!(matched["identity"], alone["identity"], "the same account");
     assert_eq!(matched["_credential"]["source"], "Grok Build");
+    assert!(sample.get("loginLocation").is_none());
 
     for (name, body) in [
         (
@@ -2911,7 +2913,7 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
         ("unreadable", "not json".to_owned()),
     ] {
         write_private(&home, ".grok/auth.json", body.as_bytes());
-        let (candidate, cookie) = status_cookie(&home, &env_map).await;
+        let (candidate, cookie, _) = status_cookie(&home, &env_map).await;
         assert!(
             cookie.contains("expired_cursor") && !cookie.contains("grok_other"),
             "{name}: the profile keeps its own Cursor sign-in"
@@ -2924,7 +2926,7 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
     }
     fs::remove_file(home.join(".grok/auth.json")).unwrap();
     fs::create_dir_all(home.join(".grok/auth.json")).unwrap();
-    let (_, cookie) = status_cookie(&home, &env_map).await;
+    let (_, cookie, _) = status_cookie(&home, &env_map).await;
     assert!(
         cookie.contains("expired_cursor"),
         "a folder in its place is skipped"
@@ -2945,7 +2947,7 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
     let row = json!({"access": expired, "refresh": "synthetic", "expires": (GROK_NOW - 3600.0) * 1000.0, "email": "one@example.test"})
         .to_string();
     write_omp_db(&home, &[(1, "cursor", "oauth", Some(&row), None)]);
-    let (alone, alone_cookie) = status_cookie(&home, &env_map).await;
+    let (alone, alone_cookie, alone_sample) = status_cookie(&home, &env_map).await;
     assert!(alone_cookie.contains("expired_omp"));
     assert_eq!(alone["_credential"]["source"], "OMP");
 
@@ -2965,13 +2967,20 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
         ))
         .as_bytes(),
     );
-    let (matched, matched_cookie) = status_cookie(&home, &env_map).await;
+    let (matched, matched_cookie, matched_sample) = status_cookie(&home, &env_map).await;
     assert!(
         matched_cookie.contains("grok_same") && !matched_cookie.contains("expired_omp"),
         "the matching Grok Build session stands in for the expired OMP one"
     );
     assert_eq!(matched["identity"], alone["identity"], "the same account");
     assert_eq!(matched["_credential"]["source"], "Grok Build");
+    assert_eq!(alone_sample["loginLocation"], "omp");
+    assert_eq!(matched_sample["loginLocation"], "omp");
+    assert_eq!(matched_sample["source"], "Grok Build on Ubuntu");
+    assert_eq!(matched_sample["status"], "ok");
+    assert_eq!(matched_sample["plan"], alone_sample["plan"]);
+    assert_eq!(matched_sample["windows"], alone_sample["windows"]);
+    assert!(!matched_sample["windows"].as_array().unwrap().is_empty());
 
     for (name, body) in [
         (
@@ -3004,7 +3013,7 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
         ("unreadable", "not json".to_owned()),
     ] {
         write_private(&home, ".grok/auth.json", body.as_bytes());
-        let (candidate, cookie) = status_cookie(&home, &env_map).await;
+        let (candidate, cookie, _) = status_cookie(&home, &env_map).await;
         assert!(
             cookie.contains("expired_omp") && !cookie.contains("grok_other"),
             "{name}: the account keeps its own OMP sign-in"

@@ -282,6 +282,9 @@ pub(super) fn sample(v: &Value, provider: &str, platform: &str, now: i64) -> Opt
         _ => return None,
     };
     let mut out = json!({"id":format!("native:{actual}:{platform}"),"provider":actual,"providerLabel":label,"label":label,"email":email(&v["email"]),"plan":text(&v["plan"],160),"platform":platform,"source":format!("{label} usage on {host}"),"status":v["status"],"message":null,"sampledAt":sampled,"fetchedAt":fetched,"isActive":false,"windows":windows,"capabilities":{"codexProfile":null,"claudeProfileId":null,"claudePlatforms":[]}});
+    if provider == "cursor" && v["loginLocation"] == "omp" {
+        out["loginLocation"] = json!("omp");
+    }
     if provider == "claude" {
         if !v["planClass"].is_null() {
             let class = text(&v["planClass"], 160)?;
@@ -519,7 +522,7 @@ fn login_presence(public: &Value, private: &Value, provider: &str, now: i64) -> 
         "antigravity" => "saved-copy",
         "muse" if storage == Some("OMP") => "omp",
         "muse" => "muse",
-        "cursor" if storage == Some("OMP") => "omp",
+        "cursor" if private["_loginLocation"] == "omp" => "omp",
         "cursor" => "cursor",
         _ => return None,
     };
@@ -543,7 +546,7 @@ fn login_presence_uses_fixed_locations_and_the_recorded_change_date() {
     );
     let omp = login_presence(
         &public,
-        &json!({"_credential":{"source":"OMP"}}),
+        &json!({"_loginLocation":"omp","_credential":{"source":"Grok Build"}}),
         "cursor",
         1_796_236_800_000,
     )

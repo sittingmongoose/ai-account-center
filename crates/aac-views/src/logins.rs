@@ -554,8 +554,11 @@ fn delivered_row(
 fn account_row(account: &Value) -> Option<LoginRow> {
     let provider = name(account.get("provider"))?.to_ascii_lowercase();
     let source = account.get("source").and_then(Value::as_str).unwrap_or("");
+    let omp_cursor = provider == "cursor" && account["loginLocation"] == "omp";
     let (kind, kind_label, tool, renewer) = if source == "Cursor API key" {
         ("static", "API key", "API key", "You, by hand")
+    } else if omp_cursor {
+        ("tool", "Tool sign-in", "OMP · Cursor", "OMP itself")
     } else {
         provider_facts(&provider)
     };
@@ -576,7 +579,11 @@ fn account_row(account: &Value) -> Option<LoginRow> {
     };
     let status = account.get("status").and_then(Value::as_str).unwrap_or("");
     let (health, health_text) = status_health(status);
-    let location = account_location(&provider, source, host.as_deref());
+    let location = if omp_cursor && kind == "tool" {
+        "OMP settings"
+    } else {
+        account_location(&provider, source, host.as_deref())
+    };
     let id_part = text(account.get("id"), 128).unwrap_or_else(|| account_text.clone());
     Some(LoginRow {
         id: format!("{provider}:{}:{id_part}", host.as_deref().unwrap_or("-")),
@@ -842,6 +849,27 @@ mod tests {
         let complete = compose(&accounts, None, &[], &[], &empty_inventory(), NOW);
         assert_eq!(complete.rows.len(), 1);
         assert_eq!(complete.rows[0].health_text, "Sign in again");
+    }
+
+    #[test]
+    fn cursor_usage_fallback_uses_the_omp_location_with_a_grok_source() {
+        let account = json!({
+            "id":"cursor:fixture", "provider":"cursor", "host":"ubuntu",
+            "source":"Grok Build on Ubuntu", "loginLocation":"omp", "status":"ok",
+        });
+        let row = account_row(&account).expect("Cursor login");
+        assert_eq!(row.location, "OMP settings");
+        assert_eq!(row.tool, "OMP · Cursor");
+        assert_eq!(row.renewer, "OMP itself");
+
+        let mut desktop = account;
+        desktop
+            .as_object_mut()
+            .expect("account")
+            .remove("loginLocation");
+        let row = account_row(&desktop).expect("Cursor desktop login");
+        assert_eq!(row.location, "Cursor app");
+        assert_eq!(row.renewer, "Cursor itself");
     }
 
     #[test]
