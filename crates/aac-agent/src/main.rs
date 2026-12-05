@@ -3,8 +3,15 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::io::Write;
-use tokio::io::BufReader;
+use std::{
+    io::{self, Read, Write},
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
+use tokio::{
+    io::{AsyncRead, BufReader, ReadBuf},
+    sync::mpsc,
+};
 
 fn main() {
     aac_agent::allocator::tune_mimalloc();
@@ -13,7 +20,7 @@ fn main() {
         match serde_json::to_vec(&aac_agent::handshake()) {
             Ok(mut bytes) => {
                 bytes.push(b'\n');
-                let mut output = std::io::stdout().lock();
+                let mut output = io::stdout().lock();
                 if output.write_all(&bytes).is_ok() && output.flush().is_ok() {
                     0
                 } else {
@@ -46,9 +53,12 @@ fn main() {
         aac_agent::terminal_child(&args[1..])
     } else if args.is_empty() {
         block_on(async {
-            aac_agent::run(BufReader::new(tokio::io::stdin()), tokio::io::stdout())
-                .await
-                .unwrap_or(1)
+            aac_agent::run(
+                BufReader::new(InputOffTheRuntime::start(io::stdin())),
+                tokio::io::stdout(),
+            )
+            .await
+            .unwrap_or(1)
         })
     } else {
         2
@@ -72,5 +82,99 @@ fn block_on(future: impl std::future::Future<Output = i32>) -> i32 {
             code
         }
         Err(_) => 1,
+    }
+}
+
+struct InputOffTheRuntime {
+    chunks: mpsc::Receiver<io::Result<Vec<u8>>>,
+    chunk: Vec<u8>,
+    taken: usize,
+}
+
+impl InputOffTheRuntime {
+    fn start(mut source: impl Read + Send + 'static) -> Self {
+        let (sender, chunks) = mpsc::channel(1);
+        std::thread::spawn(move || {
+            let mut buffer = [0; 8192];
+            loop {
+                let chunk = match source.read(&mut buffer) {
+                    Ok(0) => return,
+                    Ok(count) => Ok(buffer[..count].to_vec()),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => Err(error),
+                };
+                let failed = chunk.is_err();
+                if sender.blocking_send(chunk).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Self {
+            chunks,
+            chunk: Vec::new(),
+            taken: 0,
+        }
+    }
+}
+
+impl AsyncRead for InputOffTheRuntime {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let input = self.get_mut();
+        if input.taken == input.chunk.len() {
+            match ready!(input.chunks.poll_recv(context)) {
+                None => return Poll::Ready(Ok(())),
+                Some(Err(error)) => return Poll::Ready(Err(error)),
+                Some(Ok(chunk)) => {
+                    input.chunk = chunk;
+                    input.taken = 0;
+                }
+            }
+        }
+        let rest = &input.chunk[input.taken..];
+        let count = rest.len().min(buffer.remaining());
+        buffer.put_slice(&rest[..count]);
+        input.taken += count;
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn input_arrives_whole_and_in_order_through_a_small_reader() -> io::Result<()> {
+        let sent: Vec<u8> = (0..20_000u32).map(|n| (n % 251) as u8).collect();
+        let mut input = InputOffTheRuntime::start(io::Cursor::new(sent.clone()));
+        let mut received = Vec::new();
+        let mut piece = [0; 7];
+        loop {
+            let count = input.read(&mut piece).await?;
+            if count == 0 {
+                break;
+            }
+            received.extend_from_slice(&piece[..count]);
+        }
+        assert_eq!(received, sent);
+        assert_eq!(input.read(&mut piece).await?, 0, "the end stays the end");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_reaches_the_reader_as_its_own_error() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let mut input = InputOffTheRuntime::start(Broken);
+        let failure = input.read(&mut [0; 4]).await.expect_err("a broken source");
+        assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
     }
 }
