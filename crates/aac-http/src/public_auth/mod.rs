@@ -2131,12 +2131,30 @@ mod tests {
         assert!(old_dashboard.wait().unwrap().success());
         let live = std::os::unix::process::parent_id();
         const A_WEEK_OF_BOOT_MINUTES: u64 = 7 * 24 * 60;
-        for (pid, hostname, boot_minute, quiet_for, can_reclaim) in [
-            (live, host.as_str(), boot, 600, false),
-            (dead, "another-host.invalid", boot, 46, true),
-            (dead, host.as_str(), boot + A_WEEK_OF_BOOT_MINUTES, 0, false),
-            (dead, host.as_str(), boot, 0, true),
-            (live, host.as_str(), boot - A_WEEK_OF_BOOT_MINUTES, 0, true),
+        const ANOTHER_BOOT: &str = "a714dda9-c228-4620-9ae3-f46bd28e4546";
+        for (pid, hostname, boot_minute, boot_id, quiet_for, can_reclaim) in [
+            (live, host.as_str(), boot, None, 600, false),
+            (dead, "another-host.invalid", boot, None, 46, true),
+            (
+                dead,
+                host.as_str(),
+                boot + A_WEEK_OF_BOOT_MINUTES,
+                None,
+                0,
+                false,
+            ),
+            (dead, host.as_str(), boot, None, 0, true),
+            (
+                live,
+                host.as_str(),
+                boot - A_WEEK_OF_BOOT_MINUTES,
+                None,
+                0,
+                true,
+            ),
+            (live, host.as_str(), boot + 3, Some(ANOTHER_BOOT), 0, false),
+            (dead, host.as_str(), boot + 3, Some(ANOTHER_BOOT), 0, false),
+            (live, host.as_str(), boot - 3, Some(ANOTHER_BOOT), 0, true),
         ] {
             let mut owner = std::fs::OpenOptions::new()
                 .write(true)
@@ -2145,7 +2163,11 @@ mod tests {
                 .mode(0o600)
                 .open(&marker)
                 .unwrap();
-            let claim = json!({"pid": pid, "host": hostname, "boot": boot_minute}).to_string();
+            let mut claim = json!({"pid": pid, "host": hostname, "boot": boot_minute});
+            if let Some(boot_id) = boot_id {
+                claim["bootId"] = json!(boot_id);
+            }
+            let claim = claim.to_string();
             owner.write_all(claim.as_bytes()).unwrap();
             owner
                 .set_modified(std::time::SystemTime::now() - Duration::from_secs(quiet_for))

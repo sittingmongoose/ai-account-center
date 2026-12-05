@@ -323,12 +323,14 @@ impl SessionOwner {
             .as_ref()
             .and_then(serde_json::Value::as_str)
             .and_then(process::normalize_boot_id);
-        let (same_boot, previous_boot) = match (saved_boot_id.as_deref(), boot_id) {
-            (Some(saved), Some(local)) => (saved == local, saved != local),
-            _ => (
+        let proven_same_boot = saved_boot_id.is_some() && saved_boot_id.as_deref() == boot_id;
+        let (same_boot, previous_boot) = if proven_same_boot {
+            (true, false)
+        } else {
+            (
                 owner.boot.abs_diff(*boot) <= 2,
                 owner.boot.saturating_add(2) < *boot,
-            ),
+            )
         };
         if previous_boot {
             return Verdict::Dead;
@@ -955,28 +957,86 @@ mod tests {
 
     const LOCAL_BOOT_ID: &str = "c3334dcc-144b-4d34-a2c6-e92d106355c4";
 
+    const OTHER_BOOT_ID: &str = "a714dda9-c228-4620-9ae3-f46bd28e4546";
+
     #[test]
-    fn a_previous_boot_uuid_proves_the_claim_dead_even_if_the_minute_matches() {
+    fn only_a_matching_boot_uuid_sets_the_boot_minute_aside() {
         let _source = boot_source();
         let root = fixture_root();
         let owner = SessionOwner::take_with(root.path(), BRIEF).expect("owner acquires the claim");
         let mut claim: serde_json::Value =
             serde_json::from_slice(&owner.claim.bytes).expect("published claim JSON");
-        let identity = (
-            claim["host"].as_str().expect("claim host").to_owned(),
-            claim["boot"].as_u64().expect("claim boot minute"),
-        );
-        for (saved, expected) in [
-            (LOCAL_BOOT_ID, Verdict::Held),
-            ("a714dda9-c228-4620-9ae3-f46bd28e4546", Verdict::Dead),
-            ("invalid", Verdict::Held),
+        let host = claim["host"].as_str().expect("claim host").to_owned();
+        let minute = claim["boot"].as_u64().expect("claim boot minute");
+        for (our_minute, saved, expected) in [
+            (minute + 3, LOCAL_BOOT_ID, Verdict::Held),
+            (minute + 3, OTHER_BOOT_ID, Verdict::Dead),
+            (minute + 3, "invalid", Verdict::Dead),
+            (minute, OTHER_BOOT_ID, Verdict::Held),
+            (minute - 3, LOCAL_BOOT_ID, Verdict::Held),
+            (minute - 3, OTHER_BOOT_ID, Verdict::Held),
+            (minute - 3, "invalid", Verdict::Held),
         ] {
             claim["bootId"] = json!(saved);
             let bytes = serde_json::to_vec(&claim).expect("claim JSON");
             assert_eq!(
-                SessionOwner::verdict(&bytes, &identity, Some(LOCAL_BOOT_ID)),
-                expected
+                SessionOwner::verdict(&bytes, &(host.clone(), our_minute), Some(LOCAL_BOOT_ID)),
+                expected,
+                "saved {saved} judged from minute {our_minute} against {minute}"
             );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_live_owner_on_another_boot_with_our_hostname_and_a_newer_minute_is_held() {
+        let _source = boot_source();
+        let _restore = RestoreSource;
+        process::set_test_boot_source(Some(fixed_boot));
+        let local = process::boot_id().expect("this host reports a boot UUID");
+        let other_boot = if local == OTHER_BOOT_ID {
+            LOCAL_BOOT_ID
+        } else {
+            OTHER_BOOT_ID
+        };
+        let mut ended = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("a process that ends");
+        let absent_here = ended.id();
+        assert!(ended.wait().expect("the process ended").success());
+        let live_here = std::os::unix::process::parent_id();
+        for pid in [absent_here, live_here] {
+            let root = fixture_root();
+            let marker = root.path().join(SESSION_OWNER);
+            let held = serde_json::to_vec(&json!({
+                "pid": pid,
+                "host": "owner-boot-test",
+                "boot": 1005,
+                "bootId": other_boot,
+                "writer": "rust",
+                "token": "twin-host",
+            }))
+            .expect("claim json");
+            let mut file = fs::OpenOptions::new();
+            file.write(true).create_new(true);
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                file.mode(0o600);
+            }
+            file.open(&marker)
+                .and_then(|mut file| file.write_all(&held))
+                .expect("twin host claim written");
+            beat(&marker, SystemTime::now());
+            assert_eq!(
+                SessionOwner::take_with(root.path(), BRIEF)
+                    .err()
+                    .map(|error| error.cause),
+                Some(Cause::Busy),
+                "pid {} on the twin host",
+                if pid == live_here { "running" } else { "ended" }
+            );
+            assert_eq!(fs::read(&marker).expect("claim bytes"), held);
         }
     }
 
@@ -1033,6 +1093,17 @@ mod tests {
                 SessionOwner::verdict(&claim, &identity, Some(LOCAL_BOOT_ID)),
                 fallback
             );
+            let mut other_boot: serde_json::Value =
+                serde_json::from_slice(&claim).expect("claim json");
+            other_boot["bootId"] = json!(OTHER_BOOT_ID);
+            let other_boot = serde_json::to_vec(&other_boot).expect("claim json");
+            for local in [None, Some(LOCAL_BOOT_ID)] {
+                assert_eq!(
+                    SessionOwner::verdict(&other_boot, &identity, local),
+                    fallback,
+                    "a different boot UUID keeps the minute rule"
+                );
+            }
             fallback
         };
         for (pid, claim_boot, our_boot, verdict) in [
