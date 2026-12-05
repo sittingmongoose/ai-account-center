@@ -207,6 +207,7 @@ impl Index {
             .cloned()
             .collect();
         for path in changed {
+            self.listings.remove(&path);
             let depth = path.strip_prefix(home).map_or(0, |p| p.components().count());
             self.pending.retain(|frame| frame.path != path);
             self.pending.push(Frame {
