@@ -2304,6 +2304,9 @@ impl ScanAnswer {
                 last_key = repacked.3;
             }
         }
+        if kept_rows.is_empty() && kept_srows.is_empty() && self.omit_compact_confirmations(active_idx) {
+            (kept_rows, kept_srows, kept_sessions, last_key) = pack(encode(&self).len());
+        }
 
         if kept_rows.is_empty() && kept_srows.is_empty() {
             return self.capped_pending_page(cap, current.clone());
