@@ -243,10 +243,9 @@ fn fingerprint(pid: i32, _: bool) -> Option<Fingerprint> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintError> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
-        Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, GetLastError,
-        },
+        Foundation::FILETIME,
         System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     };
     if aac_files::process::is_dead(pid as u32) {
@@ -254,17 +253,25 @@ fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintErro
     }
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
     if process.is_null() {
-        return Err(match unsafe { GetLastError() } {
-            ERROR_ACCESS_DENIED | ERROR_INVALID_PARAMETER => FingerprintError::NotWriter,
-            _ => FingerprintError::Unproved,
-        });
+        return Err(windows_open_error());
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    if pid as u32 != std::process::id() && !windows_same_user(process.as_raw_handle())? {
+        return Err(FingerprintError::NotWriter);
     }
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
-    let ok = unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
-    unsafe { CloseHandle(process) };
+    let ok = unsafe {
+        GetProcessTimes(
+            process.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
     if ok == 0 {
         return Err(FingerprintError::Unproved);
     }
@@ -278,6 +285,72 @@ fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintErro
         id: format!("windows:{ticks}"),
         started: UNIX_EPOCH.checked_add(Duration::new(seconds, nanos)),
     })
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_open_error() -> FingerprintError {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError,
+    };
+    match unsafe { GetLastError() } {
+        ERROR_ACCESS_DENIED | ERROR_INVALID_PARAMETER => FingerprintError::NotWriter,
+        _ => FingerprintError::Unproved,
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_same_user(
+    process: windows_sys::Win32::Foundation::HANDLE,
+) -> Result<bool, FingerprintError> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        Security::{
+            EqualSid, GetTokenInformation, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
+            TokenUser,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    const WORDS: usize =
+        (size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>());
+
+    fn token_user(
+        process: HANDLE,
+        buffer: &mut [usize; WORDS],
+    ) -> Result<&TOKEN_USER, FingerprintError> {
+        let mut token = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return Err(windows_open_error());
+        }
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut written = 0;
+        let read = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(buffer) as u32,
+                &mut written,
+            )
+        };
+        if read == 0 || (written as usize) < size_of::<TOKEN_USER>() {
+            return Err(FingerprintError::Unproved);
+        }
+        Ok(unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() })
+    }
+
+    let mut own_buffer = [0usize; WORDS];
+    let ours = token_user(unsafe { GetCurrentProcess() }, &mut own_buffer)
+        .map_err(|_| FingerprintError::Unproved)?;
+    let mut owner_buffer = [0usize; WORDS];
+    let owner = token_user(process, &mut owner_buffer)?;
+    if ours.User.Sid.is_null() || owner.User.Sid.is_null() {
+        return Err(FingerprintError::Unproved);
+    }
+    Ok(unsafe { EqualSid(ours.User.Sid, owner.User.Sid) } != 0)
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
