@@ -584,7 +584,10 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
             None if partial => "No complete read recorded.".to_owned(),
             None => "Never scanned.".to_owned(),
         };
-        let detail = text(r.get("detail"));
+        let detail = match text(r.get("cause")) {
+            "scanner_refused" => "",
+            _ => text(r.get("detail")),
+        };
         let why = if detail.is_empty() {
             String::new()
         } else {
@@ -660,7 +663,14 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                 "id": id,
                 "text": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "Read, partial" } else { "Can't read" },
                 "tone": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "cached" } else { "unavailable" },
-                "tip": format!("{why}{last}"),
+                "tip": if cause == "scanner_refused" {
+                    match t {
+                        Some(_) => last.trim_end_matches('.').to_owned(),
+                        None => String::new(),
+                    }
+                } else {
+                    format!("{why}{last}")
+                },
             }),
             _ if not_measured(r) => {
                 json!({ "id": id, "text": "Not measured", "tone": "quiet", "tip": format!("{}.", cap_first(detail)) })
@@ -689,6 +699,16 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                 && let Some(note) = skipped_scans_note(activity, host, tool, zone, style)?
             {
                 shown["tip"] = json!(format!("{} {note}", text(shown.get("tip"))).trim_start());
+            }
+            if *tool == "grok" {
+                shown["tip"] = json!(match found.copied().and_then(when) {
+                    Some(t) => format!(
+                        "Last full read {}",
+                        crate::analytics_view::time_txt(zone, style, t)
+                            .ok_or(js::Decline("locale"))?
+                    ),
+                    None => String::new(),
+                });
             }
             cells.push(shown);
         }

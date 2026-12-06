@@ -131,6 +131,10 @@ fn hour_epoch(hour: &str) -> Option<f64> {
 fn hour_text(ms: f64) -> R<String> {
     Ok(iso(ms)?[..13].replace('T', " ") + ":00")
 }
+/// The model label of spend a complete turn stamp covers but no single model owns: counted in
+/// totals, never listed as a model.
+pub const UNALLOCATED_COST_MODEL: &str = "aac-unallocated-cost";
+
 fn valid_model_name(value: Option<&Value>) -> Option<&str> {
     let name = value.and_then(Value::as_str)?;
     if name.encode_utf16().count() > 160 || name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
@@ -655,6 +659,7 @@ fn range_to_sources(
             hours.set(at_key.clone(), hour);
         }
         let hour = hours.get_mut(&at_key).ok_or(Decline::Shape)?;
+        let named = model != UNALLOCATED_COST_MODEL;
         let mut breakdown = Object::new();
         breakdown.insert("modelName".into(), json!(model));
         if !route.is_empty() {
@@ -678,7 +683,7 @@ fn range_to_sources(
             .get_mut("modelBreakdowns")
             .and_then(Value::as_array_mut)
             .ok_or(Decline::Shape)?;
-        let prior = breakdowns.iter_mut().find(|candidate| {
+        let prior = breakdowns.iter_mut().filter(|_| named).find(|candidate| {
             candidate.get("modelName").and_then(Value::as_str) == Some(model.as_str())
                 && candidate
                     .get("provider")
@@ -721,15 +726,17 @@ fn range_to_sources(
                     }
                 }
             }
-            None => breakdowns.push(Value::Object(breakdown)),
+            None if named => breakdowns.push(Value::Object(breakdown)),
+            None => {}
         }
         let models_used = hour
             .get_mut("modelsUsed")
             .and_then(Value::as_array_mut)
             .ok_or(Decline::Shape)?;
-        if !models_used
-            .iter()
-            .any(|used| used.as_str() == Some(model.as_str()))
+        if named
+            && !models_used
+                .iter()
+                .any(|used| used.as_str() == Some(model.as_str()))
         {
             models_used.push(json!(model));
         }
@@ -804,6 +811,9 @@ fn range_to_sources(
                 sums[index] += value;
             }
             sums[4] += cost;
+            if model == UNALLOCATED_COST_MODEL {
+                continue;
+            }
             if !used
                 .iter()
                 .any(|name| name.as_str() == Some(model.as_str()))
@@ -940,7 +950,6 @@ fn session_counts(range: &Value) -> R<HashMap<String, f64>> {
 fn scan_failure_text(cause: &str) -> &'static str {
     match cause {
         "agent_missing" => "agent missing",
-        "scanner_refused" => "this computer's usage scanner does not read this tool yet",
         "message_recovery" => "catching up on message history",
         "source_limit" => "some usage log sources exceeded the scan limit",
         "freshness_unverified" => {
@@ -1032,6 +1041,7 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
                     "usage is stale: newest measured data {measured}; newer activity {activity}; activity does not establish token counts or cost"
                 ))
             }
+            Some("scanner_refused") => None,
             Some(cause) => Some(scan_failure_text(cause).to_owned()),
             None if state == "unavailable" => Some("the last read failed".into()),
             None => None,
@@ -1046,12 +1056,14 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
             }
             (!detail.as_deref().is_some_and(|text| text.contains(needle))).then(|| note.to_owned())
         };
+        let later_kind = aac_providers::LATER_SCANNER_KINDS.contains(&tool);
         let notes = [
             disclosed(
                 "unreadUsage",
                 "usage-shaped record",
                 "a usage-shaped record could not be read; its tokens are not counted until a later scan reads it",
-            ),
+            )
+            .filter(|_| !later_kind),
             disclosed(
                 "estimatedClock",
                 "no event timestamp",
@@ -2779,7 +2791,8 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor"
+                "cursor",
+                "grok"
             ]
         );
         assert!(aac_providers::is_cli_target("droid"));
@@ -2811,7 +2824,8 @@ mod tests {
                 "jsonl",
                 "antigravity",
                 "vibe",
-                "devin"
+                "devin",
+                "grok"
             ]
         );
         assert_eq!(
@@ -2998,6 +3012,31 @@ mod tests {
                 "detail": "1 record unreadable", "lastScanAt": "2026-12-03T16:40:48.000Z",
                 "rowCount": 0, "unreadableRecords": 1,
             }])
+        );
+    }
+
+    #[test]
+    fn a_refused_or_partly_read_grok_build_source_keeps_its_state_and_cause_with_no_sentence() {
+        let grid = grid_from_store(&json!({"sources": [
+            {"host": "ubuntu", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
+                "lastReadAt": "2026-12-04T18:00:00.000Z"},
+            {"host": "mac", "tool": "grok", "state": "partial", "unreadUsage": true,
+                "lastFullReadAt": "2026-12-04T17:00:00.000Z", "lastReadAt": "2026-12-04T18:00:00.000Z"},
+            {"host": "ubuntu", "tool": "cursor", "state": "partial", "unreadUsage": true,
+                "lastFullReadAt": "2026-12-04T17:00:00.000Z", "lastReadAt": "2026-12-04T18:00:00.000Z"},
+        ]}))
+        .expect("grid");
+        assert_eq!(grid[0]["state"], "unreadable");
+        assert_eq!(grid[0]["cause"], "scanner_refused");
+        assert_eq!(grid[0]["detail"], Value::Null, "{}", grid[0]);
+        assert_eq!(grid[1]["state"], "cached");
+        assert_eq!(grid[1]["detail"], Value::Null, "{}", grid[1]);
+        assert!(
+            grid[2]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("usage-shaped record")),
+            "older tools keep their disclosure: {}",
+            grid[2]
         );
     }
 

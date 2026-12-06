@@ -116,7 +116,11 @@ struct PartRef<'a> {
     fingerprints: PrintRefs<'a>,
     rows: &'a [&'a ScanRow],
     srows: &'a [&'a ScanRow],
+    #[serde(rename = "costBasisKept", skip_serializing_if = "std::ops::Not::not")]
+    cost_basis_kept: bool,
 }
+
+const COST_BASIS_KIND: &str = "grok";
 
 struct PrintRefs<'a>(Vec<(&'a Arc<str>, &'a Print)>);
 
@@ -671,6 +675,19 @@ fn open(store: &Engine, host: &str) -> Result<Opened> {
 struct PartPrints {
     #[serde(default)]
     fingerprints: Prints,
+    #[serde(default, rename = "costBasisKept")]
+    cost_basis_kept: bool,
+}
+
+impl PartPrints {
+    fn read(kind: &str, bytes: &[u8]) -> serde_json::Result<Prints> {
+        let part = serde_json::from_slice::<PartPrints>(bytes)?;
+        Ok(if kind == COST_BASIS_KIND && !part.cost_basis_kept {
+            Prints::default()
+        } else {
+            part.fingerprints
+        })
+    }
 }
 
 pub(super) fn clear_codex_tail_bytes(store: &Engine) -> Result<Vec<String>> {
@@ -795,7 +812,7 @@ impl Checkpoint {
             analytics_cache::read_each(store, &keys, |key, bytes| {
                 Self::note(seen, key, bytes)?;
                 found += 1;
-                prints.extend(serde_json::from_slice::<PartPrints>(bytes)?.fingerprints.0);
+                prints.extend(PartPrints::read(kind, bytes)?.0);
                 Ok(())
             })
         });
@@ -1639,9 +1656,7 @@ impl Change<'_, '_, '_> {
         }
         let key = part_key(self.host, kind, bucket);
         let (prints, _) = with_interner(Interner::default(), || {
-            self.part(&key, |bytes| {
-                Ok(serde_json::from_slice::<PartPrints>(bytes)?.fingerprints)
-            })
+            self.part(&key, |bytes| Ok(PartPrints::read(kind, bytes)?))
         });
         prints
     }
@@ -1998,6 +2013,7 @@ impl Change<'_, '_, '_> {
                 fingerprints: PrintRefs(sorted),
                 rows: &bucket_rows,
                 srows: &bucket_srows,
+                cost_basis_kept: kind == COST_BASIS_KIND,
             })?;
             tool.bytes += bytes.len();
             let key = part_key(self.host, kind, bucket);
@@ -2294,6 +2310,7 @@ impl Cache {
                 fingerprints: PrintRefs(prints),
                 rows: &rows,
                 srows: &srows,
+                cost_basis_kept: kind == COST_BASIS_KIND,
             })?;
             total += bytes.len();
             if total > CACHE_BYTES {
@@ -2570,6 +2587,7 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
             hour,
             row.session.clone(),
             row.cost > 0.0,
+            row.cost_basis.clone(),
         );
         match positions.get(&key) {
             Some(&position) => {
@@ -2642,6 +2660,89 @@ mod tests {
                 (Some(""), 50, 1),
             ]
         );
+    }
+
+    #[test]
+    fn the_checkpoint_keeps_an_unstamped_and_a_stamped_zero_of_one_hour_apart() {
+        let answer = json!({
+            "kinds": {"grok": {"state": "ok", "fingerprints": {"file": {"size": 100}}}},
+            "rows": [
+                {"k": "grok", "f": "file", "h": "2026-12-04 18:00", "m": "grok-4.6", "i": 5, "c": 0.0, "n": 1},
+                {"k": "grok", "f": "file", "h": "2026-12-04 18:00", "m": "grok-4.6", "i": 7, "c": 0.0, "n": 1,
+                    "costBasis": "reported"}
+            ]
+        });
+        let mut cache = Cache::default();
+        assert!(cache.apply_value("grok", &answer, true, 0));
+        let saved = cache.encode().expect("checkpoint");
+        let reopened = Cache::decode(&saved).expect("reload checkpoint");
+        let rows = reopened
+            .rows
+            .iter()
+            .map(|row| (row.cost_basis.as_deref(), row.tokens[0], row.events))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [(None, 5, 1), (Some("reported"), 7, 1)]);
+    }
+
+    #[test]
+    fn the_checkpoint_keeps_the_scanners_unstamped_and_stamped_zero_rows_of_one_hour_apart() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64;
+        let at = aac_num::ecma::to_iso_string(now - 2 * 3_600_000).expect("turn time");
+        let turn = |id: &str, input: u64, ticks: Option<u64>| {
+            let mut row = json!({"turnId": id, "endedAt": at, "primaryModelId": "grok-4.6",
+                "inputTokens": input, "outputTokens": 0, "totalTokens": input});
+            if let Some(ticks) = ticks {
+                row["costUsdTicks"] = json!(ticks);
+            }
+            row
+        };
+        let folder = home
+            .path()
+            .join(".grok/agent-host/sessions/78eef469-7f05-41ae-a0c8-8289db557342");
+        std::fs::create_dir_all(&folder).expect("session folder");
+        std::fs::write(
+            folder.join("usage.json"),
+            json!({"turns": [turn("t-1", 5, None), turn("t-2", 7, Some(0))]}).to_string(),
+        )
+        .expect("session usage");
+        let env = aac_usage::discover::Env::from([
+            (
+                "HOME".to_owned(),
+                home.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".to_owned(), String::new()),
+        ]);
+        let request =
+            json!({"kinds": ["grok"], "minDateMs": now - 31 * 86_400_000, "deadlineMs": 60_000});
+        let request =
+            aac_usage::protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        let answer = aac_usage::protocol::scan(&request, home.path(), &env);
+        let mut cache = Cache::default();
+        assert!(
+            cache.apply_value("grok", &answer, true, 0),
+            "{}",
+            answer["kinds"]
+        );
+        let saved = cache.encode().expect("checkpoint");
+        let reopened = Cache::decode(&saved).expect("reload checkpoint");
+        let classes = |rows: &[ScanRow]| {
+            let mut classes = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.cost_basis.as_deref().map(str::to_owned),
+                        row.tokens[0],
+                        row.events,
+                    )
+                })
+                .collect::<Vec<_>>();
+            classes.sort();
+            classes
+        };
+        let expected = [(None, 5, 1), (Some("stamped".to_owned()), 7, 1)];
+        assert_eq!(classes(&reopened.rows), expected, "hourly rows");
+        assert_eq!(classes(&reopened.srows), expected, "session rows");
     }
 
     #[test]

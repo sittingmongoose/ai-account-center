@@ -433,7 +433,8 @@ struct RowWire<'a>(&'a Row);
 impl Serialize for RowWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.0;
-        let len = 10 + usize::from(row.provider.is_some()) + usize::from(row.session.is_some());
+        let len =
+            10 + usize::from(row.provider.is_some()) + usize::from(row.session.is_some()) + usize::from(row.stamped);
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("k", &row.kind)?;
         map.serialize_entry("f", &row.filekey)?;
@@ -451,6 +452,9 @@ impl Serialize for RowWire<'_> {
         map.serialize_entry("cw", &row.tokens[3])?;
         map.serialize_entry("c", &row.cost)?;
         map.serialize_entry("n", &row.events)?;
+        if row.stamped {
+            map.serialize_entry("costBasis", "stamped")?;
+        }
         map.end()
     }
 }
@@ -460,7 +464,7 @@ struct SessionRowWire<'a>(&'a SessionRow);
 impl Serialize for SessionRowWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.0;
-        let len = if row.provider.is_some() { 13 } else { 12 };
+        let len = 12 + usize::from(row.provider.is_some()) + usize::from(row.stamped);
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("k", &row.kind)?;
         map.serialize_entry("f", &row.filekey)?;
@@ -477,6 +481,9 @@ impl Serialize for SessionRowWire<'_> {
         map.serialize_entry("cw", &row.tokens[3])?;
         map.serialize_entry("c", &row.cost)?;
         map.serialize_entry("n", &row.events)?;
+        if row.stamped {
+            map.serialize_entry("costBasis", "stamped")?;
+        }
         map.end()
     }
 }
@@ -1040,7 +1047,7 @@ fn preserve_devin_cut_on_unkept(
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
-enum AggregateKey {
+pub(crate) enum AggregateKey {
     Row {
         h: String,
         p: String,
@@ -1059,9 +1066,21 @@ enum AggregateKey {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AggregateCursor {
-    aggregate_page: bool,
-    after: AggregateKey,
+pub(crate) struct AggregateCursor {
+    pub(crate) aggregate_page: bool,
+    pub(crate) after: AggregateKey,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) by_reader: bool,
+}
+
+pub(crate) fn paged_by_reader(print: &Print) -> bool {
+    print
+        .progress
+        .as_ref()
+        .and_then(|progress| progress.state.as_ref())
+        .is_some_and(|state| {
+            state.get("aggregatePage") == Some(&Value::Bool(true)) && state.get("byReader") == Some(&Value::Bool(true))
+        })
 }
 
 fn row_aggregate_key(row: &Row) -> AggregateKey {
@@ -1084,7 +1103,7 @@ fn srow_aggregate_key(row: &SessionRow) -> AggregateKey {
     }
 }
 
-fn same_aggregate_file(prior: &PriorPrint, print: &Print) -> bool {
+pub(crate) fn same_aggregate_file(prior: &PriorPrint, print: &Print) -> bool {
     let heads_match = (print.head.is_empty() && print.wal_size.is_some())
         || (prior.head_eq(&print.head) && prior.tail_eq(&print.tail));
     let identity_match = !prior.has_file_identity()
@@ -1154,6 +1173,8 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.omp_oversized_checked() == print.omp_oversized_checked
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
+        && prior.grok_recheck() == print.grok_recheck
+        && prior.grok_messages_left() == print.grok_messages_left
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
 }
 
@@ -1502,6 +1523,9 @@ impl ScanAnswer {
                     if kind == "cursor" {
                         preserve_cursor_state(print, prior);
                     }
+                    if kind == read::grok::KIND {
+                        data.partial = true;
+                    }
                 }
             }
         }
@@ -1571,6 +1595,9 @@ impl ScanAnswer {
                         }
                         if kind == "cursor" {
                             preserve_cursor_state(print, prior);
+                        }
+                        if kind == read::grok::KIND {
+                            data.partial = true;
                         }
                     }
                 } else if print.msg_through.is_none() {
@@ -1882,7 +1909,11 @@ impl ScanAnswer {
                             continue;
                         }
                     }
-                    if let Some(one) = self.message_only_page(&self.messages[0])
+                    let grok_rows_waiting = self.messages[0].kind == read::grok::KIND
+                        && (self.rows.iter().any(|row| row.kind == read::grok::KIND)
+                            || self.srows.iter().any(|row| row.kind == read::grok::KIND));
+                    if !grok_rows_waiting
+                        && let Some(one) = self.message_only_page(&self.messages[0])
                         && one.len() <= cap
                     {
                         return one;
@@ -2218,6 +2249,13 @@ impl ScanAnswer {
         let Some(target_file) = target_file else {
             return self.capped_pending_page(cap, current.clone());
         };
+        let reader_progress = self.kinds[active_idx]
+            .1
+            .fingerprints
+            .fresh
+            .get(&target_file)
+            .filter(|print| paged_by_reader(print))
+            .and_then(|print| print.progress.clone());
         let (prev_from, original_through) = self.kinds[active_idx]
             .1
             .fingerprints
@@ -2266,6 +2304,7 @@ impl ScanAnswer {
                     serde_json::to_value(AggregateCursor {
                         aggregate_page: true,
                         after,
+                        by_reader: false,
                     })
                     .unwrap_or(Value::Null),
                 ),
@@ -2303,6 +2342,11 @@ impl ScanAnswer {
                 let item_len = json_size(&RowWire(row)) + usize::from(!kept_rows.is_empty());
                 if used + item_len > cap {
                     rows_done = false;
+                    let cut = row_aggregate_key(row);
+                    while kept_rows.last().is_some_and(|kept| row_aggregate_key(kept) == cut) {
+                        kept_rows.pop();
+                    }
+                    last_key = kept_rows.last().map(row_aggregate_key);
                     break;
                 }
                 used += item_len;
@@ -2320,6 +2364,16 @@ impl ScanAnswer {
                             json_size(&srow.session) + 1 + json_size(sess_val) + usize::from(!kept_sessions.is_empty());
                     }
                     if used + item_len > cap {
+                        let cut = srow_aggregate_key(srow);
+                        while kept_srows.last().is_some_and(|kept| srow_aggregate_key(kept) == cut) {
+                            kept_srows.pop();
+                        }
+                        let named: HashSet<&str> = kept_srows.iter().map(|kept| kept.session.as_str()).collect();
+                        kept_sessions.retain(|session, _| named.contains(session.as_str()));
+                        last_key = kept_srows
+                            .last()
+                            .map(srow_aggregate_key)
+                            .or_else(|| kept_rows.last().map(row_aggregate_key));
                         break;
                     }
                     used += item_len;
@@ -2363,7 +2417,10 @@ impl ScanAnswer {
             let kept = answer.rows.len() + answer.srows.len();
             let complete = answer.rows.len() == total_rows && answer.srows.len() == total_srows;
             if let Some(print) = answer.kinds[active_idx].1.fingerprints.fresh.get_mut(&target_file) {
-                if complete {
+                if complete && reader_progress.is_some() {
+                    print.usage_clock = true;
+                    print.progress = reader_progress.clone();
+                } else if complete {
                     print.usage_clock = true;
                     print.progress = (prev_from.is_some() || original_through.is_some()).then(|| ReadProgress {
                         from: prev_from,
@@ -2381,6 +2438,7 @@ impl ScanAnswer {
                             serde_json::to_value(AggregateCursor {
                                 aggregate_page: true,
                                 after,
+                                by_reader: false,
                             })
                             .unwrap_or(Value::Null),
                         ),
@@ -2399,7 +2457,23 @@ impl ScanAnswer {
             page = encode(&self);
         }
         while page.len() > cap {
-            if self.rows.len() + self.srows.len() <= 1 || (self.srows.pop().is_none() && self.rows.pop().is_none()) {
+            if self.rows.len() + self.srows.len() <= 1 {
+                return self.capped_pending_page(cap, current);
+            }
+            let cut = match self.srows.pop() {
+                Some(srow) => srow_aggregate_key(&srow),
+                None => match self.rows.pop() {
+                    Some(row) => row_aggregate_key(&row),
+                    None => return self.capped_pending_page(cap, current),
+                },
+            };
+            while self.srows.last().is_some_and(|kept| srow_aggregate_key(kept) == cut) {
+                self.srows.pop();
+            }
+            while self.srows.is_empty() && self.rows.last().is_some_and(|kept| row_aggregate_key(kept) == cut) {
+                self.rows.pop();
+            }
+            if self.rows.is_empty() && self.srows.is_empty() {
                 return self.capped_pending_page(cap, current);
             }
             self.retain_referenced_sessions();
@@ -3073,6 +3147,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         );
         let mut cursor_resumed = false;
         for (filekey, print) in &mut kind_answer.fingerprints.fresh {
+            if paged_by_reader(print) {
+                continue;
+            }
             if let Some((from, _)) = aggregate_resumes.get(&(kind.clone(), filekey.clone())) {
                 let cursor_through = (kind == "cursor")
                     .then(|| print.progress.as_ref().and_then(|progress| progress.through))
@@ -3718,6 +3795,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
         tokens: [10, 5, 0, 0],
         cost: 0.0,
         events: 1,
+        stamped: false,
     };
     let mut rows = vec![row0.clone()];
     for i in 1..=10 {
@@ -3731,6 +3809,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             tokens: [10, 5, 0, 0],
             cost: 0.0,
             events: 1,
+            stamped: false,
         });
     }
     let srow0 = SessionRow {
@@ -3744,6 +3823,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
         tokens: [20, 10, 0, 0],
         cost: 0.0,
         events: 2,
+        stamped: false,
     };
     let build = |include_items: bool, placeholder: Option<AggregateKey>| {
         let mut p = print.clone();
@@ -3756,6 +3836,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     serde_json::to_value(AggregateCursor {
                         aggregate_page: true,
                         after,
+                        by_reader: false,
                     })
                     .unwrap(),
                 ),
@@ -4682,6 +4763,7 @@ mod r76_scanner_tests {
                 tokens: [10, 5, 0, 0],
                 cost: 0.0,
                 events: 1,
+                stamped: false,
             })
             .collect()
     }
@@ -5193,6 +5275,7 @@ mod r76_scanner_tests {
             tokens: [10, 5, 0, 0],
             cost: 0.0,
             events: 1,
+            stamped: false,
         }];
         let cap = 2_048usize;
         let bytes = answer(kind, rows).bounded_bytes(cap);
@@ -5420,6 +5503,7 @@ mod r77_wincodex_tests {
             tokens: [1, 0, 0, 0],
             cost: 0.0,
             events: 1,
+            stamped: false,
         });
         let through = ReadProgress {
             through: Some(40_007),

@@ -1,9 +1,11 @@
-use crate::collector::{Collector, Tokens};
+use crate::collector::{self, Collector, MAX_MESSAGES, MAX_ROWS, MAX_SROWS, Tokens};
 use crate::discover::{self, Env};
 use crate::fsx;
-use crate::util;
+use crate::protocol::{AggregateCursor, AggregateKey};
+use crate::util::{self, ReadProgress};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 pub const KIND: &str = "grok";
@@ -11,20 +13,35 @@ const MAX_USAGE_BYTES: u64 = 32 << 20;
 const MAX_SIDE_BYTES: u64 = 64 << 10;
 const TICKS_PER_USD: f64 = 1e10;
 const FORK_MARK: &str = "grok-fork";
+pub const UNALLOCATED_MODEL: &str = "aac-unallocated-cost";
+pub const MAX_PASS_FILES: usize = 20_000;
+pub const MAX_PASS_BYTES: u64 = 1 << 30;
+const TOTAL_FIELDS: [&str; 5] = [
+    "inputTokens",
+    "outputTokens",
+    "cachedReadTokens",
+    "cacheCreationTokens",
+    "reasoningTokens",
+];
 
 struct Session {
     usage: PathBuf,
     dir: PathBuf,
     id: String,
     fork_of: Option<String>,
+    mark_known: bool,
+    listed: bool,
 }
 
+#[derive(PartialEq)]
 struct Part {
     model: String,
     tokens: Tokens,
     cost: f64,
+    stamped: bool,
 }
 
+#[derive(PartialEq)]
 struct Turn {
     id: String,
     at: i64,
@@ -34,11 +51,63 @@ struct Turn {
 struct Usage {
     parts: Vec<Part>,
     partial: bool,
+    unmeasured: bool,
 }
 
 enum Parsed {
     Turns(Vec<Turn>, bool),
     NotUsage,
+}
+
+enum Loaded {
+    Turns(Vec<Turn>, bool),
+    Failed,
+    Unread,
+}
+
+struct Pass {
+    files: usize,
+    bytes: u64,
+    max_files: usize,
+    max_bytes: u64,
+    cut: bool,
+    whole: bool,
+}
+
+impl Pass {
+    fn new(max_files: usize, max_bytes: u64) -> Self {
+        Self {
+            files: 0,
+            bytes: 0,
+            max_files,
+            max_bytes,
+            cut: false,
+            whole: true,
+        }
+    }
+
+    fn doubt(&mut self) {
+        self.whole = false;
+    }
+
+    fn halt(&mut self, collector: &Collector) -> bool {
+        if collector.expired() || self.files >= self.max_files || self.bytes >= self.max_bytes {
+            self.cut = true;
+            self.whole = false;
+        }
+        self.cut
+    }
+}
+
+fn missing(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+fn read_capped(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = fsx::open_regular(path)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
 pub fn grok_home(home: &Path, env: &Env) -> (PathBuf, &'static str) {
@@ -48,54 +117,97 @@ pub fn grok_home(home: &Path, env: &Env) -> (PathBuf, &'static str) {
     }
 }
 
-fn session_folders(collector: &mut Collector, parent: &Path) -> Vec<PathBuf> {
-    match fsx::list_dir(parent) {
-        Ok(names) => names
-            .into_iter()
-            .map(|name| parent.join(name))
-            .filter(|path| fsx::is_dir(path) && !fsx::is_link(path))
-            .collect(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+fn session_folders(collector: &mut Collector, pass: &mut Pass, parent: &Path) -> Vec<PathBuf> {
+    let names = match fsx::list_dir(parent) {
+        Ok(names) => names,
+        Err(error) if missing(&error) => return Vec::new(),
         Err(_) => {
             collector.unreadable_folder(KIND, parent);
-            Vec::new()
+            pass.doubt();
+            return Vec::new();
+        }
+    };
+    let mut folders = Vec::new();
+    for name in names {
+        let path = parent.join(name);
+        if fsx::is_link(&path) {
+            continue;
+        }
+        match fsx::metadata(&path) {
+            Ok(meta) if meta.is_dir() => folders.push(path),
+            Ok(_) => {}
+            Err(error) if missing(&error) => {}
+            Err(_) => {
+                collector.unreadable_folder(KIND, &path);
+                pass.doubt();
+            }
         }
     }
+    folders
 }
 
-fn fork_mark(dir: &Path, id: &str) -> Option<String> {
-    let bytes = fsx::read_regular(&dir.join(FORK_MARK), MAX_SIDE_BYTES)?;
-    let parent = std::str::from_utf8(&bytes).ok()?.trim();
-    (!parent.is_empty() && parent != id && !parent.contains(['/', '\\']) && !parent.starts_with('.'))
-        .then(|| parent.to_owned())
+fn fork_mark(dir: &Path, id: &str) -> Result<Option<String>, ()> {
+    let bytes = match read_capped(&dir.join(FORK_MARK), MAX_SIDE_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err(()),
+        Err(error) if missing(&error) => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| ())?;
+    let parent = text.trim();
+    let usable = !parent.is_empty()
+        && parent.len() <= 256
+        && parent != id
+        && !parent.contains(['/', '\\'])
+        && !parent.contains(char::is_control)
+        && !parent.starts_with('.');
+    usable.then(|| Some(parent.to_owned())).ok_or(())
 }
 
-fn session_at(dir: PathBuf) -> Option<Session> {
+fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Option<Session> {
     let usage = dir.join("usage.json");
-    if !fsx::regular(&usage) {
-        return None;
+    let listed = match fsx::metadata(&usage) {
+        Ok(meta) if meta.is_file() => !fsx::placeholder(&meta),
+        Ok(_) => return None,
+        Err(error) if missing(&error) => return None,
+        Err(_) => false,
+    };
+    if !listed {
+        collector.read_failure(KIND, util::filekey(KIND, &usage));
+        pass.doubt();
     }
     let id = dir.file_name()?.to_string_lossy().into_owned();
-    let fork_of = fork_mark(&dir, &id);
+    let (fork_of, mark_known) = match fork_mark(&dir, &id) {
+        Ok(parent) => (parent, true),
+        Err(()) => {
+            pass.doubt();
+            (None, false)
+        }
+    };
     Some(Session {
         usage,
         dir,
         id,
         fork_of,
+        mark_known,
+        listed,
     })
 }
 
-fn host_sessions(collector: &mut Collector, root: &Path) -> Vec<Session> {
-    session_folders(collector, root)
-        .into_iter()
-        .filter_map(session_at)
-        .collect()
+fn host_sessions(collector: &mut Collector, pass: &mut Pass, root: &Path) -> Vec<Session> {
+    let mut found = Vec::new();
+    for dir in session_folders(collector, pass, root) {
+        found.extend(session_at(collector, pass, dir));
+    }
+    found
 }
 
-fn shell_sessions(collector: &mut Collector, root: &Path) -> Vec<Session> {
+fn shell_sessions(collector: &mut Collector, pass: &mut Pass, root: &Path) -> Vec<Session> {
     let mut found = Vec::new();
-    for group in session_folders(collector, root) {
-        found.extend(session_folders(collector, &group).into_iter().filter_map(session_at));
+    for group in session_folders(collector, pass, root) {
+        for dir in session_folders(collector, pass, &group) {
+            found.extend(session_at(collector, pass, dir));
+        }
     }
     found
 }
@@ -115,6 +227,9 @@ fn tokens_of(usage: &Map<String, Value>) -> Option<(Tokens, bool)> {
         value => Some(util::int_of(util::non_negative(value)?)),
     };
     for (write_in_input, reasoning_in_output) in [(true, true), (false, true), (true, false), (false, false)] {
+        if reasoning_in_output && reasoning > output {
+            continue;
+        }
         let Some(uncached) = input
             .checked_sub(read)
             .and_then(|rest| rest.checked_sub(if write_in_input { write } else { 0 }))
@@ -142,26 +257,79 @@ fn flagged(map: &Map<String, Value>) -> bool {
     is_true(map, "costIsPartial") || is_true(map, "usageIsIncomplete")
 }
 
-fn stamp(map: &Map<String, Value>) -> Option<f64> {
+fn ticks(map: &Map<String, Value>) -> Option<f64> {
     map.get("costUsdTicks")?;
-    util::non_negative(map.get("costUsdTicks")).map(|ticks| ticks / TICKS_PER_USD)
+    util::non_negative(map.get("costUsdTicks"))
 }
 
-fn joined(open: Vec<Part>, cost: f64) -> Part {
-    let mut names: Vec<String> = open.iter().map(|part| part.model.clone()).collect();
-    names.sort();
-    names.dedup();
-    let mut tokens = [0u64; 4];
-    for part in &open {
-        for (sum, count) in tokens.iter_mut().zip(part.tokens) {
-            *sum = sum.saturating_add(count);
-        }
-    }
+fn unallocated(ticks: f64) -> Part {
     Part {
-        model: names.join("+"),
-        tokens,
-        cost,
+        model: UNALLOCATED_MODEL.to_owned(),
+        tokens: [0; 4],
+        cost: ticks / TICKS_PER_USD,
+        stamped: true,
     }
+}
+
+fn allotted(open: &mut [Part], rest: f64) -> Option<Part> {
+    for part in open.iter_mut() {
+        part.stamped = true;
+    }
+    match open {
+        [only] => {
+            only.cost = rest / TICKS_PER_USD;
+            None
+        }
+        _ => (rest > 0.0).then(|| unallocated(rest)),
+    }
+}
+
+fn count(map: &Map<String, Value>, field: &str) -> Option<Option<u64>> {
+    match map.get(field) {
+        None | Some(Value::Null) => Some(None),
+        value => util::non_negative(value).map(|value| Some(util::int_of(value))),
+    }
+}
+
+fn totals_disagree(turn: &Map<String, Value>, models: &Map<String, Value>) -> bool {
+    let models: Vec<&Map<String, Value>> = models.values().filter_map(Value::as_object).collect();
+    let sum = |field: &str, missing_is_zero: bool| -> Option<u64> {
+        let mut sum = 0u64;
+        for model in &models {
+            match count(model, field)? {
+                Some(value) => sum = sum.saturating_add(value),
+                None if missing_is_zero => {}
+                None => return None,
+            }
+        }
+        Some(sum)
+    };
+    let differs = |field: &str, missing_is_zero: bool| match count(turn, field) {
+        None => true,
+        Some(None) => false,
+        Some(Some(total)) => sum(field, missing_is_zero).is_some_and(|sum| sum != total),
+    };
+    TOTAL_FIELDS.iter().any(|field| differs(field, true)) || differs("totalTokens", false)
+}
+
+fn reports_tokens(turn: &Map<String, Value>) -> bool {
+    TOTAL_FIELDS
+        .iter()
+        .chain(&["totalTokens"])
+        .any(|field| !matches!(count(turn, field), Some(None | Some(0))))
+}
+
+fn charge_withheld(map: &Map<String, Value>, flagged: bool, tokens: &Tokens) -> bool {
+    flagged && ticks(map).is_some_and(|ticks| ticks > 0.0) && tokens.iter().all(|count| *count == 0)
+}
+
+fn charged(turn: &Map<String, Value>) -> bool {
+    let positive = |map: &Map<String, Value>| ticks(map).is_some_and(|ticks| ticks > 0.0);
+    positive(turn)
+        || turn
+            .get("modelUsage")
+            .and_then(Value::as_object)
+            .is_some_and(|models| models.values().filter_map(Value::as_object).any(positive))
 }
 
 fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
@@ -173,20 +341,32 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
         .filter(|models| !models.is_empty())
     else {
         let (tokens, reconciled) = tokens_of(turn)?;
+        let known = ticks(turn).filter(|_| !turn_flagged);
         if tokens.iter().all(|count| *count == 0) {
             return Some(Usage {
-                parts: Vec::new(),
-                partial,
+                parts: known
+                    .filter(|ticks| *ticks > 0.0)
+                    .map(unallocated)
+                    .into_iter()
+                    .collect(),
+                partial: partial || !reconciled,
+                unmeasured: reports_tokens(turn) || charge_withheld(turn, turn_flagged, &tokens),
             });
         }
         let model = util::clean_model(turn.get("primaryModelId"))?;
-        let cost = if turn_flagged { 0.0 } else { stamp(turn).unwrap_or(0.0) };
         return Some(Usage {
-            parts: vec![Part { model, tokens, cost }],
+            parts: vec![Part {
+                model,
+                tokens,
+                cost: known.unwrap_or(0.0) / TICKS_PER_USD,
+                stamped: known.is_some(),
+            }],
             partial: partial || !reconciled,
+            unmeasured: false,
         });
     };
     let mut any_flagged = turn_flagged;
+    let mut withheld = false;
     let mut stamped_total = 0.0;
     let mut parts = Vec::with_capacity(models.len());
     let mut open = Vec::new();
@@ -197,27 +377,45 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
         partial |= !reconciled || is_true(usage, "usageIsIncomplete");
         let model_flagged = flagged(usage);
         any_flagged |= model_flagged;
-        match stamp(usage) {
+        withheld |= charge_withheld(usage, model_flagged || turn_flagged, &tokens);
+        match ticks(usage) {
             Some(cost) if !model_flagged && !turn_flagged => {
                 stamped_total += cost;
-                parts.push(Part { model, tokens, cost });
+                parts.push(Part {
+                    model,
+                    tokens,
+                    cost: cost / TICKS_PER_USD,
+                    stamped: true,
+                });
             }
             _ => open.push(Part {
                 model,
                 tokens,
                 cost: 0.0,
+                stamped: false,
             }),
         }
     }
-    let rest = stamp(turn)
-        .filter(|_| !any_flagged && !open.is_empty())
+    partial |= totals_disagree(turn, models);
+    let measured = parts
+        .iter()
+        .chain(&open)
+        .any(|part| part.tokens.iter().any(|count| *count > 0));
+    withheld |= !measured && charge_withheld(turn, any_flagged, &[0; 4]);
+    let rest = ticks(turn)
+        .filter(|_| !any_flagged)
         .map(|total| total - stamped_total)
-        .filter(|rest| *rest > 0.0);
-    match rest {
-        Some(rest) => parts.push(joined(open, rest)),
-        None => parts.extend(open),
-    }
-    Some(Usage { parts, partial })
+        .filter(|rest| *rest >= 0.0);
+    let unallocated = rest.and_then(|rest| allotted(&mut open, rest));
+    parts.extend(open);
+    parts.extend(unallocated);
+    Some(Usage {
+        parts,
+        partial,
+        unmeasured: withheld
+            || (!measured
+                && (reports_tokens(turn) || models.values().filter_map(Value::as_object).any(reports_tokens))),
+    })
 }
 
 fn parse(bytes: &[u8]) -> Parsed {
@@ -228,7 +426,8 @@ fn parse(bytes: &[u8]) -> Parsed {
         return Parsed::NotUsage;
     };
     let mut unread = false;
-    let mut turns = Vec::with_capacity(rows.len());
+    let mut turns: Vec<Turn> = Vec::with_capacity(rows.len());
+    let mut placed: HashMap<String, usize> = HashMap::new();
     for row in rows {
         let Some(row) = row.as_object() else {
             unread = true;
@@ -240,20 +439,35 @@ fn parse(bytes: &[u8]) -> Parsed {
             .filter(|id| !id.is_empty() && id.len() <= 256);
         let at = row.get("endedAt").and_then(Value::as_str).and_then(util::iso_ms);
         let usage = usage_of(row);
-        let empty = usage.as_ref().is_some_and(|usage| {
-            usage
-                .parts
-                .iter()
-                .all(|part| part.tokens.iter().all(|count| *count == 0))
-        });
+        if usage.as_ref().is_some_and(|usage| usage.unmeasured) {
+            return Parsed::NotUsage;
+        }
+        let empty = !charged(row)
+            && usage.as_ref().is_some_and(|usage| {
+                usage
+                    .parts
+                    .iter()
+                    .all(|part| part.tokens.iter().all(|count| *count == 0))
+            });
         match (id, at, usage) {
             (Some(id), Some(at), Some(usage)) => {
                 unread |= usage.partial && !empty;
-                turns.push(Turn {
+                let turn = Turn {
                     id: id.to_owned(),
                     at,
                     parts: usage.parts,
-                });
+                };
+                match placed.get(id).copied() {
+                    Some(index) if turns[index] == turn => {}
+                    Some(index) => {
+                        turns[index] = turn;
+                        unread = true;
+                    }
+                    None => {
+                        placed.insert(id.to_owned(), turns.len());
+                        turns.push(turn);
+                    }
+                }
             }
             (_, _, Some(_)) if empty => {}
             _ => unread = true,
@@ -262,170 +476,630 @@ fn parse(bytes: &[u8]) -> Parsed {
     Parsed::Turns(turns, unread)
 }
 
-fn turn_ids(path: &Path) -> Option<HashSet<String>> {
-    match parse(&fsx::read_regular(path, MAX_USAGE_BYTES)?) {
-        Parsed::Turns(turns, _) => Some(turns.into_iter().map(|turn| turn.id).collect()),
-        Parsed::NotUsage => Some(HashSet::new()),
+fn load(pass: &mut Pass, session: &Session) -> Loaded {
+    if !session.listed {
+        return Loaded::Failed;
     }
-}
-
-struct Owners {
-    order: Vec<usize>,
-    rank: HashMap<usize, usize>,
-    ids: HashMap<usize, Option<HashSet<String>>>,
-    prints: HashMap<usize, String>,
-}
-
-impl Owners {
-    fn new(sessions: &[Session]) -> Self {
-        let by_name: HashMap<(Option<&Path>, &str), usize> = sessions
-            .iter()
-            .enumerate()
-            .map(|(index, session)| ((session.dir.parent(), session.id.as_str()), index))
-            .collect();
-        let named: HashSet<usize> = sessions
-            .iter()
-            .filter_map(|session| {
-                let parent = session.fork_of.as_deref()?;
-                by_name.get(&(session.dir.parent(), parent)).copied()
-            })
-            .collect();
-        let depth = |mut index: usize| {
-            let mut hops = 0usize;
-            while let Some(parent) = sessions[index].fork_of.as_deref() {
-                hops += 1;
-                match by_name.get(&(sessions[index].dir.parent(), parent)) {
-                    Some(next) if hops <= sessions.len() => index = *next,
-                    _ => break,
-                }
+    pass.files += 1;
+    let allowance = pass.max_bytes.saturating_sub(pass.bytes);
+    match read_capped(&session.usage, MAX_USAGE_BYTES.min(allowance)) {
+        Ok(Some(bytes)) => {
+            pass.bytes = pass.bytes.saturating_add(bytes.len() as u64);
+            match parse(&bytes) {
+                Parsed::Turns(turns, unread) => Loaded::Turns(turns, unread),
+                Parsed::NotUsage => Loaded::Unread,
             }
-            hops
-        };
-        let mut order: Vec<usize> = (0..sessions.len())
-            .filter(|index| sessions[*index].fork_of.is_some() || named.contains(index))
-            .collect();
-        order.sort_by_cached_key(|index| {
-            (
-                depth(*index),
-                sessions[*index].id.clone(),
-                sessions[*index].usage.clone(),
-            )
-        });
-        let rank = order.iter().enumerate().map(|(rank, index)| (*index, rank)).collect();
-        Self {
-            order,
-            rank,
-            ids: HashMap::new(),
-            prints: HashMap::new(),
         }
-    }
-
-    fn above(&self, index: usize, sessions: &[Session]) -> &[usize] {
-        match (sessions[index].fork_of.as_ref(), self.rank.get(&index)) {
-            (Some(_), Some(rank)) => &self.order[..*rank],
-            _ => &[],
+        Ok(None) if allowance < MAX_USAGE_BYTES => {
+            pass.cut = true;
+            pass.whole = false;
+            Loaded::Unread
         }
+        Ok(None) => {
+            pass.bytes = pass.bytes.saturating_add(MAX_USAGE_BYTES);
+            Loaded::Unread
+        }
+        Err(_) => Loaded::Failed,
     }
+}
 
-    fn stamp(&mut self, index: usize, sessions: &[Session]) -> Option<String> {
-        let above = self.above(index, sessions).to_vec();
-        if above.is_empty() {
+struct Root {
+    hops: usize,
+    folder: PathBuf,
+    id: String,
+    gone: bool,
+}
+
+fn by_name(sessions: &[Session]) -> HashMap<(Option<&Path>, &str), usize> {
+    sessions
+        .iter()
+        .enumerate()
+        .map(|(index, session)| ((session.dir.parent(), session.id.as_str()), index))
+        .collect()
+}
+
+fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>, start: usize) -> Option<Root> {
+    let mut index = start;
+    let mut hops = 0usize;
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(index) {
             return None;
         }
-        let mut text = String::new();
-        for owner in above {
-            let print = self.prints.entry(owner).or_insert_with(|| {
-                let session = &sessions[owner];
-                match util::fingerprint(&session.usage) {
-                    Some(print) => format!("{}:{}:{}:{}\n", session.id, print.size, print.mtime_ms, print.tail),
-                    None => format!("{}:-\n", session.id),
-                }
+        let session = &sessions[index];
+        let folder = session.dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        let Some(parent) = session.fork_of.as_deref() else {
+            return Some(Root {
+                hops,
+                folder,
+                id: session.id.clone(),
+                gone: false,
             });
-            text.push_str(print);
-        }
-        Some(format!("grok-owners:{}", &util::sha256_hex(text.as_bytes())[..32]))
-    }
-
-    fn skip(&mut self, index: usize, sessions: &[Session]) -> HashSet<String> {
-        let mut skip = HashSet::new();
-        for owner in self.above(index, sessions).to_vec() {
-            let ids = self
-                .ids
-                .entry(owner)
-                .or_insert_with(|| turn_ids(&sessions[owner].usage));
-            if let Some(ids) = ids {
-                skip.extend(ids.iter().cloned());
+        };
+        hops += 1;
+        match by_name.get(&(session.dir.parent(), parent)) {
+            Some(next) => index = *next,
+            None => {
+                return Some(Root {
+                    hops,
+                    folder,
+                    id: parent.to_owned(),
+                    gone: true,
+                });
             }
         }
-        skip
     }
 }
 
-fn workspace(session: &Session) -> Option<String> {
-    let bytes = fsx::read_regular(&session.dir.join("meta.json"), MAX_SIDE_BYTES)?;
+fn unmark_fork_cycles(sessions: &mut [Session]) {
+    let cyclic: Vec<usize> = {
+        let by_name = by_name(sessions);
+        (0..sessions.len())
+            .filter(|index| sessions[*index].mark_known && root_of(sessions, &by_name, *index).is_none())
+            .collect()
+    };
+    for index in cyclic {
+        sessions[index].mark_known = false;
+    }
+}
+
+struct Group {
+    usage: PathBuf,
+    folder: PathBuf,
+    orphan: bool,
+    members: Vec<usize>,
+}
+
+struct Rooted {
+    folder: PathBuf,
+    orphan: bool,
+    members: Vec<(usize, String, PathBuf, usize)>,
+}
+
+fn groups(sessions: &[Session]) -> Vec<Group> {
+    let by_name = by_name(sessions);
+    let mut found: BTreeMap<PathBuf, Rooted> = BTreeMap::new();
+    for (index, session) in sessions.iter().enumerate() {
+        if !session.mark_known {
+            continue;
+        }
+        let Some(root) = root_of(sessions, &by_name, index) else {
+            continue;
+        };
+        found
+            .entry(root.folder.join(&root.id).join("usage.json"))
+            .or_insert_with(|| Rooted {
+                folder: root.folder.clone(),
+                orphan: root.gone,
+                members: Vec::new(),
+            })
+            .members
+            .push((root.hops, session.id.clone(), session.usage.clone(), index));
+    }
+    found
+        .into_iter()
+        .map(|(usage, mut rooted)| {
+            rooted.members.sort();
+            Group {
+                usage,
+                folder: rooted.folder,
+                orphan: rooted.orphan,
+                members: rooted.members.into_iter().map(|member| member.3).collect(),
+            }
+        })
+        .collect()
+}
+
+fn workspace(pass: &mut Pass, session: &Session) -> Option<String> {
+    let bytes = match read_capped(&session.dir.join("meta.json"), MAX_SIDE_BYTES) {
+        Ok(bytes) => bytes?,
+        Err(error) if missing(&error) || error.kind() == io::ErrorKind::InvalidInput => return None,
+        Err(_) => {
+            pass.doubt();
+            return None;
+        }
+    };
+    pass.bytes = pass.bytes.saturating_add(bytes.len() as u64);
     let meta: Value = serde_json::from_slice(&bytes).ok()?;
     util::clean_text(meta.get("workspacePaths")?.as_array()?.first(), 4096)
 }
 
-fn read_session(collector: &mut Collector, session: &Session, filekey: &str, skip: &HashSet<String>) -> bool {
-    let Some(bytes) = fsx::read_regular(&session.usage, MAX_USAGE_BYTES) else {
-        return false;
-    };
-    let (turns, unread) = match parse(&bytes) {
-        Parsed::Turns(turns, unread) => (turns, unread),
-        Parsed::NotUsage => return false,
-    };
-    if unread {
-        collector.set_pending(KIND, filekey, |print| print.unread_usage = Some(true));
-    }
-    let session_key = util::session_key(KIND, Some(&session.id));
-    let mut counted = false;
-    for turn in turns {
-        if skip.contains(&turn.id) || turn.at < collector.min_date_ms {
-            continue;
-        }
-        let Some(hour) = util::hour_label(turn.at, collector.now_ms) else {
-            continue;
-        };
-        for part in turn.parts {
-            if part.tokens.iter().all(|count| *count == 0) {
+struct Member<'a> {
+    session: &'a Session,
+    turns: &'a [Turn],
+    key: Option<String>,
+    unread: bool,
+}
+
+struct Out<'a> {
+    turn: &'a str,
+    at: i64,
+    hour: String,
+    part: &'a Part,
+    member: usize,
+}
+
+fn outputs<'a>(members: &[Member<'a>], owned: &HashSet<&str>, min_ms: i64, now_ms: i64) -> (Vec<Out<'a>>, bool) {
+    let mut seen: HashSet<&str> = owned.clone();
+    let mut out = Vec::new();
+    let mut ahead = false;
+    for (member, owner) in members.iter().enumerate() {
+        for turn in owner.turns {
+            if !seen.insert(turn.id.as_str()) || turn.at < min_ms {
                 continue;
             }
-            counted = true;
-            collector.add(KIND, filekey, &part.model, None, &hour, part.tokens, part.cost);
-            collector.sadd(
-                KIND,
-                filekey,
-                session_key.as_deref(),
-                &part.model,
-                None,
-                turn.at,
-                part.tokens,
-                part.cost,
-            );
-            let unit = format!("aac-msg-v1:{KIND}:{}:{}", turn.id, part.model);
-            let key = util::sha256_hex(unit.as_bytes())[..16].to_string();
-            collector.message(
-                KIND,
-                filekey,
-                key,
-                turn.at,
-                session_key.as_deref(),
-                &part.model,
-                None,
-                part.tokens,
-                part.cost,
-                None,
-            );
+            let Some(hour) = util::hour_label(turn.at, now_ms) else {
+                ahead |= turn.at > now_ms;
+                continue;
+            };
+            for part in &turn.parts {
+                let used = part.tokens.iter().any(|count| *count > 0);
+                if used || part.stamped && part.cost > 0.0 {
+                    out.push(Out {
+                        turn: &turn.id,
+                        at: turn.at,
+                        hour: hour.clone(),
+                        part,
+                        member,
+                    });
+                }
+            }
         }
     }
-    if counted {
-        collector.note_session(KIND, &session.id, workspace(session));
+    (out, ahead)
+}
+
+fn used(out: &Out) -> bool {
+    out.part.tokens.iter().any(|count| *count > 0)
+}
+
+fn unit(out: &Out) -> String {
+    let unit = format!("aac-msg-v1:{KIND}:{}:{}", out.turn, out.part.model);
+    util::sha256_hex(unit.as_bytes())[..16].to_string()
+}
+
+fn delivered(out: &Out, key: &str, members: &[Member]) -> String {
+    format!(
+        "{key}\t{}\t{}\t{:?}\t{}",
+        out.at,
+        members[out.member].key.as_deref().unwrap_or(""),
+        out.part.tokens,
+        out.part.cost.to_bits()
+    )
+}
+
+fn prefix_digest(units: &[String]) -> String {
+    util::sha256_hex(units.join("\n").as_bytes())
+}
+
+fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) -> Option<String> {
+    let mut text = String::from("grok-group-v2\n");
+    for (place, index) in members.iter().enumerate() {
+        let session = &sessions[*index];
+        text.push_str(&format!("{}\t{}", session.id, session.fork_of.as_deref().unwrap_or("")));
+        if place > 0 {
+            let print = util::fingerprint(&session.usage)?;
+            text.push_str(&format!(
+                "\t{}\t{}\t{}\t{}",
+                print.size, print.mtime_ms, print.head, print.tail
+            ));
+        }
+        if collector.capture_cwd {
+            match fsx::metadata(&session.dir.join("meta.json")) {
+                Ok(meta) => text.push_str(&format!("\t{}\t{}", meta.len(), util::mtime_ms(&meta))),
+                Err(error) if missing(&error) => text.push_str("\t-"),
+                Err(_) => return None,
+            }
+        }
+        text.push('\n');
     }
-    true
+    Some(format!("grok-group:{}", &util::sha256_hex(text.as_bytes())[..32]))
+}
+
+fn rows_needed(out: &[Out], members: &[Member]) -> (usize, usize) {
+    let class = |item: &Out| collector::cost_class(item.part.cost, item.part.stamped);
+    let hourly: HashSet<(&str, &str, u8)> = out
+        .iter()
+        .map(|item| (item.part.model.as_str(), item.hour.as_str(), class(item)))
+        .collect();
+    let session: HashSet<(&str, &str, u8)> = out
+        .iter()
+        .filter_map(|item| {
+            let key = members[item.member].key.as_deref()?;
+            Some((key, item.part.model.as_str(), class(item)))
+        })
+        .collect();
+    (hourly.len(), session.len())
+}
+
+struct Paged {
+    key: AggregateKey,
+    hour: Option<String>,
+    session: Option<String>,
+    model: String,
+    span: (i64, i64),
+    tokens: Tokens,
+    cost: f64,
+    events: u64,
+    stamped: bool,
+}
+
+impl Paged {
+    fn add(&mut self, item: &Out) {
+        self.span = (self.span.0.min(item.at), self.span.1.max(item.at));
+        for (slot, count) in self.tokens.iter_mut().zip(item.part.tokens) {
+            *slot += count;
+        }
+        self.cost += item.part.cost;
+        self.events += u64::from(used(item));
+    }
+
+    fn keyed(mut self) -> Self {
+        let c = self.cost > 0.0;
+        let m = self.model.clone();
+        self.key = match (&self.hour, &self.session) {
+            (Some(h), _) => AggregateKey::Row {
+                h: h.clone(),
+                p: String::new(),
+                m,
+                s: String::new(),
+                c,
+            },
+            (None, s) => AggregateKey::Session {
+                z: self.span.1,
+                s: s.clone().unwrap_or_default(),
+                m,
+                p: String::new(),
+                c,
+            },
+        };
+        self
+    }
+}
+
+fn paged_rows(out: &[Out], members: &[Member]) -> Vec<Paged> {
+    let blank = |item: &Out, hour: Option<String>, session: Option<String>| Paged {
+        key: AggregateKey::Row {
+            h: String::new(),
+            p: String::new(),
+            m: String::new(),
+            s: String::new(),
+            c: false,
+        },
+        hour,
+        session,
+        model: item.part.model.clone(),
+        span: (item.at, item.at),
+        tokens: [0; 4],
+        cost: 0.0,
+        events: 0,
+        stamped: item.part.stamped,
+    };
+    let mut hourly: BTreeMap<(&str, &str, u8), Paged> = BTreeMap::new();
+    let mut sessions: BTreeMap<(&str, &str, u8), Paged> = BTreeMap::new();
+    for item in out {
+        let class = collector::cost_class(item.part.cost, item.part.stamped);
+        hourly
+            .entry((item.part.model.as_str(), item.hour.as_str(), class))
+            .or_insert_with(|| blank(item, Some(item.hour.clone()), None))
+            .add(item);
+        if let Some(key) = members[item.member].key.as_deref() {
+            sessions
+                .entry((key, item.part.model.as_str(), class))
+                .or_insert_with(|| blank(item, None, Some(key.to_owned())))
+                .add(item);
+        }
+    }
+    let mut rows: Vec<Paged> = hourly
+        .into_values()
+        .chain(sessions.into_values())
+        .map(Paged::keyed)
+        .collect();
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
+    rows
+}
+
+fn page_of<'a>(rows: &'a [Paged], after: Option<&AggregateKey>, room: (usize, usize)) -> (&'a [Paged], bool) {
+    let start = rows.partition_point(|row| after.is_some_and(|after| row.key <= *after));
+    let (mut hourly, mut session) = room;
+    let mut end = start;
+    while end < rows.len() {
+        let run = rows[end..].iter().take_while(|row| row.key == rows[end].key).count();
+        let needed = rows[end..end + run].iter().filter(|row| row.hour.is_some()).count();
+        if needed > hourly || run - needed > session {
+            break;
+        }
+        hourly -= needed;
+        session -= run - needed;
+        end += run;
+    }
+    (&rows[start..end], end == rows.len())
+}
+
+fn send_page(collector: &mut Collector, filekey: &str, page: &[Paged]) -> bool {
+    let mut kept = true;
+    for row in page {
+        kept &= match (&row.hour, &row.session) {
+            (Some(hour), _) => collector.add_classed(
+                KIND,
+                filekey,
+                &row.model,
+                None,
+                hour,
+                row.tokens,
+                row.cost,
+                row.events,
+                row.stamped,
+            ),
+            (None, session) if row.stamped => {
+                let session = session.as_deref();
+                collector.sadd_stamped(
+                    KIND, filekey, session, &row.model, row.span.0, row.tokens, row.cost, row.events,
+                ) && collector.sadd_stamped(KIND, filekey, session, &row.model, row.span.1, [0; 4], 0.0, 0)
+            }
+            (None, session) => collector.sadd_range(
+                KIND,
+                filekey,
+                session.as_deref(),
+                &row.model,
+                None,
+                row.span,
+                row.tokens,
+                row.cost,
+                row.events,
+            ),
+        };
+    }
+    kept
+}
+
+fn send_messages(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out], same: bool) -> bool {
+    let rechecked = collector
+        .prior_print(KIND, filekey)
+        .is_some_and(|prior| prior.grok_recheck() || prior.grok_messages_left());
+    let prior = collector
+        .prior_print(KIND, filekey)
+        .and_then(|prior| Some((prior.msg_through()?, prior.msg_head().map(|head| head.to_hex_string()))));
+    if !collector.messages_wanted {
+        let Some((through, head)) = prior else {
+            return true;
+        };
+        collector.set_pending(KIND, filekey, |print| {
+            print.msg_through = Some(through);
+            print.msg_head = head;
+        });
+        return same && !rechecked;
+    }
+    let units: Vec<(&Out, String, String)> = out
+        .iter()
+        .filter(|item| used(item))
+        .map(|item| {
+            let key = unit(item);
+            let print = delivered(item, &key, members);
+            (item, key, print)
+        })
+        .collect();
+    let prints: Vec<String> = units.iter().map(|(_, _, print)| print.clone()).collect();
+    let start = prior
+        .and_then(|(through, head)| {
+            let through = usize::try_from(through)
+                .ok()
+                .filter(|through| *through <= prints.len())?;
+            match head {
+                Some(head) => (prefix_digest(&prints[..through]) == head).then_some(through),
+                None => same.then_some(through),
+            }
+        })
+        .unwrap_or(0);
+    let mut through = start;
+    for (index, (item, key, _)) in units.iter().enumerate().skip(start) {
+        if collector.messages.len() >= MAX_MESSAGES {
+            collector.messages_cut = true;
+            break;
+        }
+        collector.message(
+            KIND,
+            filekey,
+            key.clone(),
+            item.at,
+            members[item.member].key.as_deref(),
+            &item.part.model,
+            None,
+            item.part.tokens,
+            item.part.cost,
+            Some(index as u64),
+        );
+        through += 1;
+    }
+    let head = prefix_digest(&prints[..through]);
+    collector.set_pending(KIND, filekey, |print| {
+        print.msg_through = Some(through as u64);
+        print.msg_head = Some(head);
+    });
+    through == prints.len()
+}
+
+fn send_rows(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out]) -> bool {
+    let mut kept = true;
+    for item in out {
+        let part = item.part;
+        let session_key = members[item.member].key.as_deref();
+        let events = u64::from(used(item));
+        kept &= collector.add_classed(
+            KIND,
+            filekey,
+            &part.model,
+            None,
+            &item.hour,
+            part.tokens,
+            part.cost,
+            events,
+            part.stamped,
+        );
+        kept &= if part.stamped {
+            collector.sadd_stamped(
+                KIND,
+                filekey,
+                session_key,
+                &part.model,
+                item.at,
+                part.tokens,
+                part.cost,
+                events,
+            )
+        } else {
+            collector.sadd_range(
+                KIND,
+                filekey,
+                session_key,
+                &part.model,
+                None,
+                (item.at, item.at),
+                part.tokens,
+                part.cost,
+                events,
+            )
+        };
+    }
+    kept
+}
+
+fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members: &[Member], owned: &HashSet<&str>) {
+    let (out, ahead) = outputs(members, owned, collector.min_date_ms, collector.now_ms);
+    let Some(print) = collector.pending.get(KIND).and_then(|prints| prints.get(&filekey)) else {
+        pass.doubt();
+        return;
+    };
+    let prior = collector.prior_print(KIND, &filekey);
+    let same = util::same_prior_print(prior, print);
+    let resume = prior
+        .filter(|prior| crate::protocol::same_aggregate_file(prior, print))
+        .and_then(|prior| {
+            let from = prior.read_through()?;
+            let cursor: AggregateCursor = serde_json::from_value(prior.read_state_json()).ok()?;
+            cursor.aggregate_page.then_some((from, cursor.after))
+        });
+    let unchanged = same
+        && prior.is_some_and(|prior| {
+            prior.read_through().is_none() && prior.has_newest_usage_key() && !prior.grok_recheck()
+        });
+    let room = (
+        MAX_ROWS.saturating_sub(collector.row_list.len()),
+        MAX_SROWS.saturating_sub(collector.srow_list.len()),
+    );
+    let (hourly, session) = rows_needed(&out, members);
+    let paged = !unchanged && (resume.is_some() || hourly > MAX_ROWS || session > MAX_SROWS);
+    let rows = if paged { paged_rows(&out, members) } else { Vec::new() };
+    let (page, finished) = page_of(&rows, resume.as_ref().map(|(_, after)| after), room);
+    let fits = if paged {
+        finished || !page.is_empty()
+    } else {
+        hourly <= room.0 && session <= room.1
+    };
+    if !unchanged && !fits {
+        collector.reopen_file(KIND, &filekey);
+        pass.doubt();
+        return;
+    }
+    let unread = members.iter().any(|member| member.unread);
+    if unread {
+        collector.set_pending(KIND, &filekey, |print| print.unread_usage = Some(true));
+        pass.doubt();
+    }
+    let settled = send_messages(collector, &filekey, members, &out, same);
+    if collector.messages_wanted && !settled {
+        pass.doubt();
+    }
+    collector.set_pending(KIND, &filekey, |print| {
+        print.grok_recheck = unread || ahead;
+        print.grok_messages_left = !settled;
+    });
+    if !unchanged {
+        let kept = if paged {
+            send_page(collector, &filekey, page)
+        } else {
+            send_rows(collector, &filekey, members, &out)
+        };
+        if !kept {
+            collector.drop_file_rows(&HashSet::from([filekey.clone()]));
+            collector.reopen_file(KIND, &filekey);
+            pass.doubt();
+            return;
+        }
+        for (index, member) in members.iter().enumerate() {
+            if out.iter().any(|item| item.member == index && used(item)) {
+                let cwd = if collector.capture_cwd {
+                    workspace(pass, member.session)
+                } else {
+                    None
+                };
+                collector.note_session(KIND, &member.session.id, cwd);
+            }
+        }
+    }
+    if paged {
+        let from = resume.as_ref().map(|(from, _)| *from);
+        let progress = match page.last() {
+            Some(last) if !finished => {
+                pass.doubt();
+                Some(ReadProgress {
+                    from,
+                    through: Some(from.unwrap_or(0).saturating_add(page.len() as u64)),
+                    state: serde_json::to_value(AggregateCursor {
+                        aggregate_page: true,
+                        after: last.key.clone(),
+                        by_reader: true,
+                    })
+                    .ok(),
+                    ..ReadProgress::default()
+                })
+            }
+            _ => from.map(|from| ReadProgress {
+                from: Some(from),
+                ..ReadProgress::default()
+            }),
+        };
+        collector.set_pending(KIND, &filekey, |print| print.progress = progress);
+    }
+    collector.confirm_file(KIND, &filekey);
 }
 
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
+    collect_within(collector, home, env, Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES))
+}
+
+fn collect_within(collector: &mut Collector, home: &Path, env: &Env, mut pass: Pass) -> &'static str {
+    let shared = std::mem::take(&mut collector.files_seen);
+    let cut_before = collector.truncated;
+    let state = read_all(collector, &mut pass, home, env);
+    collector.files_seen = shared;
+    if !pass.whole || collector.row_cap || collector.expired() || collector.truncated && !cut_before {
+        collector.usage_partial.insert(KIND.to_owned());
+    }
+    state
+}
+
+fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) -> &'static str {
     let (root, origin) = grok_home(home, env);
     collector.note_root(KIND, &root, origin);
     let Some(root) = collector
@@ -437,33 +1111,459 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     };
     let host_root = root.join("agent-host").join("sessions");
     let shell_root = root.join("sessions");
-    let mut sessions = host_sessions(collector, &host_root);
-    sessions.extend(shell_sessions(collector, &shell_root));
+    let mut sessions = host_sessions(collector, pass, &host_root);
+    sessions.extend(shell_sessions(collector, pass, &shell_root));
     sessions.sort_by(|a, b| a.usage.cmp(&b.usage));
-    let listed: Vec<PathBuf> = sessions.iter().map(|session| session.usage.clone()).collect();
+    unmark_fork_cycles(&mut sessions);
+    let listed: Vec<PathBuf> = sessions
+        .iter()
+        .filter(|session| session.listed)
+        .map(|session| session.usage.clone())
+        .collect();
     collector.count_root(KIND, &util::realpath(&root), &listed);
-    let mut owners = Owners::new(&sessions);
-    for (index, session) in sessions.iter().enumerate() {
-        if collector.expired() {
-            collector.truncated = true;
-            return "ok";
-        }
-        let stamp = owners.stamp(index, &sessions);
-        let Some(filekey) = collector.note_file(KIND, &session.usage, stamp.as_deref()) else {
-            let staged = util::filekey(KIND, &session.usage);
-            if collector.is_pending(KIND, &staged) {
-                collector.confirm_file(KIND, &staged);
+    let loose_present = sessions.iter().any(|session| !session.mark_known);
+    let mut wanted = vec![false; sessions.len()];
+    let mut settled: Vec<String> = Vec::new();
+    let mut work: Vec<(&Group, String)> = Vec::new();
+    let found = groups(&sessions);
+    let orphaned: HashSet<&Path> = found
+        .iter()
+        .filter(|group| group.orphan)
+        .map(|group| group.folder.as_path())
+        .collect();
+    for group in &found {
+        let filekey = util::filekey(KIND, &group.usage);
+        if orphaned.contains(group.folder.as_path()) {
+            for index in &group.members {
+                wanted[*index] = true;
             }
+        }
+        if group.orphan {
+            work.push((group, filekey));
             continue;
+        }
+        let first = &sessions[group.members[0]];
+        let skip = match group_deps(collector, &sessions, &group.members) {
+            Some(deps) if first.listed => {
+                let skipped = collector
+                    .note_file_as(KIND, &first.usage, filekey.clone(), Some(&deps))
+                    .is_none();
+                skipped && !loose_present && collector.is_pending(KIND, &filekey)
+            }
+            _ => false,
         };
-        let skip = owners.skip(index, &sessions);
-        if read_session(collector, session, &filekey, &skip) {
-            collector.sent_through(KIND, &filekey, &session.usage, None);
-            collector.confirm_file(KIND, &filekey);
-        } else {
-            collector.read_failure(KIND, filekey.clone());
-            collector.drop_file_rows(&HashSet::from([filekey]));
+        if skip {
+            settled.push(filekey);
+            continue;
+        }
+        for index in &group.members {
+            wanted[*index] = true;
+        }
+        work.push((group, filekey));
+    }
+    let mut loaded: Vec<Option<Loaded>> = Vec::with_capacity(sessions.len());
+    for (index, session) in sessions.iter().enumerate() {
+        if !wanted[index] && session.mark_known {
+            loaded.push(None);
+            continue;
+        }
+        if pass.halt(collector) {
+            break;
+        }
+        let file = load(pass, session);
+        if pass.cut {
+            break;
+        }
+        match file {
+            Loaded::Turns(..) => {}
+            Loaded::Failed | Loaded::Unread if !session.listed => {}
+            Loaded::Failed | Loaded::Unread => {
+                collector.read_failure(KIND, util::filekey(KIND, &session.usage));
+                pass.doubt();
+            }
+        }
+        loaded.push(Some(file));
+    }
+    if pass.cut {
+        return "ok";
+    }
+    let mut contested: HashSet<&str> = HashSet::new();
+    let mut loose: HashSet<&Path> = HashSet::new();
+    for (session, file) in sessions.iter().zip(&loaded) {
+        if session.mark_known {
+            continue;
+        }
+        collector.read_failure(KIND, util::filekey(KIND, &session.usage));
+        pass.doubt();
+        loose.insert(session.usage.as_path());
+        if let Some(Loaded::Turns(turns, _)) = file {
+            contested.extend(turns.iter().map(|turn| turn.id.as_str()));
         }
     }
+    for filekey in &settled {
+        collector.confirm_file(KIND, filekey);
+    }
+    let mut claimed: HashMap<&Path, (HashSet<&str>, bool)> = HashMap::new();
+    for group in found.iter().filter(|group| !group.orphan) {
+        if !orphaned.contains(group.folder.as_path()) {
+            continue;
+        }
+        let (owned, blind) = claimed.entry(group.folder.as_path()).or_default();
+        for index in &group.members {
+            match loaded.get(*index) {
+                Some(Some(Loaded::Turns(turns, unread))) => {
+                    owned.extend(turns.iter().map(|turn| turn.id.as_str()));
+                    *blind |= *unread;
+                }
+                _ => *blind = true,
+            }
+        }
+    }
+    let none: HashSet<&str> = HashSet::new();
+    for (group, filekey) in work {
+        if collector.expired() {
+            pass.cut = true;
+            pass.doubt();
+            break;
+        }
+        let own: Vec<&str> = group
+            .members
+            .iter()
+            .filter_map(|index| match loaded.get(*index) {
+                Some(Some(Loaded::Turns(turns, _))) => Some(turns.iter().map(|turn| turn.id.as_str())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let owned = if group.orphan {
+            let (owned, blind) = claimed.entry(group.folder.as_path()).or_default();
+            let earlier = (owned.clone(), *blind);
+            owned.extend(own.iter().copied());
+            if earlier.1 {
+                collector.reopen_file(KIND, &filekey);
+                pass.doubt();
+                continue;
+            }
+            let mut taken: Vec<&str> = own.iter().copied().filter(|id| earlier.0.contains(id)).collect();
+            taken.sort_unstable();
+            taken.dedup();
+            let first = &sessions[group.members[0]];
+            if first.listed
+                && let Some(deps) = group_deps(collector, &sessions, &group.members)
+            {
+                let deps = format!("{deps}\nowned\t{}", util::sha256_hex(taken.join("\n").as_bytes()));
+                collector.note_file_as(KIND, &first.usage, filekey.clone(), Some(&deps));
+            }
+            earlier.0
+        } else {
+            none.clone()
+        };
+        let mut members = Vec::with_capacity(group.members.len());
+        let mut whole = !loose.contains(group.usage.as_path());
+        for index in &group.members {
+            match &loaded[*index] {
+                Some(Loaded::Turns(turns, unread)) => {
+                    whole &= turns.iter().all(|turn| !contested.contains(turn.id.as_str()));
+                    members.push(Member {
+                        session: &sessions[*index],
+                        turns,
+                        key: util::session_key(KIND, Some(&sessions[*index].id)),
+                        unread: *unread,
+                    });
+                }
+                _ => whole = false,
+            }
+        }
+        if !whole {
+            collector.reopen_file(KIND, &filekey);
+            pass.doubt();
+            continue;
+        }
+        deliver(collector, pass, filekey, &members, &owned);
+    }
     "ok"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collector::MAX_FILES;
+    use std::collections::BTreeMap;
+
+    fn now() -> i64 {
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        i64::try_from(since.as_millis()).unwrap()
+    }
+
+    fn session(home: &Path, id: &str, turns: &[(&str, i64, u64)]) -> PathBuf {
+        let folder = home.join(".grok/agent-host/sessions").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let turns: Vec<Value> = turns
+            .iter()
+            .map(|(turn, at, input)| {
+                serde_json::json!({"turnId": turn, "endedAt": util::iso_from_ms(*at), "primaryModelId": "grok-4.6",
+                    "inputTokens": input, "outputTokens": 0, "totalTokens": input})
+            })
+            .collect();
+        let usage = folder.join("usage.json");
+        std::fs::write(&usage, serde_json::json!({"sessionId": id, "turns": turns}).to_string()).unwrap();
+        usage
+    }
+
+    fn env(home: &Path) -> Env {
+        Env::from([
+            ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+            ("PATH".to_owned(), String::new()),
+        ])
+    }
+
+    fn input(collector: &Collector) -> u64 {
+        collector.row_list.iter().map(|row| row.tokens[0]).sum()
+    }
+
+    #[test]
+    fn a_turn_ahead_of_a_skewed_clock_is_counted_by_a_later_pass_over_the_unchanged_file() {
+        let home = tempfile::tempdir().unwrap();
+        let now = now();
+        session(home.path(), "s-skew", &[("t-1", now - 30 * 60_000, 75)]);
+        let mut skewed = Collector::new(0, 60.0, Map::new());
+        skewed.now_ms -= 2 * 3_600_000;
+        collect(&mut skewed, home.path(), &env(home.path()));
+        assert_eq!(input(&skewed), 0, "the turn is ahead of this clock");
+        let (key, print) = skewed.fresh[KIND].iter().next().expect("the session is confirmed");
+        let (key, print) = (key.clone(), print.to_json());
+        let prior = serde_json::json!({ KIND: { key.clone(): print } });
+        let mut later = Collector::new(0, 60.0, prior.as_object().unwrap().clone());
+        collect(&mut later, home.path(), &env(home.path()));
+        assert_eq!(input(&later), 75, "nothing was confirmed, so the next pass counts it");
+        assert!(!later.usage_partial.contains(KIND));
+    }
+
+    #[test]
+    fn another_tools_cut_neither_stops_nor_completes_grok_build() {
+        let home = tempfile::tempdir().unwrap();
+        session(home.path(), "s-1", &[("t-1", now() - 3_600_000, 100)]);
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collector.files_seen = MAX_FILES;
+        collector.truncated = true;
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert_eq!(input(&collector), 100, "Grok Build has its own budget");
+        assert_eq!(collector.fresh[KIND].len(), 1, "the session is confirmed");
+        assert!(
+            !collector.usage_partial.contains(KIND),
+            "a whole Grok Build read is complete"
+        );
+        assert_eq!(collector.files_seen, MAX_FILES, "the shared count is left as it was");
+    }
+
+    #[test]
+    fn a_grok_build_cut_never_reads_complete_and_confirms_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        session(home.path(), "s-1", &[("t-1", at, 100)]);
+        session(home.path(), "s-2", &[("t-2", at, 50)]);
+        for (files, bytes) in [(1, MAX_PASS_BYTES), (MAX_PASS_FILES, 10)] {
+            let mut collector = Collector::new(0, 60.0, Map::new());
+            collect_within(&mut collector, home.path(), &env(home.path()), Pass::new(files, bytes));
+            assert!(
+                collector.usage_partial.contains(KIND),
+                "a cut Grok Build read is partial"
+            );
+            assert!(
+                collector.row_list.is_empty(),
+                "a cut pass sends nothing that could replace saved rows"
+            );
+            assert!(collector.fresh.get(KIND).is_none_or(BTreeMap::is_empty));
+        }
+    }
+
+    fn raw_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {
+        let folder = home.join(".grok/agent-host/sessions").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let usage = folder.join("usage.json");
+        std::fs::write(&usage, serde_json::json!({"sessionId": id, "turns": turns}).to_string()).unwrap();
+        usage
+    }
+
+    fn priced(turn: &str, at: i64, model: &str, input: u64, ticks: u64) -> Value {
+        serde_json::json!({"turnId": turn, "endedAt": util::iso_from_ms(at), "primaryModelId": model,
+            "inputTokens": input, "outputTokens": 0, "totalTokens": input, "costUsdTicks": ticks})
+    }
+
+    fn grok_rows(collector: &Collector) -> Vec<&crate::collector::Row> {
+        collector.row_list.iter().filter(|row| row.kind == KIND).collect()
+    }
+
+    #[test]
+    fn the_last_file_of_a_pass_is_held_to_what_is_left_of_the_byte_budget() {
+        let home = tempfile::tempdir().unwrap();
+        let usage = session(home.path(), "s-1", &[("t-1", now() - 3_600_000, 100)]);
+        let size = std::fs::metadata(&usage).unwrap().len();
+        let mut over = Collector::new(0, 60.0, Map::new());
+        collect_within(
+            &mut over,
+            home.path(),
+            &env(home.path()),
+            Pass::new(MAX_PASS_FILES, size - 1),
+        );
+        assert!(
+            over.usage_partial.contains(KIND),
+            "a file past the budget is a cut pass"
+        );
+        assert_eq!(input(&over), 0, "nothing over the budget is committed");
+        assert!(over.fresh.get(KIND).is_none_or(BTreeMap::is_empty));
+        let mut exact = Collector::new(0, 60.0, Map::new());
+        collect_within(
+            &mut exact,
+            home.path(),
+            &env(home.path()),
+            Pass::new(MAX_PASS_FILES, size),
+        );
+        assert_eq!(input(&exact), 100, "a file that fits exactly is read");
+        assert!(!exact.usage_partial.contains(KIND), "an exact fit is complete");
+        assert_eq!(exact.fresh[KIND].len(), 1);
+    }
+
+    #[test]
+    fn a_full_session_row_table_leaves_the_session_for_a_pass_with_room() {
+        let home = tempfile::tempdir().unwrap();
+        session(home.path(), "s-1", &[("t-1", now() - 3_600_000, 100)]);
+        let mut full = Collector::new(0, 60.0, Map::new());
+        full.truncated = true;
+        for index in 0..crate::collector::MAX_SROWS {
+            full.srow_list.push(crate::collector::SessionRow {
+                kind: "devin".to_owned(),
+                filekey: format!("devin-{index}"),
+                session: format!("session-{index}"),
+                model: "m".to_owned(),
+                provider: None,
+                first: 0,
+                last: 0,
+                tokens: [1, 0, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+            });
+        }
+        collect(&mut full, home.path(), &env(home.path()));
+        assert!(
+            full.usage_partial.contains(KIND),
+            "a breakdown that has no room is a partial read"
+        );
+        assert!(
+            grok_rows(&full).is_empty(),
+            "nothing is sent without its session breakdown"
+        );
+        let confirmed = full.fresh.get(KIND).cloned().unwrap_or_default();
+        assert!(confirmed.is_empty(), "the file stays open for the next pass");
+        let prior: Map<String, Value> = confirmed
+            .into_iter()
+            .map(|(key, print)| (key, print.to_json()))
+            .collect();
+        let prior = serde_json::json!({ KIND: prior });
+        let mut room = Collector::new(0, 60.0, prior.as_object().unwrap().clone());
+        collect(&mut room, home.path(), &env(home.path()));
+        let session_input: u64 = room
+            .srow_list
+            .iter()
+            .filter(|row| row.kind == KIND)
+            .map(|row| row.tokens[0])
+            .sum();
+        assert_eq!(session_input, 100, "the next pass with room sends the breakdown");
+        assert_eq!(input(&room), 100);
+        assert!(!room.usage_partial.contains(KIND));
+    }
+
+    #[test]
+    fn a_stamped_zero_and_a_stamped_charge_of_one_hour_take_the_one_row_the_collector_groups_them_in() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        raw_session(
+            home.path(),
+            "s-1",
+            vec![
+                priced("t-1", at, "grok-4.6", 1, 0),
+                priced("t-2", at, "grok-4.6", 2, 100_000_000),
+            ],
+        );
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        for index in 0..MAX_ROWS - 1 {
+            collector.row_list.push(crate::collector::Row {
+                kind: "devin".to_owned(),
+                filekey: format!("devin-{index}"),
+                model: "m".to_owned(),
+                provider: None,
+                hour: "2026-12-01 00:00".to_owned(),
+                session: None,
+                tokens: [1, 0, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+            });
+        }
+        collect(&mut collector, home.path(), &env(home.path()));
+        let rows = grok_rows(&collector);
+        assert_eq!(rows.len(), 1, "one stamped class, one row");
+        assert_eq!(rows[0].tokens[0], 3);
+        assert!(!collector.usage_partial.contains(KIND), "an exact fit is complete");
+    }
+
+    #[test]
+    fn a_file_whose_real_rows_fit_the_limit_is_read_whole() {
+        let home = tempfile::tempdir().unwrap();
+        let start = now() - 3_600_000;
+        let mut turns = Vec::new();
+        for hour in 0..736i64 {
+            for model in 0..34 {
+                let at = start - hour * 3_600_000;
+                let name = format!("grok-m{model:02}");
+                turns.push(priced(&format!("t-{hour}-{model}-a"), at, &name, 1, 0));
+                turns.push(priced(&format!("t-{hour}-{model}-b"), at, &name, 1, 100));
+            }
+        }
+        let usage = raw_session(home.path(), "s-1", turns);
+        assert!(std::fs::metadata(&usage).unwrap().len() < MAX_USAGE_BYTES);
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert_eq!(grok_rows(&collector).len(), 25_024);
+        assert_eq!(input(&collector), 50_048);
+        assert!(!collector.usage_partial.contains(KIND));
+    }
+
+    #[test]
+    fn a_page_never_splits_rows_that_share_a_cursor_key() {
+        let row = |hour: &str, cost: f64, stamped: bool| Paged {
+            key: AggregateKey::Row {
+                h: hour.to_owned(),
+                p: String::new(),
+                m: "grok-4.6".to_owned(),
+                s: String::new(),
+                c: cost > 0.0,
+            },
+            hour: Some(hour.to_owned()),
+            session: None,
+            model: "grok-4.6".to_owned(),
+            span: (0, 0),
+            tokens: [1, 0, 0, 0],
+            cost,
+            events: 1,
+            stamped,
+        };
+        let rows = [
+            row("h1", 0.0, false),
+            row("h2", 0.5, false),
+            row("h2", 0.5, true),
+            row("h3", 0.0, false),
+        ];
+        let (page, finished) = page_of(&rows, None, (2, 0));
+        assert_eq!((page.len(), finished), (1, false));
+        let (page, finished) = page_of(&rows, Some(&rows[0].key), (2, 0));
+        assert_eq!((page.len(), finished), (2, false));
+        let (page, finished) = page_of(&rows, Some(&rows[2].key), (2, 0));
+        assert_eq!((page.len(), finished), (1, true));
+        let (page, finished) = page_of(&rows, Some(&rows[3].key), (0, 0));
+        assert_eq!((page.len(), finished), (0, true));
+    }
 }
