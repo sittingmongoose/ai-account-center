@@ -1069,10 +1069,38 @@ fn read_into_inner(
         #[cfg(feature = "test-seams")]
         codex::seam::peeked(path);
     }
-    let outcome = read_open_file(collector, kind, (path, &mut file), filekey, parse, flush, line_box);
+    let mut body = if let Some(before) = before.filter(|_| keyed_codex && plain_codex) {
+        let size = collector
+            .pending
+            .get(kind)
+            .and_then(|prints| prints.get(filekey))
+            .map_or(before.size, |print| print.size);
+        if size > before.size {
+            line_box.rebound = true;
+            return Outcome::Unreadable;
+        }
+        Some(codex::PlainBodyRead::new(size))
+    } else {
+        None
+    };
+    let outcome = read_open_file(
+        collector,
+        kind,
+        (path, &mut file, body.as_mut()),
+        filekey,
+        parse,
+        flush,
+        line_box,
+    );
     if let Some(before) = before {
-        let unchanged = codex::file_stamp(&file) == Some(before);
-        if keyed_codex && !unchanged {
+        let after = codex::file_stamp(&file);
+        let unchanged = after == Some(before);
+        if keyed_codex
+            && !unchanged
+            && !body
+                .zip(after)
+                .is_some_and(|(body, after)| body.verifies_growth(&mut file, before, after, collector))
+        {
             line_box.rebound = true;
             return Outcome::Unreadable;
         }
@@ -1086,13 +1114,13 @@ fn read_into_inner(
 fn read_open_file(
     collector: &mut Collector,
     kind: &str,
-    source: (&Path, &mut std::fs::File),
+    source: (&Path, &mut std::fs::File, Option<&mut codex::PlainBodyRead>),
     filekey: &str,
     parse: Parse,
     flush: Option<Flush>,
     line_box: &mut LineBox,
 ) -> Outcome {
-    let (path, file) = source;
+    let (path, file, mut body) = source;
     let plain_codex = codex::is_plain(kind, path);
     let initial_skip = line_box.through;
     let initial_append =
@@ -1235,7 +1263,8 @@ fn read_open_file(
             }
             return outcome;
         }
-        let outcome = read_lines(collector, kind, &mut *file, filekey, parse, flush, line_box);
+        let reader = codex::PlainBodyRead::reader(body.as_deref_mut(), file, 0);
+        let outcome = read_lines(collector, kind, reader, filekey, parse, flush, line_box);
         if inline_verify
             && (line_box.plain_message_mismatch || (outcome == Outcome::Ok && line_box.plain_message_verify.is_some()))
         {
@@ -1253,7 +1282,8 @@ fn read_open_file(
             if file.seek(SeekFrom::Start(0)).is_err() {
                 return Outcome::Unreadable;
             }
-            return read_lines(collector, kind, file, filekey, parse, flush, line_box);
+            let reader = codex::PlainBodyRead::reader(body, file, 0);
+            return read_lines(collector, kind, reader, filekey, parse, flush, line_box);
         }
         return outcome;
     }
@@ -1298,7 +1328,7 @@ fn read_open_file(
         .as_ref()
         .and_then(|s| saved_hex64(s, "archiveBind"))
         .or_else(|| line_box.codex_archive_bind_saved.clone());
-    let restart = |collector: &mut Collector, line_box: &mut LineBox, file: &mut std::fs::File| {
+    let restart = |collector: &mut Collector, line_box: &mut LineBox, file: &mut std::fs::File, body| {
         *line_box = LineBox {
             message_from,
             restarted: true,
@@ -1307,11 +1337,11 @@ fn read_open_file(
         if file.seek(SeekFrom::Start(0)).is_err() {
             return Outcome::Unreadable;
         }
-        read_open_file(collector, kind, (path, file), filekey, parse, flush, line_box)
+        read_open_file(collector, kind, (path, file, body), filekey, parse, flush, line_box)
     };
     if compressed {
         let Some(saved_prefix) = saved_prefix.as_deref() else {
-            return restart(collector, line_box, file);
+            return restart(collector, line_box, file, body);
         };
         if let Some(copy) = collector.decoded_archive(file, path, filekey, Some(skip)) {
             let mut reader = BufReader::with_capacity(1 << 16, copy.file);
@@ -1320,7 +1350,7 @@ fn read_open_file(
                 || head.is_none()
                 || expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref()
             {
-                return restart(collector, line_box, file);
+                return restart(collector, line_box, file, body);
             }
             let verified_hasher = if let (Some(bind), Some(state_str)) =
                 (saved_archive_bind.as_deref(), saved_prefix_state.as_deref())
@@ -1332,15 +1362,15 @@ fn read_open_file(
                 hasher
             } else if let Some(hasher) = copy.prefix_at_skip {
                 if hasher.total_len() != skip || hasher.finish_hex() != saved_prefix {
-                    return restart(collector, line_box, file);
+                    return restart(collector, line_box, file, body);
                 }
                 if reader.seek(SeekFrom::Start(copy.offset + skip)).is_err() {
-                    return restart(collector, line_box, file);
+                    return restart(collector, line_box, file, body);
                 }
                 hasher
             } else {
                 if reader.seek(SeekFrom::Start(copy.offset)).is_err() {
-                    return restart(collector, line_box, file);
+                    return restart(collector, line_box, file, body);
                 }
                 let mut hasher = DualXxh64::new();
                 let mut left = skip;
@@ -1353,16 +1383,16 @@ fn read_open_file(
                     }
                     let take = left.min(buffer.len() as u64) as usize;
                     match reader.read(&mut buffer[..take]) {
-                        Ok(0) => return restart(collector, line_box, file),
+                        Ok(0) => return restart(collector, line_box, file, body),
                         Ok(read) => {
                             hasher.update(&buffer[..read]);
                             left -= read as u64;
                         }
-                        Err(_) => return restart(collector, line_box, file),
+                        Err(_) => return restart(collector, line_box, file, body),
                     }
                 }
                 if hasher.finish_hex() != saved_prefix {
-                    return restart(collector, line_box, file);
+                    return restart(collector, line_box, file, body);
                 }
                 hasher
             };
@@ -1388,10 +1418,10 @@ fn read_open_file(
                 line_box.through = skip;
                 return Outcome::Cut;
             }
-            return restart(collector, line_box, file);
+            return restart(collector, line_box, file, body);
         };
         if expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref() {
-            return restart(collector, line_box, file);
+            return restart(collector, line_box, file, body);
         }
         match discard(collector, &mut reader, skip - head, &mut HashWriter(&mut hasher)) {
             Discarded::Done => {}
@@ -1400,17 +1430,17 @@ fn read_open_file(
                 line_box.through = skip;
                 return Outcome::Cut;
             }
-            Discarded::Short => return restart(collector, line_box, file),
+            Discarded::Short => return restart(collector, line_box, file, body),
             Discarded::Failed => {
                 note_unreadable_log(collector, path);
                 return Outcome::Unreadable;
             }
         }
         let Some(saved_prefix) = saved_prefix.as_deref() else {
-            return restart(collector, line_box, file);
+            return restart(collector, line_box, file, body);
         };
         if hasher.finish_hex() != saved_prefix {
-            return restart(collector, line_box, file);
+            return restart(collector, line_box, file, body);
         }
         line_box.codex_prefix = Some(hasher);
         line_box.codex_archive_fp = None;
@@ -1423,17 +1453,22 @@ fn read_open_file(
     }
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut reader = BufReader::with_capacity(1 << 16, &mut *file);
-    let Some(_) = head_line(collector, kind, filekey, &mut reader, line_box, skip, None) else {
-        return restart(collector, line_box, file);
+    let mut head = body.as_ref().map(|_| DualXxh64::new());
+    let Some(_) = head_line(collector, kind, filekey, &mut reader, line_box, skip, head.as_mut()) else {
+        return restart(collector, line_box, file, body);
     };
     if (append && skip >= size)
         || skip > size
         || expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref()
         || reader.seek(SeekFrom::Start(skip)).is_err()
     {
-        return restart(collector, line_box, file);
+        return restart(collector, line_box, file, body);
     }
     line_box.through = skip;
+    if let (Some(body), Some(head)) = (body.as_deref_mut(), head) {
+        body.note_resume_head(head);
+    }
+    let reader = codex::PlainBodyRead::reader(body, reader.into_inner(), skip);
     read_lines(collector, kind, reader, filekey, parse, flush, line_box)
 }
 
@@ -2299,6 +2334,139 @@ mod tests {
     }
 
     fn no_rows(_: &str, _: &mut Collector, _: &str, _: &str, _: &mut LineBox) {}
+
+    const LIVE_CODEX_HEADER: &[u8] = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"live-session\"}}\n";
+
+    enum LiveCodexChange {
+        Append,
+        RewriteAndRestore,
+        Shrink,
+    }
+
+    fn scan_live_codex(change: LiveCodexChange) -> (bool, Collector) {
+        use std::fs::OpenOptions;
+
+        thread_local! {
+            static LIVE: std::cell::RefCell<Option<(PathBuf, LiveCodexChange)>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        fn change_during_parse(line: &str, collector: &mut Collector, kind: &str, key: &str, line_box: &mut LineBox) {
+            LIVE.with_borrow_mut(|live| {
+                let Some((path, change)) = live.as_ref() else {
+                    return;
+                };
+                let mut writer = OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .expect("open synthetic rollout for editing");
+                match change {
+                    LiveCodexChange::Append => {
+                        writer.seek(SeekFrom::End(0)).expect("seek to synthetic rollout end");
+                        writer.write_all(b"next\n").expect("append the next record");
+                    }
+                    LiveCodexChange::Shrink => {
+                        writer
+                            .set_len(LIVE_CODEX_HEADER.len() as u64)
+                            .expect("shrink after buffered read");
+                    }
+                    LiveCodexChange::RewriteAndRestore => {
+                        if line_box.offset == 0 {
+                            writer
+                                .seek(SeekFrom::Start((LIVE_CODEX_HEADER.len() + (1 << 16)) as u64))
+                                .expect("seek beyond the first read buffer");
+                            writer.write_all(b"mutated\n").expect("write a transient record");
+                            return;
+                        }
+                        if line != "mutated\n" {
+                            return;
+                        }
+                        writer
+                            .seek(SeekFrom::Start(line_box.offset))
+                            .expect("seek to the consumed record");
+                        writer
+                            .write_all(b"genuine\nnext\n")
+                            .expect("restore the record and grow the rollout");
+                    }
+                }
+                live.take();
+            });
+            if line.starts_with('{') {
+                codex::parse_line(line, collector, kind, key, line_box);
+            }
+            if line == "original\n" || line == "mutated\n" || line == "next\n" {
+                collector.add(kind, key, "fixture-model", None, "2026-11-15T13", [1, 0, 0, 0], 0.0);
+            }
+        }
+
+        let home = tempfile::tempdir().expect("synthetic Codex home");
+        let path = home.path().join("rollout-live.jsonl");
+        let mut bytes = LIVE_CODEX_HEADER.to_vec();
+        if matches!(change, LiveCodexChange::RewriteAndRestore) {
+            bytes.extend_from_slice(&vec![b' '; (1 << 16) - 1]);
+            bytes.extend_from_slice(b"\ngenuine\n");
+        } else {
+            bytes.extend_from_slice(b"original\n");
+        }
+        std::fs::write(&path, &bytes).expect("write the original rollout");
+        let appended = matches!(change, LiveCodexChange::Append);
+        LIVE.set(Some((path.clone(), change)));
+        let _clock = crate::clock::VirtualClock::install();
+        let mut prior = json!({"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}});
+        let mut collector = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
+        let paths = [path];
+        let partial = scan_codex_groups(&mut collector, &paths, change_during_parse, None);
+        assert!(LIVE.take().is_none(), "the parse callback must perform the change");
+        if appended && !partial {
+            let key = codex::file_key_for("live-session");
+            let print = &collector.fresh["codex"][&key];
+            assert_eq!(print.size, bytes.len() as u64, "save the original snapshot size");
+            prior["codex"] = json!({key.clone(): print.to_json()});
+            let mut next = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
+            assert!(!scan_codex_groups(&mut next, &paths, change_during_parse, None));
+            assert!(!next.truncated);
+            assert_eq!(next.row_list.len(), 1);
+            assert_eq!(
+                next.row_list[0].tokens[0], 1,
+                "the next pass counts only the new record"
+            );
+            assert_eq!(
+                next.fresh["codex"][&key].progress.as_ref().and_then(|p| p.from),
+                Some(print.size)
+            );
+        }
+        (partial, collector)
+    }
+
+    #[test]
+    fn codex_keeps_a_rollout_complete_when_the_body_grows_during_read() {
+        let (partial, collector) = scan_live_codex(LiveCodexChange::Append);
+        assert!(
+            !partial && !collector.truncated,
+            "an append must not make this scan partial"
+        );
+        assert_eq!(
+            collector.row_list.iter().map(|row| row.tokens[0]).sum::<u64>(),
+            1,
+            "count the original record without folding the new record into the original fingerprint"
+        );
+    }
+
+    #[test]
+    fn codex_rejects_a_rollout_if_growing_it_restores_a_consumed_rewrite() {
+        let (partial, collector) = scan_live_codex(LiveCodexChange::RewriteAndRestore);
+        assert!(
+            partial && collector.truncated,
+            "growth must not hide a rewrite of consumed bytes"
+        );
+        assert!(collector.row_list.is_empty(), "discard the transient record");
+    }
+
+    #[test]
+    fn codex_rejects_a_rollout_shrunk_during_the_body_read() {
+        let (partial, collector) = scan_live_codex(LiveCodexChange::Shrink);
+        assert!(partial && collector.truncated, "a shrink must defer the rollout");
+        assert!(collector.row_list.is_empty(), "discard the row read before the shrink");
+    }
 
     #[test]
     fn codex_rejects_a_rollout_rewritten_and_restored_during_the_body_read() {

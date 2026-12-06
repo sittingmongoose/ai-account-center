@@ -1894,27 +1894,97 @@ impl Drop for DesktopStandIn {
 }
 
 #[cfg(target_os = "linux")]
+struct DirectDesktopReopen {
+    marker: PathBuf,
+    reaped: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl DirectDesktopReopen {
+    fn reap(&mut self) -> bool {
+        use nix::errno::Errno;
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+
+        if self.reaped {
+            return true;
+        }
+        let cap = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(&self.marker)
+                .ok()
+                .and_then(|text| text.strip_suffix('\n')?.parse::<i32>().ok())
+                .filter(|pid| *pid > 0)
+            {
+                match waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)) {
+                    Ok(WaitStatus::Exited(_, 0)) => {
+                        self.reaped = true;
+                        return true;
+                    }
+                    Ok(WaitStatus::StillAlive) | Err(Errno::EINTR) => {}
+                    _ => return false,
+                }
+            }
+            if std::time::Instant::now() >= cap {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DirectDesktopReopen {
+    fn drop(&mut self) {
+        if !self.reaped && !self.reap() {
+            assert!(
+                std::thread::panicking(),
+                "the direct desktop reopen did not exit within three seconds"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
-    let root = temp();
-    apt_executable(root.path(), "claude-desktop");
-    let exe = root
-        .path()
-        .join("system/usr/lib/claude-desktop/claude-desktop");
-    let bin = root.path().join("bin");
-    std::fs::create_dir(&bin).expect("fixture bin");
-    aac_test_support::write_executable(bin.join("systemd-run"), b"#!/bin/sh\nexit 1\n", 0o755)
-        .expect("fixture systemd-run");
-    let table = |pid: u32| {
-        ProcessTable::new(vec![Process {
-            pid,
-            ppid: 1,
-            exe: exe.to_string_lossy().into_owned(),
-            args: vec!["claude-desktop".into()],
-            ..Process::default()
-        }])
-    };
-    for reopens in [false, true] {
+    for (service, reopens) in [
+        (None, false),
+        (None, true),
+        (Some(false), false),
+        (Some(true), true),
+    ] {
+        let root = temp();
+        apt_executable(root.path(), "claude-desktop");
+        let exe = root
+            .path()
+            .join("system/usr/lib/claude-desktop/claude-desktop");
+        let mut direct = (service.is_none() && reopens).then(|| DirectDesktopReopen {
+            marker: exe.with_file_name("reopen.pid"),
+            reaped: false,
+        });
+        if direct.is_some() {
+            aac_test_support::write_executable(
+                &exe,
+                b"#!/bin/sh\nprintf '%s\\n' \"$$\" > \"${0%/*}/reopen.pid\"\n",
+                0o755,
+            )
+            .expect("fixture desktop executable");
+        }
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).expect("fixture bin");
+        aac_test_support::write_executable(bin.join("systemd-run"), b"#!/bin/sh\nexit 1\n", 0o755)
+            .expect("fixture systemd-run");
+        let table = |pid: u32| {
+            ProcessTable::new(vec![Process {
+                pid,
+                ppid: 1,
+                exe: exe.to_string_lossy().into_owned(),
+                args: vec!["claude-desktop".into()],
+                ..Process::default()
+            }])
+        };
+
         let child = DesktopStandIn::start();
         let running = table(child.id());
         let mut tables = vec![
@@ -1931,12 +2001,12 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
         let mut fake = apt_installs_refuse(APT_LOCK_REFUSED);
         Arc::get_mut(&mut fake)
             .expect("unshared apt fixture")
-            .systemd_reopen = Some(reopens);
+            .systemd_reopen = service;
         fake.scans(tables);
         let mut cx = context(root.path(), Platform::Ubuntu, fake.clone());
         Arc::get_mut(&mut cx.host)
             .expect("unshared host fixture")
-            .path = vec![bin.clone()];
+            .path = vec![bin];
         let value = tokio::time::timeout(
             Duration::from_secs(10),
             attempt(updater("claude-desktop").expect("fixture"), &cx),
@@ -1948,20 +2018,19 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
             fake.ran("--only-upgrade"),
             "the installer must encounter the lock"
         );
-        assert!(
-            fake.ran("systemd-run"),
-            "the closed desktop must be reopened"
-        );
-        if !reopens {
-            assert_eq!(
-                (value.status.as_str(), value.message_code()),
-                ("restart_failed", "restart_failed"),
-                "{}",
-                value.to_value()
+        if let Some(direct) = direct.as_mut() {
+            assert!(
+                direct.reap(),
+                "the direct desktop executable must run and exit"
             );
-            assert!(value.update_attempted);
-            assert_eq!(value.restarted_processes, 0);
-        } else {
+        }
+        assert_eq!(
+            fake.ran("systemd-run"),
+            service.is_some(),
+            "use the requested reopen path"
+        );
+        assert!(value.update_attempted);
+        if reopens {
             assert_eq!(
                 (value.status.as_str(), value.message_code()),
                 ("action_required", "in_use"),
@@ -1969,8 +2038,15 @@ async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
                 value.to_value()
             );
             assert_eq!(value.to_value()["diagnostics"]["reason"], "apt_lock_held");
-            assert!(value.update_attempted);
             assert_eq!(value.restarted_processes, 1);
+        } else {
+            assert_eq!(
+                (value.status.as_str(), value.message_code()),
+                ("restart_failed", "restart_failed"),
+                "{}",
+                value.to_value()
+            );
+            assert_eq!(value.restarted_processes, 0);
         }
     }
 }

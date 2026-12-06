@@ -305,6 +305,93 @@ pub(super) fn file_stamp(file: &File) -> Option<PlainFileStamp> {
     })
 }
 
+pub(super) struct PlainBodyRead {
+    end: u64,
+    head: Option<DualXxh64>,
+    body: Option<(u64, DualXxh64)>,
+}
+
+impl PlainBodyRead {
+    pub(super) fn new(end: u64) -> Self {
+        Self {
+            end,
+            head: None,
+            body: None,
+        }
+    }
+
+    pub(super) fn note_resume_head(&mut self, head: DualXxh64) {
+        self.head = Some(head);
+    }
+
+    pub(super) fn reader<'a>(read: Option<&'a mut Self>, file: &'a mut File, offset: u64) -> impl Read + 'a {
+        let (limit, hash) = if let Some(read) = read {
+            if offset == 0 {
+                read.head = None;
+            }
+            let (_, hash) = read.body.insert((offset, DualXxh64::new()));
+            (read.end.saturating_sub(offset), Some(hash))
+        } else {
+            (u64::MAX, None)
+        };
+        PlainBodyReader {
+            file: file.take(limit),
+            hash,
+        }
+    }
+
+    pub(super) fn verifies_growth(
+        &self,
+        file: &mut File,
+        before: PlainFileStamp,
+        after: PlainFileStamp,
+        collector: &Collector,
+    ) -> bool {
+        let Some((offset, body)) = &self.body else {
+            return false;
+        };
+        (before.dev, before.ino) == (after.dev, after.ino)
+            && after.size > before.size
+            && self
+                .head
+                .as_ref()
+                .is_none_or(|head| matches_read_range(file, 0, head, collector))
+            && matches_read_range(file, *offset, body, collector)
+            && file_stamp(file) == Some(after)
+    }
+}
+
+struct PlainBodyReader<'a> {
+    file: std::io::Take<&'a mut File>,
+    hash: Option<&'a mut DualXxh64>,
+}
+
+impl Read for PlainBodyReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.file.read(buffer)?;
+        if let Some(hash) = &mut self.hash {
+            hash.update(&buffer[..count]);
+        }
+        Ok(count)
+    }
+}
+
+fn matches_read_range(file: &mut File, start: u64, expected: &DualXxh64, collector: &Collector) -> bool {
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut actual = DualXxh64::new();
+    matches!(
+        super::discard(
+            collector,
+            &mut super::UntilDeadline::over(file, collector),
+            expected.total_len(),
+            &mut super::HashWriter(&mut actual),
+        ),
+        super::Discarded::Done
+    ) && actual.finish_u128() == expected.finish_u128()
+}
+
 pub(crate) fn settled_change_stamp(path: &Path) -> Option<i128> {
     let meta = fsx::metadata(path).ok()?;
     let (_, stamp) = fsx::identity_and_change_stamp(path, &meta)?;
