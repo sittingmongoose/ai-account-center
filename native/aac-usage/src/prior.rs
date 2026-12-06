@@ -53,6 +53,7 @@ const FLAG_KEY_OTHER: u32 = 1 << 22;
 const FLAG_FILE_DEV_RARE: u32 = 1 << 23;
 const FLAG_SETTLED_SLOT_RARE: u32 = 1 << 24;
 const FLAG_SESSION_REBOUND: u32 = 1 << 25;
+const FLAG_APPEND_PREFIX: u32 = 1 << 26;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CompactHash {
@@ -741,6 +742,19 @@ impl CompactAppendState {
     }
 }
 
+fn valid_append_prefix(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn append_parser_has_prefix(parser: &RawValue) -> bool {
+    #[derive(Deserialize)]
+    struct Prefix<'a> {
+        #[serde(rename = "prefixHash", borrow)]
+        hash: Option<&'a str>,
+    }
+    serde_json::from_str::<Prefix<'_>>(parser.get()).is_ok_and(|parser| parser.hash.is_some_and(valid_append_prefix))
+}
+
 enum ParsedAppendState {
     Standard {
         head: CompactHash,
@@ -1000,6 +1014,9 @@ impl PriorPrint {
     fn store_parsed_append(&mut self, parsed: ParsedAppendState, blobs: Option<&mut AppendBlobStore>) {
         match parsed {
             ParsedAppendState::Standard { head, tail, parser } => {
+                if append_parser_has_prefix(&parser) {
+                    self.flags |= FLAG_APPEND_PREFIX;
+                }
                 if self.head_eq_hash(&head) && self.tail_eq_hash(&tail) {
                     if let Some(store) = blobs
                         && let Some((block, off, len)) = store.push(parser.get().as_bytes())
@@ -1019,6 +1036,16 @@ impl PriorPrint {
                 }
             }
             ParsedAppendState::Raw(raw) => {
+                #[derive(Deserialize)]
+                struct Append<'a> {
+                    #[serde(borrow)]
+                    parser: Option<&'a RawValue>,
+                }
+                if serde_json::from_str::<Append<'_>>(raw.get())
+                    .is_ok_and(|append| append.parser.is_some_and(append_parser_has_prefix))
+                {
+                    self.flags |= FLAG_APPEND_PREFIX;
+                }
                 self.rare_mut().append_state = Some(CompactAppendState::Raw(raw));
             }
         }
@@ -1074,6 +1101,12 @@ impl PriorPrint {
 
     pub fn mtime_ms(&self) -> Option<i64> {
         (self.flags & FLAG_HAS_MTIME != 0).then_some(self.mtime_ms)
+    }
+
+    pub(crate) fn needs_append_prefix(&self) -> bool {
+        self.flags & FLAG_APPEND_PREFIX == 0
+            && (self.append_block != NO_APPEND_BLOCK
+                || self.rare.as_deref().is_some_and(|rare| rare.append_state.is_some()))
     }
 
     pub fn has_newest_usage_key(&self) -> bool {
@@ -1791,6 +1824,9 @@ impl PriorPrint {
                 }
             }
             "appendState" => {
+                if v["parser"]["prefixHash"].as_str().is_some_and(valid_append_prefix) {
+                    self.flags |= FLAG_APPEND_PREFIX;
+                }
                 if let Some(state) = CompactAppendState::from_value(v) {
                     self.rare_mut().append_state = Some(state);
                 }

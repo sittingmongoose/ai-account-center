@@ -513,10 +513,25 @@ pub(super) fn dual_prefix_hasher(
     cursor: u64,
     deadline: Instant,
 ) -> Option<(DualXxh64, u64)> {
-    file.seek(SeekFrom::Start(0)).ok()?;
-    let mut hasher = DualXxh64::new();
-    let mut offset = 0;
-    let mut boundary = 0;
+    dual_prefix_hasher_from(file, end, cursor, deadline, None)
+}
+
+fn dual_prefix_hasher_from(
+    file: &mut File,
+    end: u64,
+    cursor: u64,
+    deadline: Instant,
+    verified: Option<&DualXxh64>,
+) -> Option<(DualXxh64, u64)> {
+    let mut hasher = verified
+        .filter(|hash| {
+            hash.total_len() <= end && hash.total_len() <= cursor && line_boundary_ok(file, hash.total_len())
+        })
+        .cloned()
+        .unwrap_or_default();
+    let mut offset = hasher.total_len();
+    let mut boundary = offset;
+    file.seek(SeekFrom::Start(offset)).ok()?;
     let mut buffer = [0; 64 * 1024];
     while offset < end {
         if crate::clock::now() >= deadline {
@@ -597,6 +612,7 @@ pub(crate) fn restore_message_cursor(
     current: &mut util::Print,
     allow_complete: bool,
     deadline: Instant,
+    verified: Option<&DualXxh64>,
 ) -> Option<DualXxh64> {
     current.msg_through = None;
     current.msg_head = None;
@@ -643,7 +659,10 @@ pub(crate) fn restore_message_cursor(
                     let resumed = if allow_complete {
                         None
                     } else {
-                        resume_plain_midstate(file, prefix.end, &prefix.digest, midstate)
+                        match verified.filter(|hash| hash.total_len() == prefix.end) {
+                            Some(hash) => (hash.finish_hex() == prefix.digest).then(|| hash.clone()),
+                            None => resume_plain_midstate(file, prefix.end, &prefix.digest, midstate),
+                        }
                     };
                     if !allow_complete && resumed.is_none() {
                         return None;
@@ -651,7 +670,7 @@ pub(crate) fn restore_message_cursor(
                     current.set_codex_message_cursor(through, prefix, allow_complete && complete && tail_ok);
                     return resumed;
                 }
-                let (hasher, boundary) = dual_prefix_hasher(file, prefix.end, through, deadline)?;
+                let (hasher, boundary) = dual_prefix_hasher_from(file, prefix.end, through, deadline, verified)?;
                 if hasher.finish_hex() != prefix.digest {
                     return None;
                 }
@@ -904,7 +923,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
             0.0,
             Some(line_box.offset),
         );
-        if !sent && collector.messages_cut && line_box.plain_message_prefix.is_some() {
+        if !sent && collector.messages_cut && line_box.plain_messages {
             line_box.plain_message_cut.get_or_insert(line_box.offset);
         }
     }

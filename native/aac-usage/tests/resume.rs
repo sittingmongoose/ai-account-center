@@ -819,6 +819,93 @@ fn a_plain_log_resumes_by_seeking() {
     assert_eq!(parts.totals, whole.totals);
 }
 
+fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_message_cursor: bool) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home
+        .path()
+        .join(".codex/sessions/2026/11/03")
+        .join(NAME.trim_end_matches(".zst"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut records: Vec<_> = lines(300, 500, "gpt-6.1-sol").collect();
+    let model_turn = |model| json!({"type":"turn_context","payload":{"model":model}}).to_string();
+    let interior = 14;
+    records.insert(interior, model_turn("gpt-6.1-sol"));
+    let original = records.join("\n") + "\n";
+    fs::write(&path, &original).unwrap();
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut ask = request();
+    ask.messages = messages;
+    ask.line_budget = Some(41);
+    let fixture_env = env(home.path());
+    let cut = protocol::scan(&ask, home.path(), &fixture_env);
+    let mut prints = cut["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
+    let print = prints.values().next().unwrap();
+    let offset: usize = records[..interior].iter().map(|record| record.len() + 1).sum();
+    assert!(offset > 256 && offset + records[interior].len() < print["readThrough"].as_u64().unwrap() as usize);
+
+    records[interior] = model_turn("gpt-6.2-sol");
+    let edited = records.join("\n") + "\n";
+    assert_eq!(original.len(), edited.len());
+    assert_eq!(original[..256], edited[..256]);
+    assert_eq!(original[original.len() - 256..], edited[edited.len() - 256..]);
+    fs::write(&path, &edited).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+
+    if current_message_cursor {
+        let message_cut = protocol::scan(&ask, home.path(), &fixture_env);
+        let current = message_cut["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+        for (key, saved) in &mut prints {
+            let fresh = &current[key];
+            assert_eq!(saved["readThrough"], fresh["readThrough"]);
+            assert_ne!(saved["msgHead"], fresh["msgHead"]);
+            saved["msgThrough"] = fresh["msgThrough"].clone();
+            saved["msgHead"] = fresh["msgHead"].clone();
+        }
+    }
+    ask.line_budget = None;
+    ask.fingerprints = json!({"codex": prints}).as_object().unwrap().clone();
+    let repaired = protocol::scan(&ask, home.path(), &fixture_env);
+    ask.fingerprints.clear();
+    let cold = protocol::scan(&ask, home.path(), &fixture_env);
+    let mut repaired_totals = Totals::default();
+    let mut cold_totals = Totals::default();
+    add(&mut repaired_totals, &repaired);
+    add(&mut cold_totals, &cold);
+    assert!(cold_totals.hours.keys().any(|(_, model)| model == "gpt-6.2-sol"));
+    assert_eq!(
+        repaired_totals, cold_totals,
+        "a same-stamp interior edit must rebuild the counted session"
+    );
+    assert!(
+        repaired["kinds"]["codex"]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|print| print["readFrom"].is_null())
+    );
+}
+
+#[test]
+fn a_plain_resume_rechecks_an_interior_model_without_messages() {
+    plain_resume_rechecks_a_same_stamp_interior_model(false, false);
+}
+
+#[test]
+fn a_plain_resume_rechecks_an_interior_model_with_messages() {
+    plain_resume_rechecks_a_same_stamp_interior_model(true, false);
+}
+
+#[test]
+fn a_plain_resume_rechecks_usage_even_with_an_already_current_message_cursor() {
+    plain_resume_rechecks_a_same_stamp_interior_model(true, true);
+}
+
 #[test]
 fn a_log_that_changed_after_a_partial_read_is_read_again_whole() {
     let home = tempfile::tempdir().unwrap();

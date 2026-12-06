@@ -110,6 +110,7 @@ pub struct Collector {
     pub usage_partial: HashSet<String>,
     pub read_failures: HashMap<String, BTreeSet<String>>,
     pub replaced_files: BTreeSet<String>,
+    pub(crate) codex_replaced_files: BTreeSet<String>,
     pub root_origins: HashMap<String, Vec<(PathBuf, String)>>,
     pub root_counts: HashMap<(String, PathBuf), (usize, i64)>,
     pub sessions: BTreeMap<String, SessionEvidence>,
@@ -351,6 +352,7 @@ impl Collector {
             optional_roots: HashMap::new(),
             read_failures: HashMap::new(),
             replaced_files: BTreeSet::new(),
+            codex_replaced_files: BTreeSet::new(),
             root_origins: HashMap::new(),
             root_counts: HashMap::new(),
             sessions: BTreeMap::new(),
@@ -437,6 +439,15 @@ impl Collector {
         self.prior.kinds.remove(kind)
     }
 
+    fn needs_codex_prefix_replay(&self, kind: &str, path: &Path, print: &PriorPrint) -> bool {
+        self.store_incremental && print.needs_append_prefix() && crate::read::codex::is_plain(kind, path)
+    }
+
+    pub(crate) fn codex_prefix_replay(&self, key: &str, path: &Path) -> bool {
+        self.prior_print("codex", key)
+            .is_some_and(|print| self.needs_codex_prefix_replay("codex", path, print))
+    }
+
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
         if self.settled_paths.is_empty() {
             return false;
@@ -466,7 +477,7 @@ impl Collector {
         } else {
             false
         };
-        if !unchanged || scheduled {
+        if !unchanged || scheduled || self.needs_codex_prefix_replay(kind, path, print) {
             if let Some(map) = self.settled_paths.get_mut(kind) {
                 map.remove_str(&lookup, prints);
             }
@@ -501,7 +512,9 @@ impl Collector {
         let prints = self.prior.kinds.get(kind)?;
         let idx = self.settled_paths.get(kind)?.get_str(&lookup, prints)?;
         let (key, print) = prints.get_index(idx)?;
-        if self.recover_messages && print.needs_message_recovery(self.min_date_ms) {
+        if self.needs_codex_prefix_replay(kind, path, print)
+            || self.recover_messages && print.needs_message_recovery(self.min_date_ms)
+        {
             return None;
         }
         Some((key.clone(), print.mtime_ms().unwrap_or(0)))
@@ -608,6 +621,7 @@ impl Collector {
         let (key, print) = prints.get_index(idx)?;
         let waits_for_messages = self.messages_wanted && (print.msg_through().is_none() || print.msg_head().is_none());
         let needs_read = print.has_read_through_key()
+            || self.needs_codex_prefix_replay(kind, path, print)
             || !print.has_newest_usage_key()
             || waits_for_messages
             || self.recover_messages && print.needs_message_recovery(self.min_date_ms);
@@ -775,7 +789,8 @@ impl Collector {
                         .as_deref()
                         .is_some_and(|identity| p.file_identity_eq_str(identity))
             });
-        if same {
+        let replay_prefix = prior.is_some_and(|print| self.needs_codex_prefix_replay(kind, path, print));
+        if same && !replay_prefix {
             current.append_state = self
                 .prior
                 .kinds
@@ -814,11 +829,12 @@ impl Collector {
         if plain_codex {
             if same
                 && !resuming
+                && !replay_prefix
                 && let Some(prior) = prior
                 && (!self.messages_wanted || prior.msg_head().is_some())
                 && let Ok(mut file) = crate::fsx::open_regular(path)
             {
-                crate::read::codex::restore_message_cursor(&mut file, prior, &mut current, true, self.deadline);
+                crate::read::codex::restore_message_cursor(&mut file, prior, &mut current, true, self.deadline, None);
             }
         } else if let Some(prior) = prior
             && let Some(through) = prior.msg_through()
@@ -850,7 +866,14 @@ impl Collector {
             .entry(kind.to_string())
             .or_default()
             .insert(key.clone(), current);
-        if same && clock_known && !unsent && !resuming && !needs_checkpoint && !aggregate_resume && !recheck_omp_skipped
+        if same
+            && clock_known
+            && !unsent
+            && !resuming
+            && !needs_checkpoint
+            && !aggregate_resume
+            && !recheck_omp_skipped
+            && !replay_prefix
         {
             None
         } else {
@@ -862,10 +885,11 @@ impl Collector {
         &mut self,
         key: &str,
         file: &mut std::fs::File,
+        verified: Option<&crate::read::fast_hash::DualXxh64>,
     ) -> Option<crate::read::fast_hash::DualXxh64> {
         let prior = self.prior.get("codex", key)?;
         let current = self.pending.get_mut("codex").and_then(|prints| prints.get_mut(key))?;
-        crate::read::codex::restore_message_cursor(file, prior, current, false, self.deadline)
+        crate::read::codex::restore_message_cursor(file, prior, current, false, self.deadline, verified)
     }
 
     pub(crate) fn save_plain_codex_messages(
@@ -1551,6 +1575,7 @@ impl Collector {
             self.omp_skipped_rechecks.clear();
         }
         if kind == "codex" {
+            self.codex_replaced_files.clear();
             self.codex_compressed_unread.clear();
             self.unreadable_logs.clear();
             self.no_session_logs.clear();

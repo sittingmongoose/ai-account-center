@@ -2635,6 +2635,8 @@ fn finalize_kind(
         collector
             .prior_kind(kind)
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
+    } else if kind == "codex" && !collector.codex_replaced_files.is_empty() {
+        Some(collector.codex_replaced_files.iter().cloned().collect())
     } else {
         (kind == "claude" && !collector.replaced_files.is_empty())
             .then(|| collector.replaced_files.iter().cloned().collect::<Vec<_>>())

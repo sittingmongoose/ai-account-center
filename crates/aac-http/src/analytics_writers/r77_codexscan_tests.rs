@@ -257,6 +257,24 @@ impl Lab {
             .sum()
     }
 
+    fn cached_hour_input(&self, hour: &str, now: i64) -> u64 {
+        let label = format!("{}:00", hour[..13].replace('T', " "));
+        let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
+        checkpoint
+            .change(&self.engine, HOST, now - 31 * DAY, None, |change| {
+                let cache = change.tool("codex")?;
+                let input = cache
+                    .rows
+                    .iter()
+                    .filter(|row| row.hour.as_deref() == Some(label.as_str()))
+                    .map(|row| row.tokens[0])
+                    .sum();
+                Ok((input, false))
+            })
+            .expect("read cached scanner rows")
+            .out
+    }
+
     fn inputs(&self) -> [u64; 4] {
         [FIRST_HOUR, SECOND_HOUR, THIRD_HOUR, BYSTANDER_HOUR].map(|hour| self.hour_input(hour))
     }
@@ -1199,4 +1217,96 @@ fn r79_corrected_codex_append_replaces_the_old_day() {
 #[test]
 fn r79_corrected_codex_append_moves_days_even_when_the_body_grows() {
     corrected_codex_append_replaces_usage(true, true, true);
+}
+
+fn old_codex_checkpoint_repairs_once(messages: bool, settled: bool) {
+    let mut lab = Lab::new();
+    lab.messages = messages;
+    let mut cold = Lab::new();
+    cold.messages = messages;
+    let now = at("2026-12-04T00:00:00.000Z");
+    let hour = if settled {
+        "2026-11-18T10:00:00.000Z"
+    } else {
+        FIRST_HOUR
+    };
+    std::fs::write(&lab.rebound, rollout_body(0xaaaa_aaaa, hour, 100)).expect("old rollout");
+    let (packed, bytes) = lab.scan(now);
+    let mut old: Value = serde_json::from_slice(&bytes).expect("old scanner reply");
+
+    std::fs::write(&lab.rebound, rollout_body(0xaaaa_aaaa, hour, 900)).expect("corrected rollout");
+    if settled {
+        let old_mtime = std::time::UNIX_EPOCH + Duration::from_millis(at(hour) as u64);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&lab.rebound)
+            .expect("rollout")
+            .set_modified(old_mtime)
+            .expect("settled rollout mtime");
+    }
+    let key = file_key(0xaaaa_aaaa);
+    let (_, bytes) = lab.scan(now);
+    let current: Value = serde_json::from_slice(&bytes).expect("current fingerprint");
+    let mut legacy = current["kinds"]["codex"]["fingerprints"][&key].clone();
+    let parser = legacy["appendState"]["parser"]
+        .as_object_mut()
+        .expect("append parser");
+    assert!(
+        parser
+            .insert("prefixHash".to_owned(), Value::Null)
+            .is_some()
+    );
+    parser.insert("previous".to_owned(), json!([100.0, 1.0, 0.0, 0.0]));
+    old["kinds"]["codex"]["fingerprints"][&key] = legacy;
+    assert!(
+        lab.merge(now, packed, serde_json::to_vec(&old).expect("legacy reply"))
+            .complete
+    );
+    assert_eq!(
+        lab.hour_input(hour),
+        100,
+        "the legacy Store has the stale total"
+    );
+
+    std::fs::copy(&lab.rebound, &cold.rebound).expect("cold fixture");
+    assert!(cold.pass(now + MINUTE).complete);
+    let repaired = if settled {
+        let (request, packed) = lab.packed_request(now + MINUTE, |_| {});
+        let bytes = lab.scan_text(&request, REPLY_CAP);
+        lab.merge(now + MINUTE, packed, bytes)
+    } else {
+        lab.pass(now + MINUTE)
+    };
+    assert!(repaired.complete);
+    assert_eq!(
+        lab.cached_hour_input(hour, now + MINUTE),
+        cold.hour_input(hour)
+    );
+    assert_eq!(lab.cached_hour_input(hour, now + MINUTE), 900);
+    let expected_store_total = if settled { 100 } else { 900 };
+    assert_eq!(lab.hour_input(hour), expected_store_total);
+    assert_eq!(lab.hour_input(BYSTANDER_HOUR), 50);
+    let print = &repaired.answer["kinds"]["codex"]["fingerprints"][&key];
+    assert!(print["appendState"]["parser"]["prefixHash"].is_string());
+
+    let quiet = lab.pass(now + 2 * MINUTE);
+    assert!(quiet.complete);
+    assert_eq!(
+        quiet.answer["rows"],
+        json!([]),
+        "the upgraded print must be quiet"
+    );
+    assert_eq!(lab.cached_hour_input(hour, now + 2 * MINUTE), 900);
+    assert_eq!(lab.hour_input(hour), expected_store_total);
+}
+
+#[test]
+fn r77_codexscan_old_quiet_active_checkpoint_repairs_once() {
+    old_codex_checkpoint_repairs_once(false, false);
+    old_codex_checkpoint_repairs_once(true, false);
+}
+
+#[test]
+fn r77_codexscan_old_quiet_settled_checkpoint_repairs_once() {
+    old_codex_checkpoint_repairs_once(false, true);
 }
