@@ -254,7 +254,7 @@ fn fingerprint(pid: i32, _: bool) -> Option<Fingerprint> {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn process_fingerprint(pid: i32, needs_start: bool) -> Result<Fingerprint, FingerprintError> {
+fn process_fingerprint(pid: i32, identityless: bool) -> Result<Fingerprint, FingerprintError> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::GetLastError,
@@ -269,7 +269,7 @@ fn process_fingerprint(pid: i32, needs_start: bool) -> Result<Fingerprint, Finge
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
     let handle = process.as_raw_handle();
-    windows_fingerprint_after_owner(windows_same_user(handle), needs_start, || {
+    windows_fingerprint_after_owner(windows_same_user(handle), identityless, || {
         windows_creation(handle)
     })
 }
@@ -283,11 +283,12 @@ enum TokenAccess<T> {
 #[cfg(windows)]
 fn windows_fingerprint_after_owner(
     owner: Result<TokenAccess<bool>, FingerprintError>,
-    _: bool,
+    identityless: bool,
     read_creation: impl FnOnce() -> Result<Fingerprint, FingerprintError>,
 ) -> Result<Fingerprint, FingerprintError> {
     match owner? {
         TokenAccess::Readable(true) => read_creation(),
+        TokenAccess::Denied if !identityless => read_creation(),
         TokenAccess::Readable(false) | TokenAccess::Denied => Err(FingerprintError::NotWriter),
     }
 }
