@@ -774,3 +774,111 @@ fn deleting_a_large_forks_parent_replaces_its_same_key_rows_together() {
     let stable = read(home.path(), seeded + 2 * MINUTE, Some(2_300), false);
     stable.assert_exact(120);
 }
+
+fn a_verified_live_fork() -> (tempfile::TempDir, PathBuf, i64, Vec<Value>) {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let shared = grok_turn("live-copy", at, 100, 0, 0);
+    grok_session(home.path(), GROK_PARENT, vec![shared.clone()]);
+    let turns = vec![shared, grok_turn("fork-private", at + MINUTE, 20, 0, 0)];
+    let child = fork(home.path(), GROK_FORK, GROK_PARENT, turns.clone());
+    read(home.path(), now, Some(AGENT_REPLY_CAP), true).assert_exact(120);
+    (home, child, now, turns)
+}
+
+fn assert_held_fork(home: &Path, now: i64) {
+    let samples: Vec<_> = [None, Some(2_300), Some(AGENT_REPLY_CAP)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, cap)| read(home, now + (index as i64 + 1) * MINUTE, cap, true))
+        .collect();
+    assert!(
+        samples
+            .iter()
+            .all(|pass| !pass.complete() && pass.recorded() == (120, 120)),
+        "a live parent must not replace its unreadable fork's verified rows: {samples:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_fix1_a_denied_fork_folder_keeps_its_verified_private_turn() {
+    let (home, child, now, _) = a_verified_live_fork();
+    let denied = super::Denied::search(&child, &child.join("usage.json"));
+    assert_held_fork(home.path(), now);
+    drop(denied);
+    read(home.path(), now + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn review_fix1_a_blank_fork_mark_and_truncated_usage_keep_the_verified_private_turn() {
+    let (home, child, now, turns) = a_verified_live_fork();
+    fs::write(child.join("grok-fork"), "  \n").expect("blank fork mark");
+    fs::write(child.join("usage.json"), "{").expect("truncate fork usage");
+    assert_held_fork(home.path(), now);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), now + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn review_fix1_older_prints_do_not_hold_an_unrelated_live_group_in_the_store() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let first = grok_turn("independent-before-upgrade", at, 100, 0, 0);
+    grok_session(home.path(), GROK_PARENT, vec![first.clone()]);
+    let unavailable = grok_turn("unavailable-before-upgrade", at, 10, 0, 0);
+    let unreadable = grok_session(home.path(), GROK_OTHER, vec![unavailable.clone()]);
+    read(home.path(), now, None, false).assert_exact(110);
+    {
+        let engine = grok_store(home.path());
+        let mut removed = 0;
+        for (key, mut part) in grok_parts(&engine) {
+            for print in part["fingerprints"]
+                .as_object_mut()
+                .expect("saved prints")
+                .values_mut()
+            {
+                removed += usize::from(
+                    print
+                        .as_object_mut()
+                        .expect("print")
+                        .remove("grokTurns")
+                        .is_some(),
+                );
+            }
+            let bytes = serde_json::to_vec(&part).expect("legacy part");
+            aac_store::analytics_cache::put(&engine, &key, &bytes)
+                .expect("store an older agent's prints");
+        }
+        assert_eq!(
+            removed, 2,
+            "both saved records predate ownership membership"
+        );
+    }
+    fs::write(unreadable.join("usage.json"), "{").expect("truncate the unrelated session");
+    grok_session(
+        home.path(),
+        GROK_PARENT,
+        vec![first, grok_turn("independent-new", at + MINUTE, 50, 0, 0)],
+    );
+    let samples: Vec<_> = (1..=3)
+        .map(|step| {
+            read(
+                home.path(),
+                now + step * MINUTE,
+                Some(AGENT_REPLY_CAP),
+                false,
+            )
+        })
+        .collect();
+    assert!(
+        samples
+            .iter()
+            .all(|pass| !pass.complete() && pass.recorded() == (160, 160)),
+        "the unrelated update must land and the unreadable group's 10 must stay: {samples:?}"
+    );
+    grok_session(home.path(), GROK_OTHER, vec![unavailable]);
+    read(home.path(), now + 4 * MINUTE, None, false).assert_exact(160);
+}

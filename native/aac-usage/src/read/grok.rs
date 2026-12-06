@@ -1283,6 +1283,48 @@ mod tests {
         collector.row_list.iter().map(|row| row.tokens[0]).sum()
     }
 
+    #[test]
+    fn review_fix1_the_pass_after_migrating_older_prints_only_reads_the_unavailable_file() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        session(home.path(), "s-readable", &[("original", at, 100)]);
+        let unavailable = session(home.path(), "s-unavailable", &[("retained", at, 10)]);
+        let scan = |prior| {
+            let mut collector = Collector::new(0, 60.0, prior);
+            let mut pass = Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES);
+            ownership::read_all(&mut collector, &mut pass, home.path(), &env(home.path()));
+            (collector, pass)
+        };
+        let (initial, _) = scan(Map::new());
+        let mut prints = Map::new();
+        for (key, print) in &initial.fresh[KIND] {
+            let mut legacy = print.to_json();
+            assert!(legacy.as_object_mut().unwrap().remove("grokTurns").is_some());
+            prints.insert(key.clone(), legacy);
+        }
+        assert_eq!(prints.len(), 2);
+        std::fs::write(unavailable, "{").unwrap();
+        session(home.path(), "s-readable", &[("original", at, 100), ("new", at, 50)]);
+        let mut request = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+        let (upgraded, initial_pass) = scan(request.clone());
+        assert_eq!(initial_pass.files, 2);
+        for (key, print) in upgraded.fresh.get(KIND).into_iter().flatten() {
+            request
+                .get_mut(KIND)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(key.clone(), print.to_json());
+        }
+        let (quiet, quiet_pass) = scan(request);
+        assert_eq!(
+            (input(&upgraded), input(&quiet), quiet_pass.files),
+            (150, 0, 1),
+            "only the unreadable session needs a fresh usage read after migration"
+        );
+        assert!(!quiet_pass.whole);
+    }
+
     #[cfg(unix)]
     #[test]
     fn session_listing_does_not_follow_directory_symlinks() {
