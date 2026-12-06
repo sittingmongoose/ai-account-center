@@ -1226,7 +1226,7 @@ private func checkAntigravityColumns() throws {
     && markedColumns.last?.label == "Gemini 4 Argon · Weekly",
     "An agy usage extra pool follows the four known columns with its own label")
   let extraWindow = markedExtra.visibleWindows.first { $0.key == "gemini-argon-wtu-weekly" }
-  try expect(extraWindow?.meterUsedPercent == nil && extraWindow?.resetAt == nil,
+  try expect(extraWindow != nil && extraWindow?.meterUsedPercent == nil && extraWindow?.resetAt == nil,
     "An agy usage extra pool without a reading stays unavailable, never zero and with no invented reset")
   let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows)
   try expect(TrayColumns.antigravity([unmarkedExtra]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
