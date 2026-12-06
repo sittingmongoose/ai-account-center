@@ -3461,7 +3461,16 @@ mod tests {
                 },
             ));
         }
-        land_calls(engine, home, "ubuntu", (at, cutoff), checkpoint, calls, &owned).1
+        land_calls(
+            engine,
+            home,
+            "ubuntu",
+            (at, cutoff),
+            checkpoint,
+            calls,
+            &owned,
+        )
+        .1
     }
 
     fn land_calls(
@@ -3571,7 +3580,8 @@ mod tests {
     impl Drop for Denied {
         fn drop(&mut self) {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+            let _ =
+                std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
         }
     }
 
