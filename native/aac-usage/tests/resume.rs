@@ -907,6 +907,79 @@ fn a_plain_resume_rechecks_usage_even_with_an_already_current_message_cursor() {
 }
 
 #[test]
+fn a_plain_resume_rebuilds_a_stale_message_cursor_at_the_usage_end() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home
+        .path()
+        .join(".codex/sessions/2026/11/03")
+        .join(NAME.trim_end_matches(".zst"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut fixture_env = env(home.path());
+    fixture_env.insert(
+        "CCS_HOME".into(),
+        home.path().join("ccs").to_string_lossy().into_owned(),
+    );
+    let scan = |line_budget, fingerprints: Map<String, Value>| {
+        let mut ask = request();
+        ask.messages = true;
+        ask.line_budget = line_budget;
+        ask.fingerprints = fingerprints;
+        protocol::scan(&ask, home.path(), &fixture_env)
+    };
+    let cut = |model| {
+        let mut records: Vec<_> = lines(16, 500, "gpt-6.1-sol").collect();
+        records.insert(6, json!({"type":"turn_context","payload":{"model":model}}).to_string());
+        fs::write(&path, records.join("\n") + "\n").unwrap();
+        scan(Some(11), Map::new())["kinds"]["codex"]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    let older = cut("gpt-6.1-sol");
+    let mut current = cut("gpt-6.2-sol");
+    let (key, usage) = current.iter_mut().next().unwrap();
+    let key = key.clone();
+    let old = &older[&key];
+    let end = usage["readThrough"].as_u64().unwrap();
+    assert_eq!(old["msgThrough"], json!(end));
+    assert_eq!(usage["msgThrough"], json!(end));
+    assert_eq!(old["msgHead"][0], json!(end));
+    assert_eq!(usage["msgHead"][0], json!(end));
+    assert_eq!(usage["msgHead"][1], usage["readState"]["prefixHash"]);
+    assert_ne!(old["msgHead"][1], usage["msgHead"][1]);
+
+    let meta = fs::metadata(&path).unwrap();
+    let ((dev, ino), ctime) = aac_usage::fsx::identity_and_change_stamp(&path, &meta).unwrap();
+    let size = meta.len();
+    let mtime = aac_usage::util::mtime_ns(&meta);
+    let head = usage["head"].as_str().unwrap();
+    let tail = usage["tail"].as_str().unwrap();
+    let digest = old["msgHead"][1].as_str().unwrap();
+    let midstate = old["msgHead"][2].as_str().unwrap();
+    let bind = aac_usage::util::sha256_hex(
+        format!(
+            "aac-plain-codex-bind-v1:{dev:x}:{ino:x}:{size}:{mtime}:{ctime}:{head}:{tail}:{end}:{digest}:{midstate}"
+        )
+        .as_bytes(),
+    );
+    usage["msgHead"] = json!([end, digest, midstate, bind]);
+
+    let repaired = scan(None, json!({"codex": current}).as_object().unwrap().clone());
+    let cold = scan(None, Map::new());
+    let messages = cold["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 16);
+    assert_eq!(
+        repaired["messages"].as_array().unwrap().len(),
+        messages.len(),
+        "a stale message cursor must re-emit messages from before the saved offset"
+    );
+    assert_eq!(repaired["messages"], cold["messages"]);
+    let refreshed = &repaired["kinds"]["codex"]["fingerprints"][&key];
+    assert!(refreshed["readFrom"].is_null());
+    assert_eq!(refreshed["msgThrough"], json!(size));
+}
+
+#[test]
 fn a_log_that_changed_after_a_partial_read_is_read_again_whole() {
     let home = tempfile::tempdir().unwrap();
     write_log(home.path(), 200, 1_000, "gpt-6.1-sol", true);
