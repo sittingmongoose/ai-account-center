@@ -174,7 +174,7 @@ impl ReadGroup {
 
 enum Location {
     Present { group: usize, tail: Option<String> },
-    Retired,
+    Retired { legacy_peer: Option<usize> },
     Loose(usize),
 }
 
@@ -228,8 +228,19 @@ fn roots(entries: &[Entry], collector: &Collector) -> Option<Vec<usize>> {
     let mut parent: Vec<usize> = (0..entries.len()).collect();
     let mut ranks = vec![0_u8; parent.len()];
     let mut active: Vec<_> = entries.iter().map(|entry| entry.dirty).collect();
-    if entries.iter().any(|entry| entry.had_prior && entry.saved.is_none()) {
-        return Some(vec![0; entries.len()]);
+    for (index, entry) in entries.iter().enumerate() {
+        match entry.place {
+            Location::Retired {
+                legacy_peer: Some(peer),
+            } => {
+                join(&mut parent, &mut ranks, index, peer);
+                active[peer] = true;
+            }
+            Location::Retired { legacy_peer: None } if entry.saved.is_none() => {
+                return Some(vec![0; entries.len()]);
+            }
+            _ => {}
+        }
     }
     let mut claims: HashMap<Signature, usize> = HashMap::new();
     let mut scratch = Vec::new();
@@ -341,7 +352,7 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
             let key = key.to_hex_string();
             (!keys.contains(key.as_str())).then(|| Entry {
                 key,
-                place: Location::Retired,
+                place: Location::Retired { legacy_peer: None },
                 saved: prior.grok_turns().and_then(Saved::read),
                 had_prior: true,
                 dirty: true,
@@ -351,6 +362,41 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
         })
         .collect();
     entries.extend(retired);
+}
+
+fn scope_legacy_retirements(entries: &mut [Entry], sessions: &[Session], groups: &[Group]) {
+    let needs_scope = |entry: &Entry| matches!(entry.place, Location::Retired { .. }) && entry.saved.is_none();
+    if !entries.iter().any(needs_scope) {
+        return;
+    }
+    let mut peers = HashMap::new();
+    for (index, group) in groups.iter().enumerate() {
+        for &member in &group.members {
+            let path = &sessions[member].usage;
+            if *path != group.usage {
+                peers.insert(filekey(path), (index, true));
+            }
+        }
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        if let Location::Loose(session) = entry.place {
+            peers.insert(filekey(&sessions[session].usage), (index, false));
+        }
+    }
+    for index in 0..entries.len() {
+        if needs_scope(&entries[index])
+            && let Some(&(peer, member)) = peers.get(&entries[index].key)
+        {
+            entries[index].place = Location::Retired {
+                legacy_peer: Some(peer),
+            };
+            entries[index].blocked = !member;
+            if member {
+                entries[peer].had_prior = true;
+                entries[peer].dirty = true;
+            }
+        }
+    }
 }
 
 fn inventory(collector: &mut Collector, pass: &mut Pass, root: &Path) -> Vec<Session> {
@@ -432,7 +478,7 @@ impl Snapshot<'_> {
         let retired: Vec<_> = entries
             .iter()
             .map(|&at| &self.entries[at])
-            .filter(|entry| matches!(entry.place, Location::Retired))
+            .filter(|entry| matches!(entry.place, Location::Retired { .. }))
             .map(|entry| entry.key.clone())
             .collect();
         let mut groups: Vec<_> = entries
@@ -555,6 +601,52 @@ impl Entry {
     }
 }
 
+fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], groups: &[Group], pass: &Pass) {
+    let mut blind_folders = HashSet::new();
+    let mut loose_folders = HashSet::new();
+    let mut legacy_fork_folders = HashSet::new();
+    for entry in entries.iter() {
+        match entry.place {
+            Location::Loose(index) => {
+                if let Some(folder) = sessions[index].dir.parent() {
+                    loose_folders.insert(folder);
+                    if entry.saved.is_none() && entry.read.as_ref().is_none_or(ReadGroup::incomplete) {
+                        blind_folders.insert(folder);
+                    }
+                }
+            }
+            Location::Present { group, .. } if entry.unsound() && entry.saved.is_none() => {
+                let group = &groups[group];
+                blind_folders.insert(group.folder.as_path());
+                if entry.had_prior && (group.orphan || group.members.len() > 1) {
+                    legacy_fork_folders.insert(group.folder.as_path());
+                }
+            }
+            _ => {}
+        }
+    }
+    for entry in entries {
+        let Location::Present { group, .. } = entry.place else {
+            continue;
+        };
+        let group = &groups[group];
+        let folder = group.folder.as_path();
+        let topology_could_omit_member = entry.had_prior
+            && (!pass.inventory_complete || loose_folders.contains(folder))
+            && entry
+                .saved
+                .as_ref()
+                .is_none_or(|saved| saved.topology() != topology_stamp(sessions, group));
+        if topology_could_omit_member
+            || group.orphan && blind_folders.contains(folder)
+            || entry.dirty && legacy_fork_folders.contains(folder)
+        {
+            entry.blocked = true;
+            entry.dirty = true;
+        }
+    }
+}
+
 pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) -> &'static str {
     let (root, origin) = grok_home(home, env);
     collector.note_root(KIND, &root, origin);
@@ -574,6 +666,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         !pass.inventory_complete || sessions.iter().any(|session| !session.mark_known),
     );
     include_loose(collector, pass, &mut entries, &sessions);
+    scope_legacy_retirements(&mut entries, &sessions, &groups);
     let dirty = entries.iter().any(|entry| entry.dirty);
     if !dirty {
         for entry in &entries {
@@ -584,26 +677,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
     for entry in entries.iter_mut().filter(|entry| entry.dirty) {
         entry.read(collector, pass, &sessions, &groups);
     }
-    let blind_folders: HashSet<_> = entries
-        .iter()
-        .filter(|entry| entry.unsound() && entry.saved.is_none())
-        .filter_map(|entry| match entry.place {
-            Location::Present { group, .. } => Some(groups[group].folder.as_path()),
-            Location::Loose(index) if entry.read.as_ref().is_none_or(ReadGroup::incomplete) => {
-                sessions[index].dir.parent()
-            }
-            _ => None,
-        })
-        .collect();
-    for entry in &mut entries {
-        if let Location::Present { group, .. } = entry.place
-            && groups[group].orphan
-            && blind_folders.contains(groups[group].folder.as_path())
-        {
-            entry.blocked = true;
-            entry.dirty = true;
-        }
-    }
+    protect_unverified_topology(&mut entries, &sessions, &groups, pass);
     let Some(parent) = roots(&entries, collector) else {
         pass.doubt();
         return "ok";
