@@ -1650,3 +1650,200 @@ fn legacy_fallback_rejects_a_damaged_retry_projection() {
     write_saved_job(dir.path(), "dashboard-job.json", &damaged);
     assert!(storage::load(dir.path()).is_none());
 }
+
+const JOURNAL_JOB: &str = "10234567-0123-4123-8123-0123456789ab";
+const LEGACY_JOURNAL: &str = "dashboard-job.json";
+const EXPANDED_JOURNAL: &str = "dashboard-job-expanded.json";
+
+fn journal_host(id: &str) -> Host {
+    hosts().find(|host| host.id == id).expect("fixture host")
+}
+
+fn recorded_row<'a>(job: &'a Job, host: Host, app: &str) -> &'a Value {
+    &job.results[job.has(host, app).expect("saved row")]
+}
+
+#[test]
+fn journal_recovery_preserves_release_78_checkpoint_capacity() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path()).expect("job lease");
+    let mut job = Job::new(JOURNAL_JOB.into(), clock());
+    let mut targets_left = 593;
+    for host in hosts() {
+        for app in rows::app_ids() {
+            let count = if ["ubuntu", "nas1"].contains(&host.id)
+                && ["antigravity-cli", "muse-code", "omp", "codex-cli", "claude-code"]
+                    .contains(&app)
+            {
+                let count = targets_left.min(60);
+                targets_left -= count;
+                count
+            } else {
+                0
+            };
+            let targets: Vec<_> = (0..count)
+                .map(|n| json!({
+                    "kind":"tmux",
+                    "server":format!("ccs-updates-{n:012x}"),
+                    "session":format!("ccs-updated-{app}-{}", n + 1000)
+                }))
+                .collect();
+            let row = rows::normalize(host, app, &json!({
+                "appId":app, "platform":host.os, "status":"updated", "messageCode":"updated",
+                "version":"1.2.3", "previousVersion":"1.2.2", "manager":"npm",
+                "updateAttempted":true, "restartedProcesses":count, "restartTargets": targets,
+            }))
+            .expect("valid normalized target row");
+            assert_eq!(row["restartTargets"].as_array().expect("targets").len(), count);
+            job.results.push(row);
+        }
+    }
+    assert_eq!(targets_left, 0);
+    assert_eq!(job.results.len(), 84);
+    job.finish();
+    writer.save(&job).expect("release 78 could save this checkpoint");
+    drop(writer);
+    let saved = storage::load(dir.path()).expect("completed checkpoint");
+    assert_eq!(saved.state, "completed");
+    assert_eq!(saved.results.len(), 84);
+    assert_eq!(
+        saved.results.iter().map(|row| row["restartTargets"].as_array().expect("targets").len()).sum::<usize>(),
+        593
+    );
+    assert!(retry_scope(&saved).is_none());
+}
+
+#[test]
+fn journal_recovery_keeps_older_expanded_and_newer_legacy_results_for_one_job() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path()).expect("job lease");
+    let mut job = Job::new(JOURNAL_JOB.into(), clock());
+    let alexis = journal_host("alexis");
+    let ubuntu = journal_host("ubuntu");
+    job.results.push(rows::blank(alexis, "omp", "current", "current"));
+    writer.save(&job).expect("first checkpoint");
+    let expanded = dir.path().join(EXPANDED_JOURNAL);
+    let previous = std::fs::read(&expanded).expect("previous expanded bytes");
+    job.results.push(rows::blank(ubuntu, "zcode", "current", "current"));
+    writer.save(&job).expect("second checkpoint");
+    std::fs::write(expanded, previous).expect("interrupt between replacements");
+    drop(writer);
+
+    let saved = storage::load(dir.path()).expect("interrupted job");
+    assert_eq!(saved.state, "failed");
+    assert_eq!(recorded_row(&saved, ubuntu, "zcode")["status"], "current");
+    assert_eq!(recorded_row(&saved, alexis, "omp")["status"], "current");
+    let retry = retry_scope(&saved).expect("other rows are unknown");
+    assert!(!retry["alexis"].as_array().expect("retry apps").contains(&json!("omp")));
+    assert!(!retry["ubuntu"].as_array().expect("retry apps").contains(&json!("zcode")));
+}
+
+#[test]
+fn journal_recovery_does_not_attach_a_new_lease_to_the_previous_job() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let old = storage::Writer::claim(dir.path()).expect("first lease");
+    old.save(&Job::new(JOURNAL_JOB.into(), clock())).expect("interrupted job");
+    drop(old);
+    assert_eq!(storage::load(dir.path()).expect("orphan").state, "failed");
+
+    let _new = storage::Writer::claim(dir.path()).expect("new lease");
+    let saved = storage::load(dir.path()).expect("previous job");
+    assert_eq!(saved.id, JOURNAL_JOB);
+    assert_eq!(saved.state, "failed");
+}
+
+#[test]
+fn journal_recovery_rechecks_a_terminal_save_during_a_read() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path()).expect("job lease");
+    let ubuntu = journal_host("ubuntu");
+    let mut job = Job::retry(JOURNAL_JOB.into(), clock(), Map::from_iter([
+        (ubuntu.id.into(), json!(["zcode"])),
+    ]));
+    writer.save(&job).expect("running checkpoint");
+
+    let saved = storage::load_with_checkpoint(dir.path(), || {
+        job.results.push(rows::blank(ubuntu, "zcode", "current", "current"));
+        job.host_done(ubuntu);
+        job.finish();
+        writer.save(&job).expect("terminal checkpoint");
+        drop(writer);
+    })
+    .expect("job");
+    assert_eq!(saved.state, "completed");
+    assert_eq!(recorded_row(&saved, ubuntu, "zcode")["status"], "current");
+    assert!(retry_scope(&saved).is_none());
+}
+
+#[test]
+fn journal_recovery_reclaims_a_legacy_identity_free_marker_for_a_reused_pid() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path()).expect("job lease");
+    writer.save(&Job::new(JOURNAL_JOB.into(), clock())).expect("running job");
+    drop(writer);
+    let marker = dir.path().join("dashboard-update.lock");
+    let now = std::time::SystemTime::now();
+    let day_old = now.checked_sub(Duration::from_secs(86_400)).expect("old date");
+    let marker_file = std::fs::File::create(&marker).expect("fixture marker");
+    std::io::Write::write_all(&mut &marker_file, &serde_json::to_vec(&json!({
+        "pid":std::process::id(), "identity":null
+    })).expect("legacy lease bytes")).expect("legacy marker");
+    marker_file.set_times(std::fs::FileTimes::new().set_modified(day_old)).expect("stale publication date");
+    drop(marker_file);
+
+    assert_eq!(storage::load(dir.path()).expect("orphan").state, "failed");
+    let _new = storage::Writer::claim(dir.path()).expect("unrelated PID cannot keep the lease");
+}
+
+#[test]
+fn journal_recovery_keeps_a_result_missing_from_a_damaged_full_scope() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path()).expect("job lease");
+    let ubuntu = journal_host("ubuntu");
+    let mut job = Job::new(JOURNAL_JOB.into(), clock());
+    job.results.push(rows::blank(ubuntu, "omp", "current", "current"));
+    writer.save(&job).expect("checkpoint");
+    drop(writer);
+    std::fs::remove_file(dir.path().join(EXPANDED_JOURNAL)).expect("lose expanded copy");
+    let legacy = dir.path().join(LEGACY_JOURNAL);
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&legacy).expect("legacy")).expect("journal");
+    saved["fullScope"]["ubuntu"].as_array_mut().expect("Ubuntu scope").retain(|app| app != "omp");
+    std::fs::write(&legacy, serde_json::to_vec(&saved).expect("damaged JSON")).expect("damaged scope");
+
+    let saved = storage::load(dir.path()).expect("recover saved facts");
+    assert_eq!(saved.expected_results, Some(84));
+    assert_eq!(recorded_row(&saved, ubuntu, "omp")["status"], "current");
+    assert!(!retry_scope(&saved).expect("unknown rows")["ubuntu"].as_array().expect("retry apps").contains(&json!("omp")));
+}
+
+#[tokio::test]
+async fn journal_recovery_does_not_publish_an_unsaved_terminal_result() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let (send, mut events) = mpsc::unbounded_channel();
+    let service = AppUpdates::with_events(
+        dir.path().to_owned(),
+        Arc::new(crate::agent_transport::Agents::with_default(dir.path().into(), true)),
+        Some(Box::new(move |event| { send.send(event).expect("event receiver"); })),
+    );
+    let root = dir.path().join("app-updates");
+    let lease = storage::Writer::claim(&root).expect("job lease");
+    let ubuntu = journal_host("ubuntu");
+    let mut job = Job::retry(JOURNAL_JOB.into(), clock(), Map::from_iter([
+        (ubuntu.id.into(), json!(["zcode"])),
+    ]));
+    lease.save(&job).expect("running checkpoint");
+    std::fs::remove_file(root.join(LEGACY_JOURNAL)).expect("remove checkpoint path");
+    std::fs::create_dir(root.join(LEGACY_JOURNAL)).expect("block checkpoint replacement");
+    job.results.push(rows::blank(ubuntu, "zcode", "current", "current"));
+    job.host_done(ubuntu);
+    let cancel = CancellationToken::new();
+    *service.active.lock().await = Some(Active {job, lease, cancel: cancel.clone()});
+    tokio::time::timeout(Duration::from_secs(5), service.clone().execute(
+        JOURNAL_JOB.into(), cancel, Some(Map::new())
+    )).await.expect("synthetic completion must not dispatch an installer");
+
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(serde_json::to_value(event).expect("progress event")["job"]["state"], "completed");
+    }
+    assert_ne!(service.status().await.body["job"]["state"], "completed");
+}

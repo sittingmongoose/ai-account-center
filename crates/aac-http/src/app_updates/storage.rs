@@ -195,6 +195,10 @@ fn read_bytes(root: &Path, name: &str, cap: usize) -> Option<Vec<u8>> {
 }
 
 pub(super) fn load(root: &Path) -> Option<Job> {
+    load_with_checkpoint(root, || {})
+}
+
+pub(super) fn load_with_checkpoint(root: &Path, checkpoint: impl FnOnce()) -> Option<Job> {
     let old = read_bytes(root, LEGACY, LEGACY_CAP);
     let expanded = read_bytes(root, EXPANDED, EXPANDED_CAP)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -229,6 +233,7 @@ pub(super) fn load(root: &Path) -> Option<Job> {
             old.and_then(|raw| serde_json::from_slice(&raw).ok())
                 .and_then(|saved| decode(saved, Origin::Legacy))
         })?;
+    checkpoint();
     let interrupted = job.running() && !alive(&root.join("dashboard-update.lock")).unwrap_or(true);
     if interrupted {
         job.state = "failed".into();
