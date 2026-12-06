@@ -2589,6 +2589,82 @@ mod tests {
     }
 
     #[test]
+    fn codex_append_rejects_a_same_session_header_rewrite_during_growth() {
+        use std::fs::OpenOptions;
+
+        thread_local! {
+            static REWRITE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+        }
+
+        struct ClearRewrite;
+        impl Drop for ClearRewrite {
+            fn drop(&mut self) {
+                REWRITE.take();
+            }
+        }
+
+        const BEFORE: &str =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"live-session\",\"originator\":\"first\"}}\n";
+        const AFTER: &str =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"live-session\",\"originator\":\"other\"}}\n";
+
+        fn read_and_rewrite(line: &str, collector: &mut Collector, kind: &str, key: &str, state: &mut LineBox) {
+            if line.starts_with('{') {
+                codex::parse_line(line, collector, kind, key, state);
+            }
+            if line == "appended\n" {
+                assert!(
+                    state.plain_append_from > 0,
+                    "the existing checkpoint must select append mode"
+                );
+                let path = REWRITE.take().expect("pending header change");
+                let mut file = OpenOptions::new().write(true).open(path).expect("reopen the rollout");
+                file.write_all(AFTER.as_bytes())
+                    .expect("rewrite the header with the same session");
+                file.seek(SeekFrom::End(0)).expect("reach the live end");
+                file.write_all(b"growth\n").expect("append while the reader is open");
+                collector.add(kind, key, "fixture-model", None, "2026-11-15T13", [1, 0, 0, 0], 0.0);
+            }
+        }
+
+        assert_eq!(BEFORE.len(), AFTER.len());
+        let home = tempfile::tempdir().expect("synthetic Codex home");
+        let path = home.path().join("rollout-live.jsonl");
+        std::fs::write(&path, format!("{BEFORE}original\n")).expect("initial rollout");
+        let key = codex::file_key_for("live-session");
+        let mut prior = json!({"_store":{}});
+        let mut first = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
+        assert!(!scan_codex_groups(
+            &mut first,
+            std::slice::from_ref(&path),
+            read_and_rewrite,
+            None
+        ));
+        let saved = first.fresh["codex"][&key].to_json();
+        assert!(saved["appendState"]["parser"]["prefixHash"].is_string());
+        prior["codex"] = json!({key.clone():saved});
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("original rollout")
+            .write_all(b"appended\n")
+            .expect("prepare the append");
+        let _guard = ClearRewrite;
+        REWRITE.set(Some(path.clone()));
+        let mut next = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
+        assert!(scan_codex_groups(&mut next, &[path], read_and_rewrite, None));
+        assert!(
+            REWRITE.take().is_none(),
+            "the append parser performed the header rewrite"
+        );
+        assert!(next.truncated);
+        assert!(
+            next.row_list.is_empty(),
+            "reject the row associated with the rewritten header"
+        );
+    }
+
+    #[test]
     fn codex_zero_start_growth_proof_covers_uncommitted_and_read_ahead_bytes() {
         use std::fs::OpenOptions;
 

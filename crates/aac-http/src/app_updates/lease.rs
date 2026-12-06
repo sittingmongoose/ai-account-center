@@ -254,7 +254,7 @@ fn fingerprint(pid: i32, _: bool) -> Option<Fingerprint> {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn process_fingerprint(pid: i32, identityless: bool) -> Result<Fingerprint, FingerprintError> {
+fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintError> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::GetLastError,
@@ -269,9 +269,7 @@ fn process_fingerprint(pid: i32, identityless: bool) -> Result<Fingerprint, Fing
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
     let handle = process.as_raw_handle();
-    windows_fingerprint_after_owner(windows_same_user(handle), identityless, || {
-        windows_creation(handle)
-    })
+    windows_fingerprint_after_owner(windows_same_user(handle), || windows_creation(handle))
 }
 
 #[cfg(windows)]
@@ -283,13 +281,11 @@ enum TokenAccess<T> {
 #[cfg(windows)]
 fn windows_fingerprint_after_owner(
     owner: Result<TokenAccess<bool>, FingerprintError>,
-    identityless: bool,
     read_creation: impl FnOnce() -> Result<Fingerprint, FingerprintError>,
 ) -> Result<Fingerprint, FingerprintError> {
     match owner? {
-        TokenAccess::Readable(true) => read_creation(),
-        TokenAccess::Denied if !identityless => read_creation(),
-        TokenAccess::Readable(false) | TokenAccess::Denied => Err(FingerprintError::NotWriter),
+        TokenAccess::Readable(true) | TokenAccess::Denied => read_creation(),
+        TokenAccess::Readable(false) => Err(FingerprintError::NotWriter),
     }
 }
 
@@ -426,11 +422,10 @@ mod tests {
 
     #[test]
     fn denied_windows_writer_token_keeps_a_matching_recorded_identity_active() {
-        let actual = windows_fingerprint_after_owner(
-            windows_token_open_error(ERROR_ACCESS_DENIED),
-            false,
-            || Ok(created()),
-        );
+        let actual =
+            windows_fingerprint_after_owner(windows_token_open_error(ERROR_ACCESS_DENIED), || {
+                Ok(created())
+            });
         assert!(
             activity_of(actual, Some(LIVE_CREATION), None) == Activity::Active,
             "a recorded creation time still proves the writer when the token query is denied"
@@ -440,14 +435,11 @@ mod tests {
     #[test]
     fn denied_windows_writer_token_rejects_a_different_recorded_identity() {
         let mut creation_read = false;
-        let actual = windows_fingerprint_after_owner(
-            windows_token_open_error(ERROR_ACCESS_DENIED),
-            false,
-            || {
+        let actual =
+            windows_fingerprint_after_owner(windows_token_open_error(ERROR_ACCESS_DENIED), || {
                 creation_read = true;
                 Ok(created())
-            },
-        );
+            });
         assert!(
             creation_read,
             "the recorded identity must be checked even when the token is denied"
@@ -456,23 +448,29 @@ mod tests {
     }
 
     #[test]
-    fn denied_windows_writer_token_does_not_admit_a_legacy_marker() {
-        let actual = windows_fingerprint_after_owner(
-            windows_token_open_error(ERROR_ACCESS_DENIED),
-            true,
-            || panic!("the legacy marker cannot prove the process is its writer"),
+    fn denied_windows_writer_token_checks_when_a_legacy_owner_started() {
+        let denied = || {
+            windows_fingerprint_after_owner(windows_token_open_error(ERROR_ACCESS_DENIED), || {
+                Ok(created())
+            })
+        };
+        assert!(
+            activity_of(denied(), None, Some(UNIX_EPOCH + Duration::from_secs(2)))
+                == Activity::Active,
+            "a legacy writer that predates the marker is still active"
         );
         assert!(
-            activity_of(actual, None, Some(UNIX_EPOCH + Duration::from_secs(2))) == Activity::Gone
+            activity_of(denied(), None, Some(UNIX_EPOCH)) == Activity::Gone,
+            "a process started after marker publication is not its writer"
         );
+        assert!(activity_of(denied(), None, None) == Activity::Uncertain);
     }
 
     #[test]
     fn a_readable_windows_token_for_another_user_does_not_try_the_creation_time() {
-        let actual =
-            windows_fingerprint_after_owner(Ok(TokenAccess::Readable(false)), false, || {
-                panic!("a proven foreign owner cannot be the writer")
-            });
+        let actual = windows_fingerprint_after_owner(Ok(TokenAccess::Readable(false)), || {
+            panic!("a proven foreign owner cannot be the writer")
+        });
         assert!(activity_of(actual, Some(LIVE_CREATION), None) == Activity::Gone);
     }
 }

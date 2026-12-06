@@ -2042,6 +2042,45 @@ fn journal_recovery_uses_an_expanded_checkpoint_ahead_of_its_rollback_projection
 }
 
 #[test]
+fn a_failed_second_checkpoint_write_keeps_the_expanded_omp_result() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
+    let alexis = journal_host("alexis");
+    let ubuntu = journal_host("ubuntu");
+    let scope = Map::from_iter([
+        (alexis.id.into(), json!(["omp"])),
+        (ubuntu.id.into(), json!(["zcode"])),
+    ]);
+    let mut job = Job::retry(JOURNAL_JOB.into(), clock(), scope);
+    writer.save(&job).expect("running OMP checkpoint");
+    let legacy = dir.path().join(LEGACY_JOURNAL);
+    let before = std::fs::read(&legacy).expect("prior rollback projection");
+    job.results
+        .push(rows::blank(alexis, "omp", "current", "current"));
+    job.host_done(alexis);
+    let failure = writer
+        .save_with_projection(&job, |_| {
+            Err(Failure::new(
+                Cause::Refused,
+                "synthetic projection write failure",
+            ))
+        })
+        .expect_err("the failed projection must be reported");
+    assert_eq!(failure.cause, Cause::Refused);
+    drop(writer);
+    assert_eq!(
+        std::fs::read(legacy).expect("preserved rollback projection"),
+        before
+    );
+
+    let saved = storage::load(dir.path()).expect("recover the newer expanded checkpoint");
+    assert_eq!(recorded_row(&saved, alexis, "omp")["status"], "current");
+    let retry = retry_scope(&saved).expect("the unfinished Ubuntu result can be retried");
+    assert!(retry.get("alexis").is_none());
+    assert_eq!(retry["ubuntu"], json!(["zcode"]));
+}
+
+#[test]
 fn journal_recovery_replaces_an_older_result_with_the_newer_legacy_row() {
     let dir = tempfile::tempdir().expect("fixture root");
     let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");

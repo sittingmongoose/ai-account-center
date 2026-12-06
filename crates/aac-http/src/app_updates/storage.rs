@@ -49,6 +49,14 @@ impl Writer {
     }
 
     pub(super) fn save(&self, job: &Job) -> Result<(), Failure> {
+        self.save_with_projection(job, |bytes| self.legacy.write(bytes))
+    }
+
+    pub(super) fn save_with_projection(
+        &self,
+        job: &Job,
+        write_projection: impl FnOnce(&[u8]) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         if self.job_id != job.id {
             return Err(damaged());
         }
@@ -87,9 +95,9 @@ impl Writer {
         }
         if previous.is_some() {
             self.expanded.write(&expanded)?;
-            self.legacy.write(&bytes)
+            write_projection(&bytes)
         } else {
-            self.legacy.write(&bytes)?;
+            write_projection(&bytes)?;
             self.expanded.write(&expanded)
         }
     }

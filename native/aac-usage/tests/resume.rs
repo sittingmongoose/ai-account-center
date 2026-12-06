@@ -819,7 +819,7 @@ fn a_plain_log_resumes_by_seeking() {
     assert_eq!(parts.totals, whole.totals);
 }
 
-fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_message_cursor: bool) {
+fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_message_cursor: bool, legacy_cut: bool) {
     let home = tempfile::tempdir().unwrap();
     let path = home
         .path()
@@ -839,9 +839,18 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
     let fixture_env = env(home.path());
     let cut = protocol::scan(&ask, home.path(), &fixture_env);
     let mut prints = cut["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
-    let print = prints.values().next().unwrap();
+    let print = prints.values_mut().next().expect("cut checkpoint");
     let offset: usize = records[..interior].iter().map(|record| record.len() + 1).sum();
     assert!(offset > 256 && offset + records[interior].len() < print["readThrough"].as_u64().unwrap() as usize);
+    if legacy_cut {
+        let state = print["readState"].as_object_mut().expect("cut read state");
+        assert!(
+            state
+                .remove("prefixHash")
+                .and_then(|hash| hash.as_str().map(str::to_owned))
+                .is_some()
+        );
+    }
 
     records[interior] = model_turn("gpt-6.2-sol");
     let edited = records.join("\n") + "\n";
@@ -893,17 +902,22 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
 
 #[test]
 fn a_plain_resume_rechecks_an_interior_model_without_messages() {
-    plain_resume_rechecks_a_same_stamp_interior_model(false, false);
+    plain_resume_rechecks_a_same_stamp_interior_model(false, false, false);
 }
 
 #[test]
 fn a_plain_resume_rechecks_an_interior_model_with_messages() {
-    plain_resume_rechecks_a_same_stamp_interior_model(true, false);
+    plain_resume_rechecks_a_same_stamp_interior_model(true, false, false);
 }
 
 #[test]
 fn a_plain_resume_rechecks_usage_even_with_an_already_current_message_cursor() {
-    plain_resume_rechecks_a_same_stamp_interior_model(true, true);
+    plain_resume_rechecks_a_same_stamp_interior_model(true, true, false);
+}
+
+#[test]
+fn a_release_78_plain_codex_cut_without_a_prefix_rebuilds_after_an_interior_edit() {
+    plain_resume_rechecks_a_same_stamp_interior_model(false, false, true);
 }
 
 #[test]

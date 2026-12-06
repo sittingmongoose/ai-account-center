@@ -737,65 +737,123 @@ fn run_and_measure_max_rss_kib(
     home: &std::path::Path,
     frame: &[u8],
 ) -> (bool, Vec<u8>, Vec<u8>, u64) {
-    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, ExitStatus, Stdio};
 
-    let metric_file = home.join("agent-maxrss.txt");
-    let mut cmd = if std::path::Path::new("/usr/bin/time").is_file() {
-        let mut c = std::process::Command::new("/usr/bin/time");
-        c.arg("-o")
-            .arg(&metric_file)
-            .arg("-f")
-            .arg("%M")
-            .arg("--")
+    struct Probe(Option<Child>);
+
+    impl Probe {
+        fn wait(&mut self, duration: Duration) -> Option<ExitStatus> {
+            let deadline = std::time::Instant::now() + duration;
+            let child = self.0.as_mut().expect("started memory probe");
+            loop {
+                if let Some(status) = child.try_wait().expect("check memory probe process") {
+                    self.0.take();
+                    return Some(status);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let Some(child) = &self.0 else {
+                return;
+            };
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(child.id() as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+            if self.wait(Duration::from_secs(5)).is_none() {
+                if std::thread::panicking() {
+                    eprintln!("memory probe process did not stop within five seconds");
+                } else {
+                    panic!("memory probe process did not stop within five seconds");
+                }
+            }
+        }
+    }
+
+    let probe_files = tempfile::tempdir_in(home).expect("memory probe files");
+    let input = probe_files.path().join("input");
+    let output = probe_files.path().join("output");
+    let errors = probe_files.path().join("errors");
+    let metric = probe_files.path().join("maxrss");
+    std::fs::write(&input, frame).expect("write scanner frame");
+    let mut cmd = if ["/usr/bin/time", "/usr/bin/timeout"]
+        .into_iter()
+        .all(|path| std::path::Path::new(path).is_file())
+    {
+        let mut command = Command::new("/usr/bin/timeout");
+        command
+            .args(["--kill-after=2s", "40s", "/usr/bin/time", "-o"])
+            .arg(&metric)
+            .args(["-f", "%M", "--"])
             .arg(binary);
-        c
+        command
     } else {
-        let mut c = std::process::Command::new("python3");
-        c.arg("-c")
+        let mut command = Command::new("python3");
+        command
+            .arg("-c")
             .arg(
-                "import os,sys
-                 p=os.fork()
-                 if p==0: os.execv(sys.argv[2],[sys.argv[2]])
-                 _,st,ru=os.wait4(p,0)
-                 open(sys.argv[1],'w').write(str(ru.ru_maxrss))
-                 sys.exit(os.waitstatus_to_exitcode(st))",
+                r#"import os, signal, sys
+pid = os.fork()
+if pid == 0:
+    os.execv(sys.argv[2], [sys.argv[2]])
+timed_out = False
+def abort(signum, frame):
+    global timed_out
+    timed_out = True
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+signal.signal(signal.SIGALRM, abort)
+signal.alarm(40)
+_, status, usage = os.wait4(pid, 0)
+signal.alarm(0)
+with open(sys.argv[1], 'w') as metric:
+    metric.write(str(usage.ru_maxrss))
+sys.exit(124 if timed_out else os.waitstatus_to_exitcode(status))"#,
             )
-            .arg(&metric_file)
+            .arg(&metric)
             .arg(binary);
-        c
+        command
     };
-    let mut child = cmd
-        .env_clear()
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("CCS_HOME", home.join(".ccs"))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let payload = frame.to_vec();
-    let write_thread = std::thread::spawn(move || {
-        stdin.write_all(&payload).unwrap();
-    });
-    let mut stdout = Vec::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_end(&mut stdout)
-        .unwrap();
-    let mut stderr = Vec::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
-        .unwrap();
-    write_thread.join().unwrap();
-    let status = child.wait().unwrap();
-    let max_rss_kib = std::fs::read_to_string(&metric_file)
+    let mut probe = Probe(None);
+    probe.0 = Some(
+        cmd.env_clear()
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("CCS_HOME", home.join(".ccs"))
+            .process_group(0)
+            .stdin(Stdio::from(
+                std::fs::File::open(&input).expect("open scanner frame"),
+            ))
+            .stdout(Stdio::from(
+                std::fs::File::create(&output).expect("open scanner output"),
+            ))
+            .stderr(Stdio::from(
+                std::fs::File::create(&errors).expect("open scanner errors"),
+            ))
+            .spawn()
+            .expect("start bounded scanner memory probe"),
+    );
+    let status = probe
+        .wait(Duration::from_secs(45))
+        .expect("memory probe must finish within 45 seconds");
+    assert_ne!(
+        status.code(),
+        Some(124),
+        "agent memory probe exceeded its 40 second cap"
+    );
+    let stdout = std::fs::read(output).expect("read scanner output");
+    let stderr = std::fs::read(errors).expect("read scanner errors");
+    let max_rss_kib = std::fs::read_to_string(metric)
         .expect("max RSS metric file")
         .trim()
         .parse::<u64>()
@@ -804,8 +862,8 @@ fn run_and_measure_max_rss_kib(
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn scan_usage_live_shaped_settled_packed_stays_under_56_mib_vmhwm() {
+fn live_shaped_codex_checkpoint_memory(legacy: bool) {
+    use serde_json::Value;
     use std::io::{Read, Write};
     use std::os::unix::fs::MetadataExt;
     use std::time::{Duration, UNIX_EPOCH};
@@ -888,78 +946,151 @@ fn scan_usage_live_shaped_settled_packed_stays_under_56_mib_vmhwm() {
         }
     }
 
-    let first_entry = format!(
-        "{{\"{settled_key}\":{{\"newestUsageMs\":{old_ms},\"size\":{size},\"mtimeMs\":{mtime},\"head\":\"{head}\",\"tail\":\"{tail}\",\"pathKey\":\"{settled_path_key}\",\"fileIdentity\":\"{dev:x}:{ino:x}\",\"settledCheckedSlot\":2991000,\"appendState\":{{\"head\":\"{head}\",\"tail\":\"{tail}\",\"parser\":{{\"model\":\"gpt-6.1-sol\",\"provider\":\"openai\",\"previous\":[100.0,10.0,0.0,0.0],\"sessionDigest\":\"0123456789abcdef\"}}}}}}}}",
-        size = meta.len(),
-        mtime = aac_usage::util::mtime_ms(&meta),
-        head = settled_fp.head,
-        tail = settled_fp.tail,
-        dev = meta.dev(),
-        ino = meta.ino(),
-    );
-    let first_prefix = first_entry[..first_entry.len() - 1].to_owned();
-    let packed = aac_usage::protocol::pack_settled_from_reader(SettledJsonGen {
-        first: first_prefix,
-        idx: 0,
-        total: 35_000,
-        old_ms,
-        buf: Vec::with_capacity(1024),
-        pos: 0,
-        done: false,
-    })
-    .expect("pack settled fixture");
-
-    let frame = json!({
-        "protocol": 1,
-        "verb": "scan-usage",
-        "id": "r4-vmhwm-fixture",
-        "deadlineMs": 30_000,
-        "args": {
-            "kinds": ["codex"],
-            "minDateMs": 0,
-            "cwd": false,
-            "fingerprints": {
-                "_store": {
-                    "settledBefore": {"codex": old_ms + 86_400_000},
-                    "settledSlot": 2_991_000u64,
-                    "settledPacked": {"codex": packed}
-                },
-                "codex": {}
+    let env = aac_usage::discover::Env::from([
+        (
+            "HOME".to_owned(),
+            home.path().to_string_lossy().into_owned(),
+        ),
+        (
+            "CCS_HOME".to_owned(),
+            home.path().join(".ccs").to_string_lossy().into_owned(),
+        ),
+        ("PATH".to_owned(), String::new()),
+    ]);
+    let cold_request = json!({
+        "kinds":["codex"], "minDateMs":0, "deadlineMs":1000,
+        "presence":false, "fingerprints":{"_store":{}}
+    });
+    let request = aac_usage::protocol::parse_request(cold_request.to_string().as_bytes())
+        .expect("cold request");
+    let cold = aac_usage::protocol::scan_persistent(&request, home.path(), &env);
+    let prefix =
+        cold["kinds"]["codex"]["fingerprints"][&settled_key]["appendState"]["parser"]["prefixHash"]
+            .as_str()
+            .filter(|hash| hash.len() == 64)
+            .expect("fixture prefix hash");
+    let mut first = json!({
+        "newestUsageMs": old_ms,
+        "size": meta.len(),
+        "mtimeMs": aac_usage::util::mtime_ms(&meta),
+        "head": settled_fp.head,
+        "tail": settled_fp.tail,
+        "pathKey": settled_path_key,
+        "fileIdentity":format!("{:x}:{:x}", meta.dev(), meta.ino()),
+        "settledCheckedSlot":2_991_000,
+        "appendState":{
+            "head": settled_fp.head,
+            "tail": settled_fp.tail,
+            "parser":{
+                "model":"gpt-6.1-sol","provider":"openai",
+                "previous":[100.0,10.0,0.0,0.0],"sessionDigest":"0123456789abcdef"
             }
         }
-    })
-    .to_string()
-        + "\n";
-    drop(packed);
+    });
+    if !legacy {
+        first["appendState"]["parser"]["prefixHash"] = json!(prefix);
+    }
+    let measured_scan = |saved: &Value, phase| {
+        let mut first = json!({settled_key.clone(): saved}).to_string();
+        assert_eq!(first.pop(), Some('}'));
+        let packed = aac_usage::protocol::pack_settled_from_reader(SettledJsonGen {
+            first,
+            idx: 0,
+            total: 35_000,
+            old_ms,
+            buf: Vec::with_capacity(1024),
+            pos: 0,
+            done: false,
+        })
+        .expect("pack settled fixture");
+        let frame = json!({
+            "protocol": 1,
+            "verb": "scan-usage",
+            "id": "r4-vmhwm-fixture",
+            "deadlineMs": 30_000,
+            "args": {
+                "kinds": ["codex"],
+                "minDateMs": 0,
+                "cwd": false,
+                "fingerprints": {
+                    "_store": {
+                        "settledBefore": {"codex": old_ms + 86_400_000},
+                        "settledSlot": 2_991_000u64,
+                        "settledPacked": {"codex": packed}
+                    },
+                    "codex": {}
+                }
+            }
+        })
+        .to_string()
+            + "\n";
+        let frame_mib = frame.len() as f64 / (1024.0 * 1024.0);
+        let binary = std::env::var_os("AAC_AGENT_BENCH_BIN")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-agent")));
+        let (ok, stdout, stderr, max_rss_kib) =
+            run_and_measure_max_rss_kib(&binary, home.path(), frame.as_bytes());
+        assert!(
+            ok,
+            "aac-agent failed (frame={frame_mib:.2} MiB) stderr={}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let event: Value = serde_json::from_slice(&stdout).expect("scanner result");
+        assert_eq!(event["type"], "result");
+        assert_eq!(event["value"]["kinds"]["codex"]["state"], "ok");
+        assert_eq!(event["value"]["kinds"]["codex"]["settledPacked"], true);
+        let max_rss_mib = max_rss_kib as f64 / 1024.0;
+        eprintln!(
+            "aac-agent live-shaped {phase} VmHWM: {max_rss_mib:.2} MiB ({max_rss_kib} KiB), wire frame: {frame_mib:.2} MiB"
+        );
+        const BUDGET_KIB: u64 = 56 * 1024;
+        assert!(
+            max_rss_kib <= BUDGET_KIB,
+            "aac-agent {phase} VmHWM exceeded the {BUDGET_KIB} KiB budget: {max_rss_mib:.2} MiB ({max_rss_kib} KiB)"
+        );
+        event
+    };
 
-    let frame_mib = frame.len() as f64 / (1024.0 * 1024.0);
-    let binary = std::env::var_os("AAC_AGENT_BENCH_BIN")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-agent")));
-    let (ok, stdout, stderr, max_rss_kib) =
-        run_and_measure_max_rss_kib(&binary, home.path(), frame.as_bytes());
-    assert!(
-        ok,
-        "aac-agent failed (frame={frame_mib:.2} MiB) stderr={}",
-        String::from_utf8_lossy(&stderr)
+    let first = measured_scan(
+        &first,
+        if legacy {
+            "release 78 replay"
+        } else {
+            "settled pass"
+        },
     );
-    let event: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
-    assert_eq!(event["type"], "result");
-    assert_eq!(event["value"]["kinds"]["codex"]["state"], "ok");
-    assert_eq!(event["value"]["kinds"]["codex"]["settledPacked"], true);
-    assert_eq!(
-        event["value"]["kinds"]["codex"]["fingerprints"][&settled_key]["settledConfirmed"],
-        true
-    );
-    let max_rss_mib = max_rss_kib as f64 / 1024.0;
-    eprintln!(
-        "aac-agent live-shaped settledPacked VmHWM: {max_rss_mib:.2} MiB ({max_rss_kib} KiB), wire frame: {frame_mib:.2} MiB"
-    );
-    const BUDGET_KIB: u64 = 56 * 1024;
-    assert!(
-        max_rss_kib <= BUDGET_KIB,
-        "aac-agent VmHWM exceeded the {BUDGET_KIB} KiB budget: {max_rss_mib:.2} MiB ({max_rss_kib} KiB)"
-    );
+    let value = &first["value"];
+    let kind = &value["kinds"]["codex"];
+    let print = &kind["fingerprints"][&settled_key];
+    if legacy {
+        assert_ne!(print["settledConfirmed"], true);
+        assert_eq!(print["appendState"]["parser"]["prefixHash"], prefix);
+        assert_eq!(kind["replacedFiles"], json!([settled_key]));
+        assert_eq!(value["rows"][0]["i"], 100);
+        let next = measured_scan(print, "post-replay settled pass");
+        assert_eq!(next["value"]["rows"], json!([]));
+        let next_kind = &next["value"]["kinds"]["codex"];
+        assert!(next_kind["replacedFiles"].is_null());
+        assert_eq!(
+            next_kind["fingerprints"][&settled_key]["settledConfirmed"],
+            true
+        );
+    } else {
+        assert_eq!(value["rows"], json!([]));
+        assert_eq!(print["settledConfirmed"], true);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scan_usage_live_shaped_settled_packed_stays_under_56_mib_vmhwm() {
+    live_shaped_codex_checkpoint_memory(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scan_usage_live_shaped_release_78_replays_once_under_56_mib_vmhwm() {
+    live_shaped_codex_checkpoint_memory(true);
 }
 
 #[tokio::test]
