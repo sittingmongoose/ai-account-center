@@ -786,7 +786,15 @@ impl Serialize for KindAnswer {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("state", self.state)?;
-        if self.verified_grok_ownership {
+        if self.verified_grok_ownership
+            && self.state == "ok"
+            && !self.fingerprints.fresh.values().any(|print| {
+                print
+                    .progress
+                    .as_ref()
+                    .is_some_and(|progress| progress.through.is_some())
+            })
+        {
             map.serialize_entry("verifiedGrokOwnership", &true)?;
         }
         if let Some(snapshot) = self.cursor_snapshot {
@@ -3172,7 +3180,13 @@ fn finalize_kind(
         .flatten();
 
     let answer = KindAnswer {
-        verified_grok_ownership: kind == read::grok::KIND && ran && state == "ok",
+        verified_grok_ownership: kind == read::grok::KIND
+            && ran
+            && state == "ok"
+            && !collector.grok_uncertain_inventory
+            && !collector
+                .prior_kind(kind)
+                .is_some_and(|prints| prints.iter().any(|(_, prior)| prior.read_through().is_some())),
         state,
         cursor_snapshot,
         cursor_complete: cursor_snapshot == Some("whole"),

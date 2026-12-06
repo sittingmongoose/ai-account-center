@@ -192,6 +192,7 @@ impl Entry {
     fn read(&mut self, collector: &mut Collector, pass: &mut Pass, sessions: &[Session], groups: &[Group]) {
         if let Location::Present { group, tail: Some(_) } = self.place
             && self.read.is_none()
+            && !pass.cut
         {
             self.read = Some(ReadGroup::read(collector, pass, sessions, &groups[group]));
         }
@@ -224,7 +225,7 @@ impl Entry {
     }
 }
 
-fn roots(entries: &[Entry], collector: &Collector) -> Option<Vec<usize>> {
+fn roots(entries: &[Entry]) -> Vec<usize> {
     let mut parent: Vec<usize> = (0..entries.len()).collect();
     let mut ranks = vec![0_u8; parent.len()];
     let mut active: Vec<_> = entries.iter().map(|entry| entry.dirty).collect();
@@ -237,7 +238,7 @@ fn roots(entries: &[Entry], collector: &Collector) -> Option<Vec<usize>> {
                 active[peer] = true;
             }
             Location::Retired { legacy_peer: None } if entry.saved.is_none() => {
-                return Some(vec![0; entries.len()]);
+                return vec![0; entries.len()];
             }
             _ => {}
         }
@@ -250,7 +251,7 @@ fn roots(entries: &[Entry], collector: &Collector) -> Option<Vec<usize>> {
                 join(&mut parent, &mut ranks, index, other);
             }
         }) {
-            return Some(vec![0; entries.len()]);
+            return vec![0; entries.len()];
         }
     }
     loop {
@@ -261,7 +262,7 @@ fn roots(entries: &[Entry], collector: &Collector) -> Option<Vec<usize>> {
             }
             let mut intersects = false;
             if !entry.signatures(&mut scratch, |id| intersects |= claims.contains_key(&id)) {
-                return Some(vec![0; entries.len()]);
+                return vec![0; entries.len()];
             }
             if intersects {
                 active[index] = true;
@@ -276,11 +277,8 @@ fn roots(entries: &[Entry], collector: &Collector) -> Option<Vec<usize>> {
         if !added {
             break;
         }
-        if collector.expired() {
-            return None;
-        }
     }
-    Some((0..parent.len()).map(|index| root(&mut parent, index)).collect())
+    (0..parent.len()).map(|index| root(&mut parent, index)).collect()
 }
 
 fn root(parent: &mut [usize], mut index: usize) -> usize {
@@ -458,10 +456,18 @@ struct Replacement<'a> {
     topology: String,
     tail: String,
     changes_fork_owner: bool,
+    changes_rows: bool,
 }
 
 impl Snapshot<'_> {
     fn write_unit(&mut self, collector: &mut Collector, pass: &mut Pass, entries: &[usize]) {
+        self.apply_unit(collector, pass, entries);
+        for &at in entries {
+            self.entries[at].read = None;
+        }
+    }
+
+    fn apply_unit(&mut self, collector: &mut Collector, pass: &mut Pass, entries: &[usize]) {
         if entries.iter().all(|&at| !self.entries[at].dirty) {
             for &at in entries {
                 self.entries[at].confirm(collector);
@@ -471,7 +477,10 @@ impl Snapshot<'_> {
         for &at in entries {
             self.entries[at].read(collector, pass, self.sessions, self.groups);
         }
-        if entries.iter().any(|&at| self.entries[at].unsound()) || pass.cut || collector.expired() {
+        if entries.iter().any(|&at| {
+            let entry = &self.entries[at];
+            entry.unsound() || matches!(entry.place, Location::Present { .. }) && entry.read.is_none()
+        }) {
             self.defer(collector, pass, entries);
             return;
         }
@@ -506,10 +515,17 @@ impl Snapshot<'_> {
                 let tail = effective_tail(base, &stamp);
                 let group = &self.groups[group];
                 let topology = topology_stamp(self.sessions, group);
-                let changes_fork_owner = collector.prior_print(KIND, &entry.key).is_some_and(|prior| {
+                let prior = collector.prior_print(KIND, &entry.key);
+                let changes_fork_owner = prior.is_some_and(|prior| {
                     !prior.tail_eq(&tail)
                         && (group.members.len() > 1
                             || entry.saved.as_ref().is_none_or(|saved| saved.topology() != topology))
+                });
+                let changes_rows = prior.is_none_or(|prior| {
+                    !prior.tail_eq(&tail)
+                        || !prior.has_newest_usage_key()
+                        || prior.grok_recheck()
+                        || prior.read_through().is_some()
                 });
                 replacements.push(Replacement {
                     entry,
@@ -518,6 +534,7 @@ impl Snapshot<'_> {
                     topology,
                     tail,
                     changes_fork_owner,
+                    changes_rows,
                 });
             } else {
                 entry.confirm(collector);
@@ -525,7 +542,12 @@ impl Snapshot<'_> {
         }
         let atomic = !retired.is_empty()
             || replacements.iter().any(|replacement| replacement.changes_fork_owner)
-            || replacements.len() > 1 && entries.iter().any(|&at| self.entries[at].had_prior);
+            || replacements
+                .iter()
+                .filter(|replacement| replacement.changes_rows)
+                .nth(1)
+                .is_some()
+                && entries.iter().any(|&at| self.entries[at].had_prior);
         self.land(collector, pass, replacements, retired, atomic);
     }
 
@@ -601,7 +623,7 @@ impl Entry {
     }
 }
 
-fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], groups: &[Group], pass: &Pass) {
+fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], groups: &[Group], pass: &Pass) -> bool {
     let mut blind_folders = HashSet::new();
     let mut loose_folders = HashSet::new();
     let mut legacy_fork_folders = HashSet::new();
@@ -618,6 +640,9 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
             Location::Present { group, .. } if entry.unsound() && entry.saved.is_none() => {
                 let group = &groups[group];
                 blind_folders.insert(group.folder.as_path());
+                if !entry.had_prior && group.members.len() == 1 && !group.orphan {
+                    loose_folders.insert(group.folder.as_path());
+                }
                 if entry.had_prior && (group.orphan || group.members.len() > 1) {
                     legacy_fork_folders.insert(group.folder.as_path());
                 }
@@ -645,6 +670,7 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
             entry.dirty = true;
         }
     }
+    !pass.inventory_complete || !loose_folders.is_empty()
 }
 
 pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) -> &'static str {
@@ -676,12 +702,12 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
     }
     for entry in entries.iter_mut().filter(|entry| entry.dirty) {
         entry.read(collector, pass, &sessions, &groups);
+        if pass.cut {
+            break;
+        }
     }
-    protect_unverified_topology(&mut entries, &sessions, &groups, pass);
-    let Some(parent) = roots(&entries, collector) else {
-        pass.doubt();
-        return "ok";
-    };
+    collector.grok_uncertain_inventory = protect_unverified_topology(&mut entries, &sessions, &groups, pass);
+    let parent = roots(&entries);
     let mut units: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (entry, root) in parent.into_iter().enumerate() {
         units.entry(root).or_default().push(entry);
@@ -692,10 +718,6 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         entries: &mut entries,
     };
     for unit in units.values() {
-        if collector.expired() {
-            pass.doubt();
-            break;
-        }
         snapshot.write_unit(collector, pass, unit);
     }
     "ok"

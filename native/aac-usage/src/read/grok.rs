@@ -1456,23 +1456,27 @@ mod tests {
     }
 
     #[test]
-    fn a_grok_build_cut_never_reads_complete_and_confirms_nothing() {
+    fn a_grok_build_cut_only_confirms_files_it_read_completely() {
         let home = tempfile::tempdir().unwrap();
         let at = now() - 3_600_000;
         session(home.path(), "s-1", &[("t-1", at, 100)]);
         session(home.path(), "s-2", &[("t-2", at, 50)]);
-        for (files, bytes) in [(1, MAX_PASS_BYTES), (MAX_PASS_FILES, 10)] {
+        for (files, bytes, tokens) in [(1, MAX_PASS_BYTES, 100), (MAX_PASS_FILES, 10, 0)] {
             let mut collector = Collector::new(0, 60.0, Map::new());
             collect_within(&mut collector, home.path(), &env(home.path()), Pass::new(files, bytes));
             assert!(
                 collector.usage_partial.contains(KIND),
                 "a cut Grok Build read is partial"
             );
-            assert!(
-                collector.row_list.is_empty(),
-                "a cut pass sends nothing that could replace saved rows"
+            assert_eq!(
+                input(&collector),
+                tokens,
+                "a cut never sends rows from a partly read file"
             );
-            assert!(collector.fresh.get(KIND).is_none_or(BTreeMap::is_empty));
+            assert_eq!(
+                collector.fresh.get(KIND).map_or(0, BTreeMap::len),
+                usize::from(tokens != 0)
+            );
         }
     }
 

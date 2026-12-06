@@ -383,7 +383,7 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
         for (total, value) in model.tokens.iter_mut().zip(tokens) {
             *total += value;
         }
-        if row.cost > 0.0 || row.cost_basis.as_deref() == Some("stamped") {
+        if known_cost(row) {
             model.logged += row.cost;
         } else {
             for (pending, value) in model.unlogged.iter_mut().zip(tokens) {

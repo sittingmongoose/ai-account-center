@@ -684,6 +684,21 @@ fn scanned_kind_with(
     let compatible = !packed || answer.read(kind)["settledPacked"] == true;
     let incomplete = answer_incomplete(answer, kind);
     let recovery_deferred = answer.read(kind)["messageRecoveryDeferred"] == true;
+    let verified_grok_window = had_grok
+        && compatible
+        && !limited
+        && answer.read(kind)["verifiedGrokOwnership"] == true
+        && !answer
+            .kinds
+            .as_ref()
+            .and_then(|kinds| kinds.get(kind))
+            .and_then(|reading| reading.fingerprints.as_ref())
+            .is_some_and(|prints| {
+                prints
+                    .0
+                    .values()
+                    .any(|print| scan_print::as_u64(print.fields().read_through).is_some())
+            });
     let applied = apply(cache, answer, complete && compatible && !incomplete)?;
     let (mut state, mut cause) = settle(answer, has_readable_records(answer, cache, kind));
     if (!applied || recovery_deferred) && complete {
@@ -697,7 +712,7 @@ fn scanned_kind_with(
         state = "no_usage";
     }
     let mut source = scan_source_state(answer, kind, host, now, state, cause);
-    if had_grok && compatible && !limited && answer.read(kind)["verifiedGrokOwnership"] == true {
+    if verified_grok_window {
         source["verifiedGrokWindow"] = json!(true);
     }
     Ok(source)
