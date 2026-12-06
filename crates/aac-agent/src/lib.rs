@@ -465,7 +465,7 @@ async fn run_request(
     let deadline = Instant::now() + Duration::from_millis(request.deadline_ms);
     let prepared = match (request.verb.as_str(), request.args["action"].as_str()) {
         ("apps", Some("prepare-update")) => Some("update"),
-        ("apps", Some("prepare-acp-follow-up")) => Some("acp-follow-up"),
+        ("apps", Some("prepare-acp-follow-up")) => Some("retired-acp-reply"),
         _ => None,
     };
     if let Some(action) = prepared {
@@ -492,7 +492,8 @@ async fn run_request(
         }
         request.args["action"] = serde_json::json!(action);
     }
-    if request.verb == "apps" && request.args["action"] == "acp-follow-up" && prepared.is_none() {
+    if request.verb == "apps" && request.args["action"] == "retired-acp-reply" && prepared.is_none()
+    {
         return Err(Failure::new(Cause::Refused, "app update was not prepared"));
     }
     let control = async {
@@ -515,7 +516,7 @@ async fn run_request(
         if request.verb == "apps"
             && matches!(
                 request.args["action"].as_str(),
-                Some("update" | "cancel" | "acp-follow-up")
+                Some("update" | "cancel" | "retired-acp-reply")
             )
         {
             return apps::update::run(&request, writer).await;

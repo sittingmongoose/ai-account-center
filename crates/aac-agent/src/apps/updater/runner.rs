@@ -22,7 +22,6 @@ pub(crate) struct Job<'a> {
     pub platform: Platform,
     pub shared: Arc<Shared>,
     pub deadline: Instant,
-    pub t3_row: Option<Value>,
     pub cancelled: Cancelled,
 }
 
@@ -53,7 +52,6 @@ impl Job<'_> {
             self.deadline,
             stage.path().to_path_buf(),
             self.state.to_path_buf(),
-            self.t3_row,
             move || cancelled(),
             phases,
         )
@@ -96,30 +94,6 @@ pub(crate) async fn run_app(app: &'static str, job: Job<'_>, phases: Phases) -> 
             }
         }
     }
-}
-
-pub(crate) async fn follow_up(job: Job<'_>, expected: Option<&str>) -> Outcome {
-    let app = "antigravity-acp";
-    let platform = job.platform;
-    super::t3::session_signals().await;
-    let _lock = match execution_lock(job.state, &format!("agent-worker-{app}.lock")) {
-        Ok(lock) => lock,
-        Err(failure) => return row(app, platform, Status::Failed, failure.code),
-    };
-    let stage = match Stage::open(job.state, app) {
-        Ok(stage) => stage,
-        Err(failure) => return row(app, platform, Status::Failed, failure.code),
-    };
-    let hard = job.deadline + GRACE;
-    let cx = job.context(&stage, |_| {});
-    tokio::select! {
-        answer = acp_follow_up(&cx, expected) => Outcome::Row(sanitize(answer.to_value())),
-        () = tokio::time::sleep_until(hard) => Outcome::TimedOut,
-    }
-}
-
-async fn acp_follow_up(cx: &Context, expected: Option<&str>) -> AppRow {
-    super::antigravity::follow_up(cx, expected).await
 }
 
 pub(crate) fn sanitize(mut row: Value) -> Value {

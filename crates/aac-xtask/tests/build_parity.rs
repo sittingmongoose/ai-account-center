@@ -81,6 +81,7 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
         "config/private-files.json",
         "config/tables/providers.json",
         "config/tables/tools.json",
+        "config/tables/app-updates-legacy.json",
         "config/tables/hosts.json",
         "config/tables/antigravity-columns.json",
         "config/tables/agent-transport-policy.json",

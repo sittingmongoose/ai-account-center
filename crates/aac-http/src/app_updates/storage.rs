@@ -1,5 +1,6 @@
 use super::{
-    Job, RETIRED_SINCE_RELEASE_77, SINCE_RELEASE_77, clock, expected_results, host_progress, hosts,
+    Job, RETIRED_APP_UPDATE, RETIRED_SINCE_RELEASE_77, SINCE_RELEASE_77, clock, expected_results,
+    host_progress, hosts,
     lease::{self, Activity, Lease},
     rows,
 };
@@ -173,6 +174,15 @@ fn scope_size(scope: &Map<String, Value>) -> usize {
         .filter_map(Value::as_array)
         .map(Vec::len)
         .sum()
+}
+
+fn active_scope_size(scope: &Map<String, Value>) -> usize {
+    scope
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter(|app| app.as_str().is_some_and(rows::app_known))
+        .count()
 }
 
 fn release_76_view(job: &Job) -> Job {
@@ -351,7 +361,7 @@ fn merge_checkpoints(mut full: Job, newer: Job) -> Job {
     full.expected_results = Some(
         full.scope
             .as_ref()
-            .map_or_else(expected_results, scope_size),
+            .map_or_else(expected_results, active_scope_size),
     );
     full
 }
@@ -410,6 +420,7 @@ fn release_76_scope(raw: &Value, origin: Origin) -> Option<Map<String, Value>> {
     let apps = json!(
         rows::app_ids()
             .filter(|app| !SINCE_RELEASE_77.contains(app) && (!legacy || rows::legacy(app)))
+            .chain((!legacy).then_some(RETIRED_APP_UPDATE))
             .collect::<Vec<_>>()
     );
     let scope: Map<_, _> = hosts()
@@ -469,17 +480,18 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
     };
     let raw_results = raw["results"]
         .as_array()
-        .filter(|rows| rows.len() <= expected_results())?;
+        .filter(|rows| rows.len() <= expected_results() + hosts().count())?;
     let mut results = Vec::new();
     for row in raw_results {
         let Some(host) = hosts().find(|host| row["platform"] == host.id) else {
             continue;
         };
-        let Some(app) = row["appId"].as_str().filter(|app| rows::app_known(app)) else {
+        let Some(app) = row["appId"].as_str().filter(|app| rows::recorded_app(app)) else {
             continue;
         };
         if let Some(scope) = scope.as_mut()
             && !scope_owns(scope, host.id, app)
+            && !(app == RETIRED_APP_UPDATE && scope.contains_key(host.id))
         {
             if full_scope.is_none() {
                 continue;
@@ -494,16 +506,22 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         }
     }
     let catalog_results = expected_results();
-    let scoped_results = scope.as_ref().map_or(catalog_results, scope_size);
+    let scoped_results = scope.as_ref().map_or(catalog_results, active_scope_size);
+    let active_results = results
+        .iter()
+        .filter(|row| row["appId"] != RETIRED_APP_UPDATE)
+        .count();
+    let recorded_catalog = scope
+        .as_ref()
+        .map_or(catalog_results + hosts().count(), scope_size);
     let expected_results = if retired > 0 || recovered {
         Some(scoped_results)
     } else {
         raw["expectedResults"]
             .as_u64()
             .map(|count| count as usize)
-            .filter(|count| {
-                *count >= results.len() && *count <= catalog_results && *count <= scoped_results
-            })
+            .filter(|count| *count >= active_results && *count <= recorded_catalog)
+            .map(|count| count.min(scoped_results))
     };
     let owns_host = |host: &super::Host| {
         scope
@@ -576,7 +594,8 @@ fn decode_scope(value: &Value) -> Option<(Map<String, Value>, usize)> {
     for (id, apps) in saved {
         let host = hosts().find(|host| host.id == id)?;
         let apps = apps.as_array()?;
-        if apps.is_empty() || apps.len() > rows::app_ids().count() + RETIRED_SINCE_RELEASE_77.len()
+        if apps.is_empty()
+            || apps.len() > rows::app_ids().count() + RETIRED_SINCE_RELEASE_77.len() + 1
         {
             return None;
         }
@@ -591,7 +610,7 @@ fn decode_scope(value: &Value) -> Option<(Map<String, Value>, usize)> {
                 dropped.push(app);
                 continue;
             }
-            let app = Some(app).filter(|app| rows::app_known(app))?;
+            let app = Some(app).filter(|app| rows::recorded_app(app))?;
             if kept.iter().any(|saved: &String| saved.as_str() == app) {
                 return None;
             }

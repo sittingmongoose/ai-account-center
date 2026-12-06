@@ -131,6 +131,38 @@ fn retired_antigravity_isolation_rows_remain_updated() {
 }
 
 #[test]
+fn a_valid_legacy_progress_result_survives_a_cut_short_older_agent_reply() {
+    let host = journal_host("ubuntu");
+    let mut job = Job::new(JOURNAL_JOB.into(), clock());
+    job.event(
+        host,
+        &json!({
+            "event":"result","result":{
+                "appId":RETIRED_APP_UPDATE,"platform":host.os,"status":"failed",
+                "messageCode":"t3_install_failed:installer"
+            }
+        }),
+    );
+    job.finish_host(host, None, false, false);
+    let archived = recorded_row(&job, host, RETIRED_APP_UPDATE);
+    assert_eq!(archived["status"], "failed");
+    assert_eq!(archived["appLabel"], "Antigravity ACP (T3)");
+    assert_eq!(
+        archived["message"],
+        "T3 could not install Antigravity ACP. See the provider installation error in T3."
+    );
+    assert_eq!(archived["legacy"], true);
+    assert_eq!(job.results.len(), rows::app_ids().count() + 1);
+    let scope = retry_scope(&job).expect("unknown active rows");
+    assert!(
+        !scope[host.id]
+            .as_array()
+            .expect("retry apps")
+            .contains(&json!(RETIRED_APP_UPDATE))
+    );
+}
+
+#[test]
 fn completed_rows_survive_connection_loss_and_malformed_terminal_replacements() {
     let host = hosts().find(|h| h.id == "windows").expect("Windows");
     let mut job = Job::new("abcdefgh".into(), clock());
@@ -150,7 +182,7 @@ fn completed_rows_survive_connection_loss_and_malformed_terminal_replacements() 
         ]}),
     };
     job.finish_host(host, Some(&final_), false, false);
-    assert_eq!(job.results.len(), 12);
+    assert_eq!(job.results.len(), 11);
     assert_eq!(job.results[0]["status"], "updated");
     job.finish();
     assert_eq!(job.state, "failed");
@@ -260,8 +292,8 @@ fn grok_build_update_words_stay_with_grok_build_and_its_updated_rows() {
 #[test]
 fn a_new_job_counts_grok_build_on_every_computer() {
     let job = Job::new("grok-build-counts".into(), clock());
-    assert_eq!(rows::app_ids().count(), 12);
-    assert_eq!(job.expected_results, Some(hosts().count() * 12));
+    assert_eq!(rows::app_ids().count(), 11);
+    assert_eq!(job.expected_results, Some(hosts().count() * 11));
     for host in hosts() {
         assert_eq!(
             job.apps(host)
@@ -502,7 +534,7 @@ fn a_release_76_agent_keeps_its_cursor_cli_row_out_of_the_job() {
     let mut job = Job::new("r76-agent-cursor".into(), clock());
     finished_by(&mut job, host, release_76_results(host), true);
     assert!(job.has(host, "cursor-cli").is_none(), "{:?}", job.results);
-    assert_eq!(job.results.len(), rows::app_ids().count());
+    assert_eq!(job.results.len(), rows::app_ids().count() + 1);
     assert_eq!(
         message_of(&job, host, "grok-build"),
         "This computer's AAC agent needs an update before Update apps can run here."
@@ -512,7 +544,7 @@ fn a_release_76_agent_keeps_its_cursor_cli_row_out_of_the_job() {
             .iter()
             .filter(|row| row["status"] == "current")
             .count(),
-        rows::app_ids().count() - 1
+        rows::app_ids().count()
     );
 }
 
@@ -525,8 +557,11 @@ fn a_release_77_agent_retired_cursor_cli_row_is_dropped_and_the_job_completes() 
         let grok = job.has(host, "grok-build").expect("Grok Build row");
         assert_eq!(job.results[grok]["status"], "current", "{}", host.id);
     }
-    assert_eq!(job.results.len(), hosts().count() * rows::app_ids().count());
-    assert_eq!(job.expected_results, Some(job.results.len()));
+    assert_eq!(
+        job.results.len(),
+        hosts().count() * (rows::app_ids().count() + 1)
+    );
+    assert_eq!(job.expected_results, Some(expected_results()));
     job.finish();
     assert_eq!(job.state, "completed");
 }
@@ -534,8 +569,66 @@ fn a_release_77_agent_retired_cursor_cli_row_is_dropped_and_the_job_completes() 
 #[test]
 fn the_update_apps_catalog_has_no_cursor_cli() {
     assert!(!rows::app_known("cursor-cli"));
-    assert_eq!(rows::app_ids().count(), 12);
+    assert_eq!(rows::app_ids().count(), 11);
     assert!(rows::app_ids().any(|app| app == "grok-build"));
+}
+
+#[test]
+fn release_79_checkpoints_keep_historical_rows_and_recover_only_active_apps() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path();
+    let ubuntu = journal_host("ubuntu");
+    let message = "T3 was updated in this run and its server restarts after the job, so Antigravity ACP is checked against the new T3 on the next Update apps.";
+    let row = json!({
+        "appId": RETIRED_APP_UPDATE, "appLabel": "Antigravity ACP (T3)", "platform": "ubuntu",
+        "status": "action_required", "message": message
+    });
+    let old = json!({"job": {
+        "id": JOURNAL_JOB, "state": "running", "startedAt": clock(),
+        "hosts":{"ubuntu":host_progress("running")}, "cancelRequested":false,
+        "expectedResults":2, "scope":{"ubuntu":["omp", RETIRED_APP_UPDATE]}, "results":[row]
+    }});
+    let projected = json!({"job":{
+        "id":JOURNAL_JOB,"state":"running","startedAt":old["job"]["startedAt"],
+        "hosts":{"ubuntu":host_progress("running")},"results":[],"expectedResults":1,
+        "scope":{"ubuntu":["omp"]}
+    }});
+    let writer = storage::Writer::claim(root, JOURNAL_JOB).expect("release 79 compatible lease");
+    write_saved_job(root, LEGACY_JOURNAL, &projected);
+    let digest =
+        aac_core::sha256_hex(std::fs::read(root.join(LEGACY_JOURNAL)).expect("projection"));
+    write_saved_job(
+        root,
+        EXPANDED_JOURNAL,
+        &json!({
+            "legacyDigest":digest,"job":old["job"],"release77":old
+        }),
+    );
+    assert!(storage::Writer::claim(root, NEXT_JOURNAL_JOB).is_err());
+    let active = storage::load(root).expect("active old checkpoint");
+    assert!(active.running());
+    assert_eq!(active.expected_results, Some(1));
+    assert_eq!(active.results.len(), 1);
+    assert_eq!(
+        recorded_row(&active, ubuntu, RETIRED_APP_UPDATE)["message"],
+        message
+    );
+    assert_eq!(
+        recorded_row(&active, ubuntu, RETIRED_APP_UPDATE)["appLabel"],
+        "Antigravity ACP (T3)"
+    );
+    drop(writer);
+    let recovered = storage::load(root).expect("orphan old checkpoint");
+    assert_eq!(recovered.state, "failed");
+    assert_eq!(recovered.results.len(), 2);
+    assert_eq!(
+        recorded_row(&recovered, ubuntu, RETIRED_APP_UPDATE)["message"],
+        message
+    );
+    assert_eq!(
+        retry_scope(&recovered),
+        Some(Map::from_iter([("ubuntu".into(), json!(["omp"]))]))
+    );
 }
 
 #[test]
@@ -567,12 +660,12 @@ fn effective_and_rollback_journals_keep_their_own_bounds_and_recover() {
     );
     let restored = storage::load(&root).expect("active job");
     assert!(restored.running());
-    assert_eq!(restored.results.len(), 84);
+    assert_eq!(restored.results.len(), 77);
     drop(writer);
     let recovered = storage::load(&root).expect("orphan display state");
     assert_eq!(recovered.state, "failed");
     assert!(recovered.hosts.is_none());
-    assert_eq!(recovered.results.len(), 84);
+    assert_eq!(recovered.results.len(), 77);
 }
 
 #[test]
@@ -769,34 +862,6 @@ fn a_crashed_retry_job_recovers_its_missing_scoped_rows() {
 }
 
 #[test]
-fn older_agents_that_refuse_acp_follow_up_are_reported_as_needing_an_update() {
-    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
-    let mut job = Job::new("acp-follow-up-fixture".into(), clock());
-    job.results.push(rows::blank(
-        host,
-        ACP,
-        "action_required",
-        "t3_restart_pending",
-    ));
-    let call = HostCall {
-        admitted: false,
-        scoped: false,
-        terminal: Ok(vec![Event::Failure {
-            protocol: 1,
-            id: job.id.clone(),
-            failure: aac_core::Failure::new(aac_core::Cause::Refused, "invalid apps action"),
-        }]),
-        until: Instant::now() + Duration::from_secs(30),
-    };
-
-    job.finish_acp(host, &call);
-    assert_eq!(
-        job.results[0],
-        rows::blank(host, ACP, "failed", "agent_update_required")
-    );
-}
-
-#[test]
 fn an_old_agent_that_admits_then_refuses_the_scope_needs_an_update() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     let mut scope = Map::new();
@@ -809,7 +874,6 @@ fn an_old_agent_that_admits_then_refuses_the_scope_needs_an_update() {
     };
     let call = HostCall {
         admitted: true,
-        scoped: true,
         terminal: Ok(vec![refusal(&job.id)]),
         until: Instant::now() + Duration::from_secs(30),
     };
@@ -818,29 +882,6 @@ fn an_old_agent_that_admits_then_refuses_the_scope_needs_an_update() {
     assert_eq!(
         job.results[0],
         rows::blank(host, "zcode", "failed", "agent_update_required")
-    );
-    let follow_up = HostCall {
-        admitted: true,
-        scoped: false,
-        terminal: Ok(vec![refusal("follow-up")]),
-        until: Instant::now() + Duration::from_secs(30),
-    };
-    assert_eq!(follow_up.setup_message(), None);
-}
-
-#[test]
-fn saved_acp_deferral_restores_with_current_words() {
-    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
-    let old = "T3 was updated in this run and its server restarts after the job, so Antigravity ACP is checked against the new T3 on the next Update apps.";
-    let saved = json!({"platform":"ubuntu", "appId":"antigravity-acp",
-                       "status":"action_required", "message":old});
-    let row = rows::restore(host, "antigravity-acp", &saved);
-    assert_eq!(row["status"], "action_required");
-    assert!(
-        row["message"]
-            .as_str()
-            .expect("public words")
-            .contains("by itself")
     );
 }
 
@@ -1336,7 +1377,15 @@ async fn a_release_76_full_job_offers_release_77_exactly_the_retries_release_76_
             "{state} {expanded}"
         );
         assert_eq!(loaded.results.len(), kept, "{state} {expanded}");
-        assert_eq!(loaded.expected_results, Some(kept), "{state} {expanded}");
+        assert_eq!(
+            loaded.expected_results,
+            Some(if expanded {
+                kept - hosts().count()
+            } else {
+                kept
+            }),
+            "{state} {expanded}"
+        );
         assert!(retry_scope(&loaded).is_none(), "{state} {expanded}");
         let reply = AppUpdates::new(root).retry().await;
         assert_eq!(reply.status, 409, "{state} {expanded}");
@@ -1570,8 +1619,8 @@ fn legacy_fallback_keeps_only_saved_results_while_the_writer_is_active() {
 }
 
 #[test]
-fn legacy_fallback_recovers_an_acp_only_retry() {
-    let scope = Map::from_iter([("ubuntu".into(), json!([ACP]))]);
+fn legacy_fallback_does_not_synthesize_an_acp_result_or_retry() {
+    let scope = Map::from_iter([("ubuntu".into(), json!([RETIRED_APP_UPDATE]))]);
     let job = Job::retry(
         "01234567-0123-4123-8123-0123456789ab".into(),
         clock(),
@@ -1579,17 +1628,16 @@ fn legacy_fallback_recovers_an_acp_only_retry() {
     );
     let loaded = legacy_fallback_with_written_scope(&job);
     assert_eq!(loaded.state, "failed");
-    assert_eq!(loaded.expected_results, Some(1));
-    assert_eq!(loaded.results.len(), 1);
-    assert_eq!(loaded.results[0]["status"], "unknown");
-    assert_eq!(retry_scope(&loaded), Some(scope));
+    assert_eq!(loaded.expected_results, Some(0));
+    assert!(loaded.results.is_empty());
+    assert!(retry_scope(&loaded).is_none());
 }
 
 #[test]
 fn legacy_fallback_recovers_mixed_retry_rows_without_replacing_saved_results() {
     let scope = Map::from_iter([
         ("alexis".into(), json!(["omp", "grok-build"])),
-        ("ubuntu".into(), json!(["omp", ACP])),
+        ("ubuntu".into(), json!(["omp", RETIRED_APP_UPDATE])),
     ]);
     let mut job = Job::retry(
         "01234567-0123-4123-8123-0123456789ab".into(),
@@ -1601,8 +1649,8 @@ fn legacy_fallback_recovers_mixed_retry_rows_without_replacing_saved_results() {
     job.results.push(recorded.clone());
     let loaded = legacy_fallback_with_written_scope(&job);
     assert_eq!(loaded.state, "failed");
-    assert_eq!(loaded.expected_results, Some(4));
-    assert_eq!(loaded.results.len(), 4);
+    assert_eq!(loaded.expected_results, Some(3));
+    assert_eq!(loaded.results.len(), 3);
     assert!(loaded.results.contains(&recorded));
     assert!(
         loaded
@@ -1613,7 +1661,7 @@ fn legacy_fallback_recovers_mixed_retry_rows_without_replacing_saved_results() {
     );
     assert_eq!(
         retry_scope(&loaded).map(Value::Object),
-        Some(json!({"alexis": ["omp", "grok-build"], "ubuntu": [ACP]}))
+        Some(json!({"alexis": ["omp", "grok-build"]}))
     );
 }
 
@@ -1654,7 +1702,7 @@ fn legacy_fallback_rejects_a_damaged_retry_projection() {
     let dir = tempfile::tempdir().expect("fixture root");
     let writer = storage::Writer::claim(dir.path(), "01234567-0123-4123-8123-0123456789ab")
         .expect("job writer");
-    let scope = Map::from_iter([("ubuntu".into(), json!(["omp", ACP]))]);
+    let scope = Map::from_iter([("ubuntu".into(), json!(["omp", RETIRED_APP_UPDATE]))]);
     let job = Job::retry(
         "01234567-0123-4123-8123-0123456789ab".into(),
         clock(),
@@ -1734,7 +1782,7 @@ fn journal_capacity_job() -> Job {
         }
     }
     assert_eq!(targets_left, 0);
-    assert_eq!(job.results.len(), 84);
+    assert_eq!(job.results.len(), 77);
     job.finish();
     job
 }
@@ -1756,7 +1804,7 @@ fn journal_recovery_preserves_release_78_checkpoint_capacity() {
     );
     let saved = storage::load(dir.path()).expect("completed checkpoint");
     assert_eq!(saved.state, "completed");
-    assert_eq!(saved.results.len(), 84);
+    assert_eq!(saved.results.len(), 77);
     assert_eq!(
         saved
             .results
@@ -1908,7 +1956,7 @@ fn journal_recovery_keeps_a_result_missing_from_a_damaged_full_scope() {
         .expect("damaged scope");
 
     let saved = storage::load(dir.path()).expect("recover saved facts");
-    assert_eq!(saved.expected_results, Some(84));
+    assert_eq!(saved.expected_results, Some(77));
     assert_eq!(recorded_row(&saved, ubuntu, "omp")["status"], "current");
     assert!(
         !retry_scope(&saved).expect("unknown rows")["ubuntu"]

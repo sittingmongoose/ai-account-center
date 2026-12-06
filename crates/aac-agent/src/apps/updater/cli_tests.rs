@@ -141,7 +141,6 @@ fn context(root: &Path, host: Arc<Host>, system: Arc<dyn System>) -> Context {
         tokio::time::Instant::now() + Duration::from_secs(600),
         root.join("stage"),
         root.join("state"),
-        None,
         || false,
         |_| {},
     )
@@ -287,6 +286,75 @@ async fn the_agy_launcher_shim_is_never_the_ubuntu_install() {
         ANTIGRAVITY_CLI.detect(&cx).await,
         Detection::Absent
     ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_t3_managed_agy_symlink_is_never_probed_and_the_next_cli_is_selected() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let root = root.path();
+    let managed =
+        root.join("another-home/.t3/tools/antigravity-acp/linux-x64/versions/current/antigravity");
+    program(&managed);
+    link(&managed, &root.join("first/agy"));
+    let standalone = root.join("second/agy");
+    let fake = Arc::new(Fake::new(|spec| {
+        version_of(spec, &[("second/agy", "1.5.25")])
+    }));
+    let cx = context(
+        root,
+        host(root, Platform::Ubuntu, &["first", "second"]),
+        fake.clone(),
+    );
+    assert!(matches!(
+        ANTIGRAVITY_CLI.detect(&cx).await,
+        Detection::Absent
+    ));
+    assert!(fake.ran().is_empty());
+
+    program(&standalone);
+    let installed = found(ANTIGRAVITY_CLI.detect(&cx).await);
+    assert_eq!(installed.path, standalone);
+    assert_eq!(installed.version.as_deref(), Some("1.5.25"));
+    assert_eq!(fake.ran().len(), 1);
+}
+
+#[tokio::test]
+async fn windows_path_skips_the_managed_agy_and_keeps_the_standalone_cli() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let root = root.path();
+    let managed = "home/.T3/Tools/ANTIGRAVITY-ACP/win32-x64/versions/current";
+    program(&root.join(managed).join("agy.exe"));
+    let standalone = root.join("standalone/agy.exe");
+    let expected = standalone.clone();
+    let fake = Arc::new(Fake::new(move |spec| {
+        assert_eq!(Path::new(&spec.argv[0]), expected);
+        Ok(CommandOutput {
+            stdout: "1.5.25".into(),
+        })
+    }));
+    let cx = context(
+        root,
+        host(root, Platform::Windows, &[managed, "standalone"]),
+        fake.clone(),
+    );
+    assert!(matches!(
+        ANTIGRAVITY_CLI.detect(&cx).await,
+        Detection::Absent
+    ));
+    assert!(fake.ran().is_empty());
+
+    program(&standalone);
+    let installed = found(ANTIGRAVITY_CLI.detect(&cx).await);
+    assert_eq!(installed.path, standalone);
+    assert_eq!(installed.version.as_deref(), Some("1.5.25"));
+    let plain = context(
+        root,
+        host(root, Platform::Windows, &["standalone"]),
+        fake.clone(),
+    );
+    assert_eq!(found(ANTIGRAVITY_CLI.detect(&plain).await).path, standalone);
+    assert_eq!(fake.ran().len(), 2);
 }
 
 #[cfg(unix)]

@@ -102,17 +102,21 @@ impl Host {
     }
 
     fn which(&self, name: &str) -> Option<PathBuf> {
+        self.which_matching(name, |_| true)
+    }
+
+    fn which_matching(&self, name: &str, allowed: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         for folder in self.path.iter().filter(|path| path.is_absolute()) {
             if self.platform == Platform::Windows {
                 if let Some(path) = self.path_ext.iter().find_map(|ext| {
                     let path = folder.join(format!("{name}{}", ext.to_ascii_lowercase()));
-                    path.is_file().then_some(path)
+                    (path.is_file() && allowed(&path)).then_some(path)
                 }) {
                     return Some(path);
                 }
             } else {
                 let path = folder.join(name);
-                if path.is_file() && executable(&path) {
+                if path.is_file() && executable(&path) && allowed(&path) {
                     return Some(path);
                 }
             }
@@ -433,7 +437,6 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         t3,
         cursor,
         grok,
-        acp,
     ) = tokio::join!(
         cli::detect(host, probe, "agy"),
         cli::detect(host, probe, "muse"),
@@ -447,7 +450,6 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         packages::t3(host, probe),
         async { None::<Install> },
         cli::grok(host, probe),
-        async { packages::antigravity_acp(host) },
     );
     let apps: Vec<_> = aac_providers::app_inventory()
         .zip([
@@ -463,7 +465,6 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
             t3,
             cursor,
             grok,
-            acp,
         ])
         .map(|(id, install)| row(id, install))
         .collect();

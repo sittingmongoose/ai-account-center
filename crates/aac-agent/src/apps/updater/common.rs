@@ -334,7 +334,7 @@ pub(crate) fn cause_for(row: &Value, exit_code: Option<i64>) -> (&'static str, O
 
 fn code_cause(code: &str) -> Option<&'static str> {
     Some(match code {
-        "signin_needed" | "antigravity_acp_signin_hold" => "signin_needed",
+        "signin_needed" => "signin_needed",
         "cursor_signin_needed" => "auth_required",
         "policy_blocked" => "policy_blocked",
         "wrong_prefix" => "wrong_prefix",
@@ -342,7 +342,6 @@ fn code_cause(code: &str) -> Option<&'static str> {
         "t3_session_issue_unknown" | "t3_session_reply_lost" => "lost_session_reply",
         "t3_absent" => "t3_absent",
         "t3_unreachable" | "t3_not_ready" => "t3_not_ready",
-        "t3_restart_pending" => "t3_restart_pending",
         "in_use"
         | "quit_first"
         | "busy"

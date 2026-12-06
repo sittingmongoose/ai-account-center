@@ -22,6 +22,7 @@ fn main() {
     for name in [
         "providers.json",
         "tools.json",
+        "app-updates-legacy.json",
         "hosts.json",
         "antigravity-columns.json",
     ] {
@@ -39,6 +40,22 @@ fn main() {
     write_providers(&mut out, &providers);
     write_provider_views(&mut out, &providers);
     write_tools(&mut out, &tools);
+    let legacy = read(&tables.join("app-updates-legacy.json"));
+    let retired = legacy["appId"]
+        .as_str()
+        .filter(|id| id_ok(id))
+        .expect("retired app update ID");
+    assert!(
+        !tools["appInventory"]
+            .as_array()
+            .expect("app inventory")
+            .contains(&legacy["appId"])
+    );
+    writeln!(
+        out,
+        "#[doc = \"App identifier for compatibility with earlier update clients.\"]\npub const RETIRED_APP_UPDATE: &str = {retired:?};"
+    )
+    .expect("write");
     write_tool_views(&mut out, &tools, &providers);
     write_hosts(&mut out, &hosts);
     write_antigravity(&mut out, &antigravity);

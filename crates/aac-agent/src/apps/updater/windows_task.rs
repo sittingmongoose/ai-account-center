@@ -333,7 +333,6 @@ pub(crate) async fn child_in(host: Arc<Host>) -> i32 {
         platform: Platform::Windows,
         shared: Arc::new(Shared::default()),
         deadline: Instant::now() + Duration::from_secs(request.seconds),
-        t3_row: None,
         cancelled,
     };
     let running = runner::run_app(request.app, job, phases);

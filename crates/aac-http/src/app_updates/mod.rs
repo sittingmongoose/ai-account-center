@@ -8,8 +8,7 @@ use crate::agent_transport::Selector;
 use crate::feed::Feeds;
 use crate::public_auth::{AppUpdateHostProgress, AppUpdateProgress, DashboardEvent};
 use aac_protocol::{
-    ACP_FOLLOW_UP_HOST_TIMEOUT_MS, APP_UPDATE_ADMISSION, APP_UPDATE_ADMIT,
-    APP_UPDATE_HOST_TIMEOUT_MS, Event, MAX_FRAME_BYTES,
+    APP_UPDATE_ADMISSION, APP_UPDATE_ADMIT, APP_UPDATE_HOST_TIMEOUT_MS, Event, MAX_FRAME_BYTES,
 };
 use aac_transport::{CallOptions, CancellationToken};
 use serde::{Deserialize, Serialize};
@@ -26,7 +25,7 @@ use tokio::{
     time::Instant,
 };
 
-const ACP: &str = "antigravity-acp";
+use aac_providers::RETIRED_APP_UPDATE;
 
 #[derive(Clone, Copy)]
 struct Host {
@@ -251,14 +250,20 @@ impl Job {
                 let row = &data["result"];
                 let Some(app) = row["appId"]
                     .as_str()
-                    .filter(|app| rows::app_known(app))
-                    .filter(|app| self.owns(host, app))
+                    .filter(|app| rows::recorded_app(app))
+                    .filter(|app| {
+                        self.owns(host, app) || (*app == RETIRED_APP_UPDATE && self.in_scope(host))
+                    })
                 else {
                     return;
                 };
                 if self.has(host, app).is_none() {
+                    let normalized = rows::normalize(host, app, row);
+                    if app == RETIRED_APP_UPDATE && normalized.is_none() {
+                        return;
+                    }
                     self.results.push(
-                        rows::normalize(host, app, row)
+                        normalized
                             .unwrap_or_else(|| rows::blank(host, app, "failed", "helper_invalid")),
                     );
                     if let Some(state) = self.owned_host(host)
@@ -284,7 +289,8 @@ impl Job {
                 self.fill(host, "failed", "host_unavailable")
             }
             Some(Event::Result { value, .. }) => {
-                for app in self.apps(host) {
+                let legacy = self.in_scope(host).then_some(RETIRED_APP_UPDATE);
+                for app in self.apps(host).into_iter().chain(legacy) {
                     let mut candidates = value["results"]
                         .as_array()
                         .into_iter()
@@ -304,6 +310,8 @@ impl Job {
                         {
                             self.results[index] = valid;
                         }
+                    } else if app == RETIRED_APP_UPDATE {
+                        self.results.extend(valid);
                     } else {
                         let code = if older && SINCE_RELEASE_77.contains(&app) {
                             "agent_update_required"
@@ -334,7 +342,7 @@ impl Job {
         self.host_done(host);
     }
 
-    fn finish_call(&mut self, host: Host, call: &HostCall, older: bool) -> bool {
+    fn finish_call(&mut self, host: Host, call: &HostCall, older: bool) {
         let newer = self.has_newer_agent(host, call.event());
         let older = older && !newer;
         if older {
@@ -348,10 +356,8 @@ impl Job {
             };
             self.fill(host, "failed", message);
             self.host_done(host);
-            false
         } else {
             self.finish_host(host, call.event(), call.timed_out(), older);
-            self.pending_acp(host).is_some()
         }
     }
 
@@ -364,49 +370,6 @@ impl Job {
         }
     }
 
-    fn pending_acp(&self, host: Host) -> Option<usize> {
-        self.has(host, ACP).filter(|&index| {
-            host.os == "ubuntu"
-                && self.owns(host, ACP)
-                && rows::is_acp_deferred(&self.results[index])
-        })
-    }
-
-    fn finish_acp(&mut self, host: Host, terminal: &HostCall) {
-        let Some(index) = self.pending_acp(host) else {
-            return;
-        };
-        let setup_message = terminal.setup_message();
-        self.results[index] = match terminal.event() {
-            Some(Event::Result { value, .. })
-                if terminal.admitted && value["fallback"] != "python" =>
-            {
-                value["results"]
-                    .as_array()
-                    .filter(|results| results.len() == 1)
-                    .and_then(|results| rows::normalize(host, ACP, &results[0]))
-                    .filter(|row| !rows::is_acp_deferred(row))
-                    .unwrap_or_else(|| rows::blank(host, ACP, "failed", "helper_invalid"))
-            }
-            _ if !terminal.admitted && self.cancel_requested => {
-                rows::blank(host, ACP, "skipped", "skipped_cancelled")
-            }
-            _ => match setup_message {
-                Some(message) => rows::blank(host, ACP, "failed", message),
-                None => rows::blank(
-                    host,
-                    ACP,
-                    "unknown",
-                    if terminal.timed_out() {
-                        "host_timeout"
-                    } else {
-                        "host_unknown"
-                    },
-                ),
-            },
-        };
-    }
-
     fn host_done(&mut self, host: Host) {
         if let Some(state) = self.owned_host(host) {
             *state = host_progress("done");
@@ -416,13 +379,17 @@ impl Job {
 
     fn finish(&mut self) {
         let failed = self.results.iter().any(|row| {
-            matches!(
-                row["status"].as_str(),
-                Some("failed" | "restart_failed" | "unknown")
-            )
+            row["appId"] != RETIRED_APP_UPDATE
+                && matches!(
+                    row["status"].as_str(),
+                    Some("failed" | "restart_failed" | "unknown")
+                )
         });
         self.state = if failed { "failed" } else { "completed" }.into();
-        self.cancel_requested &= self.results.iter().any(|row| row["status"] == "skipped");
+        self.cancel_requested &= self
+            .results
+            .iter()
+            .any(|row| row["appId"] != RETIRED_APP_UPDATE && row["status"] == "skipped");
         self.active_platform = None;
         self.finished_at = Some(clock());
     }
@@ -474,7 +441,6 @@ fn reply(status: u16, body: Value) -> AppUpdateReply {
 
 struct HostCall {
     admitted: bool,
-    scoped: bool,
     terminal: Result<Vec<Event>, aac_core::Failure>,
     until: Instant,
 }
@@ -494,7 +460,7 @@ impl HostCall {
     }
 
     fn setup_message(&self) -> Option<&'static str> {
-        if self.scoped && self.refused("invalid app update request") {
+        if self.refused("invalid app update request") {
             Some("agent_update_required")
         } else if self.admitted {
             None
@@ -836,9 +802,7 @@ impl AppUpdates {
         }).await;
         let started = Instant::now();
         let wanted = apps.unwrap_or_else(|| rows::app_ids().map(str::to_owned).collect());
-        let mut call = self
-            .call_host(host, &id, &cancel, false, started, &wanted)
-            .await;
+        let mut call = self.call_host(host, &id, &cancel, started, &wanted).await;
         let older = call.refused("invalid app update request")
             && wanted
                 .iter()
@@ -868,9 +832,7 @@ impl AppUpdates {
                 .await;
                 return;
             }
-            call = self
-                .call_host(host, &id, &cancel, false, started, &retained)
-                .await;
+            call = self.call_host(host, &id, &cancel, started, &retained).await;
         }
         if !call.admitted && cancel.is_cancelled() {
             self.change(|job| {
@@ -883,15 +845,7 @@ impl AppUpdates {
         if let Err(error) = &call.terminal {
             tracing::warn!(host=host.id,cause=?error.cause,"app update transport ended early");
         }
-        let mut follow_up = false;
-        self.change(|job| follow_up = job.finish_call(host, &call, older))
-            .await;
-        if follow_up {
-            let call = self
-                .call_host(host, &id, &cancel, true, Instant::now(), &[])
-                .await;
-            self.change(|job| job.finish_acp(host, &call)).await;
-        }
+        self.change(|job| job.finish_call(host, &call, older)).await;
     }
 
     async fn call_host(
@@ -899,32 +853,21 @@ impl AppUpdates {
         host: Host,
         id: &str,
         cancel: &CancellationToken,
-        follow_up: bool,
         started: Instant,
         apps: &[String],
     ) -> HostCall {
         let (progress, mut events) = mpsc::channel(8);
         let (admission, controls) = mpsc::channel(1);
         let mut options = CallOptions::new(Duration::ZERO, MAX_FRAME_BYTES * 2);
-        options.deadline = started
-            + Duration::from_millis(if follow_up {
-                ACP_FOLLOW_UP_HOST_TIMEOUT_MS
-            } else {
-                APP_UPDATE_HOST_TIMEOUT_MS
-            });
+        options.deadline = started + Duration::from_millis(APP_UPDATE_HOST_TIMEOUT_MS);
         let until = options.deadline;
-        let scoped = !follow_up;
         let transport_cancel = options.cancel.clone();
-        let mut args = json!({
-            "action": if follow_up { "prepare-acp-follow-up" } else { "prepare-update" },
-            "platform": host.os, "jobId": id,
+        let args = json!({
+            "action": "prepare-update", "platform": host.os, "jobId": id, "apps": apps,
         });
-        if !follow_up {
-            args["apps"] = json!(apps);
-        }
         let work = self.agents.app_call(
             Selector::usage(host.os, host.alias),
-            format!("{id}-{}{}", host.id, if follow_up { "-acp" } else { "" }),
+            format!("{id}-{}", host.id),
             args,
             options,
             controls,
@@ -945,7 +888,7 @@ impl AppUpdates {
                         if !admitted && !cancel.is_cancelled() {
                             admitted = admission.try_send(format!("{APP_UPDATE_ADMIT}\n").into_bytes()).is_ok();
                         }
-                    } else if !follow_up {
+                    } else {
                         self.change(|job| job.event(host, &data)).await;
                     }
                 }
@@ -953,14 +896,13 @@ impl AppUpdates {
                 _ = &mut signal, if admitted => {},
             }
         };
-        if !follow_up && (admitted || !cancel.is_cancelled()) {
+        if admitted || !cancel.is_cancelled() {
             while let Ok(Event::Progress { data, .. }) = events.try_recv() {
                 self.change(|job| job.event(host, &data)).await;
             }
         }
         HostCall {
             admitted,
-            scoped,
             terminal,
             until,
         }

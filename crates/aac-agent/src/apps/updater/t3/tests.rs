@@ -1,6 +1,6 @@
 #![cfg(test)]
 #[cfg_attr(not(unix), allow(unused_imports))]
-use super::rpc::{Endpoint, Origin};
+use super::rpc::Origin;
 use super::*;
 use crate::apps::updater::{
     CommandOutput, Diagnostics, Downloaded, Fingerprint, ProcessTable, System, attempt,
@@ -272,7 +272,6 @@ fn context_with_arch(
         Instant::now() + Duration::from_secs(600),
         root.join("stage"),
         root.join("state"),
-        None,
         || false,
         |_| {},
     )
@@ -977,16 +976,24 @@ fn job_finished_and_agent_job_finished_fail_closed() {
         .iter()
         .copied()
         .filter(|app| *app != "grok-build")
+        .chain([aac_providers::RETIRED_APP_UPDATE])
         .collect();
     assert_eq!(
         (catalog.len(), dashboard.len(), release_76.len()),
-        (13, 12, 12)
+        (12, 11, 12)
+    );
+    let mut release_79 = dashboard.clone();
+    release_79.push(aac_providers::RETIRED_APP_UPDATE);
+    journal(Some(release_79.clone()), &release_79, &[], "ubuntu");
+    assert!(
+        finished_agent_job(root.path(), job_id).is_some(),
+        "release 79 restart checkpoint"
     );
 
     journal(Some(dashboard.clone()), &dashboard, &[], "ubuntu");
     assert!(
         finished_agent_job(root.path(), job_id).is_some(),
-        "the release 77 dashboard's twelve apps"
+        "the current dashboard's eleven apps"
     );
     assert!(finished_agent_job(root.path(), other).is_none());
 
@@ -2865,139 +2872,6 @@ async fn desktop_self_update_covers_handoff_refusal_answered_bad_reply_and_revok
             Some(FailureCause::T3NotReady),
             Some("t3_not_ready")
         )
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_settle() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    let interrupts = Arc::new(AtomicUsize::new(0));
-    let int_ref = Arc::clone(&interrupts);
-    let server = std::thread::spawn(move || {
-        for idx in 0..4 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let mut buf = [0_u8; 4096];
-            let read = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..read]);
-            let key = req
-                .lines()
-                .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "))
-                .unwrap_or("")
-                .trim();
-            let accept = base64::engine::general_purpose::STANDARD.encode(rpc::sha1_digest(
-                format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
-            ));
-            let resp = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let mut fbuf = [0_u8; 4096];
-            match idx {
-                0 => {
-                    let _ = stream.read(&mut fbuf);
-                    let reply = serde_json::to_vec(&json!({
-                        "_tag": "Exit",
-                        "requestId": "1",
-                        "exit": {"_tag": "Success", "value": {"operationId": "op-9"}}
-                    }))
-                    .expect("json");
-                    let _ = stream.write_all(&ws_server_frame(&reply, 1, true));
-                    let _ = stream.read(&mut fbuf);
-                }
-                1 => {
-                    let _ = stream.read(&mut fbuf);
-                    let chunk = serde_json::to_vec(&json!({
-                        "_tag": "Chunk",
-                        "requestId": "1",
-                        "values": [{"operationId": "op-9", "phase": "succeeded"}]
-                    }))
-                    .expect("json");
-                    let _ = stream.write_all(&ws_server_frame(&chunk, 1, true));
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    for _ in 0..2 {
-                        let n = stream.read(&mut fbuf).unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        if client_frames(&fbuf[..n])
-                            .iter()
-                            .any(|(_, body)| String::from_utf8_lossy(body).contains("Interrupt"))
-                        {
-                            int_ref.fetch_add(1, Ordering::SeqCst);
-                            break;
-                        }
-                    }
-                }
-                2 => {
-                    let _ = stream.read(&mut fbuf);
-                    std::thread::sleep(Duration::from_millis(300));
-                }
-                _ => {
-                    let _ = stream.read(&mut fbuf);
-                }
-            }
-        }
-    });
-
-    let root = tempfile::tempdir().expect("root");
-    let cx = context_with_arch(
-        root.path(),
-        Platform::Ubuntu,
-        "x86_64",
-        Arc::new(MockSystem::new()),
-    );
-    let endpoint = Endpoint {
-        cli: vec![OsString::from("t3")],
-        base: root.path().join(".t3"),
-        origin: Origin {
-            host: "127.0.0.1".into(),
-            port,
-        },
-    };
-    let mut session = Session::with_test_bearer(&cx, &endpoint, TOKEN);
-    let started = session
-        .call("provider.install.start", json!({"instanceId": "agy"}))
-        .await
-        .expect("start");
-    assert_eq!(started["operationId"], "op-9");
-
-    let second = session
-        .call("provider.install.start", json!({"instanceId": "agy"}))
-        .await
-        .expect_err("start twice");
-    assert_eq!(second.code, "t3_install_state_unknown");
-
-    {
-        let mut sub = session.subscribe("agy").await.expect("subscribe");
-        let item = sub.next().await.expect("some").expect("chunk");
-        assert_eq!(item["phase"], "succeeded");
-    }
-    session.disconnect();
-
-    {
-        let mut watch = session
-            .watch("agy", Duration::from_millis(60))
-            .await
-            .expect("watch");
-        let err = watch.next().await.expect("some").expect_err("settle");
-        assert_eq!(err.code, "t3_install_timeout");
-    }
-
-    let mut session2 = Session::with_test_bearer(&cx, &endpoint, TOKEN);
-    let amb = session2
-        .call("provider.install.start", json!({"instanceId": "agy"}))
-        .await
-        .expect_err("ambiguous");
-    assert_eq!(amb.code, "t3_install_state_unknown");
-
-    let _ = server.join();
-    assert!(
-        interrupts.load(Ordering::SeqCst) >= 1,
-        "Interrupt sent on Subscription drop"
     );
 }
 

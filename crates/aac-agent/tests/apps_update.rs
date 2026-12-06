@@ -102,12 +102,18 @@ async fn spawn_raw(
         .stdout(Stdio::piped());
     let mut child = cmd.spawn().expect("spawn fixture agent");
     let mut stdin = child.stdin.take().expect("agent stdin");
+    let deadline_ms = if action == "prepare-acp-follow-up" {
+        36 * 60_000
+    } else {
+        15_000
+    };
     let request = json!({
-        "protocol":1,"verb":"apps","id":job,"deadlineMs":15000,"args":args
+        "protocol":1,"verb":"apps","id":job,"deadlineMs":deadline_ms,"args":args
     });
-    stdin
-        .write_all(format!("{request}\n").as_bytes())
+    let frame = format!("{request}\n");
+    tokio::time::timeout(Duration::from_secs(5), stdin.write_all(frame.as_bytes()))
         .await
+        .expect("timed out sending fixture request")
         .expect("send request");
     if matches!(action, "prepare-update" | "prepare-acp-follow-up") {
         child.stdin = Some(stdin);
@@ -127,13 +133,36 @@ async fn event(lines: &mut LinesFromAgent) -> Event {
     serde_json::from_str(&line).expect("agent event")
 }
 
+async fn reap(child: &mut Child) -> std::process::ExitStatus {
+    tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("timed out reaping the fixture agent")
+        .expect("reap the fixture agent")
+}
+
+async fn stop(child: &mut Child) {
+    child.start_kill().expect("kill only the fixture agent");
+    reap(child).await;
+}
+
+async fn admit(child: &mut Child) {
+    let mut input = child.stdin.take().expect("agent stdin");
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        input.write_all(b"{\"admit\":true}\n"),
+    )
+    .await
+    .expect("timed out granting fixture admission")
+    .expect("grant fixture admission");
+}
+
 async fn terminal(child: &mut Child, lines: &mut LinesFromAgent) -> (Vec<Value>, Value) {
     let mut events = Vec::new();
     loop {
         match event(lines).await {
             Event::Progress { data, .. } => events.push(data),
             Event::Result { value, .. } => {
-                assert!(child.wait().await.expect("reap agent").success());
+                assert!(reap(child).await.success());
                 return (events, value);
             }
             failure => panic!("fixture agent error {failure:?}"),
@@ -231,6 +260,99 @@ async fn without_apps_keeps_the_full_sweep() {
             "{platform}: an unscoped request records the catalog it started with"
         );
     }
+}
+
+const LEGACY_ACP: &str = "antigravity-acp";
+
+#[tokio::test]
+async fn release_79_admitted_requests_get_a_no_op_without_running_an_acp_helper() {
+    let root = root();
+    put(&root, "fixture-install-all", "");
+    let no_op = json!({
+        "appId":LEGACY_ACP, "platform":"ubuntu", "status":"not_installed",
+        "previousVersion":null, "version":null, "manager":null,
+        "messageCode":"not_installed", "updateAttempted":false,
+        "restartedProcesses":0, "diagnostics":{"cause":"none"},
+    });
+    for (action, apps) in [
+        ("prepare-acp-follow-up", None),
+        ("prepare-update", Some(&[LEGACY_ACP][..])),
+    ] {
+        let (mut child, mut lines) =
+            spawn_request(root.path(), "ubuntu", JOB, action, apps, &[]).await;
+        assert!(matches!(event(&mut lines).await,
+            Event::Progress { data, .. } if data == json!({"event":"admission"})));
+        admit(&mut child).await;
+        let (progress, reply) = terminal(&mut child, &mut lines).await;
+        assert!(progress.is_empty());
+        assert_eq!(reply["results"], json!([no_op]));
+        assert!(!root.path().join("fixture-journal.json").exists());
+    }
+    let mut release_79: Vec<_> = aac_providers::APP_INVENTORY
+        .into_iter()
+        .filter(|app| *app != "cursor-cli")
+        .collect();
+    release_79.push(LEGACY_ACP);
+    let mixed = scoped_call(&root, "ubuntu", JOB, &release_79).await;
+    let rows = mixed["results"].as_array().expect("release 79 results");
+    assert_eq!(rows.len(), release_79.len());
+    assert!(rows.contains(&no_op));
+    let journal_file = root.path().join("fixture-journal.json");
+    let bytes = std::fs::read(&journal_file).expect("journal saved");
+    let journal: Value = serde_json::from_slice(&bytes).expect("journal JSON");
+    assert_ne!(journal["results"]["antigravity-cli"], Value::Null);
+    assert_eq!(journal["results"][LEGACY_ACP], Value::Null);
+    assert!(
+        !root
+            .path()
+            .join(format!("fixture-installed-{LEGACY_ACP}.txt"))
+            .exists()
+    );
+    assert!(
+        !root
+            .path()
+            .join(format!("agent-worker-{LEGACY_ACP}.lock"))
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn the_new_agent_replays_a_release_79_journal_without_restarting_any_worker() {
+    let root = root();
+    let old_row = json!({
+        "appId":"t3-code","platform":"ubuntu","status":"current","messageCode":"current"
+    });
+    let journal = json!({
+        "job": JOB, "platform":"ubuntu", "apps":["t3-code","zcode", LEGACY_ACP],
+        "running":["zcode",LEGACY_ACP],
+        "results": {"t3-code":old_row}
+    });
+    put(&root, "fixture-journal.json", &journal.to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            root.path().join("fixture-journal.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("private fixture journal");
+    }
+    let reply = scoped_call(&root, "ubuntu", JOB, &["t3-code", "zcode"]).await;
+    let rows = reply["results"]
+        .as_array()
+        .expect("only current app results");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.contains(&old_row));
+    assert!(
+        rows.iter()
+            .any(|row| row["appId"] == "zcode" && row["messageCode"] == "host_unknown")
+    );
+    let bytes = std::fs::read(root.path().join("fixture-journal.json")).expect("recovered journal");
+    let saved: Value = serde_json::from_slice(&bytes).expect("journal JSON");
+    assert_eq!(saved["running"], json!([]));
+    assert_eq!(saved["apps"], journal["apps"]);
+    assert_eq!(saved["results"][LEGACY_ACP]["status"], "not_installed");
+    assert!(!root.path().join("fixture-installed-zcode.txt").exists());
 }
 
 #[tokio::test]
@@ -333,10 +455,7 @@ async fn a_killed_scoped_worker_recovers_only_its_scope_and_refuses_a_changed_on
     )
     .await;
     let _ = downloading(&mut lines).await;
-    child
-        .kill()
-        .await
-        .expect("kill only the scoped fixture agent");
+    stop(&mut child).await;
 
     let (mut changed, mut replies) =
         spawn_scoped(root.path(), "ubuntu", JOB, "update", &["codex-desktop"]).await;
@@ -344,7 +463,7 @@ async fn a_killed_scoped_worker_recovers_only_its_scope_and_refuses_a_changed_on
         event(&mut replies).await,
         Event::Failure { failure, .. } if failure.cause == aac_core::Cause::Refused
     ));
-    assert!(!changed.wait().await.expect("reap changed agent").success());
+    assert!(!reap(&mut changed).await.success());
 
     let recovered = scoped_call(&root, "ubuntu", JOB, &["codex-desktop", "t3-code"]).await;
     let rows = recovered["results"].as_array().expect("recovered rows");
@@ -372,7 +491,7 @@ async fn a_malformed_scope_is_refused_before_any_work() {
             event(&mut lines).await,
             Event::Failure { failure, .. } if failure.cause == aac_core::Cause::Refused
         ));
-        assert!(!child.wait().await.expect("reap refusing agent").success());
+        assert!(!reap(&mut child).await.success());
         assert!(!root.path().join("fixture-journal.json").exists());
     }
     let root = root();
@@ -382,7 +501,7 @@ async fn a_malformed_scope_is_refused_before_any_work() {
         event(&mut lines).await,
         Event::Failure { failure, .. } if failure.cause == aac_core::Cause::Refused
     ));
-    assert!(!child.wait().await.expect("reap refusing agent").success());
+    assert!(!reap(&mut child).await.success());
 }
 
 #[tokio::test]
@@ -398,19 +517,13 @@ async fn windows_update_waits_for_host_admission() {
     drop(child.stdin.take());
     assert!(matches!(event(&mut lines).await,
         Event::Failure { failure, .. } if failure.cause == aac_core::Cause::Cancelled));
-    assert!(!child.wait().await.expect("reap cancelled agent").success());
+    assert!(!reap(&mut child).await.success());
     assert!(!root.path().join("fixture-journal.json").exists());
 
     let (mut child, mut lines) = agent(root.path(), "windows", JOB, "prepare-update").await;
     assert!(matches!(event(&mut lines).await,
         Event::Progress { data, .. } if data == json!({"event":"admission"})));
-    child
-        .stdin
-        .take()
-        .expect("agent stdin")
-        .write_all(b"{\"admit\":true}\n")
-        .await
-        .expect("grant admission");
+    admit(&mut child).await;
     let (events, payload) = terminal(&mut child, &mut lines).await;
     compare(&events, &payload, "windows", "update");
 }
@@ -453,15 +566,9 @@ async fn killed_worker_recovers_rows_and_cleans_its_partial_without_replaying() 
     let (mut competing, mut replies) = agent(root.path(), "ubuntu", RETRY, "update").await;
     assert!(matches!(event(&mut replies).await,
         Event::Failure { failure, .. } if failure.cause == aac_core::Cause::Busy));
-    assert!(
-        !competing
-            .wait()
-            .await
-            .expect("reap competing agent")
-            .success()
-    );
+    assert!(!reap(&mut competing).await.success());
 
-    child.kill().await.expect("kill only the fixture agent");
+    stop(&mut child).await;
     assert!(root.path().join("fixture-download.part").is_file());
     let recovered = other_call(&root, "ubuntu", JOB, "update").await;
     let rows = recovered["results"].as_array().expect("recovered rows");
@@ -474,7 +581,7 @@ async fn killed_worker_recovers_rows_and_cleans_its_partial_without_replaying() 
     for old in preserved {
         assert!(rows.contains(old));
     }
-    for app in ["codex-desktop", "t3-code", "antigravity-acp"] {
+    for app in ["codex-desktop", "t3-code"] {
         let row = rows
             .iter()
             .find(|row| row["appId"] == app)
@@ -530,7 +637,6 @@ async fn all_app_fixtures_respect_parallel_installer_gates() {
             match app {
                 "codex-desktop" => assert!(finished.contains("codex-cli")),
                 "t3-acp-adapters" => assert!(finished.contains("zcode")),
-                "antigravity-acp" => assert!(finished.contains("t3-code")),
                 "t3-code" => assert!(finished.len() >= if platform == "ubuntu" { 10 } else { 9 }),
                 _ => {}
             }

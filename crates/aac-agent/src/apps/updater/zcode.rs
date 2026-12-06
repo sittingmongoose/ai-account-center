@@ -3427,7 +3427,6 @@ mod tests {
                 deadline,
                 self.path().join("stage"),
                 self.path().join("state"),
-                None,
                 || false,
                 move |phase| phases.lock().expect("phases").push(phase),
             )

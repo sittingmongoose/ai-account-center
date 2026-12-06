@@ -133,7 +133,11 @@ fn candidates(host: &Host, name: &str) -> Vec<PathBuf> {
             host.system("/usr/local/bin").join(name),
         ]
     };
-    if let Some(located) = host.which(name)
+    if name == "agy" {
+        paths.retain(|path| agy_user_path(host, path));
+    }
+    let allowed = |path: &Path| name != "agy" || agy_user_path(host, path);
+    if let Some(located) = host.which_matching(name, allowed)
         && !(name == "agy"
             && host.platform == Platform::Ubuntu
             && located == home.join(MANAGED_AGY))
@@ -165,6 +169,32 @@ fn within(path: &Path, root: &Path, platform: Platform) -> bool {
                 .is_some_and(|rest| rest.starts_with(['\\', '/']));
     }
     path.starts_with(root)
+}
+
+fn agy_user_path(host: &Host, path: &Path) -> bool {
+    let platform = host.platform;
+    let managed = host
+        .home
+        .join(".t3/tools")
+        .join(aac_providers::RETIRED_APP_UPDATE);
+    let resolved_managed = real(&managed);
+    let managed_path = |candidate: &Path| {
+        let expected = [".t3", "tools", aac_providers::RETIRED_APP_UPDATE];
+        let parts: Vec<_> = candidate.components().collect();
+        parts.windows(expected.len()).any(|parts| {
+            parts.iter().zip(expected).all(|(part, expected)| {
+                part.as_os_str().to_str().is_some_and(|part| {
+                    if platform == Platform::Windows {
+                        part.eq_ignore_ascii_case(expected)
+                    } else {
+                        part == expected
+                    }
+                })
+            })
+        }) || within(candidate, &resolved_managed, platform)
+    };
+    let resolved = real(path);
+    !managed_path(path) && !managed_path(&resolved)
 }
 
 fn managed_copy<'a>(host: &Host, name: &str, found: &'a [PathBuf]) -> Option<&'a PathBuf> {
@@ -765,6 +795,9 @@ async fn npm_view_latest(cx: &Context, install: &Installed) -> Option<String> {
 }
 
 async fn perform_cli_update(cx: &Context, install: &Installed) -> Result<(), UpdateFailure> {
+    if install.app_id == "antigravity-cli" && !agy_user_path(&cx.host, &install.path) {
+        return Err(UpdateFailure::new("unsupported"));
+    }
     let path = &install.path;
     let host = &cx.host;
     let windows = install.platform == Platform::Windows;

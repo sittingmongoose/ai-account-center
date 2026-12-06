@@ -9,7 +9,6 @@ pub(crate) mod shared;
 pub(crate) mod terminal;
 pub(crate) mod windows_task;
 
-mod antigravity;
 mod cli;
 mod desktop;
 mod grok;
@@ -95,7 +94,6 @@ pub(crate) fn updater(app: &str) -> Option<&'static dyn AppUpdater> {
         "t3-code" => &t3::T3,
         "cursor-cli" => &retired::CURSOR_CLI,
         "grok-build" => &grok::GROK,
-        "antigravity-acp" => &antigravity::ACP,
         _ => return None,
     })
 }
@@ -129,14 +127,12 @@ impl Status {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureCause {
-    SigninNeeded,
     PolicyBlocked,
     WrongPrefix,
     NotWritable,
     LostSessionReply,
     T3Absent,
     T3NotReady,
-    T3RestartPending,
     InstallerFailed,
     Timeout,
     InUse,
@@ -146,14 +142,12 @@ pub(crate) enum FailureCause {
 impl FailureCause {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::SigninNeeded => "signin_needed",
             Self::PolicyBlocked => "policy_blocked",
             Self::WrongPrefix => "wrong_prefix",
             Self::NotWritable => "not_writable",
             Self::LostSessionReply => "lost_session_reply",
             Self::T3Absent => "t3_absent",
             Self::T3NotReady => "t3_not_ready",
-            Self::T3RestartPending => "t3_restart_pending",
             Self::InstallerFailed => "installer_failed",
             Self::Timeout => "timeout",
             Self::InUse => "in_use",
@@ -218,7 +212,6 @@ pub(crate) struct Installed {
     pub probe_reason: Option<&'static str>,
     pub strays: Vec<Value>,
     pub owner: Option<Value>,
-    pub runtime_kind: Option<&'static str>,
 }
 
 impl Installed {
@@ -242,7 +235,6 @@ impl Installed {
             probe_reason: None,
             strays: Vec::new(),
             owner: None,
-            runtime_kind: None,
         }
     }
 }
@@ -440,7 +432,6 @@ pub(crate) struct Context {
     pub deadline: Instant,
     pub staging: PathBuf,
     pub state: PathBuf,
-    pub t3_row: Option<Value>,
     cancel: Box<dyn Fn() -> bool + Send + Sync>,
     phases: Box<dyn Fn(&'static str) + Send + Sync>,
 }
@@ -458,7 +449,6 @@ impl Context {
         deadline: Instant,
         staging: PathBuf,
         state: PathBuf,
-        t3_row: Option<Value>,
         cancel: impl Fn() -> bool + Send + Sync + 'static,
         phases: impl Fn(&'static str) + Send + Sync + 'static,
     ) -> Self {
@@ -471,7 +461,6 @@ impl Context {
             deadline,
             staging,
             state,
-            t3_row,
             cancel: Box::new(cancel),
             phases: Box::new(phases),
         }

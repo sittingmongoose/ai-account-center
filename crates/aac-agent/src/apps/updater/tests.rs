@@ -151,7 +151,6 @@ pub(crate) fn context(
         Instant::now() + Duration::from_secs(60),
         root.join("stage"),
         root.join("state"),
-        None,
         move || cancelled,
         |_| {},
     )
@@ -341,14 +340,16 @@ async fn a_failed_command_is_a_failed_row_with_the_installer_cause() {
 
 #[tokio::test]
 async fn a_failure_cause_named_by_the_updater_wins() {
-    fn signin(_: &Installed) -> Result<AppRow, UpdateFailure> {
-        Err(UpdateFailure::new("signin_needed")
-            .with_cause(FailureCause::SigninNeeded, Some("muse_login")))
+    fn lost_session(_: &Installed) -> Result<AppRow, UpdateFailure> {
+        Err(UpdateFailure::new("update_failed").with_cause(
+            FailureCause::LostSessionReply,
+            Some("t3_session_reply_lost"),
+        ))
     }
-    let row = attempt_with(&scripted(found(Probe::Ok, None), signin), false, ok).await;
-    assert_eq!(row["messageCode"], "signin_needed");
-    assert_eq!(row["diagnostics"]["cause"], "signin_needed");
-    assert_eq!(row["diagnostics"]["reason"], "muse_login");
+    let row = attempt_with(&scripted(found(Probe::Ok, None), lost_session), false, ok).await;
+    assert_eq!(row["messageCode"], "update_failed");
+    assert_eq!(row["diagnostics"]["cause"], "lost_session_reply");
+    assert_eq!(row["diagnostics"]["reason"], "t3_session_reply_lost");
 }
 
 #[test]

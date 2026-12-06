@@ -31,6 +31,7 @@ pub(crate) const EMBEDDED: &[&str] = &[
     "config/private-files.json",
     "config/tables/providers.json",
     "config/tables/tools.json",
+    "config/tables/app-updates-legacy.json",
     "config/tables/hosts.json",
     "config/tables/antigravity-columns.json",
     "config/tables/agent-transport-policy.json",

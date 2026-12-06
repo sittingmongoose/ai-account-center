@@ -241,7 +241,6 @@ fn context_with(root: &Path, platform: Platform, system: Arc<Fake>, left: Durati
         Instant::now() + left,
         root.join("stage"),
         root.join("state"),
-        None,
         || false,
         move |name| seen.lock().expect("fixture").push(name),
     );
