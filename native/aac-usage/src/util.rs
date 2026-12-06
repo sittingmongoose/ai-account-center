@@ -420,6 +420,7 @@ pub struct Print {
     pub msg_copies: Option<bool>,
     pub msg_future_after: Option<i64>,
     pub zcode_msg_rowid: Option<i64>,
+    pub(crate) grok_turns: Option<std::sync::Arc<str>>,
     pub grok_recheck: bool,
     pub grok_messages_left: bool,
 }
@@ -508,6 +509,7 @@ impl Print {
             msg_copies: None,
             msg_future_after: None,
             zcode_msg_rowid: None,
+            grok_turns: None,
             grok_recheck: false,
             grok_messages_left: false,
         }
@@ -583,6 +585,9 @@ impl Print {
         }
         if let Some(after) = self.msg_future_after {
             map.insert("msgFutureAfter".into(), Value::from(after));
+        }
+        if let Some(index) = &self.grok_turns {
+            map.insert("grokTurns".into(), Value::from(index.as_ref()));
         }
         if self.grok_recheck {
             map.insert("grokRecheck".into(), Value::Bool(true));
@@ -751,6 +756,9 @@ impl serde::Serialize for Print {
         }
         if let Some(after) = self.msg_future_after {
             map.serialize_entry("msgFutureAfter", &after)?;
+        }
+        if let Some(index) = &self.grok_turns {
+            map.serialize_entry("grokTurns", index.as_ref())?;
         }
         if self.grok_recheck {
             map.serialize_entry("grokRecheck", &true)?;

@@ -33,6 +33,34 @@ const MAX_SETTLED_BYTES: usize = crate::prior::MAX_SETTLED_BYTES;
 const EXTRA_ROOTS_MAX: usize = 16;
 const EXTRA_ZCODE_DBS_MAX: usize = 2048;
 const EXPERIMENT_ROOTS_MAX: usize = 256;
+const MAX_GROK_ATOMIC_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn unpack_grok_atomic(encoded: &str) -> Option<Vec<u8>> {
+    let compressed = STANDARD_NO_PAD.decode(encoded).ok()?;
+    let size = zstd::zstd_safe::get_frame_content_size(&compressed).ok()??;
+    let size = usize::try_from(size)
+        .ok()
+        .filter(|size| *size <= MAX_GROK_ATOMIC_BYTES)?;
+    let data = zstd::bulk::decompress(&compressed, size).ok()?;
+    (data.len() == size).then_some(data)
+}
+
+fn pack_grok_atomic(data: &[u8], cap: usize) -> Option<Vec<u8>> {
+    if data.len() > MAX_GROK_ATOMIC_BYTES {
+        return None;
+    }
+    let packed = zstd::bulk::compress(data, 1).ok()?;
+    let encoded = STANDARD_NO_PAD.encode(packed);
+    let wrapper = json!({
+        "version": VERSION,
+        "truncated": true,
+        "kinds": {"grok": {"state": "pending", "fingerprints": {}}},
+        "rows": [],
+        "srows": [],
+        "grokAtomic": encoded,
+    });
+    serde_json::to_vec(&wrapper).ok().filter(|bytes| bytes.len() <= cap)
+}
 
 #[derive(Clone)]
 pub struct Request {
@@ -871,6 +899,7 @@ struct ScanAnswer {
     messages_cut: bool,
     agy_ledger: Option<read::antigravity::AgyLedgerPlan>,
     devin_cut_plan: Option<read::devin::DevinCutPlan>,
+    grok_moves: Vec<read::grok::OwnershipMove>,
 }
 
 impl Serialize for ScanAnswer {
@@ -1173,6 +1202,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.omp_oversized_checked() == print.omp_oversized_checked
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
+        && prior.grok_turns() == print.grok_turns.as_deref()
         && prior.grok_recheck() == print.grok_recheck
         && prior.grok_messages_left() == print.grok_messages_left
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
@@ -1818,11 +1848,138 @@ impl ScanAnswer {
         self
     }
 
+    fn grok_page(&self, unit: &read::grok::OwnershipMove) -> Option<Self> {
+        let kind = read::grok::KIND;
+        let source = &self.kinds.iter().find(|(key, _)| key == kind)?.1;
+        let selected: HashSet<_> = unit.fresh.iter().map(String::as_str).collect();
+        let mut data = KindAnswer::pending();
+        data.state = source.state;
+        data.partial = true;
+        data.settled_packed = source.settled_packed;
+        data.replaced_files = (!unit.retired.is_empty()).then(|| unit.retired.clone());
+        for key in &unit.fresh {
+            data.fingerprints
+                .fresh
+                .insert(key.clone(), source.fingerprints.fresh.get(key)?.clone());
+            if let Some(prior) = source.prior_msg_state.get(key) {
+                data.prior_msg_state.insert(key.clone(), prior.clone());
+            }
+        }
+        let mut page = Self {
+            truncated: true,
+            discovery_truncated: self.discovery_truncated,
+            kinds: vec![(kind.to_owned(), data)],
+            rows: self
+                .rows
+                .iter()
+                .filter(|row| row.kind == kind && selected.contains(row.filekey.as_str()))
+                .cloned()
+                .collect(),
+            srows: self
+                .srows
+                .iter()
+                .filter(|row| row.kind == kind && selected.contains(row.filekey.as_str()))
+                .cloned()
+                .collect(),
+            discovery: json!({"kinds": {}}),
+            sessions: self.sessions.clone(),
+            unanswered_mounts: self.unanswered_mounts,
+            messages_wanted: self.messages_wanted,
+            messages: self
+                .messages
+                .iter()
+                .filter(|row| row.kind == kind && selected.contains(row.filekey.as_str()))
+                .cloned()
+                .collect(),
+            messages_limit: None,
+            messages_cut: self.messages_cut,
+            agy_ledger: None,
+            devin_cut_plan: None,
+            grok_moves: Vec::new(),
+        };
+        page.retain_referenced_sessions();
+        Some(page)
+    }
+
+    fn bounded_grok(&self, full: &[u8], cap: usize) -> Option<Vec<u8>> {
+        if self.kinds.len() == 1
+            && let Some(packed) = pack_grok_atomic(full, cap)
+        {
+            return Some(packed);
+        }
+        for unit in &self.grok_moves {
+            let Some(mut page) = self.grok_page(unit) else { continue };
+            let fits = |page: &Self| {
+                let bytes = serde_json::to_vec(page).ok()?;
+                if bytes.len() <= cap {
+                    Some(bytes)
+                } else {
+                    pack_grok_atomic(&bytes, cap)
+                }
+            };
+            if let Some(bytes) = fits(&page) {
+                return Some(bytes);
+            }
+            if !page.messages.is_empty() {
+                let (saved, partial) = page.snapshot_fresh();
+                page.apply_hours_only_fallback(&saved, &partial);
+                page.messages_wanted = false;
+                page.messages.clear();
+                if let Some(bytes) = fits(&page) {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+
+    fn defer_grok_moves(&mut self) {
+        let kind = read::grok::KIND;
+        let fresh: HashSet<_> = self
+            .grok_moves
+            .iter()
+            .flat_map(|unit| unit.fresh.iter().map(String::as_str))
+            .collect();
+        let retired: HashSet<_> = self
+            .grok_moves
+            .iter()
+            .flat_map(|unit| unit.retired.iter().map(String::as_str))
+            .collect();
+        if let Some((_, data)) = self.kinds.iter_mut().find(|(key, _)| key == kind) {
+            data.partial = true;
+            data.fingerprints.fresh.retain(|key, _| !fresh.contains(key.as_str()));
+            if let Some(files) = &mut data.replaced_files {
+                files.retain(|key| !retired.contains(key.as_str()));
+                if files.is_empty() {
+                    data.replaced_files = None;
+                }
+            }
+        }
+        self.rows
+            .retain(|row| row.kind != kind || !fresh.contains(row.filekey.as_str()));
+        self.srows
+            .retain(|row| row.kind != kind || !fresh.contains(row.filekey.as_str()));
+        self.messages
+            .retain(|row| row.kind != kind || !fresh.contains(row.filekey.as_str()));
+        self.retain_referenced_sessions();
+        self.grok_moves.clear();
+    }
+
     fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let mut full = encode(&self);
         if full.len() <= cap {
             return full;
+        }
+        if !self.grok_moves.is_empty() {
+            if let Some(page) = self.bounded_grok(&full, cap) {
+                return page;
+            }
+            self.defer_grok_moves();
+            full = encode(&self);
+            if full.len() <= cap {
+                return full;
+            }
         }
         if self.confirm_quiet_compactly() {
             full = encode(&self);
@@ -2754,6 +2911,8 @@ fn finalize_kind(
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
     } else if kind == "codex" && !collector.codex_replaced_files.is_empty() {
         Some(collector.codex_replaced_files.iter().cloned().collect())
+    } else if kind == read::grok::KIND && !collector.grok_replaced_files.is_empty() {
+        Some(collector.grok_replaced_files.iter().cloned().collect())
     } else {
         (kind == "claude" && !collector.replaced_files.is_empty())
             .then(|| collector.replaced_files.iter().cloned().collect::<Vec<_>>())
@@ -3121,8 +3280,18 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         }
         let optional_limited = found.as_ref().is_some_and(|f| f.optional_limited);
         if let Some(fresh) = collector.fresh.get(kind) {
+            let atomically_replaced: HashSet<_> = if kind == read::grok::KIND {
+                collector
+                    .grok_moves
+                    .iter()
+                    .flat_map(|unit| unit.fresh.iter().map(String::as_str))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             for (filekey, print) in fresh {
                 if !print.session_rebound
+                    && !atomically_replaced.contains(filekey.as_str())
                     && let Some(prior) = collector.prior_print(kind, filekey)
                     && let Some(from) = prior.read_through()
                     && same_aggregate_file(prior, print)
@@ -3314,6 +3483,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         messages_cut: collector.messages_cut,
         agy_ledger: collector.agy_ledger.take(),
         devin_cut_plan: collector.devin_cut_plan.take(),
+        grok_moves: std::mem::take(&mut collector.grok_moves),
     }
 }
 
@@ -3741,6 +3911,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         messages_cut: false,
         agy_ledger: None,
         devin_cut_plan: None,
+        grok_moves: Vec::new(),
     };
     let bytes = multi.bounded_bytes(cap);
     assert!(
@@ -3766,6 +3937,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         messages_cut: false,
         agy_ledger: None,
         devin_cut_plan: None,
+        grok_moves: Vec::new(),
     };
     let bytes = single.bounded_bytes(cap);
     assert!(
@@ -3893,6 +4065,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             messages_cut: false,
             agy_ledger: None,
             devin_cut_plan: None,
+            grok_moves: Vec::new(),
         }
     };
     let base_with_small_placeholder = serde_json::to_vec(&build(false, Some(srow_aggregate_key(&srow0))))
@@ -4130,6 +4303,7 @@ fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usi
         messages_cut: false,
         agy_ledger: None,
         devin_cut_plan: None,
+        grok_moves: Vec::new(),
     };
     let full = serde_json::to_vec(&answer).unwrap().len();
     assert!(full > cap, "fixture {full} fits {cap}; nothing is truncated");
@@ -4395,6 +4569,7 @@ mod r75_paging_tests {
             messages_cut,
             agy_ledger: None,
             devin_cut_plan: None,
+            grok_moves: Vec::new(),
         }
     }
 
@@ -4784,6 +4959,7 @@ mod r76_scanner_tests {
             messages_cut: false,
             agy_ledger: None,
             devin_cut_plan: None,
+            grok_moves: Vec::new(),
         }
     }
 
@@ -5432,6 +5608,7 @@ mod r77_wincodex_tests {
                 messages_cut: false,
                 agy_ledger: None,
                 devin_cut_plan: None,
+                grok_moves: Vec::new(),
             }
         }
     }

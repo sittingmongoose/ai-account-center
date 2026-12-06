@@ -21,6 +21,7 @@ pub(super) struct Answer {
     pub messages_cut: bool,
     pub discovery: Value,
     row_kinds: HashSet<String>,
+    grok_atomic: Option<String>,
 }
 
 pub(super) struct Held {
@@ -84,7 +85,29 @@ impl Answer {
     /// Read an answer, its row strings and print keys shared through `strings`.
     pub fn parse(bytes: &[u8], strings: &mut Interner) -> serde_json::Result<Answer> {
         let (answer, held) = with_interner(std::mem::take(strings), || {
-            serde_json::from_slice::<Answer>(bytes)
+            let mut answer = serde_json::from_slice::<Answer>(bytes)?;
+            let Some(batch) = answer.grok_atomic.take() else {
+                return Ok(answer);
+            };
+            let bad_batch = || de::Error::custom("invalid atomic Grok reply");
+            let raw = aac_usage::protocol::unpack_grok_atomic(&batch).ok_or_else(bad_batch)?;
+            let decoded = serde_json::from_slice::<Answer>(&raw)?;
+            let grok = aac_usage::read::grok::KIND;
+            if decoded.grok_atomic.is_some()
+                || !decoded
+                    .kinds
+                    .as_ref()
+                    .is_some_and(|kinds| kinds.len() == 1 && kinds.contains_key(grok))
+                || decoded
+                    .rows
+                    .iter()
+                    .chain(&decoded.srows)
+                    .any(|row| &*row.kind != grok)
+                || decoded.messages.iter().any(|msg| &*msg.kind != grok)
+            {
+                return Err(bad_batch());
+            }
+            Ok(decoded)
         });
         *strings = held;
         let mut answer = answer?;
@@ -159,6 +182,7 @@ impl<'de> Deserialize<'de> for Answer {
                         "reader" => answer.reader = map.next_value()?,
                         "truncated" => answer.truncated = map.next_value()?,
                         "discovery" => answer.discovery = map.next_value()?,
+                        "grokAtomic" => answer.grok_atomic = map.next_value()?,
                         "kinds" => answer.kinds = map.next_value::<Kinds>()?.0,
                         "rows" => answer.rows = map.next_value::<Rows>()?.0,
                         "srows" => answer.srows = map.next_value::<Rows>()?.0,

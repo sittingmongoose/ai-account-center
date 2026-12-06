@@ -1303,6 +1303,10 @@ impl PriorPrint {
         self.extra("msgCopies").is_some_and(|value| value.get() == "true")
     }
 
+    pub(crate) fn grok_turns(&self) -> Option<&str> {
+        serde_json::from_str(self.extra("grokTurns")?.get()).ok()
+    }
+
     pub fn grok_recheck(&self) -> bool {
         self.extra("grokRecheck").is_some_and(|value| value.get() == "true")
     }

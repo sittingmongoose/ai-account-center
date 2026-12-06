@@ -1,0 +1,568 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+pub(crate) struct OwnershipMove {
+    pub(crate) fresh: Vec<String>,
+    pub(crate) retired: Vec<String>,
+}
+
+type Signature = [u8; 4];
+
+fn signature(id: &str) -> Signature {
+    let hash = Sha256::digest(id.as_bytes());
+    [hash[0], hash[1], hash[2], hash[3]]
+}
+
+fn exclusion_stamp(excluded: &HashSet<&str>) -> String {
+    if excluded.is_empty() {
+        return String::from("-");
+    }
+    let mut sorted: Vec<_> = excluded.iter().copied().collect();
+    sorted.sort_unstable();
+    let mut hash = Sha256::new();
+    for id in sorted {
+        hash.update((id.len() as u32).to_le_bytes());
+        hash.update(id);
+    }
+    STANDARD_NO_PAD.encode(hash.finalize())
+}
+
+#[derive(Clone)]
+struct Saved {
+    record: Arc<str>,
+}
+
+impl Saved {
+    fn read(record: &str) -> Option<Self> {
+        let (stamp, _) = record.split_once(':')?;
+        (stamp == "-" || stamp.len() == 43).then(|| Self { record: record.into() })
+    }
+
+    fn stamp(&self) -> &str {
+        self.record.split_once(':').expect("saved ownership stamp").0
+    }
+
+    fn signatures(&self, scratch: &mut Vec<u8>) -> Option<()> {
+        let (_, bytes) = self.record.split_once(':')?;
+        scratch.clear();
+        STANDARD_NO_PAD.decode_vec(bytes, scratch).ok()?;
+        scratch.len().is_multiple_of(4).then_some(())
+    }
+
+    fn new(signatures: &[Signature], stamp: &str) -> Self {
+        let mut record = String::with_capacity(stamp.len() + 1 + signatures.len() * 6);
+        record.push_str(stamp);
+        record.push(':');
+        STANDARD_NO_PAD.encode_string(signatures.as_flattened(), &mut record);
+        Self { record: record.into() }
+    }
+}
+
+fn effective_tail(base: &str, stamp: &str) -> String {
+    if stamp == "-" {
+        return base.to_owned();
+    }
+    util::sha256_hex(format!("{base}\n{stamp}").as_bytes())
+}
+
+fn group_print(collector: &Collector, sessions: &[Session], group: &Group) -> Option<util::Print> {
+    let first = &sessions[group.members[0]];
+    if !first.listed {
+        return None;
+    }
+    let deps = group_deps(collector, sessions, &group.members)?;
+    let mut print = util::fingerprint(&first.usage)?;
+    print.tail = util::sha256_hex(format!("{}\nowners-v1\n{deps}", print.tail).as_bytes());
+    Some(print)
+}
+
+struct ReadGroup {
+    members: Vec<(usize, Vec<Turn>, bool)>,
+    signatures: Vec<Signature>,
+    missing: bool,
+}
+
+impl ReadGroup {
+    fn read(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], group: &Group) -> Self {
+        let mut read = Self {
+            members: Vec::with_capacity(group.members.len()),
+            signatures: Vec::new(),
+            missing: false,
+        };
+        for &index in &group.members {
+            let session = &sessions[index];
+            if pass.halt(collector) {
+                read.missing = true;
+                break;
+            }
+            match load(pass, session) {
+                Loaded::Turns(turns, unread) => {
+                    read.signatures.extend(turns.iter().map(|turn| signature(&turn.id)));
+                    read.members.push((index, turns, unread));
+                }
+                Loaded::Failed | Loaded::Unread => {
+                    if session.listed && !pass.cut {
+                        collector.read_failure(KIND, util::filekey(KIND, &session.usage));
+                    }
+                    pass.doubt();
+                    read.missing = true;
+                }
+            }
+        }
+        read.signatures.sort_unstable();
+        read.signatures.dedup();
+        read
+    }
+
+    fn incomplete(&self) -> bool {
+        self.missing || self.members.iter().any(|(_, _, unread)| *unread)
+    }
+
+    fn turn_ids(&self) -> impl Iterator<Item = &str> {
+        self.members
+            .iter()
+            .flat_map(|(_, turns, _)| turns.iter().map(|turn| turn.id.as_str()))
+    }
+
+    fn members<'a>(&'a self, sessions: &'a [Session]) -> Vec<Member<'a>> {
+        self.members
+            .iter()
+            .map(|(index, turns, unread)| {
+                let session = &sessions[*index];
+                Member {
+                    session,
+                    turns,
+                    key: util::session_key(KIND, Some(&session.id)),
+                    unread: *unread,
+                }
+            })
+            .collect()
+    }
+}
+
+enum Location {
+    Present { group: usize, tail: Option<String> },
+    Retired,
+    Loose,
+}
+
+struct Entry {
+    key: String,
+    place: Location,
+    saved: Option<Saved>,
+    had_prior: bool,
+    dirty: bool,
+    blocked: bool,
+    read: Option<ReadGroup>,
+}
+
+impl Entry {
+    fn read(&mut self, collector: &mut Collector, pass: &mut Pass, sessions: &[Session], groups: &[Group]) {
+        if let Location::Present { group, tail: Some(_) } = self.place
+            && self.read.is_none()
+        {
+            self.read = Some(ReadGroup::read(collector, pass, sessions, &groups[group]));
+        }
+    }
+
+    fn signatures(&self, scratch: &mut Vec<u8>, mut visit: impl FnMut(Signature)) -> bool {
+        if let Some(saved) = &self.saved {
+            if saved.signatures(scratch).is_none() {
+                return false;
+            }
+            for &id in scratch.as_chunks::<4>().0 {
+                visit(id);
+            }
+        }
+        if let Some(read) = &self.read {
+            for &id in &read.signatures {
+                visit(id);
+            }
+        }
+        true
+    }
+
+    fn confirm(&self, collector: &mut Collector) {
+        if let Some(saved) = &self.saved {
+            collector.set_pending(KIND, &self.key, |print| {
+                print.grok_turns = Some(Arc::clone(&saved.record))
+            });
+        }
+        collector.confirm_file(KIND, &self.key);
+    }
+}
+
+fn roots(entries: &[Entry], collector: &Collector) -> Option<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..entries.len()).collect();
+    let mut ranks = vec![0_u8; parent.len()];
+    let mut active: Vec<_> = entries.iter().map(|entry| entry.dirty).collect();
+    if entries.iter().any(|entry| entry.had_prior && entry.saved.is_none()) {
+        return Some(vec![0; entries.len()]);
+    }
+    let mut claims: HashMap<Signature, usize> = HashMap::new();
+    let mut scratch = Vec::new();
+    for (index, entry) in entries.iter().enumerate().filter(|(index, _)| active[*index]) {
+        if !entry.signatures(&mut scratch, |id| {
+            if let Some(other) = claims.insert(id, index) {
+                join(&mut parent, &mut ranks, index, other);
+            }
+        }) {
+            return Some(vec![0; entries.len()]);
+        }
+    }
+    loop {
+        let mut added = false;
+        for (index, entry) in entries.iter().enumerate().filter(|(_, item)| !item.dirty) {
+            if active[index] {
+                continue;
+            }
+            let mut intersects = false;
+            if !entry.signatures(&mut scratch, |id| intersects |= claims.contains_key(&id)) {
+                return Some(vec![0; entries.len()]);
+            }
+            if intersects {
+                active[index] = true;
+                added = true;
+                entry.signatures(&mut scratch, |id| {
+                    if let Some(other) = claims.insert(id, index) {
+                        join(&mut parent, &mut ranks, index, other);
+                    }
+                });
+            }
+        }
+        if !added {
+            break;
+        }
+        if collector.expired() {
+            return None;
+        }
+    }
+    Some((0..parent.len()).map(|index| root(&mut parent, index)).collect())
+}
+
+fn root(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+fn join(parent: &mut [usize], ranks: &mut [u8], left: usize, right: usize) {
+    let (mut left, mut right) = (root(parent, left), root(parent, right));
+    if left == right {
+        return;
+    }
+    if ranks[left] < ranks[right] {
+        std::mem::swap(&mut left, &mut right);
+    }
+    parent[right] = left;
+    if ranks[left] == ranks[right] {
+        ranks[left] += 1;
+    }
+}
+
+fn present(collector: &mut Collector, sessions: &[Session], groups: &[Group]) -> Vec<Entry> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            let key = util::filekey(KIND, &group.usage);
+            let prior = collector.prior_print(KIND, &key);
+            let had_prior = prior.is_some();
+            let saved = prior.and_then(|prior| Saved::read(prior.grok_turns()?));
+            let mut dirty = true;
+            let tail = group_print(collector, sessions, group).and_then(|mut print| {
+                let tail = std::mem::take(&mut print.tail);
+                print.tail = effective_tail(&tail, saved.as_ref().map_or("-", Saved::stamp));
+                let first = &sessions[group.members[0]];
+                dirty = collector.note_grok_file(&first.usage, key.clone(), print).is_some() || saved.is_none();
+                collector.is_pending(KIND, &key).then_some(tail)
+            });
+            if tail.is_none() {
+                collector.read_failure(KIND, key.clone());
+            }
+            Entry {
+                key,
+                blocked: tail.is_none(),
+                place: Location::Present { group: index, tail },
+                saved,
+                had_prior,
+                dirty,
+                read: None,
+            }
+        })
+        .collect()
+}
+
+fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: bool) {
+    let Some(prior) = collector.prior_kind(KIND) else {
+        return;
+    };
+    let keys: HashSet<_> = entries.iter().map(|entry| entry.key.as_str()).collect();
+    let retired: Vec<_> = prior
+        .iter()
+        .filter_map(|(key, prior)| {
+            let key = key.to_hex_string();
+            (!keys.contains(key.as_str())).then(|| Entry {
+                key,
+                place: Location::Retired,
+                saved: prior.grok_turns().and_then(Saved::read),
+                had_prior: true,
+                dirty: true,
+                blocked,
+                read: None,
+            })
+        })
+        .collect();
+    entries.extend(retired);
+}
+
+fn inventory(collector: &mut Collector, pass: &mut Pass, root: &Path) -> Vec<Session> {
+    let mut sessions = host_sessions(collector, pass, &root.join("agent-host/sessions"));
+    sessions.extend(shell_sessions(collector, pass, &root.join("sessions")));
+    sessions.sort_by(|a, b| a.usage.cmp(&b.usage));
+    unmark_fork_cycles(&mut sessions);
+    let listed: Vec<PathBuf> = sessions
+        .iter()
+        .filter(|session| session.listed)
+        .map(|session| session.usage.clone())
+        .collect();
+    collector.count_root(KIND, &util::realpath(root), &listed);
+    sessions
+}
+
+fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<Entry>, sessions: &[Session]) {
+    for session in sessions.iter().filter(|session| !session.mark_known) {
+        pass.doubt();
+        let key = util::filekey(KIND, &session.usage);
+        collector.read_failure(KIND, key.clone());
+        let read = if pass.halt(collector) {
+            None
+        } else if let Loaded::Turns(turns, _) = load(pass, session) {
+            Some(ReadGroup {
+                signatures: turns.iter().map(|turn| signature(&turn.id)).collect(),
+                members: Vec::new(),
+                missing: true,
+            })
+        } else {
+            None
+        };
+        let prior = collector.prior_print(KIND, &key);
+        entries.push(Entry {
+            key,
+            place: Location::Loose,
+            saved: prior.and_then(|prior| Saved::read(prior.grok_turns()?)),
+            had_prior: prior.is_some(),
+            dirty: true,
+            blocked: true,
+            read,
+        });
+    }
+}
+
+struct Snapshot<'a> {
+    sessions: &'a [Session],
+    groups: &'a [Group],
+    entries: &'a mut [Entry],
+}
+
+struct Replacement<'a> {
+    entry: &'a Entry,
+    excluded: HashSet<&'a str>,
+    stamp: String,
+}
+
+impl Snapshot<'_> {
+    fn write_unit(&mut self, collector: &mut Collector, pass: &mut Pass, entries: &[usize]) {
+        if entries.iter().all(|&at| !self.entries[at].dirty) {
+            for &at in entries {
+                self.entries[at].confirm(collector);
+            }
+            return;
+        }
+        for &at in entries {
+            self.entries[at].read(collector, pass, self.sessions, self.groups);
+        }
+        if entries.iter().any(|&at| self.entries[at].unsound()) || pass.cut || collector.expired() {
+            self.defer(collector, pass, entries);
+            return;
+        }
+        let retired: Vec<_> = entries
+            .iter()
+            .map(|&at| &self.entries[at])
+            .filter(|entry| matches!(entry.place, Location::Retired))
+            .map(|entry| entry.key.clone())
+            .collect();
+        let mut groups: Vec<_> = entries
+            .iter()
+            .map(|&at| &self.entries[at])
+            .filter_map(|entry| {
+                let Location::Present { group, .. } = entry.place else {
+                    return None;
+                };
+                Some((self.groups[group].orphan, group, entry))
+            })
+            .collect();
+        groups.sort_unstable_by_key(|&(orphan, group, _)| (orphan, group));
+        let mut owned = HashSet::new();
+        let mut replacements = Vec::new();
+        for (_, _, entry) in groups {
+            let read = entry.read.as_ref().expect("group read");
+            let excluded = read.turn_ids().filter(|id| owned.contains(id)).collect();
+            owned.extend(read.turn_ids());
+            let stamp = exclusion_stamp(&excluded);
+            if entry.dirty || entry.saved.as_ref().is_none_or(|saved| saved.stamp() != stamp) {
+                replacements.push(Replacement { entry, excluded, stamp });
+            } else {
+                entry.confirm(collector);
+            }
+        }
+        let atomic =
+            !retired.is_empty() || replacements.len() > 1 && entries.iter().any(|&at| self.entries[at].had_prior);
+        self.land(collector, pass, replacements, retired, atomic);
+    }
+
+    fn defer(&self, collector: &mut Collector, pass: &mut Pass, entries: &[usize]) {
+        pass.doubt();
+        for &at in entries {
+            collector.reopen_file(KIND, &self.entries[at].key);
+        }
+    }
+
+    fn land(
+        &self,
+        collector: &mut Collector,
+        pass: &mut Pass,
+        replacements: Vec<Replacement<'_>>,
+        retired: Vec<String>,
+        atomic: bool,
+    ) {
+        collector.grok_atomic_rows = atomic;
+        let mut fresh = Vec::new();
+        let mut delivered = true;
+        for Replacement { entry, excluded, stamp } in replacements {
+            let Location::Present { tail: Some(base), .. } = &entry.place else {
+                unreachable!()
+            };
+            let read = entry.read.as_ref().expect("group read");
+            let saved = Saved::new(&read.signatures, &stamp);
+            collector.set_pending(KIND, &entry.key, |print| {
+                print.tail = effective_tail(base, &stamp);
+                print.grok_turns = Some(saved.record);
+            });
+            deliver(
+                collector,
+                pass,
+                entry.key.clone(),
+                &read.members(self.sessions),
+                &excluded,
+            );
+            delivered &= collector
+                .fresh
+                .get(KIND)
+                .is_some_and(|prints| prints.contains_key(&entry.key));
+            fresh.push(entry.key.clone());
+        }
+        collector.grok_atomic_rows = false;
+        if atomic {
+            if !delivered {
+                collector.drop_file_rows(&fresh.iter().cloned().collect());
+                for key in fresh {
+                    collector.reopen_file(KIND, &key);
+                }
+                pass.doubt();
+                return;
+            }
+            collector.grok_replaced_files.extend(retired.iter().cloned());
+            collector.grok_moves.push(OwnershipMove { fresh, retired });
+        }
+    }
+}
+
+impl Entry {
+    fn unsound(&self) -> bool {
+        self.blocked
+            || self
+                .read
+                .as_ref()
+                .is_some_and(|read| read.missing || self.had_prior && read.incomplete())
+    }
+}
+
+pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) -> &'static str {
+    let (root, origin) = grok_home(home, env);
+    collector.note_root(KIND, &root, origin);
+    let Some(root) = collector
+        .reachable_dirs(KIND, std::slice::from_ref(&root))
+        .into_iter()
+        .next()
+    else {
+        return "not_installed";
+    };
+    let sessions = inventory(collector, pass, &root);
+    let groups = groups(&sessions);
+    let mut entries = present(collector, &sessions, &groups);
+    include_retired(
+        collector,
+        &mut entries,
+        !pass.inventory_complete || sessions.iter().any(|session| !session.mark_known),
+    );
+    include_loose(collector, pass, &mut entries, &sessions);
+    let dirty = entries.iter().any(|entry| entry.dirty);
+    if !dirty {
+        for entry in &entries {
+            entry.confirm(collector);
+        }
+        return "ok";
+    }
+    for entry in entries.iter_mut().filter(|entry| entry.dirty) {
+        entry.read(collector, pass, &sessions, &groups);
+    }
+    let blind_folders: HashSet<_> = entries
+        .iter()
+        .filter(|entry| entry.unsound() && entry.saved.is_none())
+        .filter_map(|entry| match entry.place {
+            Location::Present { group, .. } => Some(groups[group].folder.as_path()),
+            _ => None,
+        })
+        .chain(
+            sessions
+                .iter()
+                .filter(|session| !session.mark_known && !session.listed)
+                .filter_map(|session| session.dir.parent()),
+        )
+        .collect();
+    for entry in &mut entries {
+        if let Location::Present { group, .. } = entry.place
+            && groups[group].orphan
+            && blind_folders.contains(groups[group].folder.as_path())
+        {
+            entry.blocked = true;
+            entry.dirty = true;
+        }
+    }
+    let Some(parent) = roots(&entries, collector) else {
+        pass.doubt();
+        return "ok";
+    };
+    let mut units: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (entry, root) in parent.into_iter().enumerate() {
+        units.entry(root).or_default().push(entry);
+    }
+    let mut snapshot = Snapshot {
+        sessions: &sessions,
+        groups: &groups,
+        entries: &mut entries,
+    };
+    for unit in units.values() {
+        if collector.expired() {
+            pass.doubt();
+            break;
+        }
+        snapshot.write_unit(collector, pass, unit);
+    }
+    "ok"
+}

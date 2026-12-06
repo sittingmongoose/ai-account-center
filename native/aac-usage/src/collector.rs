@@ -117,6 +117,9 @@ pub struct Collector {
     pub read_failures: HashMap<String, BTreeSet<String>>,
     pub replaced_files: BTreeSet<String>,
     pub(crate) codex_replaced_files: BTreeSet<String>,
+    pub(crate) grok_replaced_files: BTreeSet<String>,
+    pub(crate) grok_moves: Vec<crate::read::grok::OwnershipMove>,
+    pub(crate) grok_atomic_rows: bool,
     pub root_origins: HashMap<String, Vec<(PathBuf, String)>>,
     pub root_counts: HashMap<(String, PathBuf), (usize, i64)>,
     pub sessions: BTreeMap<String, SessionEvidence>,
@@ -361,6 +364,9 @@ impl Collector {
             read_failures: HashMap::new(),
             replaced_files: BTreeSet::new(),
             codex_replaced_files: BTreeSet::new(),
+            grok_replaced_files: BTreeSet::new(),
+            grok_moves: Vec::new(),
+            grok_atomic_rows: false,
             root_origins: HashMap::new(),
             root_counts: HashMap::new(),
             sessions: BTreeMap::new(),
@@ -767,6 +773,21 @@ impl Collector {
     }
 
     pub fn note_file_as(&mut self, kind: &str, path: &Path, key: String, deps: Option<&str>) -> Option<String> {
+        self.note_file_using(kind, path, key, deps, || util::fingerprint(path))
+    }
+
+    pub(crate) fn note_grok_file(&mut self, path: &Path, key: String, print: Print) -> Option<String> {
+        self.note_file_using(crate::read::grok::KIND, path, key, None, || Some(print))
+    }
+
+    fn note_file_using(
+        &mut self,
+        kind: &str,
+        path: &Path,
+        key: String,
+        deps: Option<&str>,
+        fingerprint: impl FnOnce() -> Option<Print>,
+    ) -> Option<String> {
         self.files_seen += 1;
         if self.files_seen > MAX_FILES {
             self.truncated = true;
@@ -775,7 +796,7 @@ impl Collector {
         let change_stamp = (kind == "codex")
             .then(|| crate::read::codex::settled_change_stamp(path))
             .flatten();
-        let Some(mut current) = util::fingerprint(path) else {
+        let Some(mut current) = fingerprint() else {
             self.read_failure(kind, key);
             return None;
         };
@@ -1333,7 +1354,13 @@ impl Collector {
         let index = match self.rows.get(&key) {
             Some(index) => *index,
             None => {
-                if self.row_list.len() >= MAX_ROWS {
+                if self.row_list.len()
+                    >= if self.grok_atomic_rows {
+                        crate::read::grok::MAX_ATOMIC_ROWS
+                    } else {
+                        MAX_ROWS
+                    }
+                {
                     self.truncated = true;
                     self.row_cap = true;
                     return false;
@@ -1556,7 +1583,13 @@ impl Collector {
         let index = match self.srows.get(&key) {
             Some(index) => *index,
             None => {
-                if self.srow_list.len() >= MAX_SROWS {
+                if self.srow_list.len()
+                    >= if self.grok_atomic_rows {
+                        crate::read::grok::MAX_ATOMIC_ROWS
+                    } else {
+                        MAX_SROWS
+                    }
+                {
                     self.truncated = true;
                     return false;
                 }
