@@ -5,6 +5,7 @@ use crate::protocol::{AggregateCursor, AggregateKey};
 use crate::util::{self, ReadProgress};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +37,50 @@ struct Session {
     fork_of: Option<String>,
     mark_known: bool,
     listed: bool,
+    revision: Option<FileRevision>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileRevision {
+    size: u64,
+    modified_ns: u128,
+    identity: (u64, u64),
+    changed_ns: i128,
+}
+
+impl FileRevision {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        let modified_ns = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |duration| duration.as_nanos());
+        #[cfg(unix)]
+        let (identity, changed_ns) = fsx::identity_and_change_stamp(Path::new(""), meta).unwrap_or_default();
+        #[cfg(windows)]
+        let (identity, changed_ns) = {
+            use std::os::windows::fs::MetadataExt;
+            ((meta.creation_time(), 0), i128::from(meta.last_write_time()))
+        };
+        #[cfg(not(any(unix, windows)))]
+        let (identity, changed_ns) = ((0, 0), 0);
+        Self {
+            size: meta.len(),
+            modified_ns,
+            identity,
+            changed_ns,
+        }
+    }
+
+    fn write(self, stamp: &mut String) {
+        let Self {
+            size,
+            modified_ns,
+            identity: (device, inode),
+            changed_ns,
+        } = self;
+        let _ = write!(stamp, "	{size:x}	{modified_ns:x}	{device:x}	{inode:x}	{changed_ns:x}");
+    }
 }
 
 #[derive(PartialEq)]
@@ -175,12 +220,13 @@ fn fork_mark(dir: &Path, id: &str) -> Result<Option<String>, ()> {
 
 fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Option<Session> {
     let usage = dir.join("usage.json");
-    let listed = match fsx::metadata(&usage) {
-        Ok(meta) if meta.is_file() => !fsx::placeholder(&meta),
+    let revision = match fsx::metadata(&usage) {
+        Ok(meta) if meta.is_file() => (!fsx::placeholder(&meta)).then(|| FileRevision::of(&meta)),
         Ok(_) => return None,
         Err(error) if missing(&error) => return None,
-        Err(_) => false,
+        Err(_) => None,
     };
+    let listed = revision.is_some();
     if !listed {
         collector.read_failure(KIND, util::filekey(KIND, &usage));
         pass.doubt();
@@ -200,6 +246,7 @@ fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Optio
         fork_of,
         mark_known,
         listed,
+        revision,
     })
 }
 
@@ -489,13 +536,30 @@ fn parse(bytes: &[u8]) -> Parsed {
     Parsed::Turns(turns, unread)
 }
 
+fn read_usage(session: &Session, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut file = fsx::open_regular(&session.usage)?;
+    let still_current = |file: &std::fs::File| -> io::Result<()> {
+        let metadata = file.metadata()?;
+        if Some(FileRevision::of(&metadata)) == session.revision {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    };
+    still_current(&file)?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
+    still_current(&file)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+}
+
 fn load(pass: &mut Pass, session: &Session) -> Loaded {
     if !session.listed {
         return Loaded::Failed;
     }
     pass.files += 1;
     let allowance = pass.max_bytes.saturating_sub(pass.bytes);
-    match read_capped(&session.usage, MAX_USAGE_BYTES.min(allowance)) {
+    match read_usage(session, MAX_USAGE_BYTES.min(allowance)) {
         Ok(Some(bytes)) => {
             pass.bytes = pass.bytes.saturating_add(bytes.len() as u64);
             match parse(&bytes) {
@@ -710,6 +774,9 @@ fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) ->
     for (place, index) in members.iter().enumerate() {
         let session = &sessions[*index];
         text.push_str(&format!("{}\t{}", session.id, session.fork_of.as_deref().unwrap_or("")));
+        if let Some(revision) = session.revision {
+            revision.write(&mut text);
+        }
         if place > 0 {
             if !session.listed {
                 return None;
@@ -1106,7 +1173,7 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         };
         collector.set_pending(KIND, &filekey, |print| print.progress = progress);
     }
-    collector.confirm_file(KIND, &filekey);
+    collector.confirm_grok_file(&filekey);
 }
 
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
@@ -1176,6 +1243,7 @@ mod tests {
             fork_of: fork_of.map(str::to_owned),
             mark_known: true,
             listed,
+            revision: None,
         };
         let collector = Collector::new(0, 60.0, Map::new());
         let listed = [

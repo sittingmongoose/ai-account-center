@@ -1108,9 +1108,20 @@ impl Collector {
     }
 
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
-        let Some(mut pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
+        let Some(pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
         };
+        self.keep_confirmed(kind, key, pending);
+    }
+
+    pub(crate) fn confirm_grok_file(&mut self, key: &str) {
+        let kind = crate::read::grok::KIND;
+        if let Some(pending) = self.pending.get_mut(kind).and_then(|m| m.remove(key)) {
+            self.keep_confirmed(kind, key, pending);
+        }
+    }
+
+    fn keep_confirmed(&mut self, kind: &str, key: &str, mut pending: Print) {
         let rechecked_omp_skipped = kind == "omp" && self.omp_skipped_rechecks.remove(key);
         let verified_append = pending
             .progress

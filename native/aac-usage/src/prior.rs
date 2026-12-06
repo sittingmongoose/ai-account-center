@@ -953,6 +953,7 @@ pub struct PriorRare {
     pub unreadable_records: Option<u64>,
     pub oldest_unreadable_ms: Option<Option<i64>>,
     pub sqlite_min_date_ms: Option<i64>,
+    pub grok_turns: Option<std::sync::Arc<str>>,
     pub unknown: Vec<(Box<str>, Box<RawValue>)>,
 }
 
@@ -1303,8 +1304,8 @@ impl PriorPrint {
         self.extra("msgCopies").is_some_and(|value| value.get() == "true")
     }
 
-    pub(crate) fn grok_turns(&self) -> Option<&str> {
-        serde_json::from_str(self.extra("grokTurns")?.get()).ok()
+    pub(crate) fn grok_turns(&self) -> Option<&std::sync::Arc<str>> {
+        self.rare.as_deref()?.grok_turns.as_ref()
     }
 
     pub fn grok_recheck(&self) -> bool {
@@ -1534,6 +1535,9 @@ impl PriorPrint {
             map.insert("settledCheckedSlot".into(), Value::from(slot));
         }
         if let Some(rare) = self.rare.as_deref() {
+            if let Some(turns) = &rare.grok_turns {
+                map.insert("grokTurns".into(), Value::from(turns.as_ref()));
+            }
             if let Some(through) = rare.read_through {
                 map.insert("readThrough".into(), Value::from(through));
             } else if self.has_read_through_key() {
@@ -1807,6 +1811,9 @@ impl PriorPrint {
                 if let Some(n) = v.as_u64() {
                     self.rare_mut().read_from = Some(n);
                 }
+            }
+            "grokTurns" => {
+                self.rare_mut().grok_turns = v.as_str().map(std::sync::Arc::from);
             }
             "readState" => {
                 if let Ok(raw) = serde_json::value::to_raw_value(v) {
@@ -2256,6 +2263,10 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                             if let Some(n) = map.next_value::<LenientU64>()?.0 {
                                 print.rare_mut().read_from = Some(n);
                             }
+                        }
+                        "grokTurns" => {
+                            let turns = map.next_value::<LenientStr>()?.0;
+                            print.rare_mut().grok_turns = turns.map(std::sync::Arc::from);
                         }
                         "readState" => {
                             let raw: Box<RawValue> = map.next_value()?;

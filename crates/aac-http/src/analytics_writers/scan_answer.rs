@@ -94,10 +94,12 @@ impl Answer {
             let decoded = serde_json::from_slice::<Answer>(&raw)?;
             let grok = aac_usage::read::grok::KIND;
             if decoded.grok_atomic.is_some()
-                || !decoded
-                    .kinds
-                    .as_ref()
-                    .is_some_and(|kinds| kinds.len() == 1 && kinds.contains_key(grok))
+                || !decoded.kinds.as_ref().is_some_and(|kinds| {
+                    kinds.contains_key(grok)
+                        && kinds
+                            .iter()
+                            .all(|(key, read)| key == grok || read.meta["state"] == "pending")
+                })
                 || decoded
                     .rows
                     .iter()

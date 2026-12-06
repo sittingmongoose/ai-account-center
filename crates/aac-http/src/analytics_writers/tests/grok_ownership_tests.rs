@@ -352,3 +352,346 @@ fn a_partly_parsed_rewrite_keeps_the_unread_turns_saved_count() {
     grok_session(home.path(), GROK_PARENT, vec![measured, other]);
     read(home.path(), now + 3 * MINUTE, None, true).assert_exact(115);
 }
+
+const SEEDS: [u64; 6] = [7, 19, 83, 199, 865, 15_609];
+const SLOTS: [&str; 6] = [
+    GROK_PARENT,
+    GROK_FORK,
+    GROK_GRANDCHILD,
+    GROK_OTHER,
+    "g-new",
+    "g-isolated",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Health {
+    Readable,
+    Truncated,
+    PartlyParsed,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Log {
+    ids: Vec<u8>,
+    parent: Option<&'static str>,
+    health: Health,
+}
+
+impl Log {
+    fn readable(ids: Vec<u8>, parent: Option<&'static str>) -> Self {
+        Self {
+            ids,
+            parent,
+            health: Health::Readable,
+        }
+    }
+
+    fn render(&self, home: &Path, at: i64, slot: usize) {
+        let mut turns: Vec<_> = self
+            .ids
+            .iter()
+            .map(|&id| {
+                grok_turn(
+                    &format!("turn-{id:02}"),
+                    at + i64::from(id) * MINUTE,
+                    1_u64 << id,
+                    0,
+                    0,
+                )
+            })
+            .collect();
+        if self.health == Health::PartlyParsed {
+            turns[0]["modelUsage"]["grok-4.6"]["inputTokens"] = json!("bad counter");
+        }
+        let dir = grok_session(home, SLOTS[slot], turns);
+        let mark = dir.join("grok-fork");
+        if let Some(parent) = self.parent {
+            fs::write(mark, parent).expect("render fork mark");
+        } else if mark.exists() {
+            fs::remove_file(mark).expect("remove fork mark");
+        }
+        if self.health == Health::Truncated {
+            fs::write(dir.join("usage.json"), "{").expect("render truncated usage");
+        }
+    }
+}
+
+struct History {
+    files: [Option<Log>; SLOTS.len()],
+    verified: [Vec<u8>; SLOTS.len()],
+}
+
+impl History {
+    fn new() -> Self {
+        Self {
+            files: [
+                Some(Log::readable(vec![0, 2], None)),
+                Some(Log::readable(vec![0, 1, 3], Some(GROK_PARENT))),
+                Some(Log::readable(vec![0, 1, 4], Some(GROK_TAIL_ROOT))),
+                Some(Log::readable(vec![0, 1, 5], Some("g-gone"))),
+                None,
+                Some(Log::readable(vec![6], None)),
+            ],
+            verified: std::array::from_fn(|_| Vec::new()),
+        }
+    }
+
+    fn render(&self, home: &Path, at: i64, prior: Option<&[Option<Log>; SLOTS.len()]>) {
+        for (slot, entry) in self.files.iter().enumerate() {
+            if prior.is_some_and(|old| &old[slot] == entry) {
+                continue;
+            }
+            let path = home.join(".grok/agent-host/sessions").join(SLOTS[slot]);
+            if let Some(log) = entry {
+                log.render(home, at, slot);
+            } else if path.exists() {
+                fs::remove_dir_all(path).expect("delete fixture session");
+            }
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.files
+            .iter()
+            .zip(&self.verified)
+            .filter_map(|(file, saved)| {
+                let log = file.as_ref()?;
+                Some(if log.health == Health::Readable {
+                    &log.ids
+                } else {
+                    saved
+                })
+            })
+            .flatten()
+            .fold(0, |seen, &id| seen | (1_u64 << id))
+    }
+
+    fn all_readable(&self) -> bool {
+        self.files
+            .iter()
+            .flatten()
+            .all(|log| log.health == Health::Readable)
+    }
+
+    fn verified(&mut self) {
+        for (verified, source) in self.verified.iter_mut().zip(&self.files) {
+            *verified = source.as_ref().map_or_else(Vec::new, |log| log.ids.clone());
+        }
+    }
+
+    fn check_inventory(&self, home: &Path) {
+        let engine = grok_store(home);
+        let keys: std::collections::HashSet<_> = super::grok_parts(&engine)
+            .into_iter()
+            .flat_map(|(_, part)| {
+                part["fingerprints"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let sessions = aac_usage::util::realpath(home).join(".grok/agent-host/sessions");
+        for (slot, log) in self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_some())
+        {
+            let mut root = SLOTS[slot];
+            let mut source = log.as_ref();
+            for _ in 0..SLOTS.len() {
+                let Some(parent) = source.and_then(|log| log.parent) else {
+                    break;
+                };
+                root = parent;
+                source = SLOTS
+                    .iter()
+                    .position(|name| *name == root)
+                    .and_then(|slot| self.files[slot].as_ref());
+            }
+            let key = aac_usage::util::filekey("grok", &sessions.join(root).join("usage.json"));
+            assert!(
+                keys.contains(&key),
+                "complete pass omitted fixture slot {slot}"
+            );
+        }
+    }
+}
+
+struct Sequence<'a> {
+    home: &'a Path,
+    at: i64,
+    cap: Option<usize>,
+    seed: u64,
+    passes: i64,
+}
+
+impl Sequence<'_> {
+    fn sample(&mut self, history: &mut History, event: &str) -> bool {
+        self.passes += 1;
+        let scan_at = self.at + 2 * HOUR + self.passes * MINUTE;
+        let seen = read(self.home, scan_at, self.cap, true);
+        let most = history.total();
+        assert!(
+            seen.input <= most && seen.checkpoint <= most,
+            "seed {}, cap {:?}, {event}, pass {}: truth {most}, {seen:?}",
+            self.seed,
+            self.cap,
+            self.passes
+        );
+        if !history.all_readable() {
+            assert!(
+                !seen.complete(),
+                "seed {}, cap {:?}, {event}: {seen:?}",
+                self.seed,
+                self.cap
+            );
+        }
+        if seen.complete() {
+            assert_eq!(
+                seen.recorded(),
+                (most, most),
+                "seed {}, cap {:?}, {event}: {seen:?}",
+                self.seed,
+                self.cap
+            );
+            history.check_inventory(self.home);
+            history.verified();
+        }
+        seen.complete()
+    }
+
+    fn settle(&mut self, history: &mut History, event: &str) {
+        for _ in 0..12 {
+            if self.sample(history, event) {
+                assert!(self.sample(history, "quiet pass after convergence"));
+                return;
+            }
+        }
+        panic!(
+            "seed {}, cap {:?}, {event}: no complete pass within 12 reads",
+            self.seed, self.cap
+        );
+    }
+
+    fn change(&mut self, history: &mut History, event: &str, edit: impl FnOnce(&mut History)) {
+        let prior = history.files.clone();
+        edit(history);
+        history.render(self.home, self.at, Some(&prior));
+        self.sample(history, event);
+    }
+}
+
+fn draw(state: &mut u64, count: usize) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state % count as u64) as usize
+}
+
+#[test]
+fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
+    let at = now() - 4 * HOUR;
+    for seed in SEEDS {
+        for cap in [None, Some(2_300), Some(3_600), Some(AGENT_REPLY_CAP)] {
+            let home = tempfile::tempdir().expect("fixture home");
+            let mut sequence = Sequence {
+                home: home.path(),
+                at,
+                cap,
+                seed,
+                passes: 0,
+            };
+            let mut history = History::new();
+            let mut generator = seed;
+            history.render(home.path(), at, None);
+            sequence.settle(&mut history, "seeded parent, fork, and orphans");
+            for round in 0..2 {
+                let added = 7 + 5 * round;
+                let extra = [1, 2, 3, 5][draw(&mut generator, 4)];
+                sequence.change(&mut history, "append a private turn", |h| {
+                    h.files[extra].as_mut().unwrap().ids.push(added);
+                });
+                let choose = draw(&mut generator, 2) as u8;
+                sequence.change(&mut history, "rewrite the donor's copied turn", |h| {
+                    h.files[0].as_mut().unwrap().ids = vec![choose, 2];
+                });
+                sequence.change(
+                    &mut history,
+                    "exchange ownership without changing the set",
+                    |h| {
+                        h.files[0].as_mut().unwrap().ids = vec![1 - choose, 2];
+                    },
+                );
+                sequence.settle(&mut history, "settle the exchange");
+                sequence.change(
+                    &mut history,
+                    "delete a donor and add a competing group",
+                    |h| {
+                        h.files[0] = None;
+                        h.files[4] = Some(Log::readable(vec![choose, added + 1], None));
+                    },
+                );
+                sequence.settle(&mut history, "settle the deletion and new group");
+                let damaged = [1, 2, 3][draw(&mut generator, 3)];
+                let health = if draw(&mut generator, 2) == 0 {
+                    Health::Truncated
+                } else {
+                    Health::PartlyParsed
+                };
+                sequence.change(
+                    &mut history,
+                    "damage a previously verified fork or orphan",
+                    |h| {
+                        h.files[damaged].as_mut().unwrap().health = health;
+                    },
+                );
+                sequence.change(
+                    &mut history,
+                    "add readable competing copies while the saved owner is unreadable",
+                    |h| {
+                        h.files[0] = Some(Log::readable(vec![0, 1, 2, added + 2], None));
+                        h.files[5].as_mut().unwrap().ids.push(added + 3);
+                    },
+                );
+                sequence.change(&mut history, "repair the unreadable file", |h| {
+                    h.files[damaged].as_mut().unwrap().health = Health::Readable;
+                });
+                sequence.settle(&mut history, "repair converges");
+                sequence.change(&mut history, "delete the added group", |h| {
+                    h.files[4] = None
+                });
+                sequence.settle(&mut history, "all surviving files readable");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_verified_grok_rewrite_lowers_analytics_even_with_an_unreadable_peer() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let unreadable = grok_session(
+        home.path(),
+        GROK_FORK,
+        vec![grok_turn("retained", at, 10, 0, 0)],
+    );
+    grok_session(
+        home.path(),
+        GROK_OTHER,
+        vec![grok_turn("before-rewrite", at + HOUR, 100, 0, 0)],
+    );
+    read(home.path(), now, None, true).assert_exact(110);
+    fs::write(unreadable.join("usage.json"), "{").expect("truncate one session");
+    grok_session(
+        home.path(),
+        GROK_OTHER,
+        vec![grok_turn("after-rewrite", at, 20, 0, 0)],
+    );
+    let partial = read(home.path(), now + MINUTE, None, true);
+    assert!(!partial.complete());
+    assert_eq!(partial.recorded(), (30, 30), "{partial:?}");
+}

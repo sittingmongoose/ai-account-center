@@ -1202,7 +1202,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.omp_oversized_checked() == print.omp_oversized_checked
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
-        && prior.grok_turns() == print.grok_turns.as_deref()
+        && prior.grok_turns() == print.grok_turns.as_ref()
         && prior.grok_recheck() == print.grok_recheck
         && prior.grok_messages_left() == print.grok_messages_left
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
@@ -1868,7 +1868,18 @@ impl ScanAnswer {
         let mut page = Self {
             truncated: true,
             discovery_truncated: self.discovery_truncated,
-            kinds: vec![(kind.to_owned(), data)],
+            kinds: self
+                .kinds
+                .iter()
+                .map(|(key, _)| {
+                    let answer = if key == kind {
+                        std::mem::replace(&mut data, KindAnswer::pending())
+                    } else {
+                        KindAnswer::pending()
+                    };
+                    (key.clone(), answer)
+                })
+                .collect(),
             rows: self
                 .rows
                 .iter()
@@ -2069,11 +2080,15 @@ impl ScanAnswer {
                     let grok_rows_waiting = self.messages[0].kind == read::grok::KIND
                         && (self.rows.iter().any(|row| row.kind == read::grok::KIND)
                             || self.srows.iter().any(|row| row.kind == read::grok::KIND));
-                    if !grok_rows_waiting
-                        && let Some(one) = self.message_only_page(&self.messages[0])
-                        && one.len() <= cap
-                    {
-                        return one;
+                    if !grok_rows_waiting && let Some(one) = self.message_only_page(&self.messages[0]) {
+                        if one.len() <= cap {
+                            return one;
+                        }
+                        if self.messages[0].kind == read::grok::KIND
+                            && let Some(packed) = pack_grok_atomic(&one, cap)
+                        {
+                            return packed;
+                        }
                     }
                     break;
                 }
@@ -2105,6 +2120,12 @@ impl ScanAnswer {
     }
 
     fn capped_pending_page(&mut self, cap: usize, fallback: Vec<u8>) -> Vec<u8> {
+        if self.kinds.len() == 1
+            && self.kinds[0].0 == read::grok::KIND
+            && let Some(packed) = pack_grok_atomic(&fallback, cap)
+        {
+            return packed;
+        }
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         self.truncated = true;
         for (_, data) in &mut self.kinds {

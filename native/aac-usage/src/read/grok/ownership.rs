@@ -35,7 +35,7 @@ struct Saved {
 }
 
 impl Saved {
-    fn read(record: &str) -> Option<Self> {
+    fn read(record: &Arc<str>) -> Option<Self> {
         let (stamp, _) = record.split_once(':')?;
         (stamp == "-" || stamp.len() == 43).then(|| Self { record: record.into() })
     }
@@ -190,7 +190,7 @@ impl Entry {
                 print.grok_turns = Some(Arc::clone(&saved.record))
             });
         }
-        collector.confirm_file(KIND, &self.key);
+        collector.confirm_grok_file(&self.key);
     }
 }
 
