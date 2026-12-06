@@ -1047,7 +1047,7 @@ fn preserve_devin_cut_on_unkept(
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
-enum AggregateKey {
+pub(crate) enum AggregateKey {
     Row {
         h: String,
         p: String,
@@ -1066,9 +1066,21 @@ enum AggregateKey {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AggregateCursor {
-    aggregate_page: bool,
-    after: AggregateKey,
+pub(crate) struct AggregateCursor {
+    pub(crate) aggregate_page: bool,
+    pub(crate) after: AggregateKey,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) by_reader: bool,
+}
+
+pub(crate) fn paged_by_reader(print: &Print) -> bool {
+    print
+        .progress
+        .as_ref()
+        .and_then(|progress| progress.state.as_ref())
+        .is_some_and(|state| {
+            state.get("aggregatePage") == Some(&Value::Bool(true)) && state.get("byReader") == Some(&Value::Bool(true))
+        })
 }
 
 fn row_aggregate_key(row: &Row) -> AggregateKey {
@@ -1091,7 +1103,7 @@ fn srow_aggregate_key(row: &SessionRow) -> AggregateKey {
     }
 }
 
-fn same_aggregate_file(prior: &PriorPrint, print: &Print) -> bool {
+pub(crate) fn same_aggregate_file(prior: &PriorPrint, print: &Print) -> bool {
     let heads_match = (print.head.is_empty() && print.wal_size.is_some())
         || (prior.head_eq(&print.head) && prior.tail_eq(&print.tail));
     let identity_match = !prior.has_file_identity()
@@ -1161,6 +1173,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.omp_oversized_checked() == print.omp_oversized_checked
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
+        && prior.grok_recheck() == print.grok_recheck
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
 }
 
@@ -2188,6 +2201,13 @@ impl ScanAnswer {
         let Some(target_file) = target_file else {
             return self.capped_pending_page(cap, current.clone());
         };
+        let reader_progress = self.kinds[active_idx]
+            .1
+            .fingerprints
+            .fresh
+            .get(&target_file)
+            .filter(|print| paged_by_reader(print))
+            .and_then(|print| print.progress.clone());
         let (prev_from, original_through) = self.kinds[active_idx]
             .1
             .fingerprints
@@ -2236,6 +2256,7 @@ impl ScanAnswer {
                     serde_json::to_value(AggregateCursor {
                         aggregate_page: true,
                         after,
+                        by_reader: false,
                     })
                     .unwrap_or(Value::Null),
                 ),
@@ -2333,7 +2354,10 @@ impl ScanAnswer {
             let kept = answer.rows.len() + answer.srows.len();
             let complete = answer.rows.len() == total_rows && answer.srows.len() == total_srows;
             if let Some(print) = answer.kinds[active_idx].1.fingerprints.fresh.get_mut(&target_file) {
-                if complete {
+                if complete && reader_progress.is_some() {
+                    print.usage_clock = true;
+                    print.progress = reader_progress.clone();
+                } else if complete {
                     print.usage_clock = true;
                     print.progress = (prev_from.is_some() || original_through.is_some()).then(|| ReadProgress {
                         from: prev_from,
@@ -2351,6 +2375,7 @@ impl ScanAnswer {
                             serde_json::to_value(AggregateCursor {
                                 aggregate_page: true,
                                 after,
+                                by_reader: false,
                             })
                             .unwrap_or(Value::Null),
                         ),
@@ -3036,6 +3061,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         );
         let mut cursor_resumed = false;
         for (filekey, print) in &mut kind_answer.fingerprints.fresh {
+            if paged_by_reader(print) {
+                continue;
+            }
             if let Some((from, _)) = aggregate_resumes.get(&(kind.clone(), filekey.clone())) {
                 let cursor_through = (kind == "cursor")
                     .then(|| print.progress.as_ref().and_then(|progress| progress.through))
@@ -3722,6 +3750,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     serde_json::to_value(AggregateCursor {
                         aggregate_page: true,
                         after,
+                        by_reader: false,
                     })
                     .unwrap(),
                 ),

@@ -1270,6 +1270,10 @@ impl PriorPrint {
         self.extra("msgCopies").is_some_and(|value| value.get() == "true")
     }
 
+    pub fn grok_recheck(&self) -> bool {
+        self.extra("grokRecheck").is_some_and(|value| value.get() == "true")
+    }
+
     pub fn msg_future_after(&self) -> Option<i64> {
         self.extra("msgFutureAfter").and_then(|value| value.get().parse().ok())
     }

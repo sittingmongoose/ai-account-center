@@ -116,7 +116,11 @@ struct PartRef<'a> {
     fingerprints: PrintRefs<'a>,
     rows: &'a [&'a ScanRow],
     srows: &'a [&'a ScanRow],
+    #[serde(rename = "costBasisKept", skip_serializing_if = "std::ops::Not::not")]
+    cost_basis_kept: bool,
 }
+
+const COST_BASIS_KIND: &str = "grok";
 
 struct PrintRefs<'a>(Vec<(&'a Arc<str>, &'a Print)>);
 
@@ -671,6 +675,19 @@ fn open(store: &Engine, host: &str) -> Result<Opened> {
 struct PartPrints {
     #[serde(default)]
     fingerprints: Prints,
+    #[serde(default, rename = "costBasisKept")]
+    cost_basis_kept: bool,
+}
+
+impl PartPrints {
+    fn read(kind: &str, bytes: &[u8]) -> serde_json::Result<Prints> {
+        let part = serde_json::from_slice::<PartPrints>(bytes)?;
+        Ok(if kind == COST_BASIS_KIND && !part.cost_basis_kept {
+            Prints::default()
+        } else {
+            part.fingerprints
+        })
+    }
 }
 
 pub(super) fn clear_codex_tail_bytes(store: &Engine) -> Result<Vec<String>> {
@@ -795,7 +812,7 @@ impl Checkpoint {
             analytics_cache::read_each(store, &keys, |key, bytes| {
                 Self::note(seen, key, bytes)?;
                 found += 1;
-                prints.extend(serde_json::from_slice::<PartPrints>(bytes)?.fingerprints.0);
+                prints.extend(PartPrints::read(kind, bytes)?.0);
                 Ok(())
             })
         });
@@ -1639,9 +1656,7 @@ impl Change<'_, '_, '_> {
         }
         let key = part_key(self.host, kind, bucket);
         let (prints, _) = with_interner(Interner::default(), || {
-            self.part(&key, |bytes| {
-                Ok(serde_json::from_slice::<PartPrints>(bytes)?.fingerprints)
-            })
+            self.part(&key, |bytes| Ok(PartPrints::read(kind, bytes)?))
         });
         prints
     }
@@ -1998,6 +2013,7 @@ impl Change<'_, '_, '_> {
                 fingerprints: PrintRefs(sorted),
                 rows: &bucket_rows,
                 srows: &bucket_srows,
+                cost_basis_kept: kind == COST_BASIS_KIND,
             })?;
             tool.bytes += bytes.len();
             let key = part_key(self.host, kind, bucket);
@@ -2294,6 +2310,7 @@ impl Cache {
                 fingerprints: PrintRefs(prints),
                 rows: &rows,
                 srows: &srows,
+                cost_basis_kept: kind == COST_BASIS_KIND,
             })?;
             total += bytes.len();
             if total > CACHE_BYTES {

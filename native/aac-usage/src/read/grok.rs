@@ -1,7 +1,8 @@
 use crate::collector::{self, Collector, MAX_MESSAGES, MAX_ROWS, MAX_SROWS, Tokens};
 use crate::discover::{self, Env};
 use crate::fsx;
-use crate::util;
+use crate::protocol::{AggregateCursor, AggregateKey};
+use crate::util::{self, ReadProgress};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
@@ -158,6 +159,7 @@ fn fork_mark(dir: &Path, id: &str) -> Result<Option<String>, ()> {
         && parent.len() <= 256
         && parent != id
         && !parent.contains(['/', '\\'])
+        && !parent.contains(char::is_control)
         && !parent.starts_with('.');
     usable.then(|| Some(parent.to_owned())).ok_or(())
 }
@@ -225,6 +227,9 @@ fn tokens_of(usage: &Map<String, Value>) -> Option<(Tokens, bool)> {
         value => Some(util::int_of(util::non_negative(value)?)),
     };
     for (write_in_input, reasoning_in_output) in [(true, true), (false, true), (true, false), (false, false)] {
+        if reasoning_in_output && reasoning > output {
+            continue;
+        }
         let Some(uncached) = input
             .checked_sub(read)
             .and_then(|rest| rest.checked_sub(if write_in_input { write } else { 0 }))
@@ -314,6 +319,15 @@ fn reports_tokens(turn: &Map<String, Value>) -> bool {
         .any(|field| !matches!(count(turn, field), Some(None | Some(0))))
 }
 
+fn charged(turn: &Map<String, Value>) -> bool {
+    let positive = |map: &Map<String, Value>| ticks(map).is_some_and(|ticks| ticks > 0.0);
+    positive(turn)
+        || turn
+            .get("modelUsage")
+            .and_then(Value::as_object)
+            .is_some_and(|models| models.values().filter_map(Value::as_object).any(positive))
+}
+
 fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
     let turn_flagged = flagged(turn);
     let mut partial = is_true(turn, "usageIsIncomplete");
@@ -331,8 +345,8 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
                     .map(unallocated)
                     .into_iter()
                     .collect(),
-                partial,
-                unmeasured: false,
+                partial: partial || !reconciled,
+                unmeasured: reports_tokens(turn),
             });
         }
         let model = util::clean_model(turn.get("primaryModelId"))?;
@@ -419,12 +433,13 @@ fn parse(bytes: &[u8]) -> Parsed {
         if usage.as_ref().is_some_and(|usage| usage.unmeasured) {
             return Parsed::NotUsage;
         }
-        let empty = usage.as_ref().is_some_and(|usage| {
-            usage
-                .parts
-                .iter()
-                .all(|part| part.tokens.iter().all(|count| *count == 0))
-        });
+        let empty = !charged(row)
+            && usage.as_ref().is_some_and(|usage| {
+                usage
+                    .parts
+                    .iter()
+                    .all(|part| part.tokens.iter().all(|count| *count == 0))
+            });
         match (id, at, usage) {
             (Some(id), Some(at), Some(usage)) => {
                 unread |= usage.partial && !empty;
@@ -485,30 +500,54 @@ struct Root {
     id: String,
 }
 
-fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>, start: usize) -> Root {
+fn by_name(sessions: &[Session]) -> HashMap<(Option<&Path>, &str), usize> {
+    sessions
+        .iter()
+        .enumerate()
+        .map(|(index, session)| ((session.dir.parent(), session.id.as_str()), index))
+        .collect()
+}
+
+fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>, start: usize) -> Option<Root> {
     let mut index = start;
     let mut hops = 0usize;
+    let mut visited = HashSet::new();
     loop {
+        if !visited.insert(index) {
+            return None;
+        }
         let session = &sessions[index];
         let folder = session.dir.parent().map(Path::to_path_buf).unwrap_or_default();
         let Some(parent) = session.fork_of.as_deref() else {
-            return Root {
+            return Some(Root {
                 hops,
                 folder,
                 id: session.id.clone(),
-            };
+            });
         };
         hops += 1;
         match by_name.get(&(session.dir.parent(), parent)) {
-            Some(next) if hops <= sessions.len() => index = *next,
-            _ => {
-                return Root {
+            Some(next) => index = *next,
+            None => {
+                return Some(Root {
                     hops,
                     folder,
                     id: parent.to_owned(),
-                };
+                });
             }
         }
+    }
+}
+
+fn unmark_fork_cycles(sessions: &mut [Session]) {
+    let cyclic: Vec<usize> = {
+        let by_name = by_name(sessions);
+        (0..sessions.len())
+            .filter(|index| sessions[*index].mark_known && root_of(sessions, &by_name, *index).is_none())
+            .collect()
+    };
+    for index in cyclic {
+        sessions[index].mark_known = false;
     }
 }
 
@@ -518,17 +557,15 @@ struct Group {
 }
 
 fn groups(sessions: &[Session]) -> Vec<Group> {
-    let by_name: HashMap<(Option<&Path>, &str), usize> = sessions
-        .iter()
-        .enumerate()
-        .map(|(index, session)| ((session.dir.parent(), session.id.as_str()), index))
-        .collect();
+    let by_name = by_name(sessions);
     let mut found: BTreeMap<PathBuf, Vec<(usize, String, PathBuf, usize)>> = BTreeMap::new();
     for (index, session) in sessions.iter().enumerate() {
         if !session.mark_known {
             continue;
         }
-        let root = root_of(sessions, &by_name, index);
+        let Some(root) = root_of(sessions, &by_name, index) else {
+            continue;
+        };
         found
             .entry(root.folder.join(&root.id).join("usage.json"))
             .or_default()
@@ -564,7 +601,6 @@ struct Member<'a> {
     session: &'a Session,
     turns: &'a [Turn],
     key: Option<String>,
-    cwd: Option<String>,
     unread: bool,
 }
 
@@ -576,15 +612,17 @@ struct Out<'a> {
     member: usize,
 }
 
-fn outputs<'a>(members: &[Member<'a>], min_ms: i64, now_ms: i64) -> Vec<Out<'a>> {
+fn outputs<'a>(members: &[Member<'a>], min_ms: i64, now_ms: i64) -> (Vec<Out<'a>>, bool) {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
+    let mut ahead = false;
     for (member, owner) in members.iter().enumerate() {
         for turn in owner.turns {
             if !seen.insert(turn.id.as_str()) || turn.at < min_ms {
                 continue;
             }
             let Some(hour) = util::hour_label(turn.at, now_ms) else {
+                ahead |= turn.at > now_ms;
                 continue;
             };
             for part in &turn.parts {
@@ -601,7 +639,7 @@ fn outputs<'a>(members: &[Member<'a>], min_ms: i64, now_ms: i64) -> Vec<Out<'a>>
             }
         }
     }
-    out
+    (out, ahead)
 }
 
 fn used(out: &Out) -> bool {
@@ -627,32 +665,28 @@ fn prefix_digest(units: &[String]) -> String {
     util::sha256_hex(units.join("\n").as_bytes())
 }
 
-fn output_digest(out: &[Out], members: &[Member]) -> String {
-    let mut text = String::new();
-    for item in out {
-        let part = item.part;
-        text.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\n",
-            item.turn,
-            item.at,
-            item.hour,
-            part.model,
-            part.tokens,
-            part.cost.to_bits(),
-            part.stamped,
-            item.member
-        ));
+fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) -> Option<String> {
+    let mut text = String::from("grok-group-v2\n");
+    for (place, index) in members.iter().enumerate() {
+        let session = &sessions[*index];
+        text.push_str(&format!("{}\t{}", session.id, session.fork_of.as_deref().unwrap_or("")));
+        if place > 0 {
+            let print = util::fingerprint(&session.usage)?;
+            text.push_str(&format!(
+                "\t{}\t{}\t{}\t{}",
+                print.size, print.mtime_ms, print.head, print.tail
+            ));
+        }
+        if collector.capture_cwd {
+            match fsx::metadata(&session.dir.join("meta.json")) {
+                Ok(meta) => text.push_str(&format!("\t{}\t{}", meta.len(), util::mtime_ms(&meta))),
+                Err(error) if missing(&error) => text.push_str("\t-"),
+                Err(_) => return None,
+            }
+        }
+        text.push('\n');
     }
-    for member in members {
-        text.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
-            member.session.id,
-            util::path_text(&member.session.usage),
-            member.cwd.as_deref().unwrap_or(""),
-            member.unread
-        ));
-    }
-    format!("grok-out:{}", &util::sha256_hex(text.as_bytes())[..32])
+    Some(format!("grok-group:{}", &util::sha256_hex(text.as_bytes())[..32]))
 }
 
 fn rows_needed(out: &[Out], members: &[Member]) -> (usize, usize) {
@@ -671,7 +705,164 @@ fn rows_needed(out: &[Out], members: &[Member]) -> (usize, usize) {
     (hourly.len(), session.len())
 }
 
+struct Paged {
+    key: AggregateKey,
+    hour: Option<String>,
+    session: Option<String>,
+    model: String,
+    span: (i64, i64),
+    tokens: Tokens,
+    cost: f64,
+    events: u64,
+    stamped: bool,
+}
+
+impl Paged {
+    fn add(&mut self, item: &Out) {
+        self.span = (self.span.0.min(item.at), self.span.1.max(item.at));
+        for (slot, count) in self.tokens.iter_mut().zip(item.part.tokens) {
+            *slot += count;
+        }
+        self.cost += item.part.cost;
+        self.events += u64::from(used(item));
+    }
+
+    fn keyed(mut self) -> Self {
+        let c = self.cost > 0.0;
+        let m = self.model.clone();
+        self.key = match (&self.hour, &self.session) {
+            (Some(h), _) => AggregateKey::Row {
+                h: h.clone(),
+                p: String::new(),
+                m,
+                s: String::new(),
+                c,
+            },
+            (None, s) => AggregateKey::Session {
+                z: self.span.1,
+                s: s.clone().unwrap_or_default(),
+                m,
+                p: String::new(),
+                c,
+            },
+        };
+        self
+    }
+}
+
+fn paged_rows(out: &[Out], members: &[Member]) -> Vec<Paged> {
+    let blank = |item: &Out, hour: Option<String>, session: Option<String>| Paged {
+        key: AggregateKey::Row {
+            h: String::new(),
+            p: String::new(),
+            m: String::new(),
+            s: String::new(),
+            c: false,
+        },
+        hour,
+        session,
+        model: item.part.model.clone(),
+        span: (item.at, item.at),
+        tokens: [0; 4],
+        cost: 0.0,
+        events: 0,
+        stamped: item.part.stamped,
+    };
+    let mut hourly: BTreeMap<(&str, &str, u8), Paged> = BTreeMap::new();
+    let mut sessions: BTreeMap<(&str, &str, u8), Paged> = BTreeMap::new();
+    for item in out {
+        let class = collector::cost_class(item.part.cost, item.part.stamped);
+        hourly
+            .entry((item.part.model.as_str(), item.hour.as_str(), class))
+            .or_insert_with(|| blank(item, Some(item.hour.clone()), None))
+            .add(item);
+        if let Some(key) = members[item.member].key.as_deref() {
+            sessions
+                .entry((key, item.part.model.as_str(), class))
+                .or_insert_with(|| blank(item, None, Some(key.to_owned())))
+                .add(item);
+        }
+    }
+    let mut rows: Vec<Paged> = hourly
+        .into_values()
+        .chain(sessions.into_values())
+        .map(Paged::keyed)
+        .collect();
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
+    rows
+}
+
+fn page_of<'a>(rows: &'a [Paged], after: Option<&AggregateKey>, room: (usize, usize)) -> (&'a [Paged], bool) {
+    let start = rows.partition_point(|row| after.is_some_and(|after| row.key <= *after));
+    let (mut hourly, mut session) = room;
+    let mut end = start;
+    while end < rows.len() {
+        let run = rows[end..].iter().take_while(|row| row.key == rows[end].key).count();
+        let needed = rows[end..end + run].iter().filter(|row| row.hour.is_some()).count();
+        if needed > hourly || run - needed > session {
+            break;
+        }
+        hourly -= needed;
+        session -= run - needed;
+        end += run;
+    }
+    (&rows[start..end], end == rows.len())
+}
+
+fn send_page(collector: &mut Collector, filekey: &str, page: &[Paged]) -> bool {
+    let mut kept = true;
+    for row in page {
+        kept &= match (&row.hour, &row.session) {
+            (Some(hour), _) => collector.add_classed(
+                KIND,
+                filekey,
+                &row.model,
+                None,
+                hour,
+                row.tokens,
+                row.cost,
+                row.events,
+                row.stamped,
+            ),
+            (None, session) if row.stamped => {
+                let session = session.as_deref();
+                collector.sadd_stamped(
+                    KIND, filekey, session, &row.model, row.span.0, row.tokens, row.cost, row.events,
+                ) && collector.sadd_stamped(KIND, filekey, session, &row.model, row.span.1, [0; 4], 0.0, 0)
+            }
+            (None, session) => collector.sadd_range(
+                KIND,
+                filekey,
+                session.as_deref(),
+                &row.model,
+                None,
+                row.span,
+                row.tokens,
+                row.cost,
+                row.events,
+            ),
+        };
+    }
+    kept
+}
+
 fn send_messages(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out], same: bool) -> bool {
+    let rechecked = collector
+        .prior_print(KIND, filekey)
+        .is_some_and(crate::prior::PriorPrint::grok_recheck);
+    let prior = collector
+        .prior_print(KIND, filekey)
+        .and_then(|prior| Some((prior.msg_through()?, prior.msg_head().map(|head| head.to_hex_string()))));
+    if !collector.messages_wanted {
+        let Some((through, head)) = prior else {
+            return true;
+        };
+        collector.set_pending(KIND, filekey, |print| {
+            print.msg_through = Some(through);
+            print.msg_head = head;
+        });
+        return same && !rechecked;
+    }
     let units: Vec<(&Out, String, String)> = out
         .iter()
         .filter(|item| used(item))
@@ -682,18 +873,6 @@ fn send_messages(collector: &mut Collector, filekey: &str, members: &[Member], o
         })
         .collect();
     let prints: Vec<String> = units.iter().map(|(_, _, print)| print.clone()).collect();
-    let prior = collector
-        .prior_print(KIND, filekey)
-        .and_then(|prior| Some((prior.msg_through()?, prior.msg_head().map(|head| head.to_hex_string()))));
-    if !collector.messages_wanted {
-        if let Some((through, head)) = prior {
-            collector.set_pending(KIND, filekey, |print| {
-                print.msg_through = Some(through);
-                print.msg_head = head;
-            });
-        }
-        return true;
-    }
     let start = prior
         .and_then(|(through, head)| {
             let through = usize::try_from(through)
@@ -778,37 +957,60 @@ fn send_rows(collector: &mut Collector, filekey: &str, members: &[Member], out: 
     kept
 }
 
-fn deliver(collector: &mut Collector, pass: &mut Pass, group: &Path, members: &[Member]) {
-    let out = outputs(members, collector.min_date_ms, collector.now_ms);
-    let stamp = output_digest(&out, members);
-    let filekey = util::filekey(KIND, group);
-    collector.note_file_as(KIND, &members[0].session.usage, filekey.clone(), Some(&stamp));
+fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members: &[Member]) {
+    let (out, ahead) = outputs(members, collector.min_date_ms, collector.now_ms);
     let Some(print) = collector.pending.get(KIND).and_then(|prints| prints.get(&filekey)) else {
         pass.doubt();
         return;
     };
     let prior = collector.prior_print(KIND, &filekey);
     let same = util::same_prior_print(prior, print);
-    let unchanged = same && prior.is_some_and(|prior| prior.read_through().is_none());
-    if !unchanged {
-        let (hourly, session) = rows_needed(&out, members);
-        if hourly > MAX_ROWS.saturating_sub(collector.row_list.len())
-            || session > MAX_SROWS.saturating_sub(collector.srow_list.len())
-        {
-            collector.reopen_file(KIND, &filekey);
-            pass.doubt();
-            return;
-        }
+    let resume = prior
+        .filter(|prior| crate::protocol::same_aggregate_file(prior, print))
+        .and_then(|prior| {
+            let from = prior.read_through()?;
+            let cursor: AggregateCursor = serde_json::from_value(prior.read_state_json()).ok()?;
+            (cursor.aggregate_page && cursor.by_reader).then_some((from, cursor.after))
+        });
+    let unchanged = same
+        && prior.is_some_and(|prior| {
+            prior.read_through().is_none() && prior.has_newest_usage_key() && !prior.grok_recheck()
+        });
+    let room = (
+        MAX_ROWS.saturating_sub(collector.row_list.len()),
+        MAX_SROWS.saturating_sub(collector.srow_list.len()),
+    );
+    let (hourly, session) = rows_needed(&out, members);
+    let paged = !unchanged && (resume.is_some() || hourly > MAX_ROWS || session > MAX_SROWS);
+    let rows = if paged { paged_rows(&out, members) } else { Vec::new() };
+    let (page, finished) = page_of(&rows, resume.as_ref().map(|(_, after)| after), room);
+    let fits = if paged {
+        finished || !page.is_empty()
+    } else {
+        hourly <= room.0 && session <= room.1
+    };
+    if !unchanged && !fits {
+        collector.reopen_file(KIND, &filekey);
+        pass.doubt();
+        return;
     }
-    if members.iter().any(|member| member.unread) {
+    let unread = members.iter().any(|member| member.unread);
+    if unread {
         collector.set_pending(KIND, &filekey, |print| print.unread_usage = Some(true));
         pass.doubt();
     }
-    if !send_messages(collector, &filekey, members, &out, same) {
+    let settled = send_messages(collector, &filekey, members, &out, same);
+    if collector.messages_wanted && !settled {
         pass.doubt();
     }
+    collector.set_pending(KIND, &filekey, |print| print.grok_recheck = unread || ahead || !settled);
     if !unchanged {
-        if !send_rows(collector, &filekey, members, &out) {
+        let kept = if paged {
+            send_page(collector, &filekey, page)
+        } else {
+            send_rows(collector, &filekey, members, &out)
+        };
+        if !kept {
             collector.drop_file_rows(&HashSet::from([filekey.clone()]));
             collector.reopen_file(KIND, &filekey);
             pass.doubt();
@@ -816,9 +1018,38 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, group: &Path, members: &[
         }
         for (index, member) in members.iter().enumerate() {
             if out.iter().any(|item| item.member == index && used(item)) {
-                collector.note_session(KIND, &member.session.id, member.cwd.clone());
+                let cwd = if collector.capture_cwd {
+                    workspace(pass, member.session)
+                } else {
+                    None
+                };
+                collector.note_session(KIND, &member.session.id, cwd);
             }
         }
+    }
+    if paged {
+        let from = resume.as_ref().map(|(from, _)| *from);
+        let progress = match page.last() {
+            Some(last) if !finished => {
+                pass.doubt();
+                Some(ReadProgress {
+                    from,
+                    through: Some(from.unwrap_or(0).saturating_add(page.len() as u64)),
+                    state: serde_json::to_value(AggregateCursor {
+                        aggregate_page: true,
+                        after: last.key.clone(),
+                        by_reader: true,
+                    })
+                    .ok(),
+                    ..ReadProgress::default()
+                })
+            }
+            _ => from.map(|from| ReadProgress {
+                from: Some(from),
+                ..ReadProgress::default()
+            }),
+        };
+        collector.set_pending(KIND, &filekey, |print| print.progress = progress);
     }
     collector.confirm_file(KIND, &filekey);
 }
@@ -853,14 +1084,44 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
     let mut sessions = host_sessions(collector, pass, &host_root);
     sessions.extend(shell_sessions(collector, pass, &shell_root));
     sessions.sort_by(|a, b| a.usage.cmp(&b.usage));
+    unmark_fork_cycles(&mut sessions);
     let listed: Vec<PathBuf> = sessions
         .iter()
         .filter(|session| session.listed)
         .map(|session| session.usage.clone())
         .collect();
     collector.count_root(KIND, &util::realpath(&root), &listed);
-    let mut loaded = Vec::with_capacity(sessions.len());
-    for session in &sessions {
+    let loose_present = sessions.iter().any(|session| !session.mark_known);
+    let mut wanted = vec![false; sessions.len()];
+    let mut settled: Vec<String> = Vec::new();
+    let mut work: Vec<(Group, String)> = Vec::new();
+    for group in groups(&sessions) {
+        let filekey = util::filekey(KIND, &group.usage);
+        let first = &sessions[group.members[0]];
+        let skip = match group_deps(collector, &sessions, &group.members) {
+            Some(deps) if first.listed => {
+                let skipped = collector
+                    .note_file_as(KIND, &first.usage, filekey.clone(), Some(&deps))
+                    .is_none();
+                skipped && !loose_present && collector.is_pending(KIND, &filekey)
+            }
+            _ => false,
+        };
+        if skip {
+            settled.push(filekey);
+            continue;
+        }
+        for index in &group.members {
+            wanted[*index] = true;
+        }
+        work.push((group, filekey));
+    }
+    let mut loaded: Vec<Option<Loaded>> = Vec::with_capacity(sessions.len());
+    for (index, session) in sessions.iter().enumerate() {
+        if !wanted[index] && session.mark_known {
+            loaded.push(None);
+            continue;
+        }
         if pass.halt(collector) {
             break;
         }
@@ -876,7 +1137,7 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
                 pass.doubt();
             }
         }
-        loaded.push(file);
+        loaded.push(Some(file));
     }
     if pass.cut {
         return "ok";
@@ -890,11 +1151,14 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
         collector.read_failure(KIND, util::filekey(KIND, &session.usage));
         pass.doubt();
         loose.insert(session.usage.as_path());
-        if let Loaded::Turns(turns, _) = file {
+        if let Some(Loaded::Turns(turns, _)) = file {
             contested.extend(turns.iter().map(|turn| turn.id.as_str()));
         }
     }
-    for group in groups(&sessions) {
+    for filekey in &settled {
+        collector.confirm_file(KIND, filekey);
+    }
+    for (group, filekey) in work {
         if collector.expired() {
             pass.cut = true;
             pass.doubt();
@@ -904,13 +1168,12 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
         let mut whole = !loose.contains(group.usage.as_path());
         for index in &group.members {
             match &loaded[*index] {
-                Loaded::Turns(turns, unread) => {
+                Some(Loaded::Turns(turns, unread)) => {
                     whole &= turns.iter().all(|turn| !contested.contains(turn.id.as_str()));
                     members.push(Member {
                         session: &sessions[*index],
                         turns,
                         key: util::session_key(KIND, Some(&sessions[*index].id)),
-                        cwd: None,
                         unread: *unread,
                     });
                 }
@@ -918,13 +1181,11 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
             }
         }
         if !whole {
+            collector.reopen_file(KIND, &filekey);
             pass.doubt();
             continue;
         }
-        for member in &mut members {
-            member.cwd = workspace(pass, member.session);
-        }
-        deliver(collector, pass, &group.usage, &members);
+        deliver(collector, pass, filekey, &members);
     }
     "ok"
 }
@@ -1175,5 +1436,40 @@ mod tests {
         assert_eq!(grok_rows(&collector).len(), 25_024);
         assert_eq!(input(&collector), 50_048);
         assert!(!collector.usage_partial.contains(KIND));
+    }
+
+    #[test]
+    fn a_page_never_splits_rows_that_share_a_cursor_key() {
+        let row = |hour: &str, cost: f64, stamped: bool| Paged {
+            key: AggregateKey::Row {
+                h: hour.to_owned(),
+                p: String::new(),
+                m: "grok-4.6".to_owned(),
+                s: String::new(),
+                c: cost > 0.0,
+            },
+            hour: Some(hour.to_owned()),
+            session: None,
+            model: "grok-4.6".to_owned(),
+            span: (0, 0),
+            tokens: [1, 0, 0, 0],
+            cost,
+            events: 1,
+            stamped,
+        };
+        let rows = [
+            row("h1", 0.0, false),
+            row("h2", 0.5, false),
+            row("h2", 0.5, true),
+            row("h3", 0.0, false),
+        ];
+        let (page, finished) = page_of(&rows, None, (2, 0));
+        assert_eq!((page.len(), finished), (1, false));
+        let (page, finished) = page_of(&rows, Some(&rows[0].key), (2, 0));
+        assert_eq!((page.len(), finished), (2, false));
+        let (page, finished) = page_of(&rows, Some(&rows[2].key), (2, 0));
+        assert_eq!((page.len(), finished), (1, true));
+        let (page, finished) = page_of(&rows, Some(&rows[3].key), (0, 0));
+        assert_eq!((page.len(), finished), (0, true));
     }
 }
