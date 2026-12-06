@@ -1179,12 +1179,13 @@ private func checkAntigravityColumns() throws {
   let original = try JSONSerialization.jsonObject(with: dashboardJSON) as! [String: Any]
   let prototype = (original["accounts"] as! [[String: Any]])[0]
   func account(_ id: String, _ provider: String = "antigravity", windows: [[String: Any]] = [],
-    status: String? = nil) throws -> DashboardAccount {
+    status: String? = nil, quotaMethod: String? = nil) throws -> DashboardAccount {
     var value = prototype
     value["id"] = id
     value["provider"] = provider
     value["windows"] = windows
     if let status { value["status"] = status }
+    if let quotaMethod { value["quotaMethod"] = quotaMethod }
     return try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: value))
   }
 
@@ -1211,6 +1212,25 @@ private func checkAntigravityColumns() throws {
   let unknownApp = try account("agy-unknown-app", windows: [window("gemini-flash-8h", "Flash 8h", ["usedPercent": 1, "windowMinutes": 480])])
   try expect(TrayColumns.antigravity([unknownApp]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "A pool outside T3's service is never a tray column")
+
+  let agyExtraWindows = [
+    window("gemini-5h", "Gemini Models · 5-hour", ["usedPercent": 21, "windowMinutes": 300]),
+    window("gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 32, "windowMinutes": 10080]),
+    window("3p-5h", "Claude and GPT models · 5-hour", ["usedPercent": 43, "windowMinutes": 300]),
+    window("3p-weekly", "Claude and GPT models · Weekly", ["usedPercent": 54, "windowMinutes": 10080]),
+    window("gemini-argon-wtu-weekly", "Gemini 4 Argon · Weekly", ["windowMinutes": 10080]),
+  ]
+  let markedExtra = try account("agy-extra-pools", windows: agyExtraWindows, quotaMethod: "agy-usage")
+  let markedColumns = TrayColumns.antigravity([markedExtra])
+  try expect(markedColumns.map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "gemini-argon-wtu-weekly"]
+    && markedColumns.last?.label == "Gemini 4 Argon · Weekly",
+    "An agy usage extra pool follows the four known columns with its own label")
+  let extraWindow = markedExtra.visibleWindows.first { $0.key == "gemini-argon-wtu-weekly" }
+  try expect(extraWindow != nil && extraWindow?.meterUsedPercent == nil && extraWindow?.resetAt == nil,
+    "An agy usage extra pool without a reading stays unavailable, never zero and with no invented reset")
+  let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows)
+  try expect(TrayColumns.antigravity([unmarkedExtra]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
+    "The same pools without the agy marker keep the legacy four columns")
 
   try expect(TrayColumns.detailsMeterOrder(provider: "antigravity", scrambled.visibleWindows).map(\.key)
     == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],

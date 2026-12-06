@@ -33,8 +33,7 @@ extension DashboardAccount {
         if Self.isProPlan(plan), Self.isFiveHour(window), !Self.hasUsageValue(window) { return false }
       case "antigravity":
         if window.key == "google-ai-credits" { return false }
-        if window.isMeter && !TrayColumns.isAntigravityCLI(window.key)
-          && !(usesAgyQuota && TrayColumns.agyKeys.contains(window.key)) { return false }
+        if window.isMeter && !TrayColumns.isAntigravityCLI(window.key) && !usesAgyQuota { return false }
       case "qwen":
         let key = Self.normalized(window.key)
         if key == "plansubscription" || key == "subscription"

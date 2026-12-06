@@ -20,6 +20,11 @@ public static class Ui
         TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap, TextTrimming = trim ? TextTrimming.CharacterEllipsis : TextTrimming.None,
     };
 
+    internal static double TextWidth(TextBlock block, double pixelsPerDip) => new FormattedText(block.Text,
+        System.Globalization.CultureInfo.CurrentCulture, block.FlowDirection,
+        new Typeface(block.FontFamily, block.FontStyle, block.FontWeight, block.FontStretch),
+        block.FontSize, Brushes.Black, pixelsPerDip).WidthIncludingTrailingWhitespace;
+
     public static ToolTip Tip(string text) => new() { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap } };
 
     private static readonly Dictionary<string, BitmapImage> marks = new();
@@ -102,7 +107,7 @@ public static class Ui
         return button;
     }
 
-    public static Grid SectionGrid(int meters, double acts, double identity = 162, double mark = 22)
+    public static Grid SectionGrid(int meters, double acts, double identity = 162, double mark = 22, double[]? meterWidths = null)
     {
         meters = Math.Max(1, meters);
         var grid = new Grid();
@@ -112,7 +117,7 @@ public static class Ui
         for (int i = 0; i < meters; i++)
         {
             Add(new GridLength(i == 0 ? 14 : meters == 4 && i == 3 ? 31 : gap));
-            Add(new GridLength(1, GridUnitType.Star));
+            Add(meterWidths is null ? new GridLength(1, GridUnitType.Star) : new GridLength(meterWidths[i]));
         }
         Add(new GridLength(meters is 2 or 4 ? 14 : gap)); Add(new GridLength(acts));
         Add(new GridLength(meters is 2 or 4 ? 14 : gap)); Add(new GridLength(meters is 2 or 4 ? 14 : 28 - gap));

@@ -280,3 +280,248 @@ fn agy_usage_projects_full_and_weekly_only_accounts_onto_home() -> Result<(), St
     assert_eq!(section.rows[0].cells[0].value_text, "32");
     Ok(())
 }
+
+#[test]
+fn agy_usage_extra_pools_follow_the_known_columns() -> Result<(), String> {
+    let case = case("antigravity-plan#3");
+    let mut dashboard = case["dashboard"].clone();
+    let mut template = dashboard["accounts"]
+        .as_array()
+        .ok_or("accounts")?
+        .iter()
+        .find(|account| account["provider"] == "antigravity")
+        .ok_or("Antigravity")?
+        .clone();
+    template["id"] = json!("antigravity:profile:extra");
+    template["status"] = json!("ok");
+    template["quotaMethod"] = json!("agy-usage");
+    let window = |key: &str, label: &str, used: i32, minutes: i32| {
+        json!({"key": key, "label": label, "kind": "rate_limit", "usedPercent": used,
+            "remainingPercent": 100 - used, "windowMinutes": minutes, "resetAt": null})
+    };
+    let cli_window = |key: &str, label: &str, used: i32, minutes: i32| {
+        let mut row = window(key, label, used, minutes);
+        row["key"] = json!(format!("cli-{key}"));
+        row
+    };
+    let marked_windows = vec![
+        window("gemini-5h", "Gemini Models · 5-hour", 21, 300),
+        window("gemini-weekly", "Gemini Models · Weekly", 32, 10080),
+        window("3p-5h", "Claude and GPT models · 5-hour", 43, 300),
+        window("3p-weekly", "Claude and GPT models · Weekly", 54, 10080),
+        window(
+            "gemini-argon-wtu-weekly",
+            "Gemini 4 Argon · Weekly",
+            17,
+            10080,
+        ),
+    ];
+    let mut marked = template.clone();
+    marked["windows"] = json!(marked_windows);
+    dashboard["accounts"] = json!([marked.clone()]);
+    let view = build_case(&case, dashboard.clone())?;
+    let section = view
+        .sections
+        .iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or("marked section")?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "gemini-5h",
+            "gemini-weekly",
+            "3p-5h",
+            "3p-weekly",
+            "gemini-argon-wtu-weekly",
+        ],
+    );
+    assert_eq!(
+        section.columns[4].label, "Gemini 4 Argon · Weekly",
+        "the extra column keeps the window's own label",
+    );
+    let row = section
+        .rows
+        .iter()
+        .find(|row| row.id == "antigravity:profile:extra")
+        .ok_or("marked row")?;
+    assert_eq!(row.cells[4].value_text, "17");
+
+    let mut silent = marked;
+    let extra = silent["windows"]
+        .as_array_mut()
+        .ok_or("marked windows")?
+        .get_mut(4)
+        .ok_or("extra window")?
+        .as_object_mut()
+        .ok_or("extra object")?;
+    extra.remove("usedPercent");
+    extra.remove("remainingPercent");
+    extra.remove("resetAt");
+    dashboard["accounts"] = json!([silent]);
+    let view = build_case(&case, dashboard.clone())?;
+    let section = view
+        .sections
+        .iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or("silent section")?;
+    let row = section
+        .rows
+        .iter()
+        .find(|row| row.id == "antigravity:profile:extra")
+        .ok_or("silent row")?;
+    let cell = &row.cells[4];
+    assert!(!cell.has_value, "{cell:?}");
+    assert_eq!(cell.value_text, "", "{cell:?}");
+    assert_eq!(cell.na_text, "Unavailable", "{cell:?}");
+    assert_eq!(cell.reset, "", "{cell:?}");
+    assert_eq!(cell.reset_exact, "", "{cell:?}");
+
+    let mut legacy = template;
+    legacy
+        .as_object_mut()
+        .ok_or("legacy account")?
+        .remove("quotaMethod");
+    legacy["windows"] = json!([
+        cli_window("gemini-5h", "Gemini Models · 5-hour", 21, 300),
+        cli_window("gemini-weekly", "Gemini Models · Weekly", 32, 10080),
+        cli_window("3p-5h", "Claude and GPT models · 5-hour", 43, 300),
+        cli_window("3p-weekly", "Claude and GPT models · Weekly", 54, 10080),
+        window(
+            "gemini-argon-wtu-weekly",
+            "Gemini 4 Argon · Weekly",
+            17,
+            10080
+        ),
+    ]);
+    dashboard["accounts"] = json!([legacy]);
+    let view = build_case(&case, dashboard)?;
+    let section = view
+        .sections
+        .iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or("legacy section")?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "cli-gemini-5h",
+            "cli-gemini-weekly",
+            "cli-3p-5h",
+            "cli-3p-weekly",
+        ],
+    );
+    Ok(())
+}
+
+fn agy_home_accounts(accounts: Value) -> Result<aac_api::home::SectionView, String> {
+    let case = case("antigravity-plan#3");
+    let mut dashboard = case["dashboard"].clone();
+    dashboard["accounts"] = accounts;
+    build_case(&case, dashboard)?
+        .sections
+        .into_iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or_else(|| "missing Antigravity section".into())
+}
+
+#[test]
+fn agy_home_mixed_rows_keep_only_legacy_cli_extras_in_legacy_cells() -> Result<(), String> {
+    let legacy = json!({"id":"legacy", "provider":"antigravity", "status":"ok", "windows":[
+        {"key":"cli-gemini-weekly","label":"Gemini Models · Weekly","usedPercent":37},
+        {"key":"cli-legacy-first","label":"First CLI pool","usedPercent":72},
+        {"key":"cli-legacy-second","label":"Second CLI pool","usedPercent":82},
+        {"key":"agy-extra-first","label":"Not a CLI reading","usedPercent":98}
+    ]});
+    let marked = json!({"id":"marked", "provider":"antigravity", "status":"ok", "quotaMethod":"agy-usage", "windows":[
+        {"key":"gemini-weekly","label":"Gemini Models · Weekly","usedPercent":21},
+        {"key":"agy-extra-first","label":"First agy pool","usedPercent":92.75},
+        {"key":"agy-extra-second","label":"Second agy pool"}
+    ]});
+    let alone = agy_home_accounts(json!([legacy]))?;
+    let mixed = agy_home_accounts(json!([legacy, marked]))?;
+    let index = |key: &str| mixed.columns.iter().position(|column| column.key == key);
+    let first = index("agy-extra-first").ok_or("first agy extra")?;
+    let second = index("agy-extra-second").ok_or("second agy extra")?;
+    assert!(first >= 4 && second > first);
+    for i in [first, second] {
+        let cell = &mixed.rows[0].cells[i];
+        assert!(
+            cell.key.is_empty()
+                && !cell.has_value
+                && cell.value.is_none()
+                && cell.na_text.is_empty()
+        );
+    }
+    for (column, before) in alone.columns.iter().zip(&alone.rows[0].cells).skip(4) {
+        let after = &mixed.rows[0].cells[index(&column.key).ok_or("legacy extra")?];
+        assert_eq!(
+            (&before.key, &before.value_text, &before.na_text),
+            (&after.key, &after.value_text, &after.na_text)
+        );
+    }
+    assert_eq!(mixed.rows[1].cells[first].value_text, "92.75");
+    assert_eq!(mixed.rows[1].cells[second].na_text, "Unavailable");
+    Ok(())
+}
+
+#[test]
+fn agy_home_extra_captions_use_snapshot_labels_at_both_sizes() -> Result<(), String> {
+    let section = agy_home_accounts(json!([{
+        "id":"marked", "provider":"antigravity", "status":"ok", "quotaMethod":"agy-usage", "windows":[
+            {"key":"gemini-weekly","label":"Gemini Models · Weekly","usedPercent":21},
+            {"key":"cli-per-widget-weekly","label":"Widget model family · Weekly","windowMinutes":10080,"usedPercent":39},
+            {"key":"seven_day_custom","label":"Custom model family · Weekly","windowMinutes":10080,"usedPercent":49},
+            {"key":"other-pool","label":"","usedPercent":59}
+        ]
+    }]))?;
+    assert_eq!(
+        section.columns[1..]
+            .iter()
+            .map(|c| (c.key.as_str(), c.label.as_str(), c.short_label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "cli-per-widget-weekly",
+                "Widget model family · Weekly",
+                "Widget model family · Weekly"
+            ),
+            (
+                "seven_day_custom",
+                "Custom model family · Weekly",
+                "Custom model family · Weekly"
+            ),
+            ("other-pool", "Usage", "Usage"),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn agy_home_excludes_key_only_and_typed_non_meters() -> Result<(), String> {
+    let section = agy_home_accounts(json!([{
+        "id":"marked", "provider":"antigravity", "status":"ok", "quotaMethod":"agy-usage", "windows":[
+            {"key":"gemini-weekly","label":"Gemini Models · Weekly","usedPercent":21},
+            {"key":"session_reset_allowance","label":"Resets","unit":"resets","limit":4,"remaining":3},
+            {"key":"credits","label":"Credits","kind":"balance","remaining":9},
+            {"key":"overage","label":"Overage","kind":"extra_usage","usedPercent":12},
+            {"key":"spend","label":"Spend","kind":"spend","usedPercent":17}
+        ]
+    }]))?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|c| c.key.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-weekly"]
+    );
+    assert_eq!(section.rows[0].cells.len(), 1);
+    Ok(())
+}

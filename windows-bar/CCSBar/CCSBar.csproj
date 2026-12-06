@@ -31,5 +31,6 @@
     <Content Include="Resources/Fonts/OFL-MartianMono.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Sanitized example.com fixture for the offline render checks (the render-fixture mode). -->
     <EmbeddedResource Include="Fixtures/dashboard.json" LogicalName="CCSBar.Fixtures.dashboard.json" />
+    <EmbeddedResource Include="Fixtures/agy-extra-pools.json" LogicalName="CCSBar.Fixtures.agy-extra-pools.json" />
   </ItemGroup>
 </Project>

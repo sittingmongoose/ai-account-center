@@ -1076,6 +1076,32 @@ public static partial class Checks
             MainWindow.AntigravityMissingLabel(account, extra.Key) == "Unavailable";
     }
 
+    private static AccountDashboard AgyExtraPoolsFixture()
+    {
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.agy-extra-pools.json") ?? throw new InvalidOperationException("Fixture missing.");
+        return JsonSerializer.Deserialize<AccountDashboard>(stream, Formatting.Json) ?? throw new InvalidOperationException("Fixture unreadable.");
+    }
+
+    internal static AccountDashboard MixedAgyExtraPoolsFixture()
+    {
+        var sample = AgyExtraPoolsFixture();
+        var marked = sample.Accounts[0];
+        var legacy = sample.Accounts[1];
+        marked.Windows.AddRange([
+            new() { Key = "cli-per-widget-weekly", Label = "Widget model family · Weekly", UsedPercent = 92.75, WindowMinutes = 10080 },
+            new() { Key = "seven_day_custom", Label = "Custom model family · Weekly", UsedPercent = 81.24, WindowMinutes = 10080 },
+        ]);
+        foreach (var key in new[] { "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly" })
+            legacy.Windows.Add(new() { Key = "cli-" + key, Label = key, UsedPercent = 63 });
+        legacy.Windows.AddRange([
+            new() { Key = "cli-legacy-first", Label = "Legacy Jade · Weekly", UsedPercent = 72 },
+            new() { Key = "cli-legacy-second", Label = "Legacy Ruby · Weekly", UsedPercent = 82 },
+            new() { Key = "cli-per-widget-weekly", Label = "Legacy Widgets · Weekly", UsedPercent = 98 },
+        ]);
+        sample.Accounts.Reverse();
+        return sample;
+    }
+
     private static void AntigravityServiceChecks(CheckReport report)
     {
         const string cli = "In T3 (Antigravity CLI)";
@@ -1145,6 +1171,40 @@ public static partial class Checks
                     .SequenceEqual(new double?[] { 21, 32, 43, 54 })
                 && agyMeters.Where(meter => meter.Key.StartsWith("agy-weekly|", StringComparison.Ordinal)).Select(meter => meter.Target)
                     .SequenceEqual(new double?[] { 32 });
+
+            const string extraKey = "gemini-argon-wtu-weekly";
+            var extraFixture = AgyExtraPoolsFixture();
+            var markedExtra = extraFixture.Accounts.First(account => account.QuotaMethod == "agy-usage");
+            var unmarkedExtra = extraFixture.Accounts.First(account => account.QuotaMethod is null);
+            var markedColumns = MainWindow.Columns("antigravity", [markedExtra]);
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { markedExtra } });
+            var extraMeter = Walk(window.ContentPanel).OfType<Meter>()
+                .FirstOrDefault(meter => meter.Key == markedExtra.Id + "|" + extraKey);
+            var unmarkedColumns = MainWindow.Columns("antigravity", [unmarkedExtra]);
+            report.Checks["antigravity_agy_extra_pool_columns_follow_snapshot"] =
+                markedColumns.Select(column => column.Key).SequenceEqual(keys.Append(extraKey))
+                && markedColumns.Last().Caption == "Gemini 4 Argon · Weekly"
+                && unmarkedColumns.Select(column => column.Key).SequenceEqual(cliKeys);
+            report.Checks["antigravity_agy_extra_pool_unknown_reading_stays_unavailable"] =
+                extraMeter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable", ResetShown: "" };
+
+            var mixedExtras = MixedAgyExtraPoolsFixture();
+            var legacyWithExtras = mixedExtras.Accounts[0];
+            var markedWithExtras = mixedExtras.Accounts[1];
+            window.ApplyDashboardSample(mixedExtras);
+            var mixedColumns = MainWindow.Columns("antigravity", mixedExtras.Accounts.ToArray());
+            var mixedMeters = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToArray();
+            report.Checks["antigravity_mixed_legacy_row_keeps_its_own_cli_columns_and_cap"] =
+                mixedColumns.Select(column => column.Key).SequenceEqual(keys.Concat(
+                    new[] { extraKey, "cli-per-widget-weekly", "seven_day_custom", "cli-legacy-first" }))
+                && mixedMeters.Where(meter => meter.Key.StartsWith(legacyWithExtras.Id + "|", StringComparison.Ordinal))
+                    .Select(meter => meter.Key).SequenceEqual(keys.Concat(new[] { "cli-legacy-first" }).Select(key => legacyWithExtras.Id + "|" + key))
+                && MainWindow.Columns("antigravity", [legacyWithExtras]).Select(column => column.Key)
+                    .SequenceEqual(cliKeys.Append("cli-legacy-first"));
+            report.Checks["antigravity_mixed_marked_caption_and_reading_win_over_legacy_sample"] =
+                mixedColumns.FirstOrDefault(column => column.Key == "cli-per-widget-weekly")?.Caption == "Widget model family · Weekly"
+                && mixedMeters.SingleOrDefault(meter => meter.Key == markedWithExtras.Id + "|cli-per-widget-weekly") is { Target: 92.75 }
+                && mixedMeters.SingleOrDefault(meter => meter.Key == markedWithExtras.Id + "|" + extraKey) is { Target: null, DrawnUnavailable: true };
 
             var failedAgy = new DashboardAccount { Id = "agy-failed", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
             window.ApplyDashboardSample(new AccountDashboard { Accounts = { failedAgy } });

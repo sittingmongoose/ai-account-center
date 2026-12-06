@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -22,7 +23,20 @@ namespace CCSBar;
 
 public partial class MainWindow : Window
 {
-    internal sealed record Column(string Key, string Caption, Func<DashboardAccount, QuotaWindow?> Pick);
+    internal sealed record Column(string Key, string Caption, Func<DashboardAccount, QuotaWindow?> Pick, bool LegacyEligible = true);
+
+    private sealed class QuotaScroll : ScrollViewer
+    {
+        protected override void OnMouseWheel(MouseWheelEventArgs args)
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0 || ScrollableWidth <= 0) return;
+            ScrollToHorizontalOffset(HorizontalOffset - args.Delta);
+            args.Handled = true;
+        }
+    }
+
+    private QuotaScroll? antigravityScroll;
+    private double antigravityOffset;
 
     private const string AntigravityCliLabel = "In T3 (Antigravity CLI)";
     private static readonly (string Key, string Caption)[] AntigravityKeys =
@@ -424,6 +438,8 @@ public partial class MainWindow : Window
         renderPasses++;
         pendingResets = PendingResets(dashboard);
         var offset = ContentScroll.VerticalOffset;
+        antigravityOffset = antigravityScroll?.HorizontalOffset ?? 0;
+        antigravityScroll = null;
         var entrance = EntranceInProgress();
         foreach (var meter in meters.Values) Ui.Detach(meter);
         ContentPanel.Children.Clear();
@@ -447,7 +463,14 @@ public partial class MainWindow : Window
         if (entrance is not null) ContinueEntrance(entrance);
         RenderFooter();
         if (busy || staleSample) DisableMutations();
-        Dispatcher.BeginInvoke(new Action(() => { ContentScroll.ScrollToVerticalOffset(offset); UpdateFade(); }), DispatcherPriority.Loaded);
+        var quotaScroll = antigravityScroll;
+        var quotaOffset = antigravityOffset;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            ContentScroll.ScrollToVerticalOffset(offset);
+            quotaScroll?.ScrollToHorizontalOffset(quotaOffset);
+            UpdateFade();
+        }), DispatcherPriority.Loaded);
     }
 
     private List<(string Uid, double Opacity, double Y)>? EntranceInProgress()
@@ -547,25 +570,42 @@ public partial class MainWindow : Window
         }
         if (provider == "codex")
             return new() { new("5h", "5-hour", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "five_hour")), new("week", "Weekly", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "seven_day")) };
-        var windows = accounts.SelectMany(Meters).DistinctBy(window => window.Key).ToArray();
-        var keys = windows.Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
-        bool agy = accounts.Any(account => account.UsesAgyQuota);
+        var legacy = accounts.Where(account => !account.UsesAgyQuota).ToArray();
+        var legacyColumns = AntigravityColumns(legacy, false, new HashSet<string>(StringComparer.Ordinal));
+        return accounts.Any(account => account.UsesAgyQuota)
+            ? AntigravityColumns(accounts, true, legacyColumns.Select(column => column.Key).ToHashSet(StringComparer.Ordinal))
+            : legacyColumns;
+    }
+
+    private static List<Column> AntigravityColumns(DashboardAccount[] accounts, bool agy, HashSet<string> legacyKeys)
+    {
+        var marked = accounts.Where(account => account.UsesAgyQuota).SelectMany(Meters).ToArray();
+        var legacy = accounts.Where(account => !account.UsesAgyQuota).SelectMany(Meters).ToArray();
+        var keys = marked.Concat(legacy).Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
         bool noCli = keys.Count == 0 && accounts.Any(account => account.Status != "needs_sign_in");
         bool hasLegacy = AntigravityKeys.Any(item => keys.Contains(item.Key));
         bool failedWithoutMeters = keys.Count == 0 && accounts.Any(account => account.Status is "error" or "unavailable");
         var canonical = agy ? AgyQuotaKeys.Where(item => failedWithoutMeters || hasLegacy || keys.Contains(item.Key))
             : AntigravityKeys.Where(_ => noCli || hasLegacy);
-        var result = canonical
-            .Select(item => new Column(item.Key, item.Caption, a => AntigravityWindow(a, item.Key))).ToList();
-        foreach (var sample in windows)
+        var columns = canonical
+            .Select(item => new Column(item.Key, item.Caption, account => AntigravityWindow(account, item.Key))).ToList();
+        var included = columns.Select(column => column.Key).ToHashSet(StringComparer.Ordinal);
+        if (agy) included.UnionWith(columns.Select(column => "cli-" + column.Key));
+        foreach (var (windows, usesAgy) in new[] { (marked, true), (legacy, false) })
         {
-            if (result.Count >= 5) break;
-            if (result.Any(column => column.Key == sample.Key
-                || (agy && Formatting.IsAgyQuotaKey(column.Key) && "cli-" + column.Key == sample.Key))) continue;
-            var caption = sample.Label.Replace(" · " + AntigravityCliLabel, "", StringComparison.Ordinal);
-            result.Add(new Column(sample.Key, caption, a => Meters(a).FirstOrDefault(w => w.Key == sample.Key)));
+            foreach (var sample in windows)
+            {
+                if (!agy && columns.Count >= 5) break;
+                if (agy && !usesAgy && !legacyKeys.Contains(sample.Key)) continue;
+                if (!included.Add(sample.Key)) continue;
+                var caption = usesAgy
+                    ? (string.IsNullOrEmpty(sample.Label) ? "Usage" : sample.Label)
+                    : sample.Label.Replace(" · " + AntigravityCliLabel, "", StringComparison.Ordinal);
+                columns.Add(new Column(sample.Key, caption, account => Meters(account).FirstOrDefault(w => w.Key == sample.Key),
+                    LegacyEligible: !agy || legacyKeys.Contains(sample.Key)));
+            }
         }
-        return result;
+        return columns;
     }
 
     private static QuotaWindow? AntigravityWindow(DashboardAccount account, string key)
@@ -584,16 +624,42 @@ public partial class MainWindow : Window
         double acts = provider == "claude" ? 62 : 0;
         var stack = new StackPanel();
         var separate = provider == "antigravity" && columns.Count > 0;
+        var overflow = separate && accounts.Any(account => account.UsesAgyQuota)
+            && columns.Any(column => !Formatting.IsAgyQuotaKey(column.Key));
+        var widths = overflow ? columns.Select(column =>
+        {
+            var caption = Ui.Text(column.Caption, 11, "Ink3", FontWeights.Medium);
+            caption.FontFamily = FontFamily;
+            return Math.Max(112, Math.Ceiling(Ui.TextWidth(caption, VisualTreeHelper.GetDpi(this).PixelsPerDip)) + 4);
+        }).ToArray() : null;
         stack.Children.Add(SectionHeader(provider, accounts, columns, acts, separateCaptions: separate));
-        if (separate) stack.Children.Add(CaptionRow(columns, acts));
         var rows = new StackPanel();
+        var layout = stack;
+        QuotaScroll? scroll = null;
+        if (overflow)
+        {
+            layout = new StackPanel();
+            scroll = new QuotaScroll
+            {
+                Uid = "antigravity-quota-scroll", Content = layout,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                PanningMode = PanningMode.HorizontalOnly,
+            };
+            System.Windows.Automation.AutomationProperties.SetName(scroll, "Antigravity quota columns");
+            scroll.Resources[typeof(ScrollBar)] = new Style(typeof(ScrollBar));
+            antigravityScroll = scroll;
+            stack.Children.Add(scroll);
+        }
+        if (separate) layout.Children.Add(CaptionRow(columns, acts, widths));
         for (int i = 0; i < accounts.Length; i++)
         {
             var account = accounts[i];
-            rows.Children.Add(AccountRow(provider, account, columns, acts, separator: i > 0));
-            if (expanded.Contains(account.Id)) rows.Children.Add(DetailsHost(AccountDetails(provider, account), open: true));
+            rows.Children.Add(AccountRow(provider, account, columns, acts, separator: i > 0, widths));
+            if (expanded.Contains(account.Id))
+                rows.Children.Add(DetailsHost(AccountDetails(provider, account), open: true, scroll));
         }
-        stack.Children.Add(rows);
+        layout.Children.Add(rows);
         var card = Card(stack); card.Uid = "section:" + provider; card.Padding = new Thickness(0, 0, 0, 2);
         return card;
     }
@@ -637,16 +703,17 @@ public partial class MainWindow : Window
         return grid;
     }
 
-    private static FrameworkElement CaptionRow(List<Column> columns, double acts)
+    private static FrameworkElement CaptionRow(List<Column> columns, double acts, double[]? widths)
     {
-        var grid = Ui.SectionGrid(columns.Count, acts);
+        var grid = Ui.SectionGrid(columns.Count, acts, meterWidths: widths);
         grid.Margin = new Thickness(12, 6, 10, 0);
         for (int i = 0; i < columns.Count; i++)
         {
             var last = i == columns.Count - 1;
-            var caption = Ui.Text(columns[i].Caption, 11, "Ink3", FontWeights.Medium, trim: !last);
+            var caption = Ui.Text(columns[i].Caption, 11, "Ink3", FontWeights.Medium, trim: widths is null && !last);
+            caption.Uid = "agy-caption:" + columns[i].Key;
             Grid.SetColumn(caption, Ui.MeterColumn(i));
-            Grid.SetColumnSpan(caption, last ? 3 : 2);
+            Grid.SetColumnSpan(caption, widths is null ? (last ? 3 : 2) : 1);
             grid.Children.Add(caption);
         }
         return grid;
@@ -654,9 +721,9 @@ public partial class MainWindow : Window
 
     private static string ShortName(DashboardAccount account) => (account.Email ?? account.Label).Split('@')[0];
 
-    private FrameworkElement AccountRow(string provider, DashboardAccount account, List<Column> columns, double acts, bool separator)
+    private FrameworkElement AccountRow(string provider, DashboardAccount account, List<Column> columns, double acts, bool separator, double[]? widths)
     {
-        var grid = Ui.SectionGrid(columns.Count, acts);
+        var grid = Ui.SectionGrid(columns.Count, acts, meterWidths: widths);
         grid.Margin = new Thickness(12, 6, 10, 6); grid.MinHeight = 33;
         var mark = Ui.Mark(provider, 20); grid.Children.Add(mark);
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -728,6 +795,7 @@ public partial class MainWindow : Window
                 _ => null,
             };
         }
+        if (provider == "antigravity" && !account.UsesAgyQuota && !column.LegacyEligible) return null;
         var window = column.Pick(account);
         if (window is null)
         {
@@ -1084,6 +1152,7 @@ public partial class MainWindow : Window
         }
         if (!expanded.Contains(id) || dashboard is null) return;
         FrameworkElement body;
+        QuotaScroll? scroll = null;
         if (id.StartsWith("prov:", StringComparison.Ordinal))
         {
             var rest = id[5..];
@@ -1103,8 +1172,9 @@ public partial class MainWindow : Window
             var account = dashboard.ShownAccounts.FirstOrDefault(candidate => candidate.Id == id);
             if (account is null) return;
             body = AccountDetails(account.Provider, account);
+            if (account.Provider == "antigravity") scroll = antigravityScroll;
         }
-        stack.Children.Insert(index + 1, DetailsHost(body, open: false));
+        stack.Children.Insert(index + 1, DetailsHost(body, open: false, scroll));
         if (busy || staleSample) DisableMutations();
     }
 
@@ -1119,10 +1189,19 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private FrameworkElement DetailsHost(FrameworkElement body, bool open)
+    private FrameworkElement DetailsHost(FrameworkElement body, bool open, QuotaScroll? scroll = null)
     {
         var inner = new Border { Padding = new Thickness(46, 10, 14, 14), Child = body, RenderTransform = new TranslateTransform() };
         var host = new Border { Child = inner, ClipToBounds = true, Uid = "details" };
+        if (scroll is not null)
+        {
+            host.HorizontalAlignment = HorizontalAlignment.Left;
+            host.SetBinding(WidthProperty, new Binding(nameof(ScrollViewer.ViewportWidth)) { Source = scroll });
+            var anchored = new TranslateTransform();
+            BindingOperations.SetBinding(anchored, TranslateTransform.XProperty,
+                new Binding(nameof(ScrollViewer.HorizontalOffset)) { Source = scroll });
+            host.RenderTransform = anchored;
+        }
         if (open || !Motion.Enabled) return host;
         host.Height = 0; inner.Opacity = 0;
         host.Loaded += (_, _) =>

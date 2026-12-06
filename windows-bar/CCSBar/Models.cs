@@ -348,8 +348,12 @@ public static class Formatting
 
     public static QuotaWindow[] VisibleWindows(DashboardAccount account) => account.Windows.Where(window =>
     {
-        if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal)
-            && !(account.UsesAgyQuota && IsAgyQuotaKey(window.Key))) return false;
+        if (account.Provider == "antigravity" && window.Key == "google-ai-credits") return false;
+        if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal))
+        {
+            bool antigravityPool = window.Key != "session_reset_allowance" && window.Kind is not ("balance" or "extra_usage" or "spend");
+            if (!(account.UsesAgyQuota && (IsAgyQuotaKey(window.Key) || antigravityPool))) return false;
+        }
         var key = Normalize(window.Key); var label = Normalize(window.Label);
         if (account.Provider == "claude" && IsFable(window) && window.DisplayPercent is null) return false;
         if (account.Provider == "codex")

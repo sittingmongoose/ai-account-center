@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-06T12:00:00.000Z",
+  "accounts": [
+    {
+      "id": "antigravity:agy-extra-marked",
+      "provider": "antigravity",
+      "providerLabel": "Antigravity",
+      "label": "Agy extra marked",
+      "email": "agy-extra-marked@example.com",
+      "platform": "ubuntu",
+      "source": "Fixture",
+      "quotaMethod": "agy-usage",
+      "status": "ok",
+      "windows": [
+        {
+          "key": "gemini-5h",
+          "label": "Gemini Models · 5-hour",
+          "kind": "rate_limit",
+          "usedPercent": 21,
+          "remainingPercent": 79,
+          "windowMinutes": 300
+        },
+        {
+          "key": "gemini-weekly",
+          "label": "Gemini Models · Weekly",
+          "kind": "rate_limit",
+          "usedPercent": 32,
+          "remainingPercent": 68,
+          "windowMinutes": 10080
+        },
+        {
+          "key": "3p-5h",
+          "label": "Claude and GPT models · 5-hour",
+          "kind": "rate_limit",
+          "usedPercent": 43,
+          "remainingPercent": 57,
+          "windowMinutes": 300
+        },
+        {
+          "key": "3p-weekly",
+          "label": "Claude and GPT models · Weekly",
+          "kind": "rate_limit",
+          "usedPercent": 54,
+          "remainingPercent": 46,
+          "windowMinutes": 10080
+        },
+        {
+          "key": "gemini-argon-wtu-weekly",
+          "label": "Gemini 4 Argon · Weekly",
+          "kind": "rate_limit",
+          "windowMinutes": 10080
+        }
+      ],
+      "capabilities": {
+        "claudePlatforms": []
+      }
+    },
+    {
+      "id": "antigravity:agy-extra-unmarked",
+      "provider": "antigravity",
+      "providerLabel": "Antigravity",
+      "label": "Agy extra unmarked",
+      "email": "agy-extra-unmarked@example.com",
+      "platform": "ubuntu",
+      "source": "Fixture",
+      "status": "ok",
+      "windows": [
+        {
+          "key": "gemini-5h",
+          "label": "Gemini Models · 5-hour",
+          "kind": "rate_limit",
+          "usedPercent": 21,
+          "remainingPercent": 79,
+          "windowMinutes": 300
+        },
+        {
+          "key": "gemini-weekly",
+          "label": "Gemini Models · Weekly",
+          "kind": "rate_limit",
+          "usedPercent": 32,
+          "remainingPercent": 68,
+          "windowMinutes": 10080
+        },
+        {
+          "key": "3p-5h",
+          "label": "Claude and GPT models · 5-hour",
+          "kind": "rate_limit",
+          "usedPercent": 43,
+          "remainingPercent": 57,
+          "windowMinutes": 300
+        },
+        {
+          "key": "3p-weekly",
+          "label": "Claude and GPT models · Weekly",
+          "kind": "rate_limit",
+          "usedPercent": 54,
+          "remainingPercent": 46,
+          "windowMinutes": 10080
+        },
+        {
+          "key": "gemini-argon-wtu-weekly",
+          "label": "Gemini 4 Argon · Weekly",
+          "kind": "rate_limit",
+          "windowMinutes": 10080
+        }
+      ],
+      "capabilities": {
+        "claudePlatforms": []
+      }
+    }
+  ]
+}
