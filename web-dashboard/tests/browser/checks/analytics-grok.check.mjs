@@ -59,6 +59,27 @@ function withRefusedGrok(view) {
 	return view;
 }
 
+function withGrokStates(view) {
+	const sources = view.activity.sources.filter((row) => row.tool !== 'grok');
+	const read = new Date(Date.now() - 40 * 60_000).toISOString();
+	sources.push({ tool: 'grok', host: 'ubuntu', state: 'scanning', detail: 'reading 3 folders', lastScanAt: read, rowCount: 3 });
+	sources.push({ tool: 'grok', host: 'mac', state: 'stale', detail: 'the last scan is old', lastScanAt: read, rowCount: 5 });
+	sources.push({ tool: 'grok', host: 'windows', state: 'scan_failed', detail: 'the scanner stopped', lastScanAt: null, rowCount: 0 });
+	sources.push({ tool: 'grok', host: 'nas1', state: 'not_installed', detail: null, lastScanAt: null, rowCount: 0 });
+	sources.push({ tool: 'grok', host: 'alexis', state: 'unavailable', detail: 'the computer is offline', lastScanAt: read, rowCount: 2 });
+	view.activity.sources = sources;
+	return view;
+}
+
+const grokCells = (t) => t.page.evaluate(() => {
+	const tool = [...document.querySelectorAll('.inc-tool')].find((el) => el.textContent.trim() === 'Grok Build');
+	const out = [];
+	for (let el = tool?.nextElementSibling; el && el.classList.contains('inc-cell'); el = el.nextElementSibling) {
+		out.push({ host: el.querySelector('.inc-host')?.textContent.trim() || '', text: el.textContent.trim(), tip: el.getAttribute('data-tip') || '' });
+	}
+	return out;
+});
+
 async function open(t, theme, shape = withSwitchedComputer) {
 	await t.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
 	await t.page.addInitScript((value) => { try { localStorage.setItem('aac-theme', value); } catch {} }, theme);
@@ -150,6 +171,38 @@ export const tests = {
 			const detail = await t.page.evaluate(() => document.querySelector('.inc-detail')?.textContent.trim() ?? null);
 			if (host in allowed) await t.equal(`${cell.host}: the exact press text`, detail, allowed[host]);
 			else await t.check(`${cell.host}: no sentence on press`, !words.test(detail), detail);
+		}
+	},
+
+	async 'analytics: every Grok Build cell state shows its label and only its last full read'(t) {
+		await open(t, 'light', (view) => withGrokStates(withSwitchedComputer(view)));
+		await t.page.click('[data-probe="included-usage"]');
+		await t.until('the Included usage grid is open', () => document.querySelectorAll('.inc-tool').length > 0, null, { timeout: 10000, hard: true });
+		const cells = await grokCells(t);
+		const byHost = (host) => cells.find((cell) => cell.host.toLowerCase() === host);
+		const lastRead = (byHost('mac')?.tip.match(/^Last full read \S.*$/) || [''])[0];
+		await t.check('the stale cell names its last full read', lastRead.length > 'Last full read '.length, byHost('mac')?.tip || '');
+		const expected = {
+			ubuntu: [/Scanning/, lastRead],
+			mac: [/Stale/, lastRead],
+			windows: [/Scan failed/, ''],
+			nas1: [/Not installed/, ''],
+			alexis: [/Unavailable/, lastRead],
+		};
+		for (const [host, [label, tip]] of Object.entries(expected)) {
+			const cell = byHost(host);
+			await t.check(`${host}: keeps its state label`, !!cell && label.test(cell.text), JSON.stringify(cell));
+			await t.equal(`${host}: the exact hover text`, cell?.tip ?? null, tip);
+			const index = cells.indexOf(cell);
+			await t.page.evaluate((at) => {
+				const tool = [...document.querySelectorAll('.inc-tool')].find((el) => el.textContent.trim() === 'Grok Build');
+				let el = tool?.nextElementSibling;
+				for (let i = 0; i < at && el; i++) el = el.nextElementSibling;
+				el?.click();
+			}, index);
+			await t.until(`${host}: the pressed cell's detail is shown`, (want) => document.querySelector('.inc-detail')?.textContent.trim() === want, tip, { timeout: 5000 });
+			const detail = await t.page.evaluate(() => document.querySelector('.inc-detail')?.textContent.trim() ?? null);
+			await t.equal(`${host}: the exact press text`, detail, tip);
 		}
 	},
 

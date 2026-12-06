@@ -922,3 +922,84 @@ fn a_grok_build_source_an_older_scanner_refused_shows_its_state_with_no_sentence
         .expect("recorded Grok Build row");
     assert_eq!(grok, page_row, "the page fixture is this composer's answer");
 }
+
+#[test]
+fn every_grok_build_state_shows_its_label_and_only_its_last_full_read() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|v| v.as_str().expect("a probe word").to_owned())
+        .collect();
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let read_at = "2026-12-03T12:16:56.535Z";
+    let payload = serde_json::json!({
+        "activity": {
+            "sources": [
+                {"host": "ubuntu", "tool": "grok", "state": "scanning",
+                    "detail": "reading 3 folders", "lastScanAt": read_at, "rowCount": 3},
+                {"host": "mac", "tool": "grok", "state": "stale",
+                    "detail": "the last scan is old", "lastScanAt": read_at, "rowCount": 5},
+                {"host": "windows", "tool": "grok", "state": "scan_failed",
+                    "detail": "the scanner stopped", "lastScanAt": null, "rowCount": 0},
+                {"host": "nas1", "tool": "grok", "state": "not_installed",
+                    "detail": null, "lastScanAt": null, "rowCount": 0},
+                {"host": "alexis", "tool": "grok", "state": "unavailable",
+                    "detail": "the computer is offline", "lastScanAt": read_at, "rowCount": 2},
+                {"host": "odroid", "tool": "grok", "state": "scan_failed",
+                    "detail": "the scanner stopped", "lastScanAt": read_at, "rowCount": 1},
+            ],
+            "history": {"sources": [
+                {"host": "odroid", "tool": "grok", "skippedReads": 1,
+                    "skippedBeforeAt": "2026-12-03T12:00:00.000Z", "lastReadAt": null},
+            ]},
+            "discovery": {"hosts": {}, "sources": []},
+        }
+    });
+    let included = analytics_usage_included::included_view(&payload, facts.now, &facts.zone, style)
+        .expect("included");
+    let grok = included["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["tool"] == "Grok Build")
+        .expect("Grok Build row");
+    let timed = "Last full read Dec 3, 7:16 AM";
+    for (id, label, tip) in [
+        ("ubuntu", "Scanning\u{2026}", timed),
+        ("mac", "Stale", timed),
+        ("windows", "Scan failed", ""),
+        ("nas1", "Not installed", ""),
+        ("alexis", "Unavailable", timed),
+        ("odroid", "Scan failed", timed),
+    ] {
+        let cell = grok["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .find(|cell| cell["id"] == id)
+            .unwrap_or_else(|| panic!("the {id} cell: {grok}"));
+        assert_eq!(cell["text"], label, "{id}: {cell}");
+        assert_eq!(
+            cell["tip"], tip,
+            "{id}: only the state and its last full read: {cell}"
+        );
+    }
+    let recorded: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web-dashboard/leptos/fixtures/analytics-included-grok-states.json"),
+        )
+        .expect("the page's recorded Grok Build states row"),
+    )
+    .expect("fixture parses");
+    let page_row = recorded["usage"]["included"]["rows"]
+        .as_array()
+        .expect("recorded rows")
+        .iter()
+        .find(|row| row["tool"] == "Grok Build")
+        .expect("recorded Grok Build row");
+    assert_eq!(grok, page_row, "the page fixture is this composer's answer");
+}

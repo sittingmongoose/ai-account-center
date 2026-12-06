@@ -4080,51 +4080,6 @@ mod tests {
     }
 
     #[test]
-    fn a_grok_build_session_over_the_hourly_row_limit_keeps_its_saved_usage_and_reads_partial() {
-        let dir = tempfile::tempdir().expect("fixture home");
-        let engine = grok_store(dir.path());
-        let now = aac_store::engine::now_ms() as i64 - 60_000;
-        let first = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
-        let id = "78eef469-7f05-41ae-a0c8-8289db557342";
-        let hours = |models: usize| -> Vec<Value> {
-            (0..160)
-                .map(|hour| {
-                    let mut row =
-                        grok_turn(&format!("t-{hour:03}"), first - hour * 3_600_000, 0, 0, 0);
-                    let mut usage = serde_json::Map::new();
-                    for model in 0..models {
-                        usage.insert(
-                            format!("grok-m{model:03}"),
-                            json!({"inputTokens": 1, "outputTokens": 0, "cachedReadTokens": 0,
-                                "cacheCreationTokens": 0, "reasoningTokens": 0, "totalTokens": 1}),
-                        );
-                    }
-                    row["modelUsage"] = Value::Object(usage);
-                    row["inputTokens"] = json!(models);
-                    row["totalTokens"] = json!(models);
-                    row
-                })
-                .collect()
-        };
-        grok_session(dir.path(), id, hours(1));
-        let warm = grok_scan_pass(&engine, dir.path(), now);
-        assert_eq!(grok_input(&warm), 160);
-        let rescan = grok_scan_pass(&engine, dir.path(), now + 30_000);
-        assert_eq!(grok_input(&rescan), 160);
-        assert_eq!(grok_source(&rescan)["state"], "ok");
-        grok_session(dir.path(), id, hours(313));
-        for step in 1..3 {
-            let activity = grok_scan_pass(&engine, dir.path(), now + step * 60_000);
-            assert_eq!(
-                grok_input(&activity),
-                160,
-                "the saved usage is kept, pass {step}"
-            );
-            assert_ne!(grok_source(&activity)["state"], "ok", "pass {step}");
-        }
-    }
-
-    #[test]
     fn grok_build_turn_and_model_totals_that_disagree_keep_the_measured_part_and_read_partial() {
         let dir = tempfile::tempdir().expect("fixture home");
         let engine = grok_store(dir.path());
@@ -4161,6 +4116,187 @@ mod tests {
             .into_iter()
             .map(|(_, _, message)| message.i)
             .collect()
+    }
+
+    #[test]
+    fn a_grok_build_fork_mark_with_a_zero_byte_never_counts_a_copied_turn_twice() {
+        for (case, mark) in [
+            ("trailing", format!("{GROK_PARENT}\0")),
+            ("leading", format!("\0{GROK_PARENT}")),
+            (
+                "inside",
+                format!("{}\0{}", &GROK_PARENT[..8], &GROK_PARENT[8..]),
+            ),
+            ("before the newline", format!("{GROK_PARENT}\0\n")),
+        ] {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let now = aac_store::engine::now_ms() as i64 - 60_000;
+            let at = now - 2 * 3_600_000;
+            let shared = grok_turn("t-1", at, 100, 0, 0);
+            grok_session(dir.path(), GROK_PARENT, vec![shared.clone()]);
+            let fork = grok_session(
+                dir.path(),
+                GROK_FORK,
+                vec![shared, grok_turn("t-2", now - 3_600_000, 40, 0, 0)],
+            );
+            let path = fork.join("grok-fork");
+            std::fs::write(&path, GROK_PARENT).expect("fork mark");
+            let (clean, _) = grok_reopened_pass(dir.path(), now, None);
+            assert_eq!(grok_input(&clean), 140, "{case}");
+            std::fs::write(&path, &mark).expect("a mark with a zero byte");
+            for step in 1..3 {
+                let (next, _) = grok_reopened_pass(dir.path(), now + step * 60_000, None);
+                assert_eq!(
+                    grok_input(&next),
+                    140,
+                    "{case}: the copied turn keeps one owner, pass {step}"
+                );
+                assert_ne!(grok_source(&next)["state"], "ok", "{case}, pass {step}");
+            }
+            std::fs::write(&path, GROK_PARENT).expect("the mark again");
+            let (mended, _) = grok_reopened_pass(dir.path(), now + 180_000, None);
+            assert_eq!(grok_input(&mended), 140, "{case}");
+            assert_eq!(grok_source(&mended)["state"], "ok", "{case}");
+        }
+    }
+
+    fn grok_model_hours(prefix: &str, first: i64, models: std::ops::Range<usize>) -> Vec<Value> {
+        (0..160)
+            .map(|hour| {
+                let mut row = grok_turn(
+                    &format!("{prefix}-{hour:03}"),
+                    first - hour * 3_600_000,
+                    0,
+                    0,
+                    0,
+                );
+                let mut usage = serde_json::Map::new();
+                for model in models.clone() {
+                    usage.insert(
+                        format!("grok-m{model:03}"),
+                        json!({"inputTokens": 1, "outputTokens": 0, "cachedReadTokens": 0,
+                            "cacheCreationTokens": 0, "reasoningTokens": 0, "totalTokens": 1}),
+                    );
+                }
+                row["modelUsage"] = Value::Object(usage);
+                row["inputTokens"] = json!(models.len());
+                row["totalTokens"] = json!(models.len());
+                row
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_grok_build_fork_group_over_the_hourly_row_limit_lands_whole_across_passes() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let first = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        grok_session(
+            dir.path(),
+            GROK_PARENT,
+            grok_model_hours("p", first, 0..157),
+        );
+        let fork = grok_session(
+            dir.path(),
+            GROK_FORK,
+            grok_model_hours("f", first, 157..314),
+        );
+        std::fs::write(fork.join("grok-fork"), GROK_PARENT).expect("fork mark");
+        let whole = 2 * 160 * 157;
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            assert!(passes <= 8, "the group lands within 8 passes");
+            let (activity, stored) = grok_reopened_pass(dir.path(), now + passes * 60_000, None);
+            let input = grok_input(&activity);
+            assert!(
+                input <= whole,
+                "nothing is counted twice, pass {passes}: {input}"
+            );
+            if grok_source(&activity)["state"] == "ok" {
+                assert_eq!(input, whole, "pass {passes}");
+                assert_eq!(stored, whole as usize, "pass {passes}");
+                break;
+            }
+        }
+        assert!(passes > 1, "the group needs more than one reply");
+        let (again, _) = grok_reopened_pass(dir.path(), now + 600_000, None);
+        assert_eq!(grok_input(&again), whole);
+        assert_eq!(grok_source(&again)["state"], "ok");
+    }
+
+    #[test]
+    fn a_grok_build_session_over_the_hourly_row_limit_lands_whole_across_passes() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let first = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        grok_session(
+            dir.path(),
+            GROK_PARENT,
+            grok_model_hours("t", first, 0..313),
+        );
+        let whole = 160 * 313;
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            assert!(passes <= 8, "the session lands within 8 passes");
+            let (activity, _) = grok_reopened_pass(dir.path(), now + passes * 60_000, None);
+            let input = grok_input(&activity);
+            assert!(input <= whole, "pass {passes}: {input}");
+            if grok_source(&activity)["state"] == "ok" {
+                assert_eq!(input, whole, "pass {passes}");
+                break;
+            }
+        }
+        assert!(passes > 1, "the session needs more than one reply");
+    }
+
+    #[test]
+    fn a_grok_build_fork_of_a_gone_parent_read_in_message_pages_lands_its_usage_once() {
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        for cap in (1_150..=2_500).step_by(150) {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let fork = grok_session(
+                dir.path(),
+                GROK_FORK,
+                (0..12)
+                    .map(|index| grok_turn(&format!("t-{index:02}"), at + index, 2, 0, 0))
+                    .collect(),
+            );
+            std::fs::write(fork.join("grok-fork"), GROK_PARENT).expect("fork mark");
+            let mut passes = 0;
+            loop {
+                passes += 1;
+                assert!(
+                    passes <= 40,
+                    "cap {cap}: the pages converge within 40 passes"
+                );
+                let (activity, stored) =
+                    grok_reopened_pass(dir.path(), now + passes * 60_000, Some(cap));
+                let input = grok_input(&activity);
+                assert!(
+                    input == 0 || input == 24,
+                    "cap {cap}, pass {passes}: the usage lands once: {input}"
+                );
+                assert_ne!(
+                    grok_source(&activity)["state"],
+                    "no_usage",
+                    "cap {cap}, pass {passes}: the fork's usage is never read as none"
+                );
+                if stored == 12 && grok_source(&activity)["state"] == "ok" {
+                    assert_eq!(
+                        input, 24,
+                        "cap {cap}, pass {passes}: every message is in and the read is complete"
+                    );
+                    break;
+                }
+            }
+            let (reopened, stored) = grok_reopened_pass(dir.path(), now + 3_000_000, None);
+            assert_eq!(grok_input(&reopened), 24, "cap {cap}: the reopened Store");
+            assert_eq!(stored, 12, "cap {cap}");
+            assert_eq!(grok_source(&reopened)["state"], "ok", "cap {cap}");
+        }
     }
 
     #[test]
@@ -4290,6 +4426,163 @@ mod tests {
             let source = grok_source(&next);
             assert_ne!(source["state"], "ok", "pass {step}: {source}");
             assert_ne!(source["state"], "no_usage", "pass {step}: {source}");
+        }
+    }
+
+    fn grok_parts(engine: &aac_store::engine::Engine) -> Vec<(String, Value)> {
+        let header = aac_store::analytics_cache::get(engine, "live/scanner2/ubuntu")
+            .expect("header")
+            .expect("a saved checkpoint");
+        let header: Value = serde_json::from_slice(&header).expect("header json");
+        header["parts"]
+            .as_array()
+            .expect("parts")
+            .iter()
+            .filter(|part| part[0] == "grok")
+            .map(|part| {
+                let key = format!(
+                    "live/scanner2/ubuntu/grok/{:02x}",
+                    part[1].as_u64().expect("bucket")
+                );
+                let bytes = aac_store::analytics_cache::get(engine, &key)
+                    .expect("part")
+                    .expect("part bytes");
+                (key, serde_json::from_slice(&bytes).expect("part json"))
+            })
+            .collect()
+    }
+
+    fn fold_without_cost_basis(rows: &Value) -> Value {
+        let mut folded: Vec<(Value, Value)> = Vec::new();
+        for row in rows.as_array().expect("rows") {
+            let mut key = row.clone();
+            for field in ["i", "o", "cr", "cw", "c", "n", "a", "z", "costBasis"] {
+                key.as_object_mut().expect("row").remove(field);
+            }
+            let mut plain = row.clone();
+            plain.as_object_mut().expect("row").remove("costBasis");
+            match folded.iter_mut().find(|(held, _)| *held == key) {
+                Some((_, into)) => {
+                    for field in ["i", "o", "cr", "cw", "n"] {
+                        if let Some(add) = row[field].as_u64() {
+                            into[field] = json!(into[field].as_u64().unwrap_or(0) + add);
+                        }
+                    }
+                    into["c"] =
+                        json!(into["c"].as_f64().unwrap_or(0.0) + row["c"].as_f64().unwrap_or(0.0));
+                }
+                None => folded.push((key, plain)),
+            }
+        }
+        Value::Array(folded.into_iter().map(|(_, row)| row).collect())
+    }
+
+    fn release_78_rewrites_the_grok_parts(engine: &aac_store::engine::Engine) {
+        for (key, mut part) in grok_parts(engine) {
+            part.as_object_mut().expect("part").remove("costBasisKept");
+            part["rows"] = fold_without_cost_basis(&part["rows"]);
+            if part.get("srows").is_some() {
+                part["srows"] = fold_without_cost_basis(&part["srows"]);
+            }
+            aac_store::analytics_cache::put(
+                engine,
+                &key,
+                &serde_json::to_vec(&part).expect("part bytes"),
+            )
+            .expect("rewrite part");
+        }
+    }
+
+    #[test]
+    fn a_grok_build_checkpoint_release_78_folded_is_read_again_with_its_cost_basis() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = now - 2 * 3_600_000;
+        let mut zero = grok_turn("t-zero", at, 7, 0, 0);
+        zero["costUsdTicks"] = json!(0);
+        zero["modelUsage"]["grok-4.6"]["costUsdTicks"] = json!(0);
+        grok_session(
+            dir.path(),
+            GROK_PARENT,
+            vec![grok_turn("t-own", at + 60_000, 5, 0, 0), zero],
+        );
+        let (clean, messages) = grok_reopened_pass(dir.path(), now, None);
+        assert_eq!(grok_input(&clean), 12);
+        let cost = grok_cost(&clean);
+        assert!(cost > 0.0, "the unstamped tokens are priced: {clean}");
+        {
+            let engine = grok_store(dir.path());
+            let parts = grok_parts(&engine);
+            assert!(!parts.is_empty());
+            release_78_rewrites_the_grok_parts(&engine);
+            let folded: Vec<Value> = grok_parts(&engine)
+                .into_iter()
+                .flat_map(|(_, part)| part["rows"].as_array().cloned().unwrap_or_default())
+                .collect();
+            assert!(
+                folded.iter().all(|row| row.get("costBasis").is_none()),
+                "the fixture folds the stamped zero into the unstamped row: {folded:?}"
+            );
+        }
+        for step in 1..3 {
+            let (next, stored) = grok_reopened_pass(dir.path(), now + step * 60_000, None);
+            assert_eq!(grok_input(&next), 12, "pass {step}");
+            assert!(
+                (grok_cost(&next) - cost).abs() < 1e-12,
+                "pass {step}: the stamped zero is not priced again: {} vs {cost}",
+                grok_cost(&next)
+            );
+            assert_eq!(stored, messages, "pass {step}: no message is stored twice");
+            assert_eq!(grok_source(&next)["state"], "ok", "pass {step}");
+            let engine = grok_store(dir.path());
+            assert!(
+                grok_parts(&engine)
+                    .iter()
+                    .all(|(_, part)| part["costBasisKept"] == true
+                        && part["fingerprints"]
+                            .as_object()
+                            .is_some_and(|prints| !prints.is_empty())),
+                "pass {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grok_build_turn_total_without_model_usage_or_counters_keeps_the_saved_usage() {
+        for shape in ["omitted", "empty"] {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let now = aac_store::engine::now_ms() as i64 - 60_000;
+            let at = now - 2 * 3_600_000;
+            grok_session(
+                dir.path(),
+                GROK_PARENT,
+                vec![grok_turn("t-1", at, 100, 0, 0)],
+            );
+            let (clean, _) = grok_reopened_pass(dir.path(), now, None);
+            assert_eq!(grok_input(&clean), 100, "{shape}");
+            let mut hollow = grok_turn("t-1", at, 0, 0, 0);
+            hollow["totalTokens"] = json!(100);
+            match shape {
+                "omitted" => {
+                    hollow.as_object_mut().expect("turn").remove("modelUsage");
+                }
+                _ => hollow["modelUsage"] = json!({}),
+            }
+            grok_session(dir.path(), GROK_PARENT, vec![hollow]);
+            for step in 1..3 {
+                let (next, _) = grok_reopened_pass(dir.path(), now + step * 60_000, None);
+                assert_eq!(
+                    grok_input(&next),
+                    100,
+                    "{shape}: the saved usage is kept, pass {step}"
+                );
+                let source = grok_source(&next);
+                assert_ne!(source["state"], "ok", "{shape}, pass {step}: {source}");
+                assert_ne!(
+                    source["state"], "no_usage",
+                    "{shape}, pass {step}: {source}"
+                );
+            }
         }
     }
 

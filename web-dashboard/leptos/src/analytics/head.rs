@@ -384,6 +384,42 @@ mod tests {
     }
 
     #[test]
+    fn every_grok_build_cell_state_opens_only_its_last_full_read_on_hover_or_press() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/analytics-included-grok-states.json"
+        ))
+        .expect("fixtures/analytics-included-grok-states.json (the composer's recorded Grok Build states)");
+        let view = parse(&text).expect("a version 7 view");
+        let grok = view
+            .usage
+            .included
+            .rows
+            .iter()
+            .find(|row| row.tool == "Grok Build")
+            .expect("the Grok Build row");
+        let timed = "Last full read Dec 3, 7:16 AM";
+        let allowed = [
+            ("ubuntu", "Scanning\u{2026}", timed),
+            ("mac", "Stale", timed),
+            ("windows", "Scan failed", ""),
+            ("nas1", "Not installed", ""),
+            ("alexis", "Unavailable", timed),
+            ("odroid", "Scan failed", timed),
+        ];
+        for (id, label, text) in allowed {
+            let cell = grok
+                .cells
+                .iter()
+                .find(|cell| cell.id == id)
+                .unwrap_or_else(|| panic!("the {id} cell"));
+            assert_eq!(cell.text, label, "{id}: label");
+            assert_eq!(cell.tip, text, "{id}: hover");
+            assert_eq!(shown_detail(Some(cell.tip.as_str())), text, "{id}: press");
+        }
+    }
+
+    #[test]
     fn ninety_days_sits_between_thirty_days_and_month() {
         let ids: Vec<&str> = RANGES.iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, ["24h", "7d", "30d", "90d", "month", "all"]);
