@@ -234,8 +234,9 @@ public enum TrayColumns {
     var columns = canonical.map { (key: $0, label: antigravityLabel($0)) }
     for window in meters where !columns.contains(where: { $0.key == window.key ||
       (agy && agyKeys.contains($0.key) && antigravityCLIPrefix + $0.key == window.key) }) {
-      if columns.count == 5 { break }
-      columns.append((key: window.key, label: shortLabel(provider: "antigravity", window)))
+      if !agy && columns.count == 5 { break }
+      let label = isAntigravityCLI(window.key) ? shortLabel(provider: "antigravity", window) : fullLabel(provider: "antigravity", window)
+      columns.append((key: window.key, label: label))
     }
     return columns
   }
