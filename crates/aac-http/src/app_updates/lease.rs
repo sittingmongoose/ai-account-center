@@ -256,7 +256,7 @@ fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintErro
         return Err(windows_open_error());
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
-    if pid as u32 != std::process::id() && !windows_same_user(process.as_raw_handle())? {
+    if !windows_same_user(process.as_raw_handle())? {
         return Err(FingerprintError::NotWriter);
     }
     let mut created = FILETIME::default();
