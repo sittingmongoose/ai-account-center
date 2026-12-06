@@ -5604,6 +5604,8 @@ HANDSHAKE = json.loads({handshake:?})
 LOG = {log:?}
 VIA = "ssh" if Path(sys.argv[0]).name == "ssh" else "local"
 KNOWN = ["claude", "codex", "omp", "muse", "zcode", "antigravity", "vibe", "devin", "cursor"]
+with open({groups:?}, "a") as groups:
+    groups.write(str(os.getpgrp()) + "\n")
 if Path(sys.argv[0]).name == "ssh":
     if "-G" in sys.argv[1:]:
         sys.exit(0)
@@ -5617,12 +5619,37 @@ if stage == "probe":
     handshake["target"] = target
     print(json.dumps(handshake))
     sys.exit(0)
-with open(LOG, "a") as log:
-    log.write(json.dumps({{"via": VIA}}) + "\n")
-if REAL:
-    os.execv(REAL, [REAL])
-req = json.loads(sys.stdin.buffer.readline())
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+data = b""
+while b"\n" not in data:
+    chunk = os.read(0, 65536)
+    if not chunk:
+        break
+    data += chunk
+req = json.loads(data.split(b"\n", 1)[0])
 kinds = req["args"]["kinds"]
+with open(LOG, "a") as log:
+    log.write(json.dumps({{"kinds": kinds, "via": VIA}}) + "\n")
+if REAL:
+    read_end, write_end = os.pipe()
+    if os.fork() == 0:
+        os.close(read_end)
+        quiet = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(quiet, 1)
+        os.dup2(quiet, 2)
+        try:
+            write_all(write_end, data)
+            while chunk := os.read(0, 65536):
+                write_all(write_end, chunk)
+        except OSError:
+            pass
+        os._exit(0)
+    os.close(write_end)
+    os.dup2(read_end, 0)
+    os.close(read_end)
+    os.execv(REAL, [REAL])
 if any(kind not in KNOWN for kind in kinds):
     failure = {{"cause": "refused", "reason": None, "detail": "invalid scan request", "retry": {{"kind": "never"}}, "at": None}}
     print(json.dumps({{"type": "failure", "protocol": 1, "id": req["id"], "failure": failure}}, separators=(",", ":")), flush=True)
@@ -5641,6 +5668,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 .unwrap_or_default(),
             handshake = handshake.to_string(),
             log = root.join("requests.jsonl").to_string_lossy(),
+            groups = fixture_groups_file(&root).to_string_lossy(),
             remote_target = FIXTURE_MAC_TARGET,
             local_target = fixture_local_target(),
         );
@@ -5740,6 +5768,91 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
     }
 
     #[cfg(unix)]
+    const FIXTURE_CLEANUP: std::time::Duration = std::time::Duration::from_secs(10);
+
+    #[cfg(unix)]
+    fn signal_group(
+        group: &str,
+        signal: &str,
+        deadline: std::time::Instant,
+    ) -> Result<bool, String> {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let mut kill = Command::new("/bin/kill")
+            .args([signal, "--", group])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("start /bin/kill {signal} {group}: {error}"))?;
+        loop {
+            match kill.try_wait() {
+                Ok(Some(status)) => return Ok(status.success()),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) => {
+                    let _ = kill.kill();
+                    let _ = kill.wait();
+                    return Err(format!(
+                        "/bin/kill {signal} {group} ran past the cleanup deadline"
+                    ));
+                }
+                Err(error) => return Err(format!("poll /bin/kill {signal} {group}: {error}")),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn stop_groups(
+        groups: &[String],
+        mut leader: Option<&mut std::process::Child>,
+        deadline: std::time::Instant,
+    ) -> Result<(), String> {
+        use std::time::{Duration, Instant};
+
+        for group in groups {
+            signal_group(group, "-9", deadline)?;
+        }
+        if let Some(leader) = leader.as_deref_mut() {
+            let _ = leader.kill();
+        }
+        loop {
+            let leader_reaped = leader
+                .as_deref_mut()
+                .is_none_or(|leader| !matches!(leader.try_wait(), Ok(None)));
+            let mut alive = Vec::new();
+            for group in groups {
+                if signal_group(group, "-0", deadline)? {
+                    alive.push(group.as_str());
+                }
+            }
+            if leader_reaped && alive.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the fixture process groups {alive:?} outlived {} seconds after SIGKILL",
+                    FIXTURE_CLEANUP.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn finish_cleanup(result: Result<(), String>) {
+        if let Err(message) = result {
+            if std::thread::panicking() {
+                eprintln!("{message}");
+            } else {
+                panic!("{message}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
     struct FixtureChild(std::process::Child);
 
     #[cfg(unix)]
@@ -5750,53 +5863,52 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             Self(command.spawn().expect("start the fixture child"))
         }
 
-        fn group(&self) -> String {
-            format!("-{}", self.0.id())
-        }
-
-        fn group_signal(&self, signal: &str) -> bool {
-            std::process::Command::new("/bin/kill")
-                .args([signal, "--", &self.group()])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .expect("run /bin/kill")
-                .success()
-        }
-
         fn stop_group(&mut self) -> Result<(), String> {
-            use std::time::{Duration, Instant};
-
-            self.group_signal("-9");
-            let _ = self.0.kill();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let leader_reaped = !matches!(self.0.try_wait(), Ok(None));
-                if leader_reaped && !self.group_signal("-0") {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err(format!(
-                        "the fixture process group {} outlived 10 seconds after SIGKILL",
-                        self.group()
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            let deadline = std::time::Instant::now() + FIXTURE_CLEANUP;
+            let group = format!("-{}", self.0.id());
+            stop_groups(&[group], Some(&mut self.0), deadline)
         }
     }
 
     #[cfg(unix)]
     impl Drop for FixtureChild {
         fn drop(&mut self) {
-            if let Err(message) = self.stop_group() {
-                if std::thread::panicking() {
-                    eprintln!("{message}");
-                } else {
-                    panic!("{message}");
+            finish_cleanup(self.stop_group());
+        }
+    }
+
+    #[cfg(unix)]
+    fn fixture_groups_file(root: &Path) -> PathBuf {
+        root.join("scan-groups.txt")
+    }
+
+    #[cfg(unix)]
+    struct ScanGroups(PathBuf);
+
+    #[cfg(unix)]
+    impl ScanGroups {
+        fn stop(&self) -> Result<(), String> {
+            let deadline = std::time::Instant::now() + FIXTURE_CLEANUP;
+            let listed = std::fs::read_to_string(&self.0).unwrap_or_default();
+            let mut groups = Vec::new();
+            for line in listed.lines() {
+                let id: u32 = line
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("unreadable scan group {line:?}"))?;
+                let group = format!("-{id}");
+                if id > 1 && !groups.contains(&group) {
+                    groups.push(group);
                 }
             }
+            stop_groups(&groups, None, deadline)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ScanGroups {
+        fn drop(&mut self) {
+            finish_cleanup(self.stop());
         }
     }
 
@@ -5908,6 +6020,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         for (key, value) in extra_env {
             command.env(key, value);
         }
+        let _scan_groups = ScanGroups(fixture_groups_file(root));
         let (status, stdout, stderr) =
             run_bounded(&mut command, root, "child", Duration::from_secs(180));
         assert!(
@@ -5956,10 +6069,27 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                         "{label} {request}: the shared kinds must still be scanned, got {cause:?}"
                     )
                 });
-                assert_fixture_route(
-                    &take_fixture_requests(&log),
-                    host,
-                    &format!("{label} {request}"),
+                let requests = take_fixture_requests(&log);
+                let case = format!("{label} {request}");
+                assert_fixture_route(&requests, host, &case);
+                let later = requests
+                    .iter()
+                    .filter(|logged| {
+                        logged["kinds"]
+                            .as_array()
+                            .expect("logged kinds")
+                            .iter()
+                            .any(|kind| {
+                                kind.as_str().is_some_and(|kind| {
+                                    aac_providers::LATER_SCANNER_KINDS.contains(&kind)
+                                })
+                            })
+                    })
+                    .count();
+                let once = usize::from(request == "newer request");
+                assert_eq!(
+                    later, once,
+                    "{case}: {once} request carries Grok Build: {requests:?}"
                 );
                 let answer: Value =
                     serde_json::from_slice(&held.bytes().expect("answer bytes")).expect("answer");
@@ -5996,11 +6126,13 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .to_string();
         let script = format!(
             r#"#!/usr/bin/python3
-import json, re, shlex, sys
+import json, os, re, shlex, sys
 from pathlib import Path
 KNOWN = {known}
 LOG = {log:?}
 VIA = "ssh" if Path(sys.argv[0]).name == "ssh" else "local"
+with open({groups:?}, "a") as groups:
+    groups.write(str(os.getpgrp()) + "\n")
 if Path(sys.argv[0]).name == "ssh":
     if "-G" in sys.argv[1:]:
         sys.exit(0)
@@ -6033,6 +6165,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 "#,
             known = json!(older),
             log = root.join("requests.jsonl").to_string_lossy(),
+            groups = fixture_groups_file(&root).to_string_lossy(),
             remote_target = FIXTURE_MAC_TARGET,
             local_target = fixture_local_target(),
         );
