@@ -670,15 +670,19 @@ impl Sequence<'_> {
         });
     }
 
-    fn cut_deadline(&mut self, history: &mut History) {
+    fn cut_deadline(&mut self, history: &mut History, first: u8) {
         use aac_usage::read::grok::with_scan_fixture;
 
         self.settle(history, "verify rows before cutting the scan");
         let limited = with_scan_fixture(Some(1), None, || {
-            self.change(history, "add two sessions under a one-file deadline", |h| {
-                h.files[6] = Some(Log::readable(vec![24], None));
-                h.files[7] = Some(Log::readable(vec![25], None));
-            })
+            self.change(
+                history,
+                "publish two sessions under a one-file deadline",
+                |h| {
+                    h.files[6] = Some(Log::readable(vec![first], None));
+                    h.files[7] = Some(Log::readable(vec![first + 1], None));
+                },
+            )
         });
         assert!(
             !limited.complete(),
@@ -687,7 +691,7 @@ impl Sequence<'_> {
         self.settle(history, "finish the sessions after the deadline cut");
     }
 
-    fn page_messages(&mut self, history: &mut History) {
+    fn page_messages(&mut self, history: &mut History, first: u8) {
         self.settle(history, "verify usage before message recovery");
         let saved = super::grok_messages(&grok_store(self.home));
         let prior = history.files.clone();
@@ -695,7 +699,7 @@ impl Sequence<'_> {
             .as_mut()
             .expect("independent session")
             .ids
-            .extend(30..42);
+            .extend(first..first + 12);
         history.render(self.home, self.at, Some(&prior));
         self.sample_with_messages(history, "publish usage with messages off", false);
         self.last_complete = false;
@@ -707,7 +711,7 @@ impl Sequence<'_> {
         );
     }
 
-    fn rewrite_in_one_tick(&mut self, history: &mut History) {
+    fn rewrite_in_one_tick(&mut self, history: &mut History, first: u8) {
         use aac_usage::read::grok::with_scan_fixture;
 
         self.settle(history, "verify usage before the same-tick fixture");
@@ -717,7 +721,7 @@ impl Sequence<'_> {
             .join("usage.json");
         with_scan_fixture(None, Some(&usage), || {
             self.change(history, "seed a file in one coarse timestamp tick", |h| {
-                h.files[8] = Some(Log::readable(vec![20], None));
+                h.files[8] = Some(Log::readable(vec![first], None));
             });
             self.settle(history, "verify the first contents in the tick");
             let length = fs::metadata(&usage)
@@ -727,7 +731,7 @@ impl Sequence<'_> {
                 history,
                 "rewrite a file without changing its size or observed tick",
                 |h| {
-                    h.files[8].as_mut().expect("same-tick file").ids = vec![21];
+                    h.files[8].as_mut().expect("same-tick file").ids = vec![first + 1];
                 },
             );
             assert_eq!(
@@ -765,6 +769,7 @@ enum Event {
 }
 
 struct Round {
+    round: u8,
     added: u8,
     extra: usize,
     choose: u8,
@@ -885,9 +890,9 @@ impl Round {
                     "blank mark and truncate a live fork",
                 );
             }
-            Event::DeadlineCut => sequence.cut_deadline(history),
-            Event::MessagePages => sequence.page_messages(history),
-            Event::SameTickRewrite => sequence.rewrite_in_one_tick(history),
+            Event::DeadlineCut => sequence.cut_deadline(history, 24 + self.round * 2),
+            Event::MessagePages => sequence.page_messages(history, 28 + self.round * 12),
+            Event::SameTickRewrite => sequence.rewrite_in_one_tick(history, 20 + self.round * 2),
             #[cfg(unix)]
             Event::DeniedFolder => {
                 sequence.obstruct_live_fork(
@@ -919,10 +924,10 @@ impl Round {
             InvalidMark,
             #[cfg(unix)]
             DeniedFolder,
+            DeadlineCut,
+            MessagePages,
+            SameTickRewrite,
         ];
-        if shuffled {
-            pending.extend([DeadlineCut, MessagePages, SameTickRewrite]);
-        }
         while !pending.is_empty() {
             let ready: Vec<_> = (0..pending.len())
                 .filter(|&index| self.ready(pending[index], &pending, history))
@@ -963,8 +968,9 @@ fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
             let mut generator = seed;
             history.render(home.path(), at, None);
             sequence.settle(&mut history, "seeded parent, fork, and orphans");
-            for (added, shuffled) in [(7, false), (12, true)] {
+            for (round, added, shuffled) in [(0, 7, false), (1, 12, true)] {
                 Round {
+                    round,
                     added,
                     extra: [1, 2, 3, 5][draw(&mut generator, 4)],
                     choose: draw(&mut generator, 2) as u8,
