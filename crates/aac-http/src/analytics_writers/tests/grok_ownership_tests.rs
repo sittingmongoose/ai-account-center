@@ -1192,7 +1192,7 @@ fn verify_paged_replacement_keeps_analytics(
     assert!(
         samples
             .iter()
-            .all(|seen| seen.input >= initial && seen.input <= initial + 10),
+            .all(|seen| !seen.complete() && seen.input >= initial && seen.input <= initial + 10),
         "cap {cap}: a partial replacement erased previously verified Analytics hours: {samples:?}"
     );
     grok_session(home.path(), GROK_PARENT, turns);

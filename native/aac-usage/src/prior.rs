@@ -1085,7 +1085,7 @@ impl PriorPrint {
         }
     }
 
-    fn tail_string(&self) -> Option<String> {
+    pub(crate) fn tail_string(&self) -> Option<String> {
         if self.flags & FLAG_TAIL_SHA != 0 {
             Some(encode_sha256_string(&self.tail_sha))
         } else {

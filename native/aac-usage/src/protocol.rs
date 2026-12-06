@@ -1215,7 +1215,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
         && prior.grok_turns() == print.grok_turns.as_ref()
-        && (print.grok_turns.is_none() || util::WriteTimeProof::from_prior(Some(prior)) == print.write_time_proof)
+        && print.same_grok_time_proof(prior)
         && prior.grok_recheck() == print.grok_recheck
         && prior.grok_messages_left() == print.grok_messages_left
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))

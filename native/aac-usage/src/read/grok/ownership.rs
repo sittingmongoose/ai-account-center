@@ -111,7 +111,7 @@ fn group_print(
         return (None, None);
     };
     let prior = collector.prior_print(KIND, key).filter(|print| print.head_eq(&deps));
-    let mut clock = util::WriteTimeProof::from_prior(prior);
+    let mut clock = util::WriteTimeProof::from_grok_prior(prior, pass.observed);
     let settled = proved_by_revision(sessions, &group.members, pass.observed);
     let phase = clock.as_ref().and_then(content_phase);
     let check_content = !settled || phase.is_some_and(|(settled, _)| !settled);
@@ -730,8 +730,11 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
             }
             Location::Present { group, .. } if entry.unsound() && entry.saved.is_none() => {
                 let group = &groups[group];
-                blind_folders.insert(group.folder.as_path());
-                if !entry.had_prior && group.members.len() == 1 && !group.orphan {
+                let standalone = group.members.len() == 1 && !group.orphan;
+                if !entry.had_prior || !standalone {
+                    blind_folders.insert(group.folder.as_path());
+                }
+                if !entry.had_prior && standalone {
                     loose_folders.insert(group.folder.as_path());
                 }
                 if entry.had_prior && (group.orphan || group.members.len() > 1) {

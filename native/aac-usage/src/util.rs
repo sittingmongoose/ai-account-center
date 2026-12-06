@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -197,6 +198,40 @@ impl WriteTimeProof {
 
     pub(crate) fn from_prior(prior: Option<&crate::prior::PriorPrint>) -> Option<Self> {
         serde_json::from_str(prior?.extra("writeTimeProof")?.get()).ok()
+    }
+
+    pub(crate) fn from_grok_prior(prior: Option<&crate::prior::PriorPrint>, observed: SystemTime) -> Option<Self> {
+        let prior = prior?;
+        let raw = prior.extra("writeTimeProof")?.get();
+        let Ok(short) = serde_json::from_str::<&str>(raw) else {
+            return Self::from_prior(Some(prior));
+        };
+        let (phase, encoded) = short.split_at_checked(1)?;
+        let phase = match phase {
+            "r" => "grok-recent",
+            "s" => "grok-settled",
+            _ => return None,
+        };
+        let digest = if encoded.is_empty() {
+            prior.tail_string()?
+        } else {
+            let digest: [u8; 32] = STANDARD_NO_PAD.decode(encoded).ok()?.try_into().ok()?;
+            crate::prior::CompactHash::Sha256(digest).to_hex_string()
+        };
+        Some(Self::observe(format!("{phase}:{digest}"), observed, None))
+    }
+
+    fn grok_wire(&self, tail: &str) -> Option<String> {
+        let (phase, digest) = self.fingerprint.split_once(':')?;
+        let mut wire = match phase {
+            "grok-recent" => String::from("r"),
+            "grok-settled" => String::from("s"),
+            _ => return None,
+        };
+        if digest != tail {
+            STANDARD_NO_PAD.encode_string(crate::prior::decode_sha256_hex(digest)?, &mut wire);
+        }
+        Some(wire)
     }
 }
 
@@ -474,6 +509,22 @@ pub fn display_name(path: &Path) -> String {
 }
 
 impl Print {
+    fn grok_time_wire(&self) -> Option<String> {
+        self.grok_turns.as_ref()?;
+        self.write_time_proof.as_ref()?.grok_wire(&self.tail)
+    }
+
+    pub(crate) fn same_grok_time_proof(&self, prior: &crate::prior::PriorPrint) -> bool {
+        if self.grok_turns.is_none() {
+            return true;
+        }
+        match (self.grok_time_wire(), prior.extra("writeTimeProof")) {
+            (None, None) => true,
+            (Some(wire), Some(raw)) => serde_json::from_str::<&str>(raw.get()).is_ok_and(|known| known == wire),
+            _ => false,
+        }
+    }
+
     pub fn plain(size: u64, mtime_ms: i64, head: String, tail: String) -> Print {
         Print {
             size,
@@ -644,7 +695,8 @@ impl Print {
             map.insert("changeStamp".into(), json!(stamp.to_string()));
         }
         if let Some(proof) = &self.write_time_proof {
-            map.insert("writeTimeProof".into(), json!(proof));
+            let wire = self.grok_time_wire().map_or_else(|| json!(proof), Value::from);
+            map.insert("writeTimeProof".into(), wire);
         }
         if let Some(slot) = self.settled_checked_slot {
             map.insert("settledCheckedSlot".into(), Value::from(slot));
@@ -815,7 +867,11 @@ impl serde::Serialize for Print {
             map.serialize_entry("changeStamp", &stamp.to_string())?;
         }
         if let Some(proof) = &self.write_time_proof {
-            map.serialize_entry("writeTimeProof", proof)?;
+            if let Some(wire) = self.grok_time_wire() {
+                map.serialize_entry("writeTimeProof", &wire)?;
+            } else {
+                map.serialize_entry("writeTimeProof", proof)?;
+            }
         }
         if let Some(slot) = self.settled_checked_slot {
             map.serialize_entry("settledCheckedSlot", &slot)?;
