@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 mod ownership;
 
@@ -40,6 +41,7 @@ struct Session {
     mark_known: bool,
     listed: bool,
     revision: Option<FileRevision>,
+    workspace_revision: Result<Option<FileRevision>, ()>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,6 +72,24 @@ impl FileRevision {
         i64::try_from(self.modified_ns / 1_000_000).unwrap_or(i64::MAX)
     }
 
+    fn from_opened(file: &std::fs::File, metadata: &std::fs::Metadata) -> Self {
+        let stamp = fsx::opened_identity(file, metadata).zip(fsx::opened_change_time_ns(file, metadata));
+        Self::of(metadata, stamp)
+    }
+
+    fn settled(self, observed: SystemTime) -> bool {
+        if self.identity == (0, 0) || self.changed_ns <= 0 {
+            return false;
+        }
+        let Some(written) = epoch_time(self.modified_ns) else {
+            return false;
+        };
+        let Some(changed) = epoch_time(self.changed_ns.unsigned_abs()) else {
+            return false;
+        };
+        util::WriteTime::at_stamps(written, observed, Some(changed)) == util::WriteTime::Settled
+    }
+
     fn write(self, stamp: &mut String) {
         let Self {
             size,
@@ -79,6 +99,60 @@ impl FileRevision {
         } = self;
         let _ = write!(stamp, "	{size:x}	{modified_ns:x}	{device:x}	{inode:x}	{changed_ns:x}");
     }
+}
+
+fn epoch_time(nanos: u128) -> Option<SystemTime> {
+    let seconds = u64::try_from(nanos / 1_000_000_000).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, (nanos % 1_000_000_000) as u32))
+}
+
+fn usable_revision(
+    metadata: &std::fs::Metadata,
+    revision: impl FnOnce() -> FileRevision,
+) -> io::Result<Option<FileRevision>> {
+    if !metadata.is_file() {
+        Ok(None)
+    } else if fsx::placeholder(metadata) {
+        Err(io::ErrorKind::WouldBlock.into())
+    } else {
+        Ok(Some(revision()))
+    }
+}
+
+#[cfg(not(windows))]
+fn file_revision(path: &Path) -> io::Result<Option<FileRevision>> {
+    let metadata = fsx::metadata(path)?;
+    usable_revision(&metadata, || {
+        FileRevision::of(&metadata, fsx::identity_and_change_stamp(path, &metadata))
+    })
+}
+
+#[cfg(windows)]
+fn file_revision(path: &Path) -> io::Result<Option<FileRevision>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_READ_ATTRIBUTES,
+    };
+
+    if fsx::avoided(path) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL)
+        .open(path)?;
+    #[cfg(test)]
+    if path.file_name().is_some_and(|name| name == "usage.json") {
+        WINDOWS_USAGE_METADATA_HANDLES.with(|count| count.set(count.get() + 1));
+    }
+    let metadata = file.metadata()?;
+    usable_revision(&metadata, || FileRevision::from_opened(&file, &metadata))
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static WINDOWS_USAGE_METADATA_HANDLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WINDOWS_USAGE_CONTENT_HANDLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(PartialEq)]
@@ -121,6 +195,7 @@ struct Pass {
     cut: bool,
     whole: bool,
     inventory_complete: bool,
+    observed: SystemTime,
 }
 
 impl Pass {
@@ -133,6 +208,7 @@ impl Pass {
             cut: false,
             whole: true,
             inventory_complete: true,
+            observed: SystemTime::now(),
         }
     }
 
@@ -241,11 +317,9 @@ fn fork_mark(dir: &Path, id: &str) -> Result<Option<String>, ()> {
 
 fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Option<Session> {
     let usage = dir.join("usage.json");
-    let revision = match fsx::metadata(&usage) {
-        Ok(meta) if meta.is_file() => {
-            (!fsx::placeholder(&meta)).then(|| FileRevision::of(&meta, fsx::identity_and_change_stamp(&usage, &meta)))
-        }
-        Ok(_) => return None,
+    let revision = match file_revision(&usage) {
+        Ok(Some(revision)) => Some(revision),
+        Ok(None) => return None,
         Err(error) if missing(&error) => return None,
         Err(_) => None,
     };
@@ -262,6 +336,15 @@ fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Optio
             (None, false)
         }
     };
+    let workspace_revision = if collector.capture_cwd {
+        match file_revision(&dir.join("meta.json")) {
+            Ok(revision) => Ok(revision),
+            Err(error) if missing(&error) => Ok(None),
+            Err(_) => Err(()),
+        }
+    } else {
+        Ok(None)
+    };
     Some(Session {
         usage,
         dir,
@@ -270,6 +353,7 @@ fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Optio
         mark_known,
         listed,
         revision,
+        workspace_revision,
     })
 }
 
@@ -559,12 +643,15 @@ fn parse(bytes: &[u8]) -> Parsed {
     Parsed::Turns(turns, unread)
 }
 
-fn read_usage(session: &Session, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    let mut file = fsx::open_regular(&session.usage)?;
+fn read_at_revision(path: &Path, revision: Option<FileRevision>, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut file = fsx::open_regular(path)?;
+    #[cfg(all(test, windows))]
+    if path.file_name().is_some_and(|name| name == "usage.json") {
+        WINDOWS_USAGE_CONTENT_HANDLES.with(|count| count.set(count.get() + 1));
+    }
     let still_current = |file: &std::fs::File| -> io::Result<()> {
         let metadata = file.metadata()?;
-        let stamp = fsx::opened_identity(file, &metadata).zip(fsx::opened_change_time_ns(file, &metadata));
-        if Some(FileRevision::of(&metadata, stamp)) == session.revision {
+        if Some(FileRevision::from_opened(file, &metadata)) == revision {
             Ok(())
         } else {
             Err(io::ErrorKind::WouldBlock.into())
@@ -577,15 +664,18 @@ fn read_usage(session: &Session, limit: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
-fn load(pass: &mut Pass, session: &Session) -> Loaded {
+fn load(pass: &mut Pass, session: &Session, stamp: Option<&mut Sha256>) -> Loaded {
     if !session.listed {
         return Loaded::Failed;
     }
     pass.files += 1;
     let allowance = pass.max_bytes.saturating_sub(pass.bytes);
-    match read_usage(session, MAX_USAGE_BYTES.min(allowance)) {
+    match read_at_revision(&session.usage, session.revision, MAX_USAGE_BYTES.min(allowance)) {
         Ok(Some(bytes)) => {
             pass.bytes = pass.bytes.saturating_add(bytes.len() as u64);
+            if let Some(stamp) = stamp {
+                hash_contents(stamp, &bytes);
+            }
             match parse(&bytes) {
                 Parsed::Turns(turns, unread) => Loaded::Turns(turns, unread),
                 Parsed::NotUsage => Loaded::Unread,
@@ -602,6 +692,11 @@ fn load(pass: &mut Pass, session: &Session) -> Loaded {
         }
         Err(_) => Loaded::Failed,
     }
+}
+
+fn hash_contents(stamp: &mut Sha256, bytes: &[u8]) {
+    stamp.update((bytes.len() as u64).to_le_bytes());
+    stamp.update(bytes);
 }
 
 struct Root<'a> {
@@ -726,18 +821,30 @@ fn groups(sessions: &[Session]) -> Vec<Group> {
         .collect()
 }
 
-fn workspace(pass: &mut Pass, session: &Session) -> Option<String> {
-    let bytes = match read_capped(&session.dir.join("meta.json"), MAX_SIDE_BYTES) {
-        Ok(bytes) => bytes?,
-        Err(error) if missing(&error) || error.kind() == io::ErrorKind::InvalidInput => return None,
+fn workspace_bytes(pass: &mut Pass, session: &Session) -> Result<Option<Vec<u8>>, ()> {
+    let Some(revision) = session.workspace_revision? else {
+        return Ok(None);
+    };
+    match read_at_revision(&session.dir.join("meta.json"), Some(revision), MAX_SIDE_BYTES) {
+        Ok(Some(bytes)) => {
+            pass.bytes = pass.bytes.saturating_add(bytes.len() as u64);
+            Ok(Some(bytes))
+        }
+        Ok(None) => Ok(None),
         Err(_) => {
             pass.doubt();
-            return None;
+            Err(())
         }
-    };
-    pass.bytes = pass.bytes.saturating_add(bytes.len() as u64);
-    let meta: Value = serde_json::from_slice(&bytes).ok()?;
+    }
+}
+
+fn workspace_of(bytes: &[u8]) -> Option<String> {
+    let meta: Value = serde_json::from_slice(bytes).ok()?;
     util::clean_text(meta.get("workspacePaths")?.as_array()?.first(), 4096)
+}
+
+fn workspace(pass: &mut Pass, session: &Session) -> Option<String> {
+    workspace_of(&workspace_bytes(pass, session).ok()??)
 }
 
 struct Member<'a> {
@@ -745,6 +852,7 @@ struct Member<'a> {
     turns: &'a [Turn],
     key: Option<String>,
     unread: bool,
+    verified_workspace: Option<Option<&'a str>>,
 }
 
 struct Out<'a> {
@@ -808,18 +916,19 @@ fn prefix_digest(units: &[String]) -> String {
     util::sha256_hex(units.join("\n").as_bytes())
 }
 
-fn proved_by_revision(sessions: &[Session], members: &[usize]) -> bool {
+fn proved_by_revision(sessions: &[Session], members: &[usize], observed: SystemTime) -> bool {
     members.iter().all(|index| {
-        sessions[*index]
-            .revision
-            .is_some_and(|rev| rev.changed_ns > 0 && rev.identity != (0, 0))
+        let session = &sessions[*index];
+        session.revision.is_some_and(|revision| revision.settled(observed))
+            && session
+                .workspace_revision
+                .is_ok_and(|revision| revision.is_none_or(|revision| revision.settled(observed)))
     })
 }
 
 fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) -> Option<String> {
-    let mut text = String::from("grok-group-v3\n");
-    let revision_proof = proved_by_revision(sessions, members);
-    for (place, index) in members.iter().enumerate() {
+    let mut text = String::from("grok-group-v4\n");
+    for index in members {
         let session = &sessions[*index];
         text.push_str(&session.id);
         text.push('\t');
@@ -830,21 +939,10 @@ fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) ->
         if !session.listed {
             return None;
         }
-        if place > 0 && !revision_proof {
-            let print = util::fingerprint(&session.usage)?;
-            let _ = write!(
-                text,
-                "\t{}\t{}\t{}\t{}",
-                print.size, print.mtime_ms, print.head, print.tail
-            );
-        }
         if collector.capture_cwd {
-            match fsx::metadata(&session.dir.join("meta.json")) {
-                Ok(meta) => {
-                    let _ = write!(text, "\t{}\t{}", meta.len(), util::mtime_ms(&meta));
-                }
-                Err(error) if missing(&error) => text.push_str("\t-"),
-                Err(_) => return None,
+            match session.workspace_revision.ok()? {
+                Some(revision) => revision.write(&mut text),
+                None => text.push_str("\t-"),
             }
         }
         text.push('\n');
@@ -1194,7 +1292,9 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         for (index, member) in members.iter().enumerate() {
             if out.iter().any(|item| item.member == index && used(item)) {
                 let cwd = if collector.capture_cwd {
-                    workspace(pass, member.session)
+                    member
+                        .verified_workspace
+                        .map_or_else(|| workspace(pass, member.session), |cwd| cwd.map(str::to_owned))
                 } else {
                     None
                 };
@@ -1292,6 +1392,7 @@ mod tests {
         let scan = |prior| {
             let mut collector = Collector::new(0, 60.0, prior);
             let mut pass = Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES);
+            pass.observed += util::WRITE_TIME_MARGIN * 2;
             ownership::read_all(&mut collector, &mut pass, home.path(), &env(home.path()));
             (collector, pass)
         };
@@ -1359,6 +1460,68 @@ mod tests {
         assert_eq!(moves[0].retired, [filekey(&child)]);
     }
 
+    #[test]
+    fn review_neon_h3_settling_a_revision_rechecks_once_without_resending_rows() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        let usage = session(home.path(), "settles", &[("turn", at, 25)]);
+        let key = filekey(&usage);
+        let scan = |prior, observed| {
+            let mut collector = Collector::new(0, 60.0, prior);
+            let mut pass = Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES);
+            pass.observed = observed;
+            ownership::read_all(&mut collector, &mut pass, home.path(), &env(home.path()));
+            (collector, pass.files)
+        };
+        let wire = |collector: &Collector| {
+            let mut print = collector.fresh[KIND][&key].to_json();
+            print["newestUsageMs"] = Value::from(at);
+            Map::from_iter([(KIND.to_owned(), Value::Object(Map::from_iter([(key.clone(), print)])))])
+        };
+        let recent = SystemTime::now();
+        let settled = recent + util::WRITE_TIME_MARGIN * 2;
+        let (raw, initial_reads) = scan(Map::new(), recent);
+        let (confirmed, confirming_reads) = scan(wire(&raw), settled);
+        let (quiet, warm_reads) = scan(wire(&confirmed), settled);
+        assert_eq!((initial_reads, confirming_reads, warm_reads), (1, 1, 0));
+        assert_eq!((input(&raw), input(&confirmed), input(&quiet)), (25, 0, 0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn review_neon_h3_windows_warm_usage_uses_one_attribute_handle_per_file() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        for index in 0..3_000 {
+            session(
+                home.path(),
+                &format!("session-{index}"),
+                &[(&format!("turn-{index}"), at, 10)],
+            );
+        }
+        let mut initial = Collector::new(0, 60.0, Map::new());
+        let mut mature = Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES);
+        mature.observed += util::WRITE_TIME_MARGIN * 2;
+        collect_within(&mut initial, home.path(), &env(home.path()), mature);
+        assert_eq!(initial.fresh[KIND].len(), 3_000);
+        let prints = Map::from_iter(initial.fresh[KIND].iter().map(|(key, print)| {
+            let mut value = print.to_json();
+            value["newestUsageMs"] = Value::from(at);
+            (key.clone(), value)
+        }));
+        let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+        let mut warm = Collector::new(0, 60.0, prior);
+        let mut mature = Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES);
+        mature.observed += util::WRITE_TIME_MARGIN * 2;
+        WINDOWS_USAGE_METADATA_HANDLES.with(|count| count.set(0));
+        WINDOWS_USAGE_CONTENT_HANDLES.with(|count| count.set(0));
+        collect_within(&mut warm, home.path(), &env(home.path()), mature);
+        let metadata = WINDOWS_USAGE_METADATA_HANDLES.with(std::cell::Cell::get);
+        let content = WINDOWS_USAGE_CONTENT_HANDLES.with(std::cell::Cell::get);
+        assert_eq!((metadata, content, input(&warm)), (3_000, 0, 0));
+        println!("Windows warm usage.json handles: {metadata} metadata, {content} content");
+    }
+
     #[cfg(unix)]
     #[test]
     fn session_listing_does_not_follow_directory_symlinks() {
@@ -1406,6 +1569,7 @@ mod tests {
             mark_known: true,
             listed,
             revision: None,
+            workspace_revision: Ok(None),
         };
         let collector = Collector::new(0, 60.0, Map::new());
         let listed = [
@@ -1491,12 +1655,9 @@ mod tests {
             (MAX_PASS_FILES, std::fs::metadata(&first).unwrap().len()),
         ] {
             let mut collector = Collector::new(0, 60.0, Map::new());
-            collect_within(
-                &mut collector,
-                home.path(),
-                &env(home.path()),
-                Pass::new(limits.0, limits.1),
-            );
+            let mut cut = Pass::new(limits.0, limits.1);
+            cut.observed += util::WRITE_TIME_MARGIN * 2;
+            collect_within(&mut collector, home.path(), &env(home.path()), cut);
             assert!(collector.usage_partial.contains(KIND));
             assert_eq!(
                 input(&collector),
@@ -1509,12 +1670,9 @@ mod tests {
             let prints = Map::from_iter([(filekey(&first), print)]);
             let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
             let mut resumed = Collector::new(0, 60.0, prior);
-            collect_within(
-                &mut resumed,
-                home.path(),
-                &env(home.path()),
-                Pass::new(limits.0, limits.1),
-            );
+            let mut cut = Pass::new(limits.0, limits.1);
+            cut.observed += util::WRITE_TIME_MARGIN * 2;
+            collect_within(&mut resumed, home.path(), &env(home.path()), cut);
             assert_eq!(
                 input(&resumed),
                 50,

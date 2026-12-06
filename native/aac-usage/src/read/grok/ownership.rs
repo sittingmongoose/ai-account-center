@@ -88,49 +88,120 @@ fn effective_tail(base: &str, stamp: &str) -> String {
     digest_hex(format!("{base}\n{stamp}").as_bytes())
 }
 
-fn group_print(collector: &Collector, sessions: &[Session], group: &Group) -> Option<util::Print> {
-    let first = &sessions[group.members[0]];
-    if !first.listed {
-        return None;
+fn content_phase(proof: &util::WriteTimeProof) -> Option<(bool, &str)> {
+    let (phase, digest) = proof.fingerprint().split_once(':')?;
+    match phase {
+        "grok-recent" => Some((false, digest)),
+        "grok-settled" => Some((true, digest)),
+        _ => None,
     }
-    let deps = group_deps(collector, sessions, &group.members)?;
-    if proved_by_revision(sessions, &group.members) {
-        let revision = first.revision?;
-        return Some(util::Print::plain(
-            revision.size,
-            revision.mtime_ms(),
-            deps.clone(),
-            deps,
+}
+
+fn group_print(
+    collector: &mut Collector,
+    pass: &mut Pass,
+    sessions: &[Session],
+    group: &Group,
+    key: &str,
+) -> (Option<util::Print>, Option<ReadGroup>) {
+    let Some(revision) = sessions[group.members[0]].revision else {
+        return (None, None);
+    };
+    let Some(deps) = group_deps(collector, sessions, &group.members) else {
+        return (None, None);
+    };
+    let prior = collector.prior_print(KIND, key).filter(|print| print.head_eq(&deps));
+    let mut clock = util::WriteTimeProof::from_prior(prior);
+    let settled = proved_by_revision(sessions, &group.members, pass.observed);
+    let phase = clock.as_ref().and_then(content_phase);
+    let check_content = !settled || phase.is_some_and(|(settled, _)| !settled);
+    let mut read = None;
+    let tail = if check_content {
+        if pass.cut {
+            return (None, None);
+        }
+        let unit = ReadGroup::read(collector, pass, sessions, group, true);
+        let Some(content) = &unit.content else {
+            return (None, Some(unit));
+        };
+        let tail = digest_hex(format!("{deps}\n{content}").as_bytes());
+        let phase = if settled { "grok-settled" } else { "grok-recent" };
+        clock = Some(util::WriteTimeProof::observe(
+            format!("{phase}:{tail}"),
+            pass.observed,
+            clock,
         ));
-    }
-    let mut print = util::fingerprint(&first.usage)?;
-    print.tail = digest_hex(format!("{}\nowners-v1\n{deps}", print.tail).as_bytes());
-    Some(print)
+        read = Some(unit);
+        tail
+    } else {
+        phase.map_or_else(|| deps.clone(), |(_, digest)| digest.to_owned())
+    };
+    let mut print = util::Print::plain(revision.size, revision.mtime_ms(), deps, tail);
+    print.write_time_proof = clock;
+    (Some(print), read)
+}
+
+struct ReadMember {
+    index: usize,
+    turns: Vec<Turn>,
+    unread: bool,
+    workspace: Option<Option<String>>,
 }
 
 struct ReadGroup {
-    members: Vec<(usize, Vec<Turn>, bool)>,
+    members: Vec<ReadMember>,
     signatures: Vec<Signature>,
     missing: bool,
+    content: Option<String>,
 }
 
 impl ReadGroup {
-    fn read(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], group: &Group) -> Self {
+    fn read(
+        collector: &mut Collector,
+        pass: &mut Pass,
+        sessions: &[Session],
+        group: &Group,
+        prove_contents: bool,
+    ) -> Self {
         let mut read = Self {
             members: Vec::with_capacity(group.members.len()),
             signatures: Vec::new(),
             missing: false,
+            content: None,
         };
+        let mut hash = prove_contents.then(Sha256::new);
         for &index in &group.members {
             let session = &sessions[index];
             if pass.halt(collector) {
                 read.missing = true;
                 break;
             }
-            match load(pass, session) {
+            match load(pass, session, hash.as_mut()) {
                 Loaded::Turns(turns, unread) => {
                     read.signatures.extend(turns.iter().map(|turn| signature(&turn.id)));
-                    read.members.push((index, turns, unread));
+                    let workspace = if let Some(hash) = &mut hash
+                        && collector.capture_cwd
+                    {
+                        match workspace_bytes(pass, session) {
+                            Ok(bytes) => {
+                                hash_contents(hash, bytes.as_deref().unwrap_or_default());
+                                Some(bytes.as_deref().and_then(workspace_of))
+                            }
+                            Err(()) => {
+                                pass.doubt();
+                                read.missing = true;
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    read.members.push(ReadMember {
+                        index,
+                        turns,
+                        unread,
+                        workspace,
+                    });
                 }
                 Loaded::Failed | Loaded::Unread => {
                     if session.listed && !pass.cut {
@@ -143,29 +214,33 @@ impl ReadGroup {
         }
         read.signatures.sort_unstable();
         read.signatures.dedup();
+        if !read.missing {
+            read.content = hash.map(|hash| CompactHash::Sha256(hash.finalize().into()).to_hex_string());
+        }
         read
     }
 
     fn incomplete(&self) -> bool {
-        self.missing || self.members.iter().any(|(_, _, unread)| *unread)
+        self.missing || self.members.iter().any(|member| member.unread)
     }
 
     fn turn_ids(&self) -> impl Iterator<Item = &str> {
         self.members
             .iter()
-            .flat_map(|(_, turns, _)| turns.iter().map(|turn| turn.id.as_str()))
+            .flat_map(|member| member.turns.iter().map(|turn| turn.id.as_str()))
     }
 
     fn members<'a>(&'a self, sessions: &'a [Session]) -> Vec<Member<'a>> {
         self.members
             .iter()
-            .map(|(index, turns, unread)| {
-                let session = &sessions[*index];
+            .map(|member| {
+                let session = &sessions[member.index];
                 Member {
                     session,
-                    turns,
+                    turns: &member.turns,
                     key: util::session_key(KIND, Some(&session.id)),
-                    unread: *unread,
+                    unread: member.unread,
+                    verified_workspace: member.workspace.as_ref().map(|cwd| cwd.as_deref()),
                 }
             })
             .collect()
@@ -194,7 +269,7 @@ impl Entry {
             && self.read.is_none()
             && !pass.cut
         {
-            self.read = Some(ReadGroup::read(collector, pass, sessions, &groups[group]));
+            self.read = Some(ReadGroup::read(collector, pass, sessions, &groups[group], false));
         }
     }
 
@@ -303,17 +378,25 @@ fn join(parent: &mut [usize], ranks: &mut [u8], left: usize, right: usize) {
     }
 }
 
-fn present(collector: &mut Collector, sessions: &[Session], groups: &[Group]) -> Vec<Entry> {
-    groups
+fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], groups: &[Group]) -> Vec<Entry> {
+    let mut ordered: Vec<_> = groups
         .iter()
         .enumerate()
         .map(|(index, group)| {
             let key = filekey(&group.usage);
+            let had_prior = collector.prior_print(KIND, &key).is_some();
+            (had_prior, index, group, key)
+        })
+        .collect();
+    ordered.sort_unstable_by_key(|&(had_prior, index, _, _)| (had_prior, index));
+    let mut entries: Vec<_> = ordered
+        .into_iter()
+        .map(|(had_prior, index, group, key)| {
             let prior = collector.prior_print(KIND, &key);
-            let had_prior = prior.is_some();
             let saved = prior.and_then(|prior| Saved::read(prior.grok_turns()?));
             let mut dirty = true;
-            let tail = group_print(collector, sessions, group).and_then(|mut print| {
+            let (print, mut read) = group_print(collector, pass, sessions, group, &key);
+            let tail = print.and_then(|mut print| {
                 let tail = std::mem::take(&mut print.tail);
                 print.tail = effective_tail(&tail, saved.as_ref().map_or("-", Saved::stamp));
                 let first = &sessions[group.members[0]];
@@ -322,18 +405,25 @@ fn present(collector: &mut Collector, sessions: &[Session], groups: &[Group]) ->
             });
             if tail.is_none() {
                 collector.read_failure(KIND, key.clone());
+            } else if !had_prior && read.is_none() && !pass.cut {
+                read = Some(ReadGroup::read(collector, pass, sessions, group, false));
             }
-            Entry {
-                key,
-                blocked: tail.is_none(),
-                place: Location::Present { group: index, tail },
-                saved,
-                had_prior,
-                dirty,
-                read: None,
-            }
+            (
+                index,
+                Entry {
+                    key,
+                    blocked: tail.is_none(),
+                    place: Location::Present { group: index, tail },
+                    saved,
+                    had_prior,
+                    dirty,
+                    read,
+                },
+            )
         })
-        .collect()
+        .collect();
+    entries.sort_unstable_by_key(|(index, _)| *index);
+    entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: bool) {
@@ -421,11 +511,12 @@ fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<E
         collector.read_failure(KIND, key.clone());
         let read = if pass.halt(collector) {
             None
-        } else if let Loaded::Turns(turns, unread) = load(pass, session) {
+        } else if let Loaded::Turns(turns, unread) = load(pass, session, None) {
             Some(ReadGroup {
                 signatures: turns.iter().map(|turn| signature(&turn.id)).collect(),
                 members: Vec::new(),
                 missing: unread,
+                content: None,
             })
         } else {
             None
@@ -685,7 +776,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
     };
     let sessions = inventory(collector, pass, &root);
     let groups = groups(&sessions);
-    let mut entries = present(collector, &sessions, &groups);
+    let mut entries = present(collector, pass, &sessions, &groups);
     include_retired(
         collector,
         &mut entries,
@@ -755,10 +846,15 @@ mod tests {
                 sessions = inventory(&mut collector, &mut pass, home.path());
                 groups = super::groups(&sessions);
             }
-            let initial = group_print(&collector, &sessions, &groups[0]).unwrap();
+            let key = filekey(&groups[0].usage);
+            let initial = group_print(&mut collector, &mut pass, &sessions, &groups[0], &key)
+                .0
+                .unwrap();
             std::fs::write(path, br#"{"sessionId":"session-b","turns":[]}"#).unwrap();
             assert!(
-                group_print(&collector, &sessions, &groups[0]).is_none_or(|current| current.tail != initial.tail),
+                group_print(&mut collector, &mut pass, &sessions, &groups[0], &key)
+                    .0
+                    .is_none_or(|current| current.tail != initial.tail),
                 "an identical observed revision must not mask unsettled contents (future: {future})"
             );
         }
@@ -766,18 +862,27 @@ mod tests {
 
     #[test]
     fn review_neon_h3_a_restamped_workspace_edit_changes_the_group_print() {
-        let (_home, dir, mut collector, _pass, sessions, groups) = group_fixture();
+        let (home, dir, mut collector, mut pass, _, _) = group_fixture();
         collector.capture_cwd = true;
         let meta = dir.join("meta.json");
         std::fs::write(&meta, br#"{"workspacePaths":["/fixture/one"]}"#).unwrap();
         let original = std::fs::metadata(&meta).unwrap().modified().unwrap();
-        let initial = group_print(&collector, &sessions, &groups[0]).unwrap();
+        let sessions = inventory(&mut collector, &mut pass, home.path());
+        let family = groups(&sessions);
+        let key = filekey(&family[0].usage);
+        let initial = group_print(&mut collector, &mut pass, &sessions, &family[0], &key)
+            .0
+            .unwrap();
         std::fs::write(&meta, br#"{"workspacePaths":["/fixture/two"]}"#).unwrap();
         std::fs::File::open(&meta)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(original))
             .unwrap();
-        let new = group_print(&collector, &sessions, &groups[0]).unwrap();
+        let sessions = inventory(&mut collector, &mut pass, home.path());
+        let family = groups(&sessions);
+        let new = group_print(&mut collector, &mut pass, &sessions, &family[0], &key)
+            .0
+            .unwrap();
         assert_ne!(
             initial.tail, new.tail,
             "workspace identity must not rely on mtime and length alone"
@@ -787,7 +892,7 @@ mod tests {
     #[test]
     fn review_neon_l1_a_written_component_releases_its_read_turns() {
         let (_home, _dir, mut collector, mut pass, sessions, groups) = group_fixture();
-        let mut entries = present(&mut collector, &sessions, &groups);
+        let mut entries = present(&mut collector, &mut pass, &sessions, &groups);
         entries[0].read(&mut collector, &mut pass, &sessions, &groups);
         assert!(entries[0].read.is_some());
         let mut snapshot = Snapshot {

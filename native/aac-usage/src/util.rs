@@ -157,6 +157,10 @@ impl WriteTime {
         let Ok(written) = meta.modified() else {
             return Self::Recent;
         };
+        Self::at_stamps(written, observed, changed)
+    }
+
+    pub(crate) fn at_stamps(written: SystemTime, observed: SystemTime, changed: Option<SystemTime>) -> Self {
         match observed.duration_since(changed.map_or(written, |time| written.max(time))) {
             Ok(age) if age > WRITE_TIME_MARGIN => Self::Settled,
             Err(ahead) if ahead.duration() > WRITE_TIME_MARGIN => Self::Future,
@@ -172,6 +176,10 @@ pub(crate) struct WriteTimeProof {
 }
 
 impl WriteTimeProof {
+    pub(crate) fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
     pub(crate) fn observe(fingerprint: String, observed: SystemTime, prior: Option<Self>) -> Self {
         prior
             .filter(|prior| prior.fingerprint == fingerprint && prior.since <= observed)
