@@ -598,12 +598,13 @@ the primary file, including Settings changes made during rollback.
 Update jobs retain the original four computers in
 `app-updates/dashboard-job.json` and the full run in
 `app-updates/dashboard-job-expanded.json`. The previous four-computer build
-therefore keeps its 40 results. The new build prefers the expanded copy when
-it matches the primary save and still accepts jobs written by an older build.
-New jobs also record their original scope in the primary file. If the expanded
-copy is missing or stale after an interruption, the dashboard shows unrecorded
-results as unknown so they can be retried. Reading either copy never starts
-or replays an update.
+therefore keeps its 40 results, and the new build still accepts jobs written by
+an older build. The expanded checkpoint records the original scope. The primary
+copy includes it when it fits within the older build's read limit. After an
+interruption the dashboard keeps saved results from both copies of the same job
+and shows unrecorded results in the recovered scope as unknown. Only failed or
+unknown results are offered for retry. Reading either copy never starts or
+replays an update.
 The usage source and registry files (`account-usage-sources.json`,
 `account-usage-accounts.json`) keep their format, because a second Linux
 computer's source is stored as `ubuntu` plus `sshHost`, which earlier builds
