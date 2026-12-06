@@ -132,9 +132,9 @@ export const tests = {
 		const mac = byHost('mac');
 		await t.check('the refused cell keeps its state', !!refused && /Read, partial/.test(refused.text), JSON.stringify(refused));
 		await t.check('the refused cell with a full read keeps its state', !!timed && /Read, partial/.test(timed.text), JSON.stringify(timed));
-		const lastRead = (mac?.tip.match(/Last full read [^.]+(?=\.$)/) || [''])[0];
-		await t.check('the cached cell names its last full read', lastRead.length > 'Last full read '.length, mac?.tip || '');
-		const allowed = { ubuntu: '', windows: lastRead };
+		const lastRead = (mac?.tip.match(/^Last full read \S.*$/) || [''])[0];
+		await t.check('the cached cell names only its last full read', lastRead.length > 'Last full read '.length, mac?.tip || '');
+		const allowed = { ubuntu: '', windows: lastRead, mac: lastRead };
 		const words = /scanner|does not read|not counted|could not be read/i;
 		for (const [index, cell] of cells.entries()) {
 			const host = cell.host.toLowerCase();
