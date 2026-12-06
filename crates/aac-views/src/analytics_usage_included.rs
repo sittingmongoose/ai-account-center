@@ -663,7 +663,14 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                 "id": id,
                 "text": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "Read, partial" } else { "Can't read" },
                 "tone": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "cached" } else { "unavailable" },
-                "tip": format!("{why}{last}"),
+                "tip": if cause == "scanner_refused" {
+                    match t {
+                        Some(_) => last.trim_end_matches('.').to_owned(),
+                        None => String::new(),
+                    }
+                } else {
+                    format!("{why}{last}")
+                },
             }),
             _ if not_measured(r) => {
                 json!({ "id": id, "text": "Not measured", "tone": "quiet", "tip": format!("{}.", cap_first(detail)) })

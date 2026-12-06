@@ -835,9 +835,9 @@ async fn scan_host(
     }
 }
 
-fn without_later_kinds(
-    args: &crate::agent_transport::ArgsText,
-) -> Option<(Arc<crate::agent_transport::ArgsText>, Vec<String>)> {
+type LaterKinds = (Option<Arc<crate::agent_transport::ArgsText>>, Vec<String>);
+
+fn without_later_kinds(args: &crate::agent_transport::ArgsText) -> Option<LaterKinds> {
     let mut request: Map<String, Value> = serde_json::from_str(args.get()).ok()?;
     let (refused, kept): (Vec<String>, Vec<String>) = request
         .get("kinds")?
@@ -845,8 +845,11 @@ fn without_later_kinds(
         .iter()
         .filter_map(|kind| kind.as_str().map(str::to_owned))
         .partition(|kind| aac_providers::LATER_SCANNER_KINDS.contains(&kind.as_str()));
-    if refused.is_empty() || kept.is_empty() {
+    if refused.is_empty() {
         return None;
+    }
+    if kept.is_empty() {
+        return Some((None, refused));
     }
     request.insert("kinds".into(), json!(kept));
     let forget = |map: Option<&mut Value>| {
@@ -866,7 +869,7 @@ fn without_later_kinds(
     }
     let text = serde_json::value::to_raw_value(&request).ok()?;
     Some((
-        Arc::new(crate::agent_transport::ArgsText::new(text)),
+        Some(Arc::new(crate::agent_transport::ArgsText::new(text))),
         refused,
     ))
 }
@@ -877,14 +880,26 @@ async fn scan_live_host(
     args: Arc<crate::agent_transport::ArgsText>,
     call_id: &str,
 ) -> Result<scan_answer::Held, aac_core::Cause> {
-    let answer = scan_live_once(agents, host, Arc::clone(&args), call_id).await;
-    if !matches!(
-        answer,
-        Err(aac_core::Cause::Refused | aac_core::Cause::Damaged)
-    ) {
+    use aac_core::Cause;
+
+    let first = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id)
+        .await
+        .map(scan_answer::Held::plain);
+    if matches!(first, Err(Cause::Refused))
+        && let Some((retry, refused)) = without_later_kinds(&args)
+    {
+        return match retry {
+            Some(retry) => scan_live_once(agents, host, retry, call_id)
+                .await
+                .map(|held| held.refusing(refused)),
+            None => Ok(scan_answer::Held::refusing_all(refused)),
+        };
+    }
+    let answer = hours_only_unless_answered(agents, host, &args, call_id, first).await;
+    if !matches!(answer, Err(Cause::Refused | Cause::Damaged)) {
         return answer;
     }
-    let Some((retry, refused)) = without_later_kinds(&args) else {
+    let Some((Some(retry), refused)) = without_later_kinds(&args) else {
         return answer;
     };
     scan_live_once(agents, host, retry, call_id)
@@ -898,13 +913,23 @@ async fn scan_live_once(
     args: Arc<crate::agent_transport::ArgsText>,
     call_id: &str,
 ) -> Result<scan_answer::Held, aac_core::Cause> {
+    let answer = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id)
+        .await
+        .map(scan_answer::Held::plain);
+    hours_only_unless_answered(agents, host, &args, call_id, answer).await
+}
+
+async fn hours_only_unless_answered(
+    agents: &Arc<crate::agent_transport::Agents>,
+    host: &crate::agent_transport::UsageHost,
+    args: &crate::agent_transport::ArgsText,
+    call_id: &str,
+    answer: Result<scan_answer::Held, aac_core::Cause>,
+) -> Result<scan_answer::Held, aac_core::Cause> {
     use aac_core::Cause;
     use serde_json::value::RawValue;
     use std::collections::BTreeMap;
 
-    let answer = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id)
-        .await
-        .map(scan_answer::Held::plain);
     if !matches!(
         answer,
         Err(Cause::OutputTooLarge | Cause::AgentMismatch | Cause::Refused | Cause::Damaged)
@@ -1168,6 +1193,9 @@ fn apply_calls<'h>(
                     .filter(|kind| !refused.contains(kind))
                     .collect();
                 states.extend(refused_scan_states(host, &refused));
+                if batch.is_empty() {
+                    continue;
+                }
                 let answer = answer.and_then(|held| {
                     let hours_only_retry = held.hours_only_retry;
                     let bytes = held.bytes().map_err(|_| aac_core::Cause::Damaged)?;
@@ -2763,7 +2791,9 @@ mod tests {
         let text = crate::agent_transport::ArgsText::new(
             serde_json::value::to_raw_value(&request).expect("raw"),
         );
-        let (retry, refused) = without_later_kinds(&text).expect("a retry");
+        let (Some(retry), refused) = without_later_kinds(&text).expect("a retry") else {
+            panic!("the shared kinds are asked again");
+        };
         assert_eq!(refused, ["grok"]);
         let retry: Value = serde_json::from_str(retry.get()).expect("retry json");
         assert_eq!(retry["kinds"], json!(["codex"]));
@@ -2773,10 +2803,10 @@ mod tests {
             json!({"codex": {"f1": {}}, "settledBefore": {"codex": 1}})
         );
         assert_eq!(retry["messages"], true);
-        for only in [vec!["codex".to_owned()], vec!["grok".to_owned()]] {
-            let text = crate::agent_transport::ArgsText::new(
+        let only = |kind: &str| {
+            crate::agent_transport::ArgsText::new(
                 serde_json::value::to_raw_value(&scan_request(
-                    &only,
+                    &[kind.to_owned()],
                     0,
                     json!({}),
                     false,
@@ -2784,9 +2814,13 @@ mod tests {
                     false,
                 ))
                 .expect("raw"),
-            );
-            assert!(without_later_kinds(&text).is_none(), "{only:?}");
-        }
+            )
+        };
+        assert!(without_later_kinds(&only("codex")).is_none());
+        let (retry, refused) =
+            without_later_kinds(&only("grok")).expect("a Grok Build batch is refused whole");
+        assert!(retry.is_none(), "no empty request is sent");
+        assert_eq!(refused, ["grok"]);
     }
 
     #[test]
@@ -4122,8 +4156,11 @@ mod tests {
         let args = crate::agent_transport::ArgsText::new(
             serde_json::value::to_raw_value(&request).expect("raw args"),
         );
-        let (again, refused) = without_later_kinds(&args)
-            .expect("an agent from before Grok Build is asked again without it");
+        let (Some(again), refused) = without_later_kinds(&args)
+            .expect("an agent from before Grok Build is asked again without it")
+        else {
+            panic!("the shared kinds are asked again");
+        };
         assert_eq!(refused, vec!["grok".to_owned()]);
         let again: Value = serde_json::from_str(again.get()).expect("the second request");
         let kept = kinds_of(&again);

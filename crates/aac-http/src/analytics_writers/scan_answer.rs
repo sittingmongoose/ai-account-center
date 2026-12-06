@@ -44,6 +44,10 @@ impl Held {
         Self { refused, ..self }
     }
 
+    pub fn refusing_all(refused: Vec<String>) -> Self {
+        Self::plain(Vec::new()).refusing(refused)
+    }
+
     pub fn hours_only(bytes: Vec<u8>) -> Self {
         Self {
             hours_only_retry: true,

@@ -84,7 +84,7 @@ pub fn Header() -> impl IntoView {
 
 #[component]
 fn IncludedPanel(included: Memo<Included>) -> impl IntoView {
-    let detail = RwSignal::new(String::new());
+    let detail = RwSignal::new(None::<String>);
     let tone = |t: &str| match t {
         "ok" => "q2",
         "cached" => "w-warn",
@@ -105,17 +105,23 @@ fn IncludedPanel(included: Memo<Included>) -> impl IntoView {
                         let tip = c.tip.clone();
                         view! {
                             <button class=format!("inc-cell tnum {}", tone(&c.tone)) data-tip=c.tip.clone()
-                                on:click=move |_| detail.set(tip.clone()) on:pointerenter={let t = c.tip.clone(); move |_| detail.set(t.clone())}>
+                                on:click=move |_| detail.set(Some(tip.clone())) on:pointerenter={let t = c.tip.clone(); move |_| detail.set(Some(t.clone()))}>
                                 <span class="inc-host">{c.id.clone()}</span>{c.text}
                             </button>
                         }
                     }).collect_view()}
                 }).collect_view()}
             </div>
-            <p class="q2 inc-detail">{move || { let d = detail.get(); if d.is_empty() { "Point at or press a source to read its details.".to_string() } else { d } }}</p>
+            <p class="q2 inc-detail">{move || detail.with(|d| shown_detail(d.as_deref()))}</p>
             <p class="q3 inc-foot">{move || included.with(|i| i.foot.clone())}</p>
         </section>
     }
+}
+
+fn shown_detail(pressed: Option<&str>) -> String {
+    pressed
+        .unwrap_or("Point at or press a source to read its details.")
+        .to_owned()
 }
 
 fn days_in(c: &Calendar, l: i32, h: i32) -> i32 {
