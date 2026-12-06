@@ -1962,6 +1962,8 @@ impl ScanAnswer {
                 for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
                     if idx != active_idx {
                         *data = KindAnswer::pending();
+                    } else if matches!(active_kind.as_str(), "codex" | "claude") {
+                        data.retain_fresh_replacements();
                     }
                 }
                 if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
@@ -2059,13 +2061,14 @@ impl ScanAnswer {
             return self.bound_empty_aggregate(cap, current);
         };
         let active_kind = self.kinds[active_idx].0.clone();
+        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
 
         if self.kinds.len() > 1 {
             self.truncated = true;
             for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
                 if idx != active_idx {
                     *data = KindAnswer::pending();
-                } else if matches!(active_kind.as_str(), "codex" | "claude") {
+                } else if fresh_replacements {
                     data.retain_fresh_replacements();
                 }
             }
@@ -2081,7 +2084,6 @@ impl ScanAnswer {
             }
         }
 
-        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
         let mut cursor_pruned = false;
         if self.kinds[active_idx].1.fingerprints.fresh.len() > 1 {
             let mut ordered: Vec<String> = self.kinds[active_idx].1.fingerprints.fresh.keys().cloned().collect();
@@ -4741,6 +4743,34 @@ mod r76_scanner_tests {
             page["kinds"]["cursor"].get("cursorSnapshot").is_none(),
             "truncated page claims a whole set: {page}"
         );
+    }
+
+    #[test]
+    fn r79_claude_aggregate_page_only_replaces_the_print_it_delivers() {
+        let first = util::sha256_hex(b"claude-page-first");
+        let second = util::sha256_hex(b"claude-page-second");
+        let retired = util::sha256_hex(b"claude-page-retired");
+        let fresh = BTreeMap::from([(first.clone(), plain_print()), (second.clone(), plain_print())]);
+        let mut kind = cursor_kind(fresh, vec![first.clone(), second.clone(), retired.clone()]);
+        kind.cursor_snapshot = None;
+        kind.cursor_complete = false;
+        let mut rows = hour_rows(&first, 40);
+        rows.extend(hour_rows(&second, 40));
+        for row in &mut rows {
+            row.kind = "claude".to_owned();
+        }
+        let mut full = answer(kind, rows);
+        full.kinds[0].0 = "claude".to_owned();
+        let cap = 2_048;
+        let bytes = full.bounded_bytes(cap);
+        assert!(bytes.len() <= cap);
+        let page: Value = serde_json::from_slice(&bytes).expect("page");
+        let kind = &page["kinds"]["claude"];
+        let prints = kind["fingerprints"].as_object().expect("prints");
+        assert_eq!(prints.len(), 1);
+        let kept = prints.keys().next().expect("kept file");
+        assert_eq!(kind["replacedFiles"], json!([kept]));
+        assert!(!page["rows"].as_array().expect("rows").is_empty());
     }
 
     #[test]

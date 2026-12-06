@@ -330,8 +330,7 @@ fn r75_h1_antigravity_lookback_cut_preserves_omitted_late_messages_and_converges
     assert!(messages(&quiet).is_empty(), "{quiet}");
 }
 
-#[test]
-fn r79_capped_codex_upgrade_only_replaces_files_in_each_page() {
+fn capped_codex_upgrade_only_replaces_files_in_the_page(tight: bool) {
     let home = tempfile::tempdir().expect("home");
     let day = home.path().join(".codex/sessions/2026/12/01");
     fs::create_dir_all(&day).expect("rollout directory");
@@ -388,13 +387,18 @@ fn r79_capped_codex_upgrade_only_replaces_files_in_each_page() {
         sessions.retain(|key, _| Some(key) == first.as_ref());
     }
     let tight_cap = serde_json::to_vec(&one_file).expect("one file").len() + 80;
-    for cap in [full_len / 2, tight_cap] {
+    let cap = if tight { tight_cap } else { full_len / 2 };
+    {
         let (_, page) = scan(&legacy, cap);
         assert_eq!(page["truncated"], true);
         let kind = &page["kinds"]["codex"];
         assert_eq!(kind["partial"], true, "no progress at cap {cap}");
         let prints = kind["fingerprints"].as_object().expect("page prints");
         assert!(!prints.is_empty() && prints.len() < upgraded.len(), "cap {cap}");
+        if tight {
+            assert_eq!(prints.len(), 1, "tight cap {cap}");
+            assert!(prints.values().all(|print| print["readThrough"].is_null()));
+        }
         let replaced: BTreeSet<&str> = kind["replacedFiles"]
             .as_array()
             .expect("replacements")
@@ -404,4 +408,14 @@ fn r79_capped_codex_upgrade_only_replaces_files_in_each_page() {
         assert_eq!(replaced, prints.keys().map(String::as_str).collect(), "cap {cap}");
         assert!(messages(&page).is_empty());
     }
+}
+
+#[test]
+fn r79_capped_codex_upgrade_only_replaces_files_in_each_page() {
+    capped_codex_upgrade_only_replaces_files_in_the_page(false);
+}
+
+#[test]
+fn r79_tightly_capped_codex_upgrade_delivers_a_file() {
+    capped_codex_upgrade_only_replaces_files_in_the_page(true);
 }

@@ -661,7 +661,62 @@ pub fn read_lines<R: Read>(
     flush: Option<Flush>,
     line_box: &mut LineBox,
 ) -> Outcome {
+    read_lines_observed(collector, kind, (reader, None), filekey, parse, flush, line_box)
+}
+
+fn read_lines_observed<R: Read>(
+    collector: &mut Collector,
+    kind: &str,
+    source: (R, Option<&mut codex::PlainBodyRead>),
+    filekey: &str,
+    parse: Parse,
+    flush: Option<Flush>,
+    line_box: &mut LineBox,
+) -> Outcome {
+    let (reader, body) = source;
     let mut reader = BufReader::with_capacity(1 << 16, reader);
+    let mut uncommitted = None;
+    let outcome = read_buffered_lines(
+        collector,
+        kind,
+        (&mut reader, body.is_some().then_some(&mut uncommitted)),
+        filekey,
+        parse,
+        flush,
+        line_box,
+    );
+    if let Some(body) = body
+        && let Some(mut observed) = uncommitted.or_else(|| line_box.codex_prefix.clone())
+    {
+        observed.update(reader.buffer());
+        body.record_full_read(observed);
+    }
+    outcome
+}
+
+fn observe_uncommitted_line(
+    observed: &mut Option<&mut Option<DualXxh64>>,
+    prefix: impl FnOnce() -> Option<DualXxh64>,
+    bytes: &[u8],
+) {
+    if let Some(observed) = observed.as_deref_mut()
+        && let Some(mut hash) = prefix()
+    {
+        hash.update(bytes);
+        *observed = Some(hash);
+    }
+}
+
+fn read_buffered_lines<R: BufRead>(
+    collector: &mut Collector,
+    kind: &str,
+    source: (&mut R, Option<&mut Option<DualXxh64>>),
+    filekey: &str,
+    parse: Parse,
+    flush: Option<Flush>,
+    line_box: &mut LineBox,
+) -> Outcome {
+    let (mut reader, mut observed) = source;
     let mut offset: u64 = line_box.through;
     let mut chunk = Vec::with_capacity(4096);
     loop {
@@ -675,11 +730,16 @@ pub fn read_lines<R: Read>(
             .read_until(b'\n', &mut chunk)
         {
             Ok(read) => read,
-            Err(error) if stopped_at_the_deadline(collector, &error) => {
-                collector.truncated = true;
-                return Outcome::Cut;
+            Err(error) => {
+                if !chunk.is_empty() {
+                    observe_uncommitted_line(&mut observed, || line_box.codex_prefix.clone(), &chunk);
+                }
+                if stopped_at_the_deadline(collector, &error) {
+                    collector.truncated = true;
+                    return Outcome::Cut;
+                }
+                return Outcome::Unreadable;
             }
-            Err(_) => return Outcome::Unreadable,
         };
         if read == 0 {
             break;
@@ -709,6 +769,7 @@ pub fn read_lines<R: Read>(
             }
             while !chunk.ends_with(b"\n") {
                 if collector.expired() {
+                    observe_uncommitted_line(&mut observed, || skipped_hash.take(), &[]);
                     collector.truncated = true;
                     return Outcome::Cut;
                 }
@@ -734,11 +795,14 @@ pub fn read_lines<R: Read>(
                             hasher.update(&chunk);
                         }
                     }
-                    Err(error) if stopped_at_the_deadline(collector, &error) => {
-                        collector.truncated = true;
-                        return Outcome::Cut;
+                    Err(error) => {
+                        observe_uncommitted_line(&mut observed, || skipped_hash.take(), &chunk);
+                        if stopped_at_the_deadline(collector, &error) {
+                            collector.truncated = true;
+                            return Outcome::Cut;
+                        }
+                        return Outcome::Unreadable;
                     }
-                    Err(_) => return Outcome::Unreadable,
                 }
             }
             if let Some(scanner) = omp_scanner {
@@ -793,6 +857,7 @@ pub fn read_lines<R: Read>(
                     return Outcome::Cut;
                 }
             } else {
+                observe_uncommitted_line(&mut observed, || skipped_hash.take(), &[]);
                 line_box.note_unterminated(offset, skipped_tail);
             }
             collector.count_line();
@@ -818,6 +883,7 @@ pub fn read_lines<R: Read>(
                         return Outcome::Cut;
                     }
                 } else {
+                    observe_uncommitted_line(&mut observed, || line_box.codex_prefix.clone(), &chunk);
                     line_box.note_unterminated(offset, line_box.tail_hasher(&chunk));
                 }
                 continue;
@@ -834,6 +900,7 @@ pub fn read_lines<R: Read>(
                 return Outcome::Cut;
             }
         } else {
+            observe_uncommitted_line(&mut observed, || line_box.codex_prefix.clone(), &chunk);
             line_box.note_unterminated(offset, line_box.tail_hasher(&chunk));
         }
         collector.count_line();
@@ -1292,8 +1359,16 @@ fn read_open_file(
             }
             return outcome;
         }
-        let reader = codex::PlainBodyRead::reader(body.as_deref_mut(), file, 0);
-        let outcome = read_lines(collector, kind, reader, filekey, parse, flush, line_box);
+        let limit = body.as_ref().map_or(u64::MAX, |body| body.end());
+        let outcome = read_lines_observed(
+            collector,
+            kind,
+            ((&mut *file).take(limit), body.as_deref_mut()),
+            filekey,
+            parse,
+            flush,
+            line_box,
+        );
         if inline_verify
             && (line_box.plain_message_mismatch || (outcome == Outcome::Ok && line_box.plain_message_verify.is_some()))
         {
@@ -1312,8 +1387,15 @@ fn read_open_file(
             if file.seek(SeekFrom::Start(0)).is_err() {
                 return Outcome::Unreadable;
             }
-            let reader = codex::PlainBodyRead::reader(body, file, 0);
-            return read_lines(collector, kind, reader, filekey, parse, flush, line_box);
+            return read_lines_observed(
+                collector,
+                kind,
+                (file.take(limit), body),
+                filekey,
+                parse,
+                flush,
+                line_box,
+            );
         }
         return outcome;
     }
@@ -2504,6 +2586,68 @@ mod tests {
             );
         }
         (partial, collector)
+    }
+
+    #[test]
+    fn codex_zero_start_growth_proof_covers_uncommitted_and_read_ahead_bytes() {
+        use std::fs::OpenOptions;
+
+        fn stop_after_one(_: &str, collector: &mut Collector, _: &str, _: &str, _: &mut LineBox) {
+            collector.row_cap = true;
+        }
+
+        let cases: [(Vec<u8>, Parse, u64); 3] = [
+            (b"first\nsecond\n".to_vec(), stop_after_one, 6),
+            (b"first\ntrailing record".to_vec(), no_rows, 6),
+            (
+                [b"first\n".as_slice(), &vec![b'x'; MAX_LINE_BYTES + 4]].concat(),
+                no_rows,
+                6,
+            ),
+        ];
+        for (bytes, parse, through) in cases {
+            let temp = tempfile::tempdir().expect("synthetic rollover");
+            let path = temp.path().join("body.jsonl");
+            std::fs::write(&path, &bytes).expect("rollout");
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .expect("rollout file");
+            let before = codex::file_stamp(&file).expect("original stamp");
+            let mut collector = Collector::with_prior(0, 20.0, PriorState::default());
+            let mut line_box = LineBox {
+                codex_prefix: Some(DualXxh64::new()),
+                ..LineBox::default()
+            };
+            let mut body = codex::PlainBodyRead::new(bytes.len() as u64);
+            assert_ne!(
+                read_lines_observed(
+                    &mut collector,
+                    "codex",
+                    ((&mut file).take(bytes.len() as u64), Some(&mut body)),
+                    "fixture",
+                    parse,
+                    None,
+                    &mut line_box,
+                ),
+                Outcome::Unreadable
+            );
+            assert_eq!(line_box.through, through);
+            let mut committed = DualXxh64::new();
+            committed.update(&bytes[..through as usize]);
+            assert_eq!(line_box.codex_prefix, Some(committed));
+
+            file.seek(SeekFrom::End(0)).expect("end");
+            file.write_all(b"\nmore\n").expect("safe growth");
+            let grown = codex::file_stamp(&file).expect("grown stamp");
+            assert!(body.verifies_growth(&mut file, before, grown, &collector));
+            file.seek(SeekFrom::Start((bytes.len() - 2) as u64))
+                .expect("uncommitted byte");
+            file.write_all(b"!").expect("change the uncommitted byte");
+            let rewritten = codex::file_stamp(&file).expect("rewritten stamp");
+            assert!(!body.verifies_growth(&mut file, before, rewritten, &collector));
+        }
     }
 
     #[test]

@@ -1311,8 +1311,7 @@ fn r77_codexscan_old_quiet_settled_checkpoint_repairs_once() {
     old_codex_checkpoint_repairs_once(false, true);
 }
 
-#[test]
-fn r79_paged_upgrade_preserves_fell_out_rows_and_message_cursors() {
+fn paged_upgrade_preserves_fell_out_rows_and_message_cursors(tight: bool) {
     let mut lab = Lab::new();
     lab.quiet_rollouts(19);
     std::thread::sleep(Duration::from_millis(75));
@@ -1361,7 +1360,11 @@ fn r79_paged_upgrade_preserves_fell_out_rows_and_message_cursors() {
     let step = now + MINUTE;
     let (_, full) = lab.scan(step);
     let full: Value = serde_json::from_slice(&full).expect("full reply");
-    let cap = serde_json::to_vec(&full).expect("full reply").len() / 2;
+    let cap = if tight {
+        2_200
+    } else {
+        serde_json::to_vec(&full).expect("full reply").len() / 2
+    };
     let mut seen = HashSet::new();
     for page_no in 0..legacy.len() {
         let time = step + page_no as i64 * MINUTE;
@@ -1380,10 +1383,18 @@ fn r79_paged_upgrade_preserves_fell_out_rows_and_message_cursors() {
         assert_eq!(expected.map(|key| hour(&lab, key, time)), [100, 50, 190]);
         let saved = lab.prints(time);
         assert_eq!(saved.len(), legacy.len());
+        let before = seen.len();
         if let Some(keys) = kind["replacedFiles"].as_array() {
             for key in keys {
                 assert!(seen.insert(key.as_str().expect("replacement key").to_owned()));
             }
+        }
+        assert!(
+            seen.len() > before,
+            "page {page_no} made no progress at cap {cap}"
+        );
+        if tight {
+            assert_eq!(seen.len(), before + 1, "tight cap {cap}");
         }
         for (key, prior) in &legacy {
             let current = &saved[key];
@@ -1408,6 +1419,16 @@ fn r79_paged_upgrade_preserves_fell_out_rows_and_message_cursors() {
         }
     }
     panic!("upgrade did not finish within one capped pass per rollout");
+}
+
+#[test]
+fn r79_paged_upgrade_preserves_fell_out_rows_and_message_cursors() {
+    paged_upgrade_preserves_fell_out_rows_and_message_cursors(false);
+}
+
+#[test]
+fn r79_tightly_paged_upgrade_finishes_one_file_at_a_time() {
+    paged_upgrade_preserves_fell_out_rows_and_message_cursors(true);
 }
 
 #[cfg(unix)]

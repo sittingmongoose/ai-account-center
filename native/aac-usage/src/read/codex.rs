@@ -336,6 +336,16 @@ impl PlainBodyRead {
         }
     }
 
+    pub(super) fn end(&self) -> u64 {
+        self.end
+    }
+
+    pub(super) fn record_full_read(&mut self, hash: DualXxh64) {
+        self.head = None;
+        self.prefix = None;
+        self.body = Some((0, hash));
+    }
+
     pub(super) fn note_resume_head(&mut self, head: DualXxh64) {
         self.head = Some(head);
     }
@@ -346,9 +356,6 @@ impl PlainBodyRead {
 
     pub(super) fn reader<'a>(read: Option<&'a mut Self>, file: &'a mut File, offset: u64) -> impl Read + 'a {
         let (limit, hash) = if let Some(read) = read {
-            if offset == 0 {
-                read.head = None;
-            }
             let prefix = read.prefix.take().filter(|prefix| prefix.total_len() == offset);
             let (start, hash) = match prefix {
                 Some(prefix) => (0, prefix),
