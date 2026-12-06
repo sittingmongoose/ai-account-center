@@ -5363,6 +5363,8 @@ import json, os, re, shlex, sys
 from pathlib import Path
 REAL = {real:?}
 HANDSHAKE = json.loads({handshake:?})
+LOG = {log:?}
+VIA = "ssh" if Path(sys.argv[0]).name == "ssh" else "local"
 KNOWN = ["claude", "codex", "omp", "muse", "zcode", "antigravity", "vibe", "devin", "cursor"]
 if Path(sys.argv[0]).name == "ssh":
     if "-G" in sys.argv[1:]:
@@ -5377,6 +5379,8 @@ if stage == "probe":
     handshake["target"] = target
     print(json.dumps(handshake))
     sys.exit(0)
+with open(LOG, "a") as log:
+    log.write(json.dumps({{"via": VIA}}) + "\n")
 if REAL:
     os.execv(REAL, [REAL])
 req = json.loads(sys.stdin.buffer.readline())
@@ -5398,6 +5402,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             handshake = handshake.to_string(),
+            log = root.join("requests.jsonl").to_string_lossy(),
             remote_target = FIXTURE_MAC_TARGET,
             local_target = fixture_local_target(),
         );
@@ -5469,14 +5474,90 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
     }
 
     #[cfg(unix)]
+    fn fixture_route(host: &crate::agent_transport::UsageHost) -> &'static str {
+        if host.alias.is_some() { "ssh" } else { "local" }
+    }
+
+    #[cfg(unix)]
+    fn take_fixture_requests(log: &Path) -> Vec<Value> {
+        let lines = std::fs::read_to_string(log).unwrap_or_default();
+        std::fs::remove_file(log).ok();
+        lines
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("logged request"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn assert_fixture_route(
+        requests: &[Value],
+        host: &crate::agent_transport::UsageHost,
+        case: &str,
+    ) {
+        let route = fixture_route(host);
+        assert!(
+            !requests.is_empty() && requests.iter().all(|request| request["via"] == route),
+            "{case}: every request goes through {route}: {requests:?}"
+        );
+    }
+
+    #[cfg(unix)]
     struct FixtureChild(std::process::Child);
+
+    #[cfg(unix)]
+    impl FixtureChild {
+        fn spawn_in_own_group(command: &mut std::process::Command) -> Self {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+            Self(command.spawn().expect("start the fixture child"))
+        }
+
+        fn group(&self) -> String {
+            format!("-{}", self.0.id())
+        }
+
+        fn group_signal(&self, signal: &str) -> bool {
+            std::process::Command::new("/bin/kill")
+                .args([signal, "--", &self.group()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("run /bin/kill")
+                .success()
+        }
+
+        fn stop_group(&mut self) -> Result<(), String> {
+            use std::time::{Duration, Instant};
+
+            self.group_signal("-9");
+            let _ = self.0.kill();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let leader_reaped = !matches!(self.0.try_wait(), Ok(None));
+                if leader_reaped && !self.group_signal("-0") {
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "the fixture process group {} outlived 10 seconds after SIGKILL",
+                        self.group()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
 
     #[cfg(unix)]
     impl Drop for FixtureChild {
         fn drop(&mut self) {
-            if matches!(self.0.try_wait(), Ok(None)) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+            if let Err(message) = self.stop_group() {
+                if std::thread::panicking() {
+                    eprintln!("{message}");
+                } else {
+                    panic!("{message}");
+                }
             }
         }
     }
@@ -5498,7 +5579,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .stdin(Stdio::null())
             .stdout(fs::File::create(&stdout_path).expect("child stdout file"))
             .stderr(fs::File::create(&stderr_path).expect("child stderr file"));
-        let mut child = FixtureChild(command.spawn().expect("start the fixture child"));
+        let mut child = FixtureChild::spawn_in_own_group(command);
         let deadline = Instant::now() + cap;
         let status = loop {
             if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
@@ -5605,6 +5686,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             std::env::var_os("AAC_TEST_LEGACY_SCAN_ROOT").expect("AAC_TEST_LEGACY_SCAN_ROOT"),
         );
         let knows_grok = std::env::var("AAC_TEST_SCAN_AGENT_KNOWS").as_deref() == Ok("grok");
+        let log = root.join("requests.jsonl");
         let agents = Arc::new(crate::agent_transport::Agents::new(root));
         let hosts = fixture_hosts();
         let newer: Vec<String> = aac_providers::scanner_kinds().map(str::to_owned).collect();
@@ -5636,6 +5718,11 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                         "{label} {request}: the shared kinds must still be scanned, got {cause:?}"
                     )
                 });
+                assert_fixture_route(
+                    &take_fixture_requests(&log),
+                    host,
+                    &format!("{label} {request}"),
+                );
                 let answer: Value =
                     serde_json::from_slice(&held.bytes().expect("answer bytes")).expect("answer");
                 let mut answered: Vec<&str> = answer["kinds"]
@@ -5675,6 +5762,7 @@ import json, re, shlex, sys
 from pathlib import Path
 KNOWN = {known}
 LOG = {log:?}
+VIA = "ssh" if Path(sys.argv[0]).name == "ssh" else "local"
 if Path(sys.argv[0]).name == "ssh":
     if "-G" in sys.argv[1:]:
         sys.exit(0)
@@ -5690,7 +5778,7 @@ req = json.loads(sys.stdin.buffer.readline())
 args = req["args"]
 kinds = args["kinds"]
 with open(LOG, "a") as log:
-    log.write(json.dumps({{"kinds": kinds, "messages": bool(args.get("messages"))}}) + "\n")
+    log.write(json.dumps({{"kinds": kinds, "messages": bool(args.get("messages")), "via": VIA}}) + "\n")
 if any(kind not in KNOWN for kind in kinds):
     failure = {{"cause": "refused", "reason": None, "detail": "invalid scan request", "retry": {{"kind": "never"}}, "at": None}}
     print(json.dumps({{"type": "failure", "protocol": 1, "id": req["id"], "failure": failure}}, separators=(",", ":")), flush=True)
@@ -5733,14 +5821,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         let agents = Arc::new(crate::agent_transport::Agents::new(root.clone()));
         let hosts = fixture_hosts();
         let log = root.join("requests.jsonl");
-        let sent = || -> Vec<Value> {
-            let lines = std::fs::read_to_string(&log).unwrap_or_default();
-            std::fs::remove_file(&log).ok();
-            lines
-                .lines()
-                .map(|line| serde_json::from_str(line).expect("logged request"))
-                .collect()
-        };
         let carries = |request: &Value, kind: &str| {
             request["kinds"]
                 .as_array()
@@ -5768,8 +5848,9 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                     label,
                 )
                 .await;
-                let requests = sent();
+                let requests = take_fixture_requests(&log);
                 let case = format!("{label} {batch:?}");
+                assert_fixture_route(&requests, host, &case);
                 assert_eq!(
                     requests
                         .iter()
