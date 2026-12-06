@@ -1869,6 +1869,8 @@ fn report_writer_failure(name: &'static str, error: &tokio::task::JoinError) {
 
 #[cfg(test)]
 mod tests {
+    mod grok_ownership_tests;
+
     use aac_store::scan_row::ScanRow;
 
     fn scanned_kind(
