@@ -1,16 +1,19 @@
 //! Exercise the public job-owner API over the real L5 client with a closed SSH recorder.
-#![cfg(unix)]
 use aac_http::app_updates::AppUpdates;
-use serde_json::{Value, json};
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
+use std::{fs, time::Duration};
+#[cfg(unix)]
 use std::{
-    fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
 };
 
+#[cfg(unix)]
 const SOURCE: &str = include_str!("../../../tests/spec/agent/app-update-transport-fixture.py");
+#[cfg(unix)]
 fn host_alias(machine: &str) -> &'static str {
     if machine == "ubuntu" {
         return "ubuntu";
@@ -20,6 +23,7 @@ fn host_alias(machine: &str) -> &'static str {
         .unwrap_or("ubuntu")
 }
 
+#[cfg(unix)]
 fn hosts() -> [(&'static str, &'static str); 7] {
     [
         "ubuntu", "mac", "windows", "nas1", "alexis", "odroid", "1070ti",
@@ -32,6 +36,7 @@ fn hosts() -> [(&'static str, &'static str); 7] {
     not(target_os = "linux"),
     ignore = "the fixture is a Linux-hosted dashboard; elsewhere that OS's own computer is the dashboard's (vm-ssh placement), so its aliased Mac is no longer remote"
 )]
+#[cfg(unix)]
 fn fixture_transport_and_service_api() {
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir.path().canonicalize().expect("canonical fixture root");
@@ -128,6 +133,7 @@ fn fixture_transport_and_service_api() {
     }
 }
 
+#[cfg(unix)]
 fn package(root: &Path) -> PathBuf {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = root.join("package");
@@ -142,6 +148,7 @@ fn package(root: &Path) -> PathBuf {
 
 #[tokio::test]
 #[ignore = "driven by fixture_transport_and_service_api, which exports AAC_TEST_UPDATE_SERVICE_ROOT; on its own there is no fixture tree"]
+#[cfg(unix)]
 async fn service_fixture_child() {
     let root = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT")
         .map(PathBuf::from)
@@ -371,6 +378,7 @@ async fn service_fixture_child() {
     no_request_ever_names_cursor_cli(&root);
 }
 
+#[cfg(unix)]
 async fn retry_failed_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::write(root.join("fail-apps"), "zcode\nantigravity-cli\n").expect("fail two apps");
     assert_eq!(owner.start().await.status, 202);
@@ -433,6 +441,7 @@ async fn retry_failed_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     assert_eq!(nothing.body["error"], "There is nothing to retry.");
 }
 
+#[cfg(unix)]
 async fn old_agent_after_admission(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::write(root.join("fail-apps"), "zcode\nantigravity-cli\n").expect("fail two apps");
     assert_eq!(owner.start().await.status, 202);
@@ -464,6 +473,7 @@ async fn old_agent_after_admission(root: &Path, owner: &std::sync::Arc<AppUpdate
     fs::remove_file(marker).expect("restore the fixture agent");
 }
 
+#[cfg(unix)]
 const CATALOG: [&str; 12] = [
     "antigravity-cli",
     "muse-code",
@@ -479,6 +489,7 @@ const CATALOG: [&str; 12] = [
     "antigravity-acp",
 ];
 
+#[cfg(unix)]
 fn requests(root: &Path, host: &str) -> Vec<Value> {
     fs::read_to_string(root.join(format!("requests-{host}.jsonl")))
         .unwrap_or_default()
@@ -487,6 +498,7 @@ fn requests(root: &Path, host: &str) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(unix)]
 fn scope_of(request: &Value) -> Vec<&str> {
     request["apps"]
         .as_array()
@@ -496,6 +508,7 @@ fn scope_of(request: &Value) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(unix)]
 async fn release_76_agent_never_reaches_cursor_cli(
     root: &Path,
     owner: &std::sync::Arc<AppUpdates>,
@@ -587,6 +600,7 @@ async fn release_76_agent_never_reaches_cursor_cli(
     fs::remove_file(marker).expect("restore the fixture agent");
 }
 
+#[cfg(unix)]
 async fn release_76_retained_failure_keeps_the_grok_result(
     root: &Path,
     owner: &std::sync::Arc<AppUpdates>,
@@ -630,6 +644,7 @@ async fn release_76_retained_failure_keeps_the_grok_result(
     fs::remove_file(agent).expect("restore the fixture agent");
 }
 
+#[cfg(unix)]
 fn no_request_ever_names_cursor_cli(root: &Path) {
     for (machine, alias) in hosts() {
         let sent = requests(root, alias);
@@ -651,6 +666,7 @@ fn no_request_ever_names_cursor_cli(root: &Path) {
     }
 }
 
+#[cfg(unix)]
 async fn acp_follow_up(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::remove_file(root.join("old-windows-agent")).expect("restore fixture agent");
     fs::write(root.join("defer-acp"), "").expect("defer Linux ACP rows");
@@ -708,6 +724,7 @@ async fn acp_follow_up(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::remove_file(root.join("defer-acp")).expect("reset follow-up fixture");
 }
 
+#[cfg(unix)]
 fn acp_row<'a>(job: &'a Value, machine: &str) -> &'a Value {
     job["results"]
         .as_array()
@@ -717,6 +734,7 @@ fn acp_row<'a>(job: &'a Value, machine: &str) -> &'a Value {
         .expect("host ACP row")
 }
 
+#[cfg(unix)]
 fn trace(root: &Path, host: &str) -> Vec<Value> {
     fs::read_to_string(root.join(format!("trace-{host}.jsonl")))
         .expect("fixture trace")
@@ -725,6 +743,7 @@ fn trace(root: &Path, host: &str) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(unix)]
 async fn until(owner: &AppUpdates, check: impl Fn(&Value) -> bool) -> Value {
     loop {
         let job = owner.status().await.body["job"].clone();
@@ -747,4 +766,52 @@ async fn until(owner: &AppUpdates, check: impl Fn(&Value) -> bool) -> Value {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test]
+async fn a_foreign_writer_lease_does_not_hide_saved_results() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let updates = dir.path().join("app-updates");
+    fs::create_dir(&updates).expect("journal directory");
+    let marker = updates.join("dashboard-update.lock");
+    let mut file = fs::File::create(&marker).expect("marker");
+    let foreign_pid = if cfg!(windows) { 4 } else { 1 };
+    serde_json::to_writer(&mut file, &json!({"pid":foreign_pid,"identity":null}))
+        .expect("legacy writer marker");
+    let published = std::time::SystemTime::now() - Duration::from_secs(1);
+    file.set_times(fs::FileTimes::new().set_modified(published))
+        .expect("marker time");
+    drop(file);
+    let job_id = "10234567-0123-4123-8123-0123456789ab";
+    let journal = json!({"job":{
+        "id":job_id,
+        "state":"running",
+        "startedAt":chrono::Utc::now().to_rfc3339(),
+        "scope":{"ubuntu":["omp", "zcode"]},
+        "hosts":{"ubuntu":{"state":"waiting"}},
+        "expectedResults":2,
+        "results":[{
+            "appId":"omp","platform":"ubuntu","status":"current",
+            "message":"Already current; its processes were left running."
+        }]
+    }});
+    fs::write(
+        updates.join("dashboard-job.json"),
+        serde_json::to_vec(&journal).expect("job"),
+    )
+    .expect("running checkpoint");
+
+    let owner = AppUpdates::new(dir.path().to_path_buf());
+    let response = tokio::time::timeout(Duration::from_secs(5), owner.status())
+        .await
+        .expect("status read must finish without starting a worker");
+    assert_eq!(response.status, 200);
+    let job = &response.body["job"];
+    assert_eq!(job["id"], job_id);
+    assert_eq!(job["state"], "failed");
+    let rows = job["results"].as_array().expect("result rows");
+    let status =
+        |app: &str| rows.iter().find(|row| row["appId"] == app).expect("result")["status"].as_str();
+    assert_eq!(status("omp"), Some("current"));
+    assert_eq!(status("zcode"), Some("unknown"));
 }

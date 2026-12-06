@@ -1836,7 +1836,11 @@ fn journal_recovery_rechecks_a_terminal_save_during_a_read() {
     );
     writer.save(&job).expect("running checkpoint");
 
+    let mut writer = Some(writer);
     let saved = storage::load_with_checkpoint(dir.path(), || {
+        let Some(writer) = writer.take() else {
+            return;
+        };
         job.results
             .push(rows::blank(ubuntu, "zcode", "current", "current"));
         job.host_done(ubuntu);
@@ -2144,4 +2148,119 @@ fn journal_recovery_accepts_a_live_release_78_style_lease() {
             .state,
         "failed"
     );
+}
+
+fn assert_orphaned_lease_is_reclaimed(pid: u32) {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
+    let ubuntu = journal_host("ubuntu");
+    let mut job = Job::retry(
+        JOURNAL_JOB.into(),
+        clock(),
+        Map::from_iter([(ubuntu.id.into(), json!(["omp", "zcode"]))]),
+    );
+    job.results
+        .push(rows::blank(ubuntu, "omp", "current", "current"));
+    writer.save(&job).expect("running checkpoint");
+    drop(writer);
+
+    for contents in [
+        json!({"pid":pid, "identity":"previous-writer", "jobId":JOURNAL_JOB}),
+        json!({"pid":pid, "identity":null}),
+    ] {
+        let path = dir.path().join("dashboard-update.lock");
+        write_saved_job(dir.path(), "dashboard-update.lock", &contents);
+        let published = chrono::DateTime::parse_from_rfc3339(&job.started_at)
+            .expect("started time")
+            .with_timezone(&chrono::Utc);
+        let published = std::time::SystemTime::from(published) - Duration::from_secs(1);
+        let marker = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("marker");
+        marker
+            .set_times(std::fs::FileTimes::new().set_modified(published))
+            .expect("marker time");
+        drop(marker);
+
+        let saved = storage::load(dir.path()).expect("foreign PID must not hide the saved job");
+        assert_eq!(saved.state, "failed", "{contents}");
+        assert_eq!(recorded_row(&saved, ubuntu, "omp")["status"], "current");
+        assert_eq!(
+            retry_scope(&saved),
+            Some(Map::from_iter([(ubuntu.id.into(), json!(["zcode"]))]))
+        );
+        let _new = storage::Writer::claim(dir.path(), NEXT_JOURNAL_JOB)
+            .expect("foreign PID must not block the next writer");
+    }
+}
+
+#[test]
+fn journal_recovery_reclaims_the_pid_one_lease() {
+    assert_orphaned_lease_is_reclaimed(1);
+}
+
+#[cfg(windows)]
+#[test]
+fn journal_recovery_reclaims_a_windows_system_process_lease() {
+    assert_orphaned_lease_is_reclaimed(4);
+}
+
+#[test]
+fn journal_recovery_rechecks_a_changed_journal_when_the_lease_is_still_missing() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("first job lease");
+    writer
+        .save(&Job::new(JOURNAL_JOB.into(), clock()))
+        .expect("interrupted checkpoint");
+    drop(writer);
+
+    let mut replace = Some(|| {
+        let writer =
+            storage::Writer::claim(dir.path(), NEXT_JOURNAL_JOB).expect("second job lease");
+        let ubuntu = journal_host("ubuntu");
+        let mut job = Job::retry(
+            NEXT_JOURNAL_JOB.into(),
+            clock(),
+            Map::from_iter([(ubuntu.id.into(), json!(["zcode"]))]),
+        );
+        job.results
+            .push(rows::blank(ubuntu, "zcode", "current", "current"));
+        job.host_done(ubuntu);
+        job.finish();
+        writer.save(&job).expect("completed replacement checkpoint");
+    });
+    let saved = storage::load_with_checkpoint(dir.path(), || {
+        if let Some(replace) = replace.take() {
+            replace();
+        }
+    })
+    .expect("job");
+
+    assert_eq!(saved.id, NEXT_JOURNAL_JOB);
+    assert_eq!(saved.state, "completed");
+    assert!(retry_scope(&saved).is_none());
+}
+
+#[test]
+fn journal_recovery_resamples_a_changed_lease_when_the_journal_is_unchanged() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
+    writer
+        .save(&Job::new(JOURNAL_JOB.into(), clock()))
+        .expect("running checkpoint");
+    let mut writer = Some(writer);
+    let mut observations = 0;
+    let saved = storage::load_with_checkpoint(dir.path(), || {
+        observations += 1;
+        drop(writer.take());
+    })
+    .expect("interrupted job");
+
+    assert_eq!(
+        observations, 2,
+        "the reader must observe a stable lease before reporting interruption"
+    );
+    assert_eq!(saved.id, JOURNAL_JOB);
+    assert_eq!(saved.state, "failed");
 }

@@ -348,14 +348,11 @@ pub(super) fn load(root: &Path) -> Option<Job> {
     load_with_checkpoint(root, || {})
 }
 
-pub(super) fn load_with_checkpoint(root: &Path, checkpoint: impl FnOnce()) -> Option<Job> {
-    let mut checkpoint = Some(checkpoint);
+pub(super) fn load_with_checkpoint(root: &Path, mut checkpoint: impl FnMut()) -> Option<Job> {
     for _ in 0..3 {
         let before = Lease::read(root);
         let journal = Journal::read(root);
-        if let Some(checkpoint) = checkpoint.take() {
-            checkpoint();
-        }
+        checkpoint();
         let after = Lease::read(root);
         if before != after {
             continue;
