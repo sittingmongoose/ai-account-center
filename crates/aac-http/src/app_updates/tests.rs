@@ -2043,8 +2043,6 @@ fn journal_recovery_uses_an_expanded_checkpoint_ahead_of_its_rollback_projection
 
 #[test]
 fn a_failed_second_checkpoint_write_keeps_the_expanded_omp_result() {
-    use aac_core::{Cause, Failure};
-
     let dir = tempfile::tempdir().expect("fixture root");
     let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
     let alexis = journal_host("alexis");
@@ -2060,15 +2058,19 @@ fn a_failed_second_checkpoint_write_keeps_the_expanded_omp_result() {
     job.results
         .push(rows::blank(alexis, "omp", "current", "current"));
     job.host_done(alexis);
-    let failure = writer
-        .save_with_projection(&job, |_| {
-            Err(Failure::new(
-                Cause::Refused,
-                "synthetic projection write failure",
-            ))
+    let previous = dir.path().join("previous-projection");
+    writer
+        .save_before_projection(&job, || {
+            std::fs::rename(&legacy, &previous).expect("set the previous projection aside");
+            std::fs::create_dir(&legacy).expect("block the next atomic projection write");
         })
-        .expect_err("the failed projection must be reported");
-    assert_eq!(failure.cause, Cause::Refused);
+        .expect_err("the actual projection write must fail when the destination is a directory");
+    assert!(
+        legacy.is_dir(),
+        "the failed write left the blocked destination untouched"
+    );
+    std::fs::remove_dir(&legacy).expect("unblock the projection");
+    std::fs::rename(previous, &legacy).expect("restore the old projection");
     drop(writer);
     assert_eq!(
         std::fs::read(legacy).expect("preserved rollback projection"),

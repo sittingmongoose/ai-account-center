@@ -49,13 +49,13 @@ impl Writer {
     }
 
     pub(super) fn save(&self, job: &Job) -> Result<(), Failure> {
-        self.save_with_projection(job, |bytes| self.legacy.write(bytes))
+        self.save_before_projection(job, || {})
     }
 
-    pub(super) fn save_with_projection(
+    pub(super) fn save_before_projection(
         &self,
         job: &Job,
-        write_projection: impl FnOnce(&[u8]) -> Result<(), Failure>,
+        before_projection: impl FnOnce(),
     ) -> Result<(), Failure> {
         if self.job_id != job.id {
             return Err(damaged());
@@ -93,11 +93,15 @@ impl Writer {
                 "app update journal exceeds its cap",
             ));
         }
+        let write_projection = || {
+            before_projection();
+            self.legacy.write(&bytes)
+        };
         if previous.is_some() {
             self.expanded.write(&expanded)?;
-            write_projection(&bytes)
+            write_projection()
         } else {
-            write_projection(&bytes)?;
+            write_projection()?;
             self.expanded.write(&expanded)
         }
     }
