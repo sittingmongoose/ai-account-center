@@ -145,7 +145,19 @@ pub(super) fn claim(root: &Path, job_id: &str) -> Result<Presence, Failure> {
 }
 
 fn probe(pid: i32, expected: Option<&str>, modified: Option<SystemTime>) -> Activity {
-    let actual = match process_fingerprint(pid, expected.is_none()) {
+    activity_of(
+        process_fingerprint(pid, expected.is_none()),
+        expected,
+        modified,
+    )
+}
+
+fn activity_of(
+    actual: Result<Fingerprint, FingerprintError>,
+    expected: Option<&str>,
+    modified: Option<SystemTime>,
+) -> Activity {
+    let actual = match actual {
         Ok(actual) => actual,
         Err(FingerprintError::NotWriter) => return Activity::Gone,
         Err(FingerprintError::Unproved) => return Activity::Uncertain,
@@ -242,36 +254,55 @@ fn fingerprint(pid: i32, _: bool) -> Option<Fingerprint> {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintError> {
+fn process_fingerprint(pid: i32, needs_start: bool) -> Result<Fingerprint, FingerprintError> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
-        Foundation::FILETIME,
-        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Foundation::GetLastError,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     };
     if aac_files::process::is_dead(pid as u32) {
         return Err(FingerprintError::NotWriter);
     }
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
     if process.is_null() {
-        return Err(windows_open_error());
+        return Err(windows_open_error(unsafe { GetLastError() }));
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
-    if !windows_same_user(process.as_raw_handle())? {
-        return Err(FingerprintError::NotWriter);
+    let handle = process.as_raw_handle();
+    windows_fingerprint_after_owner(windows_same_user(handle), needs_start, || {
+        windows_creation(handle)
+    })
+}
+
+#[cfg(windows)]
+enum TokenAccess<T> {
+    Readable(T),
+    Denied,
+}
+
+#[cfg(windows)]
+fn windows_fingerprint_after_owner(
+    owner: Result<TokenAccess<bool>, FingerprintError>,
+    _: bool,
+    read_creation: impl FnOnce() -> Result<Fingerprint, FingerprintError>,
+) -> Result<Fingerprint, FingerprintError> {
+    match owner? {
+        TokenAccess::Readable(true) => read_creation(),
+        TokenAccess::Readable(false) | TokenAccess::Denied => Err(FingerprintError::NotWriter),
     }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_creation(
+    process: windows_sys::Win32::Foundation::HANDLE,
+) -> Result<Fingerprint, FingerprintError> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
-    let ok = unsafe {
-        GetProcessTimes(
-            process.as_raw_handle(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
-        )
-    };
+    let ok = unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
     if ok == 0 {
         return Err(FingerprintError::Unproved);
     }
@@ -288,14 +319,20 @@ fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintErro
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
-fn windows_open_error() -> FingerprintError {
-    use windows_sys::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError,
-    };
-    match unsafe { GetLastError() } {
+fn windows_open_error(error: u32) -> FingerprintError {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
+    match error {
         ERROR_ACCESS_DENIED | ERROR_INVALID_PARAMETER => FingerprintError::NotWriter,
         _ => FingerprintError::Unproved,
+    }
+}
+
+#[cfg(windows)]
+fn windows_token_open_error<T>(error: u32) -> Result<TokenAccess<T>, FingerprintError> {
+    if error == windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED {
+        Ok(TokenAccess::Denied)
+    } else {
+        Err(windows_open_error(error))
     }
 }
 
@@ -303,10 +340,10 @@ fn windows_open_error() -> FingerprintError {
 #[allow(unsafe_code)]
 fn windows_same_user(
     process: windows_sys::Win32::Foundation::HANDLE,
-) -> Result<bool, FingerprintError> {
+) -> Result<TokenAccess<bool>, FingerprintError> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
-        Foundation::HANDLE,
+        Foundation::{GetLastError, HANDLE},
         Security::{
             EqualSid, GetTokenInformation, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
             TokenUser,
@@ -320,10 +357,10 @@ fn windows_same_user(
     fn token_user(
         process: HANDLE,
         buffer: &mut [usize; WORDS],
-    ) -> Result<&TOKEN_USER, FingerprintError> {
+    ) -> Result<TokenAccess<&TOKEN_USER>, FingerprintError> {
         let mut token = std::ptr::null_mut();
         if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-            return Err(windows_open_error());
+            return windows_token_open_error(unsafe { GetLastError() });
         }
         let token = unsafe { OwnedHandle::from_raw_handle(token) };
         let mut written = 0;
@@ -339,18 +376,27 @@ fn windows_same_user(
         if read == 0 || (written as usize) < size_of::<TOKEN_USER>() {
             return Err(FingerprintError::Unproved);
         }
-        Ok(unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() })
+        Ok(TokenAccess::Readable(unsafe {
+            &*buffer.as_ptr().cast::<TOKEN_USER>()
+        }))
     }
 
     let mut own_buffer = [0usize; WORDS];
-    let ours = token_user(unsafe { GetCurrentProcess() }, &mut own_buffer)
-        .map_err(|_| FingerprintError::Unproved)?;
+    let Ok(TokenAccess::Readable(ours)) =
+        token_user(unsafe { GetCurrentProcess() }, &mut own_buffer)
+    else {
+        return Err(FingerprintError::Unproved);
+    };
     let mut owner_buffer = [0usize; WORDS];
-    let owner = token_user(process, &mut owner_buffer)?;
+    let TokenAccess::Readable(owner) = token_user(process, &mut owner_buffer)? else {
+        return Ok(TokenAccess::Denied);
+    };
     if ours.User.Sid.is_null() || owner.User.Sid.is_null() {
         return Err(FingerprintError::Unproved);
     }
-    Ok(unsafe { EqualSid(ours.User.Sid, owner.User.Sid) } != 0)
+    Ok(TokenAccess::Readable(
+        unsafe { EqualSid(ours.User.Sid, owner.User.Sid) } != 0,
+    ))
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -361,4 +407,71 @@ fn fingerprint(_: i32, _: bool) -> Option<Fingerprint> {
 #[cfg(not(any(unix, windows)))]
 fn process_fingerprint(_: i32, _: bool) -> Result<Fingerprint, FingerprintError> {
     Err(FingerprintError::Unproved)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    const LIVE_CREATION: &str = "windows:133000000000000001";
+
+    fn created() -> Fingerprint {
+        Fingerprint {
+            id: LIVE_CREATION.into(),
+            started: Some(UNIX_EPOCH + Duration::from_secs(1)),
+        }
+    }
+
+    #[test]
+    fn denied_windows_writer_token_keeps_a_matching_recorded_identity_active() {
+        let actual = windows_fingerprint_after_owner(
+            windows_token_open_error(ERROR_ACCESS_DENIED),
+            false,
+            || Ok(created()),
+        );
+        assert!(
+            activity_of(actual, Some(LIVE_CREATION), None) == Activity::Active,
+            "a recorded creation time still proves the writer when the token query is denied"
+        );
+    }
+
+    #[test]
+    fn denied_windows_writer_token_rejects_a_different_recorded_identity() {
+        let mut creation_read = false;
+        let actual = windows_fingerprint_after_owner(
+            windows_token_open_error(ERROR_ACCESS_DENIED),
+            false,
+            || {
+                creation_read = true;
+                Ok(created())
+            },
+        );
+        assert!(
+            creation_read,
+            "the recorded identity must be checked even when the token is denied"
+        );
+        assert!(activity_of(actual, Some("windows:133000000000000000"), None) == Activity::Gone);
+    }
+
+    #[test]
+    fn denied_windows_writer_token_does_not_admit_a_legacy_marker() {
+        let actual = windows_fingerprint_after_owner(
+            windows_token_open_error(ERROR_ACCESS_DENIED),
+            true,
+            || panic!("the legacy marker cannot prove the process is its writer"),
+        );
+        assert!(
+            activity_of(actual, None, Some(UNIX_EPOCH + Duration::from_secs(2))) == Activity::Gone
+        );
+    }
+
+    #[test]
+    fn a_readable_windows_token_for_another_user_does_not_try_the_creation_time() {
+        let actual =
+            windows_fingerprint_after_owner(Ok(TokenAccess::Readable(false)), false, || {
+                panic!("a proven foreign owner cannot be the writer")
+            });
+        assert!(activity_of(actual, Some(LIVE_CREATION), None) == Activity::Gone);
+    }
 }

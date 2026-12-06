@@ -778,7 +778,11 @@ async fn a_foreign_writer_lease_does_not_hide_saved_results() {
     let foreign_pid = if cfg!(windows) { 4 } else { 1 };
     serde_json::to_writer(&mut file, &json!({"pid":foreign_pid,"identity":null}))
         .expect("legacy writer marker");
-    let published = std::time::SystemTime::now() - Duration::from_secs(1);
+    let published = if cfg!(windows) {
+        std::time::SystemTime::now() - Duration::from_secs(1)
+    } else {
+        std::time::UNIX_EPOCH
+    };
     file.set_times(fs::FileTimes::new().set_modified(published))
         .expect("marker time");
     drop(file);

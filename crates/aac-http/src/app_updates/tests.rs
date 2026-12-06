@@ -2150,7 +2150,7 @@ fn journal_recovery_accepts_a_live_release_78_style_lease() {
     );
 }
 
-fn assert_orphaned_lease_is_reclaimed(pid: u32) {
+fn assert_orphaned_lease_is_reclaimed(pid: u32, published: std::time::SystemTime) {
     let dir = tempfile::tempdir().expect("fixture root");
     let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
     let ubuntu = journal_host("ubuntu");
@@ -2170,10 +2170,6 @@ fn assert_orphaned_lease_is_reclaimed(pid: u32) {
     ] {
         let path = dir.path().join("dashboard-update.lock");
         write_saved_job(dir.path(), "dashboard-update.lock", &contents);
-        let published = chrono::DateTime::parse_from_rfc3339(&job.started_at)
-            .expect("started time")
-            .with_timezone(&chrono::Utc);
-        let published = std::time::SystemTime::from(published) - Duration::from_secs(1);
         let marker = std::fs::OpenOptions::new()
             .write(true)
             .open(path)
@@ -2197,13 +2193,13 @@ fn assert_orphaned_lease_is_reclaimed(pid: u32) {
 
 #[test]
 fn journal_recovery_reclaims_the_pid_one_lease() {
-    assert_orphaned_lease_is_reclaimed(1);
+    assert_orphaned_lease_is_reclaimed(1, std::time::UNIX_EPOCH);
 }
 
 #[cfg(windows)]
 #[test]
 fn journal_recovery_reclaims_a_windows_system_process_lease() {
-    assert_orphaned_lease_is_reclaimed(4);
+    assert_orphaned_lease_is_reclaimed(4, std::time::SystemTime::now() - Duration::from_secs(1));
 }
 
 #[test]
