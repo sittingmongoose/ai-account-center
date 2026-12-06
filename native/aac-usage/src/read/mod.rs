@@ -39,7 +39,7 @@ pub struct LineBox {
     plain_file_stamp: Option<codex::PlainFileStamp>,
     plain_message_verify: Option<(u64, String)>,
     plain_message_mismatch: bool,
-    plain_append_verified: bool,
+    plain_append_from: u64,
     pub codex_prefix_saved: Option<String>,
     pub codex_prefix_state_saved: Option<String>,
     pub codex_archive_fp: Option<String>,
@@ -168,6 +168,14 @@ impl LineBox {
             if let Some(bind) = bind {
                 map.insert("archiveBind".to_string(), Value::String(bind));
             }
+        }
+        state
+    }
+
+    fn checkpoint_state(&self, plain_codex: bool) -> Value {
+        let mut state = self.codex_state();
+        if plain_codex && let Some(map) = state.as_object_mut() {
+            map.remove("prefixState");
         }
         state
     }
@@ -874,7 +882,7 @@ pub fn read_file_with(
     }
     let from = append_from(collector, kind, path, filekey, line_box);
     let mut outcome = read_into(collector, kind, path, filekey, parse, flush, line_box);
-    let mut saved_from = from;
+    let mut saved_from = from.max(line_box.plain_append_from);
     if line_box.claude_retry {
         *line_box = LineBox::default();
         outcome = read_into(collector, kind, path, filekey, parse, flush, line_box);
@@ -886,34 +894,21 @@ pub fn read_file_with(
     outcome
 }
 
-fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: &mut LineBox) -> u64 {
-    let plain_codex = codex::is_plain(kind, path);
-    if (collector.messages_wanted && !plain_codex)
-        || collector.capture.is_some()
-        || collector.skip.is_some()
-        || !collector.store_incremental
-        || path_text(path).ends_with(".zst")
-    {
-        return 0;
+fn append_checkpoint<'a>(
+    collector: &'a Collector,
+    kind: &str,
+    key: &str,
+) -> Option<(&'a crate::prior::PriorKindMap, &'a crate::prior::PriorPrint, u64)> {
+    if collector.capture.is_some() || collector.skip.is_some() || !collector.store_incremental {
+        return None;
     }
-    let Some(prior_map) = collector.prior_kind(kind) else {
-        return 0;
-    };
-    let Some(prior) = prior_map.get_str(key) else {
-        return 0;
-    };
+    let prior_map = collector.prior_kind(kind)?;
+    let prior = prior_map.get_str(key)?;
     if kind == "omp" && prior.usage_skipped() && !prior.omp_oversized_checked() {
-        return 0;
+        return None;
     }
-    let Some(current) = collector.pending.get(kind).and_then(|files| files.get(key)) else {
-        return 0;
-    };
-    let Some(size) = prior.size() else {
-        return 0;
-    };
-    if !prior_map.has_append_state(prior) {
-        return 0;
-    }
+    let current = collector.pending.get(kind)?.get(key)?;
+    let size = prior.size()?;
     if !prior.has_file_identity()
         || size == 0
         || size >= current.size
@@ -925,12 +920,20 @@ fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: 
             .path_key
             .as_deref()
             .is_some_and(|path_key| prior.path_key_eq(path_key))
+        || !prior_map.append_state_has_ends(prior)
     {
+        return None;
+    }
+    Some((prior_map, prior, size))
+}
+
+fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: &mut LineBox) -> u64 {
+    if kind == "codex" || collector.messages_wanted || path_text(path).ends_with(".zst") {
         return 0;
     }
-    if !prior_map.append_state_has_ends(prior) {
+    let Some((prior_map, prior, size)) = append_checkpoint(collector, kind, key) else {
         return 0;
-    }
+    };
     let Ok(mut file) = fsx::open_regular(path) else {
         return 0;
     };
@@ -940,32 +943,44 @@ fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: 
     let Some(parser) = prior_map.append_state_parser_value(prior) else {
         return 0;
     };
-    if plain_codex && collector.messages_wanted {
-        if prior.msg_through() != Some(size) {
-            return 0;
-        }
-        let Some(head) = prior.msg_head().map(crate::prior::CompactHash::to_hex_string) else {
-            return 0;
-        };
-        let Some(prefix) = util::CodexMessagePrefix::from_complete(size, &head) else {
-            return 0;
-        };
-        if prefix.tail.is_some() {
-            return 0;
-        }
-        let Some(midstate) = prefix.midstate.as_deref() else {
-            return 0;
-        };
-        let Some(hasher) = codex::resume_plain_midstate(&mut file, size, &prefix.digest, midstate) else {
-            return 0;
-        };
-        line.plain_message_prefix = Some(hasher);
-        line.plain_append_verified = true;
-    }
     line.restore_codex(&parser);
     line.claude_previous = parser["claudeLast"].as_str().map(str::to_owned);
     line.through = size;
     size
+}
+
+fn prepare_plain_append(
+    collector: &Collector,
+    key: &str,
+    file: &mut std::fs::File,
+    body: &mut codex::PlainBodyRead,
+    line: &mut LineBox,
+) -> Option<()> {
+    let (prior_map, prior, size) = append_checkpoint(collector, "codex", key)?;
+    let parser = prior_map.append_state_parser_value(prior)?;
+    let expected = parser["prefixHash"].as_str()?;
+    let prefix = codex::read_range_hash(file, 0, size, collector)?;
+    note_plain_codex_hashed(size);
+    if prefix.finish_hex() != expected || !codex::line_boundary_ok(file, size) {
+        return None;
+    }
+    if collector.messages_wanted {
+        if prior.msg_through() != Some(size) {
+            return None;
+        }
+        let head = prior.msg_head()?.to_hex_string();
+        let saved = util::CodexMessagePrefix::from_complete(size, &head)?;
+        if saved.digest != expected || saved.midstate.is_none() || saved.tail.is_some() {
+            return None;
+        }
+        line.plain_message_prefix = Some(prefix.clone());
+    }
+    line.restore_codex(&parser);
+    line.codex_prefix = Some(prefix.clone());
+    body.seed_prefix(prefix);
+    line.through = size;
+    line.plain_append_from = size;
+    Some(())
 }
 
 fn end_hashes(file: &mut std::fs::File, size: u64) -> Option<(String, String)> {
@@ -992,7 +1007,7 @@ fn save_append(collector: &mut Collector, kind: &str, path: &Path, key: &str, li
                 .ok()
                 .and_then(|mut file| end_hashes(&mut file, print.size))
         {
-            let mut parser = line.codex_state();
+            let mut parser = line.checkpoint_state(codex::is_plain(kind, path));
             if let Some(key) = &line.claude_checkpoint {
                 parser["claudeLast"] = json!(key);
             }
@@ -1083,6 +1098,29 @@ fn read_into_inner(
     } else {
         None
     };
+    if let Some(body) = body.as_mut() {
+        if line_box.through == 0 {
+            let _ = prepare_plain_append(collector, filekey, &mut file, body, line_box);
+        } else {
+            let prefix = line_box.codex_prefix_saved.as_deref().and_then(|expected| {
+                codex::read_range_hash(&mut file, 0, line_box.through, collector)
+                    .filter(|prefix| prefix.finish_hex() == expected)
+            });
+            if let Some(prefix) = prefix {
+                line_box.codex_prefix = Some(prefix.clone());
+                body.seed_prefix(prefix);
+            } else if !collector.expired() {
+                *line_box = LineBox {
+                    restarted: true,
+                    ..LineBox::default()
+                };
+            }
+        }
+        if collector.expired() {
+            collector.truncated = true;
+            return Outcome::Cut;
+        }
+    }
     let outcome = read_open_file(
         collector,
         kind,
@@ -1098,6 +1136,7 @@ fn read_into_inner(
         if keyed_codex
             && !unchanged
             && !body
+                .as_ref()
                 .zip(after)
                 .is_some_and(|(body, after)| body.verifies_growth(&mut file, before, after, collector))
         {
@@ -1128,7 +1167,7 @@ fn read_open_file(
     let mut restored_plain: Option<DualXxh64> = None;
     let mut inline_verify = false;
     if plain_codex {
-        if line_box.plain_append_verified && initial_skip > 0 {
+        if line_box.plain_append_from > 0 && collector.messages_wanted {
             line_box.message_from = initial_skip;
         } else if initial_append && !collector.messages_wanted {
             let preserved = collector.prior_print("codex", filekey).and_then(|prior| {
@@ -1246,7 +1285,11 @@ fn read_open_file(
             return Outcome::Unreadable;
         }
     }
+    let track_plain_usage = body.is_some();
     if skip == 0 {
+        if track_plain_usage {
+            line_box.codex_prefix = Some(DualXxh64::new());
+        }
         if compressed {
             line_box.codex_prefix = Some(DualXxh64::new());
             line_box.codex_prefix_saved = None;
@@ -1276,6 +1319,7 @@ fn read_open_file(
             });
             *line_box = LineBox {
                 restarted: true,
+                codex_prefix: track_plain_usage.then(DualXxh64::new),
                 plain_message_prefix: Some(DualXxh64::new()),
                 ..LineBox::default()
             };
@@ -2266,11 +2310,6 @@ fn scan_codex_work(
             if from > 0 {
                 line_box.restore_codex(&state);
             }
-            let append = if from == 0 {
-                append_from(collector, "codex", path, &key, &mut line_box)
-            } else {
-                0
-            };
             let outcome = read_into(collector, "codex", path, &key, parse, flush, &mut line_box);
             if line_box.rebound {
                 collector.drop_file_rows(&HashSet::from([key.clone()]));
@@ -2280,12 +2319,19 @@ fn scan_codex_work(
                 break;
             }
             let from = if line_box.restarted { 0 } else { from };
-            let append = if line_box.restarted { 0 } else { append };
+            let append = line_box.plain_append_from;
             match outcome {
                 Outcome::Cut => {
                     if !collector.row_cap && append == 0 {
                         line_box.save_plain_codex_messages(collector, &key, false);
-                        collector.cut_file("codex", &key, from, line_box.through, line_box.codex_state(), path);
+                        collector.cut_file(
+                            "codex",
+                            &key,
+                            from,
+                            line_box.through,
+                            line_box.checkpoint_state(codex::is_plain("codex", path)),
+                            path,
+                        );
                     }
                     return true;
                 }
@@ -2339,6 +2385,8 @@ mod tests {
 
     enum LiveCodexChange {
         Append,
+        AppendTwice,
+        RewriteAtVerification,
         RewriteAndRestore,
         Shrink,
     }
@@ -2360,7 +2408,7 @@ mod tests {
                     .open(path)
                     .expect("open synthetic rollout for editing");
                 match change {
-                    LiveCodexChange::Append => {
+                    LiveCodexChange::Append | LiveCodexChange::AppendTwice | LiveCodexChange::RewriteAtVerification => {
                         writer.seek(SeekFrom::End(0)).expect("seek to synthetic rollout end");
                         writer.write_all(b"next\n").expect("append the next record");
                     }
@@ -2408,13 +2456,40 @@ mod tests {
             bytes.extend_from_slice(b"original\n");
         }
         std::fs::write(&path, &bytes).expect("write the original rollout");
-        let appended = matches!(change, LiveCodexChange::Append);
+        let second_append = matches!(change, LiveCodexChange::AppendTwice);
+        let appended = matches!(change, LiveCodexChange::Append | LiveCodexChange::AppendTwice);
+        let rewrite_at_verification = matches!(change, LiveCodexChange::RewriteAtVerification);
+        if second_append || rewrite_at_verification {
+            let path = path.clone();
+            codex::BEFORE_GROWTH_STAMP.set(Some(Box::new(move || {
+                if rewrite_at_verification {
+                    let mut writer = OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .expect("open the pinned rollout");
+                    writer
+                        .seek(SeekFrom::Start(LIVE_CODEX_HEADER.len() as u64))
+                        .expect("seek to the counted record");
+                    writer.write_all(b"mutated!\n").expect("change the counted record");
+                }
+                OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .expect("open synthetic rollout before final stamp")
+                    .write_all(b"next\n")
+                    .expect("second append while verifying growth");
+            })));
+        }
         LIVE.set(Some((path.clone(), change)));
         let _clock = crate::clock::VirtualClock::install();
         let mut prior = json!({"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}});
         let mut collector = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
         let paths = [path];
         let partial = scan_codex_groups(&mut collector, &paths, change_during_parse, None);
+        assert!(
+            codex::BEFORE_GROWTH_STAMP.take().is_none(),
+            "the second append must run"
+        );
         assert!(LIVE.take().is_none(), "the parse callback must perform the change");
         if appended && !partial {
             let key = codex::file_key_for("live-session");
@@ -2426,8 +2501,9 @@ mod tests {
             assert!(!next.truncated);
             assert_eq!(next.row_list.len(), 1);
             assert_eq!(
-                next.row_list[0].tokens[0], 1,
-                "the next pass counts only the new record"
+                next.row_list[0].tokens[0],
+                if second_append { 2 } else { 1 },
+                "the next pass counts exactly the appended records"
             );
             assert_eq!(
                 next.fresh["codex"][&key].progress.as_ref().and_then(|p| p.from),
@@ -2449,6 +2525,26 @@ mod tests {
             1,
             "count the original record without folding the new record into the original fingerprint"
         );
+    }
+
+    #[test]
+    fn codex_keeps_a_rollout_complete_when_it_grows_again_during_verification() {
+        let (partial, collector) = scan_live_codex(LiveCodexChange::AppendTwice);
+        assert!(
+            !partial && !collector.truncated,
+            "both appends must leave the pinned scan complete"
+        );
+        assert_eq!(collector.row_list.iter().map(|row| row.tokens[0]).sum::<u64>(), 1);
+    }
+
+    #[test]
+    fn codex_rejects_a_consumed_rewrite_that_accompanies_growth_during_verification() {
+        let (partial, collector) = scan_live_codex(LiveCodexChange::RewriteAtVerification);
+        assert!(
+            partial && collector.truncated,
+            "the second append must not hide a rewrite"
+        );
+        assert!(collector.row_list.is_empty(), "defer rows from the changed prefix");
     }
 
     #[test]

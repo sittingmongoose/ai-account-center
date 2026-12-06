@@ -1083,3 +1083,120 @@ fn r77_astra_a_rollout_swapped_away_and_back_around_the_body_open_counts_once() 
     });
     four_complete_passes(&mut lab, at("2026-12-04T00:00:00.000Z"), [100, 200, 70, 50]);
 }
+
+fn corrected_codex_append_replaces_usage(messages: bool, move_day: bool, grows_during_read: bool) {
+    use std::io::Write;
+
+    let mut lab = Lab::new();
+    lab.messages = messages;
+    if grows_during_read {
+        let distinct = lab.rebound.with_file_name(format!(
+            "rollout-2026-12-01T10-00-01-{}.jsonl",
+            session_id(0xaaaa_aaaa)
+        ));
+        std::fs::rename(&lab.rebound, &distinct).expect("isolated rollout for the body hook");
+        lab.rebound = distinct;
+    }
+    let middle = |hour, input| {
+        let rollout = rollout_body(0xaaaa_aaaa, hour, input);
+        let (header, rest) = rollout.split_once('\n').expect("header line");
+        let pad = format!(
+            "{{\"type\":\"padding\",\"payload\":\"{}\"}}\n",
+            "x".repeat(512)
+        );
+        format!("{header}\n{pad}{rest}{pad}")
+    };
+    let corrected_hour = if move_day { SECOND_HOUR } else { FIRST_HOUR };
+    let original = middle(FIRST_HOUR, 100);
+    let corrected = middle(corrected_hour, 900);
+    assert_eq!(original.len(), corrected.len());
+    assert_eq!(original[..256], corrected[..256]);
+    assert_eq!(
+        original[original.len() - 256..],
+        corrected[corrected.len() - 256..]
+    );
+
+    std::fs::write(&lab.rebound, &original).expect("original rollout");
+    let now = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(now).complete);
+    assert_eq!(lab.hour_input(FIRST_HOUR), 100);
+
+    std::fs::write(&lab.rebound, &corrected).expect("interior correction");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&lab.rebound)
+        .expect("append");
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"turn_context", "payload":{"model":"gpt-6.1-sol"}})
+    )
+    .expect("ordinary append");
+    drop(file);
+
+    let appended_during_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if grows_during_read {
+        let path = lab.rebound.clone();
+        let recorded = Arc::clone(&appended_during_read);
+        aac_usage::read::codex::seam::before_next_body_open(&lab.rebound, move || {
+            let writer_path = path.clone();
+            aac_usage::read::codex::seam::after_next_peek(&path, move || {
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(writer_path)
+                    .expect("live append");
+                writeln!(
+                    file,
+                    "{}",
+                    json!({"type":"turn_context", "payload":{"model":"gpt-6.1-sol"}})
+                )
+                .expect("append on the open body handle");
+                recorded.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+        });
+    }
+    let pass = lab.pass(now + MINUTE);
+    assert_eq!(
+        appended_during_read.load(std::sync::atomic::Ordering::Relaxed),
+        grows_during_read
+    );
+    assert!(pass.complete, "correction must complete");
+    let key = file_key(0xaaaa_aaaa);
+    assert!(
+        pass.answer["kinds"]["codex"]["fingerprints"][&key]["readFrom"].is_null(),
+        "the corrected session must replace its old rows"
+    );
+    assert!(lab.pass(now + 2 * MINUTE).complete);
+    let mut cold = Lab::new();
+    cold.messages = messages;
+    std::fs::copy(&lab.rebound, &cold.rebound).expect("cold scan of the same bytes");
+    assert!(cold.pass(now + 2 * MINUTE).complete);
+    for hour in [FIRST_HOUR, SECOND_HOUR, BYSTANDER_HOUR] {
+        assert_eq!(
+            lab.hour_input(hour),
+            cold.hour_input(hour),
+            "incremental hour {hour}"
+        );
+    }
+    assert_eq!(lab.hour_input(corrected_hour), 900);
+}
+
+#[test]
+fn r79_corrected_codex_append_replaces_usage_without_messages() {
+    corrected_codex_append_replaces_usage(false, false, false);
+}
+
+#[test]
+fn r79_corrected_codex_append_replaces_usage_with_messages() {
+    corrected_codex_append_replaces_usage(true, false, false);
+}
+
+#[test]
+fn r79_corrected_codex_append_replaces_the_old_day() {
+    corrected_codex_append_replaces_usage(true, true, false);
+}
+
+#[test]
+fn r79_corrected_codex_append_moves_days_even_when_the_body_grows() {
+    corrected_codex_append_replaces_usage(true, true, true);
+}

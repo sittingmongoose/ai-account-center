@@ -292,6 +292,12 @@ pub(super) struct PlainFileStamp {
     pub ctime_ns: i128,
 }
 
+impl PlainFileStamp {
+    fn grew_since(self, before: Self) -> bool {
+        (self.dev, self.ino) == (before.dev, before.ino) && self.size > before.size
+    }
+}
+
 pub(super) fn file_stamp(file: &File) -> Option<PlainFileStamp> {
     let meta = file.metadata().ok()?;
     let (dev, ino) = fsx::opened_identity(file, &meta)?;
@@ -305,9 +311,18 @@ pub(super) fn file_stamp(file: &File) -> Option<PlainFileStamp> {
     })
 }
 
+#[cfg(test)]
+type BeforeGrowthStamp = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static BEFORE_GROWTH_STAMP: BeforeGrowthStamp = const { std::cell::RefCell::new(None) };
+}
+
 pub(super) struct PlainBodyRead {
     end: u64,
     head: Option<DualXxh64>,
+    prefix: Option<DualXxh64>,
     body: Option<(u64, DualXxh64)>,
 }
 
@@ -316,6 +331,7 @@ impl PlainBodyRead {
         Self {
             end,
             head: None,
+            prefix: None,
             body: None,
         }
     }
@@ -324,12 +340,21 @@ impl PlainBodyRead {
         self.head = Some(head);
     }
 
+    pub(super) fn seed_prefix(&mut self, prefix: DualXxh64) {
+        self.prefix = Some(prefix);
+    }
+
     pub(super) fn reader<'a>(read: Option<&'a mut Self>, file: &'a mut File, offset: u64) -> impl Read + 'a {
         let (limit, hash) = if let Some(read) = read {
             if offset == 0 {
                 read.head = None;
             }
-            let (_, hash) = read.body.insert((offset, DualXxh64::new()));
+            let prefix = read.prefix.take().filter(|prefix| prefix.total_len() == offset);
+            let (start, hash) = match prefix {
+                Some(prefix) => (0, prefix),
+                None => (offset, DualXxh64::new()),
+            };
+            let (_, hash) = read.body.insert((start, hash));
             (read.end.saturating_sub(offset), Some(hash))
         } else {
             (u64::MAX, None)
@@ -350,14 +375,26 @@ impl PlainBodyRead {
         let Some((offset, body)) = &self.body else {
             return false;
         };
-        (before.dev, before.ino) == (after.dev, after.ino)
-            && after.size > before.size
-            && self
-                .head
+        let verify_prefix = |file: &mut File| {
+            self.head
                 .as_ref()
                 .is_none_or(|head| matches_read_range(file, 0, head, collector))
-            && matches_read_range(file, *offset, body, collector)
-            && file_stamp(file) == Some(after)
+                && matches_read_range(file, *offset, body, collector)
+        };
+        if !after.grew_since(before) || !verify_prefix(file) {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(action) = BEFORE_GROWTH_STAMP.take() {
+            action();
+        }
+        let Some(checked) = file_stamp(file) else {
+            return false;
+        };
+        checked == after
+            || (checked.grew_since(after)
+                && verify_prefix(file)
+                && file_stamp(file).is_some_and(|end| end == checked || end.grew_since(checked)))
     }
 }
 
@@ -377,19 +414,25 @@ impl Read for PlainBodyReader<'_> {
 }
 
 fn matches_read_range(file: &mut File, start: u64, expected: &DualXxh64, collector: &Collector) -> bool {
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return false;
-    }
+    read_range_hash(file, start, expected.total_len(), collector)
+        .is_some_and(|actual| actual.finish_u128() == expected.finish_u128())
+}
+
+pub(super) fn read_range_hash(file: &mut File, start: u64, len: u64, collector: &Collector) -> Option<DualXxh64> {
+    file.seek(SeekFrom::Start(start)).ok()?;
     let mut actual = DualXxh64::new();
-    matches!(
-        super::discard(
-            collector,
-            &mut super::UntilDeadline::over(file, collector),
-            expected.total_len(),
-            &mut super::HashWriter(&mut actual),
-        ),
-        super::Discarded::Done
-    ) && actual.finish_u128() == expected.finish_u128()
+    let mut remaining = len;
+    let mut buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        if collector.expired() {
+            return None;
+        }
+        let chunk = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..chunk]).ok()?;
+        actual.update(&buffer[..chunk]);
+        remaining -= chunk as u64;
+    }
+    (!collector.expired()).then_some(actual)
 }
 
 pub(crate) fn settled_change_stamp(path: &Path) -> Option<i128> {

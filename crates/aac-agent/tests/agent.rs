@@ -472,49 +472,179 @@ async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline(
 }
 
 #[cfg(not(feature = "parity-fixtures"))]
+#[derive(Default)]
+struct RefusalWorker(Option<std::process::Child>);
+
+#[cfg(not(feature = "parity-fixtures"))]
+impl RefusalWorker {
+    fn start(&mut self, home: &std::path::Path, stall: bool) {
+        let output = std::fs::File::create(home.join("worker.log")).expect("fixture worker output");
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("fixture executable"));
+        command.env_clear();
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        self.0 = Some(
+            command
+                .args([
+                    "--exact",
+                    "production_verbs_refuse_fixture_injection",
+                    "--nocapture",
+                ])
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .env("CCS_HOME", home.join("ccs"))
+                .env("AAC_REFUSAL_WORKER_HOME", home)
+                .env("AAC_REFUSAL_WORKER_STALL", if stall { "1" } else { "0" })
+                .stdin(std::process::Stdio::null())
+                .stderr(output.try_clone().expect("fixture worker error output"))
+                .stdout(output)
+                .spawn()
+                .expect("start the fixture refusal worker"),
+        );
+    }
+
+    fn wait_or_stop(&mut self, budget: Duration) -> Option<std::process::ExitStatus> {
+        if let Some(status) = self.wait(budget) {
+            return Some(status);
+        }
+        self.stop();
+        None
+    }
+
+    fn wait(&mut self, budget: Duration) -> Option<std::process::ExitStatus> {
+        let child = self.0.as_mut().expect("started fixture refusal worker");
+        let deadline = std::time::Instant::now() + budget;
+        loop {
+            if let Some(status) = child.try_wait().expect("check fixture refusal worker") {
+                return Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn stop(&mut self) {
+        let Some(child) = self.0.as_mut() else {
+            return;
+        };
+        let _ = child.kill();
+        if self.wait(Duration::from_secs(5)).is_none() {
+            if std::thread::panicking() {
+                eprintln!("fixture refusal worker could not be reaped within five seconds");
+            } else {
+                panic!("fixture refusal worker could not be reaped within five seconds");
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "parity-fixtures"))]
+impl Drop for RefusalWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(not(feature = "parity-fixtures"))]
+fn refusal_worker_checks(home: &std::path::Path) {
+    let (finished, watchdog) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if watchdog.recv_timeout(Duration::from_secs(25))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("fixture refusal worker exceeded its own real-time cap");
+            std::process::exit(124);
+        }
+    });
+    let clock = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("agent test runtime");
+    if std::env::var_os("AAC_REFUSAL_WORKER_STALL").is_some_and(|value| value == "1") {
+        std::fs::write(home.join("worker-ready"), b"").expect("fixture worker readiness");
+        std::thread::sleep(Duration::from_secs(20));
+        panic!("the stalled fixture refusal worker was not stopped");
+    }
+    clock.block_on(async {
+        for (verb, args) in [
+            ("signin-expiry", json!({"home": home, "keychain":{}})),
+            ("inventory", json!({"probe":"cores=1","platform":"linux"})),
+            (
+                "scan-usage",
+                json!({"kinds":["codex"],"minDateMs":0,"_scanFixture":{"home":home,"env":{}}}),
+            ),
+        ] {
+            let payload =
+                json!({"protocol":1,"verb":verb,"id":"fixture","deadlineMs":1000,"args":args})
+                    .to_string()
+                    + "\n";
+            let mut output = Vec::new();
+            let code =
+                aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output).await;
+            assert_eq!(code.unwrap(), 1, "{verb} must decline fixture arguments");
+            let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(event["failure"]["cause"], "refused", "{verb}");
+        }
+    });
+    clock.shutdown_timeout(Duration::from_secs(1));
+    drop(finished);
+    watchdog.join().expect("fixture refusal watchdog");
+}
+
+#[cfg(not(feature = "parity-fixtures"))]
 #[test]
 fn production_verbs_refuse_fixture_injection() {
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let clock = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .expect("agent test runtime");
-        let home = tempfile::tempdir().expect("synthetic home");
-        let replies = clock.block_on(async {
-            let mut replies = Vec::new();
-            for (verb, args) in [
-                ("signin-expiry", json!({"home": home.path(), "keychain":{}})),
-                ("inventory", json!({"probe":"cores=1","platform":"linux"})),
-                (
-                    "scan-usage",
-                    json!({"kinds":["codex"],"minDateMs":0,"_scanFixture":{"home":home.path(),"env":{}}}),
-                ),
-            ] {
-                let payload = json!({"protocol":1,"verb":verb,"id":"fixture","deadlineMs":1000,"args":args})
-                    .to_string() + "\n";
-                let mut output = Vec::new();
-                let code = aac_agent::run(
-                    tokio::io::BufReader::new(payload.as_bytes()),
-                    &mut output,
-                )
-                .await;
-                replies.push((verb, code, output));
-            }
-            replies
-        });
-        clock.shutdown_timeout(Duration::from_secs(1));
-        let _ = send.send(replies);
-    });
-    let replies = receive
-        .recv_timeout(Duration::from_secs(15))
-        .expect("the fixture refusal replies did not arrive within 15 seconds");
-    for (verb, code, output) in replies {
-        assert_eq!(code.unwrap(), 1, "{verb} must decline fixture arguments");
-        let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(event["failure"]["cause"], "refused", "{verb}");
+    if let Some(home) = std::env::var_os("AAC_REFUSAL_WORKER_HOME") {
+        refusal_worker_checks(std::path::Path::new(&home));
+        return;
     }
+    let home = tempfile::tempdir().expect("synthetic home");
+    let mut worker = RefusalWorker::default();
+    worker.start(home.path(), false);
+    let status = worker
+        .wait_or_stop(Duration::from_secs(15))
+        .expect("the fixture refusal replies did not arrive within 15 seconds");
+    assert!(
+        status.success(),
+        "fixture refusal worker failed: {}",
+        std::fs::read_to_string(home.path().join("worker.log")).expect("fixture worker output")
+    );
+}
+
+#[cfg(not(feature = "parity-fixtures"))]
+#[test]
+fn production_verbs_refusal_timeout_reaps_a_stalled_worker() {
+    let home = tempfile::tempdir().expect("synthetic home");
+    let mut worker = RefusalWorker::default();
+    worker.start(home.path(), true);
+    let ready = home.path().join("worker-ready");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !ready.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fixture worker never reached the stall"
+        );
+        assert!(
+            worker.wait(Duration::from_millis(5)).is_none(),
+            "the fixture worker exited before its stall"
+        );
+    }
+    assert!(
+        worker.wait_or_stop(Duration::from_millis(100)).is_none(),
+        "the stalled worker must time out"
+    );
+    let status = worker
+        .wait(Duration::ZERO)
+        .expect("the timeout must reap the worker before returning");
+    assert!(
+        !status.success(),
+        "the stalled worker should have been killed"
+    );
 }
 
 #[cfg(feature = "parity-fixtures")]

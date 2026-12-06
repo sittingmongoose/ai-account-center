@@ -2209,7 +2209,7 @@ fn a_claude_copy_cut_inside_a_line_keeps_its_message_cursor_at_a_line_start() {
 }
 
 #[test]
-fn plain_codex_unchanged_and_grown_logs_avoid_full_prefix_rehash() {
+fn plain_codex_skips_quiet_prefixes_and_verifies_grown_prefixes_once() {
     let home = tempfile::tempdir().expect("temp home");
     let path = fixture(home.path());
     let mut body = format!("{HEADER}\n{MODEL}\n");
@@ -2247,9 +2247,10 @@ fn plain_codex_unchanged_and_grown_logs_avoid_full_prefix_rehash() {
     assert_eq!(p3_msgs.len(), 1, "{pass3}");
     assert_eq!(p3_msgs[0]["i"], json!(100));
     assert_eq!(print(&pass3)["readFrom"], json!(initial_len));
-    assert!(
-        p3_hashed <= extra.len() as u64 + 32,
-        "grown log must hash only appended bytes plus tail, got {p3_hashed}"
+    assert_eq!(
+        p3_hashed,
+        initial_len + extra.len() as u64,
+        "verify the old prefix once and hash only the new record after it"
     );
 
     let before_p4 = aac_usage::read::plain_codex_prefix_bytes_hashed();
