@@ -531,7 +531,7 @@ struct Active {
 }
 
 impl Active {
-    fn persist(&mut self) -> bool {
+    fn save_checkpoint(&mut self) -> bool {
         if let Err(error) = self.lease.save(&self.job) {
             tracing::warn!(cause=?error.cause, "app update checkpoint could not be saved");
             return false;
@@ -729,7 +729,7 @@ impl AppUpdates {
         if let Some(state) = active.as_mut() {
             state.job.cancel_requested = true;
             state.cancel.cancel();
-            if state.persist() {
+            if state.save_checkpoint() {
                 self.publish(&state.published);
             }
             return reply(202, json!({"job":state.job,"cancelling":true}));
@@ -751,7 +751,7 @@ impl AppUpdates {
     async fn change(&self, update: impl FnOnce(&mut Job)) {
         if let Some(active) = self.active.lock().await.as_mut() {
             update(&mut active.job);
-            if active.persist() {
+            if active.save_checkpoint() {
                 self.publish(&active.published);
             }
         }
@@ -799,7 +799,7 @@ impl AppUpdates {
                 active.job.finish_host(host, None, false, false);
             }
             active.job.finish();
-            if active.persist() {
+            if active.save_checkpoint() {
                 self.publish(&active.published);
             } else {
                 let Active { job, lease, .. } = active;
