@@ -349,7 +349,7 @@ fn r79_capped_codex_upgrade_only_replaces_files_in_each_page() {
     }
     let scan = |prior: &serde_json::Map<String, Value>, cap| {
         let frame = json!({
-            "kinds":["codex"], "deadlineMs":10000, "presence":false, "messages":true,
+            "kinds":["codex"], "minDateMs":0, "deadlineMs":10000, "presence":false, "messages":true,
             "fingerprints":{"_store":{},"codex":prior}
         });
         let ask = protocol::parse_request(frame.to_string().as_bytes()).expect("request");
@@ -358,6 +358,7 @@ fn r79_capped_codex_upgrade_only_replaces_files_in_each_page() {
         let page: Value = serde_json::from_slice(&bytes).expect("reply");
         (bytes.len(), page)
     };
+    std::thread::sleep(std::time::Duration::from_millis(75));
     let (_, cold) = scan(&serde_json::Map::new(), 16 * 1024 * 1024);
     assert_eq!(messages(&cold).len(), 20, "delivery before upgrade");
     let mut legacy = cold["kinds"]["codex"]["fingerprints"]

@@ -1195,6 +1195,17 @@ fn prune_cursor_replaced(data: &mut KindAnswer) {
 }
 
 impl KindAnswer {
+    fn retain_fresh_replacements(&mut self) {
+        if let Some(files) = &mut self.replaced_files {
+            files.retain(|file| self.fingerprints.fresh.contains_key(file));
+            if files.is_empty() {
+                self.replaced_files = None;
+            }
+        }
+    }
+}
+
+impl KindAnswer {
     fn pending() -> Self {
         Self {
             state: "pending",
@@ -1931,6 +1942,8 @@ impl ScanAnswer {
             data.partial = true;
             if kind == "cursor" {
                 prune_cursor_replaced(data);
+            } else if matches!(kind.as_str(), "codex" | "claude") {
+                data.retain_fresh_replacements();
             }
         }
         self.discovery = json!({"kinds": {}});
@@ -2052,6 +2065,8 @@ impl ScanAnswer {
             for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
                 if idx != active_idx {
                     *data = KindAnswer::pending();
+                } else if matches!(active_kind.as_str(), "codex" | "claude") {
+                    data.retain_fresh_replacements();
                 }
             }
             if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
@@ -2066,6 +2081,7 @@ impl ScanAnswer {
             }
         }
 
+        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
         let mut cursor_pruned = false;
         if self.kinds[active_idx].1.fingerprints.fresh.len() > 1 {
             let mut ordered: Vec<String> = self.kinds[active_idx].1.fingerprints.fresh.keys().cloned().collect();
@@ -2081,6 +2097,11 @@ impl ScanAnswer {
             let mut per_file: HashMap<&str, usize> = HashMap::new();
             for (key, print) in fresh_ref {
                 *per_file.entry(key.as_str()).or_default() += key.len() + 4 + json_size(print);
+            }
+            if fresh_replacements {
+                for key in self.kinds[active_idx].1.replaced_files.iter().flatten() {
+                    *per_file.entry(key.as_str()).or_default() += json_size(key) + 1;
+                }
             }
             for row in &self.rows {
                 *per_file.entry(row.filekey.as_str()).or_default() += json_size(&RowWire(row)) + 1;
@@ -2111,6 +2132,9 @@ impl ScanAnswer {
             }
             let kept_set: HashSet<String> = ordered.iter().take(keep).cloned().collect();
             data.fingerprints.fresh.retain(|k, _| kept_set.contains(k));
+            if fresh_replacements {
+                data.retain_fresh_replacements();
+            }
             self.rows.retain(|r| kept_set.contains(&r.filekey));
             self.srows.retain(|r| kept_set.contains(&r.filekey));
             self.retain_referenced_sessions();
@@ -2121,11 +2145,11 @@ impl ScanAnswer {
             while keep > 1 && page.len() > cap {
                 keep = (keep / 2).max(1);
                 let kept_set: HashSet<String> = ordered.iter().take(keep).cloned().collect();
-                self.kinds[active_idx]
-                    .1
-                    .fingerprints
-                    .fresh
-                    .retain(|k, _| kept_set.contains(k));
+                let data = &mut self.kinds[active_idx].1;
+                data.fingerprints.fresh.retain(|k, _| kept_set.contains(k));
+                if fresh_replacements {
+                    data.retain_fresh_replacements();
+                }
                 self.rows.retain(|r| kept_set.contains(&r.filekey));
                 self.srows.retain(|r| kept_set.contains(&r.filekey));
                 self.retain_referenced_sessions();
@@ -2136,6 +2160,23 @@ impl ScanAnswer {
             }
         }
 
+        if fresh_replacements {
+            let data = &mut self.kinds[active_idx].1;
+            data.retain_fresh_replacements();
+            data.partial = true;
+            self.truncated = true;
+            let page = encode(&self);
+            if page.len() <= cap {
+                return page;
+            }
+            self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
+            self.omit_compact_confirmations(active_idx);
+            self.discovery = json!({"kinds": {}});
+            let page = encode(&self);
+            if page.len() <= cap {
+                return page;
+            }
+        }
         let all_rows = std::mem::take(&mut self.rows);
         let all_srows = std::mem::take(&mut self.srows);
         let all_sessions = std::mem::take(&mut self.sessions);
@@ -2837,10 +2878,15 @@ fn finalize_kind(
                     if collector.messages_wanted {
                         prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
                     }
-                    if same_unchanged_aggregate(prior, print) {
+                    let replaces_prior = match kind {
+                        "codex" => collector.codex_replaced_files.contains(key),
+                        "claude" => collector.replaced_files.contains(key),
+                        _ => false,
+                    };
+                    if !replaces_prior && same_unchanged_aggregate(prior, print) {
                         prior_unchanged.insert(key.clone());
                     }
-                    if same_saved_print(prior_map, prior, print) {
+                    if !replaces_prior && same_saved_print(prior_map, prior, print) {
                         prior_quiet.insert(key.clone());
                     }
                 }

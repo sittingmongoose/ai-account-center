@@ -2288,7 +2288,7 @@ fn scan_codex_work(
             };
             #[cfg(feature = "test-seams")]
             codex::seam::body_opening(path);
-            let replay_prefix = collector.codex_prefix_replay(&key, path);
+            let replaces_prior = collector.codex_replaces_prior(&key, path);
             let (from, state) = collector.resume_point("codex", &key);
             let mut line_box = LineBox {
                 through: from,
@@ -2310,7 +2310,7 @@ fn scan_codex_work(
             match outcome {
                 Outcome::Cut => {
                     if !collector.row_cap && append == 0 {
-                        if replay_prefix && from == 0 && line_box.through > 0 {
+                        if replaces_prior && from == 0 && line_box.through > 0 {
                             collector.codex_replaced_files.insert(key.clone());
                         }
                         line_box.save_plain_codex_messages(collector, &key, false);
@@ -2326,7 +2326,7 @@ fn scan_codex_work(
                     return true;
                 }
                 Outcome::Ok => {
-                    if replay_prefix && from == 0 && append == 0 {
+                    if replaces_prior && from == 0 && append == 0 {
                         collector.codex_replaced_files.insert(key.clone());
                     }
                     save_append(collector, "codex", path, &key, &line_box, append);

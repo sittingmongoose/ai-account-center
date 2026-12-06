@@ -1315,6 +1315,7 @@ fn r77_codexscan_old_quiet_settled_checkpoint_repairs_once() {
 fn r79_paged_upgrade_preserves_fell_out_rows_and_message_cursors() {
     let mut lab = Lab::new();
     lab.quiet_rollouts(19);
+    std::thread::sleep(Duration::from_millis(75));
     let now = at("2026-12-04T00:00:00.000Z");
     let (packed, bytes) = lab.scan(now);
     let mut old: Value = serde_json::from_slice(&bytes).expect("first scanner reply");
@@ -1421,6 +1422,7 @@ fn codex_interior_correction_with_restored_mtime(messages: bool) {
         format!("{header}\n{pad}\n{rest}{pad}\n")
     };
     std::fs::write(&lab.rebound, body(100)).expect("original rollout");
+    std::thread::sleep(Duration::from_millis(75));
     assert!(lab.pass(now).complete);
     assert_eq!(lab.hour_input(FIRST_HOUR), 100);
     let original = aac_usage::util::fingerprint(&lab.rebound).expect("original edges");
@@ -1430,7 +1432,6 @@ fn codex_interior_correction_with_restored_mtime(messages: bool) {
         .expect("metadata")
         .modified()
         .expect("mtime");
-    std::thread::sleep(Duration::from_millis(10));
     std::fs::write(&lab.rebound, body(900)).expect("interior correction");
     std::fs::OpenOptions::new()
         .write(true)
@@ -1438,6 +1439,7 @@ fn codex_interior_correction_with_restored_mtime(messages: bool) {
         .expect("rollout")
         .set_modified(mtime)
         .expect("restore mtime");
+    std::thread::sleep(Duration::from_millis(75));
     assert_eq!(
         aac_usage::util::fingerprint(&lab.rebound).expect("same edges"),
         original

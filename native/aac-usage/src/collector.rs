@@ -443,9 +443,27 @@ impl Collector {
         self.store_incremental && print.needs_append_prefix() && crate::read::codex::is_plain(kind, path)
     }
 
-    pub(crate) fn codex_prefix_replay(&self, key: &str, path: &Path) -> bool {
-        self.prior_print("codex", key)
-            .is_some_and(|print| self.needs_codex_prefix_replay("codex", path, print))
+    fn codex_stamp_needs_recheck(prior: &PriorPrint, current: &Print) -> bool {
+        !prior.has_read_through_key()
+            && prior
+                .change_stamp()
+                .is_some_and(|stamp| current.change_stamp != Some(stamp))
+    }
+
+    pub(crate) fn codex_replaces_prior(&self, key: &str, path: &Path) -> bool {
+        self.store_incremental
+            && crate::read::codex::is_plain("codex", path)
+            && self.prior_print("codex", key).is_some_and(|prior| {
+                prior.needs_append_prefix()
+                    || self
+                        .pending
+                        .get("codex")
+                        .and_then(|prints| prints.get(key))
+                        .is_some_and(|current| {
+                            util::same_prior_print(Some(prior), current)
+                                && Self::codex_stamp_needs_recheck(prior, current)
+                        })
+            })
     }
 
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
@@ -790,7 +808,11 @@ impl Collector {
                         .is_some_and(|identity| p.file_identity_eq_str(identity))
             });
         let replay_prefix = prior.is_some_and(|print| self.needs_codex_prefix_replay(kind, path, print));
-        if same && !replay_prefix {
+        let recheck_stamp = self.store_incremental
+            && plain_codex
+            && same
+            && prior.is_some_and(|prior| Self::codex_stamp_needs_recheck(prior, &current));
+        if same && !replay_prefix && !recheck_stamp {
             current.append_state = self
                 .prior
                 .kinds
@@ -830,6 +852,7 @@ impl Collector {
             if same
                 && !resuming
                 && !replay_prefix
+                && !recheck_stamp
                 && let Some(prior) = prior
                 && (!self.messages_wanted || prior.msg_head().is_some())
                 && let Ok(mut file) = crate::fsx::open_regular(path)
@@ -874,6 +897,7 @@ impl Collector {
             && !aggregate_resume
             && !recheck_omp_skipped
             && !replay_prefix
+            && !recheck_stamp
         {
             None
         } else {

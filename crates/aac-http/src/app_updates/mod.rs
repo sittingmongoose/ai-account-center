@@ -732,7 +732,7 @@ impl AppUpdates {
             if state.save_checkpoint() {
                 self.publish(&state.published);
             }
-            return reply(202, json!({"job":state.job,"cancelling":true}));
+            return reply(202, json!({"job":state.published,"cancelling":true}));
         }
         let job = storage::load(&self.directory);
         if job.as_ref().is_some_and(Job::running) {
