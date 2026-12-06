@@ -18,6 +18,15 @@ struct OpenContext {
 struct SectionLayout {
   let provider: String
   let columns: [(key: String, label: String)]
+  var legacyAntigravityKeys: Set<String> = []
+  var fixedMeterWidths: [String: CGFloat] = [:]
+
+  var minimumWidth: CGFloat? {
+    guard !fixedMeterWidths.isEmpty else { return nil }
+    return TrayMetrics.rowLeading + TrayMetrics.rowTrailing + TrayMetrics.markColumn + identity + slot
+      + TrayMetrics.chevronColumn + CGFloat(columns.count + 3) * gap + fixedMeterWidths.values.reduce(0, +)
+  }
+
   var identity: CGFloat { provider == "antigravity" ? TrayMetrics.antigravityIdentityColumn : TrayMetrics.identityColumn }
   var gap: CGFloat { provider == "antigravity" ? TrayMetrics.antigravityColumnGap : TrayMetrics.columnGap }
   var slot: CGFloat { provider == "claude" ? TrayMetrics.claudeSlot : TrayMetrics.actionSlot }
@@ -31,7 +40,16 @@ struct SectionLayout {
     case "codex":
       return SectionLayout(provider: provider, columns: [("5h", "5-hour"), ("week", "Weekly")])
     default:
-      return SectionLayout(provider: provider, columns: TrayColumns.antigravity(accounts))
+      let columns = TrayColumns.antigravityProjection(accounts)
+      let canonical = Set(TrayColumns.agyKeys)
+      let hasMarkedExtras = accounts.contains(where: \.usesAgyQuota)
+        && columns.contains { !canonical.contains($0.key) }
+      let widths: [String: CGFloat] = hasMarkedExtras ? Dictionary(uniqueKeysWithValues: columns.map {
+        let captionWidth = ($0.label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width
+        return ($0.key, max(112, ceil(captionWidth) + 4))
+      }) : [:]
+      return SectionLayout(provider: provider, columns: columns.map { ($0.key, $0.label) },
+        legacyAntigravityKeys: Set(columns.filter(\.legacyEligible).map(\.key)), fixedMeterWidths: widths)
     }
   }
 }
@@ -61,7 +79,11 @@ struct AccountRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
           ForEach(layout.columns, id: \.key) { column in
-            cell(column.key).frame(maxWidth: .infinity, alignment: .leading)
+            if let width = layout.fixedMeterWidths[column.key] {
+              cell(column.key).frame(width: width, alignment: .leading)
+            } else {
+              cell(column.key).frame(maxWidth: .infinity, alignment: .leading)
+            }
           }
         }
         ZStack(alignment: layout.provider == "claude" ? .trailing : .leading) {
@@ -160,7 +182,9 @@ struct AccountRow: View {
         Color.clear.frame(height: 1)
       }
     default:
-      if let window = account.antigravityWindow(for: column) {
+      if !account.usesAgyQuota && !layout.legacyAntigravityKeys.contains(column) {
+        Color.clear.frame(height: 1)
+      } else if let window = account.antigravityWindow(for: column) {
         meter(window)
       } else if account.usesAgyQuota && ["ok", "cached"].contains(account.status) {
         Color.clear.frame(height: 1)
@@ -291,8 +315,15 @@ struct SectionHeader: View {
 
   @ViewBuilder private func captions(_ palette: TrayPalette) -> some View {
     ForEach(layout.columns, id: \.key) { column in
-      Text(column.label).font(.system(size: 11, weight: .medium)).foregroundStyle(palette.label2)
-        .lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, alignment: .leading)
+      let title = Text(column.label).font(.system(size: 11, weight: .medium)).foregroundStyle(palette.label2)
+        .lineLimit(1)
+      if let width = layout.fixedMeterWidths[column.key] {
+        title.fixedSize(horizontal: true, vertical: false)
+          .alignmentProbe("agy-caption|\(column.key)")
+          .frame(width: width, alignment: .leading)
+      } else {
+        title.minimumScaleFactor(0.85).frame(maxWidth: .infinity, alignment: .leading)
+      }
     }
     Color.clear.frame(width: layout.slot, height: 1)
     Color.clear.frame(width: TrayMetrics.chevronColumn, height: 1)

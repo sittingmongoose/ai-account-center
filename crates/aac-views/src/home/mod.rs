@@ -24,6 +24,7 @@ pub use server::{FedInput, build, build_fed, compose, compose_named};
 use crate::js::*;
 use aac_api::home::*;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use windows::{MeterOpts, Win};
 
 pub(crate) type Acc<'a> = &'a Map<String, Value>;
@@ -828,79 +829,93 @@ fn antigravity_section(
             Ok(meters_of(cx, a)?
                 .into_iter()
                 .filter(|w| {
-                    windows::antigravity_service(w.key()) == "cli"
-                        || (antigravity::uses_agy(a)
-                            && windows::antigravity_service(w.key()) == "app")
+                    w.key() != Some("session_reset_allowance")
+                        && (antigravity::uses_agy(a)
+                            || windows::antigravity_service(w.key()) == "cli")
                 })
                 .collect())
         })
         .collect::<R<_>>()?;
-    let flat: Vec<&Win> = meters.iter().flatten().collect();
-    for w in &flat {
-        if w.key().is_none() {
-            return Err(Decline("shape"));
-        }
-    }
-    let canonical = flat
-        .iter()
-        .any(|w| w.key().is_some_and(windows::antigravity_canonical));
-    let mut cols: Vec<(String, String)> = if agy {
-        antigravity::AGY_COLUMNS
-            .into_iter()
-            .filter(|(key, _, _)| canonical || flat.iter().any(|w| w.key() == Some(*key)))
-            .map(|(key, label, _)| (key.into(), label.into()))
-            .collect()
-    } else if canonical {
-        windows::antigravity_columns()
-            .map(|(k, l)| (k.to_string(), l.to_string()))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    for w in &flat {
-        let key = antigravity::column_key(w.key().unwrap_or(""), agy);
-        if !cols.iter().any(|(k, _)| k == key) {
-            cols.push((key.into(), windows::antigravity_window_label(w)));
-        }
-    }
-    let mut columns = Vec::new();
-    for (key, label) in &cols {
-        let short = if let Some((_, _, short)) =
-            antigravity::AGY_COLUMNS.iter().find(|(k, _, _)| *k == key)
-        {
-            (*short).to_string()
+    let mut legacy = Vec::new();
+    let mut marked = Vec::new();
+    for (account, own) in accounts.iter().zip(&meters) {
+        let target = if antigravity::uses_agy(account) {
+            &mut marked
         } else {
-            match flat.iter().find(|w| w.key() == Some(key.as_str())) {
-                Some(w) => windows::short_window_label(Some("antigravity"), w)?,
-                None => {
-                    let stand_in = serde_json::json!({ "key": key, "label": label });
-                    let Value::Object(m) = &stand_in else {
-                        return Err(Decline("shape"));
-                    };
-                    let w = windows::stand_in(m);
-                    windows::short_window_label(Some("antigravity"), &w)?
-                }
-            }
+            &mut legacy
         };
-        columns.push(ColumnView {
-            key: key.clone(),
-            label: label.clone(),
-            short_label: short,
-        });
+        for window in own {
+            let key = window.key().ok_or(Decline("shape"))?;
+            target.push((antigravity::column_key(key, agy), window));
+        }
+    }
+    let legacy_keys: HashSet<&str> = legacy.iter().map(|(key, _)| *key).collect();
+    let canonical = meters
+        .iter()
+        .flatten()
+        .any(|w| w.key().is_some_and(windows::antigravity_canonical));
+    let mut columns = Vec::new();
+    if agy {
+        columns.extend(
+            antigravity::AGY_COLUMNS
+                .into_iter()
+                .filter(|(key, _, _)| canonical || marked.iter().any(|(k, _)| k == key))
+                .map(|(key, label, short_label)| ColumnView {
+                    key: key.into(),
+                    label: label.into(),
+                    short_label: short_label.into(),
+                }),
+        );
+    } else if canonical {
+        for (key, label) in windows::antigravity_columns() {
+            let stand_in = serde_json::json!({ "key": key, "label": label });
+            let Value::Object(m) = &stand_in else {
+                return Err(Decline("shape"));
+            };
+            columns.push(ColumnView {
+                key: key.into(),
+                label: label.into(),
+                short_label: windows::short_window_label(
+                    Some("antigravity"),
+                    &windows::stand_in(m),
+                )?,
+            });
+        }
+    }
+    for (samples, uses_agy) in [(&marked, true), (&legacy, false)] {
+        for (key, window) in samples {
+            if columns.iter().any(|column| column.key == *key) {
+                continue;
+            }
+            let label = windows::antigravity_window_label(window);
+            let short_label = if uses_agy {
+                label.clone()
+            } else {
+                windows::short_window_label(Some("antigravity"), window)?
+            };
+            columns.push(ColumnView {
+                key: (*key).into(),
+                label,
+                short_label,
+            });
+        }
     }
     let mut rows = Vec::new();
     for (account, own) in accounts.iter().zip(&meters) {
         let id = text(account.get("id"));
         let bound = native.accounts.iter().rev().find(|b| b.id == id);
         let no_quota = antigravity::no_quota(account);
+        let uses_agy = antigravity::uses_agy(account);
         let mut cells = Vec::new();
         for col in &columns {
-            if no_quota {
-                cells.push(windows::empty_cell());
+            let canonical =
+                antigravity::is_agy_key(Some(&col.key)) || windows::antigravity_canonical(&col.key);
+            if !uses_agy && !canonical && !legacy_keys.contains(col.key.as_str()) {
+                cells.push(MeterView::default());
                 continue;
             }
             let w = antigravity::column_window(own, &col.key);
-            if w.is_none() && normal(account) && antigravity::uses_agy(account) {
+            if no_quota || (w.is_none() && normal(account) && uses_agy) {
                 cells.push(windows::empty_cell());
                 continue;
             }

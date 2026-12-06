@@ -151,7 +151,7 @@ extension DashboardAccount {
     return plan.range(of: "(^|\\s)max(\\s*(5|20)x)?($|\\s)", options: .regularExpression) != nil
   }
 
-  private var meterWindows: [AccountQuotaWindow] { visibleWindows.filter(\.isMeter) }
+  fileprivate var meterWindows: [AccountQuotaWindow] { visibleWindows.filter(\.isMeter) }
 
   public var fiveHourWindow: AccountQuotaWindow? {
     if provider == "codex" { return compactWindows.first { $0.key == "five_hour" } }
@@ -223,20 +223,43 @@ public enum TrayColumns {
     account.usesAgyQuota ? agyKeys + antigravityKeys : antigravityKeys
   }
 
+  public struct AntigravityColumn: Sendable {
+    public let key: String
+    public let label: String
+    public let legacyEligible: Bool
+  }
+
   public static func antigravity(_ accounts: [DashboardAccount]) -> [(key: String, label: String)] {
-    let agy = accounts.contains(where: \.usesAgyQuota)
-    let meters = accounts.flatMap(\.visibleWindows).filter(\.isMeter)
-    let keys = Set(meters.map(\.key))
+    antigravityProjection(accounts).map { ($0.key, $0.label) }
+  }
+
+  public static func antigravityProjection(_ accounts: [DashboardAccount]) -> [AntigravityColumn] {
+    let legacy = accounts.filter { !$0.usesAgyQuota }
+    let legacyColumns = antigravityColumns(legacy, agy: false, legacyKeys: [])
+    guard accounts.contains(where: \.usesAgyQuota) else { return legacyColumns }
+    return antigravityColumns(accounts, agy: true, legacyKeys: Set(legacyColumns.map(\.key)))
+  }
+
+  private static func antigravityColumns(_ accounts: [DashboardAccount], agy: Bool,
+    legacyKeys: Set<String>) -> [AntigravityColumn] {
+    let markedMeters = accounts.filter(\.usesAgyQuota).flatMap(\.meterWindows)
+    let legacyMeters = accounts.filter { !$0.usesAgyQuota }.flatMap(\.meterWindows)
+    let keys = Set((markedMeters + legacyMeters).map(\.key))
     let hasLegacy = antigravityKeys.contains { keys.contains($0) }
-    let failedWithoutMeters = meters.isEmpty && accounts.contains { $0.status == "error" || $0.status == "unavailable" }
+    let failedWithoutMeters = keys.isEmpty && accounts.contains { $0.status == "error" || $0.status == "unavailable" }
     let canonical = agy ? agyKeys.filter { failedWithoutMeters || hasLegacy || keys.contains($0) }
-      : (meters.isEmpty || hasLegacy ? antigravityKeys : [])
-    var columns = canonical.map { (key: $0, label: antigravityLabel($0)) }
-    for window in meters where !columns.contains(where: { $0.key == window.key ||
-      (agy && agyKeys.contains($0.key) && antigravityCLIPrefix + $0.key == window.key) }) {
-      if !agy && columns.count == 5 { break }
-      let label = isAntigravityCLI(window.key) ? shortLabel(provider: "antigravity", window) : fullLabel(provider: "antigravity", window)
-      columns.append((key: window.key, label: label))
+      : (keys.isEmpty || hasLegacy ? antigravityKeys : [])
+    var columns = canonical.map { AntigravityColumn(key: $0, label: antigravityLabel($0), legacyEligible: true) }
+    var included = Set(canonical)
+    if agy { included.formUnion(canonical.map { antigravityCLIPrefix + $0 }) }
+    for (meters, marked) in [(markedMeters, true), (legacyMeters, false)] {
+      for window in meters {
+        if !agy && columns.count == 5 { break }
+        if agy && !marked && !legacyKeys.contains(window.key) { continue }
+        guard included.insert(window.key).inserted else { continue }
+        let label = marked ? (window.label.isEmpty ? "Usage" : window.label) : shortLabel(provider: "antigravity", window)
+        columns.append(AntigravityColumn(key: window.key, label: label, legacyEligible: !agy || legacyKeys.contains(window.key)))
+      }
     }
     return columns
   }

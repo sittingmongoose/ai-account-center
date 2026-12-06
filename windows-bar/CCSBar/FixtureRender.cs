@@ -303,12 +303,94 @@ public static class FixtureRender
             await SettingsAnimated(report, signIn, directory, name + "_settings_opens_animated_sign_in");
             signIn.AllowClose = true; signIn.Close();
             window.AllowClose = true; window.Close();
+            await AgyExtraPoolRender(report, name);
         }
         report.Checks["tray_tooltip_does_not_choose_a_codex_account"] = Formatting.TrayTooltip(fixture) == "AI Account Center";
         if (only is null || only.Equals("light", StringComparison.OrdinalIgnoreCase)) { await MotionChecks(report, fixture, measures); await RuntimeChecks(report, fixture, measures); await ResetPendingRender(report, fixture, capturedAt, directory); }
         foreach (var (key, value) in measures) report.Measurements[key] = Math.Round(value, 3);
         report.Passed = report.Checks.Values.All(value => value);
         return report;
+    }
+
+    private static async Task AgyExtraPoolRender(CheckReport report, string theme)
+    {
+        foreach (var width in new[] { 520, 760 })
+        {
+            var window = new MainWindow(new Preferences { Theme = theme, Hotkey = false }, loadConnection: false)
+                { ShowActivated = false, Left = 40, Top = 40, Width = width, Height = 850 };
+            var name = $"{theme}_antigravity_extra_quotas_{width}";
+            try
+            {
+                window.UseFixtureConnection();
+                window.Show();
+                var sample = Checks.MixedAgyExtraPoolsFixture();
+                var marked = sample.Accounts[1];
+                window.ApplyDashboardSample(sample);
+                await Settle(window);
+                var scroll = FindUid(window.ContentPanel, "antigravity-quota-scroll") as ScrollViewer;
+                var expected = new[]
+                {
+                    "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "gemini-argon-wtu-weekly",
+                    "cli-per-widget-weekly", "seven_day_custom",
+                };
+                var meters = All(window.ContentPanel).OfType<Meter>()
+                    .Where(meter => meter.Key.StartsWith(marked.Id + "|", StringComparison.Ordinal)).ToArray();
+                var captions = expected.Select(key => FindUid(window.ContentPanel, "agy-caption:" + key) as TextBlock).ToArray();
+                var readable = scroll is { ScrollableWidth: > 0 }
+                    && meters.Select(meter => meter.Key).SequenceEqual(expected.Select(key => marked.Id + "|" + key))
+                    && captions.All(caption => caption is not null);
+                var issue = $"scroll range {scroll?.ScrollableWidth}, meters {meters.Length}, captions {captions.Count(caption => caption is not null)}";
+                if (readable && scroll is not null)
+                {
+                    var previousEnd = double.NegativeInfinity;
+                    for (var i = 0; i < meters.Length; i++)
+                    {
+                        var caption = captions[i]!;
+                        var meter = meters[i];
+                        var offset = scroll.HorizontalOffset + X(caption, window) - X(scroll, window);
+                        scroll.ScrollToHorizontalOffset(offset - (scroll.ViewportWidth - caption.ActualWidth) / 2);
+                        await Settle(window);
+                        var left = X(caption, window) - X(scroll, window);
+                        var required = new FormattedText(caption.Text, CultureInfo.CurrentCulture, caption.FlowDirection,
+                            new Typeface(caption.FontFamily, caption.FontStyle, caption.FontWeight, caption.FontStretch),
+                            caption.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(caption).PixelsPerDip).WidthIncludingTrailingWhitespace;
+                        var alignment = Math.Abs(X(caption, window) - X(meter, window));
+                        var fits = required <= caption.ActualWidth + 0.5 && left >= -0.5
+                            && left + caption.ActualWidth <= scroll.ViewportWidth + 0.5 && alignment <= 1
+                            && offset >= previousEnd - 0.5 && !meter.ValueClipped;
+                        if (!fits && readable)
+                            issue = $"column {i + 1}: caption {required:F1}/{caption.ActualWidth:F1}, left {left:F1}, viewport {scroll.ViewportWidth:F1}, alignment {alignment:F1}, value clipped {meter.ValueClipped}, overlap {previousEnd - offset:F1}";
+                        readable &= fits;
+                        previousEnd = offset + caption.ActualWidth;
+                    }
+                    var exactReadings = meters[4] is { DrawnUnavailable: true, ValueShown: "Unavailable" }
+                        && meters[5].ValueShown == Formatting.Percent(92.75)
+                        && meters[6].ValueShown == Formatting.Percent(81.24);
+                    if (readable && !exactReadings) issue = "unavailable or decimal reading text differs";
+                    readable &= exactReadings;
+                    if (readable)
+                    {
+                        var lastOffset = scroll.HorizontalOffset;
+                        window.ToggleDetailsForCheck(marked.Id);
+                        await Settle(window);
+                        var details = FindUid(window.ContentPanel, "details");
+                        var anchored = details is not null && Math.Abs(X(details, window) - X(scroll, window)) <= 1
+                            && Math.Abs(details.ActualWidth - scroll.ViewportWidth) <= 1;
+                        window.ApplyDashboardSample(sample);
+                        await Settle(window);
+                        var refreshed = FindUid(window.ContentPanel, "antigravity-quota-scroll") as ScrollViewer;
+                        var held = refreshed is not null && Math.Abs(refreshed.HorizontalOffset - lastOffset) <= 1;
+                        window.ToggleDetailsForCheck(marked.Id);
+                        await Settle(window);
+                        readable = anchored && held && FindUid(window.ContentPanel, "details") is null;
+                        if (!readable) issue = $"details anchored {anchored}, scroll offset held {held}";
+                    }
+                }
+                report.Checks[name + "_captions_and_values_fit_when_scrolled"] = readable;
+                if (!readable) report.Notes[name] = issue;
+            }
+            finally { window.AllowClose = true; window.Close(); }
+        }
     }
 
     private static async Task MotionChecks(CheckReport report, AccountDashboard fixture, Dictionary<string, double> measures)

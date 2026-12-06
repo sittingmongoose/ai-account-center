@@ -321,7 +321,7 @@ struct AccountsMenuView: View {
   private func accountSection(_ accounts: [DashboardAccount], provider: String) -> some View {
     let layout = SectionLayout.make(provider, accounts: accounts)
     let activeID = accounts.first(where: \.isActive)?.id
-    return VStack(alignment: .leading, spacing: 2) {
+    let section = VStack(alignment: .leading, spacing: 2) {
       SectionHeader(model: model, layout: layout, accounts: accounts)
       VStack(spacing: 0) {
         ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
@@ -341,6 +341,16 @@ struct AccountsMenuView: View {
             }
             .alignmentProbe("row|\(account.id)")
         }
+      }
+    }
+    return Group {
+      if let width = layout.minimumWidth {
+        ScrollView(.horizontal) {
+          section.frame(minWidth: width, alignment: .leading).padding(.bottom, 10)
+        }
+        .scrollIndicators(.visible)
+      } else {
+        section
       }
     }
     .alignmentProbe("section|\(provider)")

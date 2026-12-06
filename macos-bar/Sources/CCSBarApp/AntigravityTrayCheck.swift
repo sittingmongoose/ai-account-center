@@ -30,7 +30,108 @@ enum AntigravityTrayCheck {
 
   static func count(_ text: String, _ word: String) -> Int { text.components(separatedBy: word).count - 1 }
 
+  private static func extraPools() throws -> AccountDashboard {
+    func quota(_ key: String, _ label: String, _ percent: Double?) -> [String: Any] {
+      var result: [String: Any] = ["key": key, "label": label, "windowMinutes": 10080]
+      if let percent { result["usedPercent"] = percent }
+      return result
+    }
+    return try dashboard { _ in
+      let accounts: [[String: Any]] = [
+      ["id": "legacy", "provider": "antigravity", "label": "Legacy", "status": "ok",
+        "windows": [
+          quota("cli-gemini-weekly", "Gemini Models · Weekly", 63),
+          quota("cli-legacy-first", "Legacy Jade · Weekly", 72),
+          quota("cli-legacy-second", "Legacy Ruby · Weekly", 82),
+          quota("cli-per-widget-weekly", "Legacy Widgets · Weekly", 98),
+          quota("argon-weekly", "App quota on an older dashboard", 99),
+        ]],
+      ["id": "marked", "provider": "antigravity", "label": "Agy", "status": "ok", "quotaMethod": "agy-usage",
+        "windows": [
+          quota("gemini-5h", "Gemini Models · 5-hour", 21),
+          quota("gemini-weekly", "Gemini Models · Weekly", 32),
+          quota("3p-5h", "Claude and GPT models · 5-hour", 43),
+          quota("3p-weekly", "Claude and GPT models · Weekly", 54),
+          quota("cli-per-widget-weekly", "Widget model family · Weekly", 92.75),
+          quota("seven_day_custom", "Custom model family · Weekly", 81.24),
+          quota("argon-weekly", "Argon model family · Weekly", nil),
+        ]],
+      ]
+      return accounts.map { fields in
+        var account: [String: Any] = ["providerLabel": "Antigravity", "platform": "mac", "source": "Fixture",
+          "isActive": false, "capabilities": ["claudePlatforms": [String]()]]
+        for (key, value) in fields { account[key] = value }
+        return account
+      }
+    }
+  }
+
+  private static func horizontalScroll(in view: NSView) -> NSScrollView? {
+    if let scroll = view as? NSScrollView, let document = scroll.documentView,
+      document.frame.width > scroll.contentView.bounds.width + 1 { return scroll }
+    return view.subviews.lazy.compactMap(horizontalScroll(in:)).first
+  }
+
+  private static func checkExtraPools(_ check: (Bool, String) -> Void) throws {
+    let sample = try extraPools()
+    let marked = sample.accounts[1]
+    let legacy = sample.accounts[0]
+    let known = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+    let keys = known + ["cli-per-widget-weekly", "seven_day_custom", "argon-weekly", "cli-legacy-first"]
+    let columns = TrayColumns.antigravity(sample.accounts)
+    check(columns.map(\.key) == keys && TrayColumns.antigravity([legacy]).map(\.key)
+      == known.map { "cli-" + $0 } + ["cli-legacy-first"], "mixed sources retain the legacy column cap")
+    check(columns.first { $0.key == "cli-per-widget-weekly" }?.label == "Widget model family · Weekly",
+      "marked CLI-looking key keeps its snapshot caption even after a legacy row")
+    check(columns.first { $0.key == "seven_day_custom" }?.label == "Custom model family · Weekly",
+      "marked weekly-scoped-looking key keeps its snapshot caption")
+
+    for width in [520, 760] {
+      AlignmentProbe.frames = [:]
+      let (host, _, window) = PreviewRenderer.host(sample, options: .init(["--width=\(width)"]))
+      defer { window.orderOut(nil) }
+      let tracks = Set(AlignmentProbe.frames.keys.filter { $0.hasPrefix("meter|\(legacy.id)|") && $0.hasSuffix("|track") })
+      let expected = Set(known.enumerated().map { index, key in
+        "meter|\(legacy.id)|\(index == 1 ? "cli-" + key : key)|track"
+      } + ["meter|\(legacy.id)|cli-legacy-first|track"])
+      check(tracks == expected, "legacy row only renders its familiar columns at \(width) pt")
+      guard let scroll = horizontalScroll(in: host), let document = scroll.documentView else {
+        check(false, "extra pool captions and decimal meters can be scrolled into view at \(width) pt")
+        continue
+      }
+      let viewport = scroll.contentView
+      let captionFrames = keys.compactMap { AlignmentProbe.frames["agy-caption|\($0)"] }
+      let ordered = captionFrames.count == keys.count && zip(captionFrames, captionFrames.dropFirst()).allSatisfy {
+        $0.0.maxX < $0.1.minX
+      }
+      var readable = ordered
+      for (key, caption, reading) in [
+        ("cli-per-widget-weekly", "Widget model family", "92.75%"),
+        ("seven_day_custom", "Custom model family", "81.24%"),
+        ("argon-weekly", "Argon model family", "Unavailable"),
+      ] {
+        guard let box = AlignmentProbe.frames["agy-caption|\(key)"],
+          let track = AlignmentProbe.frames["meter|\(marked.id)|\(key)|track"] else {
+          readable = false
+          continue
+        }
+        let aligned = abs(box.minX - track.minX) <= 1 && box.width <= track.width + 8
+        let visibleStart = viewport.convert(viewport.bounds.origin, to: host).x
+        let origin = min(max(0, viewport.bounds.minX + box.midX - visibleStart - viewport.bounds.width / 2),
+          document.frame.width - viewport.bounds.width)
+        viewport.scroll(to: NSPoint(x: origin, y: viewport.bounds.minY))
+        scroll.reflectScrolledClipView(viewport)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        let text = try PreviewRenderer.recognizedText(host).joined(separator: " ")
+        readable = readable && aligned && text.contains(caption) && text.contains(reading)
+      }
+      check(readable, "extra pool captions and decimal meters can be scrolled into view at \(width) pt")
+    }
+  }
+
   static func run(_ check: (Bool, String) -> Void) throws {
+    try checkExtraPools(check)
     func noAppNumber(_ text: String) -> Bool { !appNumbers.contains { text.contains($0) } }
     let all = try dashboard()
 
