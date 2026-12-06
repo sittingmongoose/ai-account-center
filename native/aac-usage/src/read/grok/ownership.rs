@@ -36,8 +36,9 @@ struct Saved {
 
 impl Saved {
     fn read(record: &Arc<str>) -> Option<Self> {
-        let (stamp, _) = record.split_once(':')?;
-        (stamp == "-" || stamp.len() == 43).then(|| Self {
+        let (stamp, rest) = record.split_once(':')?;
+        let (topology, _) = rest.split_once(':')?;
+        ((stamp == "-" || stamp.len() == 43) && topology.len() == 11).then(|| Self {
             record: Arc::clone(record),
         })
     }
@@ -46,20 +47,39 @@ impl Saved {
         self.record.split_once(':').expect("saved ownership stamp").0
     }
 
+    fn topology(&self) -> &str {
+        self.record.split(':').nth(1).expect("saved fork topology")
+    }
+
     fn signatures(&self, scratch: &mut Vec<u8>) -> Option<()> {
-        let (_, bytes) = self.record.split_once(':')?;
+        let bytes = self.record.splitn(3, ':').nth(2)?;
         scratch.clear();
         STANDARD_NO_PAD.decode_vec(bytes, scratch).ok()?;
         scratch.len().is_multiple_of(4).then_some(())
     }
 
-    fn new(signatures: &[Signature], stamp: &str) -> Self {
-        let mut record = String::with_capacity(stamp.len() + 1 + signatures.len() * 6);
+    fn new(signatures: &[Signature], stamp: &str, topology: &str) -> Self {
+        let mut record = String::with_capacity(stamp.len() + topology.len() + 2 + signatures.len() * 6);
         record.push_str(stamp);
+        record.push(':');
+        record.push_str(topology);
         record.push(':');
         STANDARD_NO_PAD.encode_string(signatures.as_flattened(), &mut record);
         Self { record: record.into() }
     }
+}
+
+fn topology_stamp(sessions: &[Session], group: &Group) -> String {
+    let mut hash = Sha256::new();
+    hash.update([u8::from(group.orphan)]);
+    for &index in &group.members {
+        let session = &sessions[index];
+        for name in [session.id.as_str(), session.fork_of.as_deref().unwrap_or("")] {
+            hash.update((name.len() as u32).to_le_bytes());
+            hash.update(name);
+        }
+    }
+    STANDARD_NO_PAD.encode(&hash.finalize()[..8])
 }
 
 fn effective_tail(base: &str, stamp: &str) -> String {
@@ -390,6 +410,9 @@ struct Replacement<'a> {
     entry: &'a Entry,
     excluded: HashSet<&'a str>,
     stamp: String,
+    topology: String,
+    tail: String,
+    changes_fork_owner: bool,
 }
 
 impl Snapshot<'_> {
@@ -426,19 +449,38 @@ impl Snapshot<'_> {
         groups.sort_unstable_by_key(|&(orphan, group, _)| (orphan, group));
         let mut owned = HashSet::new();
         let mut replacements = Vec::new();
-        for (_, _, entry) in groups {
+        for (_, group, entry) in groups {
             let read = entry.read.as_ref().expect("group read");
             let excluded = read.turn_ids().filter(|id| owned.contains(id)).collect();
             owned.extend(read.turn_ids());
             let stamp = exclusion_stamp(&excluded);
             if entry.dirty || entry.saved.as_ref().is_none_or(|saved| saved.stamp() != stamp) {
-                replacements.push(Replacement { entry, excluded, stamp });
+                let Location::Present { tail: Some(base), .. } = &entry.place else {
+                    unreachable!()
+                };
+                let tail = effective_tail(base, &stamp);
+                let group = &self.groups[group];
+                let topology = topology_stamp(self.sessions, group);
+                let changes_fork_owner = collector.prior_print(KIND, &entry.key).is_some_and(|prior| {
+                    !prior.tail_eq(&tail)
+                        && (group.members.len() > 1
+                            || entry.saved.as_ref().is_none_or(|saved| saved.topology() != topology))
+                });
+                replacements.push(Replacement {
+                    entry,
+                    excluded,
+                    stamp,
+                    topology,
+                    tail,
+                    changes_fork_owner,
+                });
             } else {
                 entry.confirm(collector);
             }
         }
-        let atomic =
-            !retired.is_empty() || replacements.len() > 1 && entries.iter().any(|&at| self.entries[at].had_prior);
+        let atomic = !retired.is_empty()
+            || replacements.iter().any(|replacement| replacement.changes_fork_owner)
+            || replacements.len() > 1 && entries.iter().any(|&at| self.entries[at].had_prior);
         self.land(collector, pass, replacements, retired, atomic);
     }
 
@@ -460,14 +502,19 @@ impl Snapshot<'_> {
         collector.grok_atomic_rows = atomic;
         let mut fresh = Vec::new();
         let mut delivered = true;
-        for Replacement { entry, excluded, stamp } in replacements {
-            let Location::Present { tail: Some(base), .. } = &entry.place else {
-                unreachable!()
-            };
+        for Replacement {
+            entry,
+            excluded,
+            stamp,
+            topology,
+            tail,
+            ..
+        } in replacements
+        {
             let read = entry.read.as_ref().expect("group read");
-            let saved = Saved::new(&read.signatures, &stamp);
+            let saved = Saved::new(&read.signatures, &stamp, &topology);
             collector.set_pending(KIND, &entry.key, |print| {
-                print.tail = effective_tail(base, &stamp);
+                print.tail = tail;
                 print.grok_turns = Some(saved.record);
             });
             deliver(
