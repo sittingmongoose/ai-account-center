@@ -1059,6 +1059,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/app_updates/lease.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/app_updates/tests.rs",
       "kind": "internal",
       "evidence": [],
