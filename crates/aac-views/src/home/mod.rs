@@ -829,7 +829,7 @@ fn antigravity_section(
             Ok(meters_of(cx, a)?
                 .into_iter()
                 .filter(|w| {
-                    w.key() != Some("session_reset_allowance")
+                    w.key().is_some_and(|key| key != "session_reset_allowance")
                         && (antigravity::uses_agy(a)
                             || windows::antigravity_service(w.key()) == "cli")
                 })

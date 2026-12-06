@@ -801,7 +801,7 @@ public partial class MainWindow : Window
         {
             if (provider != "antigravity" || (account.UsesAgyQuota && account.Status is "ok" or "cached")) return null;
             var label = AntigravityMissingLabel(account, column.Key);
-            return MutedMeter(key, Formatting.IsAgyQuotaKey(column.Key) ? column.Caption : AntigravityCliLabel, label);
+            return MutedMeter(key, column.Key.StartsWith("cli-", StringComparison.Ordinal) ? AntigravityCliLabel : column.Caption, label);
         }
         if (provider == "antigravity" && window.Status == "unavailable")
             return MutedMeter(key, Formatting.WindowLabel(account, window), "Unavailable");
