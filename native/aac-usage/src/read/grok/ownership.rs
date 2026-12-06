@@ -37,7 +37,9 @@ struct Saved {
 impl Saved {
     fn read(record: &Arc<str>) -> Option<Self> {
         let (stamp, _) = record.split_once(':')?;
-        (stamp == "-" || stamp.len() == 43).then(|| Self { record: record.into() })
+        (stamp == "-" || stamp.len() == 43).then(|| Self {
+            record: Arc::clone(record),
+        })
     }
 
     fn stamp(&self) -> &str {
@@ -73,6 +75,11 @@ fn group_print(collector: &Collector, sessions: &[Session], group: &Group) -> Op
         return None;
     }
     let deps = group_deps(collector, sessions, &group.members)?;
+    if proved_by_revision(sessions, &group.members) {
+        let revision = first.revision?;
+        let mtime_ms = i64::try_from(revision.modified_ns / 1_000_000).ok()?;
+        return Some(util::Print::plain(revision.size, mtime_ms, deps.clone(), deps));
+    }
     let mut print = util::fingerprint(&first.usage)?;
     print.tail = util::sha256_hex(format!("{}\nowners-v1\n{deps}", print.tail).as_bytes());
     Some(print)

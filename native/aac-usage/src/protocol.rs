@@ -755,6 +755,7 @@ fn whole_store_mark_time(kind: &str, mark: u64) -> u64 {
 }
 
 struct KindAnswer {
+    verified_grok_ownership: bool,
     state: &'static str,
     cursor_snapshot: Option<&'static str>,
     cursor_complete: bool,
@@ -785,6 +786,9 @@ impl Serialize for KindAnswer {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("state", self.state)?;
+        if self.verified_grok_ownership {
+            map.serialize_entry("verifiedGrokOwnership", &true)?;
+        }
         if let Some(snapshot) = self.cursor_snapshot {
             map.serialize_entry("cursorSnapshot", snapshot)?;
         }
@@ -1259,6 +1263,7 @@ impl KindAnswer {
 impl KindAnswer {
     fn pending() -> Self {
         Self {
+            verified_grok_ownership: false,
             state: "pending",
             cursor_snapshot: None,
             cursor_complete: false,
@@ -1854,6 +1859,7 @@ impl ScanAnswer {
         let selected: HashSet<_> = unit.fresh.iter().map(String::as_str).collect();
         let mut data = KindAnswer::pending();
         data.state = source.state;
+        data.verified_grok_ownership = source.verified_grok_ownership;
         data.partial = true;
         data.settled_packed = source.settled_packed;
         data.replaced_files = (!unit.retired.is_empty()).then(|| unit.retired.clone());
@@ -3155,6 +3161,7 @@ fn finalize_kind(
         .flatten();
 
     let answer = KindAnswer {
+        verified_grok_ownership: kind == read::grok::KIND && ran && state == "ok",
         state,
         cursor_snapshot,
         cursor_complete: cursor_snapshot == Some("whole"),
@@ -3877,6 +3884,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         })
         .collect();
     let make_kind = |settled: SettledWire, packed: bool| KindAnswer {
+        verified_grok_ownership: false,
         state: "ok",
         cursor_snapshot: None,
         cursor_complete: false,
@@ -4045,6 +4053,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             kinds: vec![(
                 "devin".to_string(),
                 KindAnswer {
+                    verified_grok_ownership: false,
                     state: "ok",
                     cursor_snapshot: None,
                     cursor_complete: false,
@@ -4521,6 +4530,7 @@ mod r75_paging_tests {
 
     fn empty_kind(fresh: BTreeMap<String, Print>) -> KindAnswer {
         KindAnswer {
+            verified_grok_ownership: false,
             state: "ok",
             cursor_snapshot: None,
             cursor_complete: false,
@@ -4909,6 +4919,7 @@ mod r76_scanner_tests {
 
     fn cursor_kind(fresh: BTreeMap<String, Print>, replaced: Vec<String>) -> KindAnswer {
         KindAnswer {
+            verified_grok_ownership: false,
             state: "ok",
             cursor_snapshot: Some("whole"),
             cursor_complete: true,

@@ -48,9 +48,10 @@ def create_grok(home, count, orphans, start):
             (directory / "grok-fork").write_text(parent)
         (directory / "usage.json").write_bytes(json_bytes({"sessionId": name, "turns": turns}))
         (directory / "meta.json").write_bytes(json_bytes({"workspacePaths": [str(home / "project")]}))
-    active = sessions / source[100] / "usage.json"
+    index = (count - 1) % 60 if orphans else 100
+    active = sessions / source[index] / "usage.json"
     content = json.loads(active.read_bytes())
-    content["turns"].append(turn(100, 40, start))
+    content["turns"].append(turn(index, 40, start))
     return active, json_bytes(content)
 
 
@@ -141,7 +142,8 @@ def log_stats(home, binaries, requests, mode, pairs, rss_file, tracer, modified)
             opened = [line for line in traced.decode().splitlines() if line.startswith("opens ")]
             assert len(opened) == 1, f"{name}: scanner did not report one file-open sample"
             opens[name] = list(map(int, opened[0].split()[1:]))
-            assert opens[name][1] > 0, f"{name}: file-open trace saw no Grok usage opens"
+            if "grok" in requests[name]["kinds"]:
+                assert opens[name][3] > 0, f"{name}: file-open trace saw no Grok fork opens"
     finally:
         for file, content, stat in saved:
             file.write_bytes(content)
@@ -158,14 +160,18 @@ def log_stats(home, binaries, requests, mode, pairs, rss_file, tracer, modified)
 
 
 def check(home, label, binaries, args, modes, fixtures, pairs, rss_file, tracer):
-    requests = {name: warm(binary, home, args) for name, binary in binaries.items()}
+    mixed = label.startswith("mixed")
+    bare = {name: args for name in binaries}
+    if mixed:
+        binaries = {**binaries, "r79_live": binaries["r79"]}
+        bare["r79_live"] = {**args, "kinds": ["codex"]}
+    requests = {name: warm(binary, home, bare[name]) for name, binary in binaries.items()}
     missed = []
     for mode in modes:
-        stats = log_stats(home, binaries, {name: args for name in binaries} if mode == "cold" else requests,
+        stats = log_stats(home, binaries, bare if mode == "cold" else requests,
                           mode, pairs, rss_file, tracer, fixtures.get(mode, []))
-        candidate, r78, r79 = (stats[name] for name in ("candidate", "r78", "r79"))
-        mixed = label.startswith("mixed")
-        base, factor = (r79, 1.05) if mixed else (r78, 1.0 if mode == "cold" else 1.25)
+        candidate, r78 = (stats[name] for name in ("candidate", "r78"))
+        base, factor = (stats["r79_live"], 1.05) if mixed else (r78, 1.0 if mode == "cold" else 1.25)
         speed = candidate["median_ms"] <= base["median_ms"] * factor
         memory = mode == "cold" or candidate["peak_kib"] <= r78["peak_kib"] + 4096
         print(json.dumps({"case": label, "mode": mode, "pairs": pairs, "speed": speed,

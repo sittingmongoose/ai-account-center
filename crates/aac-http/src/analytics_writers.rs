@@ -677,6 +677,8 @@ fn scanned_kind_with(
             (state, cause)
         }
     };
+    let had_grok =
+        kind == aac_usage::read::grok::KIND && cache.rows.iter().any(|row| &*row.kind == kind);
     let state = settle(answer, has_readable_records(answer, cache, kind)).0;
     let complete = matches!(state, "ok" | "no_usage");
     let compatible = !packed || answer.read(kind)["settledPacked"] == true;
@@ -694,7 +696,11 @@ fn scanned_kind_with(
     if state == "ok" && !holds(&cache.rows) && !holds(&cache.srows) {
         state = "no_usage";
     }
-    Ok(scan_source_state(answer, kind, host, now, state, cause))
+    let mut source = scan_source_state(answer, kind, host, now, state, cause);
+    if had_grok && compatible && !limited && answer.read(kind)["verifiedGrokOwnership"] == true {
+        source["verifiedGrokWindow"] = json!(true);
+    }
+    Ok(source)
 }
 
 fn scan_source_state(
@@ -1104,7 +1110,7 @@ fn ingest_live_reports(
     reports: &[aac_store::contract::Report],
 ) -> aac_store::error::Result<activity::IngestResult> {
     use aac_store::contract::{MAX_MESSAGES, Report};
-    let result = activity::ingest(engine, reports)?;
+    let result = activity::ingest_scanner_reports(engine, reports)?;
     let refused = result.refused_indices();
     for (index, report) in reports.iter().enumerate() {
         let publishable = matches!(report.state.as_str(), "ok" | "partial")

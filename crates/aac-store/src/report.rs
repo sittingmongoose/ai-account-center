@@ -477,7 +477,7 @@ pub fn build_activity_reports_owned(args: OwnedReportArgs<'_>) -> Vec<Value> {
         report.insert("complete".into(), json!(complete));
         report.insert(
             "coverFrom".into(),
-            if complete {
+            if complete || tool == "grok" && source["verifiedGrokWindow"] == true {
                 json!(iso(cover_from.min(read_at.div_euclid(HOUR) * HOUR)))
             } else {
                 Value::Null

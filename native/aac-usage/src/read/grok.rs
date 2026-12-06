@@ -769,18 +769,28 @@ fn prefix_digest(units: &[String]) -> String {
     util::sha256_hex(units.join("\n").as_bytes())
 }
 
+fn proved_by_revision(sessions: &[Session], members: &[usize]) -> bool {
+    cfg!(unix)
+        && members.iter().all(|index| {
+            sessions[*index]
+                .revision
+                .is_some_and(|rev| rev.changed_ns > 0 && rev.identity != (0, 0))
+        })
+}
+
 fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) -> Option<String> {
-    let mut text = String::from("grok-group-v2\n");
+    let mut text = String::from("grok-group-v3\n");
+    let revision_proof = proved_by_revision(sessions, members);
     for (place, index) in members.iter().enumerate() {
         let session = &sessions[*index];
         text.push_str(&format!("{}\t{}", session.id, session.fork_of.as_deref().unwrap_or("")));
         if let Some(revision) = session.revision {
             revision.write(&mut text);
         }
-        if place > 0 {
-            if !session.listed {
-                return None;
-            }
+        if !session.listed {
+            return None;
+        }
+        if place > 0 && !revision_proof {
             let print = util::fingerprint(&session.usage)?;
             text.push_str(&format!(
                 "\t{}\t{}\t{}\t{}",
@@ -796,7 +806,7 @@ fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) ->
         }
         text.push('\n');
     }
-    Some(format!("grok-group:{}", &util::sha256_hex(text.as_bytes())[..32]))
+    Some(util::sha256_hex(text.as_bytes()))
 }
 
 fn rows_needed(out: &[Out], members: &[Member]) -> (usize, usize) {

@@ -1538,6 +1538,7 @@ impl IngestResult {
 
 struct Prepared<'a> {
     checked: contract::Checked<'a>,
+    verified_grok_window: bool,
     hours: BTreeMap<u32, Vec<CellEv>>,
     msgs: BTreeMap<u32, Vec<MsgEv>>,
     same: BTreeSet<u32>,
@@ -1614,6 +1615,7 @@ fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>
     });
     let msgs = prepare_messages(&checked, selected.into_values());
     Ok(Prepared {
+        verified_grok_window: false,
         checked,
         hours: hours.into_iter().map(|(h, m)| (h, m.into_values().collect())).collect(),
         msgs,
@@ -1801,7 +1803,7 @@ fn decide<'a>(
     let cover_from = p
         .checked
         .cover_from_ms
-        .filter(|_| live && r.complete)
+        .filter(|_| live && (r.complete || p.verified_grok_window))
         .map(|m| (m / HOUR_MS) as u32);
     let prior = match cover_from.map(|_| observations.entry((&r.computer, &r.tool))) {
         Some(std::collections::btree_map::Entry::Occupied(entry)) => Some(entry.into_mut()),
@@ -1914,7 +1916,9 @@ fn decide<'a>(
             }
         }
     }
-    if let (Some(coverage), Some(from)) = (prior, cover_from) {
+    if r.complete
+        && let (Some(coverage), Some(from)) = (prior, cover_from)
+    {
         coverage.observe(from, read_h, read_at);
     }
     let mut sessions = Vec::new();
@@ -2198,11 +2202,22 @@ fn retains_cells(txn: &WriteTransaction, computer: &str, tool: &str) -> Result<b
 }
 
 pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
+    ingest_reports(engine, reports, false)
+}
+
+pub fn ingest_scanner_reports(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
+    ingest_reports(engine, reports, true)
+}
+
+fn ingest_reports(engine: &Engine, reports: &[Report], verified_scanner: bool) -> Result<IngestResult> {
     let mut result = IngestResult::default();
     let mut prepared = Vec::new();
     for (index, report) in reports.iter().enumerate() {
         match prepare(report, None) {
-            Ok(p) => prepared.push((index, p)),
+            Ok(mut p) => {
+                p.verified_grok_window = verified_scanner && report.tool == "grok" && report.cover_from.is_some();
+                prepared.push((index, p));
+            }
             Err(e) => result
                 .refused
                 .push(json!({ "index": index, "code": e.code, "message": e.message })),
