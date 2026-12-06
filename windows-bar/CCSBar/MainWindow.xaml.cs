@@ -559,7 +559,7 @@ public partial class MainWindow : Window
             .Select(item => new Column(item.Key, item.Caption, a => AntigravityWindow(a, item.Key))).ToList();
         foreach (var sample in windows)
         {
-            if (result.Count >= 5) break;
+            if (!agy && result.Count >= 5) break;
             if (result.Any(column => column.Key == sample.Key
                 || (agy && Formatting.IsAgyQuotaKey(column.Key) && "cli-" + column.Key == sample.Key))) continue;
             var caption = sample.Label.Replace(" · " + AntigravityCliLabel, "", StringComparison.Ordinal);

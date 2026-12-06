@@ -1076,6 +1076,12 @@ public static partial class Checks
             MainWindow.AntigravityMissingLabel(account, extra.Key) == "Unavailable";
     }
 
+    private static AccountDashboard AgyExtraPoolsFixture()
+    {
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.agy-extra-pools.json") ?? throw new InvalidOperationException("Fixture missing.");
+        return JsonSerializer.Deserialize<AccountDashboard>(stream, Formatting.Json) ?? throw new InvalidOperationException("Fixture unreadable.");
+    }
+
     private static void AntigravityServiceChecks(CheckReport report)
     {
         const string cli = "In T3 (Antigravity CLI)";
@@ -1145,6 +1151,22 @@ public static partial class Checks
                     .SequenceEqual(new double?[] { 21, 32, 43, 54 })
                 && agyMeters.Where(meter => meter.Key.StartsWith("agy-weekly|", StringComparison.Ordinal)).Select(meter => meter.Target)
                     .SequenceEqual(new double?[] { 32 });
+
+            const string extraKey = "gemini-argon-wtu-weekly";
+            var extraFixture = AgyExtraPoolsFixture();
+            var markedExtra = extraFixture.Accounts.First(account => account.QuotaMethod == "agy-usage");
+            var unmarkedExtra = extraFixture.Accounts.First(account => account.QuotaMethod is null);
+            var markedColumns = MainWindow.Columns("antigravity", [markedExtra]);
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { markedExtra } });
+            var extraMeter = Walk(window.ContentPanel).OfType<Meter>()
+                .FirstOrDefault(meter => meter.Key == markedExtra.Id + "|" + extraKey);
+            var unmarkedColumns = MainWindow.Columns("antigravity", [unmarkedExtra]);
+            report.Checks["antigravity_agy_extra_pool_columns_follow_snapshot"] =
+                markedColumns.Select(column => column.Key).SequenceEqual(keys.Append(extraKey))
+                && markedColumns.Last().Caption == "Gemini 4 Argon · Weekly"
+                && unmarkedColumns.Select(column => column.Key).SequenceEqual(cliKeys);
+            report.Checks["antigravity_agy_extra_pool_unknown_reading_stays_unavailable"] =
+                extraMeter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable", ResetShown: "" };
 
             var failedAgy = new DashboardAccount { Id = "agy-failed", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
             window.ApplyDashboardSample(new AccountDashboard { Accounts = { failedAgy } });
