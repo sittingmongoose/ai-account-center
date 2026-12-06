@@ -1325,6 +1325,37 @@ mod tests {
         assert!(!quiet_pass.whole);
     }
 
+    #[test]
+    fn review_fix1_a_legacy_fork_file_is_retired_only_with_its_verified_group() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        let parent = session(home.path(), "p-parent", &[("copied", at, 100)]);
+        let child = session(home.path(), "c-child", &[("copied", at, 100), ("private", at, 20)]);
+        let peer = session(home.path(), "z-peer", &[("unavailable", at, 10)]);
+        std::fs::write(child.parent().unwrap().join(FORK_MARK), "p-parent").unwrap();
+        let prints = Map::from_iter(
+            [&parent, &child, &peer]
+                .into_iter()
+                .map(|path| (filekey(path), util::fingerprint(path).unwrap().to_json())),
+        );
+        std::fs::write(&peer, "{").unwrap();
+        let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+        let mut collector = Collector::new(0, 60.0, prior);
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert_eq!(
+            input(&collector),
+            120,
+            "the covered group can replace its old per-file rows"
+        );
+        assert_eq!(collector.grok_replaced_files.len(), 1);
+        assert!(collector.grok_replaced_files.contains(&filekey(&child)));
+        assert!(collector.usage_partial.contains(KIND));
+        let moves = &collector.grok_moves;
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].fresh, [filekey(&parent)]);
+        assert_eq!(moves[0].retired, [filekey(&child)]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn session_listing_does_not_follow_directory_symlinks() {

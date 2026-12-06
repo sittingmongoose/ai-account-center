@@ -366,7 +366,7 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
 
 fn scope_legacy_retirements(entries: &mut [Entry], sessions: &[Session], groups: &[Group]) {
     let needs_scope = |entry: &Entry| matches!(entry.place, Location::Retired { .. }) && entry.saved.is_none();
-    if !entries.iter().any(needs_scope) {
+    if !entries[groups.len()..].iter().any(needs_scope) {
         return;
     }
     let mut peers = HashMap::new();

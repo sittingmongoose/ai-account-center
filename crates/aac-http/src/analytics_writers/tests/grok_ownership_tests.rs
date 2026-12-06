@@ -403,6 +403,9 @@ enum Health {
     Readable,
     Truncated,
     PartlyParsed,
+    InvalidMark,
+    #[cfg(unix)]
+    DeniedFolder,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -440,12 +443,14 @@ impl Log {
         }
         let dir = grok_session(home, SLOTS[slot], turns);
         let mark = dir.join("grok-fork");
-        if let Some(parent) = self.parent {
+        if self.health == Health::InvalidMark {
+            fs::write(mark, "  \n").expect("render blank fork mark");
+        } else if let Some(parent) = self.parent {
             fs::write(mark, parent).expect("render fork mark");
         } else if mark.exists() {
             fs::remove_file(mark).expect("remove fork mark");
         }
-        if self.health == Health::Truncated {
+        if matches!(self.health, Health::Truncated | Health::InvalidMark) {
             fs::write(dir.join("usage.json"), "{").expect("render truncated usage");
         }
     }
@@ -549,12 +554,28 @@ struct Sequence<'a> {
     cap: Option<usize>,
     seed: u64,
     passes: i64,
+    last_complete: bool,
 }
 
 impl Sequence<'_> {
-    fn sample(&mut self, history: &mut History, event: &str) -> bool {
+    fn sample(&mut self, history: &mut History, event: &str) -> Reading {
         self.passes += 1;
         let scan_at = self.at + 2 * HOUR + self.passes * MINUTE;
+        #[cfg(unix)]
+        let _denials: Vec<_> = history
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, file)| {
+                (file.as_ref()?.health == Health::DeniedFolder).then(|| {
+                    let path = self
+                        .home
+                        .join(".grok/agent-host/sessions")
+                        .join(SLOTS[slot]);
+                    super::Denied::search(&path, &path.join("usage.json"))
+                })
+            })
+            .collect();
         let (seen, keys) = read_with_inventory(self.home, scan_at, self.cap, true, true);
         let most = history.total();
         assert!(
@@ -583,13 +604,17 @@ impl Sequence<'_> {
             history.check_inventory(self.home, &keys);
             history.verified();
         }
-        seen.complete()
+        self.last_complete = seen.complete();
+        seen
     }
 
     fn settle(&mut self, history: &mut History, event: &str) {
         for _ in 0..12 {
-            if self.sample(history, event) {
-                assert!(self.sample(history, "quiet pass after convergence"));
+            if self.sample(history, event).complete() {
+                assert!(
+                    self.sample(history, "quiet pass after convergence")
+                        .complete()
+                );
                 return;
             }
         }
@@ -599,11 +624,36 @@ impl Sequence<'_> {
         );
     }
 
-    fn change(&mut self, history: &mut History, event: &str, edit: impl FnOnce(&mut History)) {
+    fn change(
+        &mut self,
+        history: &mut History,
+        event: &str,
+        edit: impl FnOnce(&mut History),
+    ) -> Reading {
         let prior = history.files.clone();
         edit(history);
         history.render(self.home, self.at, Some(&prior));
-        self.sample(history, event);
+        self.sample(history, event)
+    }
+
+    fn obstruct_live_fork(&mut self, history: &mut History, health: Health, event: &str) {
+        if !self.last_complete {
+            self.settle(history, "verify the live fork before obstructing it");
+        }
+        let total = history.total();
+        let held = self.change(history, event, |h| {
+            h.files[1].as_mut().expect("live fork").health = health;
+        });
+        assert_eq!(
+            held.recorded(),
+            (total, total),
+            "seed {}, cap {:?}, {event}: {held:?}",
+            self.seed,
+            self.cap
+        );
+        self.change(history, "unblock the live fork", |h| {
+            h.files[1].as_mut().expect("obstructed fork").health = Health::Readable;
+        });
     }
 }
 
@@ -612,6 +662,201 @@ fn draw(state: &mut u64, count: usize) -> usize {
     *state ^= *state >> 7;
     *state ^= *state << 17;
     (*state % count as u64) as usize
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Append,
+    Rewrite,
+    Exchange,
+    DeleteDonor,
+    Damage,
+    RestoreDonor,
+    Repair,
+    DeleteCompetitor,
+    InvalidMark,
+    #[cfg(unix)]
+    DeniedFolder,
+}
+
+struct Round {
+    added: u8,
+    extra: usize,
+    choose: u8,
+    damaged: usize,
+    health: Health,
+}
+
+impl Round {
+    fn ready(&self, event: Event, pending: &[Event], history: &History) -> bool {
+        use Event::*;
+        let done = |event| !pending.contains(&event);
+        let donor = history.files[0].is_some();
+        match event {
+            Append => history.files[self.extra]
+                .as_ref()
+                .is_some_and(|log| log.health == Health::Readable),
+            Rewrite | InvalidMark => donor && history.all_readable(),
+            #[cfg(unix)]
+            DeniedFolder => donor && history.all_readable(),
+            Exchange => donor && history.all_readable() && done(Rewrite),
+            DeleteDonor => donor,
+            Damage => history.all_readable(),
+            RestoreDonor => done(DeleteDonor) && done(Damage),
+            Repair => done(RestoreDonor),
+            DeleteCompetitor => done(Repair),
+        }
+    }
+
+    fn apply(&self, event: Event, sequence: &mut Sequence<'_>, history: &mut History) {
+        match event {
+            Event::Append => {
+                sequence.change(history, "append a private turn", |h| {
+                    h.files[self.extra]
+                        .as_mut()
+                        .expect("seeded append target")
+                        .ids
+                        .push(self.added);
+                });
+            }
+            Event::Rewrite | Event::Exchange => {
+                let exchange = event == Event::Exchange;
+                let retained = if exchange {
+                    1 - self.choose
+                } else {
+                    self.choose
+                };
+                sequence.change(
+                    history,
+                    if exchange {
+                        "exchange ownership"
+                    } else {
+                        "rewrite copied turn"
+                    },
+                    |h| {
+                        h.files[0].as_mut().expect("readable donor").ids = vec![retained, 2];
+                    },
+                );
+                if exchange {
+                    sequence.settle(history, "settle the exchange");
+                }
+            }
+            Event::DeleteDonor => {
+                sequence.change(history, "delete a donor and add a competing group", |h| {
+                    h.files[0] = None;
+                    h.files[4] = Some(Log::readable(vec![self.choose, self.added + 1], None));
+                });
+                if history.all_readable() {
+                    sequence.settle(history, "settle the deletion and new group");
+                }
+            }
+            Event::Damage => {
+                if !sequence.last_complete {
+                    sequence.settle(history, "verify rows before damaging a fork or orphan");
+                }
+                sequence.change(
+                    history,
+                    "damage a previously verified fork or orphan",
+                    |h| {
+                        h.files[self.damaged]
+                            .as_mut()
+                            .expect("seeded damage target")
+                            .health = self.health;
+                    },
+                );
+            }
+            Event::RestoreDonor => {
+                sequence.change(
+                    history,
+                    "add readable competing copies while the saved owner is unreadable",
+                    |h| {
+                        h.files[0] = Some(Log::readable(vec![0, 1, 2, self.added + 2], None));
+                        h.files[5]
+                            .as_mut()
+                            .expect("seeded independent session")
+                            .ids
+                            .push(self.added + 3);
+                    },
+                );
+            }
+            Event::Repair => {
+                sequence.change(history, "repair the unreadable file", |h| {
+                    h.files[self.damaged]
+                        .as_mut()
+                        .expect("damaged file still present")
+                        .health = Health::Readable;
+                });
+                sequence.settle(history, "repair converges");
+            }
+            Event::DeleteCompetitor => {
+                sequence.change(history, "delete the added group", |h| h.files[4] = None);
+                sequence.settle(history, "all surviving files readable");
+            }
+            Event::InvalidMark => {
+                sequence.obstruct_live_fork(
+                    history,
+                    Health::InvalidMark,
+                    "blank mark and truncate a live fork",
+                );
+            }
+            #[cfg(unix)]
+            Event::DeniedFolder => {
+                sequence.obstruct_live_fork(
+                    history,
+                    Health::DeniedFolder,
+                    "deny a live fork directory",
+                );
+            }
+        }
+    }
+
+    fn run(
+        &self,
+        sequence: &mut Sequence<'_>,
+        history: &mut History,
+        generator: &mut u64,
+        shuffled: bool,
+    ) {
+        use Event::*;
+        let mut pending = vec![
+            Append,
+            Rewrite,
+            Exchange,
+            DeleteDonor,
+            Damage,
+            RestoreDonor,
+            Repair,
+            DeleteCompetitor,
+            InvalidMark,
+            #[cfg(unix)]
+            DeniedFolder,
+        ];
+        while !pending.is_empty() {
+            let ready: Vec<_> = (0..pending.len())
+                .filter(|&index| self.ready(pending[index], &pending, history))
+                .collect();
+            assert!(
+                !ready.is_empty(),
+                "seed {}: no applicable event in the generated round",
+                sequence.seed
+            );
+            let pick = if shuffled {
+                draw(generator, ready.len())
+            } else {
+                0
+            };
+            self.apply(pending.remove(ready[pick]), sequence, history);
+        }
+        if sequence.last_complete {
+            assert!(
+                sequence
+                    .sample(history, "quiet exact reopen at the end of the round")
+                    .complete()
+            );
+        } else {
+            sequence.settle(history, "end the round with an exact quiet reopen");
+        }
+    }
 }
 
 #[test]
@@ -627,87 +872,31 @@ fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
                 cap,
                 seed,
                 passes: 0,
+                last_complete: false,
             };
             let mut history = History::new();
             let mut generator = seed;
             history.render(home.path(), at, None);
             sequence.settle(&mut history, "seeded parent, fork, and orphans");
-            for round in 0..2 {
-                let added = 7 + 5 * round;
-                let extra = [1, 2, 3, 5][draw(&mut generator, 4)];
-                sequence.change(&mut history, "append a private turn", |h| {
-                    h.files[extra]
-                        .as_mut()
-                        .expect("seeded append target")
-                        .ids
-                        .push(added);
-                });
-                let choose = draw(&mut generator, 2) as u8;
-                sequence.change(&mut history, "rewrite the donor's copied turn", |h| {
-                    h.files[0].as_mut().expect("seeded donor").ids = vec![choose, 2];
-                });
-                sequence.change(
-                    &mut history,
-                    "exchange ownership without changing the set",
-                    |h| {
-                        h.files[0].as_mut().expect("donor after rewrite").ids = vec![1 - choose, 2];
+            for (added, shuffled) in [(7, false), (12, true)] {
+                Round {
+                    added,
+                    extra: [1, 2, 3, 5][draw(&mut generator, 4)],
+                    choose: draw(&mut generator, 2) as u8,
+                    damaged: [1, 2, 3][draw(&mut generator, 3)],
+                    health: if draw(&mut generator, 2) == 0 {
+                        Health::Truncated
+                    } else {
+                        Health::PartlyParsed
                     },
-                );
-                sequence.settle(&mut history, "settle the exchange");
-                sequence.change(
-                    &mut history,
-                    "delete a donor and add a competing group",
-                    |h| {
-                        h.files[0] = None;
-                        h.files[4] = Some(Log::readable(vec![choose, added + 1], None));
-                    },
-                );
-                sequence.settle(&mut history, "settle the deletion and new group");
-                let damaged = [1, 2, 3][draw(&mut generator, 3)];
-                let health = if draw(&mut generator, 2) == 0 {
-                    Health::Truncated
-                } else {
-                    Health::PartlyParsed
-                };
-                sequence.change(
-                    &mut history,
-                    "damage a previously verified fork or orphan",
-                    |h| {
-                        h.files[damaged]
-                            .as_mut()
-                            .expect("seeded damage target")
-                            .health = health;
-                    },
-                );
-                sequence.change(
-                    &mut history,
-                    "add readable competing copies while the saved owner is unreadable",
-                    |h| {
-                        h.files[0] = Some(Log::readable(vec![0, 1, 2, added + 2], None));
-                        h.files[5]
-                            .as_mut()
-                            .expect("seeded independent session")
-                            .ids
-                            .push(added + 3);
-                    },
-                );
-                sequence.change(&mut history, "repair the unreadable file", |h| {
-                    h.files[damaged]
-                        .as_mut()
-                        .expect("damaged file still present")
-                        .health = Health::Readable;
-                });
-                sequence.settle(&mut history, "repair converges");
-                sequence.change(&mut history, "delete the added group", |h| {
-                    h.files[4] = None
-                });
-                sequence.settle(&mut history, "all surviving files readable");
+                }
+                .run(&mut sequence, &mut history, &mut generator, shuffled);
             }
             reopens += sequence.passes;
         }
     }
     println!(
-        "{} seeds at four caps, {reopens} Store reopens",
+        "{} seeds at four caps in ordered and shuffled rounds, {reopens} Store reopens",
         SEEDS.len()
     );
 }
