@@ -715,3 +715,39 @@ fn a_verified_grok_rewrite_lowers_analytics_even_with_an_unreadable_peer() {
     assert!(!partial.complete());
     assert_eq!(partial.recorded(), (30, 30), "{partial:?}");
 }
+
+#[test]
+fn deleting_a_large_forks_parent_replaces_its_same_key_rows_together() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let turns: Vec<_> = (0..12)
+        .map(|index| {
+            grok_turn(
+                &format!("copied-{index}"),
+                now - (index + 1) * HOUR,
+                10,
+                0,
+                0,
+            )
+        })
+        .collect();
+    let parent = grok_session(home.path(), GROK_PARENT, turns.clone());
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    let seeded = grok_settle(
+        home.path(),
+        now,
+        2_300,
+        120,
+        120,
+        "seed a large parent and fork",
+    );
+    fs::remove_dir_all(parent).expect("delete parent");
+    let next = read(home.path(), seeded + MINUTE, Some(2_300), false);
+    assert_eq!(
+        next.recorded(),
+        (120, 120),
+        "the same file key must not publish half a replacement: {next:?}"
+    );
+    let stable = read(home.path(), seeded + 2 * MINUTE, Some(2_300), false);
+    stable.assert_exact(120);
+}
