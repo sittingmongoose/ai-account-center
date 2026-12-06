@@ -1308,3 +1308,170 @@ fn review_neon_m1_shared_turn_groups_can_drain_messages_without_replacing_hours(
     }
     panic!("both groups must drain 161 unique messages within 140 passes: {results:?}");
 }
+
+fn legacy_grok_prints(home: &Path) -> usize {
+    let engine = grok_store(home);
+    let mut removed = 0;
+    for (key, mut part) in grok_parts(&engine) {
+        for print in part["fingerprints"]
+            .as_object_mut()
+            .expect("fingerprints")
+            .values_mut()
+        {
+            removed += usize::from(
+                print
+                    .as_object_mut()
+                    .expect("print")
+                    .remove("grokTurns")
+                    .is_some(),
+            );
+        }
+        aac_store::analytics_cache::put(
+            &engine,
+            &key,
+            &serde_json::to_vec(&part).expect("legacy checkpoint"),
+        )
+        .expect("write legacy checkpoint");
+    }
+    removed
+}
+
+fn legacy_donor_and_orphan(orphan_already_saved: bool, cut: bool) {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let home = tempfile::tempdir().expect("fixture home");
+    let at = now();
+    let copy = grok_turn("legacy-copied", at - HOUR, 100, 0, 0);
+    let orphan_turns = vec![
+        copy.clone(),
+        grok_turn("orphan-private", at - HOUR + MINUTE, 7, 0, 0),
+    ];
+    let donor = grok_session(home.path(), "z-donor", vec![copy.clone()]);
+    if orphan_already_saved {
+        fork(home.path(), "a-orphan", "gone-root", orphan_turns.clone());
+    }
+    let verified = if orphan_already_saved { 107 } else { 100 };
+    read(home.path(), at, None, false).assert_exact(verified);
+    assert_eq!(
+        legacy_grok_prints(home.path()),
+        1 + usize::from(orphan_already_saved)
+    );
+    if !orphan_already_saved {
+        fork(home.path(), "a-orphan", "gone-root", orphan_turns);
+    }
+    if !cut {
+        fs::write(donor.join("usage.json"), "{").expect("truncate the legacy donor");
+    }
+    for step in 1..=if cut { 1 } else { 3 } {
+        let state = with_scan_fixture(cut.then_some(1), None, || {
+            read(home.path(), at + step * MINUTE, None, false)
+        });
+        assert_eq!(
+            state.recorded(),
+            (verified, verified),
+            "a blind donor cannot hand off copied turns: {state:?}"
+        );
+        assert!(!state.complete(), "the donor was not read: {state:?}");
+    }
+    if !cut {
+        grok_session(home.path(), "z-donor", vec![copy]);
+    }
+    read(home.path(), at + 4 * MINUTE, None, false).assert_exact(107);
+}
+
+#[test]
+fn adv_a1_unreadable_legacy_standalone_donor_and_readable_orphan_never_overcount() {
+    legacy_donor_and_orphan(true, false);
+}
+
+#[test]
+fn adv_a1b_unreadable_legacy_standalone_donor_and_brand_new_orphan_never_overcount() {
+    legacy_donor_and_orphan(false, false);
+}
+
+#[test]
+fn adv_a2_legacy_standalone_donor_and_orphan_under_deadline_cut_never_overcount() {
+    legacy_donor_and_orphan(false, true);
+}
+
+#[test]
+fn adv_b1_removed_fork_mark_and_partly_parsed_usage_keeps_verified_turns() {
+    let (home, child, at, turns) = a_verified_live_fork();
+    fs::remove_file(child.join("grok-fork")).expect("remove fork mark");
+    fs::write(
+        child.join("usage.json"),
+        json!({"sessionId": GROK_FORK, "turns": [{"turnId": "broken-missing-ended-at"}]})
+            .to_string(),
+    )
+    .expect("write partly parsed usage");
+    assert_held_fork(home.path(), at);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), at + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn adv_b2_corrupted_fork_mark_prefix_and_truncated_usage_keeps_verified_turns() {
+    let (home, child, at, turns) = a_verified_live_fork();
+    fs::write(child.join("grok-fork"), "g-par").expect("write corrupted parent ID");
+    fs::write(child.join("usage.json"), "{").expect("truncate fork usage");
+    assert_held_fork(home.path(), at);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), at + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn adv_b3_grandchild_chain_removed_fork_mark_and_truncated_usage_keeps_verified_turns() {
+    let (home, child, at, turns) = a_verified_live_fork();
+    let mut descendants = turns.clone();
+    descendants.push(grok_turn("grandchild-private", at - HOUR, 30, 0, 0));
+    let grandchild = fork(home.path(), GROK_GRANDCHILD, GROK_FORK, descendants.clone());
+    read(home.path(), at + MINUTE, None, true).assert_exact(150);
+    fs::remove_file(child.join("grok-fork")).expect("unmark subtree");
+    for dir in [child, grandchild] {
+        fs::write(dir.join("usage.json"), "{").expect("truncate subtree usage");
+    }
+    for step in 2..=4 {
+        let state = read(home.path(), at + step * MINUTE, Some(2_300), true);
+        assert!(!state.complete(), "{state:?}");
+        assert_eq!(state.recorded(), (150, 150), "{state:?}");
+    }
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    fork(home.path(), GROK_GRANDCHILD, GROK_FORK, descendants);
+    read(home.path(), at + 5 * MINUTE, None, true).assert_exact(150);
+}
+
+#[test]
+fn diag_d1_unsettled_cut_convergence() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let home = tempfile::tempdir().expect("fixture home");
+    let at = now();
+    for (id, input) in [("a", 100), ("b", 50), ("c", 25)] {
+        grok_session(home.path(), id, vec![grok_turn(id, at - HOUR, input, 0, 0)]);
+    }
+    let store = grok_store(home.path());
+    let state = with_scan_fixture(Some(1), None, || {
+        grok_pass_with(&store, home.path(), at, &["grok"], None, false)
+    });
+    let source = grok_source(&state);
+    assert_eq!(grok_input(&state), 100);
+    assert_eq!(
+        source["cause"],
+        Value::Null,
+        "a deadline is not a failed read: {source}"
+    );
+    assert!(
+        matches!(source["state"].as_str(), Some("cached" | "scanning")),
+        "{source}"
+    );
+    drop(store);
+    read(home.path(), at + MINUTE, None, false).assert_exact(175);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-jemalloc",
+    not(feature = "memory-twin")
+))]
+#[path = "grok_packed_budget.rs"]
+mod packed_budget;

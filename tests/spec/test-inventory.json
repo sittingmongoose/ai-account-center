@@ -1015,6 +1015,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/analytics_writers/tests/grok_packed_budget.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/answers_owned.rs",
       "kind": "internal",
       "evidence": [],
