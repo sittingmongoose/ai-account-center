@@ -1071,3 +1071,136 @@ fn review_fix1_older_prints_do_not_hold_an_unrelated_live_group_in_the_store() {
     grok_session(home.path(), GROK_OTHER, vec![unavailable]);
     read(home.path(), now + 4 * MINUTE, None, false).assert_exact(160);
 }
+
+#[test]
+fn review_neon_h1_a_missing_mark_cannot_drop_a_dark_forks_private_turn() {
+    let (home, child, now, turns) = a_verified_live_fork();
+    fs::remove_file(child.join("grok-fork")).expect("remove fork mark");
+    fs::write(child.join("usage.json"), "{").expect("truncate fork usage");
+    assert_held_fork(home.path(), now);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), now + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+fn verify_paged_replacement_keeps_analytics(
+    cap: usize,
+    mut turns: Vec<Value>,
+    initial: u64,
+    now: i64,
+) {
+    let home = tempfile::tempdir().expect("fixture home");
+    let folder = grok_session(home.path(), GROK_PARENT, turns.clone());
+    let seeded = grok_settle(
+        home.path(),
+        now,
+        cap,
+        initial,
+        initial,
+        "seed every usage page",
+    );
+    turns.push(grok_turn("appended", now - HOUR, 10, 0, 0));
+    grok_session(home.path(), GROK_PARENT, turns.clone());
+    let first = read(home.path(), seeded + MINUTE, Some(cap), false);
+    fs::write(folder.join("usage.json"), "{").expect("truncate the file during its row pages");
+    let stopped = read(home.path(), seeded + 2 * MINUTE, Some(cap), false);
+    let samples = [first, stopped];
+    assert!(
+        samples
+            .iter()
+            .all(|seen| seen.input >= initial && seen.input <= initial + 10),
+        "cap {cap}: a partial replacement erased previously verified Analytics hours: {samples:?}"
+    );
+    grok_session(home.path(), GROK_PARENT, turns);
+    grok_settle(
+        home.path(),
+        seeded + 2 * MINUTE,
+        cap,
+        initial + 10,
+        initial + 10,
+        "repair the paged replacement",
+    );
+}
+
+#[test]
+fn review_neon_h2_a_small_single_file_page_keeps_previously_verified_hours() {
+    let now = now();
+    let turns = (0..12)
+        .map(|hour| grok_turn(&format!("hour-{hour}"), now - (hour + 2) * HOUR, 10, 0, 0))
+        .collect();
+    verify_paged_replacement_keeps_analytics(2_300, turns, 120, now);
+}
+
+#[test]
+fn review_neon_h2_the_agent_cap_keeps_previously_verified_hours() {
+    let now = now();
+    let turns = grok_stamped_hours("paged-agent", now - 2 * HOUR, 0..313);
+    verify_paged_replacement_keeps_analytics(AGENT_REPLY_CAP, turns, 50_080, now);
+}
+
+#[test]
+fn review_neon_m1_shared_turn_groups_can_drain_messages_without_replacing_hours() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 6 * HOUR;
+    let shared = grok_turn("copied-message", at, 100, 0, 0);
+    let turns = |prefix: &str, at: i64| {
+        std::iter::once(shared.clone())
+            .chain((0..80).map(|index| {
+                grok_turn(
+                    &format!("{prefix}-{index:03}"),
+                    at + index * MINUTE,
+                    10,
+                    0,
+                    0,
+                )
+            }))
+            .collect()
+    };
+    grok_session(home.path(), GROK_PARENT, turns("live", at));
+    fork(
+        home.path(),
+        GROK_FORK,
+        GROK_TAIL_ROOT,
+        turns("orphan", at + 2 * HOUR),
+    );
+    let cap = 2_300;
+    let seeded = grok_settle(
+        home.path(),
+        now,
+        cap,
+        1_700,
+        1_700,
+        "seed shared usage without messages",
+    );
+    let mut results = Vec::new();
+    for step in 1..=140 {
+        let engine = grok_store(home.path());
+        let activity = grok_pass_with(
+            &engine,
+            home.path(),
+            seeded + step * MINUTE,
+            &["grok"],
+            Some(cap),
+            true,
+        );
+        let count = super::grok_messages(&engine);
+        let state = grok_source(&activity)["state"]
+            .as_str()
+            .expect("source state")
+            .to_owned();
+        assert_eq!(
+            grok_input(&activity),
+            1_700,
+            "messages cannot replace verified usage"
+        );
+        results.push((count, state));
+        assert!(
+            step != 5 || count > 0,
+            "no shared-turn message progress on five capped passes: {results:?}"
+        );
+        if count == 161 && results.last().is_some_and(|(_, state)| state == "ok") {
+            return;
+        }
+    }
+    panic!("both groups must drain 161 unique messages within 140 passes: {results:?}");
+}

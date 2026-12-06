@@ -700,3 +700,84 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
     }
     "ok"
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group_fixture() -> (tempfile::TempDir, PathBuf, Collector, Pass, Vec<Session>, Vec<Group>) {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("agent-host/sessions/session-a");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("usage.json"), br#"{"sessionId":"session-a","turns":[]}"#).unwrap();
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        let mut pass = Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES);
+        let sessions = inventory(&mut collector, &mut pass, home.path());
+        let groups = groups(&sessions);
+        (home, dir, collector, pass, sessions, groups)
+    }
+
+    #[test]
+    fn review_neon_h3_an_unsettled_revision_cannot_hide_same_size_content() {
+        use std::time::{Duration, SystemTime};
+
+        for future in [false, true] {
+            let (home, dir, mut collector, mut pass, mut sessions, mut groups) = group_fixture();
+            let path = dir.join("usage.json");
+            if future {
+                let until = SystemTime::now() + Duration::from_secs(3600);
+                std::fs::File::open(&path)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(until))
+                    .unwrap();
+                sessions = inventory(&mut collector, &mut pass, home.path());
+                groups = super::groups(&sessions);
+            }
+            let initial = group_print(&collector, &sessions, &groups[0]).unwrap();
+            std::fs::write(path, br#"{"sessionId":"session-b","turns":[]}"#).unwrap();
+            assert!(
+                group_print(&collector, &sessions, &groups[0]).is_none_or(|current| current.tail != initial.tail),
+                "an identical observed revision must not mask unsettled contents (future: {future})"
+            );
+        }
+    }
+
+    #[test]
+    fn review_neon_h3_a_restamped_workspace_edit_changes_the_group_print() {
+        let (_home, dir, mut collector, _pass, sessions, groups) = group_fixture();
+        collector.capture_cwd = true;
+        let meta = dir.join("meta.json");
+        std::fs::write(&meta, br#"{"workspacePaths":["/fixture/one"]}"#).unwrap();
+        let original = std::fs::metadata(&meta).unwrap().modified().unwrap();
+        let initial = group_print(&collector, &sessions, &groups[0]).unwrap();
+        std::fs::write(&meta, br#"{"workspacePaths":["/fixture/two"]}"#).unwrap();
+        std::fs::File::open(&meta)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(original))
+            .unwrap();
+        let new = group_print(&collector, &sessions, &groups[0]).unwrap();
+        assert_ne!(
+            initial.tail, new.tail,
+            "workspace identity must not rely on mtime and length alone"
+        );
+    }
+
+    #[test]
+    fn review_neon_l1_a_written_component_releases_its_read_turns() {
+        let (_home, _dir, mut collector, mut pass, sessions, groups) = group_fixture();
+        let mut entries = present(&mut collector, &sessions, &groups);
+        entries[0].read(&mut collector, &mut pass, &sessions, &groups);
+        assert!(entries[0].read.is_some());
+        let mut snapshot = Snapshot {
+            sessions: &sessions,
+            groups: &groups,
+            entries: &mut entries,
+        };
+        snapshot.write_unit(&mut collector, &mut pass, &[0]);
+        assert_eq!(collector.fresh[KIND].len(), 1);
+        assert!(
+            entries[0].read.is_none(),
+            "a written unit must drop its parsed data before the next one"
+        );
+    }
+}

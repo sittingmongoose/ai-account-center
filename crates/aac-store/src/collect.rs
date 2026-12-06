@@ -574,3 +574,46 @@ pub fn worker_from_scan(
 #[cfg(test)]
 #[path = "collect_value_oracle.rs"]
 mod oracle;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FixedPricing;
+
+    impl Pricing for FixedPricing {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+            PricingResolution {
+                rates: Rates {
+                    input: 2.0,
+                    output: 0.0,
+                    cache_creation: 0.0,
+                    cache_read: 0.0,
+                },
+                source: "fallback".to_owned(),
+            }
+        }
+    }
+
+    #[test]
+    fn review_neon_l2_session_cost_respects_unknown_and_non_finite_stamps() {
+        let row = |session: &str, basis: &str, cost| ScanRow {
+            kind: Arc::from("grok"),
+            model: Arc::from("grok-4.6"),
+            session: Some(Arc::from(session)),
+            tokens: [1_000_000, 0, 0, 0],
+            cost,
+            cost_basis: Some(Arc::from(basis)),
+            ..ScanRow::default()
+        };
+        let unknown = row("unknown", "unknown", 5.0);
+        let non_finite = row("non-finite", "stamped", f64::INFINITY);
+        let zero = row("stamped-zero", "stamped", 0.0);
+        let sessions = sessions_from_rows(&[&unknown, &non_finite, &zero], &FixedPricing);
+        let costs: Vec<_> = sessions
+            .iter()
+            .map(|session| session["modelBreakdowns"][0]["cost"].clone())
+            .collect();
+        assert_eq!(costs, [json!(2.0), json!(2.0), json!(0.0)]);
+    }
+}

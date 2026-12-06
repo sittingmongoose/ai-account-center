@@ -1300,6 +1300,7 @@ mod tests {
         for (key, print) in &initial.fresh[KIND] {
             let mut legacy = print.to_json();
             assert!(legacy.as_object_mut().unwrap().remove("grokTurns").is_some());
+            legacy["newestUsageMs"] = Value::from(at);
             prints.insert(key.clone(), legacy);
         }
         assert_eq!(prints.len(), 2);
@@ -1309,12 +1310,14 @@ mod tests {
         let (upgraded, initial_pass) = scan(request.clone());
         assert_eq!(initial_pass.files, 2);
         for (key, print) in upgraded.fresh.get(KIND).into_iter().flatten() {
+            let mut saved = print.to_json();
+            saved["newestUsageMs"] = Value::from(at);
             request
                 .get_mut(KIND)
                 .unwrap()
                 .as_object_mut()
                 .unwrap()
-                .insert(key.clone(), print.to_json());
+                .insert(key.clone(), saved);
         }
         let (quiet, quiet_pass) = scan(request);
         assert_eq!(
@@ -1470,6 +1473,50 @@ mod tests {
                 "a cut pass sends nothing that could replace saved rows"
             );
             assert!(collector.fresh.get(KIND).is_none_or(BTreeMap::is_empty));
+        }
+    }
+
+    #[test]
+    fn review_neon_h4_a_cut_cold_scan_commits_a_fully_read_independent_group() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        let first = session(home.path(), "a-first", &[("first", at, 100)]);
+        session(home.path(), "b-other", &[("other", at, 50)]);
+        for limits in [
+            (1, MAX_PASS_BYTES),
+            (MAX_PASS_FILES, std::fs::metadata(&first).unwrap().len()),
+        ] {
+            let mut collector = Collector::new(0, 60.0, Map::new());
+            collect_within(
+                &mut collector,
+                home.path(),
+                &env(home.path()),
+                Pass::new(limits.0, limits.1),
+            );
+            assert!(collector.usage_partial.contains(KIND));
+            assert_eq!(
+                input(&collector),
+                100,
+                "the byte or file cut cannot discard a sound, covered unit: {limits:?}"
+            );
+            assert_eq!(collector.fresh[KIND].len(), 1);
+            let mut print = collector.fresh[KIND][&filekey(&first)].to_json();
+            print["newestUsageMs"] = Value::from(at);
+            let prints = Map::from_iter([(filekey(&first), print)]);
+            let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+            let mut resumed = Collector::new(0, 60.0, prior);
+            collect_within(
+                &mut resumed,
+                home.path(),
+                &env(home.path()),
+                Pass::new(limits.0, limits.1),
+            );
+            assert_eq!(
+                input(&resumed),
+                50,
+                "a later pass advances past the confirmed group: {limits:?}"
+            );
+            assert!(!resumed.usage_partial.contains(KIND));
         }
     }
 
