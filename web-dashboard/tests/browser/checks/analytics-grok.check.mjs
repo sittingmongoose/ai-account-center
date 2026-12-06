@@ -71,6 +71,17 @@ function withGrokStates(view) {
 	return view;
 }
 
+function withGrokReadStates(view) {
+	const sources = view.activity.sources.filter((row) => row.tool !== 'grok');
+	const read = new Date(Date.now() - 40 * 60_000).toISOString();
+	sources.push({ tool: 'grok', host: 'ubuntu', state: 'ok', detail: null, lastScanAt: read, rowCount: 3 });
+	sources.push({ tool: 'grok', host: 'mac', state: 'no_usage', detail: null, lastScanAt: read, rowCount: 0 });
+	sources.push({ tool: 'grok', host: 'windows', state: 'installed_no_logs', detail: null, lastScanAt: null, rowCount: 0 });
+	sources.push({ tool: 'grok', host: 'nas1', state: 'no_reader', cause: 'no_local_usage_records', detail: null, lastScanAt: null, rowCount: 0 });
+	view.activity.sources = sources;
+	return view;
+}
+
 const grokCells = (t) => t.page.evaluate(() => {
 	const tool = [...document.querySelectorAll('.inc-tool')].find((el) => el.textContent.trim() === 'Grok Build');
 	const out = [];
@@ -188,6 +199,38 @@ export const tests = {
 			windows: [/Scan failed/, ''],
 			nas1: [/Not installed/, ''],
 			alexis: [/Unavailable/, lastRead],
+		};
+		for (const [host, [label, tip]] of Object.entries(expected)) {
+			const cell = byHost(host);
+			await t.check(`${host}: keeps its state label`, !!cell && label.test(cell.text), JSON.stringify(cell));
+			await t.equal(`${host}: the exact hover text`, cell?.tip ?? null, tip);
+			const index = cells.indexOf(cell);
+			await t.page.evaluate((at) => {
+				const tool = [...document.querySelectorAll('.inc-tool')].find((el) => el.textContent.trim() === 'Grok Build');
+				let el = tool?.nextElementSibling;
+				for (let i = 0; i < at && el; i++) el = el.nextElementSibling;
+				el?.click();
+			}, index);
+			await t.until(`${host}: the pressed cell's detail is shown`, (want) => document.querySelector('.inc-detail')?.textContent.trim() === want, tip, { timeout: 5000 });
+			const detail = await t.page.evaluate(() => document.querySelector('.inc-detail')?.textContent.trim() ?? null);
+			await t.equal(`${host}: the exact press text`, detail, tip);
+		}
+	},
+
+	async 'analytics: read, empty, reader-less and unread Grok Build cells show only a last full read'(t) {
+		await open(t, 'light', (view) => withGrokReadStates(withSwitchedComputer(view)));
+		await t.page.click('[data-probe="included-usage"]');
+		await t.until('the Included usage grid is open', () => document.querySelectorAll('.inc-tool').length > 0, null, { timeout: 10000, hard: true });
+		const cells = await grokCells(t);
+		const byHost = (host) => cells.find((cell) => cell.host.toLowerCase() === host);
+		const lastRead = (byHost('ubuntu')?.tip.match(/^Last full read \S.*$/) || [''])[0];
+		await t.check('the read cell names its last full read', lastRead.length > 'Last full read '.length, byHost('ubuntu')?.tip || '');
+		const expected = {
+			ubuntu: [/Read/, lastRead],
+			mac: [/No usage in range/, lastRead],
+			windows: [/Installed, no logs yet/, ''],
+			nas1: [/No local usage records/, ''],
+			alexis: [/Not read/, ''],
 		};
 		for (const [host, [label, tip]] of Object.entries(expected)) {
 			const cell = byHost(host);

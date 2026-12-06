@@ -406,6 +406,7 @@ mod tests {
             ("nas1", "Not installed", ""),
             ("alexis", "Unavailable", timed),
             ("odroid", "Scan failed", timed),
+            ("1070ti", "Not read", ""),
         ];
         for (id, label, text) in allowed {
             let cell = grok
@@ -414,6 +415,43 @@ mod tests {
                 .find(|cell| cell.id == id)
                 .unwrap_or_else(|| panic!("the {id} cell"));
             assert_eq!(cell.text, label, "{id}: label");
+            assert_eq!(cell.tip, text, "{id}: hover");
+            assert_eq!(shown_detail(Some(cell.tip.as_str())), text, "{id}: press");
+        }
+    }
+
+    #[test]
+    fn every_read_grok_build_cell_and_an_absent_one_open_only_a_last_full_read_on_hover_or_press() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/analytics-included-grok-read-states.json"
+        ))
+        .expect("fixtures/analytics-included-grok-read-states.json (the composer's recorded Grok Build read states)");
+        let view = parse(&text).expect("a version 7 view");
+        let grok = view
+            .usage
+            .included
+            .rows
+            .iter()
+            .find(|row| row.tool == "Grok Build")
+            .expect("the Grok Build row");
+        let timed = "Last full read Dec 3, 7:16 AM";
+        let allowed = [
+            ("ubuntu", "Read", timed),
+            ("mac", "No usage in range", timed),
+            ("windows", "Installed, no logs yet", ""),
+            ("nas1", "No local usage records", ""),
+            ("alexis", "No usage reader yet", timed),
+            ("odroid", "Read", timed),
+            ("1070ti", "Not read", ""),
+        ];
+        for (id, label, text) in allowed {
+            let cell = grok
+                .cells
+                .iter()
+                .find(|cell| cell.id == id)
+                .unwrap_or_else(|| panic!("the {id} cell"));
+            assert!(cell.text.starts_with(label), "{id}: label {}", cell.text);
             assert_eq!(cell.tip, text, "{id}: hover");
             assert_eq!(shown_detail(Some(cell.tip.as_str())), text, "{id}: press");
         }

@@ -974,6 +974,7 @@ fn every_grok_build_state_shows_its_label_and_only_its_last_full_read() {
         ("nas1", "Not installed", ""),
         ("alexis", "Unavailable", timed),
         ("odroid", "Scan failed", timed),
+        ("1070ti", "Not read", ""),
     ] {
         let cell = grok["cells"]
             .as_array()
@@ -995,6 +996,95 @@ fn every_grok_build_state_shows_its_label_and_only_its_last_full_read() {
         .expect("the page's recorded Grok Build states row"),
     )
     .expect("fixture parses");
+    let page_row = recorded["usage"]["included"]["rows"]
+        .as_array()
+        .expect("recorded rows")
+        .iter()
+        .find(|row| row["tool"] == "Grok Build")
+        .expect("recorded Grok Build row");
+    assert_eq!(grok, page_row, "the page fixture is this composer's answer");
+}
+
+#[test]
+fn every_read_grok_build_state_and_an_absent_source_show_only_a_last_full_read() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|v| v.as_str().expect("a probe word").to_owned())
+        .collect();
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let read_at = "2026-12-03T12:16:56.535Z";
+    let payload = serde_json::json!({
+        "activity": {
+            "sources": [
+                {"host": "ubuntu", "tool": "grok", "state": "ok",
+                    "detail": null, "lastScanAt": read_at, "rowCount": 3, "found": 2},
+                {"host": "mac", "tool": "grok", "state": "no_usage",
+                    "detail": null, "lastScanAt": read_at, "rowCount": 0, "found": 1},
+                {"host": "windows", "tool": "grok", "state": "installed_no_logs",
+                    "detail": null, "lastScanAt": null, "rowCount": 0},
+                {"host": "nas1", "tool": "grok", "state": "no_reader",
+                    "cause": "no_local_usage_records", "detail": null, "lastScanAt": null, "rowCount": 0},
+                {"host": "alexis", "tool": "grok", "state": "no_reader",
+                    "detail": "no reader is installed", "lastScanAt": read_at, "rowCount": 0},
+                {"host": "odroid", "tool": "grok", "state": "ok",
+                    "detail": "3 usage events kept", "lastScanAt": read_at, "rowCount": 3},
+                {"host": "1070ti", "tool": "codex", "state": "ok",
+                    "detail": null, "lastScanAt": read_at, "rowCount": 1},
+            ],
+            "history": {"sources": [
+                {"host": "mac", "tool": "grok", "skippedReads": 2,
+                    "skippedBeforeAt": "2026-12-03T12:00:00.000Z", "lastReadAt": read_at},
+            ]},
+            "discovery": {"hosts": {}, "sources": []},
+        }
+    });
+    let included = analytics_usage_included::included_view(&payload, facts.now, &facts.zone, style)
+        .expect("included");
+    let grok = included["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["tool"] == "Grok Build")
+        .expect("Grok Build row");
+    let timed = "Last full read Dec 3, 7:16 AM";
+    for (id, label, tip) in [
+        ("ubuntu", "Read", timed),
+        ("mac", "No usage in range", timed),
+        ("windows", "Installed, no logs yet", ""),
+        ("nas1", "No local usage records", ""),
+        ("alexis", "No usage reader yet", timed),
+        ("odroid", "Read", timed),
+        ("1070ti", "Not read", ""),
+    ] {
+        let cell = grok["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .find(|cell| cell["id"] == id)
+            .unwrap_or_else(|| panic!("the {id} cell: {grok}"));
+        assert!(
+            cell["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with(label)),
+            "{id}: {cell}"
+        );
+        assert_eq!(
+            cell["tip"], tip,
+            "{id}: only the state and its last full read: {cell}"
+        );
+    }
+    let recorded: Value =
+        serde_json::from_str(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../../web-dashboard/leptos/fixtures/analytics-included-grok-read-states.json",
+            ))
+            .expect("the page's recorded Grok Build read states row"),
+        )
+        .expect("fixture parses");
     let page_row = recorded["usage"]["included"]["rows"]
         .as_array()
         .expect("recorded rows")

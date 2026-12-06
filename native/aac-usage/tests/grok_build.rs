@@ -792,8 +792,8 @@ fn a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
     }
     assert_eq!(
         sums(&cold, "grok"),
-        [12, 3, 0, 0],
-        "unrelated sessions and a fork of a gone parent are read while the locked group waits: {:?}",
+        [5, 1, 0, 0],
+        "an unrelated session is read while the locked group and a fork of a gone parent, which may hold its turns, wait: {:?}",
         rows(&cold, "grok")
     );
 
@@ -1354,4 +1354,100 @@ fn an_unchanged_session_is_not_parsed_again_on_a_warm_pass() {
         warm["kinds"]["grok"]
     );
     assert_eq!(warm["kinds"]["grok"]["state"], "ok");
+}
+
+#[test]
+fn a_fork_chain_missing_its_middle_counts_each_copied_turn_once() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let grok = h.join(".grok");
+    let root = turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]);
+    let middle = turn(2, "t-2", AT, &[("grok-4.6", counts(40, 0, 0, 0))]);
+    let parent = host_session(&grok, PARENT, std::slice::from_ref(&root));
+    let child = host_session(
+        &grok,
+        THIRD,
+        &[
+            root,
+            middle,
+            turn(3, "t-3", LATER, &[("grok-4.6", counts(60, 0, 0, 0))]),
+        ],
+    );
+    write(&child.join("grok-fork"), FORK);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(sums(&answer, "grok")[0], 200, "{:?}", rows(&answer, "grok"));
+    assert_ne!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
+    write(&parent.join("usage.json"), "{");
+    let unknown = scan(h, &["grok"]);
+    assert_eq!(
+        sums(&unknown, "grok")[0],
+        0,
+        "with the owner unreadable the copy waits: {:?}",
+        rows(&unknown, "grok")
+    );
+    assert!(fingerprint_keys(&unknown).is_empty(), "{}", unknown["kinds"]["grok"]);
+    assert_eq!(unknown["kinds"]["grok"]["partial"], true);
+}
+
+#[test]
+fn a_cost_only_turn_whose_charge_is_partial_reads_partial() {
+    for level in ["turn", "model"] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let mut flagged = charged_without_tokens();
+        match level {
+            "turn" => flagged["costIsPartial"] = json!(true),
+            _ => flagged["modelUsage"]["grok-4.6"]["costIsPartial"] = json!(true),
+        }
+        host_session(
+            &h.join(".grok"),
+            PARENT,
+            &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]), flagged],
+        );
+        let answer = scan(h, &["grok"]);
+        assert_eq!(
+            answer["kinds"]["grok"]["partial"], true,
+            "{level}: {}",
+            answer["kinds"]["grok"]
+        );
+        assert!(
+            fingerprint_keys(&answer).is_empty(),
+            "{level}: {}",
+            answer["kinds"]["grok"]
+        );
+    }
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let mut priced = turn(2, "t-2", LATER, &[("grok-4.6", counts(30, 0, 0, 0))]);
+    priced["costUsdTicks"] = json!(50_000_000u64);
+    priced["costIsPartial"] = json!(true);
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]), priced],
+    );
+    let measured = scan(h, &["grok"]);
+    assert_eq!(sums(&measured, "grok")[0], 130);
+    assert_ne!(
+        measured["kinds"]["grok"]["partial"], true,
+        "{}",
+        measured["kinds"]["grok"]
+    );
+}
+
+#[test]
+fn a_turn_whose_only_total_is_in_its_model_usage_is_not_read_as_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let hollow = json!({"turnId": "t-2", "endedAt": LATER,
+        "modelUsage": {"grok-4.6": {"inputTokens": 0, "outputTokens": 0, "cachedReadTokens": 0,
+            "cacheCreationTokens": 0, "reasoningTokens": 0, "totalTokens": 100}}});
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]), hollow],
+    );
+    let answer = scan(h, &["grok"]);
+    assert!(fingerprint_keys(&answer).is_empty(), "{}", answer["kinds"]["grok"]);
+    assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
 }
