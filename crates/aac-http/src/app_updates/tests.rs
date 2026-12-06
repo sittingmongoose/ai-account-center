@@ -2043,6 +2043,8 @@ fn journal_recovery_uses_an_expanded_checkpoint_ahead_of_its_rollback_projection
 
 #[test]
 fn a_failed_second_checkpoint_write_keeps_the_expanded_omp_result() {
+    use aac_core::{Cause, Failure};
+
     let dir = tempfile::tempdir().expect("fixture root");
     let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
     let alexis = journal_host("alexis");

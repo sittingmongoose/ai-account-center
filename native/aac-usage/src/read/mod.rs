@@ -2599,7 +2599,7 @@ mod tests {
         struct ClearRewrite;
         impl Drop for ClearRewrite {
             fn drop(&mut self) {
-                REWRITE.take();
+                drop(REWRITE.take());
             }
         }
 

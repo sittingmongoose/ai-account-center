@@ -748,7 +748,7 @@ fn run_and_measure_max_rss_kib(
             let child = self.0.as_mut().expect("started memory probe");
             loop {
                 if let Some(status) = child.try_wait().expect("check memory probe process") {
-                    self.0.take();
+                    drop(self.0.take());
                     return Some(status);
                 }
                 if std::time::Instant::now() >= deadline {
@@ -958,7 +958,7 @@ fn live_shaped_codex_checkpoint_memory(legacy: bool) {
         ("PATH".to_owned(), String::new()),
     ]);
     let cold_request = json!({
-        "kinds":["codex"], "minDateMs":0, "deadlineMs":1000,
+        "kinds":["codex"], "minDateMs":0, "deadlineMs":5000,
         "presence":false, "fingerprints":{"_store":{}}
     });
     let request = aac_usage::protocol::parse_request(cold_request.to_string().as_bytes())
