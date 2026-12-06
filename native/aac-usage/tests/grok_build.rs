@@ -1507,8 +1507,16 @@ fn later_orphans_wait(h: &Path, clean: &Value, case: &str) {
             "{case}: no copied turn is counted again while a session in the folder cannot be read: {:?}",
             rows(answer, "grok")
         );
-        assert!(fingerprint_keys(answer).is_empty(), "{case}: {}", answer["kinds"]["grok"]);
-        assert_eq!(answer["kinds"]["grok"]["partial"], true, "{case}: {}", answer["kinds"]["grok"]);
+        assert!(
+            fingerprint_keys(answer).is_empty(),
+            "{case}: {}",
+            answer["kinds"]["grok"]
+        );
+        assert_eq!(
+            answer["kinds"]["grok"]["partial"], true,
+            "{case}: {}",
+            answer["kinds"]["grok"]
+        );
     }
 }
 
@@ -1561,4 +1569,35 @@ fn an_orphan_waits_while_a_loose_session_in_its_folder_cannot_be_read() {
     fs::write(parent.join("grok-fork"), b"\0").unwrap();
     write(&parent.join("usage.json"), "{");
     later_orphans_wait(h, &clean, "loose");
+}
+
+#[test]
+fn a_turn_flagged_incomplete_with_zero_counters_is_not_read_as_empty() {
+    for on_model in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let mut zero = turn(1, "t-1", AT, &[("grok-4.6", counts(0, 0, 0, 0))]);
+        zero.as_object_mut().unwrap().remove("totalTokens");
+        zero["modelUsage"]["grok-4.6"]
+            .as_object_mut()
+            .unwrap()
+            .remove("totalTokens");
+        if on_model {
+            zero["modelUsage"]["grok-4.6"]["usageIsIncomplete"] = json!(true);
+        } else {
+            zero["usageIsIncomplete"] = json!(true);
+        }
+        host_session(&h.join(".grok"), PARENT, &[zero]);
+        let answer = scan(h, &["grok"]);
+        assert!(
+            fingerprint_keys(&answer).is_empty(),
+            "flag on the model {on_model}: {}",
+            answer["kinds"]["grok"]
+        );
+        assert_eq!(
+            answer["kinds"]["grok"]["partial"], true,
+            "flag on the model {on_model}: {}",
+            answer["kinds"]["grok"]
+        );
+    }
 }

@@ -4964,6 +4964,195 @@ mod tests {
         grok_mended_at_200(dir.path(), now, "loose");
     }
 
+    fn grok_incomplete_zero(dir: &Path, at: i64, on_model: bool) {
+        let mut zero = json!({"turnId": "t-1", "turnNumber": 1,
+            "endedAt": aac_num::ecma::to_iso_string(at).expect("turn date"),
+            "primaryModelId": "grok-4.6", "inputTokens": 0, "outputTokens": 0, "cachedReadTokens": 0,
+            "cacheCreationTokens": 0, "reasoningTokens": 0,
+            "modelUsage": {"grok-4.6": {"inputTokens": 0, "outputTokens": 0, "cachedReadTokens": 0,
+                "cacheCreationTokens": 0, "reasoningTokens": 0}}});
+        if on_model {
+            zero["modelUsage"]["grok-4.6"]["usageIsIncomplete"] = json!(true);
+        } else {
+            zero["usageIsIncomplete"] = json!(true);
+        }
+        grok_session(dir, GROK_PARENT, vec![zero]);
+    }
+
+    #[test]
+    fn a_grok_build_turn_flagged_incomplete_with_zero_counters_keeps_the_saved_usage() {
+        for on_model in [false, true] {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let now = aac_store::engine::now_ms() as i64 - 60_000;
+            let at = now - 2 * 3_600_000;
+            grok_session(
+                dir.path(),
+                GROK_PARENT,
+                vec![grok_turn("t-1", at, 100, 0, 0)],
+            );
+            let (clean, _) = grok_reopened_pass(dir.path(), now, None);
+            assert_eq!(grok_input(&clean), 100);
+            grok_incomplete_zero(dir.path(), at, on_model);
+            for step in 1..3 {
+                let (next, _) = grok_reopened_pass(dir.path(), now + step * 60_000, None);
+                assert_eq!(
+                    grok_input(&next),
+                    100,
+                    "flag on the model {on_model}: the saved usage is kept, pass {step}"
+                );
+                assert_eq!(
+                    grok_checkpoint_input(dir.path()),
+                    100,
+                    "flag on the model {on_model}, pass {step}"
+                );
+                let source = grok_source(&next);
+                assert_ne!(
+                    source["state"], "ok",
+                    "flag on the model {on_model}, pass {step}: {source}"
+                );
+                assert_ne!(
+                    source["state"], "no_usage",
+                    "flag on the model {on_model}, pass {step}: {source}"
+                );
+            }
+            grok_session(
+                dir.path(),
+                GROK_PARENT,
+                vec![grok_turn("t-1", at, 100, 0, 0)],
+            );
+            let (mended, _) = grok_reopened_pass(dir.path(), now + 300_000, None);
+            assert_eq!(grok_input(&mended), 100, "flag on the model {on_model}");
+            assert_eq!(
+                grok_source(&mended)["state"],
+                "ok",
+                "flag on the model {on_model}"
+            );
+        }
+    }
+
+    const GROK_TAIL_ROOT: &str = "fa1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+    fn grok_settle(
+        dir: &Path,
+        from: i64,
+        cap: usize,
+        expected: u64,
+        most: u64,
+        label: &str,
+    ) -> i64 {
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            assert!(passes <= 40, "{label}: settles within 40 passes");
+            let at = from + passes * 60_000;
+            let activity = grok_hours_pass(dir, at, cap);
+            let input = grok_input(&activity);
+            let saved = grok_checkpoint_input(dir);
+            assert!(
+                input <= most && saved <= most,
+                "{label}: a turn is never counted by two owners, pass {passes}: Analytics {input}, checkpoint {saved}"
+            );
+            if saved == expected && grok_source(&activity)["state"] == "ok" {
+                return at;
+            }
+        }
+    }
+
+    #[test]
+    fn a_grok_build_turn_moving_between_an_orphan_and_a_readable_group_never_counts_twice_under_a_capped_reply()
+     {
+        for cap in [2_300usize, 3_600, 6_000] {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let now = aac_store::engine::now_ms() as i64 - 60_000;
+            let at = (now - 6 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+            let first = grok_turn("t-1", at, 100, 0, 0);
+            let second = grok_turn("t-2", at + 60_000, 5, 0, 0);
+            let orphan = grok_session(
+                dir.path(),
+                GROK_FORK,
+                vec![
+                    first.clone(),
+                    second.clone(),
+                    grok_turn("o-1", at + 3_600_000, 10, 0, 0),
+                    grok_turn("o-2", at + 2 * 3_600_000, 20, 0, 0),
+                ],
+            );
+            std::fs::write(orphan.join("grok-fork"), GROK_TAIL_ROOT).expect("fork mark");
+            let label = format!("cap {cap}");
+            let alone = grok_settle(dir.path(), now, cap, 135, 135, &label);
+            let own = vec![
+                grok_turn("g-1", at + 3 * 3_600_000, 25, 0, 0),
+                grok_turn("g-2", at + 4 * 3_600_000, 35, 0, 0),
+            ];
+            let mut both = vec![first, second.clone()];
+            both.extend(own.clone());
+            grok_session(dir.path(), GROK_PARENT, both);
+            let taken = grok_settle(
+                dir.path(),
+                alone,
+                cap,
+                195,
+                195,
+                &format!("{label}, the readable group takes both turns"),
+            );
+            let mut kept = vec![second];
+            kept.extend(own);
+            grok_session(dir.path(), GROK_PARENT, kept);
+            let given = grok_settle(
+                dir.path(),
+                taken,
+                cap,
+                195,
+                195,
+                &format!("{label}, the readable group gives one turn back"),
+            );
+            for step in 1..3 {
+                let again = grok_hours_pass(dir.path(), given + step * 60_000, cap);
+                assert_eq!(grok_input(&again), 195, "{label}, warm {step}");
+                assert_eq!(grok_source(&again)["state"], "ok", "{label}, warm {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grok_build_turn_taken_over_from_an_orphan_never_counts_twice_at_the_agent_reply_cap() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let first = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        let shared = grok_stamped_hours("s", first, 0..313);
+        let mut held = shared.clone();
+        held.push(grok_turn("o-1", first - 40 * 60_000, 30, 0, 0));
+        let orphan = grok_session(dir.path(), GROK_FORK, held);
+        std::fs::write(orphan.join("grok-fork"), GROK_TAIL_ROOT).expect("fork mark");
+        let part = 160 * 313;
+        let settled = grok_settle(
+            dir.path(),
+            now,
+            AGENT_REPLY_CAP,
+            part + 30,
+            part + 30,
+            "agent cap, the orphan alone",
+        );
+        let mut turns = shared;
+        turns.extend(grok_stamped_hours("g", first, 0..313));
+        grok_session(dir.path(), GROK_PARENT, turns);
+        let whole = 2 * part + 30;
+        let done = grok_settle(
+            dir.path(),
+            settled,
+            AGENT_REPLY_CAP,
+            whole,
+            whole,
+            "agent cap, the readable group takes the shared turns",
+        );
+        for step in 1..3 {
+            let again = grok_hours_pass(dir.path(), done + step * 60_000, AGENT_REPLY_CAP);
+            assert!(grok_input(&again) <= whole, "warm {step}");
+            assert_eq!(grok_checkpoint_input(dir.path()), whole, "warm {step}");
+            assert_eq!(grok_source(&again)["state"], "ok", "warm {step}");
+        }
+    }
+
     #[test]
     fn a_grok_build_reply_cut_between_rows_sharing_a_cursor_key_never_loses_one() {
         let now = aac_store::engine::now_ms() as i64 - 60_000;
