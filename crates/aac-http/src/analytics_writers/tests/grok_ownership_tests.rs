@@ -63,7 +63,10 @@ fn read_with_inventory(
     let reading = Reading {
         input: grok_input(&activity),
         checkpoint,
-        state: grok_source(&activity)["state"].as_str().unwrap().into(),
+        state: grok_source(&activity)["state"]
+            .as_str()
+            .expect("Grok source state")
+            .into(),
     };
     let keys = if inventory && reading.complete() {
         parts
@@ -142,7 +145,10 @@ fn a_deleted_donor_never_erases_its_orphan_at_the_settlement_boundary() {
                 && (!pass.complete() || pass.recorded() == (total, total))),
             "cap {cap:?}, {unrelated} independent tokens, orphan present: {after:?}"
         );
-        after.last().unwrap().assert_exact(total);
+        after
+            .last()
+            .expect("sample after donor deletion")
+            .assert_exact(total);
     }
 }
 
@@ -350,7 +356,10 @@ fn an_equal_size_exchange_never_lands_a_copied_turn_twice() {
             after.iter().all(|pass| pass.recorded() == (195, 195)),
             "cap {cap:?}: {after:?}"
         );
-        after.last().unwrap().assert_exact(195);
+        after
+            .last()
+            .expect("sample after ownership exchange")
+            .assert_exact(195);
     }
 }
 
@@ -627,17 +636,21 @@ fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
                 let added = 7 + 5 * round;
                 let extra = [1, 2, 3, 5][draw(&mut generator, 4)];
                 sequence.change(&mut history, "append a private turn", |h| {
-                    h.files[extra].as_mut().unwrap().ids.push(added);
+                    h.files[extra]
+                        .as_mut()
+                        .expect("seeded append target")
+                        .ids
+                        .push(added);
                 });
                 let choose = draw(&mut generator, 2) as u8;
                 sequence.change(&mut history, "rewrite the donor's copied turn", |h| {
-                    h.files[0].as_mut().unwrap().ids = vec![choose, 2];
+                    h.files[0].as_mut().expect("seeded donor").ids = vec![choose, 2];
                 });
                 sequence.change(
                     &mut history,
                     "exchange ownership without changing the set",
                     |h| {
-                        h.files[0].as_mut().unwrap().ids = vec![1 - choose, 2];
+                        h.files[0].as_mut().expect("donor after rewrite").ids = vec![1 - choose, 2];
                     },
                 );
                 sequence.settle(&mut history, "settle the exchange");
@@ -660,7 +673,10 @@ fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
                     &mut history,
                     "damage a previously verified fork or orphan",
                     |h| {
-                        h.files[damaged].as_mut().unwrap().health = health;
+                        h.files[damaged]
+                            .as_mut()
+                            .expect("seeded damage target")
+                            .health = health;
                     },
                 );
                 sequence.change(
@@ -668,11 +684,18 @@ fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
                     "add readable competing copies while the saved owner is unreadable",
                     |h| {
                         h.files[0] = Some(Log::readable(vec![0, 1, 2, added + 2], None));
-                        h.files[5].as_mut().unwrap().ids.push(added + 3);
+                        h.files[5]
+                            .as_mut()
+                            .expect("seeded independent session")
+                            .ids
+                            .push(added + 3);
                     },
                 );
                 sequence.change(&mut history, "repair the unreadable file", |h| {
-                    h.files[damaged].as_mut().unwrap().health = Health::Readable;
+                    h.files[damaged]
+                        .as_mut()
+                        .expect("damaged file still present")
+                        .health = Health::Readable;
                 });
                 sequence.settle(&mut history, "repair converges");
                 sequence.change(&mut history, "delete the added group", |h| {
