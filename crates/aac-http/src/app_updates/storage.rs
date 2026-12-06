@@ -1,15 +1,16 @@
 use super::{
     Job, RETIRED_SINCE_RELEASE_77, SINCE_RELEASE_77, clock, expected_results, host_progress, hosts,
+    lease::{self, Activity, Lease},
     rows,
 };
 use aac_core::{Cause, Failure, sha256_hex};
 use aac_files::{
     BackupClass, Class, OwnedStore, Registry, StoreSpec,
-    presence::{self, Presence},
+    presence::Presence,
     read::{self, Read, ReadPolicy},
 };
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path};
 
 const LEGACY: &str = "dashboard-job.json";
 const EXPANDED: &str = "dashboard-job-expanded.json";
@@ -19,11 +20,12 @@ const EXPANDED_CAP: usize = 1024 * 1024;
 pub(super) struct Writer {
     legacy: OwnedStore,
     expanded: OwnedStore,
+    job_id: String,
     _marker: Presence,
 }
 
 impl Writer {
-    pub(super) fn claim(root: &Path) -> Result<Self, Failure> {
+    pub(super) fn claim(root: &Path, job_id: &str) -> Result<Self, Failure> {
         let mut registry = Registry::default();
         for (name, cap) in [(LEGACY, LEGACY_CAP), (EXPANDED, EXPANDED_CAP)] {
             registry.register(StoreSpec {
@@ -38,97 +40,104 @@ impl Writer {
         }
         let legacy = registry.claim(root, Path::new(LEGACY), "app-updates")?;
         let expanded = registry.claim(root, Path::new(EXPANDED), "app-updates")?;
-        let restart = root.join("t3-restart.lock");
-        if alive(&restart)? {
-            return Err(busy());
-        }
-        let lock = root.join("dashboard-update.lock");
-        let pid = std::process::id();
-        let bytes = serde_json::to_vec(&json!({"pid":pid,"identity":identity(pid)}))
-            .map_err(|_| damaged())?;
-        let marker = match Presence::claim(&lock, &bytes) {
-            Ok(marker) => marker,
-            Err(error) if error.cause == Cause::Busy => {
-                let observed = presence::observe(&lock)?;
-                if let Some(observed) = observed {
-                    if current(&observed) {
-                        return Err(busy());
-                    }
-                    presence::remove_observed(&lock, &observed)?;
-                }
-                Presence::claim(&lock, &bytes)?
-            }
-            Err(error) => return Err(error),
-        };
-        if alive(&restart)? {
-            return Err(busy());
-        }
         Ok(Self {
             legacy,
             expanded,
-            _marker: marker,
+            job_id: job_id.to_owned(),
+            _marker: lease::claim(root, job_id)?,
         })
     }
 
     pub(super) fn save(&self, job: &Job) -> Result<(), Failure> {
-        let mut legacy = job.clone();
-        legacy.results = job
-            .results
-            .iter()
-            .filter(|row| {
-                hosts().any(|host| host.legacy && row["platform"] == host.id)
-                    && row["appId"].as_str().is_some_and(rows::legacy)
-            })
-            .map(rows::legacy_row)
-            .collect();
-        if let Some(hosts_map) = legacy.hosts.as_mut() {
-            hosts_map.retain(|id, _| hosts().any(|host| host.id == id && host.legacy));
-            for value in hosts_map.values_mut() {
-                if value["currentApp"]
-                    .as_str()
-                    .is_some_and(|app| !rows::legacy(app))
-                {
-                    value["currentApp"] = Value::Null;
-                    value["phase"] = Value::Null;
-                    value["phaseSince"] = Value::Null;
-                }
-            }
+        if self.job_id != job.id {
+            return Err(damaged());
         }
-        legacy.active_platform = legacy
-            .active_platform
-            .filter(|id| hosts().any(|host| host.id == id && host.legacy));
-        let legacy_count = match legacy.scope.as_mut() {
-            Some(scope) => {
-                retain_legacy_scope(scope);
-                let count = scope_size(scope);
-                if scope.is_empty() {
-                    legacy.scope = None;
-                }
-                count
-            }
-            None => {
-                hosts().filter(|host| host.legacy).count()
-                    * rows::app_ids().filter(|app| rows::legacy(app)).count()
-            }
-        };
-        legacy.expected_results = job.expected_results.map(|n| n.min(legacy_count));
-        let mut projected = json!({"job": legacy});
+        let full_scope = job.scope.is_none().then(|| {
+            let scope: BTreeMap<_, _> = hosts().map(|host| (host.id, job.apps(host))).collect();
+            json!(scope)
+        });
+        let mut projected = json!({"job": legacy_projection(job)});
         if let Some(scope) = &job.scope {
             projected["retryScope"] = json!(scope);
-        } else {
-            let scope: BTreeMap<_, _> = hosts().map(|host| (host.id, job.apps(host))).collect();
-            projected["fullScope"] = json!(scope);
+        } else if let Some(scope) = &full_scope {
+            projected["fullScope"] = scope.clone();
         }
-        let bytes = serde_json::to_vec(&projected).map_err(|_| damaged())?;
-        let expanded = serde_json::to_vec(&json!({
+        let encode = |value: &Value| serde_json::to_vec(value).map_err(|_| damaged());
+        let mut bytes = encode(&projected)?;
+        if bytes.len() > LEGACY_CAP {
+            bytes = encode(&json!({"job": projected["job"]}))?;
+        }
+        let previous = self.legacy.read().ok().and_then(|bytes| {
+            let saved: Value = serde_json::from_slice(&bytes).ok()?;
+            (saved["job"]["id"] == job.id && saved["job"]["startedAt"] == job.started_at)
+                .then(|| sha256_hex(&bytes))
+        });
+        let expanded = encode(&json!({
             "legacyDigest": sha256_hex(&bytes),
+            "previousLegacyDigest": previous,
+            "fullScope": full_scope,
             "job": release_76_view(job),
             RELEASE_77: {"job": job},
-        }))
-        .map_err(|_| damaged())?;
-        self.legacy.write(&bytes)?;
-        self.expanded.write(&expanded)
+        }))?;
+        if bytes.len() > LEGACY_CAP || expanded.len() > EXPANDED_CAP {
+            return Err(Failure::new(
+                Cause::OutputTooLarge,
+                "app update journal exceeds its cap",
+            ));
+        }
+        if previous.is_some() {
+            self.expanded.write(&expanded)?;
+            self.legacy.write(&bytes)
+        } else {
+            self.legacy.write(&bytes)?;
+            self.expanded.write(&expanded)
+        }
     }
+}
+
+fn legacy_projection(job: &Job) -> Job {
+    let mut legacy = job.clone();
+    legacy.results = job
+        .results
+        .iter()
+        .filter(|row| {
+            hosts().any(|host| host.legacy && row["platform"] == host.id)
+                && row["appId"].as_str().is_some_and(rows::legacy)
+        })
+        .map(rows::legacy_row)
+        .collect();
+    if let Some(hosts_map) = legacy.hosts.as_mut() {
+        hosts_map.retain(|id, _| hosts().any(|host| host.id == id && host.legacy));
+        for value in hosts_map.values_mut() {
+            if value["currentApp"]
+                .as_str()
+                .is_some_and(|app| !rows::legacy(app))
+            {
+                value["currentApp"] = Value::Null;
+                value["phase"] = Value::Null;
+                value["phaseSince"] = Value::Null;
+            }
+        }
+    }
+    legacy.active_platform = legacy
+        .active_platform
+        .filter(|id| hosts().any(|host| host.id == id && host.legacy));
+    let legacy_count = match legacy.scope.as_mut() {
+        Some(scope) => {
+            retain_legacy_scope(scope);
+            let count = scope_size(scope);
+            if scope.is_empty() {
+                legacy.scope = None;
+            }
+            count
+        }
+        None => {
+            hosts().filter(|host| host.legacy).count()
+                * rows::app_ids().filter(|app| rows::legacy(app)).count()
+        }
+    };
+    legacy.expected_results = job.expected_results.map(|n| n.min(legacy_count));
+    legacy
 }
 
 const RELEASE_77: &str = "release77";
@@ -186,12 +195,149 @@ fn release_76_view(job: &Job) -> Job {
     view
 }
 
-fn read_bytes(root: &Path, name: &str, cap: usize) -> Option<Vec<u8>> {
-    let Read::Bytes(bytes, _) = read::read(&root.join(name), &ReadPolicy::capped(cap as u64))
-    else {
-        return None;
-    };
-    Some(bytes)
+#[derive(PartialEq, Eq)]
+enum Checkpoint {
+    Bytes(Vec<u8>),
+    Missing,
+    Unreadable,
+}
+
+impl Checkpoint {
+    fn read(root: &Path, name: &str, cap: usize) -> Self {
+        match read::read(&root.join(name), &ReadPolicy::capped(cap as u64)) {
+            Read::Bytes(bytes, _) => Self::Bytes(bytes),
+            Read::Absent => Self::Missing,
+            _ => Self::Unreadable,
+        }
+    }
+
+    fn json(&self) -> Option<Value> {
+        let Self::Bytes(bytes) = self else {
+            return None;
+        };
+        serde_json::from_slice(bytes).ok()
+    }
+
+    fn digest(&self) -> Option<String> {
+        let Self::Bytes(bytes) = self else {
+            return None;
+        };
+        Some(sha256_hex(bytes))
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Journal {
+    legacy: Checkpoint,
+    expanded: Checkpoint,
+}
+
+impl Journal {
+    fn read(root: &Path) -> Self {
+        Self {
+            legacy: Checkpoint::read(root, LEGACY, LEGACY_CAP),
+            expanded: Checkpoint::read(root, EXPANDED, EXPANDED_CAP),
+        }
+    }
+
+    fn decode(&self) -> Option<(Job, bool)> {
+        let legacy = self.legacy.json();
+        if let Some(expanded) = self.expanded.json()
+            && let Some(digest) = valid_digest(&expanded["legacyDigest"])
+        {
+            let observed_digest = self.legacy.digest();
+            let matched =
+                observed_digest.as_deref() == Some(digest) || self.legacy == Checkpoint::Missing;
+            let ahead = observed_digest.as_deref().is_some_and(|observed| {
+                Some(observed) == valid_digest(&expanded["previousLegacyDigest"])
+            });
+            if let Some((job, recorded)) = decode_expanded(expanded) {
+                if matched {
+                    return Some((job, recorded));
+                }
+                if let Some(legacy) = legacy.as_ref()
+                    && legacy["job"]["id"] == job.id
+                    && date(&legacy["job"]["startedAt"]).as_deref() == Some(&job.started_at)
+                {
+                    if ahead {
+                        return Some((job, recorded));
+                    }
+                    if let Some((newer, _)) = decode(legacy.clone(), Origin::Legacy) {
+                        return Some((merge_checkpoints(job, newer), true));
+                    }
+                }
+            }
+        }
+        legacy.and_then(|saved| decode(saved, Origin::Legacy))
+    }
+}
+
+fn valid_digest(value: &Value) -> Option<&str> {
+    value.as_str().filter(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn decode_expanded(expanded: Value) -> Option<(Job, bool)> {
+    let id = &expanded["job"]["id"];
+    expanded
+        .get(RELEASE_77)
+        .filter(|newer| newer["job"]["id"] == *id)
+        .cloned()
+        .and_then(|mut newer| {
+            if let Some(scope) = expanded.get("fullScope").filter(|scope| !scope.is_null()) {
+                newer["fullScope"] = scope.clone();
+            }
+            decode(newer, Origin::Release77)
+        })
+        .or_else(|| decode(expanded, Origin::Release76))
+}
+
+fn merge_checkpoints(mut full: Job, newer: Job) -> Job {
+    full.state = newer.state;
+    full.finished_at = newer.finished_at;
+    full.cancel_requested = newer.cancel_requested;
+    full.hosts = newer.hosts.map(|mut projected| {
+        projected.retain(|host, _| {
+            hosts().any(|candidate| candidate.id == host && full.in_scope(candidate))
+        });
+        let mut known = full.hosts.take().unwrap_or_default();
+        known.extend(projected);
+        known
+    });
+    if full.running() {
+        full.refresh_active();
+    } else {
+        full.active_platform = None;
+    }
+
+    for row in newer.results {
+        let Some(host) = hosts().find(|host| row["platform"] == host.id) else {
+            continue;
+        };
+        let Some(app) = row["appId"].as_str() else {
+            continue;
+        };
+        if let Some(index) = full.has(host, app) {
+            if rows::legacy_row(&full.results[index]) != rows::legacy_row(&row) {
+                full.results[index] = row;
+            }
+        } else {
+            if let Some(scope) = full.scope.as_mut() {
+                remember_scoped_result(scope, host.id, app);
+            }
+            full.results.push(row);
+        }
+    }
+    full.expected_results = Some(
+        full.scope
+            .as_ref()
+            .map_or_else(expected_results, scope_size),
+    );
+    full
 }
 
 pub(super) fn load(root: &Path) -> Option<Job> {
@@ -199,56 +345,43 @@ pub(super) fn load(root: &Path) -> Option<Job> {
 }
 
 pub(super) fn load_with_checkpoint(root: &Path, checkpoint: impl FnOnce()) -> Option<Job> {
-    let old = read_bytes(root, LEGACY, LEGACY_CAP);
-    let expanded = read_bytes(root, EXPANDED, EXPANDED_CAP)
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(|expanded| {
-            let Some(digest) = expanded["legacyDigest"].as_str().filter(|digest| {
-                digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            }) else {
-                return false;
-            };
-            match &old {
-                Some(old) => digest == sha256_hex(old),
-                None => root
-                    .join(LEGACY)
-                    .symlink_metadata()
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-            }
-        });
-    let (mut job, has_recorded_scope) = expanded
-        .and_then(|expanded| {
-            let id = expanded["job"]["id"].clone();
-            expanded
-                .get(RELEASE_77)
-                .cloned()
-                .filter(|newer| newer["job"]["id"] == id)
-                .and_then(|newer| decode(newer, Origin::Release77))
-                .or_else(|| decode(expanded, Origin::Release76))
-        })
-        .or_else(|| {
-            old.and_then(|raw| serde_json::from_slice(&raw).ok())
-                .and_then(|saved| decode(saved, Origin::Legacy))
-        })?;
-    checkpoint();
-    let interrupted = job.running() && !alive(&root.join("dashboard-update.lock")).unwrap_or(true);
-    if interrupted {
-        job.state = "failed".into();
-        job.finished_at = Some(clock());
-        job.active_platform = None;
-        job.hosts = None;
-    }
-    if interrupted || (has_recorded_scope && !job.running()) {
-        for host in hosts() {
-            if job.in_scope(host) {
-                job.fill(host, "unknown", "host_unknown");
+    let mut checkpoint = Some(checkpoint);
+    for _ in 0..3 {
+        let before = Lease::read(root);
+        let journal = Journal::read(root);
+        if let Some(checkpoint) = checkpoint.take() {
+            checkpoint();
+        }
+        let after = Lease::read(root);
+        if before != after {
+            continue;
+        }
+        let (mut job, has_recorded_scope) = journal.decode()?;
+        let activity = after.activity(&job);
+        if activity != Activity::Active && Journal::read(root) != journal {
+            continue;
+        }
+        let interrupted = match activity {
+            Activity::Gone => job.running(),
+            Activity::Uncertain if job.running() => return None,
+            _ => false,
+        };
+        if interrupted {
+            job.state = "failed".into();
+            job.finished_at = Some(clock());
+            job.active_platform = None;
+            job.hosts = None;
+        }
+        if interrupted || (has_recorded_scope && !job.running()) {
+            for host in hosts() {
+                if job.in_scope(host) {
+                    job.fill(host, "unknown", "host_unknown");
+                }
             }
         }
+        return Some(job);
     }
-    Some(job)
+    None
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -289,12 +422,15 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         return None;
     }
     let started_at = date(&raw["startedAt"])?;
-    let full_scope = saved.get("fullScope").filter(|_| origin == Origin::Legacy);
+    let full_scope = saved
+        .get("fullScope")
+        .filter(|_| origin != Origin::Release76);
     let retry_scope = saved.get("retryScope").filter(|_| origin == Origin::Legacy);
-    let has_recorded_scope = full_scope.is_some() || retry_scope.is_some();
+    let has_recorded_scope =
+        origin == Origin::Legacy && (full_scope.is_some() || retry_scope.is_some());
     let empty = raw["expectedResults"].as_u64() == Some(0)
         && raw["results"].as_array().is_some_and(Vec::is_empty);
-    let (scope, retired, recovered) = match (raw.get("scope"), full_scope, retry_scope) {
+    let (mut scope, retired, recovered) = match (raw.get("scope"), full_scope, retry_scope) {
         (Some(value), None, None) => {
             let (scope, retired) = decode_scope(value)?;
             (Some(scope), retired, false)
@@ -329,15 +465,23 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         let Some(app) = row["appId"].as_str().filter(|app| rows::app_known(app)) else {
             continue;
         };
-        if scope
-            .as_ref()
-            .is_some_and(|scope| !scope_owns(scope, host.id, app))
+        if let Some(scope) = scope.as_mut()
+            && !scope_owns(scope, host.id, app)
         {
-            continue;
+            if full_scope.is_none() {
+                continue;
+            }
+            remember_scoped_result(scope, host.id, app);
         }
-        results.push(rows::restore(host, app, row));
+        if !results
+            .iter()
+            .any(|saved: &Value| saved["platform"] == host.id && saved["appId"] == app)
+        {
+            results.push(rows::restore(host, app, row));
+        }
     }
-    let scoped_results = scope.as_ref().map_or_else(expected_results, scope_size);
+    let catalog_results = expected_results();
+    let scoped_results = scope.as_ref().map_or(catalog_results, scope_size);
     let expected_results = if retired > 0 || recovered {
         Some(scoped_results)
     } else {
@@ -345,7 +489,7 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
             .as_u64()
             .map(|count| count as usize)
             .filter(|count| {
-                *count >= results.len() && *count <= expected_results() && *count <= scoped_results
+                *count >= results.len() && *count <= catalog_results && *count <= scoped_results
             })
     };
     let owns_host = |host: &super::Host| {
@@ -369,6 +513,13 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         }
         _ => return None,
     };
+    let scope =
+        if origin == Origin::Release77 && full_scope.is_some() && scoped_results == catalog_results
+        {
+            None
+        } else {
+            scope
+        };
     let job = Job {
         id: id.into(),
         state: state.into(),
@@ -440,6 +591,15 @@ fn decode_scope(value: &Value) -> Option<(Map<String, Value>, usize)> {
     Some((scope, retired))
 }
 
+fn remember_scoped_result(scope: &mut Map<String, Value>, host: &str, app: &str) {
+    let apps = scope.entry(host).or_insert_with(|| json!([]));
+    if let Some(apps) = apps.as_array_mut()
+        && !apps.iter().any(|saved| saved == app)
+    {
+        apps.push(json!(app));
+    }
+}
+
 fn scope_owns(scope: &Map<String, Value>, host: &str, app: &str) -> bool {
     scope
         .get(host)
@@ -456,58 +616,6 @@ fn date(value: &Value) -> Option<String> {
         })
 }
 
-fn busy() -> Failure {
-    Failure::new(Cause::Busy, "app update lease already active")
-}
 fn damaged() -> Failure {
     Failure::new(Cause::Damaged, "app update journal could not be encoded")
-}
-
-fn alive(path: &Path) -> Result<bool, Failure> {
-    Ok(presence::observe(path)?.as_ref().is_some_and(current))
-}
-
-fn current(observed: &presence::Observed) -> bool {
-    let fresh = || {
-        observed
-            .modified
-            .and_then(|time| time.elapsed().ok())
-            .is_none_or(|age| age < Duration::from_secs(5))
-    };
-    let raw = observed
-        .bytes
-        .as_ref()
-        .and_then(|raw| serde_json::from_slice::<Value>(raw).ok());
-    let Some(raw) = raw else {
-        return fresh();
-    };
-    let Some(pid) = raw["pid"]
-        .as_u64()
-        .and_then(|value| i32::try_from(value).ok())
-        .filter(|pid| *pid > 0)
-    else {
-        return fresh();
-    };
-    if let Some(expected) = raw["identity"].as_str()
-        && let Some(actual) = identity(pid as u32)
-        && expected != actual
-    {
-        return false;
-    }
-    !aac_files::process::is_dead(pid as u32)
-}
-
-#[cfg(unix)]
-fn identity(pid: u32) -> Option<String> {
-    let bytes = aac_files::read_bounded(Path::new(&format!("/proc/{pid}/stat")), 16 * 1024).ok()?;
-    let stat = std::str::from_utf8(&bytes).ok()?;
-    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
-    let boot = aac_files::read_bounded(Path::new("/proc/sys/kernel/random/boot_id"), 128).ok()?;
-    let boot = std::str::from_utf8(&boot).ok()?.trim();
-    (!boot.is_empty()).then(|| format!("{boot}:{start}"))
-}
-
-#[cfg(not(unix))]
-fn identity(_pid: u32) -> Option<String> {
-    None
 }

@@ -1,4 +1,5 @@
 //! App-update job API for the guarded HTTP routes. One job fans out over L5.
+mod lease;
 mod rows;
 mod storage;
 
@@ -70,6 +71,10 @@ fn hosts_at(here: Option<&'static str>) -> impl Iterator<Item = Host> {
 
 fn expected_results() -> usize {
     hosts().count() * rows::app_ids().count()
+}
+
+fn start_failed() -> AppUpdateReply {
+    reply(500, json!({"error":"App updates could not start safely."}))
 }
 
 fn retry_scope(job: &Job) -> Option<Map<String, Value>> {
@@ -520,8 +525,20 @@ impl HostCall {
 
 struct Active {
     job: Job,
+    published: Job,
     cancel: CancellationToken,
     lease: storage::Writer,
+}
+
+impl Active {
+    fn persist(&mut self) -> bool {
+        if let Err(error) = self.lease.save(&self.job) {
+            tracing::warn!(cause=?error.cause, "app update checkpoint could not be saved");
+            return false;
+        }
+        self.published = self.job.clone();
+        true
+    }
 }
 
 /// One dashboard's application update service. Route callers own authorization.
@@ -611,7 +628,7 @@ impl AppUpdates {
         let active = self.active.lock().await;
         let job = active
             .as_ref()
-            .map(|state| state.job.clone())
+            .map(|state| state.published.clone())
             .or_else(|| storage::load(&self.directory));
         reply(200, json!({"job":job}))
     }
@@ -621,29 +638,21 @@ impl AppUpdates {
     pub async fn start(self: &Arc<Self>) -> AppUpdateReply {
         let mut active = self.active.lock().await;
         if let Some(state) = active.as_ref() {
-            return busy(Some(&state.job));
+            return busy(Some(&state.published));
         }
-        let started = match (job_id(), storage::Writer::claim(&self.directory)) {
-            (Ok((public_id, id)), Ok(lease)) => {
-                let job = Job::new(public_id, clock());
-                match lease.save(&job) {
-                    Ok(()) => Ok((job, id, lease)),
-                    Err(error) => Err(error),
-                }
-            }
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        };
-        let (job, id, lease) = match started {
+        let (public_id, id, lease) = match self.claim() {
             Ok(values) => values,
-            Err(error) if error.cause == aac_core::Cause::Busy => {
-                return busy(storage::load(&self.directory).as_ref());
-            }
-            Err(_) => return reply(500, json!({"error":"App updates could not start safely."})),
+            Err(reply) => return reply,
         };
+        let job = Job::new(public_id, clock());
+        if lease.save(&job).is_err() {
+            return start_failed();
+        }
         let cancel = CancellationToken::new();
         self.publish(&job);
         let result = reply(202, json!({"job":job}));
         *active = Some(Active {
+            published: job.clone(),
             job,
             cancel: cancel.clone(),
             lease,
@@ -660,8 +669,12 @@ impl AppUpdates {
     pub async fn retry(self: &Arc<Self>) -> AppUpdateReply {
         let mut active = self.active.lock().await;
         if let Some(state) = active.as_ref() {
-            return busy(Some(&state.job));
+            return busy(Some(&state.published));
         }
+        let (public_id, id, lease) = match self.claim() {
+            Ok(values) => values,
+            Err(reply) => return reply,
+        };
         let Some(last) = storage::load(&self.directory) else {
             return reply(
                 409,
@@ -677,28 +690,16 @@ impl AppUpdates {
                 json!({"error":"There is nothing to retry.","job":last}),
             );
         };
-        let started = match (job_id(), storage::Writer::claim(&self.directory)) {
-            (Ok((public_id, id)), Ok(lease)) => {
-                let job = Job::retry(public_id, clock(), scope);
-                match lease.save(&job) {
-                    Ok(()) => Ok((job, id, lease)),
-                    Err(error) => Err(error),
-                }
-            }
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        };
-        let (job, id, lease) = match started {
-            Ok(values) => values,
-            Err(error) if error.cause == aac_core::Cause::Busy => {
-                return busy(storage::load(&self.directory).as_ref());
-            }
-            Err(_) => return reply(500, json!({"error":"App updates could not start safely."})),
-        };
+        let job = Job::retry(public_id, clock(), scope);
+        if lease.save(&job).is_err() {
+            return start_failed();
+        }
         let cancel = CancellationToken::new();
         self.publish(&job);
         let result = reply(202, json!({"job":job}));
         let scope = job.scope.clone();
         *active = Some(Active {
+            published: job.clone(),
             job,
             cancel: cancel.clone(),
             lease,
@@ -710,14 +711,27 @@ impl AppUpdates {
         result
     }
 
+    fn claim(&self) -> Result<(String, String, storage::Writer), AppUpdateReply> {
+        let (public_id, id) = job_id().map_err(|_| start_failed())?;
+        let writer = storage::Writer::claim(&self.directory, &public_id).map_err(|error| {
+            if error.cause == aac_core::Cause::Busy {
+                busy(storage::load(&self.directory).as_ref())
+            } else {
+                start_failed()
+            }
+        })?;
+        Ok((public_id, id, writer))
+    }
+
     /// Acknowledge cancellation of this service's job and signal each active host.
     pub async fn cancel(&self) -> AppUpdateReply {
         let mut active = self.active.lock().await;
         if let Some(state) = active.as_mut() {
             state.job.cancel_requested = true;
             state.cancel.cancel();
-            let _ = state.lease.save(&state.job);
-            self.publish(&state.job);
+            if state.persist() {
+                self.publish(&state.published);
+            }
             return reply(202, json!({"job":state.job,"cancelling":true}));
         }
         let job = storage::load(&self.directory);
@@ -737,8 +751,9 @@ impl AppUpdates {
     async fn change(&self, update: impl FnOnce(&mut Job)) {
         if let Some(active) = self.active.lock().await.as_mut() {
             update(&mut active.job);
-            let _ = active.lease.save(&active.job);
-            self.publish(&active.job);
+            if active.persist() {
+                self.publish(&active.published);
+            }
         }
     }
 
@@ -784,8 +799,17 @@ impl AppUpdates {
                 active.job.finish_host(host, None, false, false);
             }
             active.job.finish();
-            let _ = active.lease.save(&active.job);
-            self.publish(&active.job);
+            if active.persist() {
+                self.publish(&active.published);
+            } else {
+                let Active { job, lease, .. } = active;
+                drop(lease);
+                if let Some(saved) =
+                    storage::load(&self.directory).filter(|saved| saved.id == job.id)
+                {
+                    self.publish(&saved);
+                }
+            }
         }
     }
 
