@@ -1187,6 +1187,12 @@ public static partial class Checks
                 && unmarkedColumns.Select(column => column.Key).SequenceEqual(cliKeys);
             report.Checks["antigravity_agy_extra_pool_unknown_reading_stays_unavailable"] =
                 extraMeter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable", ResetShown: "" };
+            var failedMarked = new DashboardAccount { Id = "agy-failed-extra", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { markedExtra, failedMarked } });
+            var failedExtraTip = Walk(window.ContentPanel).OfType<Meter>()
+                .FirstOrDefault(meter => meter.Key == failedMarked.Id + "|" + extraKey)?.ToolTip as System.Windows.Controls.ToolTip;
+            report.Checks["antigravity_agy_failed_row_extra_pool_tip_names_the_pool"] =
+                (failedExtraTip?.Content as System.Windows.Controls.TextBlock)?.Text == "Gemini 4 Argon · Weekly";
 
             var mixedExtras = MixedAgyExtraPoolsFixture();
             var legacyWithExtras = mixedExtras.Accounts[0];

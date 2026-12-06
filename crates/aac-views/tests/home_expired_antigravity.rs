@@ -508,6 +508,7 @@ fn agy_home_excludes_key_only_and_typed_non_meters() -> Result<(), String> {
     let section = agy_home_accounts(json!([{
         "id":"marked", "provider":"antigravity", "status":"ok", "quotaMethod":"agy-usage", "windows":[
             {"key":"gemini-weekly","label":"Gemini Models · Weekly","usedPercent":21},
+            {"label":"No key","usedPercent":12},
             {"key":"session_reset_allowance","label":"Resets","unit":"resets","limit":4,"remaining":3},
             {"key":"credits","label":"Credits","kind":"balance","remaining":9},
             {"key":"overage","label":"Overage","kind":"extra_usage","usedPercent":12},
