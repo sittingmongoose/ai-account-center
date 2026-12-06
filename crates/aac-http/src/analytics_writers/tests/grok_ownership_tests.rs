@@ -1,9 +1,10 @@
 use super::{
     AGENT_REPLY_CAP, GROK_FORK, GROK_GRANDCHILD, GROK_OTHER, GROK_PARENT, GROK_TAIL_ROOT,
-    grok_checkpoint_input, grok_input, grok_pass_with, grok_session, grok_settle, grok_source,
+    grok_input, grok_parts, grok_pass_with, grok_session, grok_settle, grok_source,
     grok_stamped_hours, grok_store, grok_turn,
 };
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -40,15 +41,40 @@ impl Reading {
 }
 
 fn read(home: &Path, at: i64, cap: Option<usize>, messages: bool) -> Reading {
-    let activity = {
-        let store = grok_store(home);
-        grok_pass_with(&store, home, at, &["grok"], cap, messages)
-    };
-    Reading {
+    read_with_inventory(home, at, cap, messages, false).0
+}
+
+fn read_with_inventory(
+    home: &Path,
+    at: i64,
+    cap: Option<usize>,
+    messages: bool,
+    inventory: bool,
+) -> (Reading, HashSet<String>) {
+    let store = grok_store(home);
+    let activity = grok_pass_with(&store, home, at, &["grok"], cap, messages);
+    let parts = grok_parts(&store);
+    let checkpoint = parts
+        .iter()
+        .filter_map(|(_, part)| part["rows"].as_array())
+        .flatten()
+        .map(|row| row["i"].as_u64().unwrap_or(0))
+        .sum();
+    let reading = Reading {
         input: grok_input(&activity),
-        checkpoint: grok_checkpoint_input(home),
+        checkpoint,
         state: grok_source(&activity)["state"].as_str().unwrap().into(),
-    }
+    };
+    let keys = if inventory && reading.complete() {
+        parts
+            .iter()
+            .filter_map(|(_, part)| part["fingerprints"].as_object())
+            .flat_map(|prints| prints.keys().cloned())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    (reading, keys)
 }
 
 fn now() -> i64 {
@@ -479,19 +505,7 @@ impl History {
         }
     }
 
-    fn check_inventory(&self, home: &Path) {
-        let engine = grok_store(home);
-        let keys: std::collections::HashSet<_> = super::grok_parts(&engine)
-            .into_iter()
-            .flat_map(|(_, part)| {
-                part["fingerprints"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+    fn check_inventory(&self, home: &Path, keys: &HashSet<String>) {
         let sessions = aac_usage::util::realpath(home).join(".grok/agent-host/sessions");
         for (slot, log) in self
             .files
@@ -532,7 +546,7 @@ impl Sequence<'_> {
     fn sample(&mut self, history: &mut History, event: &str) -> bool {
         self.passes += 1;
         let scan_at = self.at + 2 * HOUR + self.passes * MINUTE;
-        let seen = read(self.home, scan_at, self.cap, true);
+        let (seen, keys) = read_with_inventory(self.home, scan_at, self.cap, true, true);
         let most = history.total();
         assert!(
             seen.input <= most && seen.checkpoint <= most,
@@ -557,7 +571,7 @@ impl Sequence<'_> {
                 self.seed,
                 self.cap
             );
-            history.check_inventory(self.home);
+            history.check_inventory(self.home, &keys);
             history.verified();
         }
         seen.complete()
@@ -594,6 +608,7 @@ fn draw(state: &mut u64, count: usize) -> usize {
 #[test]
 fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
     let at = now() - 4 * HOUR;
+    let mut reopens = 0;
     for seed in SEEDS {
         for cap in [None, Some(2_300), Some(3_600), Some(AGENT_REPLY_CAP)] {
             let home = tempfile::tempdir().expect("fixture home");
@@ -665,8 +680,13 @@ fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
                 });
                 sequence.settle(&mut history, "all surviving files readable");
             }
+            reopens += sequence.passes;
         }
     }
+    println!(
+        "{} seeds at four caps, {reopens} Store reopens",
+        SEEDS.len()
+    );
 }
 
 #[test]
