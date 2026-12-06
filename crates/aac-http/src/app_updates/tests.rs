@@ -1971,6 +1971,38 @@ async fn journal_recovery_does_not_publish_an_unsaved_terminal_result() {
     assert_ne!(service.status().await.body["job"]["state"], "completed");
 }
 
+#[tokio::test]
+async fn failed_cancel_checkpoint_returns_only_the_published_job() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("app-updates");
+    let lease = storage::Writer::claim(&root, JOURNAL_JOB).expect("job lease");
+    let service = AppUpdates::new(dir.path().to_owned());
+    let published = Job::new(JOURNAL_JOB.into(), clock());
+    lease.save(&published).expect("saved job");
+    let expanded = root.join(EXPANDED_JOURNAL);
+    std::fs::remove_file(&expanded).expect("remove expanded checkpoint");
+    std::fs::create_dir(&expanded).expect("block the checkpoint write");
+    let mut job = published.clone();
+    let ubuntu = journal_host("ubuntu");
+    job.results
+        .push(rows::blank(ubuntu, "zcode", "current", "current"));
+    let cancel = CancellationToken::new();
+    *service.active.lock().await = Some(Active {
+        published,
+        job,
+        lease,
+        cancel: cancel.clone(),
+    });
+
+    let saved = service.status().await.body["job"].clone();
+    let reply = service.cancel().await;
+    assert_eq!(reply.status, 202);
+    assert_eq!(reply.body["cancelling"], true);
+    assert!(cancel.is_cancelled());
+    assert_eq!(reply.body["job"], saved);
+    assert_eq!(service.status().await.body["job"], saved);
+}
+
 #[test]
 fn journal_recovery_uses_an_expanded_checkpoint_ahead_of_its_rollback_projection() {
     let dir = tempfile::tempdir().expect("fixture root");

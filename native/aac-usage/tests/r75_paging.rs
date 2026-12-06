@@ -329,3 +329,78 @@ fn r75_h1_antigravity_lookback_cut_preserves_omitted_late_messages_and_converges
     let quiet = scan(home.path(), "antigravity", Some(&prior), true);
     assert!(messages(&quiet).is_empty(), "{quiet}");
 }
+
+#[test]
+fn r79_capped_codex_upgrade_only_replaces_files_in_each_page() {
+    let home = tempfile::tempdir().expect("home");
+    let day = home.path().join(".codex/sessions/2026/12/01");
+    fs::create_dir_all(&day).expect("rollout directory");
+    for index in 0..20 {
+        let id = format!("{index:08x}-7777-4777-8777-000000000077");
+        let lines = [
+            json!({"type":"session_meta","payload":{"id":id,"originator":"codex_cli_rs","cli_version":"1"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}),
+            json!({"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{
+                "total_token_usage":{"input_tokens":100,"output_tokens":1}
+            }}}),
+        ];
+        let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(day.join(format!("rollout-2026-12-01T10-00-00-{id}.jsonl")), body).expect("rollout");
+    }
+    let scan = |prior: &serde_json::Map<String, Value>, cap| {
+        let frame = json!({
+            "kinds":["codex"], "deadlineMs":10000, "presence":false, "messages":true,
+            "fingerprints":{"_store":{},"codex":prior}
+        });
+        let ask = protocol::parse_request(frame.to_string().as_bytes()).expect("request");
+        let bytes = protocol::scan_persistent_bounded_bytes(ask, home.path(), &env_for(home.path()), cap);
+        assert!(bytes.len() <= cap);
+        let page: Value = serde_json::from_slice(&bytes).expect("reply");
+        (bytes.len(), page)
+    };
+    let (_, cold) = scan(&serde_json::Map::new(), 16 * 1024 * 1024);
+    assert_eq!(messages(&cold).len(), 20, "delivery before upgrade");
+    let mut legacy = cold["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .expect("cold prints")
+        .clone();
+    for print in legacy.values_mut() {
+        let parser = print["appendState"]["parser"].as_object_mut().expect("parser");
+        assert!(parser.remove("prefixHash").is_some());
+    }
+    let (full_len, full) = scan(&legacy, 16 * 1024 * 1024);
+    let full_kind = &full["kinds"]["codex"];
+    let upgraded = full_kind["fingerprints"].as_object().expect("full prints");
+    assert_eq!(upgraded.len(), 20);
+    assert_eq!(full_kind["replacedFiles"].as_array().expect("replacements").len(), 20);
+    assert!(messages(&full).is_empty());
+    let (key, print) = upgraded.iter().next().expect("first print");
+    let mut one_file = full.clone();
+    one_file["kinds"]["codex"]["fingerprints"] = json!({key: print});
+    one_file["kinds"]["codex"]["replacedFiles"] = json!([key]);
+    one_file["rows"].as_array_mut().expect("rows").truncate(1);
+    if let Some(rows) = one_file["srows"].as_array_mut() {
+        rows.truncate(1);
+    }
+    if let Some(sessions) = one_file["sessions"].as_object_mut() {
+        let first = sessions.keys().next().cloned();
+        sessions.retain(|key, _| Some(key) == first.as_ref());
+    }
+    let tight_cap = serde_json::to_vec(&one_file).expect("one file").len() + 80;
+    for cap in [full_len / 2, tight_cap] {
+        let (_, page) = scan(&legacy, cap);
+        assert_eq!(page["truncated"], true);
+        let kind = &page["kinds"]["codex"];
+        assert_eq!(kind["partial"], true, "no progress at cap {cap}");
+        let prints = kind["fingerprints"].as_object().expect("page prints");
+        assert!(!prints.is_empty() && prints.len() < upgraded.len(), "cap {cap}");
+        let replaced: BTreeSet<&str> = kind["replacedFiles"]
+            .as_array()
+            .expect("replacements")
+            .iter()
+            .map(|key| key.as_str().expect("replacement key"))
+            .collect();
+        assert_eq!(replaced, prints.keys().map(String::as_str).collect(), "cap {cap}");
+        assert!(messages(&page).is_empty());
+    }
+}

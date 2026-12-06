@@ -1310,3 +1310,168 @@ fn r77_codexscan_old_quiet_active_checkpoint_repairs_once() {
 fn r77_codexscan_old_quiet_settled_checkpoint_repairs_once() {
     old_codex_checkpoint_repairs_once(false, true);
 }
+
+#[test]
+fn r79_paged_upgrade_preserves_fell_out_rows_and_message_cursors() {
+    let mut lab = Lab::new();
+    lab.quiet_rollouts(19);
+    let now = at("2026-12-04T00:00:00.000Z");
+    let (packed, bytes) = lab.scan(now);
+    let mut old: Value = serde_json::from_slice(&bytes).expect("first scanner reply");
+    assert_eq!(
+        old["messages"]
+            .as_array()
+            .expect("delivered messages")
+            .len(),
+        21
+    );
+    let prints = old["kinds"]["codex"]["fingerprints"]
+        .as_object_mut()
+        .expect("cold prints");
+    assert_eq!(prints.len(), 21);
+    for print in prints.values_mut() {
+        let parser = print["appendState"]["parser"]
+            .as_object_mut()
+            .expect("parser");
+        assert!(parser.remove("prefixHash").is_some());
+        assert!(
+            print["msgThrough"]
+                .as_u64()
+                .is_some_and(|through| through > 0)
+        );
+        assert!(print["msgHead"].is_string());
+    }
+    assert!(
+        lab.merge(
+            now,
+            packed,
+            serde_json::to_vec(&old).expect("release 78 reply")
+        )
+        .complete
+    );
+    let legacy = lab.prints(now);
+    let hour = |lab: &Lab, hour, now| {
+        assert_eq!(lab.cached_hour_input(hour, now), lab.hour_input(hour));
+        lab.hour_input(hour)
+    };
+    let expected = [FIRST_HOUR, BYSTANDER_HOUR, QUIET_HOUR];
+    assert_eq!(expected.map(|key| hour(&lab, key, now)), [100, 50, 190]);
+
+    let step = now + MINUTE;
+    let (_, full) = lab.scan(step);
+    let full: Value = serde_json::from_slice(&full).expect("full reply");
+    let cap = serde_json::to_vec(&full).expect("full reply").len() / 2;
+    let mut seen = HashSet::new();
+    for page_no in 0..legacy.len() {
+        let time = step + page_no as i64 * MINUTE;
+        let (text, packed) = lab.request(time);
+        let bytes = lab.scan_text(&text, cap);
+        assert!(bytes.len() <= cap);
+        let page = lab.merge(time, packed, bytes);
+        let kind = &page.answer["kinds"]["codex"];
+        if page_no == 0 {
+            assert!(!page.complete, "first page must be capped");
+        }
+        assert!(
+            page.answer["messages"].as_array().is_none_or(Vec::is_empty),
+            "page {page_no} replayed a delivered message"
+        );
+        assert_eq!(expected.map(|key| hour(&lab, key, time)), [100, 50, 190]);
+        let saved = lab.prints(time);
+        assert_eq!(saved.len(), legacy.len());
+        if let Some(keys) = kind["replacedFiles"].as_array() {
+            for key in keys {
+                assert!(seen.insert(key.as_str().expect("replacement key").to_owned()));
+            }
+        }
+        for (key, prior) in &legacy {
+            let current = &saved[key];
+            if seen.contains(key) {
+                assert!(current["appendState"]["parser"]["prefixHash"].is_string());
+                assert_eq!(current["msgThrough"], prior["msgThrough"]);
+                assert_eq!(current["msgHead"], prior["msgHead"]);
+            } else {
+                assert_eq!(current, prior, "page {page_no} changed an omitted rollout");
+            }
+        }
+        if seen.len() == legacy.len() {
+            let quiet = lab.pass(time + MINUTE);
+            assert!(quiet.complete);
+            assert_eq!(quiet.answer["rows"], json!([]));
+            assert!(
+                quiet.answer["messages"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            );
+            return;
+        }
+    }
+    panic!("upgrade did not finish within one capped pass per rollout");
+}
+
+#[cfg(unix)]
+fn codex_interior_correction_with_restored_mtime(messages: bool) {
+    let mut lab = Lab::new();
+    lab.messages = messages;
+    let now = at("2026-12-04T00:00:00.000Z");
+    let body = |input| {
+        let rollout = rollout_body(0xaaaa_aaaa, FIRST_HOUR, input);
+        let (header, rest) = rollout.split_once('\n').expect("session header");
+        let pad = json!({"type":"padding","payload":"x".repeat(512)});
+        format!("{header}\n{pad}\n{rest}{pad}\n")
+    };
+    std::fs::write(&lab.rebound, body(100)).expect("original rollout");
+    assert!(lab.pass(now).complete);
+    assert_eq!(lab.hour_input(FIRST_HOUR), 100);
+    let original = aac_usage::util::fingerprint(&lab.rebound).expect("original edges");
+    let key = file_key(0xaaaa_aaaa);
+    let prior = lab.prints(now)[&key].clone();
+    let mtime = std::fs::metadata(&lab.rebound)
+        .expect("metadata")
+        .modified()
+        .expect("mtime");
+    std::thread::sleep(Duration::from_millis(10));
+    std::fs::write(&lab.rebound, body(900)).expect("interior correction");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&lab.rebound)
+        .expect("rollout")
+        .set_modified(mtime)
+        .expect("restore mtime");
+    assert_eq!(
+        aac_usage::util::fingerprint(&lab.rebound).expect("same edges"),
+        original
+    );
+    let time = now + MINUTE;
+    let result = lab.pass(time);
+    assert!(result.complete);
+    let saved = lab.prints(time);
+    assert!(prior["changeStamp"].is_string());
+    assert_ne!(saved[&key]["changeStamp"], prior["changeStamp"]);
+    let mut cold = Lab::new();
+    cold.messages = messages;
+    std::fs::copy(&lab.rebound, &cold.rebound).expect("corrected fixture");
+    assert!(cold.pass(time).complete);
+    assert_eq!(cold.hour_input(FIRST_HOUR), 900);
+    assert_eq!(lab.hour_input(FIRST_HOUR), cold.hour_input(FIRST_HOUR));
+    assert_eq!(
+        lab.cached_hour_input(FIRST_HOUR, time),
+        cold.hour_input(FIRST_HOUR)
+    );
+    assert_eq!(
+        saved[&key]["appendState"]["parser"]["prefixHash"],
+        cold.prints(time)[&key]["appendState"]["parser"]["prefixHash"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn r79_codex_interior_edit_with_restored_mtime_repairs_usage_without_messages() {
+    codex_interior_correction_with_restored_mtime(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn r79_codex_interior_edit_with_restored_mtime_repairs_usage_with_messages() {
+    codex_interior_correction_with_restored_mtime(true);
+}
