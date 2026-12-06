@@ -2541,6 +2541,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-store/src/collect.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-store/src/collect_value_oracle.rs",
       "kind": "internal",
       "evidence": [],
@@ -3297,6 +3303,12 @@
     },
     {
       "file": "native/aac-usage/src/read/grok.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/src/read/grok/ownership.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

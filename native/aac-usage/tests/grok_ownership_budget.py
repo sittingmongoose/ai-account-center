@@ -79,6 +79,10 @@ def create_codex(home, start):
     return files
 
 
+def settle_fixture():
+    time.sleep(2.05)
+
+
 def request(kinds, start, messages, cwd):
     return {
         "kinds": kinds, "minDateMs": int((start - dt.timedelta(days=30)).timestamp() * 1000),
@@ -165,6 +169,7 @@ def check(home, label, binaries, args, modes, fixtures, pairs, rss_file, tracer)
     if mixed:
         binaries = {**binaries, "r79_live": binaries["r79"]}
         bare["r79_live"] = {**args, "kinds": ["codex"]}
+    settle_fixture()
     requests = {name: warm(binary, home, bare[name]) for name, binary in binaries.items()}
     missed = []
     for mode in modes:

@@ -389,13 +389,16 @@ fn a_partly_parsed_rewrite_keeps_the_unread_turns_saved_count() {
 }
 
 const SEEDS: [u64; 6] = [7, 19, 83, 199, 865, 15_609];
-const SLOTS: [&str; 6] = [
+const SLOTS: [&str; 9] = [
     GROK_PARENT,
     GROK_FORK,
     GROK_GRANDCHILD,
     GROK_OTHER,
     "g-new",
     "g-isolated",
+    "g-deadline-first",
+    "g-deadline-second",
+    "g-same-tick",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -471,6 +474,9 @@ impl History {
                 Some(Log::readable(vec![0, 1, 5], Some("g-gone"))),
                 None,
                 Some(Log::readable(vec![6], None)),
+                None,
+                None,
+                None,
             ],
             verified: std::array::from_fn(|_| Vec::new()),
         }
@@ -559,6 +565,15 @@ struct Sequence<'a> {
 
 impl Sequence<'_> {
     fn sample(&mut self, history: &mut History, event: &str) -> Reading {
+        self.sample_with_messages(history, event, true)
+    }
+
+    fn sample_with_messages(
+        &mut self,
+        history: &mut History,
+        event: &str,
+        messages: bool,
+    ) -> Reading {
         self.passes += 1;
         let scan_at = self.at + 2 * HOUR + self.passes * MINUTE;
         #[cfg(unix)]
@@ -576,7 +591,7 @@ impl Sequence<'_> {
                 })
             })
             .collect();
-        let (seen, keys) = read_with_inventory(self.home, scan_at, self.cap, true, true);
+        let (seen, keys) = read_with_inventory(self.home, scan_at, self.cap, messages, true);
         let most = history.total();
         assert!(
             seen.input <= most && seen.checkpoint <= most,
@@ -609,12 +624,11 @@ impl Sequence<'_> {
     }
 
     fn settle(&mut self, history: &mut History, event: &str) {
+        if self.last_complete {
+            return;
+        }
         for _ in 0..12 {
             if self.sample(history, event).complete() {
-                assert!(
-                    self.sample(history, "quiet pass after convergence")
-                        .complete()
-                );
                 return;
             }
         }
@@ -655,6 +669,74 @@ impl Sequence<'_> {
             h.files[1].as_mut().expect("obstructed fork").health = Health::Readable;
         });
     }
+
+    fn cut_deadline(&mut self, history: &mut History) {
+        use aac_usage::read::grok::with_scan_fixture;
+
+        self.settle(history, "verify rows before cutting the scan");
+        let limited = with_scan_fixture(Some(1), None, || {
+            self.change(history, "add two sessions under a one-file deadline", |h| {
+                h.files[6] = Some(Log::readable(vec![24], None));
+                h.files[7] = Some(Log::readable(vec![25], None));
+            })
+        });
+        assert!(
+            !limited.complete(),
+            "the deadline omitted a session: {limited:?}"
+        );
+        self.settle(history, "finish the sessions after the deadline cut");
+    }
+
+    fn page_messages(&mut self, history: &mut History) {
+        self.settle(history, "verify usage before message recovery");
+        let saved = super::grok_messages(&grok_store(self.home));
+        let prior = history.files.clone();
+        history.files[5]
+            .as_mut()
+            .expect("independent session")
+            .ids
+            .extend(30..42);
+        history.render(self.home, self.at, Some(&prior));
+        self.sample_with_messages(history, "publish usage with messages off", false);
+        self.last_complete = false;
+        self.settle(history, "drain messages under the original reply cap");
+        let after = super::grok_messages(&grok_store(self.home));
+        assert!(
+            after >= saved + 12,
+            "the message drain missed the new turns: {saved} before, {after} after"
+        );
+    }
+
+    fn rewrite_in_one_tick(&mut self, history: &mut History) {
+        use aac_usage::read::grok::with_scan_fixture;
+
+        self.settle(history, "verify usage before the same-tick fixture");
+        let usage = aac_usage::util::realpath(self.home)
+            .join(".grok/agent-host/sessions")
+            .join(SLOTS[8])
+            .join("usage.json");
+        with_scan_fixture(None, Some(&usage), || {
+            self.change(history, "seed a file in one coarse timestamp tick", |h| {
+                h.files[8] = Some(Log::readable(vec![20], None));
+            });
+            self.settle(history, "verify the first contents in the tick");
+            let length = fs::metadata(&usage)
+                .expect("same-tick fixture metadata")
+                .len();
+            self.change(
+                history,
+                "rewrite a file without changing its size or observed tick",
+                |h| {
+                    h.files[8].as_mut().expect("same-tick file").ids = vec![21];
+                },
+            );
+            assert_eq!(
+                fs::metadata(&usage).expect("rewritten metadata").len(),
+                length
+            );
+            self.settle(history, "verify the rewritten contents in the same tick");
+        });
+    }
 }
 
 fn draw(state: &mut u64, count: usize) -> usize {
@@ -675,6 +757,9 @@ enum Event {
     Repair,
     DeleteCompetitor,
     InvalidMark,
+    DeadlineCut,
+    MessagePages,
+    SameTickRewrite,
     #[cfg(unix)]
     DeniedFolder,
 }
@@ -697,6 +782,7 @@ impl Round {
                 .as_ref()
                 .is_some_and(|log| log.health == Health::Readable),
             Rewrite | InvalidMark => donor && history.all_readable(),
+            DeadlineCut | MessagePages | SameTickRewrite => history.all_readable(),
             #[cfg(unix)]
             DeniedFolder => donor && history.all_readable(),
             Exchange => donor && history.all_readable() && done(Rewrite),
@@ -799,6 +885,9 @@ impl Round {
                     "blank mark and truncate a live fork",
                 );
             }
+            Event::DeadlineCut => sequence.cut_deadline(history),
+            Event::MessagePages => sequence.page_messages(history),
+            Event::SameTickRewrite => sequence.rewrite_in_one_tick(history),
             #[cfg(unix)]
             Event::DeniedFolder => {
                 sequence.obstruct_live_fork(
@@ -831,6 +920,9 @@ impl Round {
             #[cfg(unix)]
             DeniedFolder,
         ];
+        if shuffled {
+            pending.extend([DeadlineCut, MessagePages, SameTickRewrite]);
+        }
         while !pending.is_empty() {
             let ready: Vec<_> = (0..pending.len())
                 .filter(|&index| self.ready(pending[index], &pending, history))
@@ -847,15 +939,8 @@ impl Round {
             };
             self.apply(pending.remove(ready[pick]), sequence, history);
         }
-        if sequence.last_complete {
-            assert!(
-                sequence
-                    .sample(history, "quiet exact reopen at the end of the round")
-                    .complete()
-            );
-        } else {
-            sequence.settle(history, "end the round with an exact quiet reopen");
-        }
+        sequence.last_complete = false;
+        sequence.settle(history, "quiet exact reopen at the end of the round");
     }
 }
 

@@ -52,6 +52,49 @@ struct FileRevision {
     changed_ns: i128,
 }
 
+#[cfg(feature = "test-seams")]
+mod fixture {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Clone, Default)]
+    pub(super) struct Settings {
+        pub(super) deadline_after_files: Option<usize>,
+        pub(super) same_tick: Option<(PathBuf, SystemTime)>,
+    }
+
+    thread_local! {
+        pub(super) static SETTINGS: RefCell<Settings> = const { RefCell::new(Settings { deadline_after_files: None, same_tick: None }) };
+    }
+
+    pub fn with_scan_fixture<R>(
+        deadline_after_files: Option<usize>,
+        same_tick: Option<&Path>,
+        run: impl FnOnce() -> R,
+    ) -> R {
+        struct Restore(Option<Settings>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(saved) = self.0.take() {
+                    SETTINGS.with(|cell| cell.replace(saved));
+                }
+            }
+        }
+
+        let _restore = Restore(Some(SETTINGS.with(|cell| cell.borrow().clone())));
+        SETTINGS.with(|cell| {
+            cell.replace(Settings {
+                deadline_after_files,
+                same_tick: same_tick.map(|path| (path.to_path_buf(), SystemTime::now())),
+            });
+        });
+        run()
+    }
+}
+
+#[cfg(feature = "test-seams")]
+pub use fixture::with_scan_fixture;
+
 impl FileRevision {
     fn of(meta: &std::fs::Metadata, stamp: Option<((u64, u64), i128)>) -> Self {
         let modified_ns = meta
@@ -75,6 +118,27 @@ impl FileRevision {
     fn from_opened(file: &std::fs::File, metadata: &std::fs::Metadata) -> Self {
         let stamp = fsx::opened_identity(file, metadata).zip(fsx::opened_change_time_ns(file, metadata));
         Self::of(metadata, stamp)
+    }
+
+    fn visible_at(self, path: &Path) -> Self {
+        #[cfg(feature = "test-seams")]
+        if let Some(stamp) = fixture::SETTINGS.with(|cell| {
+            let settings = cell.borrow();
+            let (target, at) = settings.same_tick.as_ref()?;
+            if target != path {
+                return None;
+            }
+            at.duration_since(SystemTime::UNIX_EPOCH).ok()
+        }) {
+            let modified_ns = stamp.as_nanos();
+            return Self {
+                modified_ns,
+                changed_ns: modified_ns as i128,
+                ..self
+            };
+        }
+        let _ = path;
+        self
     }
 
     fn settled(self, observed: SystemTime) -> bool {
@@ -123,7 +187,7 @@ fn usable_revision(
 fn file_revision(path: &Path) -> io::Result<Option<FileRevision>> {
     let metadata = fsx::metadata(path)?;
     usable_revision(&metadata, || {
-        FileRevision::of(&metadata, fsx::identity_and_change_stamp(path, &metadata))
+        FileRevision::of(&metadata, fsx::identity_and_change_stamp(path, &metadata)).visible_at(path)
     })
 }
 
@@ -146,7 +210,9 @@ fn file_revision(path: &Path) -> io::Result<Option<FileRevision>> {
         WINDOWS_USAGE_METADATA_HANDLES.with(|count| count.set(count.get() + 1));
     }
     let metadata = file.metadata()?;
-    usable_revision(&metadata, || FileRevision::from_opened(&file, &metadata))
+    usable_revision(&metadata, || {
+        FileRevision::from_opened(&file, &metadata).visible_at(path)
+    })
 }
 
 #[cfg(all(test, windows))]
@@ -196,10 +262,21 @@ struct Pass {
     whole: bool,
     inventory_complete: bool,
     observed: SystemTime,
+    #[cfg(feature = "test-seams")]
+    fixture_deadline: Option<usize>,
 }
 
 impl Pass {
     fn new(max_files: usize, max_bytes: u64) -> Self {
+        let observed = SystemTime::now();
+        #[cfg(feature = "test-seams")]
+        let (observed, fixture_deadline) = fixture::SETTINGS.with(|cell| {
+            let settings = cell.borrow();
+            (
+                settings.same_tick.as_ref().map_or(observed, |(_, at)| *at),
+                settings.deadline_after_files,
+            )
+        });
         Self {
             files: 0,
             bytes: 0,
@@ -208,7 +285,9 @@ impl Pass {
             cut: false,
             whole: true,
             inventory_complete: true,
-            observed: SystemTime::now(),
+            observed,
+            #[cfg(feature = "test-seams")]
+            fixture_deadline,
         }
     }
 
@@ -223,6 +302,11 @@ impl Pass {
     }
 
     fn halt(&mut self, collector: &Collector) -> bool {
+        #[cfg(feature = "test-seams")]
+        if self.fixture_deadline.is_some_and(|deadline| self.files >= deadline) {
+            self.cut = true;
+            self.whole = false;
+        }
         if collector.expired() || self.files >= self.max_files || self.bytes >= self.max_bytes {
             self.cut = true;
             self.whole = false;
@@ -651,7 +735,7 @@ fn read_at_revision(path: &Path, revision: Option<FileRevision>, limit: u64) -> 
     }
     let still_current = |file: &std::fs::File| -> io::Result<()> {
         let metadata = file.metadata()?;
-        if Some(FileRevision::from_opened(file, &metadata)) == revision {
+        if Some(FileRevision::from_opened(file, &metadata).visible_at(path)) == revision {
             Ok(())
         } else {
             Err(io::ErrorKind::WouldBlock.into())
