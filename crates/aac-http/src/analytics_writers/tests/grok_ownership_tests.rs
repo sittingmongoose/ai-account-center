@@ -592,14 +592,16 @@ impl Sequence<'_> {
             .files
             .iter()
             .enumerate()
-            .filter_map(|(slot, file)| {
-                (file.as_ref()?.health == Health::DeniedFolder).then(|| {
-                    let path = self
-                        .home
-                        .join(".grok/agent-host/sessions")
-                        .join(SLOTS[slot]);
-                    super::Denied::search(&path, &path.join("usage.json"))
-                })
+            .filter(|(_, file)| {
+                file.as_ref()
+                    .is_some_and(|log| log.health == Health::DeniedFolder)
+            })
+            .map(|(slot, _)| {
+                let path = self
+                    .home
+                    .join(".grok/agent-host/sessions")
+                    .join(SLOTS[slot]);
+                super::Denied::search(&path, &path.join("usage.json"))
             })
             .collect();
         let (seen, keys) = read_with_inventory(self.home, scan_at, self.cap, messages, true);
