@@ -286,12 +286,16 @@ fn decode_expanded(expanded: Value) -> Option<(Job, bool)> {
     expanded
         .get(RELEASE_77)
         .filter(|newer| newer["job"]["id"] == *id)
-        .cloned()
-        .and_then(|mut newer| {
-            if let Some(scope) = expanded.get("fullScope").filter(|scope| !scope.is_null()) {
-                newer["fullScope"] = scope.clone();
-            }
-            decode(newer, Origin::Release77)
+        .and_then(|newer| {
+            let recovered = expanded
+                .get("fullScope")
+                .filter(|scope| !scope.is_null())
+                .and_then(|scope| {
+                    let mut with_scope = newer.clone();
+                    with_scope["fullScope"] = scope.clone();
+                    decode(with_scope, Origin::Release77)
+                });
+            recovered.or_else(|| decode(newer.clone(), Origin::Release77))
         })
         .or_else(|| decode(expanded, Origin::Release76))
 }
@@ -513,6 +517,10 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         }
         _ => return None,
     };
+    let active_platform = hosts()
+        .filter(owns_host)
+        .find(|host| raw["activePlatform"] == host.id)
+        .map(|host| host.id.into());
     let scope =
         if origin == Origin::Release77 && full_scope.is_some() && scoped_results == catalog_results
         {
@@ -525,10 +533,7 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         state: state.into(),
         started_at,
         finished_at: date(&raw["finishedAt"]),
-        active_platform: hosts()
-            .filter(owns_host)
-            .find(|host| raw["activePlatform"] == host.id)
-            .map(|host| host.id.into()),
+        active_platform,
         hosts: hosts_map,
         cancel_requested: raw["cancelRequested"] == true,
         results,
