@@ -1327,7 +1327,7 @@ fn hide_the_middle(usage: &Path) {
 }
 
 #[test]
-fn an_unchanged_session_is_not_parsed_again_on_a_warm_pass() {
+fn warm_fingerprints_skip_unchanged_files_but_detect_a_restamped_middle_rewrite() {
     for dangling in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let h = home.path();
@@ -1362,9 +1362,6 @@ fn an_unchanged_session_is_not_parsed_again_on_a_warm_pass() {
         let first = scan(h, &["grok"]);
         assert!(sums(&first, "grok")[0] > 0);
         assert_ne!(first["kinds"]["grok"]["partial"], true, "{}", first["kinds"]["grok"]);
-        for usage in &files {
-            hide_the_middle(usage);
-        }
         let warm = protocol::scan(&ask(&["grok"], Some(&first)), h, &env(h));
         assert!(
             rows(&warm, "grok").is_empty(),
@@ -1377,6 +1374,16 @@ fn an_unchanged_session_is_not_parsed_again_on_a_warm_pass() {
             warm["kinds"]["grok"]
         );
         assert_eq!(warm["kinds"]["grok"]["state"], "ok");
+        for usage in &files {
+            hide_the_middle(usage);
+        }
+        let changed = protocol::scan(&ask(&["grok"], Some(&warm)), h, &env(h));
+        assert!(rows(&changed, "grok").is_empty());
+        assert!(fingerprint_keys(&changed).is_empty());
+        assert_eq!(
+            changed["kinds"]["grok"]["partial"], true,
+            "the restamped rewrite is not a verified read"
+        );
     }
 }
 

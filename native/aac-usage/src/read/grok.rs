@@ -49,27 +49,23 @@ struct FileRevision {
 }
 
 impl FileRevision {
-    fn of(meta: &std::fs::Metadata) -> Self {
+    fn of(meta: &std::fs::Metadata, stamp: Option<((u64, u64), i128)>) -> Self {
         let modified_ns = meta
             .modified()
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |duration| duration.as_nanos());
-        #[cfg(unix)]
-        let (identity, changed_ns) = fsx::identity_and_change_stamp(Path::new(""), meta).unwrap_or_default();
-        #[cfg(windows)]
-        let (identity, changed_ns) = {
-            use std::os::windows::fs::MetadataExt;
-            ((meta.creation_time(), 0), i128::from(meta.last_write_time()))
-        };
-        #[cfg(not(any(unix, windows)))]
-        let (identity, changed_ns) = ((0, 0), 0);
+        let (identity, changed_ns) = stamp.unwrap_or_default();
         Self {
             size: meta.len(),
             modified_ns,
             identity,
             changed_ns,
         }
+    }
+
+    fn mtime_ms(self) -> i64 {
+        i64::try_from(self.modified_ns / 1_000_000).unwrap_or(i64::MAX)
     }
 
     fn write(self, stamp: &mut String) {
@@ -183,10 +179,12 @@ fn session_folders(collector: &mut Collector, pass: &mut Pass, parent: &Path) ->
     let mut folders = Vec::new();
     for name in names {
         let path = parent.join(name);
-        if fsx::is_link(&path) {
-            continue;
-        }
-        match fsx::metadata(&path) {
+        let found = if fsx::avoided(&path) {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            std::fs::symlink_metadata(&path)
+        };
+        match found {
             Ok(meta) if meta.is_dir() => folders.push(path),
             Ok(_) => {}
             Err(error) if missing(&error) => {}
@@ -221,7 +219,9 @@ fn fork_mark(dir: &Path, id: &str) -> Result<Option<String>, ()> {
 fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Option<Session> {
     let usage = dir.join("usage.json");
     let revision = match fsx::metadata(&usage) {
-        Ok(meta) if meta.is_file() => (!fsx::placeholder(&meta)).then(|| FileRevision::of(&meta)),
+        Ok(meta) if meta.is_file() => {
+            (!fsx::placeholder(&meta)).then(|| FileRevision::of(&meta, fsx::identity_and_change_stamp(&usage, &meta)))
+        }
         Ok(_) => return None,
         Err(error) if missing(&error) => return None,
         Err(_) => None,
@@ -540,7 +540,8 @@ fn read_usage(session: &Session, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut file = fsx::open_regular(&session.usage)?;
     let still_current = |file: &std::fs::File| -> io::Result<()> {
         let metadata = file.metadata()?;
-        if Some(FileRevision::of(&metadata)) == session.revision {
+        let stamp = fsx::opened_identity(file, &metadata).zip(fsx::opened_change_time_ns(file, &metadata));
+        if Some(FileRevision::of(&metadata, stamp)) == session.revision {
             Ok(())
         } else {
             Err(io::ErrorKind::WouldBlock.into())
@@ -597,14 +598,11 @@ fn by_name(sessions: &[Session]) -> HashMap<(Option<&Path>, &str), usize> {
 
 fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>, start: usize) -> Option<Root> {
     let mut index = start;
+    let folder = sessions[start].dir.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut hops = 0usize;
     let mut visited = HashSet::new();
     loop {
-        if !visited.insert(index) {
-            return None;
-        }
         let session = &sessions[index];
-        let folder = session.dir.parent().map(Path::to_path_buf).unwrap_or_default();
         let Some(parent) = session.fork_of.as_deref() else {
             return Some(Root {
                 hops,
@@ -613,6 +611,9 @@ fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>
                 gone: false,
             });
         };
+        if !visited.insert(index) {
+            return None;
+        }
         hops += 1;
         match by_name.get(&(session.dir.parent(), parent)) {
             Some(next) => index = *next,
@@ -632,7 +633,11 @@ fn unmark_fork_cycles(sessions: &mut [Session]) {
     let cyclic: Vec<usize> = {
         let by_name = by_name(sessions);
         (0..sessions.len())
-            .filter(|index| sessions[*index].mark_known && root_of(sessions, &by_name, *index).is_none())
+            .filter(|index| {
+                sessions[*index].mark_known
+                    && sessions[*index].fork_of.is_some()
+                    && root_of(sessions, &by_name, *index).is_none()
+            })
             .collect()
     };
     for index in cyclic {
@@ -770,12 +775,11 @@ fn prefix_digest(units: &[String]) -> String {
 }
 
 fn proved_by_revision(sessions: &[Session], members: &[usize]) -> bool {
-    cfg!(unix)
-        && members.iter().all(|index| {
-            sessions[*index]
-                .revision
-                .is_some_and(|rev| rev.changed_ns > 0 && rev.identity != (0, 0))
-        })
+    members.iter().all(|index| {
+        sessions[*index]
+            .revision
+            .is_some_and(|rev| rev.changed_ns > 0 && rev.identity != (0, 0))
+    })
 }
 
 fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) -> Option<String> {

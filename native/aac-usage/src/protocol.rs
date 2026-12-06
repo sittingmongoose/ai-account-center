@@ -2004,6 +2004,15 @@ impl ScanAnswer {
                 return full;
             }
         }
+        if self.kinds.len() == 1
+            && self.kinds[0].0 == read::grok::KIND
+            && self.rows.is_empty()
+            && self.srows.is_empty()
+            && self.messages.is_empty()
+            && let Some(packed) = pack_grok_atomic(&full, cap)
+        {
+            return packed;
+        }
         if self.messages_wanted && !self.messages.is_empty() {
             drop(full);
             let collector_messages_cut = self.messages_cut;
@@ -2717,7 +2726,9 @@ impl ScanAnswer {
         let first = fresh.get(&message.filekey)?;
         let prepare_print = |print: &Print| {
             let mut print = print.clone();
-            print.usage_clock = false;
+            if message.kind != read::grok::KIND {
+                print.usage_clock = false;
+            }
             if message.kind == "cursor" {
                 if let Some(progress) = &mut print.progress {
                     progress.from = None;

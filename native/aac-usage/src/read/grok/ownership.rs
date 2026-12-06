@@ -77,8 +77,12 @@ fn group_print(collector: &Collector, sessions: &[Session], group: &Group) -> Op
     let deps = group_deps(collector, sessions, &group.members)?;
     if proved_by_revision(sessions, &group.members) {
         let revision = first.revision?;
-        let mtime_ms = i64::try_from(revision.modified_ns / 1_000_000).ok()?;
-        return Some(util::Print::plain(revision.size, mtime_ms, deps.clone(), deps));
+        return Some(util::Print::plain(
+            revision.size,
+            revision.mtime_ms(),
+            deps.clone(),
+            deps,
+        ));
     }
     let mut print = util::fingerprint(&first.usage)?;
     print.tail = util::sha256_hex(format!("{}\nowners-v1\n{deps}", print.tail).as_bytes());
@@ -152,7 +156,7 @@ impl ReadGroup {
 enum Location {
     Present { group: usize, tail: Option<String> },
     Retired,
-    Loose,
+    Loose(usize),
 }
 
 struct Entry {
@@ -308,6 +312,9 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
     let Some(prior) = collector.prior_kind(KIND) else {
         return;
     };
+    if entries.iter().filter(|entry| entry.had_prior).count() == prior.len() {
+        return;
+    }
     let keys: HashSet<_> = entries.iter().map(|entry| entry.key.as_str()).collect();
     let retired: Vec<_> = prior
         .iter()
@@ -332,27 +339,30 @@ fn inventory(collector: &mut Collector, pass: &mut Pass, root: &Path) -> Vec<Ses
     sessions.extend(shell_sessions(collector, pass, &root.join("sessions")));
     sessions.sort_by(|a, b| a.usage.cmp(&b.usage));
     unmark_fork_cycles(&mut sessions);
-    let listed: Vec<PathBuf> = sessions
+    let counts = sessions
         .iter()
-        .filter(|session| session.listed)
-        .map(|session| session.usage.clone())
-        .collect();
-    collector.count_root(KIND, &util::realpath(root), &listed);
+        .filter_map(|session| session.revision)
+        .fold((0, 0), |(files, newest), revision| {
+            (files + 1, newest.max(revision.mtime_ms()))
+        });
+    collector
+        .root_counts
+        .insert((KIND.to_owned(), util::realpath(root)), counts);
     sessions
 }
 
 fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<Entry>, sessions: &[Session]) {
-    for session in sessions.iter().filter(|session| !session.mark_known) {
+    for (index, session) in sessions.iter().enumerate().filter(|(_, session)| !session.mark_known) {
         pass.doubt();
         let key = util::filekey(KIND, &session.usage);
         collector.read_failure(KIND, key.clone());
         let read = if pass.halt(collector) {
             None
-        } else if let Loaded::Turns(turns, _) = load(pass, session) {
+        } else if let Loaded::Turns(turns, unread) = load(pass, session) {
             Some(ReadGroup {
                 signatures: turns.iter().map(|turn| signature(&turn.id)).collect(),
                 members: Vec::new(),
-                missing: true,
+                missing: unread,
             })
         } else {
             None
@@ -360,7 +370,7 @@ fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<E
         let prior = collector.prior_print(KIND, &key);
         entries.push(Entry {
             key,
-            place: Location::Loose,
+            place: Location::Loose(index),
             saved: prior.and_then(|prior| Saved::read(prior.grok_turns()?)),
             had_prior: prior.is_some(),
             dirty: true,
@@ -533,14 +543,11 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         .filter(|entry| entry.unsound() && entry.saved.is_none())
         .filter_map(|entry| match entry.place {
             Location::Present { group, .. } => Some(groups[group].folder.as_path()),
+            Location::Loose(index) if entry.read.as_ref().is_none_or(ReadGroup::incomplete) => {
+                sessions[index].dir.parent()
+            }
             _ => None,
         })
-        .chain(
-            sessions
-                .iter()
-                .filter(|session| !session.mark_known && !session.listed)
-                .filter_map(|session| session.dir.parent()),
-        )
         .collect();
     for entry in &mut entries {
         if let Location::Present { group, .. } = entry.place
