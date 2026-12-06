@@ -95,10 +95,16 @@ describe('the Antigravity column table owns every copy', () => {
     expect(literals(source, 'public static let antigravityKeys = [', ']')).toEqual(
       cli.map((column) => column.key)
     );
+    for (const { key, short } of cli) {
+      expect(key.startsWith('cli-')).toBe(true);
+      expect(short.startsWith('T3 ')).toBe(true);
+    }
+    const agyCaptions = cli.map(({ key, short }) => [key.slice('cli-'.length), short.slice('T3 '.length)]);
+    const cliCaptions = cli.map(({ key, short }) => [key, short]);
     const from = source.indexOf('func antigravityLabel');
     const body = source.slice(from, source.indexOf('default: return key', from));
     expect([...body.matchAll(/case "([^"]+)": return "([^"]+)"/g)].map((m) => [m[1], m[2]])).toEqual(
-      cli.map((column) => [column.key, column.short])
+      [...agyCaptions, ...cliCaptions]
     );
   });
 
@@ -108,6 +114,11 @@ describe('the Antigravity column table owns every copy', () => {
     const body = source.slice(from, source.indexOf('];', from));
     expect([...body.matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map((m) => [m[1], m[2]])).toEqual(
       cli.map((column) => [column.key, column.short])
+    );
+    const agyFrom = source.indexOf('AgyQuotaKeys =');
+    const derivation = source.slice(agyFrom, source.indexOf(';', agyFrom)).replace(/\s+/g, ' ');
+    expect(derivation).toBe(
+      'AgyQuotaKeys = AntigravityKeys .Select(item => (item.Key["cli-".Length..], item.Caption["T3 ".Length..])).ToArray()'
     );
   });
 
