@@ -1683,10 +1683,7 @@ fn recorded_row<'a>(job: &'a Job, host: Host, app: &str) -> &'a Value {
     &job.results[job.has(host, app).expect("saved row")]
 }
 
-#[test]
-fn journal_recovery_preserves_release_78_checkpoint_capacity() {
-    let dir = tempfile::tempdir().expect("fixture root");
-    let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
+fn journal_capacity_job() -> Job {
     let mut job = Job::new(JOURNAL_JOB.into(), clock());
     let mut targets_left = 593;
     for host in hosts() {
@@ -1712,19 +1709,20 @@ fn journal_recovery_preserves_release_78_checkpoint_capacity() {
                     json!({
                         "kind":"tmux",
                         "server":format!("ccs-updates-{n:012x}"),
-                        "session":format!("ccs-updated-{app}-{}", n + 1000)
+                        "session":format!("ccs-updated-{app}-{}", n + 1)
                     })
                 })
                 .collect();
+            let updated = count > 0 || (host.id == "windows" && app == "zcode");
+            let state = if updated { "updated" } else { "current" };
             let row = rows::normalize(
                 host,
                 app,
                 &json!({
-                    "appId":app, "platform":host.os,
-                    "status": if app == "t3-acp-adapters" { "current" } else { "updated" },
-                    "messageCode": if app == "t3-acp-adapters" { "current" } else { "updated" },
-                    "version":"1.2.3", "previousVersion":"1.2.2", "manager":"npm",
-                    "updateAttempted":true, "restartedProcesses":count, "restartTargets": targets,
+                    "appId":app, "platform":host.os, "status":state, "messageCode":state,
+                    "version":updated.then_some("1.1"), "previousVersion":updated.then_some("1.0"),
+                    "manager":updated.then_some("npm"), "updateAttempted":updated,
+                    "restartedProcesses":count, "restartTargets": targets,
                 }),
             )
             .unwrap_or_else(|| panic!("valid normalized target row for {} {app}", host.id));
@@ -1738,10 +1736,24 @@ fn journal_recovery_preserves_release_78_checkpoint_capacity() {
     assert_eq!(targets_left, 0);
     assert_eq!(job.results.len(), 84);
     job.finish();
+    job
+}
+
+#[test]
+fn journal_recovery_preserves_release_78_checkpoint_capacity() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let writer = storage::Writer::claim(dir.path(), JOURNAL_JOB).expect("job lease");
+    let job = journal_capacity_job();
     writer
         .save(&job)
         .expect("release 78 could save this checkpoint");
     drop(writer);
+    let legacy = std::fs::read(dir.path().join(LEGACY_JOURNAL)).expect("rollback projection");
+    assert!(
+        (64_500..=65_536).contains(&legacy.len()),
+        "{} bytes",
+        legacy.len()
+    );
     let saved = storage::load(dir.path()).expect("completed checkpoint");
     assert_eq!(saved.state, "completed");
     assert_eq!(saved.results.len(), 84);
@@ -1752,6 +1764,10 @@ fn journal_recovery_preserves_release_78_checkpoint_capacity() {
             .map(|row| row["restartTargets"].as_array().expect("targets").len())
             .sum::<usize>(),
         593
+    );
+    assert_eq!(
+        recorded_row(&saved, journal_host("windows"), "zcode")["status"],
+        "updated"
     );
     assert!(retry_scope(&saved).is_none());
 }
