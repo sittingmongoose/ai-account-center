@@ -64,6 +64,7 @@ async function open(t, theme, shape = withSwitchedComputer) {
 	await t.page.addInitScript((value) => { try { localStorage.setItem('aac-theme', value); } catch {} }, theme);
 	await t.app.signIn();
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
+	await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
 	await serveView(t, (url) => shape(analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: ACCOUNTS })));
 	await t.goto('/app/analytics?e2e', { settleMs: 300 });
 	await t.until('Analytics drawn from its view', () => {
