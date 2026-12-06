@@ -122,8 +122,8 @@ pub(super) fn claim(root: &Path, job_id: &str) -> Result<Presence, Failure> {
     }
     let lock = root.join(LOCK);
     let pid = std::process::id();
-    let identity = fingerprint(pid as i32, false)
-        .ok_or_else(|| Failure::new(Cause::Refused, "could not identify the app update writer"))?;
+    let identity = process_fingerprint(pid as i32, false)
+        .map_err(|_| Failure::new(Cause::Refused, "could not identify the app update writer"))?;
     let bytes = json!({"pid":pid,"identity":identity.id,"jobId":job_id}).to_string();
     let marker = match Presence::claim(&lock, bytes.as_bytes()) {
         Err(error) if error.cause == Cause::Busy => {
@@ -145,11 +145,10 @@ pub(super) fn claim(root: &Path, job_id: &str) -> Result<Presence, Failure> {
 }
 
 fn probe(pid: i32, expected: Option<&str>, modified: Option<SystemTime>) -> Activity {
-    if aac_files::process::is_dead(pid as u32) {
-        return Activity::Gone;
-    }
-    let Some(actual) = fingerprint(pid, expected.is_none()) else {
-        return Activity::Uncertain;
+    let actual = match process_fingerprint(pid, expected.is_none()) {
+        Ok(actual) => actual,
+        Err(FingerprintError::NotWriter) => return Activity::Gone,
+        Err(FingerprintError::Unproved) => return Activity::Uncertain,
     };
     match expected {
         Some(expected) if expected == actual.id => Activity::Active,
@@ -165,6 +164,23 @@ fn probe(pid: i32, expected: Option<&str>, modified: Option<SystemTime>) -> Acti
 struct Fingerprint {
     id: String,
     started: Option<SystemTime>,
+}
+
+enum FingerprintError {
+    NotWriter,
+    Unproved,
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn process_fingerprint(pid: i32, need_start: bool) -> Result<Fingerprint, FingerprintError> {
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return Err(match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH | libc::EPERM) => FingerprintError::NotWriter,
+            _ => FingerprintError::Unproved,
+        });
+    }
+    fingerprint(pid, need_start).ok_or(FingerprintError::Unproved)
 }
 
 #[cfg(target_os = "linux")]
@@ -226,14 +242,22 @@ fn fingerprint(pid: i32, _: bool) -> Option<Fingerprint> {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn fingerprint(pid: i32, _: bool) -> Option<Fingerprint> {
+fn process_fingerprint(pid: i32, _: bool) -> Result<Fingerprint, FingerprintError> {
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, FILETIME},
+        Foundation::{
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, GetLastError,
+        },
         System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     };
+    if aac_files::process::is_dead(pid as u32) {
+        return Err(FingerprintError::NotWriter);
+    }
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
     if process.is_null() {
-        return None;
+        return Err(match unsafe { GetLastError() } {
+            ERROR_ACCESS_DENIED | ERROR_INVALID_PARAMETER => FingerprintError::NotWriter,
+            _ => FingerprintError::Unproved,
+        });
     }
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
@@ -241,17 +265,27 @@ fn fingerprint(pid: i32, _: bool) -> Option<Fingerprint> {
     let mut user = FILETIME::default();
     let ok = unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
     unsafe { CloseHandle(process) };
+    if ok == 0 {
+        return Err(FingerprintError::Unproved);
+    }
     let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-    let epoch_ticks = ticks.checked_sub(116_444_736_000_000_000)?;
+    let epoch_ticks = ticks
+        .checked_sub(116_444_736_000_000_000)
+        .ok_or(FingerprintError::Unproved)?;
     let seconds = epoch_ticks / 10_000_000;
     let nanos = (epoch_ticks % 10_000_000 * 100) as u32;
-    (ok != 0).then(|| Fingerprint {
+    Ok(Fingerprint {
         id: format!("windows:{ticks}"),
         started: UNIX_EPOCH.checked_add(Duration::new(seconds, nanos)),
     })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn fingerprint(_: i32, _: bool) -> Option<Fingerprint> {
     None
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_fingerprint(_: i32, _: bool) -> Result<Fingerprint, FingerprintError> {
+    Err(FingerprintError::Unproved)
 }
