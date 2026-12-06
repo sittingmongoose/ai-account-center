@@ -1309,51 +1309,75 @@ fn sessions_that_fork_each_other_wait_as_partial_until_the_loop_is_broken() {
     assert_ne!(broken["kinds"]["grok"]["partial"], true, "{}", broken["kinds"]["grok"]);
 }
 
-#[test]
-fn an_unchanged_session_is_not_parsed_again_on_a_warm_pass() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
-    let turns: Vec<Value> = (0..20u64)
-        .map(|n| {
-            turn(
-                n + 1,
-                &format!("t-{n:02}"),
-                AT,
-                &[("grok-4.6", counts(10 + n, 1, 0, 0))],
-            )
-        })
-        .collect();
-    let dir = host_session(&h.join(".grok"), PARENT, &turns);
-    let first = scan(h, &["grok"]);
-    let whole = sums(&first, "grok")[0];
-    assert!(whole > 0);
-    let usage = dir.join("usage.json");
-    let modified = fs::metadata(&usage).unwrap().modified().unwrap();
-    let mut bytes = fs::read(&usage).unwrap();
+fn hide_the_middle(usage: &Path) {
+    let modified = fs::metadata(usage).unwrap().modified().unwrap();
+    let mut bytes = fs::read(usage).unwrap();
     let len = bytes.len();
     assert!(len > 1024, "the file has a middle to change: {len}");
     for byte in &mut bytes[300..len - 300] {
         *byte = b'#';
     }
-    fs::write(&usage, &bytes).unwrap();
+    fs::write(usage, &bytes).unwrap();
     fs::File::options()
         .write(true)
-        .open(&usage)
+        .open(usage)
         .unwrap()
         .set_modified(modified)
         .unwrap();
-    let warm = protocol::scan(&ask(&["grok"], Some(&first)), h, &env(h));
-    assert!(
-        rows(&warm, "grok").is_empty(),
-        "nothing is sent again: {:?}",
-        rows(&warm, "grok")
-    );
-    assert_ne!(
-        warm["kinds"]["grok"]["partial"], true,
-        "the unchanged file is not parsed again: {}",
-        warm["kinds"]["grok"]
-    );
-    assert_eq!(warm["kinds"]["grok"]["state"], "ok");
+}
+
+#[test]
+fn an_unchanged_session_is_not_parsed_again_on_a_warm_pass() {
+    for dangling in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let turns: Vec<Value> = (0..20u64)
+            .map(|n| {
+                turn(
+                    n + 1,
+                    &format!("t-{n:02}"),
+                    AT,
+                    &[("grok-4.6", counts(10 + n, 1, 0, 0))],
+                )
+            })
+            .collect();
+        let mut files = vec![host_session(&h.join(".grok"), PARENT, &turns).join("usage.json")];
+        if dangling {
+            let copied: Vec<Value> = turns
+                .iter()
+                .cloned()
+                .chain((20..30u64).map(|n| {
+                    turn(
+                        n + 1,
+                        &format!("f-{n:02}"),
+                        LATER,
+                        &[("grok-4.6", counts(10 + n, 1, 0, 0))],
+                    )
+                }))
+                .collect();
+            let fork = host_session(&h.join(".grok"), THIRD, &copied);
+            write(&fork.join("grok-fork"), FORK);
+            files.push(fork.join("usage.json"));
+        }
+        let first = scan(h, &["grok"]);
+        assert!(sums(&first, "grok")[0] > 0);
+        assert_ne!(first["kinds"]["grok"]["partial"], true, "{}", first["kinds"]["grok"]);
+        for usage in &files {
+            hide_the_middle(usage);
+        }
+        let warm = protocol::scan(&ask(&["grok"], Some(&first)), h, &env(h));
+        assert!(
+            rows(&warm, "grok").is_empty(),
+            "nothing is sent again, dangling fork {dangling}: {:?}",
+            rows(&warm, "grok")
+        );
+        assert_ne!(
+            warm["kinds"]["grok"]["partial"], true,
+            "the unchanged files are not parsed again, dangling fork {dangling}: {}",
+            warm["kinds"]["grok"]
+        );
+        assert_eq!(warm["kinds"]["grok"]["state"], "ok");
+    }
 }
 
 #[test]
@@ -1450,4 +1474,91 @@ fn a_turn_whose_only_total_is_in_its_model_usage_is_not_read_as_empty() {
     let answer = scan(h, &["grok"]);
     assert!(fingerprint_keys(&answer).is_empty(), "{}", answer["kinds"]["grok"]);
     assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
+}
+
+const EARLY_ROOT: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const LATE_ROOT: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+
+fn two_orphans(grok: &Path) -> PathBuf {
+    let first = turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]);
+    let second = turn(2, "t-2", AT, &[("grok-4.6", counts(40, 0, 0, 0))]);
+    let early = host_session(grok, FORK, &[first.clone(), second.clone()]);
+    write(&early.join("grok-fork"), EARLY_ROOT);
+    let late = host_session(
+        grok,
+        THIRD,
+        &[
+            first,
+            second,
+            turn(3, "t-3", LATER, &[("grok-4.6", counts(60, 0, 0, 0))]),
+        ],
+    );
+    write(&late.join("grok-fork"), LATE_ROOT);
+    early
+}
+
+fn later_orphans_wait(h: &Path, clean: &Value, case: &str) {
+    let warm = protocol::scan(&ask(&["grok"], Some(clean)), h, &env(h));
+    let cold = scan(h, &["grok"]);
+    for answer in [&warm, &cold] {
+        assert_eq!(
+            sums(answer, "grok")[0],
+            0,
+            "{case}: no copied turn is counted again while a session in the folder cannot be read: {:?}",
+            rows(answer, "grok")
+        );
+        assert!(fingerprint_keys(answer).is_empty(), "{case}: {}", answer["kinds"]["grok"]);
+        assert_eq!(answer["kinds"]["grok"]["partial"], true, "{case}: {}", answer["kinds"]["grok"]);
+    }
+}
+
+#[test]
+fn a_later_orphan_waits_while_an_earlier_one_is_malformed() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let early = two_orphans(&h.join(".grok"));
+    let clean = scan(h, &["grok"]);
+    assert_eq!(sums(&clean, "grok")[0], 200, "{:?}", rows(&clean, "grok"));
+    assert_ne!(clean["kinds"]["grok"]["partial"], true, "{}", clean["kinds"]["grok"]);
+    write(&early.join("usage.json"), "{");
+    later_orphans_wait(h, &clean, "malformed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_later_orphan_waits_while_an_earlier_one_is_denied() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let early = two_orphans(&h.join(".grok"));
+    let clean = scan(h, &["grok"]);
+    assert_eq!(sums(&clean, "grok")[0], 200, "{:?}", rows(&clean, "grok"));
+    let denied = Denied::read(&early.join("usage.json"));
+    later_orphans_wait(h, &clean, "denied");
+    drop(denied);
+    let readable = scan(h, &["grok"]);
+    assert_eq!(sums(&readable, "grok")[0], 200, "{:?}", rows(&readable, "grok"));
+}
+
+#[test]
+fn an_orphan_waits_while_a_loose_session_in_its_folder_cannot_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let grok = h.join(".grok");
+    let root = turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]);
+    let parent = host_session(&grok, PARENT, std::slice::from_ref(&root));
+    let child = host_session(
+        &grok,
+        THIRD,
+        &[
+            root,
+            turn(2, "t-2", AT, &[("grok-4.6", counts(40, 0, 0, 0))]),
+            turn(3, "t-3", LATER, &[("grok-4.6", counts(60, 0, 0, 0))]),
+        ],
+    );
+    write(&child.join("grok-fork"), FORK);
+    let clean = scan(h, &["grok"]);
+    assert_eq!(sums(&clean, "grok")[0], 200, "{:?}", rows(&clean, "grok"));
+    fs::write(parent.join("grok-fork"), b"\0").unwrap();
+    write(&parent.join("usage.json"), "{");
+    later_orphans_wait(h, &clean, "loose");
 }

@@ -4879,6 +4879,91 @@ mod tests {
         }
     }
 
+    const GROK_EARLY_ROOT: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+    const GROK_LATE_ROOT: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+
+    fn grok_two_orphans(dir: &Path, now: i64) -> PathBuf {
+        let at = now - 3 * 3_600_000;
+        let root = grok_turn("t-1", at, 100, 0, 0);
+        let middle = grok_turn("t-2", at + 60_000, 40, 0, 0);
+        let early = grok_session(dir, GROK_FORK, vec![root.clone(), middle.clone()]);
+        std::fs::write(early.join("grok-fork"), GROK_EARLY_ROOT).expect("fork mark");
+        let late = grok_session(
+            dir,
+            GROK_GRANDCHILD,
+            vec![root, middle, grok_turn("t-3", now - 3_600_000, 60, 0, 0)],
+        );
+        std::fs::write(late.join("grok-fork"), GROK_LATE_ROOT).expect("fork mark");
+        early
+    }
+
+    fn grok_waits_at_200(dir: &Path, now: i64, case: &str) {
+        for step in 1..3 {
+            let (next, _) = grok_reopened_pass(dir, now + step * 60_000, None);
+            assert_eq!(
+                grok_input(&next),
+                200,
+                "{case}: the saved usage is kept and nothing is counted twice, pass {step}"
+            );
+            assert_ne!(grok_source(&next)["state"], "ok", "{case}, pass {step}");
+        }
+    }
+
+    fn grok_mended_at_200(dir: &Path, now: i64, case: &str) {
+        let (mended, _) = grok_reopened_pass(dir, now + 300_000, None);
+        assert_eq!(grok_input(&mended), 200, "{case}");
+        assert_eq!(grok_source(&mended)["state"], "ok", "{case}");
+    }
+
+    #[test]
+    fn a_later_grok_build_orphan_waits_while_an_earlier_one_is_malformed() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let early = grok_two_orphans(dir.path(), now);
+        let (clean, _) = grok_reopened_pass(dir.path(), now, None);
+        assert_eq!(grok_input(&clean), 200);
+        assert_eq!(grok_source(&clean)["state"], "ok");
+        let usage = early.join("usage.json");
+        let kept = std::fs::read(&usage).expect("earlier orphan");
+        std::fs::write(&usage, "{").expect("a malformed earlier orphan");
+        grok_waits_at_200(dir.path(), now, "malformed");
+        std::fs::write(&usage, kept).expect("the earlier orphan again");
+        grok_mended_at_200(dir.path(), now, "malformed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_later_grok_build_orphan_waits_while_an_earlier_one_is_denied() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let early = grok_two_orphans(dir.path(), now);
+        let (clean, _) = grok_reopened_pass(dir.path(), now, None);
+        assert_eq!(grok_input(&clean), 200);
+        let denied = Denied::read(&early.join("usage.json"));
+        grok_waits_at_200(dir.path(), now, "denied");
+        drop(denied);
+        grok_mended_at_200(dir.path(), now, "denied");
+    }
+
+    #[test]
+    fn a_grok_build_orphan_waits_while_a_loose_session_in_its_folder_cannot_be_read() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let (parent, fork) = grok_chain(dir.path(), now);
+        std::fs::remove_dir_all(&fork).expect("the middle session is gone");
+        let (clean, _) = grok_reopened_pass(dir.path(), now, None);
+        assert_eq!(grok_input(&clean), 200);
+        assert_eq!(grok_source(&clean)["state"], "ok");
+        let usage = parent.join("usage.json");
+        let kept = std::fs::read(&usage).expect("parent usage");
+        std::fs::write(parent.join("grok-fork"), b"\0").expect("an unreadable fork mark");
+        std::fs::write(&usage, "{").expect("an unreadable parent");
+        grok_waits_at_200(dir.path(), now, "loose");
+        std::fs::remove_file(parent.join("grok-fork")).expect("the mark is mended");
+        std::fs::write(&usage, kept).expect("the parent again");
+        grok_mended_at_200(dir.path(), now, "loose");
+    }
+
     #[test]
     fn a_grok_build_reply_cut_between_rows_sharing_a_cursor_key_never_loses_one() {
         let now = aac_store::engine::now_ms() as i64 - 60_000;

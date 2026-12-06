@@ -1324,6 +1324,27 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_member_that_is_not_listed_is_never_opened_for_its_group_print() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now();
+        let parent = session(home.path(), "p-1", &[("t-1", at, 5)]);
+        let child = session(home.path(), "c-1", &[("t-1", at, 5), ("t-2", at, 7)]);
+        let place = |usage: PathBuf, id: &str, fork_of: Option<&str>, listed: bool| Session {
+            dir: usage.parent().unwrap().to_path_buf(),
+            usage,
+            id: id.to_owned(),
+            fork_of: fork_of.map(str::to_owned),
+            mark_known: true,
+            listed,
+        };
+        let collector = Collector::new(0, 60.0, Map::new());
+        let listed = [place(parent.clone(), "p-1", None, true), place(child.clone(), "c-1", Some("p-1"), true)];
+        assert!(group_deps(&collector, &listed, &[0, 1]).is_some());
+        let unlisted = [place(parent, "p-1", None, true), place(child, "c-1", Some("p-1"), false)];
+        assert!(group_deps(&collector, &unlisted, &[0, 1]).is_none());
+    }
+
+    #[test]
     fn a_turn_ahead_of_a_skewed_clock_is_counted_by_a_later_pass_over_the_unchanged_file() {
         let home = tempfile::tempdir().unwrap();
         let now = now();
