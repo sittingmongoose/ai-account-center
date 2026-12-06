@@ -1,9 +1,11 @@
 use crate::collector::{self, Collector, MAX_MESSAGES, MAX_ROWS, MAX_SROWS, Tokens};
 use crate::discover::{self, Env};
 use crate::fsx;
+use crate::prior::CompactHash;
 use crate::protocol::{AggregateCursor, AggregateKey};
 use crate::util::{self, ReadProgress};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::io::{self, Read};
@@ -138,6 +140,12 @@ impl Pass {
         self.whole = false;
     }
 
+    fn inventory_doubt(&mut self, collector: &mut Collector, path: &Path) {
+        collector.unreadable_folder(KIND, path);
+        self.inventory_complete = false;
+        self.doubt();
+    }
+
     fn halt(&mut self, collector: &Collector) -> bool {
         if collector.expired() || self.files >= self.max_files || self.bytes >= self.max_bytes {
             self.cut = true;
@@ -149,6 +157,14 @@ impl Pass {
 
 fn missing(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+fn filekey(path: &Path) -> String {
+    CompactHash::Sha256(util::filekey_digest(KIND, path)).to_hex_string()
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
+    CompactHash::Sha256(Sha256::digest(bytes).into()).to_hex_string()
 }
 
 fn read_capped(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -166,33 +182,40 @@ pub fn grok_home(home: &Path, env: &Env) -> (PathBuf, &'static str) {
 }
 
 fn session_folders(collector: &mut Collector, pass: &mut Pass, parent: &Path) -> Vec<PathBuf> {
-    let names = match fsx::list_dir(parent) {
-        Ok(names) => names,
+    let entries = match fsx::read_dir(parent) {
+        Ok(entries) => entries,
         Err(error) if missing(&error) => return Vec::new(),
         Err(_) => {
-            collector.unreadable_folder(KIND, parent);
-            pass.inventory_complete = false;
-            pass.doubt();
+            pass.inventory_doubt(collector, parent);
             return Vec::new();
         }
     };
     let mut folders = Vec::new();
-    for name in names {
-        let path = parent.join(name);
+    for result in entries {
+        let entry = match result {
+            Ok(entry) => entry,
+            Err(_) => {
+                pass.inventory_doubt(collector, parent);
+                break;
+            }
+        };
+        let path = entry.path();
         let found = if fsx::avoided(&path) {
             Err(io::ErrorKind::TimedOut.into())
         } else {
-            std::fs::symlink_metadata(&path)
+            entry.file_type()
         };
         match found {
-            Ok(meta) if meta.is_dir() => folders.push(path),
+            Ok(kind) if kind.is_dir() && !kind.is_symlink() => {
+                if path.file_name().and_then(|name| name.to_str()).is_some() {
+                    folders.push(path);
+                } else {
+                    pass.inventory_doubt(collector, &path);
+                }
+            }
             Ok(_) => {}
             Err(error) if missing(&error) => {}
-            Err(_) => {
-                collector.unreadable_folder(KIND, &path);
-                pass.inventory_complete = false;
-                pass.doubt();
-            }
+            Err(_) => pass.inventory_doubt(collector, &path),
         }
     }
     folders
@@ -228,7 +251,7 @@ fn session_at(collector: &mut Collector, pass: &mut Pass, dir: PathBuf) -> Optio
     };
     let listed = revision.is_some();
     if !listed {
-        collector.read_failure(KIND, util::filekey(KIND, &usage));
+        collector.read_failure(KIND, filekey(&usage));
         pass.doubt();
     }
     let id = dir.file_name()?.to_string_lossy().into_owned();
@@ -581,10 +604,10 @@ fn load(pass: &mut Pass, session: &Session) -> Loaded {
     }
 }
 
-struct Root {
+struct Root<'a> {
     hops: usize,
-    folder: PathBuf,
-    id: String,
+    folder: &'a Path,
+    id: &'a str,
     gone: bool,
 }
 
@@ -596,9 +619,13 @@ fn by_name(sessions: &[Session]) -> HashMap<(Option<&Path>, &str), usize> {
         .collect()
 }
 
-fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>, start: usize) -> Option<Root> {
+fn root_of<'a>(
+    sessions: &'a [Session],
+    by_name: &HashMap<(Option<&Path>, &str), usize>,
+    start: usize,
+) -> Option<Root<'a>> {
     let mut index = start;
-    let folder = sessions[start].dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    let folder = sessions[start].dir.parent().unwrap_or_else(|| Path::new(""));
     let mut hops = 0usize;
     let mut visited = HashSet::new();
     loop {
@@ -607,7 +634,7 @@ fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>
             return Some(Root {
                 hops,
                 folder,
-                id: session.id.clone(),
+                id: &session.id,
                 gone: false,
             });
         };
@@ -621,7 +648,7 @@ fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>
                 return Some(Root {
                     hops,
                     folder,
-                    id: parent.to_owned(),
+                    id: parent,
                     gone: true,
                 });
             }
@@ -655,7 +682,7 @@ struct Group {
 struct Rooted {
     folder: PathBuf,
     orphan: bool,
-    members: Vec<(usize, String, PathBuf, usize)>,
+    members: Vec<(usize, usize)>,
 }
 
 fn groups(sessions: &[Session]) -> Vec<Group> {
@@ -668,25 +695,32 @@ fn groups(sessions: &[Session]) -> Vec<Group> {
         let Some(root) = root_of(sessions, &by_name, index) else {
             continue;
         };
+        let usage = if root.hops == 0 {
+            session.usage.clone()
+        } else {
+            root.folder.join(root.id).join("usage.json")
+        };
         found
-            .entry(root.folder.join(&root.id).join("usage.json"))
+            .entry(usage)
             .or_insert_with(|| Rooted {
-                folder: root.folder.clone(),
+                folder: root.folder.to_path_buf(),
                 orphan: root.gone,
                 members: Vec::new(),
             })
             .members
-            .push((root.hops, session.id.clone(), session.usage.clone(), index));
+            .push((root.hops, index));
     }
     found
         .into_iter()
         .map(|(usage, mut rooted)| {
-            rooted.members.sort();
+            rooted
+                .members
+                .sort_unstable_by_key(|&(hops, index)| (hops, &sessions[index].id, &sessions[index].usage, index));
             Group {
                 usage,
                 folder: rooted.folder,
                 orphan: rooted.orphan,
-                members: rooted.members.into_iter().map(|member| member.3).collect(),
+                members: rooted.members.into_iter().map(|(_, index)| index).collect(),
             }
         })
         .collect()
@@ -787,7 +821,9 @@ fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) ->
     let revision_proof = proved_by_revision(sessions, members);
     for (place, index) in members.iter().enumerate() {
         let session = &sessions[*index];
-        text.push_str(&format!("{}\t{}", session.id, session.fork_of.as_deref().unwrap_or("")));
+        text.push_str(&session.id);
+        text.push('\t');
+        text.push_str(session.fork_of.as_deref().unwrap_or(""));
         if let Some(revision) = session.revision {
             revision.write(&mut text);
         }
@@ -796,21 +832,24 @@ fn group_deps(collector: &Collector, sessions: &[Session], members: &[usize]) ->
         }
         if place > 0 && !revision_proof {
             let print = util::fingerprint(&session.usage)?;
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "\t{}\t{}\t{}\t{}",
                 print.size, print.mtime_ms, print.head, print.tail
-            ));
+            );
         }
         if collector.capture_cwd {
             match fsx::metadata(&session.dir.join("meta.json")) {
-                Ok(meta) => text.push_str(&format!("\t{}\t{}", meta.len(), util::mtime_ms(&meta))),
+                Ok(meta) => {
+                    let _ = write!(text, "\t{}\t{}", meta.len(), util::mtime_ms(&meta));
+                }
                 Err(error) if missing(&error) => text.push_str("\t-"),
                 Err(_) => return None,
             }
         }
         text.push('\n');
     }
-    Some(util::sha256_hex(text.as_bytes()))
+    Some(digest_hex(text.as_bytes()))
 }
 
 fn rows_needed(out: &[Out], members: &[Member]) -> (usize, usize) {
@@ -1242,6 +1281,39 @@ mod tests {
 
     fn input(collector: &Collector) -> u64 {
         collector.row_list.iter().map(|row| row.tokens[0]).sum()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_listing_does_not_follow_directory_symlinks() {
+        let home = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let outside = session(target.path(), "real", &[("outside", now(), 50)]);
+        let listed = session(home.path(), "local", &[("local", now(), 20)]);
+        std::os::unix::fs::symlink(
+            outside.parent().unwrap(),
+            listed.parent().unwrap().parent().unwrap().join("linked"),
+        )
+        .unwrap();
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert_eq!(input(&collector), 20);
+        assert!(!collector.usage_partial.contains(KIND));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unrepresentable_folder_is_not_reported_as_complete_usage() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let listed = session(home.path(), "local", &[("local", now(), 20)]);
+        let folder = listed.parent().unwrap();
+        let renamed = folder.parent().unwrap().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        std::fs::rename(folder, renamed).unwrap();
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert!(collector.usage_partial.contains(KIND));
     }
 
     #[test]

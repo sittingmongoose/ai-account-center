@@ -1,6 +1,5 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub(crate) struct OwnershipMove {
@@ -86,7 +85,7 @@ fn effective_tail(base: &str, stamp: &str) -> String {
     if stamp == "-" {
         return base.to_owned();
     }
-    util::sha256_hex(format!("{base}\n{stamp}").as_bytes())
+    digest_hex(format!("{base}\n{stamp}").as_bytes())
 }
 
 fn group_print(collector: &Collector, sessions: &[Session], group: &Group) -> Option<util::Print> {
@@ -105,7 +104,7 @@ fn group_print(collector: &Collector, sessions: &[Session], group: &Group) -> Op
         ));
     }
     let mut print = util::fingerprint(&first.usage)?;
-    print.tail = util::sha256_hex(format!("{}\nowners-v1\n{deps}", print.tail).as_bytes());
+    print.tail = digest_hex(format!("{}\nowners-v1\n{deps}", print.tail).as_bytes());
     Some(print)
 }
 
@@ -135,7 +134,7 @@ impl ReadGroup {
                 }
                 Loaded::Failed | Loaded::Unread => {
                     if session.listed && !pass.cut {
-                        collector.read_failure(KIND, util::filekey(KIND, &session.usage));
+                        collector.read_failure(KIND, filekey(&session.usage));
                     }
                     pass.doubt();
                     read.missing = true;
@@ -300,7 +299,7 @@ fn present(collector: &mut Collector, sessions: &[Session], groups: &[Group]) ->
         .iter()
         .enumerate()
         .map(|(index, group)| {
-            let key = util::filekey(KIND, &group.usage);
+            let key = filekey(&group.usage);
             let prior = collector.prior_print(KIND, &key);
             let had_prior = prior.is_some();
             let saved = prior.and_then(|prior| Saved::read(prior.grok_turns()?));
@@ -374,7 +373,7 @@ fn inventory(collector: &mut Collector, pass: &mut Pass, root: &Path) -> Vec<Ses
 fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<Entry>, sessions: &[Session]) {
     for (index, session) in sessions.iter().enumerate().filter(|(_, session)| !session.mark_known) {
         pass.doubt();
-        let key = util::filekey(KIND, &session.usage);
+        let key = filekey(&session.usage);
         collector.read_failure(KIND, key.clone());
         let read = if pass.halt(collector) {
             None

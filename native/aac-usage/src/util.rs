@@ -93,6 +93,10 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 }
 
 pub fn filekey(kind: &str, path: &Path) -> String {
+    digest_hex(&filekey_digest(kind, path))
+}
+
+pub(crate) fn filekey_digest(kind: &str, path: &Path) -> [u8; 32] {
     let absolute = path_text(&abspath(path));
     let owner = if kind == "codex" && absolute.ends_with(".jsonl.zst") {
         &absolute[..absolute.len() - 4]
@@ -103,11 +107,7 @@ pub fn filekey(kind: &str, path: &Path) -> String {
     digest.update(kind.as_bytes());
     digest.update([0u8]);
     digest.update(owner.as_bytes());
-    let mut text = String::with_capacity(64);
-    for byte in digest.finalize().iter() {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    text
+    digest.finalize().into()
 }
 
 pub fn filekey_text(kind: &str, text: &str) -> String {
