@@ -46,7 +46,7 @@ pub struct SessionRow {
 type RowKey = (String, String, String, String, String, Option<String>, u8);
 type SessionRowKey = (String, String, String, String, String, u8);
 
-fn cost_class(cost: f64, stamped: bool) -> u8 {
+pub(crate) fn cost_class(cost: f64, stamped: bool) -> u8 {
     if stamped { 2 } else { u8::from(cost > 0.0) }
 }
 
@@ -1244,12 +1244,12 @@ impl Collector {
         tokens: Tokens,
         cost: f64,
         events: u64,
-    ) {
-        self.add_classed(kind, filekey, model, None, hour, tokens, cost, events, true);
+    ) -> bool {
+        self.add_classed(kind, filekey, model, None, hour, tokens, cost, events, true)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn add_classed(
+    pub(crate) fn add_classed(
         &mut self,
         kind: &str,
         filekey: &str,
@@ -1260,7 +1260,7 @@ impl Collector {
         cost: f64,
         events: u64,
         stamped: bool,
-    ) {
+    ) -> bool {
         let key = (
             kind.to_string(),
             filekey.to_string(),
@@ -1276,7 +1276,7 @@ impl Collector {
                 if self.row_list.len() >= MAX_ROWS {
                     self.truncated = true;
                     self.row_cap = true;
-                    return;
+                    return false;
                 }
                 self.row_list.push(Row {
                     kind: kind.to_string(),
@@ -1300,6 +1300,7 @@ impl Collector {
         }
         row.cost += cost;
         row.events += events;
+        true
     }
 
     #[allow(clippy::too_many_arguments)]

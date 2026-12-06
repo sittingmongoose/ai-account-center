@@ -700,6 +700,18 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
             {
                 shown["tip"] = json!(format!("{} {note}", text(shown.get("tip"))).trim_start());
             }
+            if let Some(r) = found.copied().filter(|r| {
+                *tool == "grok" && matches!(text(r.get("state")), "cached" | "unreadable")
+            }) {
+                shown["tip"] = json!(match when(r) {
+                    Some(t) => format!(
+                        "Last full read {}",
+                        crate::analytics_view::time_txt(zone, style, t)
+                            .ok_or(js::Decline("locale"))?
+                    ),
+                    None => String::new(),
+                });
+            }
             cells.push(shown);
         }
         rows.push(json!({ "tool": label, "cells": cells }));
