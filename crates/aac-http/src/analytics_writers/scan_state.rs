@@ -2646,6 +2646,28 @@ mod tests {
     }
 
     #[test]
+    fn the_checkpoint_keeps_an_unstamped_and_a_stamped_zero_of_one_hour_apart() {
+        let answer = json!({
+            "kinds": {"grok": {"state": "ok", "fingerprints": {"file": {"size": 100}}}},
+            "rows": [
+                {"k": "grok", "f": "file", "h": "2026-12-04 18:00", "m": "grok-4.6", "i": 5, "c": 0.0, "n": 1},
+                {"k": "grok", "f": "file", "h": "2026-12-04 18:00", "m": "grok-4.6", "i": 7, "c": 0.0, "n": 1,
+                    "costBasis": "reported"}
+            ]
+        });
+        let mut cache = Cache::default();
+        assert!(cache.apply_value("grok", &answer, true, 0));
+        let saved = cache.encode().expect("checkpoint");
+        let reopened = Cache::decode(&saved).expect("reload checkpoint");
+        let rows = reopened
+            .rows
+            .iter()
+            .map(|row| (row.cost_basis.as_deref(), row.tokens[0], row.events))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [(None, 5, 1), (Some("reported"), 7, 1)]);
+    }
+
+    #[test]
     fn analytics_deep_cursor_move_keeps_one_readable_contribution() {
         use aac_store::{collect, report};
 

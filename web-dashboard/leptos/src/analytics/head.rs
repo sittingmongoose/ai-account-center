@@ -354,16 +354,24 @@ mod tests {
             .expect("the refused cell");
         assert_eq!(refused.text, "Read, partial");
         assert_eq!(refused.tone, "cached");
-        for cell in &grok.cells {
-            assert!(
-                !cell.tip.contains("scanner")
-                    && !cell.tip.contains("does not read")
-                    && !cell.tip.contains("not counted"),
-                "{}: {}",
-                cell.id,
-                cell.tip
-            );
+        let allowed = [
+            ("ubuntu", ""),
+            ("windows", "Last full read Dec 3, 7:16 AM"),
+            ("nas1", ""),
+        ];
+        for (id, text) in allowed {
+            let cell = grok
+                .cells
+                .iter()
+                .find(|cell| cell.id == id)
+                .unwrap_or_else(|| panic!("the {id} cell"));
+            assert_eq!(cell.tip, text, "{id}: hover");
+            assert_eq!(shown_detail(Some(cell.tip.as_str())), text, "{id}: press");
         }
+        assert_eq!(
+            shown_detail(None),
+            "Point at or press a source to read its details."
+        );
     }
 
     #[test]

@@ -16,6 +16,68 @@ const LATER: &str = "2026-12-04T19:05:00.000000001+00:00";
 const PARENT: &str = "78eef469-7f05-41ae-a0c8-8289db557342";
 const FORK: &str = "5b79a1ec-6c7a-4f6a-bd1c-325403eef94a";
 
+#[cfg(unix)]
+struct Denied {
+    path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Denied {
+    fn arrange(path: &Path, mode: u32, still_open: impl Fn() -> bool) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let before = fs::metadata(path).expect("the path to deny").permissions().mode() & 0o7777;
+        let guard = Denied {
+            path: path.to_path_buf(),
+            mode: before,
+        };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("deny the path");
+        assert!(
+            !still_open(),
+            "cannot arrange a denial on {}: this runner reads it anyway; run the tests unprivileged",
+            path.display()
+        );
+        guard
+    }
+
+    fn read(file: &Path) -> Self {
+        Self::arrange(file, 0o000, || fs::read(file).is_ok())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Denied {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_denial_that_cannot_be_arranged_fails_loudly_and_every_denial_is_undone_on_panic() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("usage.json");
+    fs::write(&file, "{}").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o7777;
+    let setup = std::panic::catch_unwind(|| Denied::arrange(&file, 0o000, || true));
+    let message = setup
+        .err()
+        .and_then(|panic| panic.downcast_ref::<String>().cloned())
+        .expect("a setup that cannot deny the read fails loudly");
+    assert!(message.contains("cannot arrange a denial"), "{message}");
+    assert_eq!(mode(), 0o640, "the failed setup put the mode back");
+    let failing = std::panic::catch_unwind(|| {
+        let _denied = Denied::arrange(&file, 0o000, || false);
+        assert_eq!(mode(), 0o000);
+        panic!("an assertion fails while the file is denied");
+    });
+    assert!(failing.is_err());
+    assert_eq!(mode(), 0o640, "the panic put the mode back");
+}
+
 fn env(home: &Path) -> Env {
     Env::from([
         ("HOME".to_string(), home.to_string_lossy().into_owned()),
@@ -343,7 +405,6 @@ fn a_signed_out_grok_home_has_no_usage_and_no_invented_zero_rows() {
 #[cfg(unix)]
 #[test]
 fn a_locked_usage_file_is_a_read_failure_not_zero_usage() {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let dir = host_session(
@@ -356,12 +417,9 @@ fn a_locked_usage_file_is_a_read_failure_not_zero_usage() {
         FORK,
         &[turn(1, "t-2", AT, &[("grok-4.6", counts(1, 1, 0, 0))])],
     );
-    fs::set_permissions(dir.join("usage.json"), fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(dir.join("usage.json")).is_ok() {
-        return;
-    }
+    let denied = Denied::read(&dir.join("usage.json"));
     let answer = scan(h, &["grok"]);
-    fs::set_permissions(dir.join("usage.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    drop(denied);
     assert_eq!(sums(&answer, "grok"), [1, 1, 0, 0]);
     assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
 }
@@ -690,7 +748,6 @@ fn counters_that_cannot_make_the_vendor_total_read_partial() {
 #[cfg(unix)]
 #[test]
 fn a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let grok = h.join(".grok");
@@ -720,14 +777,10 @@ fn a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
     assert_eq!(sums(&clean, "grok"), [612, 73, 1000, 0], "{:?}", rows(&clean, "grok"));
 
     let usage = parent.join("usage.json");
-    fs::set_permissions(&usage, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&usage).is_ok() {
-        fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
-        return;
-    }
+    let denied = Denied::read(&usage);
     let locked = protocol::scan(&ask(&["grok"], Some(&clean)), h, &env(h));
     let cold = scan(h, &["grok"]);
-    fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
+    drop(denied);
     for answer in [&locked, &cold] {
         assert_eq!(
             sums(answer, "grok")[2],

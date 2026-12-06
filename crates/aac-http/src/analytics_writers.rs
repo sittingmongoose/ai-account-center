@@ -3396,9 +3396,7 @@ mod tests {
         ]);
         let cutoff = at - 31 * DAY;
         let kinds: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
-        let pricing = ResolverPricing::new(home);
         let owned: HashSet<String> = kinds.iter().cloned().collect();
-        let none: HashSet<String> = HashSet::new();
         let mut checkpoint =
             scan_state::Checkpoint::load(engine, "ubuntu").expect("load checkpoint");
         let args = scan_request(&kinds, cutoff, json!({}), false, None, true);
@@ -3429,11 +3427,25 @@ mod tests {
                 },
             ));
         }
+        land_calls(engine, home, "ubuntu", (at, cutoff), checkpoint, calls, &owned).1
+    }
+
+    fn land_calls(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        host: &str,
+        (at, cutoff): (i64, i64),
+        mut checkpoint: scan_state::Checkpoint,
+        calls: Vec<(Vec<String>, Call)>,
+        owned: &HashSet<String>,
+    ) -> (Vec<Value>, Value) {
+        let pricing = ResolverPricing::new(home);
+        let none: HashSet<String> = HashSet::new();
         let mut states = Vec::new();
         let (applied, saved) = apply_calls(
             &mut checkpoint,
             engine,
-            "ubuntu",
+            host,
             (at, cutoff),
             calls,
             &|_| (false, false),
@@ -3449,9 +3461,9 @@ mod tests {
             window_from_ms: cutoff,
             now: at,
             local_complete: &none,
-            scanner_owned: &owned,
+            scanner_owned: owned,
         };
-        let early = Shaped::computer_sources(&states, 0, &owned);
+        let early = Shaped::computer_sources(&states, 0, owned);
         let built = Shaped::build(&frame, &states, early, HashMap::new(), applied.remote);
         let ingestor = Ingestor::default();
         let mut shaped = Shaped::default();
@@ -3459,7 +3471,7 @@ mod tests {
         if let Some((typed, _)) = shaped.finish() {
             ingest_live_reports(engine, &typed).expect("ingest");
         }
-        crate::analytics_route::compose(
+        let activity = crate::analytics_route::compose(
             engine.clone(),
             home,
             None,
@@ -3468,7 +3480,8 @@ mod tests {
             at,
         )
         .expect("native Analytics answer")["activity"]
-            .clone()
+            .clone();
+        (states, activity)
     }
 
     fn grok_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {
@@ -3483,9 +3496,86 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct Denied {
+        path: PathBuf,
+        mode: u32,
+    }
+
+    #[cfg(unix)]
+    impl Denied {
+        fn arrange(path: &Path, mode: u32, still_open: impl Fn() -> bool) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let before = std::fs::metadata(path)
+                .expect("the path to deny")
+                .permissions()
+                .mode()
+                & 0o7777;
+            let guard = Denied {
+                path: path.to_path_buf(),
+                mode: before,
+            };
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .expect("deny the path");
+            assert!(
+                !still_open(),
+                "cannot arrange a denial on {}: this runner reads it anyway; run the tests unprivileged",
+                path.display()
+            );
+            guard
+        }
+
+        fn read(file: &Path) -> Self {
+            Self::arrange(file, 0o000, || std::fs::read(file).is_ok())
+        }
+
+        fn search(folder: &Path, inside: &Path) -> Self {
+            Self::arrange(folder, 0o600, || std::fs::metadata(inside).is_ok())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Denied {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denial_that_cannot_be_arranged_fails_loudly_and_every_denial_is_undone_on_panic() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("fixture root");
+        let file = dir.path().join("usage.json");
+        std::fs::write(&file, "{}").expect("fixture file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640))
+            .expect("fixture mode");
+        let mode = || {
+            std::fs::metadata(&file)
+                .expect("fixture file")
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        let setup = std::panic::catch_unwind(|| Denied::arrange(&file, 0o000, || true));
+        let message = setup
+            .err()
+            .and_then(|panic| panic.downcast_ref::<String>().cloned())
+            .expect("a setup that cannot deny the read fails loudly");
+        assert!(message.contains("cannot arrange a denial"), "{message}");
+        assert_eq!(mode(), 0o640, "the failed setup put the mode back");
+        let failing = std::panic::catch_unwind(|| {
+            let _denied = Denied::arrange(&file, 0o000, || false);
+            assert_eq!(mode(), 0o000);
+            panic!("an assertion fails while the file is denied");
+        });
+        assert!(failing.is_err());
+        assert_eq!(mode(), 0o640, "the panic put the mode back");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_grok_build_turn_stamp_without_a_model_survives_rescans_saves_and_the_partial_hour_rule() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("fixture home");
         let engine = Arc::new(
             aac_store::ops::open_engine(
@@ -3566,13 +3656,7 @@ mod tests {
         assert!(near(cost, 0.015), "clean read: {cost}");
         assert_eq!((events, &names), (3, &models));
 
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
-            .expect("lock the other session");
-        if std::fs::read(&locked).is_ok() {
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600))
-                .expect("unlock");
-            return;
-        }
+        let denied = Denied::read(&locked);
         grok_session(dir.path(), first, vec![stamped(200_000_000)]);
         let (cost, events, names) = read(&grok_scan_pass(&engine, dir.path(), now + 60_000));
         assert!(
@@ -3596,8 +3680,7 @@ mod tests {
         );
         assert_eq!((events, &names), (4, &models));
 
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600))
-            .expect("unlock the other session");
+        drop(denied);
         let (cost, events, names) = read(&grok_scan_pass(&engine, dir.path(), now + 180_000));
         assert!(near(cost, 0.028), "a clean read again: {cost}");
         assert_eq!((events, &names), (4, &models));
@@ -3606,7 +3689,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_grok_build_fork_never_doubles_a_shared_turn_while_its_parent_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("fixture home");
         let engine = Arc::new(
             aac_store::ops::open_engine(
@@ -3657,16 +3739,9 @@ mod tests {
         assert_eq!(totals(&clean), once, "a clean read counts each turn once");
 
         let usage = parent_folder.join("usage.json");
-        std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o000))
-            .expect("lock the parent");
-        if std::fs::read(&usage).is_ok() {
-            std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o600))
-                .expect("unlock");
-            return;
-        }
+        let denied = Denied::read(&usage);
         let locked = pass(now + 60_000);
-        std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o600))
-            .expect("unlock the parent");
+        drop(denied);
         assert_eq!(
             totals(&locked),
             once,
@@ -3745,7 +3820,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_grok_build_session_folder_that_cannot_be_searched_keeps_its_saved_usage() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("fixture home");
         let engine = grok_store(dir.path());
         let now = aac_store::engine::now_ms() as i64 - 60_000;
@@ -3765,14 +3839,9 @@ mod tests {
             grok_source(&clean)
         );
 
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o600)).expect("lock");
-        if std::fs::metadata(folder.join("usage.json")).is_ok() {
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))
-                .expect("unlock");
-            return;
-        }
+        let denied = Denied::search(&folder, &folder.join("usage.json"));
         let locked = grok_scan_pass(&engine, dir.path(), now + 60_000);
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("unlock");
+        drop(denied);
         assert_eq!(
             grok_input(&locked),
             100,
@@ -3797,7 +3866,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_grok_build_fork_mark_that_cannot_be_read_never_counts_a_copied_turn_twice() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("fixture home");
         let engine = grok_store(dir.path());
         let now = aac_store::engine::now_ms() as i64 - 60_000;
@@ -3813,16 +3881,11 @@ mod tests {
         std::fs::write(&mark, parent).expect("fork mark");
         assert_eq!(grok_input(&grok_scan_pass(&engine, dir.path(), now)), 140);
 
-        std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o000)).expect("lock");
-        if std::fs::read(&mark).is_ok() {
-            std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o600))
-                .expect("unlock");
-            return;
-        }
+        let denied = Denied::read(&mark);
         let locked = grok_scan_pass(&engine, dir.path(), now + 60_000);
         let cold_dir = tempfile::tempdir().expect("cold store");
         let cold = grok_scan_pass(&grok_store(cold_dir.path()), dir.path(), now + 60_000);
-        std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o600)).expect("unlock");
+        drop(denied);
         assert_eq!(grok_input(&locked), 140, "the copied turn keeps one owner");
         assert_ne!(grok_source(&locked)["state"], "ok");
         assert!(
@@ -5223,23 +5286,10 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         ignore = "Linux-hosted dashboard fixture so the aliased Mac host stays remote"
     )]
     fn an_older_agent_that_refuses_a_newer_kind_still_scans_the_shared_kinds() {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
         let dir = tempfile::tempdir().expect("fixture root");
         let root = dir.path().canonicalize().expect("canonical fixture root");
-        let run = root.join("run");
-        fs::create_dir(&run).expect("private run dir");
-        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("private run mode");
-        let package = root.join("package");
-        fs::create_dir_all(package.join("web-dashboard/public")).expect("package tables");
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        fs::copy(
-            repo.join("web-dashboard/public/computers.json"),
-            package.join("web-dashboard/public/computers.json"),
-        )
-        .expect("copy computers.json");
         let real = std::env::var_os("AAC_TEST_SCAN_AGENT").map(PathBuf::from);
         let version = match &real {
             Some(agent) => {
@@ -5299,10 +5349,59 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         );
+        run_agent_fixture_child(
+            &root,
+            &script,
+            &version,
+            "analytics_writers::tests::an_older_agent_refusing_a_newer_kind_child",
+            &[(
+                "AAC_TEST_SCAN_AGENT_KNOWS",
+                std::env::var("AAC_TEST_SCAN_AGENT_KNOWS").unwrap_or_default(),
+            )],
+        );
+    }
+
+    #[cfg(unix)]
+    struct FixtureChild(std::process::Child);
+
+    #[cfg(unix)]
+    impl Drop for FixtureChild {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_agent_fixture_child(
+        root: &Path,
+        script: &str,
+        version: &str,
+        test: &str,
+        extra_env: &[(&str, String)],
+    ) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let run = root.join("run");
+        fs::create_dir(&run).expect("private run dir");
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("private run mode");
+        let package = root.join("package");
+        fs::create_dir_all(package.join("web-dashboard/public")).expect("package tables");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::copy(
+            repo.join("web-dashboard/public/computers.json"),
+            package.join("web-dashboard/public/computers.json"),
+        )
+        .expect("copy computers.json");
         let worker = root.join("worker");
         let ssh = root.join("ssh");
         for path in [&worker, &ssh] {
-            aac_test_support::write_executable(path, &script, 0o700).expect("write fixture script");
+            aac_test_support::write_executable(path, script, 0o700).expect("write fixture script");
         }
         let sha = aac_core::sha256_hex(script.as_bytes());
         let catalog = json!({"artifacts": [
@@ -5325,34 +5424,48 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         )
         .expect("write config.yaml");
         let path_env = std::env::join_paths([
-            root.clone(),
+            root.to_path_buf(),
             PathBuf::from("/usr/bin"),
             PathBuf::from("/bin"),
         ])
         .expect("PATH");
-        let test = "analytics_writers::tests::an_older_agent_refusing_a_newer_kind_child";
-        let child = Command::new(std::env::current_exe().expect("test binary"))
+        let stdout_path = root.join("child-stdout");
+        let stderr_path = root.join("child-stderr");
+        let mut command = Command::new(std::env::current_exe().expect("test binary"));
+        command
             .args(["--exact", test, "--nocapture", "--ignored"])
             .env_clear()
             .env("PATH", path_env)
-            .env("HOME", &root)
-            .env("CCS_HOME", &root)
+            .env("HOME", root)
+            .env("CCS_HOME", root)
             .env("AAC_AGENT_PACKAGE_ROOT", &package)
             .env("AAC_AGENT_IDENTITY_FILE", root.join("id_key"))
             .env("AAC_AGENT_KNOWN_HOSTS_FILE", root.join("known_hosts"))
             .env("AAC_AGENT_CATALOG", root.join("catalog.json"))
-            .env("AAC_TEST_LEGACY_SCAN_ROOT", &root)
-            .env(
-                "AAC_TEST_SCAN_AGENT_KNOWS",
-                std::env::var("AAC_TEST_SCAN_AGENT_KNOWS").unwrap_or_default(),
-            )
-            .output()
-            .expect("run older agent child");
-        let stdout = String::from_utf8_lossy(&child.stdout);
-        let stderr = String::from_utf8_lossy(&child.stderr);
+            .env("AAC_TEST_LEGACY_SCAN_ROOT", root)
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&stdout_path).expect("child stdout file"))
+            .stderr(fs::File::create(&stderr_path).expect("child stderr file"));
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let mut child = FixtureChild(command.spawn().expect("run the fixture child"));
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let status = loop {
+            if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the fixture child {test} ran past 180 seconds"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let stdout = fs::read_to_string(&stdout_path).unwrap_or_default();
+        let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
         assert!(
-            child.status.success() && stdout.contains(&format!("test {test} ... ok")),
-            "older agent child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            status.success() && stdout.contains(&format!("test {test} ... ok")),
+            "fixture child {test} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
 
@@ -5428,6 +5541,205 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 };
                 expected.sort_unstable();
                 assert_eq!(answered, expected, "{label} {request}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "Linux-hosted dashboard fixture so the aliased Mac host stays remote"
+    )]
+    fn a_release_76_agent_is_asked_for_grok_build_once_and_still_lands_the_shared_usage() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path().canonicalize().expect("canonical fixture root");
+        let older: Vec<&str> = aac_providers::scanner_kinds()
+            .filter(|kind| !aac_providers::LATER_SCANNER_KINDS.contains(kind))
+            .collect();
+        let now = aac_store::engine::now_ms() as i64;
+        let hour = chrono::DateTime::from_timestamp_millis(now - 2 * 3_600_000)
+            .expect("fixture hour")
+            .format("%Y-%m-%d %H:00")
+            .to_string();
+        let script = format!(
+            r#"#!/usr/bin/python3
+import json, re, shlex, sys
+from pathlib import Path
+KNOWN = {known}
+LOG = {log:?}
+if Path(sys.argv[0]).name == "ssh":
+    if "-G" in sys.argv[1:]:
+        sys.exit(0)
+    stage = re.search(r"case '(probe|run)'", shlex.split(sys.argv[-1])[-1]).group(1)
+    target = "aarch64-apple-darwin"
+else:
+    stage = "probe" if sys.argv[1:] == ["--version"] else "run"
+    target = "x86_64-unknown-linux-gnu"
+if stage == "probe":
+    print(json.dumps({{"name": "aac-agent", "version": "0.1.0", "protocol": 1, "target": target}}))
+    sys.exit(0)
+req = json.loads(sys.stdin.buffer.readline())
+args = req["args"]
+kinds = args["kinds"]
+with open(LOG, "a") as log:
+    log.write(json.dumps({{"kinds": kinds, "messages": bool(args.get("messages"))}}) + "\n")
+if any(kind not in KNOWN for kind in kinds):
+    failure = {{"cause": "refused", "reason": None, "detail": "invalid scan request", "retry": {{"kind": "never"}}, "at": None}}
+    print(json.dumps({{"type": "failure", "protocol": 1, "id": req["id"], "failure": failure}}, separators=(",", ":")), flush=True)
+    sys.exit(1)
+codex = "codex" in kinds
+answer = {{
+    "version": 2, "truncated": False, "discoveryTruncated": False,
+    "kinds": {{kind: {{"state": "ok", "fingerprints": {{"f1": {{"size": 64, "mtimeMs": {now}}}}} if kind == "codex" else {{}}}} for kind in kinds}},
+    "rows": [{{"k": "codex", "f": "f1", "m": "gpt-6", "h": {hour:?}, "i": 17, "o": 0, "cr": 0, "cw": 0, "c": 0.03125, "n": 1}}] if codex else [],
+    "srows": [], "discovery": {{"kinds": {{}}}},
+    "reader": {{"name": "aac-usage-scan"}}, "sessions": {{}},
+}}
+print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": answer}}, separators=(",", ":")), flush=True)
+"#,
+            known = json!(older),
+            log = root.join("requests.jsonl").to_string_lossy(),
+        );
+        run_agent_fixture_child(
+            &root,
+            &script,
+            "0.1.0",
+            "analytics_writers::tests::a_release_76_agent_refusing_grok_build_child",
+            &[("AAC_TEST_FIXTURE_NOW", now.to_string())],
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "driven by a_release_76_agent_is_asked_for_grok_build_once_and_still_lands_the_shared_usage"]
+    async fn a_release_76_agent_refusing_grok_build_child() {
+        let root = PathBuf::from(
+            std::env::var_os("AAC_TEST_LEGACY_SCAN_ROOT").expect("AAC_TEST_LEGACY_SCAN_ROOT"),
+        );
+        let now: i64 = std::env::var("AAC_TEST_FIXTURE_NOW")
+            .expect("AAC_TEST_FIXTURE_NOW")
+            .parse()
+            .expect("fixture clock");
+        let agents = Arc::new(crate::agent_transport::Agents::new(root.clone()));
+        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
+            .as_str()
+            .expect("mac ssh alias")
+            .to_owned();
+        let remote = crate::agent_transport::UsageHost {
+            id: "mac".into(),
+            platform: "mac",
+            alias: Some(mac_alias),
+            agent_available: true,
+            fixed_ssh_available: false,
+        };
+        let local = crate::agent_transport::UsageHost {
+            id: "ubuntu".into(),
+            platform: "ubuntu",
+            alias: None,
+            agent_available: true,
+            fixed_ssh_available: false,
+        };
+        let log = root.join("requests.jsonl");
+        let sent = || -> Vec<Value> {
+            let lines = std::fs::read_to_string(&log).unwrap_or_default();
+            std::fs::remove_file(&log).ok();
+            lines
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("logged request"))
+                .collect()
+        };
+        let carries = |request: &Value, kind: &str| {
+            request["kinds"]
+                .as_array()
+                .expect("logged kinds")
+                .iter()
+                .any(|asked| asked == kind)
+        };
+        let cutoff = now - 31 * DAY;
+        for (label, host) in [("remote", &remote), ("local", &local)] {
+            for batch in [vec!["codex", "grok"], vec!["grok"]] {
+                let batch: Vec<String> = batch.into_iter().map(str::to_owned).collect();
+                let args = serde_json::value::to_raw_value(&scan_request(
+                    &batch,
+                    cutoff,
+                    json!({}),
+                    false,
+                    None,
+                    true,
+                ))
+                .expect("raw args");
+                let answer = scan_live_host(
+                    &agents,
+                    host,
+                    Arc::new(crate::agent_transport::ArgsText::new(args)),
+                    label,
+                )
+                .await;
+                let requests = sent();
+                let case = format!("{label} {batch:?}");
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|request| carries(request, "grok"))
+                        .count(),
+                    1,
+                    "{case}: exactly one request carries Grok Build: {requests:?}"
+                );
+                assert!(
+                    requests.iter().all(|request| request["kinds"]
+                        .as_array()
+                        .is_some_and(|kinds| !kinds.is_empty())),
+                    "{case}: no empty request: {requests:?}"
+                );
+                let store = tempfile::tempdir_in(&root).expect("store root");
+                let engine = Arc::new(
+                    aac_store::ops::open_engine(
+                        store.path().join("store").to_str().expect("store path"),
+                        None,
+                        None,
+                    )
+                    .expect("open store"),
+                );
+                let checkpoint =
+                    scan_state::Checkpoint::load(&engine, &host.id).expect("load checkpoint");
+                let owned: HashSet<String> = batch.iter().cloned().collect();
+                let (states, activity) = land_calls(
+                    &engine,
+                    &root,
+                    &host.id,
+                    (now, cutoff),
+                    checkpoint,
+                    vec![(
+                        batch.clone(),
+                        Call::Answered {
+                            packed: HashSet::new(),
+                            answer,
+                        },
+                    )],
+                    &owned,
+                );
+                let grok = states
+                    .iter()
+                    .find(|source| source["tool"] == "grok")
+                    .unwrap_or_else(|| panic!("{case}: grok state in {states:?}"));
+                assert_eq!(grok["state"], "unreadable", "{case}: {grok}");
+                assert_eq!(grok["cause"], "scanner_refused", "{case}: {grok}");
+                if batch.len() == 1 {
+                    assert_eq!(requests.len(), 1, "{case}: {requests:?}");
+                    assert_eq!(states.len(), 1, "{case}: {states:?}");
+                    continue;
+                }
+                assert_eq!(requests.len(), 2, "{case}: {requests:?}");
+                assert_eq!(requests[1]["kinds"], json!(["codex"]), "{case}");
+                assert_eq!(requests[1]["messages"], true, "{case}");
+                let codex = activity["providers"]
+                    .as_array()
+                    .expect("providers")
+                    .iter()
+                    .find(|row| row["provider"] == "codex")
+                    .unwrap_or_else(|| panic!("{case}: codex usage landed: {activity}"));
+                assert_eq!(codex["totals"]["inputTokens"], 17, "{case}: {codex}");
             }
         }
     }

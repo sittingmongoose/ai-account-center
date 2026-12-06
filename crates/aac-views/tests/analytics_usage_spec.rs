@@ -839,6 +839,10 @@ fn a_grok_build_source_an_older_scanner_refused_shows_its_state_with_no_sentence
                     "lastScanAt": null, "rowCount": 3},
                 {"host": "mac", "tool": "grok", "state": "cached", "detail": null,
                     "lastScanAt": "2026-12-03T12:16:56.535Z", "rowCount": 5},
+                {"host": "windows", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
+                    "detail": null, "lastScanAt": "2026-12-03T12:16:56.535Z", "rowCount": 2},
+                {"host": "nas1", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
+                    "detail": null, "lastScanAt": null, "rowCount": 0},
             ],
             "discovery": {"hosts": {}, "sources": []},
         }
@@ -851,13 +855,36 @@ fn a_grok_build_source_an_older_scanner_refused_shows_its_state_with_no_sentence
         .iter()
         .find(|row| row["tool"] == "Grok Build")
         .expect("Grok Build row");
-    for cell in grok["cells"].as_array().expect("cells") {
-        let tip = cell["tip"].as_str().expect("tip");
-        assert!(
-            !tip.contains("scanner") && !tip.contains("does not read"),
-            "{tip}"
-        );
-    }
+    let cell = |id: &str| {
+        grok["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .find(|cell| cell["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("the {id} cell: {grok}"))
+    };
+    assert_eq!(
+        cell("ubuntu"),
+        serde_json::json!({"id": "ubuntu", "text": "Read, partial", "tone": "cached", "tip": ""}),
+        "a refusal with saved rows and no full read shows its state and no detail"
+    );
+    assert_eq!(
+        cell("windows"),
+        serde_json::json!({"id": "windows", "text": "Read, partial", "tone": "cached",
+            "tip": "Last full read Dec 3, 7:16 AM"}),
+        "a refusal with a full read shows only its time"
+    );
+    assert_eq!(
+        cell("nas1"),
+        serde_json::json!({"id": "nas1", "text": "Can't read", "tone": "unavailable", "tip": ""}),
+        "a refusal with nothing saved shows its state and no detail"
+    );
+    assert_eq!(
+        cell("mac"),
+        serde_json::json!({"id": "mac", "text": "Cached, just now", "tone": "cached",
+            "tip": "Usage from readable logs is included. Last full read Dec 3, 7:16 AM."}),
+    );
     let recorded: Value = serde_json::from_str(
         &std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))

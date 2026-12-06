@@ -52,7 +52,9 @@ function withSwitchedComputer(view) {
 function withRefusedGrok(view) {
 	const sources = view.activity.sources.filter((row) => row.tool !== 'grok');
 	sources.push({ tool: 'grok', host: 'ubuntu', state: 'unreadable', cause: 'scanner_refused', detail: "this computer's usage scanner does not read this tool yet", lastScanAt: null, rowCount: 3 });
-	sources.push({ tool: 'grok', host: 'mac', state: 'cached', detail: null, lastScanAt: new Date(Date.now() - 40 * 60_000).toISOString(), rowCount: 5 });
+	const read = new Date(Date.now() - 40 * 60_000).toISOString();
+	sources.push({ tool: 'grok', host: 'mac', state: 'cached', detail: null, lastScanAt: read, rowCount: 5 });
+	sources.push({ tool: 'grok', host: 'windows', state: 'unreadable', cause: 'scanner_refused', detail: null, lastScanAt: read, rowCount: 2 });
 	view.activity.sources = sources;
 	return view;
 }
@@ -123,11 +125,20 @@ export const tests = {
 			return out;
 		});
 		await t.check('the Grok Build row has its cells', cells.length >= 2, JSON.stringify(cells));
-		const refused = cells.find((cell) => cell.host === 'ubuntu');
+		const byHost = (host) => cells.find((cell) => cell.host.toLowerCase() === host);
+		const refused = byHost('ubuntu');
+		const timed = byHost('windows');
+		const mac = byHost('mac');
 		await t.check('the refused cell keeps its state', !!refused && /Read, partial/.test(refused.text), JSON.stringify(refused));
+		await t.check('the refused cell with a full read keeps its state', !!timed && /Read, partial/.test(timed.text), JSON.stringify(timed));
+		const lastRead = (mac?.tip.match(/Last full read [^.]+(?=\.$)/) || [''])[0];
+		await t.check('the cached cell names its last full read', lastRead.length > 'Last full read '.length, mac?.tip || '');
+		const allowed = { ubuntu: '', windows: lastRead };
 		const words = /scanner|does not read|not counted|could not be read/i;
 		for (const [index, cell] of cells.entries()) {
-			await t.check(`${cell.host}: no sentence on hover`, !words.test(cell.tip), cell.tip);
+			const host = cell.host.toLowerCase();
+			if (host in allowed) await t.equal(`${cell.host}: the exact hover text`, cell.tip, allowed[host]);
+			else await t.check(`${cell.host}: no sentence on hover`, !words.test(cell.tip), cell.tip);
 			await t.page.evaluate((at) => {
 				const tool = [...document.querySelectorAll('.inc-tool')].find((el) => el.textContent.trim() === 'Grok Build');
 				let el = tool?.nextElementSibling;
@@ -135,8 +146,9 @@ export const tests = {
 				el?.click();
 			}, index);
 			await t.until(`${cell.host}: the pressed cell's detail is shown`, (tip) => document.querySelector('.inc-detail')?.textContent.trim() === tip, cell.tip, { timeout: 5000 });
-			const detail = await t.page.evaluate(() => document.querySelector('.inc-detail')?.textContent.trim() || '');
-			await t.check(`${cell.host}: no sentence on press`, !words.test(detail), detail);
+			const detail = await t.page.evaluate(() => document.querySelector('.inc-detail')?.textContent.trim() ?? null);
+			if (host in allowed) await t.equal(`${cell.host}: the exact press text`, detail, allowed[host]);
+			else await t.check(`${cell.host}: no sentence on press`, !words.test(detail), detail);
 		}
 	},
 
