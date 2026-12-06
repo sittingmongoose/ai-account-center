@@ -1987,20 +1987,24 @@ async fn failed_cancel_checkpoint_returns_only_the_published_job() {
     job.results
         .push(rows::blank(ubuntu, "zcode", "current", "current"));
     let cancel = CancellationToken::new();
-    *service.active.lock().await = Some(Active {
+    *service.active.try_lock().expect("install fixture job") = Some(Active {
         published,
         job,
         lease,
         cancel: cancel.clone(),
     });
 
-    let saved = service.status().await.body["job"].clone();
-    let reply = service.cancel().await;
-    assert_eq!(reply.status, 202);
-    assert_eq!(reply.body["cancelling"], true);
-    assert!(cancel.is_cancelled());
-    assert_eq!(reply.body["job"], saved);
-    assert_eq!(service.status().await.body["job"], saved);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let saved = service.status().await.body["job"].clone();
+        let reply = service.cancel().await;
+        assert_eq!(reply.status, 202);
+        assert_eq!(reply.body["cancelling"], true);
+        assert!(cancel.is_cancelled());
+        assert_eq!(reply.body["job"], saved);
+        assert_eq!(service.status().await.body["job"], saved);
+    })
+    .await
+    .expect("cancellation and status must finish within five seconds");
 }
 
 #[test]
