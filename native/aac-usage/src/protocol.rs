@@ -2037,6 +2037,18 @@ impl ScanAnswer {
         }
         if self.messages_wanted && !self.messages.is_empty() {
             drop(full);
+            if self.kinds.len() == 1
+                && self.kinds[0].0 == read::grok::KIND
+                && self.rows.is_empty()
+                && self.srows.is_empty()
+            {
+                self.truncated = true;
+                self.withhold_discovery();
+                let messages = encode(&self);
+                if messages.len() <= cap {
+                    return messages;
+                }
+            }
             let collector_messages_cut = self.messages_cut;
             self.messages.sort_by(|a, b| {
                 (&a.kind, &a.filekey, &a.devin_cursor, a.offset, a.zcode_rowid).cmp(&(
