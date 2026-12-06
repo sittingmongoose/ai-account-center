@@ -1809,14 +1809,16 @@ impl ScanAnswer {
         let active = self.active_file_keys();
         let mut moved = false;
         for (kind, data) in &mut self.kinds {
-            if kind.as_str() != "codex" || !data.settled_packed || data.cursor_snapshot.is_some() {
-                continue;
-            }
-            let Some(saved_prior) = data.saved_prior.take() else {
-                continue;
+            let prior_same = match kind.as_str() {
+                read::grok::KIND => std::borrow::Cow::Borrowed(&data.prior_quiet),
+                "codex" if data.settled_packed && data.cursor_snapshot.is_none() => {
+                    let Some(saved_prior) = data.saved_prior.take() else {
+                        continue;
+                    };
+                    std::borrow::Cow::Owned(same_saved_prints(&saved_prior, &data.fingerprints.fresh))
+                }
+                _ => continue,
             };
-            let prior_same = same_saved_prints(&saved_prior, &data.fingerprints.fresh);
-            drop(saved_prior);
             if prior_same.is_empty() {
                 continue;
             }
