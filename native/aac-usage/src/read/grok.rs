@@ -1545,6 +1545,34 @@ mod tests {
     }
 
     #[test]
+    fn review_fix1_a_legacy_plain_failure_does_not_freeze_a_readable_orphan_and_its_donor() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        let donor = session(home.path(), "donor", &[("copy", at, 100)]);
+        let dangling = session(home.path(), "dangling", &[("copy", at, 100), ("own", at, 7)]);
+        let separate = session(home.path(), "separate", &[("unavailable", at, 10)]);
+        std::fs::write(dangling.parent().unwrap().join(FORK_MARK), "gone-fork-root").unwrap();
+        let prints = Map::from_iter(
+            [&donor, &dangling, &separate]
+                .into_iter()
+                .map(|path| (filekey(path), util::fingerprint(path).unwrap().to_json())),
+        );
+        std::fs::write(&separate, "{").unwrap();
+        session(home.path(), "donor", &[("copy", at, 100), ("append", at, 50)]);
+        let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+        let mut collector = Collector::new(0, 60.0, prior);
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert_eq!(
+            input(&collector),
+            157,
+            "both readable groups must migrate without counting their copy twice"
+        );
+        assert!(collector.fresh[KIND].contains_key(&filekey(&donor)));
+        assert!(collector.grok_replaced_files.contains(&filekey(&dangling)));
+        assert!(collector.usage_partial.contains(KIND));
+    }
+
+    #[test]
     fn review_neon_h3_settling_a_revision_rechecks_once_without_resending_rows() {
         let home = tempfile::tempdir().unwrap();
         let at = now() - 3_600_000;
