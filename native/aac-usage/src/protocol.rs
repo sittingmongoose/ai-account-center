@@ -1174,6 +1174,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
         && prior.grok_recheck() == print.grok_recheck
+        && prior.grok_messages_left() == print.grok_messages_left
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
 }
 
@@ -1897,7 +1898,11 @@ impl ScanAnswer {
                             continue;
                         }
                     }
-                    if let Some(one) = self.message_only_page(&self.messages[0])
+                    let grok_rows_waiting = self.messages[0].kind == read::grok::KIND
+                        && (self.rows.iter().any(|row| row.kind == read::grok::KIND)
+                            || self.srows.iter().any(|row| row.kind == read::grok::KIND));
+                    if !grok_rows_waiting
+                        && let Some(one) = self.message_only_page(&self.messages[0])
                         && one.len() <= cap
                     {
                         return one;
@@ -2294,6 +2299,11 @@ impl ScanAnswer {
                 let item_len = json_size(&RowWire(row)) + usize::from(!kept_rows.is_empty());
                 if used + item_len > cap {
                     rows_done = false;
+                    let cut = row_aggregate_key(row);
+                    while kept_rows.last().is_some_and(|kept| row_aggregate_key(kept) == cut) {
+                        kept_rows.pop();
+                    }
+                    last_key = kept_rows.last().map(row_aggregate_key);
                     break;
                 }
                 used += item_len;
@@ -2311,6 +2321,16 @@ impl ScanAnswer {
                             json_size(&srow.session) + 1 + json_size(sess_val) + usize::from(!kept_sessions.is_empty());
                     }
                     if used + item_len > cap {
+                        let cut = srow_aggregate_key(srow);
+                        while kept_srows.last().is_some_and(|kept| srow_aggregate_key(kept) == cut) {
+                            kept_srows.pop();
+                        }
+                        let named: HashSet<&str> = kept_srows.iter().map(|kept| kept.session.as_str()).collect();
+                        kept_sessions.retain(|session, _| named.contains(session.as_str()));
+                        last_key = kept_srows
+                            .last()
+                            .map(srow_aggregate_key)
+                            .or_else(|| kept_rows.last().map(row_aggregate_key));
                         break;
                     }
                     used += item_len;
@@ -2394,7 +2414,23 @@ impl ScanAnswer {
             page = encode(&self);
         }
         while page.len() > cap {
-            if self.rows.len() + self.srows.len() <= 1 || (self.srows.pop().is_none() && self.rows.pop().is_none()) {
+            if self.rows.len() + self.srows.len() <= 1 {
+                return self.capped_pending_page(cap, current);
+            }
+            let cut = match self.srows.pop() {
+                Some(srow) => srow_aggregate_key(&srow),
+                None => match self.rows.pop() {
+                    Some(row) => row_aggregate_key(&row),
+                    None => return self.capped_pending_page(cap, current),
+                },
+            };
+            while self.srows.last().is_some_and(|kept| srow_aggregate_key(kept) == cut) {
+                self.srows.pop();
+            }
+            while self.srows.is_empty() && self.rows.last().is_some_and(|kept| row_aggregate_key(kept) == cut) {
+                self.rows.pop();
+            }
+            if self.rows.is_empty() && self.srows.is_empty() {
                 return self.capped_pending_page(cap, current);
             }
             self.retain_referenced_sessions();

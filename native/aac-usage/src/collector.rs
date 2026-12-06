@@ -242,6 +242,7 @@ fn saved_codex_print_without_change_stamp(value: &Value) -> Option<Print> {
     print.msg_copies = boolean("msgCopies");
     print.msg_future_after = map.get("msgFutureAfter").and_then(Value::as_i64);
     print.grok_recheck = map.get("grokRecheck") == Some(&Value::Bool(true));
+    print.grok_messages_left = map.get("grokMessagesLeft") == Some(&Value::Bool(true));
     print.zcode_msg_rowid = map.get("zcodeMsgRowid").and_then(Value::as_i64);
     print.unreadable_records = map.get("unreadableRecords").and_then(Value::as_u64);
     print.oldest_unreadable_ms = map.get("oldestUnreadableMs").and_then(Value::as_i64);
@@ -831,6 +832,7 @@ impl Collector {
                 current.msg_through = prior.msg_through();
                 current.msg_head = prior.msg_head().map(|head| head.to_hex_string());
                 current.grok_recheck = prior.grok_recheck();
+                current.grok_messages_left = prior.grok_messages_left();
             }
         } else if let Some(prior) = prior
             && let Some(through) = prior.msg_through()
@@ -858,7 +860,7 @@ impl Collector {
         if recheck_omp_skipped {
             self.omp_skipped_rechecks.insert(key.clone());
         }
-        let recheck_grok = current.grok_recheck;
+        let recheck_grok = current.grok_recheck || (current.grok_messages_left && self.messages_wanted);
         self.pending
             .entry(kind.to_string())
             .or_default()

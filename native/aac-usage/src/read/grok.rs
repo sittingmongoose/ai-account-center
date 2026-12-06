@@ -319,6 +319,10 @@ fn reports_tokens(turn: &Map<String, Value>) -> bool {
         .any(|field| !matches!(count(turn, field), Some(None | Some(0))))
 }
 
+fn charge_withheld(map: &Map<String, Value>, flagged: bool, tokens: &Tokens) -> bool {
+    flagged && ticks(map).is_some_and(|ticks| ticks > 0.0) && tokens.iter().all(|count| *count == 0)
+}
+
 fn charged(turn: &Map<String, Value>) -> bool {
     let positive = |map: &Map<String, Value>| ticks(map).is_some_and(|ticks| ticks > 0.0);
     positive(turn)
@@ -346,7 +350,7 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
                     .into_iter()
                     .collect(),
                 partial: partial || !reconciled,
-                unmeasured: reports_tokens(turn),
+                unmeasured: reports_tokens(turn) || charge_withheld(turn, turn_flagged, &tokens),
             });
         }
         let model = util::clean_model(turn.get("primaryModelId"))?;
@@ -362,6 +366,7 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
         });
     };
     let mut any_flagged = turn_flagged;
+    let mut withheld = false;
     let mut stamped_total = 0.0;
     let mut parts = Vec::with_capacity(models.len());
     let mut open = Vec::new();
@@ -372,6 +377,7 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
         partial |= !reconciled || is_true(usage, "usageIsIncomplete");
         let model_flagged = flagged(usage);
         any_flagged |= model_flagged;
+        withheld |= charge_withheld(usage, model_flagged || turn_flagged, &tokens);
         match ticks(usage) {
             Some(cost) if !model_flagged && !turn_flagged => {
                 stamped_total += cost;
@@ -395,6 +401,7 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
         .iter()
         .chain(&open)
         .any(|part| part.tokens.iter().any(|count| *count > 0));
+    withheld |= !measured && charge_withheld(turn, any_flagged, &[0; 4]);
     let rest = ticks(turn)
         .filter(|_| !any_flagged)
         .map(|total| total - stamped_total)
@@ -405,7 +412,9 @@ fn usage_of(turn: &Map<String, Value>) -> Option<Usage> {
     Some(Usage {
         parts,
         partial,
-        unmeasured: !measured && reports_tokens(turn),
+        unmeasured: withheld
+            || (!measured
+                && (reports_tokens(turn) || models.values().filter_map(Value::as_object).any(reports_tokens))),
     })
 }
 
@@ -498,6 +507,7 @@ struct Root {
     hops: usize,
     folder: PathBuf,
     id: String,
+    gone: bool,
 }
 
 fn by_name(sessions: &[Session]) -> HashMap<(Option<&Path>, &str), usize> {
@@ -523,6 +533,7 @@ fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>
                 hops,
                 folder,
                 id: session.id.clone(),
+                gone: false,
             });
         };
         hops += 1;
@@ -533,6 +544,7 @@ fn root_of(sessions: &[Session], by_name: &HashMap<(Option<&Path>, &str), usize>
                     hops,
                     folder,
                     id: parent.to_owned(),
+                    gone: true,
                 });
             }
         }
@@ -553,12 +565,20 @@ fn unmark_fork_cycles(sessions: &mut [Session]) {
 
 struct Group {
     usage: PathBuf,
+    folder: PathBuf,
+    orphan: bool,
     members: Vec<usize>,
+}
+
+struct Rooted {
+    folder: PathBuf,
+    orphan: bool,
+    members: Vec<(usize, String, PathBuf, usize)>,
 }
 
 fn groups(sessions: &[Session]) -> Vec<Group> {
     let by_name = by_name(sessions);
-    let mut found: BTreeMap<PathBuf, Vec<(usize, String, PathBuf, usize)>> = BTreeMap::new();
+    let mut found: BTreeMap<PathBuf, Rooted> = BTreeMap::new();
     for (index, session) in sessions.iter().enumerate() {
         if !session.mark_known {
             continue;
@@ -568,16 +588,23 @@ fn groups(sessions: &[Session]) -> Vec<Group> {
         };
         found
             .entry(root.folder.join(&root.id).join("usage.json"))
-            .or_default()
+            .or_insert_with(|| Rooted {
+                folder: root.folder.clone(),
+                orphan: root.gone,
+                members: Vec::new(),
+            })
+            .members
             .push((root.hops, session.id.clone(), session.usage.clone(), index));
     }
     found
         .into_iter()
-        .map(|(usage, mut members)| {
-            members.sort();
+        .map(|(usage, mut rooted)| {
+            rooted.members.sort();
             Group {
                 usage,
-                members: members.into_iter().map(|member| member.3).collect(),
+                folder: rooted.folder,
+                orphan: rooted.orphan,
+                members: rooted.members.into_iter().map(|member| member.3).collect(),
             }
         })
         .collect()
@@ -612,8 +639,8 @@ struct Out<'a> {
     member: usize,
 }
 
-fn outputs<'a>(members: &[Member<'a>], min_ms: i64, now_ms: i64) -> (Vec<Out<'a>>, bool) {
-    let mut seen: HashSet<&str> = HashSet::new();
+fn outputs<'a>(members: &[Member<'a>], owned: &HashSet<&str>, min_ms: i64, now_ms: i64) -> (Vec<Out<'a>>, bool) {
+    let mut seen: HashSet<&str> = owned.clone();
     let mut out = Vec::new();
     let mut ahead = false;
     for (member, owner) in members.iter().enumerate() {
@@ -849,7 +876,7 @@ fn send_page(collector: &mut Collector, filekey: &str, page: &[Paged]) -> bool {
 fn send_messages(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out], same: bool) -> bool {
     let rechecked = collector
         .prior_print(KIND, filekey)
-        .is_some_and(crate::prior::PriorPrint::grok_recheck);
+        .is_some_and(|prior| prior.grok_recheck() || prior.grok_messages_left());
     let prior = collector
         .prior_print(KIND, filekey)
         .and_then(|prior| Some((prior.msg_through()?, prior.msg_head().map(|head| head.to_hex_string()))));
@@ -957,8 +984,8 @@ fn send_rows(collector: &mut Collector, filekey: &str, members: &[Member], out: 
     kept
 }
 
-fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members: &[Member]) {
-    let (out, ahead) = outputs(members, collector.min_date_ms, collector.now_ms);
+fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members: &[Member], owned: &HashSet<&str>) {
+    let (out, ahead) = outputs(members, owned, collector.min_date_ms, collector.now_ms);
     let Some(print) = collector.pending.get(KIND).and_then(|prints| prints.get(&filekey)) else {
         pass.doubt();
         return;
@@ -970,7 +997,7 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         .and_then(|prior| {
             let from = prior.read_through()?;
             let cursor: AggregateCursor = serde_json::from_value(prior.read_state_json()).ok()?;
-            (cursor.aggregate_page && cursor.by_reader).then_some((from, cursor.after))
+            cursor.aggregate_page.then_some((from, cursor.after))
         });
     let unchanged = same
         && prior.is_some_and(|prior| {
@@ -1003,7 +1030,10 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
     if collector.messages_wanted && !settled {
         pass.doubt();
     }
-    collector.set_pending(KIND, &filekey, |print| print.grok_recheck = unread || ahead || !settled);
+    collector.set_pending(KIND, &filekey, |print| {
+        print.grok_recheck = unread || ahead;
+        print.grok_messages_left = !settled;
+    });
     if !unchanged {
         let kept = if paged {
             send_page(collector, &filekey, page)
@@ -1094,9 +1124,24 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
     let loose_present = sessions.iter().any(|session| !session.mark_known);
     let mut wanted = vec![false; sessions.len()];
     let mut settled: Vec<String> = Vec::new();
-    let mut work: Vec<(Group, String)> = Vec::new();
-    for group in groups(&sessions) {
+    let mut work: Vec<(&Group, String)> = Vec::new();
+    let found = groups(&sessions);
+    let orphaned: HashSet<&Path> = found
+        .iter()
+        .filter(|group| group.orphan)
+        .map(|group| group.folder.as_path())
+        .collect();
+    for group in &found {
         let filekey = util::filekey(KIND, &group.usage);
+        if orphaned.contains(group.folder.as_path()) {
+            for index in &group.members {
+                wanted[*index] = true;
+            }
+        }
+        if group.orphan {
+            work.push((group, filekey));
+            continue;
+        }
         let first = &sessions[group.members[0]];
         let skip = match group_deps(collector, &sessions, &group.members) {
             Some(deps) if first.listed => {
@@ -1158,12 +1203,61 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
     for filekey in &settled {
         collector.confirm_file(KIND, filekey);
     }
+    let mut claimed: HashMap<&Path, (HashSet<&str>, bool)> = HashMap::new();
+    for group in found.iter().filter(|group| !group.orphan) {
+        if !orphaned.contains(group.folder.as_path()) {
+            continue;
+        }
+        let (owned, blind) = claimed.entry(group.folder.as_path()).or_default();
+        for index in &group.members {
+            match loaded.get(*index) {
+                Some(Some(Loaded::Turns(turns, unread))) => {
+                    owned.extend(turns.iter().map(|turn| turn.id.as_str()));
+                    *blind |= *unread;
+                }
+                _ => *blind = true,
+            }
+        }
+    }
+    let none: HashSet<&str> = HashSet::new();
     for (group, filekey) in work {
         if collector.expired() {
             pass.cut = true;
             pass.doubt();
             break;
         }
+        let own: Vec<&str> = group
+            .members
+            .iter()
+            .filter_map(|index| match loaded.get(*index) {
+                Some(Some(Loaded::Turns(turns, _))) => Some(turns.iter().map(|turn| turn.id.as_str())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let owned = if group.orphan {
+            let (owned, blind) = claimed.entry(group.folder.as_path()).or_default();
+            let earlier = (owned.clone(), *blind);
+            owned.extend(own.iter().copied());
+            if earlier.1 {
+                collector.reopen_file(KIND, &filekey);
+                pass.doubt();
+                continue;
+            }
+            let mut taken: Vec<&str> = own.iter().copied().filter(|id| earlier.0.contains(id)).collect();
+            taken.sort_unstable();
+            taken.dedup();
+            let first = &sessions[group.members[0]];
+            if first.listed
+                && let Some(deps) = group_deps(collector, &sessions, &group.members)
+            {
+                let deps = format!("{deps}\nowned\t{}", util::sha256_hex(taken.join("\n").as_bytes()));
+                collector.note_file_as(KIND, &first.usage, filekey.clone(), Some(&deps));
+            }
+            earlier.0
+        } else {
+            none.clone()
+        };
         let mut members = Vec::with_capacity(group.members.len());
         let mut whole = !loose.contains(group.usage.as_path());
         for index in &group.members {
@@ -1185,7 +1279,7 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
             pass.doubt();
             continue;
         }
-        deliver(collector, pass, filekey, &members);
+        deliver(collector, pass, filekey, &members, &owned);
     }
     "ok"
 }

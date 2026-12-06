@@ -417,6 +417,7 @@ pub struct Print {
     pub msg_future_after: Option<i64>,
     pub zcode_msg_rowid: Option<i64>,
     pub grok_recheck: bool,
+    pub grok_messages_left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -504,6 +505,7 @@ impl Print {
             msg_future_after: None,
             zcode_msg_rowid: None,
             grok_recheck: false,
+            grok_messages_left: false,
         }
     }
 
@@ -580,6 +582,9 @@ impl Print {
         }
         if self.grok_recheck {
             map.insert("grokRecheck".into(), Value::Bool(true));
+        }
+        if self.grok_messages_left {
+            map.insert("grokMessagesLeft".into(), Value::Bool(true));
         }
         if let Some(rowid) = self.zcode_msg_rowid {
             map.insert("zcodeMsgRowid".into(), Value::from(rowid));
@@ -745,6 +750,9 @@ impl serde::Serialize for Print {
         }
         if self.grok_recheck {
             map.serialize_entry("grokRecheck", &true)?;
+        }
+        if self.grok_messages_left {
+            map.serialize_entry("grokMessagesLeft", &true)?;
         }
         if let Some(rowid) = self.zcode_msg_rowid {
             map.serialize_entry("zcodeMsgRowid", &rowid)?;
