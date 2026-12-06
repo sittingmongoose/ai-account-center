@@ -792,8 +792,8 @@ fn a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
     }
     assert_eq!(
         sums(&cold, "grok"),
-        [5, 1, 0, 0],
-        "an unrelated session is read as usual and a fork of a gone parent waits for a whole pass: {:?}",
+        [12, 3, 0, 0],
+        "unrelated sessions and a fork of a gone parent are read while the locked group waits: {:?}",
         rows(&cold, "grok")
     );
 
@@ -909,4 +909,221 @@ fn turn_totals_its_models_do_not_add_up_to_keep_the_measured_part_and_read_parti
         "the missing 60 has no model and is not invented"
     );
     assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
+}
+
+fn fingerprint_keys(answer: &Value) -> Vec<String> {
+    answer["kinds"]["grok"]["fingerprints"]
+        .as_object()
+        .map(|prints| prints.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_present_fork_mark_that_names_no_parent_holds_the_copied_turn_until_it_does() {
+    for (case, mark) in [
+        ("empty", Vec::new()),
+        ("blank", b"  \n".to_vec()),
+        ("a path", b"../elsewhere".to_vec()),
+        ("not text", vec![0xff, 0xfe, 0x00]),
+        ("oversized", vec![b'a'; 64 * 1024 + 1]),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let grok = h.join(".grok");
+        let copied = turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]);
+        host_session(&grok, PARENT, std::slice::from_ref(&copied));
+        let fork = host_session(
+            &grok,
+            FORK,
+            &[
+                copied.clone(),
+                turn(2, "t-fork", LATER, &[("grok-4.6", counts(40, 0, 0, 0))]),
+            ],
+        );
+        write(&fork.join("grok-fork"), PARENT);
+        let clean = scan(h, &["grok"]);
+        assert_eq!(sums(&clean, "grok")[0], 140, "{case}");
+        fs::write(fork.join("grok-fork"), &mark).unwrap();
+        let damaged = protocol::scan(&ask(&["grok"], Some(&clean)), h, &env(h));
+        assert!(
+            sums(&damaged, "grok")[0] <= 140 - 100,
+            "{case}: the copied turn is never counted twice: {:?}",
+            rows(&damaged, "grok")
+        );
+        assert!(
+            fingerprint_keys(&damaged).is_empty(),
+            "{case}: no contribution that shares the copied turn replaces the saved one: {}",
+            damaged["kinds"]["grok"]
+        );
+        assert_eq!(
+            damaged["kinds"]["grok"]["partial"], true,
+            "{case}: {}",
+            damaged["kinds"]["grok"]
+        );
+        write(&fork.join("grok-fork"), PARENT);
+        let mended = scan(h, &["grok"]);
+        assert_eq!(sums(&mended, "grok")[0], 140, "{case}");
+        assert_ne!(mended["kinds"]["grok"]["partial"], true, "{case}");
+    }
+}
+
+#[test]
+fn a_session_without_a_fork_mark_is_its_own_session() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let grok = h.join(".grok");
+    host_session(
+        &grok,
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))])],
+    );
+    host_session(&grok, FORK, &[turn(1, "t-2", AT, &[("grok-4.6", counts(40, 0, 0, 0))])]);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(sums(&answer, "grok")[0], 140);
+    assert_ne!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
+}
+
+#[test]
+fn a_turn_written_twice_in_one_session_counts_once() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let once = turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]);
+    host_session(&h.join(".grok"), PARENT, &[once.clone(), once.clone()]);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(sums(&answer, "grok"), [100, 0, 0, 0], "{:?}", rows(&answer, "grok"));
+    assert_eq!(events(&answer), 1);
+    assert_eq!(messages(&answer, "grok").len(), 1);
+    assert_ne!(
+        answer["kinds"]["grok"]["partial"], true,
+        "identical copies collapse quietly"
+    );
+
+    let later = turn(1, "t-1", AT, &[("grok-4.6", counts(120, 0, 0, 0))]);
+    host_session(&h.join(".grok"), PARENT, &[once, later]);
+    let revised = scan(h, &["grok"]);
+    assert_eq!(
+        sums(&revised, "grok"),
+        [120, 0, 0, 0],
+        "the later version of a turn is the one counted: {:?}",
+        rows(&revised, "grok")
+    );
+    assert_eq!(messages(&revised, "grok").len(), 1);
+    assert_eq!(
+        revised["kinds"]["grok"]["partial"], true,
+        "two different versions of one turn read partial: {}",
+        revised["kinds"]["grok"]
+    );
+}
+
+#[test]
+fn a_turn_charge_no_model_can_take_is_kept_once_as_unallocated_spend() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let stamped = |input: u64| {
+        let mut usage = counts(input, 0, 0, 0);
+        usage["costUsdTicks"] = json!(50_000_000u64);
+        usage
+    };
+    let mut both = turn(
+        1,
+        "t-1",
+        AT,
+        &[("grok-4.6", stamped(20)), ("grok-code-fast-1", stamped(30))],
+    );
+    both["costUsdTicks"] = json!(300_000_000u64);
+    let mut bare = counts(0, 0, 0, 0);
+    bare["turnNumber"] = json!(2);
+    bare["turnId"] = json!("t-2");
+    bare["endedAt"] = json!(LATER);
+    bare["primaryModelId"] = json!("grok-4.6");
+    bare["costUsdTicks"] = json!(312_500_000u64);
+    host_session(&h.join(".grok"), PARENT, &[both, bare]);
+    let answer = scan(h, &["grok"]);
+    let total = cost(&answer, "grok");
+    assert!(
+        (total - 0.06125).abs() < 1e-12,
+        "both turn charges are kept once: {total} {:?}",
+        rows(&answer, "grok")
+    );
+    assert_eq!(sums(&answer, "grok"), [50, 0, 0, 0], "tokens are unchanged");
+    assert_eq!(events(&answer), 2, "events are unchanged");
+    let spare: Vec<&Value> = rows(&answer, "grok")
+        .into_iter()
+        .filter(|row| row["m"] == aac_usage::read::grok::UNALLOCATED_MODEL)
+        .collect();
+    let spare_cost: f64 = spare.iter().map(|row| row["c"].as_f64().unwrap()).sum();
+    assert!(
+        (spare_cost - 0.05125).abs() < 1e-12,
+        "the remainder and the bare charge have no model: {spare:?}"
+    );
+    assert!(spare.iter().all(|row| row["n"] == 0 && row["i"] == 0));
+}
+
+#[test]
+fn a_turn_whose_models_measured_nothing_keeps_the_saved_reading() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))])],
+    );
+    let clean = scan(h, &["grok"]);
+    assert_eq!(sums(&clean, "grok")[0], 100);
+    let mut hollow = turn(1, "t-1", AT, &[("grok-4.6", counts(0, 0, 0, 0))]);
+    hollow["inputTokens"] = json!(100);
+    hollow["totalTokens"] = json!(100);
+    host_session(&h.join(".grok"), PARENT, &[hollow]);
+    let next = protocol::scan(&ask(&["grok"], Some(&clean)), h, &env(h));
+    assert!(rows(&next, "grok").is_empty(), "{:?}", rows(&next, "grok"));
+    assert!(
+        fingerprint_keys(&next).is_empty(),
+        "nothing replaces the saved reading: {}",
+        next["kinds"]["grok"]
+    );
+    assert_eq!(next["kinds"]["grok"]["partial"], true, "{}", next["kinds"]["grok"]);
+    assert_eq!(next["kinds"]["grok"]["state"], "ok");
+
+    let mut idle = counts(0, 0, 0, 0);
+    idle["turnNumber"] = json!(2);
+    idle["turnId"] = json!("unfinished:1");
+    idle["endedAt"] = json!(LATER);
+    idle["modelUsage"] = json!({"grok-4.6": counts(0, 0, 0, 0)});
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 0, 0, 0))]), idle],
+    );
+    let quiet = scan(h, &["grok"]);
+    assert_eq!(sums(&quiet, "grok")[0], 100);
+    assert_ne!(
+        quiet["kinds"]["grok"]["partial"], true,
+        "an empty unfinished turn is not a gap"
+    );
+}
+
+#[test]
+fn a_fork_of_a_gone_parent_with_more_turns_than_one_reply_finishes_on_the_next_pass() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let turns: Vec<Value> = (0..20_001u64)
+        .map(|n| turn(n + 1, &format!("t-{n}"), AT, &[("grok-4.6", counts(1, 0, 0, 0))]))
+        .collect();
+    let fork = host_session(&h.join(".grok"), FORK, &turns);
+    write(&fork.join("grok-fork"), PARENT);
+    let first = scan(h, &["grok"]);
+    assert_eq!(
+        sums(&first, "grok")[0],
+        20_001,
+        "the hourly usage is whole on the first pass"
+    );
+    assert_eq!(messages(&first, "grok").len(), 20_000);
+    assert_eq!(first["kinds"]["grok"]["partial"], true);
+    let second = protocol::scan(&ask(&["grok"], Some(&first)), h, &env(h));
+    assert_eq!(
+        messages(&second, "grok").len(),
+        1,
+        "the next pass resumes after the delivered turns"
+    );
+    assert_ne!(second["kinds"]["grok"]["partial"], true, "{}", second["kinds"]["grok"]);
 }

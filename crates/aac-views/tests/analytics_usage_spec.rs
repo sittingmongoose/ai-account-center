@@ -843,7 +843,16 @@ fn a_grok_build_source_an_older_scanner_refused_shows_its_state_with_no_sentence
                     "detail": null, "lastScanAt": "2026-12-03T12:16:56.535Z", "rowCount": 2},
                 {"host": "nas1", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
                     "detail": null, "lastScanAt": null, "rowCount": 0},
+                {"host": "alexis", "tool": "grok", "state": "cached", "cause": "unreadable_folder",
+                    "detail": "1 folder could not be read", "lastScanAt": "2026-12-03T12:16:56.535Z",
+                    "rowCount": 5},
+                {"host": "odroid", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
+                    "detail": null, "lastScanAt": null, "rowCount": 1},
             ],
+            "history": {"sources": [
+                {"host": "odroid", "tool": "grok", "skippedReads": 1,
+                    "skippedBeforeAt": "2026-12-03T12:00:00.000Z", "lastReadAt": null},
+            ]},
             "discovery": {"hosts": {}, "sources": []},
         }
     });
@@ -883,7 +892,19 @@ fn a_grok_build_source_an_older_scanner_refused_shows_its_state_with_no_sentence
     assert_eq!(
         cell("mac"),
         serde_json::json!({"id": "mac", "text": "Cached, just now", "tone": "cached",
-            "tip": "Usage from readable logs is included. Last full read Dec 3, 7:16 AM."}),
+            "tip": "Last full read Dec 3, 7:16 AM"}),
+        "a cached Grok Build cell shows only its last full read"
+    );
+    assert_eq!(
+        cell("alexis"),
+        serde_json::json!({"id": "alexis", "text": "Read, partial", "tone": "cached",
+            "tip": "Last full read Dec 3, 7:16 AM"}),
+        "a partial read after a folder failure shows only its last full read"
+    );
+    assert_eq!(
+        cell("odroid"),
+        serde_json::json!({"id": "odroid", "text": "Read, partial", "tone": "cached", "tip": ""}),
+        "a refusal with skipped history and no full read shows no sentence"
     );
     let recorded: Value = serde_json::from_str(
         &std::fs::read_to_string(

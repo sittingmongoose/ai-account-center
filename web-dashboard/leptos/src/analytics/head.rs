@@ -362,8 +362,11 @@ mod tests {
         assert_eq!(refused.tone, "cached");
         let allowed = [
             ("ubuntu", ""),
+            ("mac", "Last full read Dec 3, 7:16 AM"),
             ("windows", "Last full read Dec 3, 7:16 AM"),
             ("nas1", ""),
+            ("alexis", "Last full read Dec 3, 7:16 AM"),
+            ("odroid", ""),
         ];
         for (id, text) in allowed {
             let cell = grok

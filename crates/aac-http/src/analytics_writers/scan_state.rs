@@ -2668,6 +2668,67 @@ mod tests {
     }
 
     #[test]
+    fn the_checkpoint_keeps_the_scanners_unstamped_and_stamped_zero_rows_of_one_hour_apart() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64;
+        let at = aac_num::ecma::to_iso_string(now - 2 * 3_600_000).expect("turn time");
+        let turn = |id: &str, input: u64, ticks: Option<u64>| {
+            let mut row = json!({"turnId": id, "endedAt": at, "primaryModelId": "grok-4.6",
+                "inputTokens": input, "outputTokens": 0, "totalTokens": input});
+            if let Some(ticks) = ticks {
+                row["costUsdTicks"] = json!(ticks);
+            }
+            row
+        };
+        let folder = home
+            .path()
+            .join(".grok/agent-host/sessions/78eef469-7f05-41ae-a0c8-8289db557342");
+        std::fs::create_dir_all(&folder).expect("session folder");
+        std::fs::write(
+            folder.join("usage.json"),
+            json!({"turns": [turn("t-1", 5, None), turn("t-2", 7, Some(0))]}).to_string(),
+        )
+        .expect("session usage");
+        let env = aac_usage::discover::Env::from([
+            (
+                "HOME".to_owned(),
+                home.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".to_owned(), String::new()),
+        ]);
+        let request =
+            json!({"kinds": ["grok"], "minDateMs": now - 31 * 86_400_000, "deadlineMs": 60_000});
+        let request =
+            aac_usage::protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        let answer = aac_usage::protocol::scan(&request, home.path(), &env);
+        let mut cache = Cache::default();
+        assert!(
+            cache.apply_value("grok", &answer, true, 0),
+            "{}",
+            answer["kinds"]
+        );
+        let saved = cache.encode().expect("checkpoint");
+        let reopened = Cache::decode(&saved).expect("reload checkpoint");
+        let classes = |rows: &[ScanRow]| {
+            let mut classes = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.cost_basis.as_deref().map(str::to_owned),
+                        row.tokens[0],
+                        row.events,
+                    )
+                })
+                .collect::<Vec<_>>();
+            classes.sort();
+            classes
+        };
+        let expected = [(None, 5, 1), (Some("stamped".to_owned()), 7, 1)];
+        assert_eq!(classes(&reopened.rows), expected, "hourly rows");
+        assert_eq!(classes(&reopened.srows), expected, "session rows");
+    }
+
+    #[test]
     fn analytics_deep_cursor_move_keeps_one_readable_contribution() {
         use aac_store::{collect, report};
 

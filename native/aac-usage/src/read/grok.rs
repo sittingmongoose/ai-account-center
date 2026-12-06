@@ -955,4 +955,157 @@ mod tests {
             assert!(collector.fresh.get(KIND).is_none_or(BTreeMap::is_empty));
         }
     }
+
+    fn raw_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {
+        let folder = home.join(".grok/agent-host/sessions").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let usage = folder.join("usage.json");
+        std::fs::write(&usage, serde_json::json!({"sessionId": id, "turns": turns}).to_string()).unwrap();
+        usage
+    }
+
+    fn priced(turn: &str, at: i64, model: &str, input: u64, ticks: u64) -> Value {
+        serde_json::json!({"turnId": turn, "endedAt": util::iso_from_ms(at), "primaryModelId": model,
+            "inputTokens": input, "outputTokens": 0, "totalTokens": input, "costUsdTicks": ticks})
+    }
+
+    fn grok_rows(collector: &Collector) -> Vec<&crate::collector::Row> {
+        collector.row_list.iter().filter(|row| row.kind == KIND).collect()
+    }
+
+    #[test]
+    fn the_last_file_of_a_pass_is_held_to_what_is_left_of_the_byte_budget() {
+        let home = tempfile::tempdir().unwrap();
+        let usage = session(home.path(), "s-1", &[("t-1", now() - 3_600_000, 100)]);
+        let size = std::fs::metadata(&usage).unwrap().len();
+        let mut over = Collector::new(0, 60.0, Map::new());
+        collect_within(
+            &mut over,
+            home.path(),
+            &env(home.path()),
+            Pass::new(MAX_PASS_FILES, size - 1),
+        );
+        assert!(
+            over.usage_partial.contains(KIND),
+            "a file past the budget is a cut pass"
+        );
+        assert_eq!(input(&over), 0, "nothing over the budget is committed");
+        assert!(over.fresh.get(KIND).is_none_or(BTreeMap::is_empty));
+        let mut exact = Collector::new(0, 60.0, Map::new());
+        collect_within(
+            &mut exact,
+            home.path(),
+            &env(home.path()),
+            Pass::new(MAX_PASS_FILES, size),
+        );
+        assert_eq!(input(&exact), 100, "a file that fits exactly is read");
+        assert!(!exact.usage_partial.contains(KIND), "an exact fit is complete");
+        assert_eq!(exact.fresh[KIND].len(), 1);
+    }
+
+    #[test]
+    fn a_full_session_row_table_leaves_the_session_for_a_pass_with_room() {
+        let home = tempfile::tempdir().unwrap();
+        session(home.path(), "s-1", &[("t-1", now() - 3_600_000, 100)]);
+        let mut full = Collector::new(0, 60.0, Map::new());
+        full.truncated = true;
+        for index in 0..crate::collector::MAX_SROWS {
+            full.srow_list.push(crate::collector::SessionRow {
+                kind: "devin".to_owned(),
+                filekey: format!("devin-{index}"),
+                session: format!("session-{index}"),
+                model: "m".to_owned(),
+                provider: None,
+                first: 0,
+                last: 0,
+                tokens: [1, 0, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+            });
+        }
+        collect(&mut full, home.path(), &env(home.path()));
+        assert!(
+            full.usage_partial.contains(KIND),
+            "a breakdown that has no room is a partial read"
+        );
+        assert!(
+            grok_rows(&full).is_empty(),
+            "nothing is sent without its session breakdown"
+        );
+        let confirmed = full.fresh.get(KIND).cloned().unwrap_or_default();
+        assert!(confirmed.is_empty(), "the file stays open for the next pass");
+        let prior: Map<String, Value> = confirmed
+            .into_iter()
+            .map(|(key, print)| (key, print.to_json()))
+            .collect();
+        let prior = serde_json::json!({ KIND: prior });
+        let mut room = Collector::new(0, 60.0, prior.as_object().unwrap().clone());
+        collect(&mut room, home.path(), &env(home.path()));
+        let session_input: u64 = room
+            .srow_list
+            .iter()
+            .filter(|row| row.kind == KIND)
+            .map(|row| row.tokens[0])
+            .sum();
+        assert_eq!(session_input, 100, "the next pass with room sends the breakdown");
+        assert_eq!(input(&room), 100);
+        assert!(!room.usage_partial.contains(KIND));
+    }
+
+    #[test]
+    fn a_stamped_zero_and_a_stamped_charge_of_one_hour_take_the_one_row_the_collector_groups_them_in() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        raw_session(
+            home.path(),
+            "s-1",
+            vec![
+                priced("t-1", at, "grok-4.6", 1, 0),
+                priced("t-2", at, "grok-4.6", 2, 100_000_000),
+            ],
+        );
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        for index in 0..MAX_ROWS - 1 {
+            collector.row_list.push(crate::collector::Row {
+                kind: "devin".to_owned(),
+                filekey: format!("devin-{index}"),
+                model: "m".to_owned(),
+                provider: None,
+                hour: "2026-12-01 00:00".to_owned(),
+                session: None,
+                tokens: [1, 0, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+            });
+        }
+        collect(&mut collector, home.path(), &env(home.path()));
+        let rows = grok_rows(&collector);
+        assert_eq!(rows.len(), 1, "one stamped class, one row");
+        assert_eq!(rows[0].tokens[0], 3);
+        assert!(!collector.usage_partial.contains(KIND), "an exact fit is complete");
+    }
+
+    #[test]
+    fn a_file_whose_real_rows_fit_the_limit_is_read_whole() {
+        let home = tempfile::tempdir().unwrap();
+        let start = now() - 3_600_000;
+        let mut turns = Vec::new();
+        for hour in 0..736i64 {
+            for model in 0..34 {
+                let at = start - hour * 3_600_000;
+                let name = format!("grok-m{model:02}");
+                turns.push(priced(&format!("t-{hour}-{model}-a"), at, &name, 1, 0));
+                turns.push(priced(&format!("t-{hour}-{model}-b"), at, &name, 1, 100));
+            }
+        }
+        let usage = raw_session(home.path(), "s-1", turns);
+        assert!(std::fs::metadata(&usage).unwrap().len() < MAX_USAGE_BYTES);
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert_eq!(grok_rows(&collector).len(), 25_024);
+        assert_eq!(input(&collector), 50_048);
+        assert!(!collector.usage_partial.contains(KIND));
+    }
 }

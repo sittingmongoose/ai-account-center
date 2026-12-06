@@ -4144,6 +4144,244 @@ mod tests {
         }
     }
 
+    const GROK_PARENT: &str = "78eef469-7f05-41ae-a0c8-8289db557342";
+    const GROK_FORK: &str = "5b79a1ec-6c7a-4f6a-bd1c-325403eef94a";
+
+    fn grok_reopened_pass(dir: &Path, at: i64, cap: Option<usize>) -> (Value, usize) {
+        let engine = grok_store(dir);
+        let activity = grok_pass(&engine, dir, at, &["grok"], cap);
+        let stored = grok_messages(&engine);
+        (activity, stored)
+    }
+
+    fn grok_message_inputs(dir: &Path) -> Vec<u64> {
+        let engine = grok_store(dir);
+        aac_store::activity::dump_messages(&engine)
+            .expect("messages")
+            .into_iter()
+            .map(|(_, _, message)| message.i)
+            .collect()
+    }
+
+    #[test]
+    fn a_grok_build_fork_taking_over_a_gone_parents_turn_counts_it_once_through_capped_replies() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        let copied = grok_turn("t-copied", at, 100, 0, 0);
+        let parent = grok_session(dir.path(), GROK_PARENT, vec![copied.clone()]);
+        let (clean, _) = grok_reopened_pass(dir.path(), now, Some(6_000));
+        assert_eq!(grok_input(&clean), 100);
+        std::fs::remove_dir_all(&parent).expect("the parent is deleted");
+        let mut turns = vec![copied];
+        turns.extend(
+            (0..100).map(|index| grok_turn(&format!("t-{index:03}"), at + index + 1, 1, 0, 0)),
+        );
+        let fork = grok_session(dir.path(), GROK_FORK, turns);
+        std::fs::write(fork.join("grok-fork"), GROK_PARENT).expect("fork mark");
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            assert!(
+                passes <= 40,
+                "the fork's messages converge within 40 passes"
+            );
+            let (activity, stored) =
+                grok_reopened_pass(dir.path(), now + passes * 60_000, Some(6_000));
+            assert_eq!(
+                grok_input(&activity),
+                200,
+                "the copied turn is counted once, pass {passes} with {stored} messages"
+            );
+            if stored == 101 && grok_source(&activity)["state"] == "ok" {
+                break;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restored_grok_build_parent_never_doubles_a_turn_its_unreadable_fork_owns() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = now - 2 * 3_600_000;
+        let copied = grok_turn("t-copied", at, 100, 0, 0);
+        let fork = grok_session(
+            dir.path(),
+            GROK_FORK,
+            vec![copied.clone(), grok_turn("t-fork", at, 40, 0, 0)],
+        );
+        std::fs::write(fork.join("grok-fork"), GROK_PARENT).expect("fork mark");
+        let (owned, _) = grok_reopened_pass(dir.path(), now, Some(6_000));
+        assert_eq!(grok_input(&owned), 140, "the fork owns the copied turn");
+
+        grok_session(dir.path(), GROK_PARENT, vec![copied]);
+        let denied = Denied::read(&fork.join("usage.json"));
+        for step in 1..3 {
+            let (locked, _) = grok_reopened_pass(dir.path(), now + step * 60_000, Some(6_000));
+            assert_eq!(
+                grok_input(&locked),
+                140,
+                "the restored parent waits while its fork is unreadable, pass {step}"
+            );
+            assert_ne!(grok_source(&locked)["state"], "ok", "pass {step}");
+        }
+        drop(denied);
+        let (readable, _) = grok_reopened_pass(dir.path(), now + 180_000, Some(6_000));
+        assert_eq!(grok_input(&readable), 140);
+        assert_eq!(grok_source(&readable)["state"], "ok");
+    }
+
+    #[test]
+    fn a_grok_build_fork_of_a_gone_parent_with_more_turns_than_a_reply_lands_across_reopens() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        let fork = grok_session(
+            dir.path(),
+            GROK_FORK,
+            (0..20_001)
+                .map(|index| grok_turn(&format!("t-{index:05}"), at, 1, 0, 0))
+                .collect(),
+        );
+        std::fs::write(fork.join("grok-fork"), GROK_PARENT).expect("fork mark");
+        let (first, stored) = grok_reopened_pass(dir.path(), now, None);
+        assert_eq!(
+            grok_input(&first),
+            20_001,
+            "the hourly usage lands on the first pass"
+        );
+        assert_eq!(stored, 20_000);
+        assert_ne!(grok_source(&first)["state"], "ok");
+        let (second, stored) = grok_reopened_pass(dir.path(), now + 60_000, None);
+        assert_eq!(grok_input(&second), 20_001);
+        assert_eq!(stored, 20_001, "the next pass sends the last message");
+        assert_eq!(
+            grok_source(&second)["state"],
+            "ok",
+            "{}",
+            grok_source(&second)
+        );
+    }
+
+    #[test]
+    fn a_grok_build_turn_whose_models_measured_nothing_keeps_the_saved_usage() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = now - 2 * 3_600_000;
+        grok_session(
+            dir.path(),
+            GROK_PARENT,
+            vec![grok_turn("t-1", at, 100, 0, 0)],
+        );
+        let (clean, _) = grok_reopened_pass(dir.path(), now, None);
+        assert_eq!(grok_input(&clean), 100);
+        let mut hollow = grok_turn("t-1", at, 0, 0, 0);
+        hollow["inputTokens"] = json!(100);
+        hollow["totalTokens"] = json!(100);
+        grok_session(dir.path(), GROK_PARENT, vec![hollow]);
+        for step in 1..3 {
+            let (next, _) = grok_reopened_pass(dir.path(), now + step * 60_000, None);
+            assert_eq!(
+                grok_input(&next),
+                100,
+                "the saved usage is kept, pass {step}"
+            );
+            let source = grok_source(&next);
+            assert_ne!(source["state"], "ok", "pass {step}: {source}");
+            assert_ne!(source["state"], "no_usage", "pass {step}: {source}");
+        }
+    }
+
+    #[test]
+    fn a_grok_build_fork_mark_that_names_no_parent_never_counts_a_copied_turn_twice() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = now - 2 * 3_600_000;
+        let shared = grok_turn("t-1", at, 100, 0, 0);
+        grok_session(dir.path(), GROK_PARENT, vec![shared.clone()]);
+        let fork = grok_session(
+            dir.path(),
+            GROK_FORK,
+            vec![shared, grok_turn("t-2", now - 3_600_000, 40, 0, 0)],
+        );
+        let mark = fork.join("grok-fork");
+        std::fs::write(&mark, GROK_PARENT).expect("fork mark");
+        assert_eq!(
+            grok_input(&grok_reopened_pass(dir.path(), now, None).0),
+            140
+        );
+        std::fs::write(&mark, "").expect("an empty mark");
+        let (empty, _) = grok_reopened_pass(dir.path(), now + 60_000, None);
+        assert_eq!(grok_input(&empty), 140, "the copied turn keeps one owner");
+        assert_ne!(grok_source(&empty)["state"], "ok");
+        std::fs::write(&mark, GROK_PARENT).expect("the mark again");
+        let (again, _) = grok_reopened_pass(dir.path(), now + 120_000, None);
+        assert_eq!(grok_input(&again), 140);
+        assert_eq!(grok_source(&again)["state"], "ok");
+    }
+
+    #[test]
+    fn a_grok_build_turn_completed_after_a_partial_read_corrects_its_saved_message() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let at = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        let mut early = grok_turn("t-1", at, 40, 0, 0);
+        early["usageIsIncomplete"] = json!(true);
+        grok_session(dir.path(), GROK_PARENT, vec![early]);
+        let (first, _) = grok_reopened_pass(dir.path(), now, None);
+        assert_eq!(grok_input(&first), 40);
+        assert_eq!(grok_message_inputs(dir.path()), [40]);
+        grok_session(
+            dir.path(),
+            GROK_PARENT,
+            vec![grok_turn("t-1", at, 100, 0, 0)],
+        );
+        for step in 1..3 {
+            let (next, _) = grok_reopened_pass(dir.path(), now + step * 60_000, None);
+            assert_eq!(grok_input(&next), 100, "pass {step}");
+            assert_eq!(
+                grok_message_inputs(dir.path()),
+                [100],
+                "the saved message is the completed turn, pass {step}"
+            );
+        }
+
+        let paged = tempfile::tempdir().expect("paged home");
+        let turns = |late: u64| -> Vec<Value> {
+            (0..100)
+                .map(|index| {
+                    let input = if index == 80 { late } else { 1 };
+                    grok_turn(&format!("t-{index:03}"), at + index, input, 0, 0)
+                })
+                .collect()
+        };
+        grok_session(paged.path(), GROK_PARENT, turns(1));
+        let converge = |from: i64, expected: u64| {
+            let mut passes = 0;
+            loop {
+                passes += 1;
+                assert!(passes <= 40, "messages converge within 40 passes");
+                let (activity, stored) =
+                    grok_reopened_pass(paged.path(), from + passes * 60_000, Some(6_000));
+                assert_eq!(grok_input(&activity), 99 + expected, "pass {passes}");
+                if stored == 100 && grok_source(&activity)["state"] == "ok" {
+                    break;
+                }
+            }
+        };
+        converge(now, 1);
+        grok_session(paged.path(), GROK_PARENT, turns(7));
+        converge(now + 41 * 60_000, 7);
+        let inputs = grok_message_inputs(paged.path());
+        assert_eq!(inputs.len(), 100);
+        assert_eq!(
+            inputs.iter().sum::<u64>(),
+            106,
+            "the revised message past the first page is saved: {inputs:?}"
+        );
+    }
+
     #[test]
     fn the_dashboards_scan_request_asks_the_scanner_for_grok_build() {
         let kinds = aac_providers::scanner_kinds()
