@@ -5328,50 +5328,52 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 
     #[cfg(unix)]
     #[test]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "Linux-hosted dashboard fixture so the aliased Mac host stays remote"
-    )]
     fn an_older_agent_that_refuses_a_newer_kind_still_scans_the_shared_kinds() {
         use std::process::Command;
+        use std::time::Duration;
 
         let dir = tempfile::tempdir().expect("fixture root");
         let root = dir.path().canonicalize().expect("canonical fixture root");
         let real = std::env::var_os("AAC_TEST_SCAN_AGENT").map(PathBuf::from);
-        let version = match &real {
+        let handshake: Value = match &real {
             Some(agent) => {
-                let out = Command::new(agent)
-                    .arg("--version")
-                    .env_clear()
-                    .env("HOME", &root)
-                    .output()
-                    .expect("real agent version");
-                let handshake: Value =
-                    serde_json::from_slice(&out.stdout).expect("real agent handshake");
-                handshake["version"].as_str().expect("version").to_owned()
+                let mut probe = Command::new(agent);
+                probe.arg("--version").env_clear().env("HOME", &root);
+                let (status, stdout, stderr) = run_bounded(
+                    &mut probe,
+                    &root,
+                    "real-agent-version",
+                    Duration::from_secs(30),
+                );
+                assert!(
+                    status.success(),
+                    "the real agent's --version failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                );
+                serde_json::from_str(&stdout).expect("real agent handshake")
             }
-            None => "0.1.0".to_owned(),
+            None => json!({"name": "aac-agent", "version": "0.1.0", "protocol": 1}),
         };
+        let version = handshake["version"]
+            .as_str()
+            .expect("handshake version")
+            .to_owned();
         let script = format!(
             r#"#!/usr/bin/python3
 import json, os, re, shlex, sys
 from pathlib import Path
 REAL = {real:?}
+HANDSHAKE = json.loads({handshake:?})
 KNOWN = ["claude", "codex", "omp", "muse", "zcode", "antigravity", "vibe", "devin", "cursor"]
 if Path(sys.argv[0]).name == "ssh":
     if "-G" in sys.argv[1:]:
         sys.exit(0)
     stage = re.search(r"case '(probe|run)'", shlex.split(sys.argv[-1])[-1]).group(1)
-    target = "aarch64-apple-darwin"
+    target = {remote_target:?}
 else:
     stage = "probe" if sys.argv[1:] == ["--version"] else "run"
-    target = "x86_64-unknown-linux-gnu"
+    target = {local_target:?}
 if stage == "probe":
-    if REAL:
-        import subprocess
-        handshake = json.loads(subprocess.run([REAL, "--version"], capture_output=True, check=True).stdout)
-    else:
-        handshake = {{"name": "aac-agent", "version": "0.1.0", "protocol": 1}}
+    handshake = dict(HANDSHAKE)
     handshake["target"] = target
     print(json.dumps(handshake))
     sys.exit(0)
@@ -5395,6 +5397,9 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            handshake = handshake.to_string(),
+            remote_target = FIXTURE_MAC_TARGET,
+            local_target = fixture_local_target(),
         );
         run_agent_fixture_child(
             &root,
@@ -5406,6 +5411,61 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 std::env::var("AAC_TEST_SCAN_AGENT_KNOWS").unwrap_or_default(),
             )],
         );
+    }
+
+    #[cfg(unix)]
+    const FIXTURE_MAC_TARGET: &str = "aarch64-apple-darwin";
+
+    #[cfg(unix)]
+    fn fixture_local_target() -> &'static str {
+        if cfg!(target_os = "macos") {
+            FIXTURE_MAC_TARGET
+        } else {
+            "x86_64-unknown-linux-gnu"
+        }
+    }
+
+    #[cfg(unix)]
+    fn fixture_local_platform() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "ubuntu"
+        }
+    }
+
+    #[cfg(unix)]
+    fn fixture_hosts() -> [(&'static str, crate::agent_transport::UsageHost); 2] {
+        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
+            .as_str()
+            .expect("mac ssh alias")
+            .to_owned();
+        assert!(
+            !crate::agent_transport::Selector::usage("mac", Some(mac_alias.as_str())).is_local(),
+            "the fixture dashboard must reach the Mac through SSH"
+        );
+        [
+            (
+                "remote",
+                crate::agent_transport::UsageHost {
+                    id: "mac".into(),
+                    platform: "mac",
+                    alias: Some(mac_alias),
+                    agent_available: true,
+                    fixed_ssh_available: false,
+                },
+            ),
+            (
+                "local",
+                crate::agent_transport::UsageHost {
+                    id: fixture_local_platform().into(),
+                    platform: fixture_local_platform(),
+                    alias: None,
+                    agent_available: true,
+                    fixed_ssh_available: false,
+                },
+            ),
+        ]
     }
 
     #[cfg(unix)]
@@ -5422,6 +5482,43 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
     }
 
     #[cfg(unix)]
+    fn run_bounded(
+        command: &mut std::process::Command,
+        dir: &Path,
+        name: &str,
+        cap: std::time::Duration,
+    ) -> (std::process::ExitStatus, String, String) {
+        use std::fs;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let stdout_path = dir.join(format!("{name}-stdout"));
+        let stderr_path = dir.join(format!("{name}-stderr"));
+        command
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&stdout_path).expect("child stdout file"))
+            .stderr(fs::File::create(&stderr_path).expect("child stderr file"));
+        let mut child = FixtureChild(command.spawn().expect("start the fixture child"));
+        let deadline = Instant::now() + cap;
+        let status = loop {
+            if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the fixture child {name} ran past {} seconds",
+                cap.as_secs()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        (
+            status,
+            fs::read_to_string(&stdout_path).unwrap_or_default(),
+            fs::read_to_string(&stderr_path).unwrap_or_default(),
+        )
+    }
+
+    #[cfg(unix)]
     fn run_agent_fixture_child(
         root: &Path,
         script: &str,
@@ -5431,8 +5528,8 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
     ) {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
-        use std::process::{Command, Stdio};
-        use std::time::{Duration, Instant};
+        use std::process::Command;
+        use std::time::Duration;
 
         let run = root.join("run");
         fs::create_dir(&run).expect("private run dir");
@@ -5476,8 +5573,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             PathBuf::from("/bin"),
         ])
         .expect("PATH");
-        let stdout_path = root.join("child-stdout");
-        let stderr_path = root.join("child-stderr");
         let mut command = Command::new(std::env::current_exe().expect("test binary"));
         command
             .args(["--exact", test, "--nocapture", "--ignored"])
@@ -5490,26 +5585,12 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .env("AAC_AGENT_KNOWN_HOSTS_FILE", root.join("known_hosts"))
             .env("AAC_AGENT_CATALOG", root.join("catalog.json"))
             .env("AAC_TEST_LEGACY_SCAN_ROOT", root)
-            .stdin(Stdio::null())
-            .stdout(fs::File::create(&stdout_path).expect("child stdout file"))
-            .stderr(fs::File::create(&stderr_path).expect("child stderr file"));
+            .env(crate::dashboard_host::ENV, "none");
         for (key, value) in extra_env {
             command.env(key, value);
         }
-        let mut child = FixtureChild(command.spawn().expect("run the fixture child"));
-        let deadline = Instant::now() + Duration::from_secs(180);
-        let status = loop {
-            if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
-                break status;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the fixture child {test} ran past 180 seconds"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let stdout = fs::read_to_string(&stdout_path).unwrap_or_default();
-        let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+        let (status, stdout, stderr) =
+            run_bounded(&mut command, root, "child", Duration::from_secs(180));
         assert!(
             status.success() && stdout.contains(&format!("test {test} ... ok")),
             "fixture child {test} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
@@ -5525,31 +5606,14 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         );
         let knows_grok = std::env::var("AAC_TEST_SCAN_AGENT_KNOWS").as_deref() == Ok("grok");
         let agents = Arc::new(crate::agent_transport::Agents::new(root));
-        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
-            .as_str()
-            .expect("mac ssh alias")
-            .to_owned();
-        let remote = crate::agent_transport::UsageHost {
-            id: "mac".into(),
-            platform: "mac",
-            alias: Some(mac_alias),
-            agent_available: true,
-            fixed_ssh_available: false,
-        };
-        let local = crate::agent_transport::UsageHost {
-            id: "ubuntu".into(),
-            platform: "ubuntu",
-            alias: None,
-            agent_available: true,
-            fixed_ssh_available: false,
-        };
+        let hosts = fixture_hosts();
         let newer: Vec<String> = aac_providers::scanner_kinds().map(str::to_owned).collect();
         let older: Vec<String> = newer
             .iter()
             .filter(|kind| !aac_providers::LATER_SCANNER_KINDS.contains(&kind.as_str()))
             .cloned()
             .collect();
-        for (label, host) in [("remote", &remote), ("local", &local)] {
+        for (label, host) in &hosts {
             for (request, kinds) in [("older request", &older), ("newer request", &newer)] {
                 let args = serde_json::value::to_raw_value(&scan_request(
                     kinds,
@@ -5594,10 +5658,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 
     #[cfg(unix)]
     #[test]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "Linux-hosted dashboard fixture so the aliased Mac host stays remote"
-    )]
     fn a_release_76_agent_is_asked_for_grok_build_once_and_still_lands_the_shared_usage() {
         let dir = tempfile::tempdir().expect("fixture root");
         let root = dir.path().canonicalize().expect("canonical fixture root");
@@ -5619,10 +5679,10 @@ if Path(sys.argv[0]).name == "ssh":
     if "-G" in sys.argv[1:]:
         sys.exit(0)
     stage = re.search(r"case '(probe|run)'", shlex.split(sys.argv[-1])[-1]).group(1)
-    target = "aarch64-apple-darwin"
+    target = {remote_target:?}
 else:
     stage = "probe" if sys.argv[1:] == ["--version"] else "run"
-    target = "x86_64-unknown-linux-gnu"
+    target = {local_target:?}
 if stage == "probe":
     print(json.dumps({{"name": "aac-agent", "version": "0.1.0", "protocol": 1, "target": target}}))
     sys.exit(0)
@@ -5647,6 +5707,8 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 "#,
             known = json!(older),
             log = root.join("requests.jsonl").to_string_lossy(),
+            remote_target = FIXTURE_MAC_TARGET,
+            local_target = fixture_local_target(),
         );
         run_agent_fixture_child(
             &root,
@@ -5669,24 +5731,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .parse()
             .expect("fixture clock");
         let agents = Arc::new(crate::agent_transport::Agents::new(root.clone()));
-        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
-            .as_str()
-            .expect("mac ssh alias")
-            .to_owned();
-        let remote = crate::agent_transport::UsageHost {
-            id: "mac".into(),
-            platform: "mac",
-            alias: Some(mac_alias),
-            agent_available: true,
-            fixed_ssh_available: false,
-        };
-        let local = crate::agent_transport::UsageHost {
-            id: "ubuntu".into(),
-            platform: "ubuntu",
-            alias: None,
-            agent_available: true,
-            fixed_ssh_available: false,
-        };
+        let hosts = fixture_hosts();
         let log = root.join("requests.jsonl");
         let sent = || -> Vec<Value> {
             let lines = std::fs::read_to_string(&log).unwrap_or_default();
@@ -5704,7 +5749,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 .any(|asked| asked == kind)
         };
         let cutoff = now - 31 * DAY;
-        for (label, host) in [("remote", &remote), ("local", &local)] {
+        for (label, host) in &hosts {
             for batch in [vec!["codex", "grok"], vec!["grok"]] {
                 let batch: Vec<String> = batch.into_iter().map(str::to_owned).collect();
                 let args = serde_json::value::to_raw_value(&scan_request(
