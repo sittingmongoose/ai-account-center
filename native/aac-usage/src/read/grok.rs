@@ -1180,34 +1180,43 @@ struct Claim<'a> {
     blind: bool,
     own: HashSet<&'a str>,
     taken: HashSet<&'a str>,
+    donors: Vec<&'a str>,
     moving: Moving,
+    givers: Vec<String>,
 }
 
-fn stash(taken: &HashSet<&str>) -> Value {
+fn stash(taken: &HashSet<&str>, donors: &[&str]) -> Value {
     let mut ids: Vec<&str> = taken.iter().copied().collect();
     ids.sort_unstable();
     serde_json::json!({
         "grokTaken": util::sha256_hex(ids.join("\n").as_bytes()),
         "grokTakenCount": ids.len(),
+        "grokDonors": donors,
     })
 }
 
-fn moving(prior: Option<&crate::prior::PriorPrint>, taken: &HashSet<&str>) -> Moving {
+fn moving(prior: Option<&crate::prior::PriorPrint>, taken: &HashSet<&str>) -> (Moving, Vec<String>) {
     let Some(prior) = prior else {
-        return Moving::Settled;
+        return (Moving::Settled, Vec::new());
     };
     let saved = prior.read_state_json();
-    let now = stash(taken);
+    let givers = saved
+        .get("grokDonors")
+        .and_then(Value::as_array)
+        .map(|keys| keys.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let now = stash(taken, &[]);
     if prior.read_through().is_none()
         && saved.get("grokTaken").is_some()
         && saved.get("grokTaken") == now.get("grokTaken")
     {
-        return Moving::Settled;
+        return (Moving::Settled, givers);
     }
-    match saved.get("grokTakenCount").and_then(Value::as_u64) {
+    let moving = match saved.get("grokTakenCount").and_then(Value::as_u64) {
         Some(count) if prior.read_through().is_none() && (taken.len() as u64) < count => Moving::Gaining,
         _ => Moving::Giving,
-    }
+    };
+    (moving, givers)
 }
 
 fn keep_stash(collector: &mut Collector, filekey: &str) {
@@ -1309,9 +1318,11 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
     let mut want = vec![Want::Nothing; sessions.len()];
     let mut settled: Vec<String> = Vec::new();
     let mut plan: Vec<Option<String>> = Vec::with_capacity(found.len());
+    let mut keys: Vec<String> = Vec::with_capacity(found.len());
     let mut open: HashSet<&Path> = HashSet::new();
     for group in &found {
         let filekey = util::filekey(KIND, &group.usage);
+        keys.push(filekey.clone());
         let first = &sessions[group.members[0]];
         let deps = group_deps(collector, &sessions, &group.members).and_then(|deps| {
             if !group.orphan {
@@ -1389,7 +1400,7 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
             Some(Some(Loaded::Turns(_, false) | Loaded::Ids(_, false)))
         )
     };
-    let mut claimed: HashMap<&Path, (HashSet<&str>, bool)> = HashMap::new();
+    let mut claimed: HashMap<&Path, (HashMap<&str, usize>, bool)> = HashMap::new();
     let mut contested: HashSet<&str> = HashSet::new();
     let mut loose: HashSet<&Path> = HashSet::new();
     for (index, (session, file)) in sessions.iter().zip(&loaded).enumerate() {
@@ -1411,15 +1422,17 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
     for filekey in &settled {
         collector.confirm_file(KIND, filekey);
     }
-    for group in found.iter().filter(|group| !group.orphan) {
-        if !open.contains(group.folder.as_path()) {
+    for (place, group) in found.iter().enumerate() {
+        if group.orphan || !open.contains(group.folder.as_path()) {
             continue;
         }
         let (owned, blind) = claimed.entry(group.folder.as_path()).or_default();
         for index in &group.members {
             match loaded.get(*index).and_then(Option::as_ref).and_then(Loaded::ids) {
                 Some((ids, unread)) => {
-                    owned.extend(ids);
+                    for id in ids {
+                        owned.entry(id).or_insert(place);
+                    }
                     *blind |= unread;
                 }
                 None => *blind = true,
@@ -1443,21 +1456,28 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
                 None => unread = true,
             }
         }
-        let taken: HashSet<&str> = own.iter().copied().filter(|id| owned.contains(id)).collect();
+        let taken: HashSet<&str> = own.iter().copied().filter(|id| owned.contains_key(id)).collect();
+        let mut donors: Vec<&str> = taken.iter().map(|id| keys[owned[id]].as_str()).collect();
+        donors.sort_unstable();
+        donors.dedup();
         claims[place] = Some(Claim {
             blind: *blind,
             own: own.iter().copied().collect(),
             taken,
+            donors,
             moving: Moving::Settled,
+            givers: Vec::new(),
         });
-        owned.extend(own);
+        for id in own {
+            owned.entry(id).or_insert(place);
+        }
         *blind |= unread;
     }
     for (filekey, claim) in plan.iter().zip(claims.iter_mut()) {
         if let (Some(filekey), Some(claim)) = (filekey, claim.as_mut())
             && !claim.blind
         {
-            claim.moving = moving(collector.prior_print(KIND, filekey), &claim.taken);
+            (claim.moving, claim.givers) = moving(collector.prior_print(KIND, filekey), &claim.taken);
         }
     }
     let changed: Vec<(&Path, HashSet<&str>)> = found
@@ -1482,6 +1502,23 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
             (claim.moving == Moving::Giving).then_some((group.folder.as_path(), &claim.taken))
         })
         .collect();
+    let present: HashMap<&str, bool> = keys
+        .iter()
+        .zip(&plan)
+        .map(|(key, filekey)| (key.as_str(), filekey.is_some()))
+        .collect();
+    let unlanded = |key: &String| match present.get(key.as_str()) {
+        Some(true) => Some(true),
+        Some(false) => None,
+        None => collector.prior_print(KIND, key).map(|_| false),
+    };
+    let held: Vec<Option<bool>> = claims
+        .iter()
+        .map(|claim| {
+            let claim = claim.as_ref().filter(|claim| claim.moving == Moving::Gaining)?;
+            claim.givers.iter().filter_map(&unlanded).reduce(|a, b| a || b)
+        })
+        .collect();
     let none: HashSet<&str> = HashSet::new();
     let shelf = Shelf {
         sessions: &sessions,
@@ -1499,13 +1536,15 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
             break;
         }
         let folder = group.folder.as_path();
-        let wait = match &claims[place] {
+        let (wait, busy) = match &claims[place] {
             Some(claim) => {
-                claim.blind
+                let busy = claim.blind
+                    || held[place] == Some(true)
                     || claim.moving == Moving::Gaining
                         && changed
                             .iter()
-                            .any(|(at, ids)| *at == folder && !ids.is_disjoint(&claim.own))
+                            .any(|(at, ids)| *at == folder && !ids.is_disjoint(&claim.own));
+                (busy || held[place].is_some(), busy)
             }
             None if !group.orphan && open.contains(folder) => {
                 let ids = group
@@ -1514,15 +1553,18 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
                     .filter_map(|index| loaded.get(*index).and_then(Option::as_ref).and_then(Loaded::ids))
                     .flat_map(|(ids, _)| ids);
                 let ids: HashSet<&str> = ids.collect();
-                giving
+                let busy = giving
                     .iter()
-                    .any(|(at, taken)| *at == folder && !taken.is_disjoint(&ids))
+                    .any(|(at, taken)| *at == folder && !taken.is_disjoint(&ids));
+                (busy, busy)
             }
-            None => false,
+            None => (false, false),
         };
         if wait {
             collector.reopen_file(KIND, &filekey);
-            pass.doubt();
+            if busy {
+                pass.doubt();
+            }
             continue;
         }
         match &claims[place] {
@@ -1532,7 +1574,7 @@ fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, env: &Env) 
                 &shelf,
                 group,
                 filekey,
-                (&claim.taken, Some(stash(&claim.taken))),
+                (&claim.taken, Some(stash(&claim.taken, &claim.donors))),
             ),
             None => take(collector, pass, &shelf, group, filekey, (&none, None)),
         }
