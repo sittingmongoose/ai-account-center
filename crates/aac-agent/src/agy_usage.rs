@@ -680,12 +680,10 @@ where
     W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
     N: FnMut() -> Instant,
 {
-    let AgyWaitModel {
-        mut try_wait,
-        mut now,
-        #[cfg(all(test, unix))]
-        observe_drain,
-    } = wait_model;
+    let mut try_wait = wait_model.try_wait;
+    let mut now = wait_model.now;
+    #[cfg(all(test, unix))]
+    let observe_drain = wait_model.observe_drain;
     if !validate_agy_binary(binary) {
         return AgyUsageOutcome::UnsafeBinary;
     }
