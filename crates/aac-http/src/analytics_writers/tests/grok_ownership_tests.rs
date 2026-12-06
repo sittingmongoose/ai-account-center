@@ -401,6 +401,14 @@ const SLOTS: [&str; 9] = [
     "g-same-tick",
 ];
 
+fn fixture_tokens(id: u8) -> u64 {
+    if id < 28 {
+        1_u64 << id
+    } else {
+        1_000_000 + u64::from(id)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Health {
     Readable,
@@ -435,7 +443,7 @@ impl Log {
                 grok_turn(
                     &format!("turn-{id:02}"),
                     at + i64::from(id) * MINUTE,
-                    1_u64 << id,
+                    fixture_tokens(id),
                     0,
                     0,
                 )
@@ -497,7 +505,8 @@ impl History {
     }
 
     fn total(&self) -> u64 {
-        self.files
+        let unique: HashSet<_> = self
+            .files
             .iter()
             .zip(&self.verified)
             .filter_map(|(file, saved)| {
@@ -509,7 +518,9 @@ impl History {
                 })
             })
             .flatten()
-            .fold(0, |seen, &id| seen | (1_u64 << id))
+            .copied()
+            .collect();
+        unique.into_iter().map(fixture_tokens).sum()
     }
 
     fn all_readable(&self) -> bool {
