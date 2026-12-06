@@ -5153,6 +5153,146 @@ mod tests {
         }
     }
 
+    fn grok_orphan_lands_first(dir: &Path) -> bool {
+        let sessions = aac_usage::util::realpath(&dir.join(".grok/agent-host/sessions"));
+        let key =
+            |id: &str| aac_usage::util::filekey("grok", &sessions.join(id).join("usage.json"));
+        key(GROK_TAIL_ROOT) < key(GROK_PARENT)
+    }
+
+    fn grok_donor_home(build: impl Fn(&Path) -> PathBuf) -> (tempfile::TempDir, PathBuf) {
+        for _ in 0..64 {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let donor = build(dir.path());
+            if grok_orphan_lands_first(dir.path()) {
+                return (dir, donor);
+            }
+        }
+        panic!("no fixture home in 64 tries orders the orphan's file before its donor's");
+    }
+
+    fn grok_small_donor(dir: &Path, at: i64) -> PathBuf {
+        let first = grok_turn("t-1", at, 100, 0, 0);
+        let second = grok_turn("t-2", at + 60_000, 5, 0, 0);
+        let orphan = grok_session(
+            dir,
+            GROK_FORK,
+            vec![
+                first.clone(),
+                second.clone(),
+                grok_turn("o-1", at + 3_600_000, 10, 0, 0),
+                grok_turn("o-2", at + 2 * 3_600_000, 20, 0, 0),
+            ],
+        );
+        std::fs::write(orphan.join("grok-fork"), GROK_TAIL_ROOT).expect("fork mark");
+        grok_session(
+            dir,
+            GROK_PARENT,
+            vec![
+                first,
+                second,
+                grok_turn("g-1", at + 3 * 3_600_000, 25, 0, 0),
+                grok_turn("g-2", at + 4 * 3_600_000, 35, 0, 0),
+            ],
+        )
+    }
+
+    fn grok_give_back_small(deleted: bool) {
+        for cap in [2_300usize, 3_600, 6_000] {
+            let now = aac_store::engine::now_ms() as i64 - 60_000;
+            let at = (now - 6 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+            let (dir, donor) = grok_donor_home(|dir| grok_small_donor(dir, at));
+            let label = format!("cap {cap}, donor deleted {deleted}");
+            let held = grok_settle(dir.path(), now, cap, 195, 195, &label);
+            let expected = if deleted {
+                std::fs::remove_dir_all(&donor).expect("the donor is deleted");
+                135
+            } else {
+                grok_session(
+                    dir.path(),
+                    GROK_PARENT,
+                    vec![
+                        grok_turn("g-1", at + 3 * 3_600_000, 25, 0, 0),
+                        grok_turn("g-2", at + 4 * 3_600_000, 35, 0, 0),
+                    ],
+                );
+                195
+            };
+            let given = grok_settle(dir.path(), held, cap, expected, 195, &label);
+            for step in 1..3 {
+                let again = grok_hours_pass(dir.path(), given + step * 60_000, cap);
+                assert_eq!(grok_input(&again), expected, "{label}, warm {step}");
+                assert_eq!(grok_source(&again)["state"], "ok", "{label}, warm {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grok_build_group_dropping_every_turn_it_shared_with_an_orphan_never_counts_one_twice_under_a_capped_reply()
+     {
+        grok_give_back_small(false);
+    }
+
+    #[test]
+    fn a_deleted_grok_build_group_that_shared_turns_with_an_orphan_never_counts_one_twice_under_a_capped_reply()
+     {
+        grok_give_back_small(true);
+    }
+
+    fn grok_give_back_at_the_agent_cap(deleted: bool, shared: usize, tail: usize) {
+        let now = aac_store::engine::now_ms() as i64 - 60_000;
+        let first = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
+        let part = 160 * shared as u64;
+        let (dir, donor) = grok_donor_home(|dir| {
+            let both = grok_stamped_hours("s", first, 0..shared);
+            let mut held = both.clone();
+            held.push(grok_turn("o-1", first - 40 * 60_000, 30, 0, 0));
+            let orphan = grok_session(dir, GROK_FORK, held);
+            std::fs::write(orphan.join("grok-fork"), GROK_TAIL_ROOT).expect("fork mark");
+            let mut turns = both;
+            turns.extend(grok_stamped_hours("g", first, 0..tail));
+            grok_session(dir, GROK_PARENT, turns)
+        });
+        let label = format!("agent cap, donor deleted {deleted}");
+        let whole = part + 160 * tail as u64 + 30;
+        let held = grok_settle(dir.path(), now, AGENT_REPLY_CAP, whole, whole, &label);
+        let expected = if deleted {
+            std::fs::remove_dir_all(&donor).expect("the donor is deleted");
+            part + 30
+        } else {
+            grok_session(
+                dir.path(),
+                GROK_PARENT,
+                grok_stamped_hours("g", first, 0..tail),
+            );
+            whole
+        };
+        let given = grok_settle(dir.path(), held, AGENT_REPLY_CAP, expected, whole, &label);
+        for step in 1..3 {
+            let again = grok_hours_pass(dir.path(), given + step * 60_000, AGENT_REPLY_CAP);
+            let input = grok_input(&again);
+            assert!(input <= whole, "{label}, warm {step}: Analytics {input}");
+            assert_eq!(
+                grok_checkpoint_input(dir.path()),
+                expected,
+                "{label}, warm {step}"
+            );
+            assert_eq!(grok_source(&again)["state"], "ok", "{label}, warm {step}");
+        }
+    }
+
+    #[test]
+    fn a_grok_build_group_dropping_every_turn_it_shared_with_an_orphan_never_counts_one_twice_at_the_agent_reply_cap()
+     {
+        grok_give_back_at_the_agent_cap(false, 300, 1);
+    }
+
+    #[test]
+    fn a_deleted_grok_build_group_that_shared_turns_with_an_orphan_never_counts_one_twice_at_the_agent_reply_cap()
+     {
+        grok_give_back_at_the_agent_cap(true, 300, 300);
+    }
+
     #[test]
     fn a_grok_build_reply_cut_between_rows_sharing_a_cursor_key_never_loses_one() {
         let now = aac_store::engine::now_ms() as i64 - 60_000;
