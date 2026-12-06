@@ -1526,6 +1526,32 @@ fn legacy_fallback_with_written_scope(job: &Job) -> Job {
 }
 
 #[test]
+fn legacy_fallback_keeps_only_saved_results_while_the_writer_is_active() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let writer = storage::Writer::claim(&root).expect("job writer");
+    let ubuntu = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("01234567-0123-4123-8123-0123456789ab".into(), clock());
+    job.results = vec![
+        rows::blank(ubuntu, "omp", "current", "current"),
+        rows::blank(ubuntu, "zcode", "current", "current"),
+    ];
+    writer.save(&job).expect("save both views");
+    std::fs::remove_file(root.join("dashboard-job-expanded.json")).expect("lose expanded file");
+
+    let loaded = storage::load(&root).expect("usable legacy projection");
+    assert!(loaded.running());
+    assert_eq!(loaded.expected_results, Some(expected_results()));
+    assert_eq!(
+        loaded.results.len(),
+        2,
+        "running progress must count saved rows"
+    );
+    assert_eq!(loaded.results, job.results);
+    drop(writer);
+}
+
+#[test]
 fn legacy_fallback_recovers_an_acp_only_retry() {
     let scope = Map::from_iter([("ubuntu".into(), json!([ACP]))]);
     let job = Job::retry(

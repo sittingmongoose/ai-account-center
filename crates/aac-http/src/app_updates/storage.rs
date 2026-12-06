@@ -236,7 +236,7 @@ pub(super) fn load(root: &Path) -> Option<Job> {
         job.active_platform = None;
         job.hosts = None;
     }
-    if interrupted || has_recorded_scope {
+    if interrupted || (has_recorded_scope && !job.running()) {
         for host in hosts() {
             if job.in_scope(host) {
                 job.fill(host, "unknown", "host_unknown");
