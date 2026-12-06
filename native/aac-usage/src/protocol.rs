@@ -1317,6 +1317,7 @@ struct StashedKindQuiet {
     prev_cursor_complete: bool,
     prev_replaced_files: Option<Vec<String>>,
     removed: Vec<(String, Print)>,
+    compact: Vec<String>,
 }
 
 impl ScanAnswer {
@@ -1722,6 +1723,9 @@ impl ScanAnswer {
     fn has_droppable_prior_quiet(&self) -> bool {
         let active = self.active_file_keys();
         self.kinds.iter().any(|(kind, data)| {
+            if kind == read::grok::KIND && !data.fingerprints.quiet.is_empty() {
+                return true;
+            }
             if data.prior_quiet.is_empty() {
                 return false;
             }
@@ -1762,7 +1766,12 @@ impl ScanAnswer {
                 }
             }
             data.fingerprints.fresh = kept;
-            if !removed.is_empty() {
+            let compact = if kind == read::grok::KIND {
+                std::mem::take(&mut data.fingerprints.quiet)
+            } else {
+                Vec::new()
+            };
+            if !removed.is_empty() || !compact.is_empty() {
                 let prev_partial = data.partial;
                 let prev_cursor_snapshot = data.cursor_snapshot;
                 let prev_cursor_complete = data.cursor_complete;
@@ -1778,6 +1787,7 @@ impl ScanAnswer {
                     prev_cursor_complete,
                     prev_replaced_files,
                     removed,
+                    compact,
                 });
             }
         }
@@ -1799,6 +1809,7 @@ impl ScanAnswer {
             data.cursor_snapshot = entry.prev_cursor_snapshot;
             data.cursor_complete = entry.prev_cursor_complete;
             data.replaced_files = entry.prev_replaced_files;
+            data.fingerprints.quiet.extend(entry.compact);
             for (file, print) in entry.removed {
                 data.fingerprints.fresh.insert(file, print);
             }
