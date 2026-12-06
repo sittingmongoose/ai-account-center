@@ -280,3 +280,142 @@ fn agy_usage_projects_full_and_weekly_only_accounts_onto_home() -> Result<(), St
     assert_eq!(section.rows[0].cells[0].value_text, "32");
     Ok(())
 }
+
+#[test]
+fn agy_usage_extra_pools_follow_the_known_columns() -> Result<(), String> {
+    let case = case("antigravity-plan#3");
+    let mut dashboard = case["dashboard"].clone();
+    let mut template = dashboard["accounts"]
+        .as_array()
+        .ok_or("accounts")?
+        .iter()
+        .find(|account| account["provider"] == "antigravity")
+        .ok_or("Antigravity")?
+        .clone();
+    template["id"] = json!("antigravity:profile:extra");
+    template["status"] = json!("ok");
+    template["quotaMethod"] = json!("agy-usage");
+    let window = |key: &str, label: &str, used: i32, minutes: i32| {
+        json!({"key": key, "label": label, "kind": "rate_limit", "usedPercent": used,
+            "remainingPercent": 100 - used, "windowMinutes": minutes, "resetAt": null})
+    };
+    let cli_window = |key: &str, label: &str, used: i32, minutes: i32| {
+        let mut row = window(key, label, used, minutes);
+        row["key"] = json!(format!("cli-{key}"));
+        row
+    };
+    let marked_windows = vec![
+        window("gemini-5h", "Gemini Models · 5-hour", 21, 300),
+        window("gemini-weekly", "Gemini Models · Weekly", 32, 10080),
+        window("3p-5h", "Claude and GPT models · 5-hour", 43, 300),
+        window("3p-weekly", "Claude and GPT models · Weekly", 54, 10080),
+        window(
+            "gemini-argon-wtu-weekly",
+            "Gemini 4 Argon · Weekly",
+            17,
+            10080,
+        ),
+    ];
+    let mut marked = template.clone();
+    marked["windows"] = json!(marked_windows);
+    dashboard["accounts"] = json!([marked.clone()]);
+    let view = build_case(&case, dashboard.clone())?;
+    let section = view
+        .sections
+        .iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or("marked section")?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "gemini-5h",
+            "gemini-weekly",
+            "3p-5h",
+            "3p-weekly",
+            "gemini-argon-wtu-weekly",
+        ],
+    );
+    assert_eq!(
+        section.columns[4].label, "Gemini 4 Argon · Weekly",
+        "the extra column keeps the window's own label",
+    );
+    let row = section
+        .rows
+        .iter()
+        .find(|row| row.id == "antigravity:profile:extra")
+        .ok_or("marked row")?;
+    assert_eq!(row.cells[4].value_text, "17");
+
+    let mut silent = marked;
+    let extra = silent["windows"]
+        .as_array_mut()
+        .ok_or("marked windows")?
+        .get_mut(4)
+        .ok_or("extra window")?
+        .as_object_mut()
+        .ok_or("extra object")?;
+    extra.remove("usedPercent");
+    extra.remove("remainingPercent");
+    extra.remove("resetAt");
+    dashboard["accounts"] = json!([silent]);
+    let view = build_case(&case, dashboard.clone())?;
+    let section = view
+        .sections
+        .iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or("silent section")?;
+    let row = section
+        .rows
+        .iter()
+        .find(|row| row.id == "antigravity:profile:extra")
+        .ok_or("silent row")?;
+    let cell = &row.cells[4];
+    assert!(!cell.has_value, "{cell:?}");
+    assert_eq!(cell.value_text, "", "{cell:?}");
+    assert_eq!(cell.na_text, "Unavailable", "{cell:?}");
+    assert_eq!(cell.reset, "", "{cell:?}");
+    assert_eq!(cell.reset_exact, "", "{cell:?}");
+
+    let mut legacy = template;
+    legacy
+        .as_object_mut()
+        .ok_or("legacy account")?
+        .remove("quotaMethod");
+    legacy["windows"] = json!([
+        cli_window("gemini-5h", "Gemini Models · 5-hour", 21, 300),
+        cli_window("gemini-weekly", "Gemini Models · Weekly", 32, 10080),
+        cli_window("3p-5h", "Claude and GPT models · 5-hour", 43, 300),
+        cli_window("3p-weekly", "Claude and GPT models · Weekly", 54, 10080),
+        window(
+            "gemini-argon-wtu-weekly",
+            "Gemini 4 Argon · Weekly",
+            17,
+            10080
+        ),
+    ]);
+    dashboard["accounts"] = json!([legacy]);
+    let view = build_case(&case, dashboard)?;
+    let section = view
+        .sections
+        .iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or("legacy section")?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "cli-gemini-5h",
+            "cli-gemini-weekly",
+            "cli-3p-5h",
+            "cli-3p-weekly",
+        ],
+    );
+    Ok(())
+}

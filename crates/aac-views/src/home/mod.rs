@@ -829,7 +829,8 @@ fn antigravity_section(
                 .into_iter()
                 .filter(|w| {
                     windows::antigravity_service(w.key()) == "cli"
-                        || (antigravity::uses_agy(a) && antigravity::is_agy_key(w.key()))
+                        || (antigravity::uses_agy(a)
+                            && windows::antigravity_service(w.key()) == "app")
                 })
                 .collect())
         })
