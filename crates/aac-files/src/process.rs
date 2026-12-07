@@ -459,6 +459,13 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn this_machine_reports_its_identity_without_privileges() {
+        #[cfg(target_os = "linux")]
+        assert!(
+            ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+                .iter()
+                .any(|path| std::path::Path::new(path).is_file()),
+            "missing machine identity file: /etc/machine-id or /var/lib/dbus/machine-id"
+        );
         assert!(
             read_machine_id().is_some(),
             "this machine's identity is readable"

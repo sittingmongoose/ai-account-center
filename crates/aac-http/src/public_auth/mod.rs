@@ -2101,6 +2101,14 @@ mod tests {
     fn reclaims_only_proven_dead_legacy_session_owners() {
         use std::{io::Write, os::unix::fs::OpenOptionsExt, process::Command};
 
+        #[cfg(target_os = "linux")]
+        assert!(
+            ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+                .iter()
+                .any(|path| std::path::Path::new(path).is_file()),
+            "missing machine identity file: /etc/machine-id or /var/lib/dbus/machine-id"
+        );
+
         const ISOLATED: &str = "AAC_TEST_ISOLATED_SESSION_OWNER";
         if std::env::var_os(ISOLATED).is_none() {
             let child = Command::new(std::env::current_exe().unwrap())
