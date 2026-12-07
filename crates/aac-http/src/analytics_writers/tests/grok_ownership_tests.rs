@@ -91,6 +91,85 @@ fn fork(home: &Path, id: &str, parent: &str, turns: Vec<Value>) -> PathBuf {
 }
 
 #[test]
+fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
+    use super::super::{Call, scan_answer::Held, scan_state::Checkpoint};
+    use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+
+    for (models, buckets) in [(2_049, 2_049), (128, 8_193)] {
+        let home = tempfile::tempdir().expect("fixture home");
+        let at = now();
+        let anchor = at.div_euclid(HOUR) * HOUR;
+        grok_session(
+            home.path(),
+            GROK_PARENT,
+            vec![grok_turn("verified", anchor - HOUR, 100, 0, 0)],
+        );
+        let store = grok_store(home.path());
+        let kinds = HashSet::from(["grok".to_owned()]);
+        let seeded = grok_pass_with(&store, home.path(), at, &["grok"], None, false);
+        assert_eq!(grok_input(&seeded), 100);
+        let before = grok_parts(&store);
+        let key = before
+            .iter()
+            .find_map(|(_, part)| part["fingerprints"].as_object()?.keys().next().cloned())
+            .expect("verified Grok fingerprint");
+        let reply = |count: usize, system_time: i64, tokens: u64| {
+            let rows: Vec<_> = (0..count)
+                .map(|i| {
+                    let hour = anchor - (1 + i64::try_from(i / models).unwrap()) * HOUR;
+                    let hour = aac_num::ecma::to_iso_string(hour).unwrap()[..16].replace('T', " ");
+                    json!({"k":"grok", "f":key, "m":format!("grok-fixture-{:04}", i % models),
+                           "h":hour, "i":tokens, "n":1})
+                })
+                .collect();
+            let inner = serde_json::to_vec(&json!({
+                "version":2, "reader":{"name":"aac-usage-scan"}, "rows":rows, "srows":[],
+                "kinds":{"grok":{"state":"ok", "verifiedGrokOwnership":true,
+                    "fingerprints":{key.clone():{"size":system_time,"mtimeMs":system_time,
+                        "head":"changed","tail":"changed","newestUsageMs":anchor-HOUR}}}}
+            }))
+            .unwrap();
+            let packed = STANDARD_NO_PAD.encode(zstd::bulk::compress(&inner, 1).unwrap());
+            let bytes = serde_json::to_vec(&json!({
+                "version":2,"truncated":true,"kinds":{"grok":{"state":"pending"}},
+                "rows":[],"srows":[],"grokAtomic":packed
+            }))
+            .unwrap();
+            super::super::land_calls(
+                &store,
+                home.path(),
+                "ubuntu",
+                (system_time, system_time - 31 * 24 * HOUR),
+                Checkpoint::load(&store, "ubuntu").unwrap(),
+                vec![(
+                    vec!["grok".into()],
+                    Call::Answered {
+                        packed: HashSet::new(),
+                        answer: Ok(Held::plain(bytes)),
+                    },
+                )],
+                &kinds,
+            )
+        };
+        let (states, activity) = reply(buckets, at + MINUTE, 1);
+        assert_eq!(
+            grok_input(&activity),
+            100,
+            "{models} models, {buckets} buckets"
+        );
+        assert_eq!(
+            grok_parts(&store),
+            before,
+            "a refused result cannot advance the print"
+        );
+        assert_eq!(states[0]["state"], "scanning");
+        assert_eq!(states[0]["cause"], "source_limit");
+        let (_, retried) = reply(1, at + 2 * MINUTE, 137);
+        assert_eq!(grok_input(&retried), 137, "the later reply can still land");
+    }
+}
+
+#[test]
 fn a_deleted_donor_never_erases_its_orphan_at_the_settlement_boundary() {
     let now = now() - 3 * HOUR;
     let mut witnesses = Vec::new();
