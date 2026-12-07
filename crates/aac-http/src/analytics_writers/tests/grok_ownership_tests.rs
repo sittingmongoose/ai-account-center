@@ -95,7 +95,7 @@ fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
     use super::super::{Call, scan_answer::Held, scan_state::Checkpoint};
     use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 
-    for (models, buckets) in [(2_049, 2_049), (128, 8_193)] {
+    for extra_models_in in ["rows", "srows", "messages"] {
         let home = tempfile::tempdir().expect("fixture home");
         let at = now();
         let anchor = at.div_euclid(HOUR) * HOUR;
@@ -113,49 +113,60 @@ fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
             .iter()
             .find_map(|(_, part)| part["fingerprints"].as_object()?.keys().next().cloned())
             .expect("verified Grok fingerprint");
-        let reply = |count: usize, system_time: i64, tokens: u64| {
-            let rows: Vec<_> = (0..count)
+        let reply =
+            |count: usize, system_time: i64, tokens: u64| {
+                let hour =
+                    aac_num::ecma::to_iso_string(anchor - HOUR).unwrap()[..16].replace('T', " ");
+                let hourly = |i| {
+                    json!({"k":"grok", "f":key, "m":format!("grok-fixture-{i:04}"),
+                       "h":hour, "i":tokens, "n":1})
+                };
+                let mut groups = json!({"rows":[hourly(0)], "srows":[], "messages":[]});
+                groups[extra_models_in] = Value::Array((0..count)
                 .map(|i| {
-                    let hour = anchor - (1 + i64::try_from(i / models).unwrap()) * HOUR;
-                    let hour = aac_num::ecma::to_iso_string(hour).unwrap()[..16].replace('T', " ");
-                    json!({"k":"grok", "f":key, "m":format!("grok-fixture-{:04}", i % models),
-                           "h":hour, "i":tokens, "n":1})
+                    let model = format!("grok-fixture-{i:04}");
+                    match extra_models_in {
+                        "rows" => hourly(i),
+                        "srows" => json!({"k":"grok", "f":key, "m":model, "s":format!("{i:016x}"),
+                                          "a":anchor-HOUR,"z":anchor-HOUR,"i":tokens}),
+                        _ => json!({"k":"grok", "f":key, "m":model, "key":format!("{i:016x}"),
+                                    "at":anchor-HOUR,"i":tokens}),
+                    }
                 })
-                .collect();
-            let inner = serde_json::to_vec(&json!({
-                "version":2, "reader":{"name":"aac-usage-scan"}, "rows":rows, "srows":[],
-                "kinds":{"grok":{"state":"ok", "verifiedGrokOwnership":true,
-                    "fingerprints":{key.clone():{"size":system_time,"mtimeMs":system_time,
-                        "head":"changed","tail":"changed","newestUsageMs":anchor-HOUR}}}}
-            }))
-            .unwrap();
-            let packed = STANDARD_NO_PAD.encode(zstd::bulk::compress(&inner, 1).unwrap());
-            let bytes = serde_json::to_vec(&json!({
-                "version":2,"truncated":true,"kinds":{"grok":{"state":"pending"}},
-                "rows":[],"srows":[],"grokAtomic":packed
-            }))
-            .unwrap();
-            super::super::land_calls(
-                &store,
-                home.path(),
-                "ubuntu",
-                (system_time, system_time - 31 * 24 * HOUR),
-                Checkpoint::load(&store, "ubuntu").unwrap(),
-                vec![(
-                    vec!["grok".into()],
-                    Call::Answered {
-                        packed: HashSet::new(),
-                        answer: Ok(Held::plain(bytes)),
-                    },
-                )],
-                &kinds,
-            )
-        };
-        let (states, activity) = reply(buckets, at + MINUTE, 1);
+                .collect());
+                groups["version"] = json!(2);
+                groups["reader"] = json!({"name":"aac-usage-scan"});
+                groups["kinds"] = json!({"grok":{"state":"ok", "verifiedGrokOwnership":true,
+                "fingerprints":{key.clone():{"size":system_time,"mtimeMs":system_time,
+                    "head":"changed","tail":"changed","newestUsageMs":anchor-HOUR}}}});
+                let inner = serde_json::to_vec(&groups).unwrap();
+                let packed = STANDARD_NO_PAD.encode(zstd::bulk::compress(&inner, 1).unwrap());
+                let bytes = serde_json::to_vec(&json!({
+                    "version":2,"truncated":true,"kinds":{"grok":{"state":"pending"}},
+                    "rows":[],"srows":[],"grokAtomic":packed
+                }))
+                .unwrap();
+                super::super::land_calls(
+                    &store,
+                    home.path(),
+                    "ubuntu",
+                    (system_time, system_time - 31 * 24 * HOUR),
+                    Checkpoint::load(&store, "ubuntu").unwrap(),
+                    vec![(
+                        vec!["grok".into()],
+                        Call::Answered {
+                            packed: HashSet::new(),
+                            answer: Ok(Held::plain(bytes)),
+                        },
+                    )],
+                    &kinds,
+                )
+            };
+        let (states, activity) = reply(2_049, at + MINUTE, 1);
         assert_eq!(
             grok_input(&activity),
             100,
-            "{models} models, {buckets} buckets"
+            "excess models in {extra_models_in}"
         );
         assert_eq!(
             grok_parts(&store),
