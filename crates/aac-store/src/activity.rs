@@ -349,9 +349,13 @@ pub struct MsgRec {
 const MSGS_VERSION: u8 = 1;
 const MAX_MSG_BLOCK_BYTES: usize = 64 << 20;
 
+fn message_position(message: &MsgRec) -> (u32, [u8; 8]) {
+    (message.off, message.key)
+}
+
 pub fn encode_msgs(msgs: &[MsgRec]) -> Result<Vec<u8>> {
     let mut sorted: Vec<&MsgRec> = msgs.iter().collect();
-    sorted.sort_by_key(|m| (m.off, m.key));
+    sorted.sort_by_key(|m| message_position(m));
     let mut payload = Vec::with_capacity(4 + msgs.len() * 32);
     put_varint(&mut payload, sorted.len() as u64);
     for m in sorted {
@@ -1426,6 +1430,27 @@ struct MessageHourChanges {
     put: BTreeMap<[u8; 8], MsgRec>,
 }
 
+impl MessageHourChanges {
+    fn merge(mut self, mut held: Vec<MsgRec>) -> Vec<MsgRec> {
+        if !held.is_empty() {
+            held.reverse();
+            let mut seen = HashSet::with_capacity(held.len());
+            held.retain_mut(|message| {
+                if self.remove.contains(&message.key) || !seen.insert(message.key) {
+                    return false;
+                }
+                if let Some(updated) = self.put.remove(&message.key) {
+                    *message = updated;
+                }
+                true
+            });
+        }
+        held.reserve_exact(self.put.len());
+        held.extend(self.put.into_values());
+        held
+    }
+}
+
 fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, source: MessageSource) -> Result<()> {
     let c = intern(txn, K_COMPUTER, &ev.c)?;
     let t = intern(txn, K_TOOL, &ev.t)?;
@@ -1464,20 +1489,12 @@ fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, source: MessageSource) 
     }
     for (h, changes) in hours {
         let (day, hour) = (h / 24, (h % 24) as u8);
-        let mut by_key: BTreeMap<[u8; 8], MsgRec> = if changes.clear {
-            BTreeMap::new()
+        let held = if changes.clear {
+            Vec::new()
         } else {
             load_msgs(txn, day, c, t, hour)?
-                .into_iter()
-                .map(|m| (m.key, m))
-                .collect()
         };
-        for key in changes.remove {
-            by_key.remove(&key);
-        }
-        by_key.extend(changes.put);
-        let list: Vec<MsgRec> = by_key.into_values().collect();
-        store_msgs(txn, day, c, t, hour, &list)?;
+        store_msgs(txn, day, c, t, hour, &changes.merge(held))?;
     }
     Ok(())
 }
@@ -1538,6 +1555,7 @@ impl IngestResult {
 
 struct Prepared<'a> {
     checked: contract::Checked<'a>,
+    verified_grok_window: bool,
     hours: BTreeMap<u32, Vec<CellEv>>,
     msgs: BTreeMap<u32, Vec<MsgEv>>,
     same: BTreeSet<u32>,
@@ -1549,8 +1567,8 @@ fn nano_opt(v: Option<f64>) -> Option<u64> {
 
 fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>) -> Result<Prepared<'_>> {
     let checked = report.check()?;
-    let mut hours: BTreeMap<u32, BTreeMap<(Option<String>, String, String, Option<String>, Option<String>), CellEv>> =
-        BTreeMap::new();
+    type Identity<'a> = (Option<&'a str>, &'a str, &'a str, Option<&'a str>, Option<&'a str>);
+    let mut hours: BTreeMap<u32, BTreeMap<Identity<'_>, CellEv>> = BTreeMap::new();
     for ((cell, hour_ms), quality) in report
         .cells
         .iter()
@@ -1582,7 +1600,13 @@ fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>
             ev: cell.events,
             q: *quality,
         };
-        let id = (ev.s.clone(), ev.r.clone(), ev.m.clone(), ev.e.clone(), ev.a.clone());
+        let id = (
+            cell.session_key.as_deref(),
+            cell.route.as_str(),
+            cell.model_raw.as_str(),
+            cell.effort.as_deref(),
+            cell.account_key.as_deref(),
+        );
         let slot = hours.entry(h).or_default();
         match slot.get_mut(&id) {
             Some(existing) => {
@@ -1614,6 +1638,7 @@ fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>
     });
     let msgs = prepare_messages(&checked, selected.into_values());
     Ok(Prepared {
+        verified_grok_window: false,
         checked,
         hours: hours.into_iter().map(|(h, m)| (h, m.into_values().collect())).collect(),
         msgs,
@@ -1642,28 +1667,32 @@ fn prepare_messages(
 ) -> BTreeMap<u32, Vec<MsgEv>> {
     let mut msgs: BTreeMap<u32, Vec<MsgEv>> = BTreeMap::new();
     for (index, at) in selected {
-        let m = &checked.report.messages[index];
-        let ev = MsgEv {
-            at,
-            k: m.key.clone(),
-            s: m.session_key.clone(),
-            th: m.thread.clone(),
-            r: m.route.clone(),
-            m: m.model_raw.clone(),
-            e: m.effort.clone(),
-            a: m.account_key.clone(),
-            i: m.input_tokens,
-            o: m.output_tokens,
-            cw: m.cache_creation_tokens,
-            cr: m.cache_read_tokens,
-            rs: m.reasoning_output_tokens,
-            ln: nano_opt(m.logged_cost_usd),
-            cn: nano_opt(m.cost_usd),
-            fb: nano_opt(m.fallback_cost_usd),
-        };
-        msgs.entry((at / HOUR_MS) as u32).or_default().push(ev);
+        msgs.entry((at / HOUR_MS) as u32)
+            .or_default()
+            .push(message_event(&checked.report.messages[index], at));
     }
     msgs
+}
+
+fn message_event(message: &contract::Message, at: u64) -> MsgEv {
+    MsgEv {
+        at,
+        k: message.key.clone(),
+        s: message.session_key.clone(),
+        th: message.thread.clone(),
+        r: message.route.clone(),
+        m: message.model_raw.clone(),
+        e: message.effort.clone(),
+        a: message.account_key.clone(),
+        i: message.input_tokens,
+        o: message.output_tokens,
+        cw: message.cache_creation_tokens,
+        cr: message.cache_read_tokens,
+        rs: message.reasoning_output_tokens,
+        ln: nano_opt(message.logged_cost_usd),
+        cn: nano_opt(message.cost_usd),
+        fb: nano_opt(message.fallback_cost_usd),
+    }
 }
 
 fn sess_ev(s: &contract::Session, computer: &str, (f, l): (u64, u64)) -> SessEv {
@@ -1801,7 +1830,7 @@ fn decide<'a>(
     let cover_from = p
         .checked
         .cover_from_ms
-        .filter(|_| live && r.complete)
+        .filter(|_| live && (r.complete || p.verified_grok_window))
         .map(|m| (m / HOUR_MS) as u32);
     let prior = match cover_from.map(|_| observations.entry((&r.computer, &r.tool))) {
         Some(std::collections::btree_map::Entry::Occupied(entry)) => Some(entry.into_mut()),
@@ -1914,7 +1943,9 @@ fn decide<'a>(
             }
         }
     }
-    if let (Some(coverage), Some(from)) = (prior, cover_from) {
+    if r.complete
+        && let (Some(coverage), Some(from)) = (prior, cover_from)
+    {
         coverage.observe(from, read_h, read_at);
     }
     let mut sessions = Vec::new();
@@ -1982,7 +2013,11 @@ fn push_cells(
             msgpack::from_json(&serde_json::to_value(&ev)?)?,
         );
         event.source_at_ms = ev.put.iter().map(|x| x.h as u64 * HOUR_MS).min();
-        batch.push(event)?;
+        if t == "grok" {
+            batch.push_compact(event)?;
+        } else {
+            batch.push(event)?;
+        }
         events += 1;
     }
     Ok(events)
@@ -2023,16 +2058,79 @@ fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgE
             },
             clear: clear.by_ref().take(MSGS_PER_EVENT).collect(),
         };
-        let mut event = Event::new(
-            "activity.messages",
-            now_ms(),
-            msgpack::from_json(&serde_json::to_value(&ev)?)?,
-        );
-        event.source_at_ms = ev.put.iter().map(|x| x.at).min();
-        batch.push(event)?;
+        push_message_event(batch, ev)?;
         events += 1;
     }
     Ok(events)
+}
+
+fn push_message_event(batch: &mut engine::Batch<'_>, message_batch: MsgsEv) -> Result<()> {
+    let mut event = Event::new(
+        "activity.messages",
+        now_ms(),
+        msgpack::from_json(&serde_json::to_value(&message_batch)?)?,
+    );
+    event.source_at_ms = message_batch.put.iter().map(|x| x.at).min();
+    if message_batch.t == "grok" {
+        batch.push_compact(event)?;
+    } else {
+        batch.push(event)?;
+    }
+    Ok(())
+}
+
+fn push_scanner_messages(
+    batch: &mut engine::Batch<'_>,
+    report: &Report,
+    (computer, tool): (u32, u32),
+    selected: &BTreeMap<&str, (usize, u64)>,
+) -> Result<()> {
+    let mut hours = BTreeMap::<u32, Vec<(usize, u64)>>::new();
+    for &(index, at) in selected.values() {
+        hours.entry((at / HOUR_MS) as u32).or_default().push((index, at));
+    }
+    let mut put = Vec::with_capacity(MSGS_PER_EVENT.min(selected.len()));
+    let flush = |batch: &mut engine::Batch<'_>, put| {
+        push_message_event(
+            batch,
+            MsgsEv {
+                c: report.computer.clone(),
+                t: report.tool.clone(),
+                put,
+                clear: Vec::new(),
+            },
+        )
+    };
+    for (hour, mut list) in hours {
+        let stored = load_msgs(batch.txn, hour / 24, computer, tool, (hour % 24) as u8)?;
+        if !stored.is_empty() {
+            let mut writes = 0;
+            for read in 0..list.len() {
+                let (index, at) = list[read];
+                let incoming = msg_from_ev(batch.txn, &message_event(&report.messages[index], at))?;
+                if stored
+                    .binary_search_by_key(&message_position(&incoming), message_position)
+                    .ok()
+                    .is_none_or(|found| stored[found] != incoming)
+                {
+                    list[writes] = (index, at);
+                    writes += 1;
+                }
+            }
+            list.truncate(writes);
+        }
+        drop(stored);
+        for (index, at) in list {
+            put.push(message_event(&report.messages[index], at));
+            if put.len() == MSGS_PER_EVENT {
+                flush(batch, std::mem::replace(&mut put, Vec::with_capacity(MSGS_PER_EVENT)))?;
+            }
+        }
+    }
+    if !put.is_empty() {
+        flush(batch, put)?;
+    }
+    Ok(())
 }
 
 fn ingest_prepared_messages(engine: &Engine, prepared: &[(usize, Prepared<'_>)]) -> Result<(usize, usize)> {
@@ -2081,9 +2179,7 @@ pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<u
             }
         }
         let selected = select_messages(&checked, |h| days[&(h / 24)] & (1 << (h % 24)) != 0);
-        let msgs = prepare_messages(&checked, selected.values().copied());
-        let puts = decide_messages(batch.txn, report, &msgs)?;
-        push_messages(batch, &report.computer, &report.tool, puts, Vec::new())?;
+        push_scanner_messages(batch, report, (c, t), &selected)?;
         Ok(checked
             .message_ats
             .iter()
@@ -2198,11 +2294,22 @@ fn retains_cells(txn: &WriteTransaction, computer: &str, tool: &str) -> Result<b
 }
 
 pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
+    ingest_reports(engine, reports, false)
+}
+
+pub fn ingest_scanner_reports(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
+    ingest_reports(engine, reports, true)
+}
+
+fn ingest_reports(engine: &Engine, reports: &[Report], verified_scanner: bool) -> Result<IngestResult> {
     let mut result = IngestResult::default();
     let mut prepared = Vec::new();
     for (index, report) in reports.iter().enumerate() {
         match prepare(report, None) {
-            Ok(p) => prepared.push((index, p)),
+            Ok(mut p) => {
+                p.verified_grok_window = verified_scanner && report.tool == "grok" && report.cover_from.is_some();
+                prepared.push((index, p));
+            }
             Err(e) => result
                 .refused
                 .push(json!({ "index": index, "code": e.code, "message": e.message })),
@@ -4078,6 +4185,23 @@ mod tests {
         assert!(decode_msgs(&[]).is_err());
         assert!(decode_msgs(&[1, 2, 3]).is_err());
         assert!(decode_msgs(&[9, 2, 3]).is_err());
+
+        let mut latest = msgs[0].clone();
+        latest.off += 1;
+        latest.i += 1;
+        let mut replacement = msgs[1].clone();
+        replacement.off += 2;
+        replacement.o += 2;
+        let changes = MessageHourChanges {
+            clear: false,
+            remove: BTreeSet::from([replacement.key]),
+            put: BTreeMap::from([(replacement.key, replacement.clone())]),
+        };
+        let kept = changes.merge(vec![msgs[0].clone(), msgs[1].clone(), latest.clone()]);
+        assert_eq!(
+            encode_msgs(&kept).unwrap(),
+            encode_msgs(&[latest, replacement]).unwrap()
+        );
     }
 
     #[test]

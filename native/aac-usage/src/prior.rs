@@ -953,6 +953,8 @@ pub struct PriorRare {
     pub unreadable_records: Option<u64>,
     pub oldest_unreadable_ms: Option<Option<i64>>,
     pub sqlite_min_date_ms: Option<i64>,
+    pub grok_turns: Option<std::sync::Arc<str>>,
+    grok_legacy_hours: Option<CompactHash>,
     pub unknown: Vec<(Box<str>, Box<RawValue>)>,
 }
 
@@ -1084,7 +1086,7 @@ impl PriorPrint {
         }
     }
 
-    fn tail_string(&self) -> Option<String> {
+    pub(crate) fn tail_string(&self) -> Option<String> {
         if self.flags & FLAG_TAIL_SHA != 0 {
             Some(encode_sha256_string(&self.tail_sha))
         } else {
@@ -1301,6 +1303,23 @@ impl PriorPrint {
 
     pub fn msg_copies(&self) -> bool {
         self.extra("msgCopies").is_some_and(|value| value.get() == "true")
+    }
+
+    pub(crate) fn grok_turns(&self) -> Option<&std::sync::Arc<str>> {
+        self.rare.as_deref()?.grok_turns.as_ref()
+    }
+
+    pub(crate) fn grok_legacy_hours(&self) -> Option<&CompactHash> {
+        self.rare.as_ref()?.grok_legacy_hours.as_ref()
+    }
+
+    pub fn grok_recheck(&self) -> bool {
+        self.extra("grokRecheck").is_some_and(|value| value.get() == "true")
+    }
+
+    pub fn grok_messages_left(&self) -> bool {
+        self.extra("grokMessagesLeft")
+            .is_some_and(|value| value.get() == "true")
     }
 
     pub fn msg_future_after(&self) -> Option<i64> {
@@ -1521,6 +1540,9 @@ impl PriorPrint {
             map.insert("settledCheckedSlot".into(), Value::from(slot));
         }
         if let Some(rare) = self.rare.as_deref() {
+            if let Some(turns) = &rare.grok_turns {
+                map.insert("grokTurns".into(), Value::from(turns.as_ref()));
+            }
             if let Some(through) = rare.read_through {
                 map.insert("readThrough".into(), Value::from(through));
             } else if self.has_read_through_key() {
@@ -1794,6 +1816,12 @@ impl PriorPrint {
                 if let Some(n) = v.as_u64() {
                     self.rare_mut().read_from = Some(n);
                 }
+            }
+            "grokTurns" => {
+                self.rare_mut().grok_turns = v.as_str().map(std::sync::Arc::from);
+            }
+            crate::read::grok::LEGACY_HOURS_PROOF => {
+                self.rare_mut().grok_legacy_hours = v.as_str().map(CompactHash::from_text);
             }
             "readState" => {
                 if let Ok(raw) = serde_json::value::to_raw_value(v) {
@@ -2243,6 +2271,14 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                             if let Some(n) = map.next_value::<LenientU64>()?.0 {
                                 print.rare_mut().read_from = Some(n);
                             }
+                        }
+                        "grokTurns" => {
+                            let turns = map.next_value::<LenientStr>()?.0;
+                            print.rare_mut().grok_turns = turns.map(std::sync::Arc::from);
+                        }
+                        crate::read::grok::LEGACY_HOURS_PROOF => {
+                            let proof = map.next_value::<LenientStr>()?.0;
+                            print.rare_mut().grok_legacy_hours = proof.as_deref().map(CompactHash::from_text);
                         }
                         "readState" => {
                             let raw: Box<RawValue> = map.next_value()?;

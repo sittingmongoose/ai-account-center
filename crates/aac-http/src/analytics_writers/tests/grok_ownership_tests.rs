@@ -1,0 +1,1762 @@
+use super::{
+    AGENT_REPLY_CAP, GROK_FORK, GROK_GRANDCHILD, GROK_OTHER, GROK_PARENT, GROK_TAIL_ROOT,
+    grok_input, grok_parts, grok_pass_with, grok_session, grok_settle, grok_source,
+    grok_stamped_hours, grok_store, grok_turn, land_calls,
+};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const HOUR: i64 = 3_600_000;
+const MINUTE: i64 = 60_000;
+
+#[derive(Debug)]
+struct Reading {
+    input: u64,
+    checkpoint: u64,
+    state: String,
+    message_cursors: Vec<(u64, bool)>,
+}
+
+impl Reading {
+    fn recorded(&self) -> (u64, u64) {
+        (self.input, self.checkpoint)
+    }
+
+    fn complete(&self) -> bool {
+        matches!(self.state.as_str(), "ok" | "no_usage")
+    }
+
+    fn assert_exact(&self, total: u64) {
+        assert_eq!(self.recorded(), (total, total), "{self:?}");
+        assert_eq!(self.state, if total == 0 { "no_usage" } else { "ok" });
+    }
+
+    fn assert_bounded(&self, most: u64) {
+        assert!(
+            self.input <= most && self.checkpoint <= most,
+            "distinct total {most}, {self:?}"
+        );
+    }
+}
+
+fn read(home: &Path, at: i64, cap: Option<usize>, messages: bool) -> Reading {
+    read_with_inventory(home, at, cap, messages, false).0
+}
+
+fn read_with_inventory(
+    home: &Path,
+    at: i64,
+    cap: Option<usize>,
+    messages: bool,
+    inventory: bool,
+) -> (Reading, HashSet<String>) {
+    let store = grok_store(home);
+    let activity = grok_pass_with(&store, home, at, &["grok"], cap, messages);
+    let parts = grok_parts(&store);
+    let checkpoint = parts
+        .iter()
+        .filter_map(|(_, part)| part["rows"].as_array())
+        .flatten()
+        .map(|row| row["i"].as_u64().unwrap_or(0))
+        .sum();
+    let reading = Reading {
+        input: grok_input(&activity),
+        checkpoint,
+        state: grok_source(&activity)["state"]
+            .as_str()
+            .expect("Grok source state")
+            .into(),
+        message_cursors: if inventory {
+            parts
+                .iter()
+                .filter_map(|(_, part)| part["fingerprints"].as_object())
+                .flat_map(|prints| prints.values())
+                .filter_map(|print| {
+                    Some((
+                        print["msgThrough"].as_u64()?,
+                        print["grokMessagesLeft"] == true,
+                    ))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+    };
+    let keys = if inventory && reading.complete() {
+        parts
+            .iter()
+            .filter_map(|(_, part)| part["fingerprints"].as_object())
+            .flat_map(|prints| prints.keys().cloned())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    (reading, keys)
+}
+
+fn now() -> i64 {
+    (aac_store::engine::now_ms() as i64 - HOUR) / HOUR * HOUR + MINUTE
+}
+
+fn fork(home: &Path, id: &str, parent: &str, turns: Vec<Value>) -> PathBuf {
+    let dir = grok_session(home, id, turns);
+    fs::write(dir.join("grok-fork"), parent).expect("fork mark");
+    dir
+}
+
+#[test]
+fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
+    use super::super::{Call, scan_answer::Held, scan_state::Checkpoint};
+    use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+
+    for extra_models_in in ["rows", "srows", "messages"] {
+        let home = tempfile::tempdir().expect("fixture home");
+        let at = now();
+        let anchor = at.div_euclid(HOUR) * HOUR;
+        grok_session(
+            home.path(),
+            GROK_PARENT,
+            vec![grok_turn("verified", anchor - HOUR, 100, 0, 0)],
+        );
+        let store = grok_store(home.path());
+        let kinds = HashSet::from(["grok".to_owned()]);
+        let seeded = grok_pass_with(&store, home.path(), at, &["grok"], None, false);
+        assert_eq!(grok_input(&seeded), 100);
+        let before = grok_parts(&store);
+        let key = before
+            .iter()
+            .find_map(|(_, part)| part["fingerprints"].as_object()?.keys().next().cloned())
+            .expect("verified Grok fingerprint");
+        let reply =
+            |count: usize, system_time: i64, tokens: u64| {
+                let hour = aac_num::ecma::to_iso_string(anchor - HOUR)
+                    .expect("format the fixture hour")[..16]
+                    .replace('T', " ");
+                let hourly = |i| {
+                    json!({"k":"grok", "f":key, "m":format!("grok-fixture-{i:04}"),
+                       "h":hour, "i":tokens, "n":1})
+                };
+                let mut groups = json!({"rows":[hourly(0)], "srows":[], "messages":[]});
+                groups[extra_models_in] = Value::Array((0..count)
+                .map(|i| {
+                    let model = format!("grok-fixture-{i:04}");
+                    match extra_models_in {
+                        "rows" => hourly(i),
+                        "srows" => json!({"k":"grok", "f":key, "m":model, "s":format!("{i:016x}"),
+                                          "a":anchor-HOUR,"z":anchor-HOUR,"i":tokens}),
+                        _ => json!({"k":"grok", "f":key, "m":model, "key":format!("{i:016x}"),
+                                    "at":anchor-HOUR,"i":tokens}),
+                    }
+                })
+                .collect());
+                groups["version"] = json!(2);
+                groups["reader"] = json!({"name":"aac-usage-scan"});
+                groups["kinds"] = json!({"grok":{"state":"ok", "verifiedGrokOwnership":true,
+                "fingerprints":{key.clone():{"size":system_time,"mtimeMs":system_time,
+                    "head":"changed","tail":"changed","newestUsageMs":anchor-HOUR}}}});
+                let inner = serde_json::to_vec(&groups).expect("encode the Grok rows and cursors");
+                let packed = STANDARD_NO_PAD
+                    .encode(zstd::bulk::compress(&inner, 1).expect("compress the Grok reply"));
+                let bytes = serde_json::to_vec(&json!({
+                    "version":2,"truncated":true,"kinds":{"grok":{"state":"pending"}},
+                    "rows":[],"srows":[],"grokAtomic":packed
+                }))
+                .expect("encode the packed Grok envelope");
+                land_calls(
+                    &store,
+                    home.path(),
+                    "ubuntu",
+                    (system_time, system_time - 31 * 24 * HOUR),
+                    Checkpoint::load(&store, "ubuntu").expect("load the verified Grok checkpoint"),
+                    vec![(
+                        vec!["grok".into()],
+                        Call::Answered {
+                            packed: HashSet::new(),
+                            answer: Ok(Held::plain(bytes)),
+                        },
+                    )],
+                    &kinds,
+                )
+            };
+        let (states, activity) = reply(2_049, at + MINUTE, 1);
+        assert_eq!(
+            grok_input(&activity),
+            100,
+            "excess models in {extra_models_in}"
+        );
+        assert_eq!(
+            grok_parts(&store),
+            before,
+            "a refused result cannot advance the print"
+        );
+        assert_eq!(states[0]["state"], "scanning");
+        assert_eq!(states[0]["cause"], "source_limit");
+        let (_, retried) = reply(1, at + 2 * MINUTE, 137);
+        assert_eq!(grok_input(&retried), 137, "the later reply can still land");
+    }
+}
+
+#[test]
+fn a_deleted_donor_never_erases_its_orphan_at_the_settlement_boundary() {
+    let now = now() - 3 * HOUR;
+    let mut witnesses = Vec::new();
+    for unrelated in [0, 50] {
+        for cap in [None, Some(2_300), Some(3_600), Some(6_000)] {
+            let home = tempfile::tempdir().expect("fixture home");
+            let at = now - 71 * HOUR;
+            let first = grok_turn("t-1", at, 100, 0, 0);
+            let second = grok_turn("t-2", at, 5, 0, 0);
+            fork(
+                home.path(),
+                GROK_FORK,
+                GROK_TAIL_ROOT,
+                vec![
+                    first.clone(),
+                    second.clone(),
+                    grok_turn("o-1", at, 30, 0, 0),
+                ],
+            );
+            let donor = grok_session(
+                home.path(),
+                GROK_PARENT,
+                vec![first, second, grok_turn("g-1", at, 60, 0, 0)],
+            );
+            if unrelated != 0 {
+                grok_session(
+                    home.path(),
+                    GROK_OTHER,
+                    vec![grok_turn("independent", at, unrelated, 0, 0)],
+                );
+            }
+            let seeded = grok_settle(
+                home.path(),
+                now,
+                cap.unwrap_or(AGENT_REPLY_CAP),
+                195 + unrelated,
+                195 + unrelated,
+                "seed deleted-donor witness",
+            );
+            fs::remove_dir_all(donor).expect("delete donor");
+            let after: Vec<_> = (0..4)
+                .map(|step| read(home.path(), seeded + 2 * HOUR + step * MINUTE, cap, false))
+                .collect();
+            witnesses.push((cap, unrelated, after));
+        }
+    }
+    for (cap, unrelated, after) in witnesses {
+        let total = 135 + unrelated;
+        assert!(
+            after.iter().all(|pass| pass.input >= total
+                && pass.checkpoint >= total
+                && (!pass.complete() || pass.recorded() == (total, total))),
+            "cap {cap:?}, {unrelated} independent tokens, orphan present: {after:?}"
+        );
+        after
+            .last()
+            .expect("sample after donor deletion")
+            .assert_exact(total);
+    }
+}
+
+#[test]
+fn swapping_or_replacing_a_donor_cannot_publish_two_owners_uncapped() {
+    let now = now();
+    let at = now - 2 * HOUR;
+    let mut witnesses = Vec::new();
+    for replace in [false, true] {
+        let home = tempfile::tempdir().expect("fixture home");
+        let first = grok_turn("t-1", at, 100, 0, 0);
+        let second = grok_turn("t-2", at + MINUTE, 10, 0, 0);
+        fork(
+            home.path(),
+            GROK_FORK,
+            GROK_TAIL_ROOT,
+            vec![first.clone(), second.clone(), grok_turn("o-1", at, 5, 0, 0)],
+        );
+        let donor = grok_session(home.path(), GROK_PARENT, vec![first]);
+        read(home.path(), now, None, false).assert_exact(115);
+        let destination = if replace {
+            fs::remove_dir_all(donor).expect("delete old donor");
+            GROK_OTHER
+        } else {
+            GROK_PARENT
+        };
+        grok_session(home.path(), destination, vec![second]);
+        let exchanged = read(home.path(), now + MINUTE, None, false);
+        read(home.path(), now + 2 * MINUTE, None, false).assert_exact(115);
+        witnesses.push((replace, exchanged));
+    }
+    for (replaced, exchanged) in witnesses {
+        assert_eq!(
+            exchanged.recorded(),
+            (115, 115),
+            "replaced donor {replaced}: {exchanged:?}"
+        );
+        exchanged.assert_exact(115);
+    }
+}
+
+fn ordered_orphan_home() -> tempfile::TempDir {
+    for _ in 0..64 {
+        let home = tempfile::tempdir().expect("fixture home");
+        let sessions = aac_usage::util::realpath(home.path()).join(".grok/agent-host/sessions");
+        let key =
+            |root: &str| aac_usage::util::filekey("grok", &sessions.join(root).join("usage.json"));
+        if key(GROK_PARENT) < key(GROK_TAIL_ROOT) {
+            return home;
+        }
+    }
+    panic!("no fixture home in 64 tries orders the gaining orphan before the previous owner");
+}
+
+fn first_orphan_page(
+    home: &Path,
+    now: i64,
+    cap: usize,
+    shared: Vec<Value>,
+    own: Vec<Value>,
+    other: Vec<Value>,
+    most: u64,
+) -> Reading {
+    let mut first = own.clone();
+    let mut second = shared.clone();
+    second.extend(other);
+    fork(home, GROK_GRANDCHILD, GROK_PARENT, own);
+    fork(home, GROK_FORK, GROK_TAIL_ROOT, second);
+    let seeded = grok_settle(home, now, cap, most, most, "seed two orphan owners");
+    first.extend(shared);
+    fork(home, GROK_GRANDCHILD, GROK_PARENT, first);
+    let first = read(home, seeded + MINUTE, Some(cap), false);
+    first.assert_bounded(most);
+    grok_settle(home, seeded + MINUTE, cap, most, most, "orphan takeover");
+    first
+}
+
+#[test]
+fn orphan_to_orphan_takeover_is_atomic_at_the_small_reply_cap() {
+    let home = ordered_orphan_home();
+    let now = now();
+    let at = now - 6 * HOUR;
+    let first = first_orphan_page(
+        home.path(),
+        now,
+        2_300,
+        vec![
+            grok_turn("t-1", at, 100, 0, 0),
+            grok_turn("t-2", at + MINUTE, 5, 0, 0),
+        ],
+        vec![
+            grok_turn("g-1", at + 3 * HOUR, 25, 0, 0),
+            grok_turn("g-2", at + 4 * HOUR, 35, 0, 0),
+        ],
+        vec![
+            grok_turn("o-1", at + HOUR, 10, 0, 0),
+            grok_turn("o-2", at + 2 * HOUR, 20, 0, 0),
+        ],
+        195,
+    );
+    assert_eq!(
+        first.recorded(),
+        (195, 195),
+        "ownership should not disappear between pages"
+    );
+}
+
+#[test]
+fn orphan_to_orphan_takeover_is_atomic_at_the_agent_reply_cap() {
+    let home = ordered_orphan_home();
+    let now = now();
+    let at = now - 2 * HOUR;
+    let shared = grok_stamped_hours("shared", at, 0..300);
+    let mut old = shared.clone();
+    old.push(grok_turn("o-1", at - 40 * MINUTE, 30, 0, 0));
+    fork(home.path(), GROK_FORK, GROK_TAIL_ROOT, old);
+    let seeded = grok_settle(
+        home.path(),
+        now,
+        AGENT_REPLY_CAP,
+        48_030,
+        48_030,
+        "seed previous orphan owner",
+    );
+    let mut gaining = shared;
+    gaining.push(grok_turn("g-1", at - 40 * MINUTE, 160, 0, 0));
+    fork(home.path(), GROK_GRANDCHILD, GROK_PARENT, gaining);
+    let first = read(home.path(), seeded + MINUTE, Some(AGENT_REPLY_CAP), false);
+    first.assert_bounded(48_190);
+    assert_eq!(first.checkpoint, 48_190, "{first:?}");
+    grok_settle(
+        home.path(),
+        seeded + MINUTE,
+        AGENT_REPLY_CAP,
+        48_190,
+        48_190,
+        "agent cap orphan takeover",
+    );
+}
+
+#[test]
+fn an_unreadable_orphan_keeps_its_claim_against_a_new_readable_group() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let shared = grok_turn("t-1", at, 100, 0, 0);
+    let own = vec![shared.clone(), grok_turn("o-1", at + MINUTE, 10, 0, 0)];
+    let orphan = fork(home.path(), GROK_FORK, GROK_TAIL_ROOT, own.clone());
+    read(home.path(), now, None, true).assert_exact(110);
+    fs::write(orphan.join("usage.json"), "{").expect("truncated usage");
+    grok_session(
+        home.path(),
+        GROK_PARENT,
+        vec![shared, grok_turn("g-1", at + MINUTE, 20, 0, 0)],
+    );
+    for step in 1..=2 {
+        let held = read(home.path(), now + step * MINUTE, None, true);
+        held.assert_bounded(130);
+        assert!(
+            held.input >= 110 && held.checkpoint >= 110 && !held.complete(),
+            "{held:?}"
+        );
+    }
+    fork(home.path(), GROK_FORK, GROK_TAIL_ROOT, own);
+    read(home.path(), now + 3 * MINUTE, None, true).assert_exact(130);
+}
+
+#[test]
+fn an_equal_size_exchange_never_lands_a_copied_turn_twice() {
+    let now = now();
+    let at = now - 6 * HOUR;
+    let mut witnesses = Vec::new();
+    for cap in [None, Some(2_300), Some(AGENT_REPLY_CAP)] {
+        let home = tempfile::tempdir().expect("fixture home");
+        let first = grok_turn("t-1", at, 100, 0, 0);
+        let second = grok_turn("t-2", at + MINUTE, 5, 0, 0);
+        let donor = grok_turn("g-1", at + 3 * HOUR, 60, 0, 0);
+        fork(
+            home.path(),
+            GROK_FORK,
+            GROK_TAIL_ROOT,
+            vec![
+                first.clone(),
+                second.clone(),
+                grok_turn("o-1", at + HOUR, 30, 0, 0),
+            ],
+        );
+        grok_session(home.path(), GROK_PARENT, vec![first, donor.clone()]);
+        let seeded = grok_settle(
+            home.path(),
+            now,
+            cap.unwrap_or(AGENT_REPLY_CAP),
+            195,
+            195,
+            "seed exchange",
+        );
+        grok_session(home.path(), GROK_PARENT, vec![second, donor]);
+        let after: Vec<_> = (1..=5)
+            .map(|step| read(home.path(), seeded + step * MINUTE, cap, false))
+            .collect();
+        witnesses.push((cap, after));
+    }
+    for (cap, after) in witnesses {
+        assert!(
+            after.iter().all(|pass| pass.recorded() == (195, 195)),
+            "cap {cap:?}: {after:?}"
+        );
+        after
+            .last()
+            .expect("sample after ownership exchange")
+            .assert_exact(195);
+    }
+}
+
+#[test]
+fn a_partly_parsed_rewrite_keeps_the_unread_turns_saved_count() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let measured = grok_turn("t-1", at, 100, 0, 0);
+    let other = grok_turn("t-2", at + MINUTE, 15, 0, 0);
+    grok_session(
+        home.path(),
+        GROK_PARENT,
+        vec![measured.clone(), other.clone()],
+    );
+    read(home.path(), now, None, true).assert_exact(115);
+    let mut damaged = measured.clone();
+    damaged["modelUsage"]["grok-4.6"]["inputTokens"] = json!("broken counter");
+    grok_session(home.path(), GROK_PARENT, vec![damaged, other.clone()]);
+    for step in 1..=2 {
+        let held = read(home.path(), now + step * MINUTE, None, true);
+        assert_eq!(held.recorded(), (115, 115), "{held:?}");
+        assert!(!held.complete(), "{held:?}");
+    }
+    grok_session(home.path(), GROK_PARENT, vec![measured, other]);
+    read(home.path(), now + 3 * MINUTE, None, true).assert_exact(115);
+}
+
+const SEEDS: [u64; 6] = [7, 19, 83, 199, 865, 15_609];
+const SLOTS: [&str; 9] = [
+    GROK_PARENT,
+    GROK_FORK,
+    GROK_GRANDCHILD,
+    GROK_OTHER,
+    "g-new",
+    "g-isolated",
+    "g-deadline-first",
+    "g-deadline-second",
+    "g-same-tick",
+];
+
+fn fixture_tokens(id: u8) -> u64 {
+    if id < 28 {
+        1_u64 << id
+    } else {
+        1_000_000 + u64::from(id)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Health {
+    Readable,
+    Truncated,
+    PartlyParsed,
+    MissingEnd,
+    InvalidMark,
+    #[cfg(unix)]
+    DeniedFolder,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Log {
+    ids: Vec<u8>,
+    parent: Option<&'static str>,
+    health: Health,
+}
+
+impl Log {
+    fn readable(ids: Vec<u8>, parent: Option<&'static str>) -> Self {
+        Self {
+            ids,
+            parent,
+            health: Health::Readable,
+        }
+    }
+
+    fn render(&self, home: &Path, at: i64, slot: usize) {
+        let mut turns: Vec<_> = self
+            .ids
+            .iter()
+            .map(|&id| {
+                grok_turn(
+                    &format!("turn-{id:02}"),
+                    at + i64::from(id) * MINUTE,
+                    fixture_tokens(id),
+                    0,
+                    0,
+                )
+            })
+            .collect();
+        if self.health == Health::PartlyParsed {
+            turns[0]["modelUsage"]["grok-4.6"]["inputTokens"] = json!("bad counter");
+        } else if self.health == Health::MissingEnd {
+            turns[0] = json!({"turnId": "incomplete-turn"});
+        }
+        let dir = grok_session(home, SLOTS[slot], turns);
+        let mark = dir.join("grok-fork");
+        if self.health == Health::InvalidMark {
+            fs::write(mark, "  \n").expect("render blank fork mark");
+        } else if let Some(parent) = self.parent {
+            fs::write(mark, parent).expect("render fork mark");
+        } else if mark.exists() {
+            fs::remove_file(mark).expect("remove fork mark");
+        }
+        if matches!(self.health, Health::Truncated | Health::InvalidMark) {
+            fs::write(dir.join("usage.json"), "{").expect("render truncated usage");
+        }
+    }
+}
+
+struct History {
+    files: [Option<Log>; SLOTS.len()],
+    verified: [Vec<u8>; SLOTS.len()],
+}
+
+impl History {
+    fn new() -> Self {
+        Self {
+            files: [
+                Some(Log::readable(vec![0, 2], None)),
+                Some(Log::readable(vec![0, 1, 3], Some(GROK_PARENT))),
+                Some(Log::readable(vec![0, 1, 4], Some(GROK_TAIL_ROOT))),
+                Some(Log::readable(vec![0, 1, 5], Some("g-gone"))),
+                None,
+                Some(Log::readable(vec![6], None)),
+                None,
+                None,
+                None,
+            ],
+            verified: std::array::from_fn(|_| Vec::new()),
+        }
+    }
+
+    fn render(&self, home: &Path, at: i64, prior: Option<&[Option<Log>; SLOTS.len()]>) {
+        for (slot, entry) in self.files.iter().enumerate() {
+            if prior.is_some_and(|old| &old[slot] == entry) {
+                continue;
+            }
+            let path = home.join(".grok/agent-host/sessions").join(SLOTS[slot]);
+            if let Some(log) = entry {
+                log.render(home, at, slot);
+            } else if path.exists() {
+                fs::remove_dir_all(path).expect("delete fixture session");
+            }
+        }
+    }
+
+    fn total(&self) -> u64 {
+        let unique: HashSet<_> = self
+            .files
+            .iter()
+            .zip(&self.verified)
+            .filter_map(|(file, saved)| {
+                let log = file.as_ref()?;
+                Some(if log.health == Health::Readable {
+                    &log.ids
+                } else {
+                    saved
+                })
+            })
+            .flatten()
+            .copied()
+            .collect();
+        unique.into_iter().map(fixture_tokens).sum()
+    }
+
+    fn all_readable(&self) -> bool {
+        self.files
+            .iter()
+            .flatten()
+            .all(|log| log.health == Health::Readable)
+    }
+
+    fn verified(&mut self) {
+        for (verified, source) in self.verified.iter_mut().zip(&self.files) {
+            *verified = source.as_ref().map_or_else(Vec::new, |log| log.ids.clone());
+        }
+    }
+
+    fn check_inventory(&self, home: &Path, keys: &HashSet<String>) {
+        let sessions = aac_usage::util::realpath(home).join(".grok/agent-host/sessions");
+        for (slot, log) in self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_some())
+        {
+            let mut root = SLOTS[slot];
+            let mut source = log.as_ref();
+            for _ in 0..SLOTS.len() {
+                let Some(parent) = source.and_then(|log| log.parent) else {
+                    break;
+                };
+                root = parent;
+                source = SLOTS
+                    .iter()
+                    .position(|name| *name == root)
+                    .and_then(|slot| self.files[slot].as_ref());
+            }
+            let key = aac_usage::util::filekey("grok", &sessions.join(root).join("usage.json"));
+            assert!(
+                keys.contains(&key),
+                "complete pass omitted fixture slot {slot}"
+            );
+        }
+    }
+}
+
+struct Sequence<'a> {
+    home: &'a Path,
+    at: i64,
+    cap: Option<usize>,
+    seed: u64,
+    passes: i64,
+    last_complete: bool,
+}
+
+impl Sequence<'_> {
+    fn sample(&mut self, history: &mut History, event: &str) -> Reading {
+        self.sample_with_messages(history, event, true)
+    }
+
+    fn sample_with_messages(
+        &mut self,
+        history: &mut History,
+        event: &str,
+        messages: bool,
+    ) -> Reading {
+        self.passes += 1;
+        let scan_at = self.at + 2 * HOUR + self.passes * MINUTE;
+        #[cfg(unix)]
+        let _denials: Vec<_> = history
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| {
+                file.as_ref()
+                    .is_some_and(|log| log.health == Health::DeniedFolder)
+            })
+            .map(|(slot, _)| {
+                let path = self
+                    .home
+                    .join(".grok/agent-host/sessions")
+                    .join(SLOTS[slot]);
+                super::Denied::search(&path, &path.join("usage.json"))
+            })
+            .collect();
+        let (seen, keys) = read_with_inventory(self.home, scan_at, self.cap, messages, true);
+        let most = history.total();
+        assert!(
+            seen.input <= most && seen.checkpoint <= most,
+            "seed {}, cap {:?}, {event}, pass {}: truth {most}, {seen:?}",
+            self.seed,
+            self.cap,
+            self.passes
+        );
+        if !history.all_readable() {
+            assert!(
+                !seen.complete(),
+                "seed {}, cap {:?}, {event}: {seen:?}",
+                self.seed,
+                self.cap
+            );
+        }
+        if seen.complete() {
+            assert_eq!(
+                seen.recorded(),
+                (most, most),
+                "seed {}, cap {:?}, {event}: {seen:?}",
+                self.seed,
+                self.cap
+            );
+            history.check_inventory(self.home, &keys);
+            history.verified();
+        }
+        self.last_complete = seen.complete();
+        seen
+    }
+
+    fn settle(&mut self, history: &mut History, event: &str) {
+        if self.last_complete {
+            return;
+        }
+        let mut passes = Vec::new();
+        for _ in 0..12 {
+            let pass = self.sample(history, event);
+            if pass.complete() {
+                return;
+            }
+            passes.push((
+                pass.input,
+                pass.checkpoint,
+                pass.state,
+                pass.message_cursors,
+            ));
+        }
+        panic!(
+            "seed {}, cap {:?}, {event}: no complete pass within 12 reads: {passes:?}",
+            self.seed, self.cap,
+        );
+    }
+
+    fn change(
+        &mut self,
+        history: &mut History,
+        event: &str,
+        edit: impl FnOnce(&mut History),
+    ) -> Reading {
+        let prior = history.files.clone();
+        edit(history);
+        history.render(self.home, self.at, Some(&prior));
+        self.sample(history, event)
+    }
+
+    fn obstruct_live_fork(&mut self, history: &mut History, health: Health, event: &str) {
+        if !self.last_complete {
+            self.settle(history, "verify the live fork before obstructing it");
+        }
+        let total = history.total();
+        let held = self.change(history, event, |h| {
+            h.files[1].as_mut().expect("live fork").health = health;
+        });
+        assert_eq!(
+            held.recorded(),
+            (total, total),
+            "seed {}, cap {:?}, {event}: {held:?}",
+            self.seed,
+            self.cap
+        );
+        self.change(history, "unblock the live fork", |h| {
+            h.files[1].as_mut().expect("obstructed fork").health = Health::Readable;
+        });
+    }
+
+    fn change_damaged_topology(&mut self, history: &mut History, variant: u64) {
+        self.settle(
+            history,
+            "verify the live family before changing its topology",
+        );
+        let original = history.files.clone();
+        if variant == 3 {
+            self.change(
+                history,
+                "attach a readable grandchild to the live fork",
+                |h| {
+                    h.files[2].as_mut().expect("grandchild").parent = Some(GROK_FORK);
+                },
+            );
+            self.settle(history, "verify the multi-level live family");
+        }
+        let saved = history.total();
+        let changed = self.change(
+            history,
+            "change the marker on a partly unreadable live family",
+            |h| {
+                let fork = h.files[1].as_mut().expect("live fork");
+                match variant {
+                    0 => {
+                        fork.parent = None;
+                        fork.health = Health::MissingEnd;
+                    }
+                    1 => {
+                        fork.parent = Some("corrupted-parent-prefix");
+                        fork.health = Health::Truncated;
+                    }
+                    2 => {
+                        fork.parent = Some(SLOTS[5]);
+                        fork.health = Health::PartlyParsed;
+                    }
+                    _ => {
+                        fork.parent = None;
+                        fork.health = Health::Truncated;
+                        h.files[2].as_mut().expect("grandchild").health = Health::Truncated;
+                    }
+                }
+            },
+        );
+        assert_eq!(
+            changed.recorded(),
+            (saved, saved),
+            "seed {}, variant {variant}, cap {:?}: {changed:?}",
+            self.seed,
+            self.cap
+        );
+        self.change(
+            history,
+            "restore the verified family's files and markers",
+            |h| h.files = original,
+        );
+    }
+
+    fn cut_deadline(&mut self, history: &mut History, first: u8) {
+        use aac_usage::read::grok::with_scan_fixture;
+
+        self.settle(history, "verify rows before cutting a legacy upgrade");
+        let donor = aac_usage::util::realpath(
+            &self
+                .home
+                .join(".grok/agent-host/sessions")
+                .join(SLOTS[5])
+                .join("usage.json"),
+        );
+        let donor = aac_usage::util::filekey("grok", &donor);
+        assert_eq!(
+            legacy_grok_prints_matching(self.home, |key| key == donor),
+            1
+        );
+        let limited = with_scan_fixture(Some(1), None, || {
+            self.change(
+                history,
+                "publish a new copy and a standalone session under a one-file upgrade deadline",
+                |h| {
+                    h.files[6] = Some(Log::readable(vec![first], None));
+                    h.files[7] = Some(Log::readable(vec![6, first + 1], Some("g-upgrade-orphan")));
+                },
+            )
+        });
+        assert!(
+            !limited.complete(),
+            "the deadline omitted a session: {limited:?}"
+        );
+        self.settle(history, "finish the sessions after the deadline cut");
+    }
+
+    fn page_messages(&mut self, history: &mut History, first: u8) {
+        self.settle(history, "verify usage before message recovery");
+        let saved = super::grok_messages(&grok_store(self.home));
+        let prior = history.files.clone();
+        history.files[5]
+            .as_mut()
+            .expect("independent session")
+            .ids
+            .extend(first..first + 12);
+        history.render(self.home, self.at, Some(&prior));
+        self.sample_with_messages(history, "publish usage with messages off", false);
+        self.last_complete = false;
+        self.settle(history, "drain messages under the original reply cap");
+        let after = super::grok_messages(&grok_store(self.home));
+        assert!(
+            after >= saved + 12,
+            "the message drain missed the new turns: {saved} before, {after} after"
+        );
+    }
+
+    fn rewrite_in_one_tick(&mut self, history: &mut History, first: u8) {
+        use aac_usage::read::grok::with_scan_fixture;
+
+        self.settle(history, "verify usage before the same-tick fixture");
+        let usage = aac_usage::util::realpath(self.home)
+            .join(".grok/agent-host/sessions")
+            .join(SLOTS[8])
+            .join("usage.json");
+        with_scan_fixture(None, Some(&usage), || {
+            self.change(history, "seed a file in one coarse timestamp tick", |h| {
+                h.files[8] = Some(Log::readable(vec![first], None));
+            });
+            self.settle(history, "verify the first contents in the tick");
+            let length = fs::metadata(&usage)
+                .expect("same-tick fixture metadata")
+                .len();
+            self.change(
+                history,
+                "rewrite a file without changing its size or observed tick",
+                |h| {
+                    h.files[8].as_mut().expect("same-tick file").ids = vec![first + 1];
+                },
+            );
+            assert_eq!(
+                fs::metadata(&usage).expect("rewritten metadata").len(),
+                length
+            );
+            self.settle(history, "verify the rewritten contents in the same tick");
+        });
+    }
+}
+
+fn draw(state: &mut u64, count: usize) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state % count as u64) as usize
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Append,
+    Rewrite,
+    Exchange,
+    DeleteDonor,
+    Damage,
+    RestoreDonor,
+    Repair,
+    DeleteCompetitor,
+    InvalidMark,
+    DamagedTopology,
+    DeadlineCut,
+    MessagePages,
+    SameTickRewrite,
+    #[cfg(unix)]
+    DeniedFolder,
+}
+
+struct Round {
+    round: u8,
+    added: u8,
+    extra: usize,
+    choose: u8,
+    damaged: usize,
+    health: Health,
+}
+
+impl Round {
+    fn ready(&self, event: Event, pending: &[Event], history: &History) -> bool {
+        use Event::*;
+        let done = |event| !pending.contains(&event);
+        let donor = history.files[0].is_some();
+        match event {
+            Append => history.files[self.extra]
+                .as_ref()
+                .is_some_and(|log| log.health == Health::Readable),
+            Rewrite | InvalidMark | DamagedTopology => donor && history.all_readable(),
+            DeadlineCut | MessagePages | SameTickRewrite => history.all_readable(),
+            #[cfg(unix)]
+            DeniedFolder => donor && history.all_readable(),
+            Exchange => donor && history.all_readable() && done(Rewrite),
+            DeleteDonor => donor,
+            Damage => history.all_readable(),
+            RestoreDonor => done(DeleteDonor) && done(Damage),
+            Repair => done(RestoreDonor),
+            DeleteCompetitor => done(Repair),
+        }
+    }
+
+    fn apply(&self, event: Event, sequence: &mut Sequence<'_>, history: &mut History) {
+        match event {
+            Event::Append => {
+                sequence.change(history, "append a private turn", |h| {
+                    h.files[self.extra]
+                        .as_mut()
+                        .expect("seeded append target")
+                        .ids
+                        .push(self.added);
+                });
+            }
+            Event::Rewrite | Event::Exchange => {
+                let exchange = event == Event::Exchange;
+                let retained = if exchange {
+                    1 - self.choose
+                } else {
+                    self.choose
+                };
+                sequence.change(
+                    history,
+                    if exchange {
+                        "exchange ownership"
+                    } else {
+                        "rewrite copied turn"
+                    },
+                    |h| {
+                        h.files[0].as_mut().expect("readable donor").ids = vec![retained, 2];
+                    },
+                );
+                if exchange {
+                    sequence.settle(history, "settle the exchange");
+                }
+            }
+            Event::DeleteDonor => {
+                sequence.change(history, "delete a donor and add a competing group", |h| {
+                    h.files[0] = None;
+                    h.files[4] = Some(Log::readable(vec![self.choose, self.added + 1], None));
+                });
+                if history.all_readable() {
+                    sequence.settle(history, "settle the deletion and new group");
+                }
+            }
+            Event::Damage => {
+                if !sequence.last_complete {
+                    sequence.settle(history, "verify rows before damaging a fork or orphan");
+                }
+                sequence.change(
+                    history,
+                    "damage a previously verified fork or orphan",
+                    |h| {
+                        h.files[self.damaged]
+                            .as_mut()
+                            .expect("seeded damage target")
+                            .health = self.health;
+                    },
+                );
+            }
+            Event::RestoreDonor => {
+                sequence.change(
+                    history,
+                    "add readable competing copies while the saved owner is unreadable",
+                    |h| {
+                        h.files[0] = Some(Log::readable(vec![0, 1, 2, self.added + 2], None));
+                        h.files[5]
+                            .as_mut()
+                            .expect("seeded independent session")
+                            .ids
+                            .push(self.added + 3);
+                    },
+                );
+            }
+            Event::Repair => {
+                sequence.change(history, "repair the unreadable file", |h| {
+                    h.files[self.damaged]
+                        .as_mut()
+                        .expect("damaged file still present")
+                        .health = Health::Readable;
+                });
+                sequence.settle(history, "repair converges");
+            }
+            Event::DeleteCompetitor => {
+                sequence.change(history, "delete the added group", |h| h.files[4] = None);
+                sequence.settle(history, "all surviving files readable");
+            }
+            Event::InvalidMark => {
+                sequence.obstruct_live_fork(
+                    history,
+                    Health::InvalidMark,
+                    "blank mark and truncate a live fork",
+                );
+            }
+            Event::DamagedTopology => sequence
+                .change_damaged_topology(history, (sequence.seed + u64::from(self.round)) % 4),
+            Event::DeadlineCut => sequence.cut_deadline(history, 24 + self.round * 2),
+            Event::MessagePages => sequence.page_messages(history, 28 + self.round * 12),
+            Event::SameTickRewrite => sequence.rewrite_in_one_tick(history, 20 + self.round * 2),
+            #[cfg(unix)]
+            Event::DeniedFolder => {
+                sequence.obstruct_live_fork(
+                    history,
+                    Health::DeniedFolder,
+                    "deny a live fork directory",
+                );
+            }
+        }
+    }
+
+    fn run(
+        &self,
+        sequence: &mut Sequence<'_>,
+        history: &mut History,
+        generator: &mut u64,
+        shuffled: bool,
+    ) {
+        use Event::*;
+        let mut pending = vec![
+            Append,
+            Rewrite,
+            Exchange,
+            DeleteDonor,
+            Damage,
+            RestoreDonor,
+            Repair,
+            DeleteCompetitor,
+            InvalidMark,
+            DamagedTopology,
+            #[cfg(unix)]
+            DeniedFolder,
+            DeadlineCut,
+            MessagePages,
+            SameTickRewrite,
+        ];
+        while !pending.is_empty() {
+            let ready: Vec<_> = (0..pending.len())
+                .filter(|&index| self.ready(pending[index], &pending, history))
+                .collect();
+            assert!(
+                !ready.is_empty(),
+                "seed {}: no applicable event in the generated round",
+                sequence.seed
+            );
+            let pick = if shuffled {
+                draw(generator, ready.len())
+            } else {
+                0
+            };
+            self.apply(pending.remove(ready[pick]), sequence, history);
+        }
+        sequence.last_complete = false;
+        sequence.settle(history, "quiet exact reopen at the end of the round");
+    }
+}
+
+fn generated_sequence_reopens(seeds: &[u64], at: i64, caps: &[Option<usize>]) -> i64 {
+    let mut reopens = 0;
+    for &seed in seeds {
+        for &cap in caps {
+            let home = tempfile::tempdir().expect("fixture home");
+            let mut sequence = Sequence {
+                home: home.path(),
+                at,
+                cap,
+                seed,
+                passes: 0,
+                last_complete: false,
+            };
+            let mut history = History::new();
+            let mut generator = seed;
+            history.render(home.path(), at, None);
+            sequence.settle(&mut history, "seeded parent, fork, and orphans");
+            for (round, added, shuffled) in [(0, 7, false), (1, 12, true)] {
+                Round {
+                    round,
+                    added,
+                    extra: [1, 2, 3, 5][draw(&mut generator, 4)],
+                    choose: draw(&mut generator, 2) as u8,
+                    damaged: [1, 2, 3][draw(&mut generator, 3)],
+                    health: if draw(&mut generator, 2) == 0 {
+                        Health::Truncated
+                    } else {
+                        Health::PartlyParsed
+                    },
+                }
+                .run(&mut sequence, &mut history, &mut generator, shuffled);
+            }
+            reopens += sequence.passes;
+        }
+    }
+    reopens
+}
+
+#[test]
+fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
+    let at = now() - 4 * HOUR;
+    let caps = [None, Some(2_300), Some(3_600), Some(AGENT_REPLY_CAP)];
+    let reopens: i64 = std::thread::scope(|scope| {
+        let workers: Vec<_> = SEEDS
+            .chunks(2)
+            .map(|seeds| scope.spawn(move || generated_sequence_reopens(seeds, at, &caps)))
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("generated Grok sequence failed"))
+            .sum()
+    });
+    println!(
+        "{} seeds at four caps in ordered and shuffled rounds, {reopens} Store reopens",
+        SEEDS.len()
+    );
+}
+
+#[test]
+fn generated_grok_short_cap_recovers_messages_after_other_ownership_changes() {
+    generated_sequence_reopens(&[865], now() - 4 * HOUR, &[Some(2_300)]);
+}
+
+#[test]
+fn a_verified_grok_rewrite_lowers_analytics_even_with_an_unreadable_peer() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let unreadable = grok_session(
+        home.path(),
+        GROK_FORK,
+        vec![grok_turn("retained", at, 10, 0, 0)],
+    );
+    grok_session(
+        home.path(),
+        GROK_OTHER,
+        vec![grok_turn("before-rewrite", at + HOUR, 100, 0, 0)],
+    );
+    read(home.path(), now, None, true).assert_exact(110);
+    fs::write(unreadable.join("usage.json"), "{").expect("truncate one session");
+    grok_session(
+        home.path(),
+        GROK_OTHER,
+        vec![grok_turn("after-rewrite", at, 20, 0, 0)],
+    );
+    let partial = read(home.path(), now + MINUTE, None, true);
+    assert!(!partial.complete());
+    assert_eq!(partial.recorded(), (30, 30), "{partial:?}");
+}
+
+#[test]
+fn deleting_a_large_forks_parent_replaces_its_same_key_rows_together() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let turns: Vec<_> = (0..12)
+        .map(|index| {
+            grok_turn(
+                &format!("copied-{index}"),
+                now - (index + 1) * HOUR,
+                10,
+                0,
+                0,
+            )
+        })
+        .collect();
+    let parent = grok_session(home.path(), GROK_PARENT, turns.clone());
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    let seeded = grok_settle(
+        home.path(),
+        now,
+        2_300,
+        120,
+        120,
+        "seed a large parent and fork",
+    );
+    fs::remove_dir_all(parent).expect("delete parent");
+    let next = read(home.path(), seeded + MINUTE, Some(2_300), false);
+    assert_eq!(
+        next.recorded(),
+        (120, 120),
+        "the same file key must not publish half a replacement: {next:?}"
+    );
+    let stable = read(home.path(), seeded + 2 * MINUTE, Some(2_300), false);
+    stable.assert_exact(120);
+}
+
+fn a_verified_live_fork() -> (tempfile::TempDir, PathBuf, i64, Vec<Value>) {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let shared = grok_turn("live-copy", at, 100, 0, 0);
+    grok_session(home.path(), GROK_PARENT, vec![shared.clone()]);
+    let turns = vec![shared, grok_turn("fork-private", at + MINUTE, 20, 0, 0)];
+    let child = fork(home.path(), GROK_FORK, GROK_PARENT, turns.clone());
+    read(home.path(), now, Some(AGENT_REPLY_CAP), true).assert_exact(120);
+    (home, child, now, turns)
+}
+
+fn assert_held_fork(home: &Path, now: i64) {
+    let samples: Vec<_> = [None, Some(2_300), Some(AGENT_REPLY_CAP)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, cap)| read(home, now + (index as i64 + 1) * MINUTE, cap, true))
+        .collect();
+    assert!(
+        samples
+            .iter()
+            .all(|pass| !pass.complete() && pass.recorded() == (120, 120)),
+        "a live parent must not replace its unreadable fork's verified rows: {samples:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_fix1_a_denied_fork_folder_keeps_its_verified_private_turn() {
+    let (home, child, now, _) = a_verified_live_fork();
+    let denied = super::Denied::search(&child, &child.join("usage.json"));
+    assert_held_fork(home.path(), now);
+    drop(denied);
+    read(home.path(), now + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn review_fix1_a_blank_fork_mark_and_truncated_usage_keep_the_verified_private_turn() {
+    let (home, child, now, turns) = a_verified_live_fork();
+    fs::write(child.join("grok-fork"), "  \n").expect("blank fork mark");
+    fs::write(child.join("usage.json"), "{").expect("truncate fork usage");
+    assert_held_fork(home.path(), now);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), now + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn review_fix1_older_prints_do_not_hold_an_unrelated_live_group_in_the_store() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 2 * HOUR;
+    let first = grok_turn("independent-before-upgrade", at, 100, 0, 0);
+    grok_session(home.path(), GROK_PARENT, vec![first.clone()]);
+    let unavailable = grok_turn("unavailable-before-upgrade", at, 10, 0, 0);
+    let unreadable = grok_session(home.path(), GROK_OTHER, vec![unavailable.clone()]);
+    read(home.path(), now, None, false).assert_exact(110);
+    {
+        let engine = grok_store(home.path());
+        let mut removed = 0;
+        for (key, mut part) in grok_parts(&engine) {
+            for print in part["fingerprints"]
+                .as_object_mut()
+                .expect("saved prints")
+                .values_mut()
+            {
+                removed += usize::from(
+                    print
+                        .as_object_mut()
+                        .expect("print")
+                        .remove("grokTurns")
+                        .is_some(),
+                );
+            }
+            let bytes = serde_json::to_vec(&part).expect("legacy part");
+            aac_store::analytics_cache::put(&engine, &key, &bytes)
+                .expect("store an older agent's prints");
+        }
+        assert_eq!(
+            removed, 2,
+            "both saved records predate ownership membership"
+        );
+    }
+    fs::write(unreadable.join("usage.json"), "{").expect("truncate the unrelated session");
+    grok_session(
+        home.path(),
+        GROK_PARENT,
+        vec![first, grok_turn("independent-new", at + MINUTE, 50, 0, 0)],
+    );
+    let samples: Vec<_> = (1..=3)
+        .map(|step| {
+            read(
+                home.path(),
+                now + step * MINUTE,
+                Some(AGENT_REPLY_CAP),
+                false,
+            )
+        })
+        .collect();
+    assert!(
+        samples
+            .iter()
+            .all(|pass| !pass.complete() && pass.recorded() == (160, 160)),
+        "the unrelated update must land and the unreadable group's 10 must stay: {samples:?}"
+    );
+    grok_session(home.path(), GROK_OTHER, vec![unavailable]);
+    read(home.path(), now + 4 * MINUTE, None, false).assert_exact(160);
+}
+
+#[test]
+fn review_neon_h1_a_missing_mark_cannot_drop_a_dark_forks_private_turn() {
+    let (home, child, now, turns) = a_verified_live_fork();
+    fs::remove_file(child.join("grok-fork")).expect("remove fork mark");
+    fs::write(child.join("usage.json"), "{").expect("truncate fork usage");
+    assert_held_fork(home.path(), now);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), now + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+fn verify_paged_replacement_keeps_analytics(
+    cap: usize,
+    mut turns: Vec<Value>,
+    initial: u64,
+    now: i64,
+) {
+    let home = tempfile::tempdir().expect("fixture home");
+    let folder = grok_session(home.path(), GROK_PARENT, turns.clone());
+    let seeded = grok_settle(
+        home.path(),
+        now,
+        cap,
+        initial,
+        initial,
+        "seed every usage page",
+    );
+    turns.push(grok_turn("appended", now - HOUR, 10, 0, 0));
+    grok_session(home.path(), GROK_PARENT, turns.clone());
+    let first = read(home.path(), seeded + MINUTE, Some(cap), false);
+    fs::write(folder.join("usage.json"), "{").expect("truncate the file during its row pages");
+    let stopped = read(home.path(), seeded + 2 * MINUTE, Some(cap), false);
+    let samples = [first, stopped];
+    assert!(
+        samples
+            .iter()
+            .all(|seen| !seen.complete() && seen.input >= initial && seen.input <= initial + 10),
+        "cap {cap}: a partial replacement erased previously verified Analytics hours: {samples:?}"
+    );
+    grok_session(home.path(), GROK_PARENT, turns);
+    grok_settle(
+        home.path(),
+        seeded + 2 * MINUTE,
+        cap,
+        initial + 10,
+        initial + 10,
+        "repair the paged replacement",
+    );
+}
+
+#[test]
+fn review_neon_h2_a_small_single_file_page_keeps_previously_verified_hours() {
+    let now = now();
+    let turns = (0..12)
+        .map(|hour| grok_turn(&format!("hour-{hour}"), now - (hour + 2) * HOUR, 10, 0, 0))
+        .collect();
+    verify_paged_replacement_keeps_analytics(2_300, turns, 120, now);
+}
+
+#[test]
+fn review_neon_h2_the_agent_cap_keeps_previously_verified_hours() {
+    let now = now();
+    let turns = grok_stamped_hours("paged-agent", now - 2 * HOUR, 0..313);
+    verify_paged_replacement_keeps_analytics(AGENT_REPLY_CAP, turns, 50_080, now);
+}
+
+#[test]
+fn review_neon_m1_shared_turn_groups_can_drain_messages_without_replacing_hours() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let now = now();
+    let at = now - 6 * HOUR;
+    let shared = grok_turn("copied-message", at, 100, 0, 0);
+    let turns = |prefix: &str, at: i64| {
+        std::iter::once(shared.clone())
+            .chain((0..80).map(|index| {
+                grok_turn(
+                    &format!("{prefix}-{index:03}"),
+                    at + index * MINUTE,
+                    10,
+                    0,
+                    0,
+                )
+            }))
+            .collect()
+    };
+    grok_session(home.path(), GROK_PARENT, turns("live", at));
+    fork(
+        home.path(),
+        GROK_FORK,
+        GROK_TAIL_ROOT,
+        turns("orphan", at + 2 * HOUR),
+    );
+    let cap = 2_300;
+    let seeded = grok_settle(
+        home.path(),
+        now,
+        cap,
+        1_700,
+        1_700,
+        "seed shared usage without messages",
+    );
+    let mut results = Vec::new();
+    for step in 1..=140 {
+        let engine = grok_store(home.path());
+        let activity = grok_pass_with(
+            &engine,
+            home.path(),
+            seeded + step * MINUTE,
+            &["grok"],
+            Some(cap),
+            true,
+        );
+        let count = super::grok_messages(&engine);
+        let state = grok_source(&activity)["state"]
+            .as_str()
+            .expect("source state")
+            .to_owned();
+        assert_eq!(
+            grok_input(&activity),
+            1_700,
+            "messages cannot replace verified usage"
+        );
+        results.push((count, state));
+        assert!(
+            step != 5 || count > 0,
+            "no shared-turn message progress on five capped passes: {results:?}"
+        );
+        if count == 161 && results.last().is_some_and(|(_, state)| state == "ok") {
+            return;
+        }
+    }
+    panic!("both groups must drain 161 unique messages within 140 passes: {results:?}");
+}
+
+fn legacy_grok_prints(home: &Path) -> usize {
+    legacy_grok_prints_matching(home, |_| true)
+}
+
+fn legacy_grok_prints_matching(home: &Path, keep: impl Fn(&str) -> bool) -> usize {
+    let engine = grok_store(home);
+    let mut removed = 0;
+    for (key, mut part) in grok_parts(&engine) {
+        for (_, print) in part["fingerprints"]
+            .as_object_mut()
+            .expect("fingerprints")
+            .iter_mut()
+            .filter(|(key, _)| keep(key))
+        {
+            removed += usize::from(
+                print
+                    .as_object_mut()
+                    .expect("print")
+                    .remove("grokTurns")
+                    .is_some(),
+            );
+        }
+        aac_store::analytics_cache::put(
+            &engine,
+            &key,
+            &serde_json::to_vec(&part).expect("legacy checkpoint"),
+        )
+        .expect("write legacy checkpoint");
+    }
+    removed
+}
+
+#[test]
+fn a_deleted_legacy_donor_and_its_orphan_transfer_before_unrelated_usage_pages() {
+    let home = tempfile::tempdir().expect("legacy transfer fixture home");
+    let at = now();
+    for file in 0..4 {
+        grok_session(
+            home.path(),
+            &format!("independent-{file}"),
+            (1..=120)
+                .map(|hour| {
+                    grok_turn(
+                        &format!("private-{file}-{hour}"),
+                        at - hour * HOUR,
+                        10,
+                        0,
+                        0,
+                    )
+                })
+                .collect(),
+        );
+    }
+    let shared = grok_turn("legacy-retired-turn", at - HOUR, 100, 0, 0);
+    let donor = grok_session(home.path(), "deleted-donor", vec![shared.clone()]);
+    grok_session(
+        home.path(),
+        "z-active",
+        vec![grok_turn("active-old", at - HOUR, 10, 0, 0)],
+    );
+    let previous = 4_910;
+    read(home.path(), at, None, false).assert_exact(previous);
+    assert_eq!(legacy_grok_prints(home.path()), 6);
+    fs::remove_dir_all(donor).expect("delete the legacy donor directory");
+    fork(
+        home.path(),
+        "fresh-orphan",
+        "a-different-absent-root",
+        vec![shared, grok_turn("orphan-private", at - HOUR, 7, 0, 0)],
+    );
+    grok_session(
+        home.path(),
+        "z-active",
+        vec![
+            grok_turn("active-old", at - HOUR, 10, 0, 0),
+            grok_turn("active-new", at - HOUR, 17, 0, 0),
+        ],
+    );
+    for pass in 1..=40 {
+        let reading = read(home.path(), at + pass * MINUTE, Some(2_300), false);
+        reading.assert_bounded(previous + 24);
+        assert!(
+            reading.input >= previous && reading.checkpoint >= previous,
+            "pass {pass}: {reading:?}"
+        );
+        if pass == 4 {
+            assert_eq!(
+                reading.recorded(),
+                (previous + 24, previous + 24),
+                "{reading:?}"
+            );
+        }
+        if reading.complete() {
+            reading.assert_exact(previous + 24);
+            return;
+        }
+    }
+    panic!("the upgrade did not settle in 40 capped scans");
+}
+
+fn legacy_donor_and_orphan(orphan_already_saved: bool, cut: bool) {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let home = tempfile::tempdir().expect("fixture home");
+    let at = now();
+    let copy = grok_turn("legacy-copied", at - HOUR, 100, 0, 0);
+    let orphan_turns = vec![
+        copy.clone(),
+        grok_turn("orphan-private", at - HOUR + MINUTE, 7, 0, 0),
+    ];
+    let donor = grok_session(home.path(), "z-donor", vec![copy.clone()]);
+    if orphan_already_saved {
+        fork(home.path(), "a-orphan", "gone-root", orphan_turns.clone());
+    }
+    let verified = if orphan_already_saved { 107 } else { 100 };
+    read(home.path(), at, None, false).assert_exact(verified);
+    assert_eq!(
+        legacy_grok_prints(home.path()),
+        1 + usize::from(orphan_already_saved)
+    );
+    if !orphan_already_saved {
+        fork(home.path(), "a-orphan", "gone-root", orphan_turns);
+    }
+    if !cut {
+        fs::write(donor.join("usage.json"), "{").expect("truncate the legacy donor");
+    }
+    for step in 1..=if cut { 1 } else { 3 } {
+        let state = with_scan_fixture(cut.then_some(1), None, || {
+            read(home.path(), at + step * MINUTE, None, false)
+        });
+        assert_eq!(
+            state.recorded(),
+            (verified, verified),
+            "a blind donor cannot hand off copied turns: {state:?}"
+        );
+        assert!(!state.complete(), "the donor was not read: {state:?}");
+    }
+    if !cut {
+        grok_session(home.path(), "z-donor", vec![copy]);
+    }
+    read(home.path(), at + 4 * MINUTE, None, false).assert_exact(107);
+}
+
+#[test]
+fn adv_a1_unreadable_legacy_standalone_donor_and_readable_orphan_never_overcount() {
+    legacy_donor_and_orphan(true, false);
+}
+
+#[test]
+fn adv_a1b_unreadable_legacy_standalone_donor_and_brand_new_orphan_never_overcount() {
+    legacy_donor_and_orphan(false, false);
+}
+
+#[test]
+fn adv_a2_legacy_standalone_donor_and_orphan_under_deadline_cut_never_overcount() {
+    legacy_donor_and_orphan(false, true);
+}
+
+#[test]
+fn adv_b1_removed_fork_mark_and_partly_parsed_usage_keeps_verified_turns() {
+    let (home, child, at, turns) = a_verified_live_fork();
+    fs::remove_file(child.join("grok-fork")).expect("remove fork mark");
+    fs::write(
+        child.join("usage.json"),
+        json!({"sessionId": GROK_FORK, "turns": [{"turnId": "broken-missing-ended-at"}]})
+            .to_string(),
+    )
+    .expect("write partly parsed usage");
+    assert_held_fork(home.path(), at);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), at + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn adv_b2_corrupted_fork_mark_prefix_and_truncated_usage_keeps_verified_turns() {
+    let (home, child, at, turns) = a_verified_live_fork();
+    fs::write(child.join("grok-fork"), "g-par").expect("write corrupted parent ID");
+    fs::write(child.join("usage.json"), "{").expect("truncate fork usage");
+    assert_held_fork(home.path(), at);
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    read(home.path(), at + 4 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn adv_b3_grandchild_chain_removed_fork_mark_and_truncated_usage_keeps_verified_turns() {
+    let (home, child, at, turns) = a_verified_live_fork();
+    let mut descendants = turns.clone();
+    descendants.push(grok_turn("grandchild-private", at - HOUR, 30, 0, 0));
+    let grandchild = fork(home.path(), GROK_GRANDCHILD, GROK_FORK, descendants.clone());
+    read(home.path(), at + MINUTE, None, true).assert_exact(150);
+    fs::remove_file(child.join("grok-fork")).expect("unmark subtree");
+    for dir in [child, grandchild] {
+        fs::write(dir.join("usage.json"), "{").expect("truncate subtree usage");
+    }
+    for step in 2..=4 {
+        let state = read(home.path(), at + step * MINUTE, Some(2_300), true);
+        assert!(!state.complete(), "{state:?}");
+        assert_eq!(state.recorded(), (150, 150), "{state:?}");
+    }
+    fork(home.path(), GROK_FORK, GROK_PARENT, turns);
+    fork(home.path(), GROK_GRANDCHILD, GROK_FORK, descendants);
+    read(home.path(), at + 5 * MINUTE, None, true).assert_exact(150);
+}
+
+#[test]
+fn diag_d1_unsettled_cut_convergence() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let home = tempfile::tempdir().expect("fixture home");
+    let at = now();
+    for (id, input) in [("a", 100), ("b", 50), ("c", 25)] {
+        grok_session(home.path(), id, vec![grok_turn(id, at - HOUR, input, 0, 0)]);
+    }
+    let store = grok_store(home.path());
+    let state = with_scan_fixture(Some(1), None, || {
+        grok_pass_with(&store, home.path(), at, &["grok"], None, false)
+    });
+    let source = grok_source(&state);
+    assert_eq!(grok_input(&state), 100);
+    assert_eq!(
+        source["cause"],
+        Value::Null,
+        "a deadline is not a failed read: {source}"
+    );
+    assert!(
+        matches!(source["state"].as_str(), Some("cached" | "scanning")),
+        "{source}"
+    );
+    drop(store);
+    read(home.path(), at + MINUTE, None, false).assert_exact(175);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-jemalloc",
+    not(feature = "memory-twin")
+))]
+#[path = "grok_packed_budget.rs"]
+mod packed_budget;

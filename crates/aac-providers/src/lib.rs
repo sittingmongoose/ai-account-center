@@ -171,7 +171,7 @@ pub fn card_providers() -> impl Iterator<Item = &'static Provider> {
 
 /// Scanner kinds the dashboard leaves dormant: the scanner still knows them, but the dashboard
 /// never asks for, reads, stores or shows their usage.
-pub static DORMANT_SCANNER_KINDS: [&str; 1] = ["grok"];
+pub static DORMANT_SCANNER_KINDS: [&str; 0] = [];
 
 fn awake_scanner_only_kinds() -> impl Iterator<Item = &'static str> {
     SCANNER_ONLY_KINDS
@@ -409,16 +409,19 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor"
+                "cursor",
+                "grok"
             ]
         );
-        assert_eq!(DORMANT_SCANNER_KINDS, ["grok"]);
         assert!(
-            !scanner_kinds()
-                .chain(activity_tools())
+            DORMANT_SCANNER_KINDS.as_slice().is_empty(),
+            "no scanner kind is left dormant: {DORMANT_SCANNER_KINDS:?}"
+        );
+        assert!(
+            scanner_kinds()
                 .chain(composed_tools())
                 .any(|kind| kind == "grok"),
-            "the dashboard never asks for, reads or composes Grok Build usage"
+            "the dashboard asks for and composes Grok Build usage"
         );
         assert!(SCANNER_ONLY_KINDS.iter().any(|kind| kind.id == "grok"));
         assert_eq!(

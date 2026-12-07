@@ -84,7 +84,7 @@ pub fn Header() -> impl IntoView {
 
 #[component]
 fn IncludedPanel(included: Memo<Included>) -> impl IntoView {
-    let detail = RwSignal::new(String::new());
+    let detail = RwSignal::new(None::<String>);
     let tone = |t: &str| match t {
         "ok" => "q2",
         "cached" => "w-warn",
@@ -105,17 +105,23 @@ fn IncludedPanel(included: Memo<Included>) -> impl IntoView {
                         let tip = c.tip.clone();
                         view! {
                             <button class=format!("inc-cell tnum {}", tone(&c.tone)) data-tip=c.tip.clone()
-                                on:click=move |_| detail.set(tip.clone()) on:pointerenter={let t = c.tip.clone(); move |_| detail.set(t.clone())}>
+                                on:click=move |_| detail.set(Some(tip.clone())) on:pointerenter={let t = c.tip.clone(); move |_| detail.set(Some(t.clone()))}>
                                 <span class="inc-host">{c.id.clone()}</span>{c.text}
                             </button>
                         }
                     }).collect_view()}
                 }).collect_view()}
             </div>
-            <p class="q2 inc-detail">{move || { let d = detail.get(); if d.is_empty() { "Point at or press a source to read its details.".to_string() } else { d } }}</p>
+            <p class="q2 inc-detail">{move || detail.with(|d| shown_detail(d.as_deref()))}</p>
             <p class="q3 inc-foot">{move || included.with(|i| i.foot.clone())}</p>
         </section>
     }
+}
+
+fn shown_detail(pressed: Option<&str>) -> String {
+    pressed
+        .unwrap_or("Point at or press a source to read its details.")
+        .to_owned()
 }
 
 fn days_in(c: &Calendar, l: i32, h: i32) -> i32 {
@@ -331,6 +337,125 @@ fn ProviderPicker() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grok_build_cell_an_older_scanner_refused_opens_no_sentence_on_hover_or_press() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/analytics-included-grok.json"
+        ))
+        .expect("fixtures/analytics-included-grok.json (the composer's recorded Grok Build row)");
+        let view = parse(&text).expect("a version 7 view");
+        let grok = view
+            .usage
+            .included
+            .rows
+            .iter()
+            .find(|row| row.tool == "Grok Build")
+            .expect("the Grok Build row");
+        let refused = grok
+            .cells
+            .iter()
+            .find(|cell| cell.id == "ubuntu")
+            .expect("the refused cell");
+        assert_eq!(refused.text, "Read, partial");
+        assert_eq!(refused.tone, "cached");
+        let allowed = [
+            ("ubuntu", ""),
+            ("mac", "Last full read Dec 3, 7:16 AM"),
+            ("windows", "Last full read Dec 3, 7:16 AM"),
+            ("nas1", ""),
+            ("alexis", "Last full read Dec 3, 7:16 AM"),
+            ("odroid", ""),
+        ];
+        for (id, text) in allowed {
+            let cell = grok
+                .cells
+                .iter()
+                .find(|cell| cell.id == id)
+                .unwrap_or_else(|| panic!("the {id} cell"));
+            assert_eq!(cell.tip, text, "{id}: hover");
+            assert_eq!(shown_detail(Some(cell.tip.as_str())), text, "{id}: press");
+        }
+        assert_eq!(
+            shown_detail(None),
+            "Point at or press a source to read its details."
+        );
+    }
+
+    #[test]
+    fn every_grok_build_cell_state_opens_only_its_last_full_read_on_hover_or_press() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/analytics-included-grok-states.json"
+        ))
+        .expect("fixtures/analytics-included-grok-states.json (the composer's recorded Grok Build states)");
+        let view = parse(&text).expect("a version 7 view");
+        let grok = view
+            .usage
+            .included
+            .rows
+            .iter()
+            .find(|row| row.tool == "Grok Build")
+            .expect("the Grok Build row");
+        let timed = "Last full read Dec 3, 7:16 AM";
+        let allowed = [
+            ("ubuntu", "Scanning\u{2026}", timed),
+            ("mac", "Stale", timed),
+            ("windows", "Scan failed", ""),
+            ("nas1", "Not installed", ""),
+            ("alexis", "Unavailable", timed),
+            ("odroid", "Scan failed", timed),
+            ("1070ti", "Not read", ""),
+        ];
+        for (id, label, text) in allowed {
+            let cell = grok
+                .cells
+                .iter()
+                .find(|cell| cell.id == id)
+                .unwrap_or_else(|| panic!("the {id} cell"));
+            assert_eq!(cell.text, label, "{id}: label");
+            assert_eq!(cell.tip, text, "{id}: hover");
+            assert_eq!(shown_detail(Some(cell.tip.as_str())), text, "{id}: press");
+        }
+    }
+
+    #[test]
+    fn every_read_grok_build_cell_and_an_absent_one_open_only_a_last_full_read_on_hover_or_press() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/analytics-included-grok-read-states.json"
+        ))
+        .expect("fixtures/analytics-included-grok-read-states.json (the composer's recorded Grok Build read states)");
+        let view = parse(&text).expect("a version 7 view");
+        let grok = view
+            .usage
+            .included
+            .rows
+            .iter()
+            .find(|row| row.tool == "Grok Build")
+            .expect("the Grok Build row");
+        let timed = "Last full read Dec 3, 7:16 AM";
+        let allowed = [
+            ("ubuntu", "Read", timed),
+            ("mac", "No usage in range", timed),
+            ("windows", "Installed, no logs yet", ""),
+            ("nas1", "No local usage records", ""),
+            ("alexis", "No usage reader yet", timed),
+            ("odroid", "Read", timed),
+            ("1070ti", "Not read", ""),
+        ];
+        for (id, label, text) in allowed {
+            let cell = grok
+                .cells
+                .iter()
+                .find(|cell| cell.id == id)
+                .unwrap_or_else(|| panic!("the {id} cell"));
+            assert!(cell.text.starts_with(label), "{id}: label {}", cell.text);
+            assert_eq!(cell.tip, text, "{id}: hover");
+            assert_eq!(shown_detail(Some(cell.tip.as_str())), text, "{id}: press");
+        }
+    }
 
     #[test]
     fn ninety_days_sits_between_thirty_days_and_month() {

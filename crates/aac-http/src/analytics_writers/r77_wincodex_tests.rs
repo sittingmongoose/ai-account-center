@@ -224,7 +224,7 @@ impl Lab {
         );
         let (typed, remember) = shaped.finish().expect("shaped live report");
         let complete = typed[0].complete;
-        let result = ingest_live_reports(&self.engine, &typed).expect("ingest live report");
+        let result = ingest_live_reports(&self.engine, typed).expect("ingest live report");
         assert!(result.refused.is_empty());
         self.ingestor.accept(remember, &result);
         Pass { answer, complete }

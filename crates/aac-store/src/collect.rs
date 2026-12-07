@@ -159,6 +159,14 @@ fn listed(unlogged: [f64; 4], rates: Rates) -> f64 {
         + (read / 1_000_000.0) * rates.cache_read
 }
 
+pub fn known_cost(row: &ScanRow) -> bool {
+    match row.cost_basis.as_deref() {
+        Some("stamped") => row.cost.is_finite() && row.cost >= 0.0,
+        Some("unknown") => false,
+        _ => row.cost > 0.0,
+    }
+}
+
 fn entry_tokens(row: &ScanRow) -> [u64; 4] {
     let [input, output, read, write] = row.tokens;
     [input, output, write, read]
@@ -176,7 +184,13 @@ struct Slot {
     unlogged: [f64; 4],
 }
 
-fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+fn assemble_cells<T>(
+    rows: &[&ScanRow],
+    srows: &[&ScanRow],
+    now: i64,
+    pricing: &dyn Pricing,
+    mut output: impl FnMut(Slot, &str, &str, f64, f64) -> T,
+) -> (Vec<T>, u64) {
     let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
     for row in srows {
         if let Some(session) = row.session.as_deref()
@@ -255,7 +269,7 @@ fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dy
             *total += value;
         }
         slot.events += row.events;
-        if row.cost > 0.0 && row.cost_basis.as_deref() != Some("unknown") {
+        if known_cost(row) {
             slot.logged += row.cost;
         } else {
             for (pending, value) in slot.unlogged.iter_mut().zip(tokens) {
@@ -275,31 +289,71 @@ fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dy
         if slot.tokens.iter().sum::<u64>() == 0 && slot.logged == 0.0 {
             continue;
         }
-        let mut cell = Map::new();
-        cell.insert("hour".into(), json!(slot.hour));
-        cell.insert("sessionKey".into(), json!(slot.session_key));
-        cell.insert("route".into(), json!(route));
-        cell.insert("modelRaw".into(), json!(model_raw));
-        for (field, value) in TOKEN_FIELDS.iter().zip(slot.tokens) {
-            cell.insert((*field).into(), json!(value));
-        }
-        cell.insert("events".into(), json!(slot.events));
-        cell.insert(
-            "loggedCostUsd".into(),
-            if slot.logged > 0.0 {
-                json!(slot.logged)
-            } else {
-                Value::Null
-            },
-        );
-        cell.insert("costUsd".into(), json!(slot.logged + listed));
-        cell.insert(
-            "fallbackCostUsd".into(),
-            json!(if resolution.source == "fallback" { listed } else { 0.0 }),
-        );
-        cells.push(Value::Object(cell));
+        let fallback = if resolution.source == "fallback" { listed } else { 0.0 };
+        cells.push(output(slot, route, model_raw, listed, fallback));
     }
     (cells, future)
+}
+
+fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+    assemble_cells(rows, srows, now, pricing, |slot, route, model_raw, listed, fallback| {
+        let [input, output, creation, read] = slot.tokens;
+        json!({
+            "hour": slot.hour,
+            "sessionKey": slot.session_key,
+            "route": route,
+            "modelRaw": model_raw,
+            "inputTokens": input,
+            "outputTokens": output,
+            "cacheCreationTokens": creation,
+            "cacheReadTokens": read,
+            "events": slot.events,
+            "loggedCostUsd": (slot.logged > 0.0).then_some(slot.logged),
+            "costUsd": slot.logged + listed,
+            "fallbackCostUsd": fallback,
+        })
+    })
+}
+
+pub fn scanner_rows_for_report(
+    rows: &[&ScanRow],
+    srows: &[&ScanRow],
+    now: i64,
+    pricing: &dyn Pricing,
+) -> crate::report::ScannerReportRows {
+    let finite = |cost: f64| cost.is_finite().then_some(cost);
+    let (cells, future_dated) =
+        assemble_cells(rows, srows, now, pricing, |slot, route, model_raw, listed, fallback| {
+            let [input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens] = slot.tokens;
+            crate::contract::Cell {
+                hour: slot.hour,
+                session_key: slot.session_key,
+                route: route.to_owned(),
+                model_raw: model_raw.to_owned(),
+                input_tokens,
+                output_tokens,
+                cache_creation_tokens,
+                cache_read_tokens,
+                events: Some(slot.events),
+                logged_cost_usd: finite(slot.logged).filter(|cost| *cost > 0.0),
+                cost_usd: finite(slot.logged + listed),
+                fallback_cost_usd: finite(fallback),
+                ..Default::default()
+            }
+        });
+    let mut sessions = Ok(crate::report::SessionsOf::new(now + crate::report::FUTURE_SLACK_MS));
+    each_session(srows, pricing, |session| {
+        if let Ok(held) = &mut sessions
+            && let Err(error) = held.push_typed(&session)
+        {
+            sessions = Err(error);
+        }
+    });
+    crate::report::ScannerReportRows {
+        cells,
+        sessions: sessions.map(crate::report::SessionsOf::finish),
+        future_dated,
+    }
 }
 
 struct ModelSlot {
@@ -375,7 +429,7 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
         for (total, value) in model.tokens.iter_mut().zip(tokens) {
             *total += value;
         }
-        if row.cost > 0.0 {
+        if known_cost(row) {
             model.logged += row.cost;
         } else {
             for (pending, value) in model.unlogged.iter_mut().zip(tokens) {
@@ -464,9 +518,34 @@ pub fn cells_of_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &
 }
 
 pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+    let mut messages = Vec::new();
+    let future = each_report_message(msgs, now, pricing, |message| {
+        messages.push(json!({
+            "at": message.at,
+            "key": message.key,
+            "sessionKey": message.session_key,
+            "route": message.route,
+            "modelRaw": message.model_raw,
+            "inputTokens": message.input_tokens,
+            "outputTokens": message.output_tokens,
+            "cacheCreationTokens": message.cache_creation_tokens,
+            "cacheReadTokens": message.cache_read_tokens,
+            "loggedCostUsd": message.logged_cost_usd,
+            "costUsd": message.cost_usd,
+            "fallbackCostUsd": message.fallback_cost_usd,
+        }));
+    });
+    (messages, future)
+}
+
+pub fn each_report_message(
+    msgs: &[&ScanMessage],
+    now: i64,
+    pricing: &dyn Pricing,
+    mut output: impl FnMut(crate::contract::Message),
+) -> u64 {
     let limit = now + FUTURE_SLACK_MS;
     let mut resolved: HashMap<(String, String), PricingResolution> = HashMap::new();
-    let mut out = Vec::new();
     let mut future = 0u64;
     for msg in msgs {
         let Some(at) = msg.at else { continue };
@@ -514,27 +593,24 @@ pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -
         if !usd_ok(cost_usd) || !usd_ok(logged) || !usd_ok(fallback_usd) || fallback_usd > cost_usd + 1e-9 {
             continue;
         }
-        let mut message = Map::new();
-        message.insert("at".into(), json!(iso(at)));
-        message.insert("key".into(), json!(&*msg.key));
-        message.insert(
-            "sessionKey".into(),
-            json!(msg.session.as_deref().filter(|key| is_hex16(key))),
-        );
-        message.insert("route".into(), json!(route));
-        message.insert("modelRaw".into(), json!(model_raw));
-        for (field, value) in TOKEN_FIELDS.iter().zip(tokens) {
-            message.insert((*field).into(), json!(value));
-        }
-        message.insert(
-            "loggedCostUsd".into(),
-            if logged > 0.0 { json!(logged) } else { Value::Null },
-        );
-        message.insert("costUsd".into(), json!(cost_usd));
-        message.insert("fallbackCostUsd".into(), json!(fallback_usd));
-        out.push(Value::Object(message));
+        let [input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens] = tokens;
+        output(crate::contract::Message {
+            at: iso(at),
+            key: msg.key.to_string(),
+            session_key: msg.session.as_deref().filter(|key| is_hex16(key)).map(str::to_owned),
+            route,
+            model_raw,
+            input_tokens,
+            output_tokens,
+            cache_creation_tokens,
+            cache_read_tokens,
+            logged_cost_usd: (logged > 0.0).then_some(logged),
+            cost_usd: Some(cost_usd),
+            fallback_cost_usd: Some(fallback_usd),
+            ..Default::default()
+        });
     }
-    (out, future)
+    future
 }
 
 fn entry_message_tokens(msg: &ScanMessage) -> [u64; 4] {
@@ -566,3 +642,120 @@ pub fn worker_from_scan(
 #[cfg(test)]
 #[path = "collect_value_oracle.rs"]
 mod oracle;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FixedPricing;
+
+    impl Pricing for FixedPricing {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+            PricingResolution {
+                rates: Rates {
+                    input: 2.0,
+                    output: 0.0,
+                    cache_creation: 0.0,
+                    cache_read: 0.0,
+                },
+                source: "fallback".to_owned(),
+            }
+        }
+    }
+
+    #[test]
+    fn typed_grok_rows_publish_and_trim_like_the_value_report() {
+        use crate::activity::IngestResult;
+        use crate::report::{Ingestor, OwnedReportArgs, build_activity_reports_owned, build_scanner_report};
+        use std::collections::HashSet;
+
+        let now = 1_795_000_000_000;
+        let start = now - 24 * HOUR;
+        let hour = |at: i64| iso(at.div_euclid(HOUR) * HOUR)[..16].replace('T', " ");
+        let row = ScanRow {
+            kind: Arc::from("grok"),
+            model: Arc::from("grok-4.6"),
+            file: Arc::from("a".repeat(64)),
+            session: Some(Arc::from("0123456789abcdef")),
+            tokens: [1_000_000, 10, 20, 30],
+            events: 3,
+            hour: Some(hour(now - HOUR).into()),
+            ..ScanRow::default()
+        };
+        let future = ScanRow {
+            hour: Some(hour(now + 3 * HOUR).into()),
+            ..row.clone()
+        };
+        let session = ScanRow {
+            first: Some(now - HOUR),
+            last: Some(now - 60_000),
+            hour: None,
+            ..row.clone()
+        };
+        let rows = [&row, &future];
+        let sessions = [&session];
+        let source = json!({"tool":"grok", "host":"ubuntu", "state":"ok", "counts":{"futureDated":2}});
+        let mut partial = source.clone();
+        partial["state"] = json!("partial");
+        partial["verifiedGrokWindow"] = json!(true);
+        let mut old_trimmer = Ingestor::default();
+        let mut new_trimmer = Ingestor::default();
+        for source in [source.clone(), source, partial] {
+            let states = [source.clone()];
+            let old = build_activity_reports_owned(OwnedReportArgs {
+                local: HashMap::new(),
+                remote: vec![
+                    json!({"tool":"grok", "host":"ubuntu", "data": worker_for_report(&rows, &sessions, "ubuntu", now, &FixedPricing)}),
+                ],
+                states: &states,
+                window_from_ms: start,
+                now,
+                local_complete: &HashSet::new(),
+                scanner_owned: &HashSet::from(["grok".to_owned()]),
+            });
+            let typed = build_scanner_report(
+                &source,
+                start,
+                now,
+                scanner_rows_for_report(&rows, &sessions, now, &FixedPricing),
+            )
+            .unwrap();
+            let expected: crate::contract::Report = serde_json::from_value(old[0].clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&expected).unwrap(),
+                serde_json::to_value(&typed).unwrap()
+            );
+            let (old_trimmed, old_remember) = old_trimmer.trim(&old);
+            let (new_trimmed, new_remember) = new_trimmer.trim_scanner_report(typed);
+            let expected: crate::contract::Report = serde_json::from_value(old_trimmed[0].clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&expected).unwrap(),
+                serde_json::to_value(&new_trimmed).unwrap()
+            );
+            old_trimmer.accept(old_remember, &IngestResult::default());
+            new_trimmer.accept(vec![new_remember], &IngestResult::default());
+        }
+    }
+
+    #[test]
+    fn review_neon_l2_session_cost_respects_unknown_and_non_finite_stamps() {
+        let row = |session: &str, basis: &str, cost| ScanRow {
+            kind: Arc::from("grok"),
+            model: Arc::from("grok-4.6"),
+            session: Some(Arc::from(session)),
+            tokens: [1_000_000, 0, 0, 0],
+            cost,
+            cost_basis: Some(Arc::from(basis)),
+            ..ScanRow::default()
+        };
+        let unknown = row("unknown", "unknown", 5.0);
+        let non_finite = row("non-finite", "stamped", f64::INFINITY);
+        let zero = row("stamped-zero", "stamped", 0.0);
+        let sessions = sessions_from_rows(&[&unknown, &non_finite, &zero], &FixedPricing);
+        let costs: Vec<_> = sessions
+            .iter()
+            .map(|session| session["modelBreakdowns"][0]["cost"].clone())
+            .collect();
+        assert_eq!(costs, [json!(2.0), json!(2.0), json!(0.0)]);
+    }
+}

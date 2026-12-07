@@ -14,11 +14,14 @@
 use crate::decline::Decline;
 use aac_num::{civil, ecma, intl};
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 type R<T> = Result<T, Decline>;
 type Object = Map<String, Value>;
+type ProviderRow<'a> = (&'static str, Cow<'a, Object>);
+type AttributedSession<'a> = (Cow<'a, Object>, &'a Object, bool);
 
 const HOUR_MS: f64 = 3_600_000.0;
 const DAY_MS: f64 = 86_400_000.0;
@@ -131,6 +134,10 @@ fn hour_epoch(hour: &str) -> Option<f64> {
 fn hour_text(ms: f64) -> R<String> {
     Ok(iso(ms)?[..13].replace('T', " ") + ":00")
 }
+/// The model label of spend a complete turn stamp covers but no single model owns: counted in
+/// totals, never listed as a model.
+pub const UNALLOCATED_COST_MODEL: &str = "aac-unallocated-cost";
+
 fn valid_model_name(value: Option<&Value>) -> Option<&str> {
     let name = value.and_then(Value::as_str)?;
     if name.encode_utf16().count() > 160 || name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
@@ -226,8 +233,8 @@ fn tokens_of(row: &Object) -> f64 {
         .sum()
 }
 
-fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
-    let mut groups: OrderedMap<Vec<Object>> = OrderedMap::new();
+fn split_row<'a>(row: &'a Object, tool: &str) -> R<Vec<ProviderRow<'a>>> {
+    let mut groups: OrderedMap<Vec<&Object>> = OrderedMap::new();
     for breakdown in row
         .get("modelBreakdowns")
         .and_then(Value::as_array)
@@ -242,21 +249,31 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
             breakdown.get("provider").and_then(Value::as_str),
             breakdown.get("modelName").and_then(Value::as_str),
         );
-        let mut list = groups.get(provider).cloned().unwrap_or_default();
-        list.push(breakdown.clone());
-        groups.set(provider.to_owned(), list);
+        if groups.get(provider).is_none() {
+            groups.set(provider.to_owned(), Vec::new());
+        }
+        groups
+            .get_mut(provider)
+            .ok_or(Decline::Shape)?
+            .push(breakdown);
     }
     let home = aac_providers::tool_provider(tool).unwrap_or("other");
     let entries = groups.into_entries();
     if entries.is_empty() {
-        return Ok(vec![(home, row.clone())]);
+        return Ok(vec![(home, Cow::Borrowed(row))]);
     }
     if entries.len() == 1 {
         let (provider, _) = entries.into_iter().next().ok_or(Decline::Shape)?;
         let provider = leak_provider(provider);
-        return Ok(vec![(provider, row.clone())]);
+        return Ok(vec![(provider, Cow::Borrowed(row))]);
     }
-    let mut parts: Vec<(&'static str, Object)> = Vec::new();
+    let base = || {
+        row.iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "modelsUsed" | "modelBreakdowns"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<Object>()
+    };
+    let mut parts = Vec::new();
     let mut covered = [0.0f64; 4];
     let mut covered_cost = 0.0;
     let mut covered_fallback = 0.0;
@@ -267,7 +284,7 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
         let counted = list
             .iter()
             .all(|item| item.get("requestCount").is_some_and(Value::is_number));
-        let mut part = row.clone();
+        let mut part = base();
         for (index, field) in TOKEN_FIELDS.iter().enumerate() {
             let value = sum(field);
             covered[index] += value;
@@ -287,7 +304,7 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
             "modelBreakdowns".into(),
             Value::Array(
                 list.iter()
-                    .map(|item| Value::Object(item.clone()))
+                    .map(|item| Value::Object((*item).clone()))
                     .collect(),
             ),
         );
@@ -309,7 +326,7 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
         }
         covered_cost += cost;
         covered_fallback += fallback_cost;
-        parts.push((leak_provider(provider.clone()), part));
+        parts.push((leak_provider(provider.clone()), Cow::Owned(part)));
     }
     let residual: Vec<f64> = TOKEN_FIELDS
         .iter()
@@ -319,7 +336,7 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
     if residual.iter().sum::<f64>() > 0.0 {
         let cost =
             (finite(row.get("totalCost").or_else(|| row.get("cost"))) - covered_cost).max(0.0);
-        let mut part = row.clone();
+        let mut part = base();
         for (index, field) in TOKEN_FIELDS.iter().enumerate() {
             part.insert((*field).to_owned(), js_num(residual[index]));
         }
@@ -334,7 +351,7 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
             part.remove("fallbackCost");
         }
         part.remove("requestCount");
-        parts.push((home, part));
+        parts.push((home, Cow::Owned(part)));
     }
     Ok(parts)
 }
@@ -348,25 +365,25 @@ fn leak_provider(provider: String) -> &'static str {
         .unwrap_or("other")
 }
 
-struct AttributedResult {
+struct AttributedResult<'a> {
     tool: String,
-    hourly: Vec<Object>,
-    session: Vec<(Object, Object, bool)>,
+    hourly: Vec<Cow<'a, Object>>,
+    session: Vec<AttributedSession<'a>>,
 }
-struct AttributedSource {
+struct AttributedSource<'a> {
     provider: String,
     fetched_at: String,
-    data: Vec<AttributedResult>,
+    data: Vec<AttributedResult<'a>>,
 }
 
-fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>> {
-    let mut by_provider: OrderedMap<AttributedSource> = OrderedMap::new();
+fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource<'_>>> {
+    let mut by_provider: OrderedMap<AttributedSource<'_>> = OrderedMap::new();
     for source in sources {
         for data in &source.data {
             let mut seen: OrderedMap<usize> = OrderedMap::new();
-            let mut results: Vec<AttributedResult> = Vec::new();
+            let mut results: Vec<AttributedResult<'_>> = Vec::new();
             let mut result_for = |provider: &str,
-                                  results: &mut Vec<AttributedResult>,
+                                  results: &mut Vec<AttributedResult<'_>>,
                                   seen: &mut OrderedMap<usize>|
              -> R<usize> {
                 if let Some(index) = seen.get(provider) {
@@ -427,9 +444,7 @@ fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>
                 }
                 for (index, (provider, part)) in parts.into_iter().enumerate() {
                     let at = result_for(provider, &mut results, &mut seen)?;
-                    results[at]
-                        .session
-                        .push((part, session.clone(), index == best));
+                    results[at].session.push((part, session, index == best));
                 }
             }
             for (provider, index) in seen.entries() {
@@ -445,7 +460,7 @@ fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>
         }
     }
     let order = crate::analytics_usage::provider_order();
-    let mut out: Vec<AttributedSource> = Vec::new();
+    let mut out: Vec<AttributedSource<'_>> = Vec::new();
     for &provider in order {
         if let Some(source) = by_provider.get_mut(provider) {
             out.push(AttributedSource {
@@ -475,7 +490,7 @@ fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>
 }
 
 #[allow(dead_code)]
-fn clone_source(source: &AttributedSource) -> AttributedSource {
+fn clone_source<'a>(source: &AttributedSource<'a>) -> AttributedSource<'a> {
     AttributedSource {
         provider: source.provider.clone(),
         fetched_at: source.fetched_at.clone(),
@@ -577,16 +592,18 @@ fn listed(pricing: &Pricing, route: &str, model: &str, tokens: [f64; 4]) -> R<(f
 }
 
 fn range_to_sources(
-    range: &Value,
+    range: &mut Value,
     daily: bool,
     fetched_at: &str,
     pricing: &Pricing,
 ) -> R<Vec<SourceData>> {
-    let range = obj(range)?;
+    let range = range.as_object_mut().ok_or(Decline::Shape)?;
+    let Some(Value::Array(rows)) = range.remove("rows") else {
+        return Err(Decline::Shape);
+    };
     let tools = arr(Some(range.get("tools").ok_or(Decline::Shape)?))?;
     let routes = arr(Some(range.get("routes").ok_or(Decline::Shape)?))?;
     let models = arr(Some(range.get("models").ok_or(Decline::Shape)?))?;
-    let rows = arr(Some(range.get("rows").ok_or(Decline::Shape)?))?;
     let word = |list: &Vec<Value>, index: Option<&Value>| -> R<String> {
         let index = index.and_then(Value::as_u64).ok_or(Decline::Shape)?;
         Ok(text(list.get(index as usize))?.to_owned())
@@ -594,7 +611,7 @@ fn range_to_sources(
     let mut by_tool: OrderedMap<OrderedMap<Object>> = OrderedMap::new();
     let mut known_counts: HashMap<String, bool> = HashMap::new();
     for row in rows {
-        let row = arr(Some(row))?;
+        let row = arr(Some(&row))?;
         if row.len() != 14 {
             return Err(Decline::Shape);
         }
@@ -655,6 +672,7 @@ fn range_to_sources(
             hours.set(at_key.clone(), hour);
         }
         let hour = hours.get_mut(&at_key).ok_or(Decline::Shape)?;
+        let named = model != UNALLOCATED_COST_MODEL;
         let mut breakdown = Object::new();
         breakdown.insert("modelName".into(), json!(model));
         if !route.is_empty() {
@@ -678,7 +696,7 @@ fn range_to_sources(
             .get_mut("modelBreakdowns")
             .and_then(Value::as_array_mut)
             .ok_or(Decline::Shape)?;
-        let prior = breakdowns.iter_mut().find(|candidate| {
+        let prior = breakdowns.iter_mut().filter(|_| named).find(|candidate| {
             candidate.get("modelName").and_then(Value::as_str) == Some(model.as_str())
                 && candidate
                     .get("provider")
@@ -721,15 +739,17 @@ fn range_to_sources(
                     }
                 }
             }
-            None => breakdowns.push(Value::Object(breakdown)),
+            None if named => breakdowns.push(Value::Object(breakdown)),
+            None => {}
         }
         let models_used = hour
             .get_mut("modelsUsed")
             .and_then(Value::as_array_mut)
             .ok_or(Decline::Shape)?;
-        if !models_used
-            .iter()
-            .any(|used| used.as_str() == Some(model.as_str()))
+        if named
+            && !models_used
+                .iter()
+                .any(|used| used.as_str() == Some(model.as_str()))
         {
             models_used.push(json!(model));
         }
@@ -759,11 +779,16 @@ fn range_to_sources(
             }
         }
     }
-    let sessions = obj(range.get("sessions").ok_or(Decline::Shape)?)?;
-    let sample = arr(Some(sessions.get("sample").ok_or(Decline::Shape)?))?;
+    let sessions = range
+        .get_mut("sessions")
+        .and_then(Value::as_object_mut)
+        .ok_or(Decline::Shape)?;
+    let Some(Value::Array(sample)) = sessions.remove("sample") else {
+        return Err(Decline::Shape);
+    };
     let mut sessions_by_tool: OrderedMap<Vec<Object>> = OrderedMap::new();
     for session in sample {
-        let session = obj(session)?;
+        let session = obj(&session)?;
         let session_key = match session.get("sessionKey") {
             Some(Value::String(key)) if !key.is_empty() => key.clone(),
             _ => continue,
@@ -804,6 +829,9 @@ fn range_to_sources(
                 sums[index] += value;
             }
             sums[4] += cost;
+            if model == UNALLOCATED_COST_MODEL {
+                continue;
+            }
             if !used
                 .iter()
                 .any(|name| name.as_str() == Some(model.as_str()))
@@ -845,19 +873,21 @@ fn range_to_sources(
         let list = sessions_by_tool.get_mut(&tool).ok_or(Decline::Shape)?;
         list.push(row);
     }
+    let mut by_tool = by_tool.values;
+    let mut sessions_by_tool = sessions_by_tool.values;
     let mut out: Vec<SourceData> = Vec::new();
     for tool in aac_providers::composed_tools() {
-        let hours = by_tool.get(tool);
-        let sessions = sessions_by_tool.get(tool).map(Vec::as_slice).unwrap_or(&[]);
-        if hours.is_none() && sessions.is_empty() {
+        let hours = by_tool.remove(tool);
+        let session = sessions_by_tool.remove(tool).unwrap_or_default();
+        if hours.is_none() && session.is_empty() {
             continue;
         }
         let mut hourly: Vec<Object> = hours
             .map(|hours| {
                 hours
-                    .entries()
+                    .into_entries()
                     .into_iter()
-                    .map(|(_, hour)| hour.clone())
+                    .map(|(_, hour)| hour)
                     .collect()
             })
             .unwrap_or_default();
@@ -868,40 +898,9 @@ fn range_to_sources(
                 hour.remove("requestCount");
             }
         }
-        let event_count: f64 = hourly
-            .iter()
-            .map(|hour| finite(hour.get("requestCount")))
-            .sum();
-        let mut result = Object::new();
-        result.insert("daily".into(), json!([]));
-        result.insert("monthly".into(), json!([]));
-        result.insert(
-            "hourly".into(),
-            Value::Array(hourly.into_iter().map(Value::Object).collect()),
-        );
-        result.insert(
-            "session".into(),
-            Value::Array(sessions.iter().cloned().map(Value::Object).collect()),
-        );
-        result.insert("eventCount".into(), js_num(event_count));
         out.push(SourceData {
             provider: tool.to_owned(),
-            data: vec![WorkerResult {
-                hourly: result
-                    .get("hourly")
-                    .and_then(Value::as_array)
-                    .ok_or(Decline::Shape)?
-                    .iter()
-                    .filter_map(|v| v.as_object().cloned())
-                    .collect(),
-                session: result
-                    .get("session")
-                    .and_then(Value::as_array)
-                    .ok_or(Decline::Shape)?
-                    .iter()
-                    .filter_map(|v| v.as_object().cloned())
-                    .collect(),
-            }],
+            data: vec![WorkerResult { hourly, session }],
             fetched_at: fetched_at.to_owned(),
         });
     }
@@ -940,7 +939,6 @@ fn session_counts(range: &Value) -> R<HashMap<String, f64>> {
 fn scan_failure_text(cause: &str) -> &'static str {
     match cause {
         "agent_missing" => "agent missing",
-        "scanner_refused" => "this computer's usage scanner does not read this tool yet",
         "message_recovery" => "catching up on message history",
         "source_limit" => "some usage log sources exceeded the scan limit",
         "freshness_unverified" => {
@@ -1032,6 +1030,7 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
                     "usage is stale: newest measured data {measured}; newer activity {activity}; activity does not establish token counts or cost"
                 ))
             }
+            Some("scanner_refused") => None,
             Some(cause) => Some(scan_failure_text(cause).to_owned()),
             None if state == "unavailable" => Some("the last read failed".into()),
             None => None,
@@ -1046,12 +1045,14 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
             }
             (!detail.as_deref().is_some_and(|text| text.contains(needle))).then(|| note.to_owned())
         };
+        let later_kind = aac_providers::LATER_SCANNER_KINDS.contains(&tool);
         let notes = [
             disclosed(
                 "unreadUsage",
                 "usage-shaped record",
                 "a usage-shaped record could not be read; its tokens are not counted until a later scan reads it",
-            ),
+            )
+            .filter(|_| !later_kind),
             disclosed(
                 "estimatedClock",
                 "no event timestamp",
@@ -1820,7 +1821,7 @@ fn project(
         return Ok(base);
     }
     let attributed = attribute_activity_sources(sources)?;
-    let selected: Vec<&AttributedSource> = attributed
+    let selected: Vec<&AttributedSource<'_>> = attributed
         .iter()
         .filter(|source| provider_filter == "all" || provider_filter == source.provider)
         .collect();
@@ -1886,13 +1887,13 @@ fn project(
     }
     let mut model_buckets: OrderedMap<ModelBucket> = OrderedMap::new();
     let mut day_models: OrderedMap<DayModelRow> = OrderedMap::new();
-    struct SessionCandidate {
+    struct SessionCandidate<'a> {
         provider: String,
         tool: String,
         last_activity: f64,
-        session: Object,
+        session: &'a Object,
     }
-    let mut session_candidates: OrderedMap<SessionCandidate> = OrderedMap::new();
+    let mut session_candidates: OrderedMap<SessionCandidate<'_>> = OrderedMap::new();
     let mut distinct_sessions: HashSet<String> = HashSet::new();
     let mut combined = Accumulator::new();
     let add_day_model = |day_models: &mut OrderedMap<DayModelRow>,
@@ -2047,7 +2048,7 @@ fn project(
                                 provider: source.provider.clone(),
                                 tool: result.tool.clone(),
                                 last_activity,
-                                session: whole.clone(),
+                                session: whole,
                             },
                         );
                     }
@@ -2228,7 +2229,7 @@ fn project(
         })
         .collect();
     let usable = status == "ok" || status == "cached";
-    let mut candidates: Vec<(String, SessionCandidate)> = session_candidates.into_entries();
+    let mut candidates: Vec<(String, SessionCandidate<'_>)> = session_candidates.into_entries();
     candidates.sort_by(|a, b| {
         match b
             .1
@@ -2249,7 +2250,7 @@ fn project(
     sort_err?;
     let mut sample: Vec<Value> = Vec::new();
     for (_, candidate) in candidates.iter().take(MAX_SESSION_SAMPLE) {
-        let session = &candidate.session;
+        let session = candidate.session;
         let session_id = text(session.get("sessionId"))?;
         let tool = aac_core::ToolId::new(candidate.tool.clone()).map_err(|_| Decline::Shape)?;
         let Some(key) = aac_core::SessionKey::published(&tool, session_id) else {
@@ -2539,7 +2540,7 @@ pub(crate) struct StoreAnswer {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn store_activity_answer(
-    range: &Value,
+    mut range: Value,
     sources_state: &Value,
     query: &Object,
     from: f64,
@@ -2580,7 +2581,27 @@ pub(crate) fn store_activity_answer(
         last_read
     };
     let fetched_at = iso(last_read)?;
-    let sources = range_to_sources(range, daily, &fetched_at, pricing)?;
+    let sources = range_to_sources(&mut range, daily, &fetched_at, pricing)?;
+    let counts = session_counts(&range)?;
+    let range_sessions = obj(obj(&range)?.get("sessions").ok_or(Decline::Shape)?)?;
+    let range_total = num(range_sessions.get("total"))?;
+    let range_truncated = range_sessions
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .ok_or(Decline::Shape)?;
+    let quality = arr(Some(obj(&range)?.get("quality").ok_or(Decline::Shape)?))?;
+    let mut quality_rows: Vec<Value> = Vec::new();
+    for row in quality {
+        let row = obj(row)?;
+        let flags = arr(Some(row.get("flags").ok_or(Decline::Shape)?))?;
+        quality_rows.push(json!({
+            "tool": text(row.get("tool"))?,
+            "flags": flags,
+            "from": iso(num(row.get("fromMs"))?)?,
+            "to": iso(num(row.get("toMs"))?)?,
+        }));
+    }
+    drop(range);
     let status = if !sources.is_empty() {
         if live.refreshing { "cached" } else { "ok" }
     } else if stored {
@@ -2635,7 +2656,6 @@ pub(crate) fn store_activity_answer(
         &message,
         &options,
     )?;
-    let counts = session_counts(range)?;
     if let Some(providers) = projected.get_mut("providers").and_then(Value::as_array_mut) {
         for provider in providers {
             let id = text(provider.get("provider"))?.to_owned();
@@ -2645,12 +2665,6 @@ pub(crate) fn store_activity_answer(
             }
         }
     }
-    let range_sessions = obj(obj(range)?.get("sessions").ok_or(Decline::Shape)?)?;
-    let range_total = num(range_sessions.get("total"))?;
-    let range_truncated = range_sessions
-        .get("truncated")
-        .and_then(Value::as_bool)
-        .ok_or(Decline::Shape)?;
     if let Some(sessions) = projected.get_mut("sessions").filter(|v| !v.is_null()) {
         let provider_filter = text(query.get("provider"))?;
         let total = if provider_filter == "all" {
@@ -2669,18 +2683,6 @@ pub(crate) fn store_activity_answer(
                 json!(range_truncated || projected_truncated),
             );
         }
-    }
-    let quality = arr(Some(obj(range)?.get("quality").ok_or(Decline::Shape)?))?;
-    let mut quality_rows: Vec<Value> = Vec::new();
-    for row in quality {
-        let row = obj(row)?;
-        let flags = arr(Some(row.get("flags").ok_or(Decline::Shape)?))?;
-        quality_rows.push(json!({
-            "tool": text(row.get("tool"))?,
-            "flags": flags,
-            "from": iso(num(row.get("fromMs"))?)?,
-            "to": iso(num(row.get("toMs"))?)?,
-        }));
     }
     let mut history = coverage;
     if let Some(map) = history.as_object_mut() {
@@ -2779,7 +2781,8 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor"
+                "cursor",
+                "grok"
             ]
         );
         assert!(aac_providers::is_cli_target("droid"));
@@ -2811,7 +2814,8 @@ mod tests {
                 "jsonl",
                 "antigravity",
                 "vibe",
-                "devin"
+                "devin",
+                "grok"
             ]
         );
         assert_eq!(
@@ -2998,6 +3002,31 @@ mod tests {
                 "detail": "1 record unreadable", "lastScanAt": "2026-12-03T16:40:48.000Z",
                 "rowCount": 0, "unreadableRecords": 1,
             }])
+        );
+    }
+
+    #[test]
+    fn a_refused_or_partly_read_grok_build_source_keeps_its_state_and_cause_with_no_sentence() {
+        let grid = grid_from_store(&json!({"sources": [
+            {"host": "ubuntu", "tool": "grok", "state": "unreadable", "cause": "scanner_refused",
+                "lastReadAt": "2026-12-04T18:00:00.000Z"},
+            {"host": "mac", "tool": "grok", "state": "partial", "unreadUsage": true,
+                "lastFullReadAt": "2026-12-04T17:00:00.000Z", "lastReadAt": "2026-12-04T18:00:00.000Z"},
+            {"host": "ubuntu", "tool": "cursor", "state": "partial", "unreadUsage": true,
+                "lastFullReadAt": "2026-12-04T17:00:00.000Z", "lastReadAt": "2026-12-04T18:00:00.000Z"},
+        ]}))
+        .expect("grid");
+        assert_eq!(grid[0]["state"], "unreadable");
+        assert_eq!(grid[0]["cause"], "scanner_refused");
+        assert_eq!(grid[0]["detail"], Value::Null, "{}", grid[0]);
+        assert_eq!(grid[1]["state"], "cached");
+        assert_eq!(grid[1]["detail"], Value::Null, "{}", grid[1]);
+        assert!(
+            grid[2]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("usage-shaped record")),
+            "older tools keep their disclosure: {}",
+            grid[2]
         );
     }
 

@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 static NULL: Value = Value::Null;
+const MAX_GROK_MODELS: usize = 2_048;
 
 #[derive(Default)]
 pub(super) struct Answer {
@@ -21,6 +22,7 @@ pub(super) struct Answer {
     pub messages_cut: bool,
     pub discovery: Value,
     row_kinds: HashSet<String>,
+    grok_atomic: Option<String>,
 }
 
 pub(super) struct Held {
@@ -42,6 +44,10 @@ impl Held {
 
     pub fn refusing(self, refused: Vec<String>) -> Self {
         Self { refused, ..self }
+    }
+
+    pub fn refusing_all(refused: Vec<String>) -> Self {
+        Self::plain(Vec::new()).refusing(refused)
     }
 
     pub fn hours_only(bytes: Vec<u8>) -> Self {
@@ -80,7 +86,31 @@ impl Answer {
     /// Read an answer, its row strings and print keys shared through `strings`.
     pub fn parse(bytes: &[u8], strings: &mut Interner) -> serde_json::Result<Answer> {
         let (answer, held) = with_interner(std::mem::take(strings), || {
-            serde_json::from_slice::<Answer>(bytes)
+            let mut answer = serde_json::from_slice::<Answer>(bytes)?;
+            let Some(batch) = answer.grok_atomic.take() else {
+                return Ok(answer);
+            };
+            let bad_batch = || de::Error::custom("invalid atomic Grok reply");
+            let decoded =
+                aac_usage::protocol::read_grok_atomic::<Answer>(&batch).ok_or_else(bad_batch)?;
+            let grok = aac_usage::read::grok::KIND;
+            if decoded.grok_atomic.is_some()
+                || !decoded.kinds.as_ref().is_some_and(|kinds| {
+                    kinds.contains_key(grok)
+                        && kinds
+                            .iter()
+                            .all(|(key, read)| key == grok || read.meta["state"] == "pending")
+                })
+                || decoded
+                    .rows
+                    .iter()
+                    .chain(&decoded.srows)
+                    .any(|row| &*row.kind != grok)
+                || decoded.messages.iter().any(|msg| &*msg.kind != grok)
+            {
+                return Err(bad_batch());
+            }
+            Ok(decoded)
         });
         *strings = held;
         let mut answer = answer?;
@@ -113,6 +143,30 @@ impl Answer {
         self.row_kinds.contains(kind)
     }
 
+    pub fn grok_fits_projection(&self) -> bool {
+        let grok = aac_usage::read::grok::KIND;
+        let mut labels = HashSet::new();
+        for model in self
+            .rows
+            .iter()
+            .chain(&self.srows)
+            .filter(|row| &*row.kind == grok)
+            .map(|row| row.model.as_ref())
+            .chain(
+                self.messages
+                    .iter()
+                    .filter(|message| &*message.kind == grok)
+                    .map(|message| message.model.as_ref()),
+            )
+        {
+            labels.insert(model);
+            if labels.len() > MAX_GROK_MODELS {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Move out the rows and session rows of `kind` whose file `keep` accepts.
     pub fn take_rows(
         &mut self,
@@ -120,9 +174,11 @@ impl Answer {
         keep: impl Fn(&str) -> bool,
     ) -> (Vec<ScanRow>, Vec<ScanRow>) {
         let split = |rows: &mut Vec<ScanRow>| {
-            let (taken, kept) = std::mem::take(rows)
-                .into_iter()
-                .partition(|row| &*row.kind == kind && keep(&row.file));
+            let pick = |row: &ScanRow| &*row.kind == kind && keep(&row.file);
+            if rows.iter().all(pick) {
+                return std::mem::take(rows);
+            }
+            let (taken, kept) = std::mem::take(rows).into_iter().partition(pick);
             *rows = kept;
             taken
         };
@@ -131,6 +187,9 @@ impl Answer {
 
     /// Move out the per-message records of `kind`.
     pub fn take_messages(&mut self, kind: &str) -> Vec<ScanMessage> {
+        if self.messages.iter().all(|msg| &*msg.kind == kind) {
+            return std::mem::take(&mut self.messages);
+        }
         let (taken, kept) = std::mem::take(&mut self.messages)
             .into_iter()
             .partition(|msg| &*msg.kind == kind);
@@ -155,6 +214,7 @@ impl<'de> Deserialize<'de> for Answer {
                         "reader" => answer.reader = map.next_value()?,
                         "truncated" => answer.truncated = map.next_value()?,
                         "discovery" => answer.discovery = map.next_value()?,
+                        "grokAtomic" => answer.grok_atomic = map.next_value()?,
                         "kinds" => answer.kinds = map.next_value::<Kinds>()?.0,
                         "rows" => answer.rows = map.next_value::<Rows>()?.0,
                         "srows" => answer.srows = map.next_value::<Rows>()?.0,

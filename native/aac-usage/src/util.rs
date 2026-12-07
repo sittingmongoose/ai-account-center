@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -93,6 +94,10 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 }
 
 pub fn filekey(kind: &str, path: &Path) -> String {
+    digest_hex(&filekey_digest(kind, path))
+}
+
+pub(crate) fn filekey_digest(kind: &str, path: &Path) -> [u8; 32] {
     let absolute = path_text(&abspath(path));
     let owner = if kind == "codex" && absolute.ends_with(".jsonl.zst") {
         &absolute[..absolute.len() - 4]
@@ -103,11 +108,7 @@ pub fn filekey(kind: &str, path: &Path) -> String {
     digest.update(kind.as_bytes());
     digest.update([0u8]);
     digest.update(owner.as_bytes());
-    let mut text = String::with_capacity(64);
-    for byte in digest.finalize().iter() {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    text
+    digest.finalize().into()
 }
 
 pub fn filekey_text(kind: &str, text: &str) -> String {
@@ -157,6 +158,10 @@ impl WriteTime {
         let Ok(written) = meta.modified() else {
             return Self::Recent;
         };
+        Self::at_stamps(written, observed, changed)
+    }
+
+    pub(crate) fn at_stamps(written: SystemTime, observed: SystemTime, changed: Option<SystemTime>) -> Self {
         match observed.duration_since(changed.map_or(written, |time| written.max(time))) {
             Ok(age) if age > WRITE_TIME_MARGIN => Self::Settled,
             Err(ahead) if ahead.duration() > WRITE_TIME_MARGIN => Self::Future,
@@ -172,6 +177,10 @@ pub(crate) struct WriteTimeProof {
 }
 
 impl WriteTimeProof {
+    pub(crate) fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
     pub(crate) fn observe(fingerprint: String, observed: SystemTime, prior: Option<Self>) -> Self {
         prior
             .filter(|prior| prior.fingerprint == fingerprint && prior.since <= observed)
@@ -189,6 +198,40 @@ impl WriteTimeProof {
 
     pub(crate) fn from_prior(prior: Option<&crate::prior::PriorPrint>) -> Option<Self> {
         serde_json::from_str(prior?.extra("writeTimeProof")?.get()).ok()
+    }
+
+    pub(crate) fn from_grok_prior(prior: Option<&crate::prior::PriorPrint>, observed: SystemTime) -> Option<Self> {
+        let prior = prior?;
+        let raw = prior.extra("writeTimeProof")?.get();
+        let Ok(short) = serde_json::from_str::<&str>(raw) else {
+            return Self::from_prior(Some(prior));
+        };
+        let (phase, encoded) = short.split_at_checked(1)?;
+        let phase = match phase {
+            "r" => "grok-recent",
+            "s" => "grok-settled",
+            _ => return None,
+        };
+        let digest = if encoded.is_empty() {
+            prior.tail_string()?
+        } else {
+            let digest: [u8; 32] = STANDARD_NO_PAD.decode(encoded).ok()?.try_into().ok()?;
+            crate::prior::CompactHash::Sha256(digest).to_hex_string()
+        };
+        Some(Self::observe(format!("{phase}:{digest}"), observed, None))
+    }
+
+    fn grok_wire(&self, tail: &str) -> Option<String> {
+        let (phase, digest) = self.fingerprint.split_once(':')?;
+        let mut wire = match phase {
+            "grok-recent" => String::from("r"),
+            "grok-settled" => String::from("s"),
+            _ => return None,
+        };
+        if digest != tail {
+            STANDARD_NO_PAD.encode_string(crate::prior::decode_sha256_hex(digest)?, &mut wire);
+        }
+        Some(wire)
     }
 }
 
@@ -420,6 +463,9 @@ pub struct Print {
     pub msg_copies: Option<bool>,
     pub msg_future_after: Option<i64>,
     pub zcode_msg_rowid: Option<i64>,
+    pub(crate) grok_turns: Option<std::sync::Arc<str>>,
+    pub grok_recheck: bool,
+    pub grok_messages_left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -463,6 +509,22 @@ pub fn display_name(path: &Path) -> String {
 }
 
 impl Print {
+    fn grok_time_wire(&self) -> Option<String> {
+        self.grok_turns.as_ref()?;
+        self.write_time_proof.as_ref()?.grok_wire(&self.tail)
+    }
+
+    pub(crate) fn same_grok_time_proof(&self, prior: &crate::prior::PriorPrint) -> bool {
+        if self.grok_turns.is_none() {
+            return true;
+        }
+        match (self.grok_time_wire(), prior.extra("writeTimeProof")) {
+            (None, None) => true,
+            (Some(wire), Some(raw)) => serde_json::from_str::<&str>(raw.get()).is_ok_and(|known| known == wire),
+            _ => false,
+        }
+    }
+
     pub fn plain(size: u64, mtime_ms: i64, head: String, tail: String) -> Print {
         Print {
             size,
@@ -506,6 +568,9 @@ impl Print {
             msg_copies: None,
             msg_future_after: None,
             zcode_msg_rowid: None,
+            grok_turns: None,
+            grok_recheck: false,
+            grok_messages_left: false,
         }
     }
 
@@ -580,6 +645,15 @@ impl Print {
         if let Some(after) = self.msg_future_after {
             map.insert("msgFutureAfter".into(), Value::from(after));
         }
+        if let Some(index) = &self.grok_turns {
+            map.insert("grokTurns".into(), Value::from(index.as_ref()));
+        }
+        if self.grok_recheck {
+            map.insert("grokRecheck".into(), Value::Bool(true));
+        }
+        if self.grok_messages_left {
+            map.insert("grokMessagesLeft".into(), Value::Bool(true));
+        }
         if let Some(rowid) = self.zcode_msg_rowid {
             map.insert("zcodeMsgRowid".into(), Value::from(rowid));
         }
@@ -621,7 +695,8 @@ impl Print {
             map.insert("changeStamp".into(), json!(stamp.to_string()));
         }
         if let Some(proof) = &self.write_time_proof {
-            map.insert("writeTimeProof".into(), json!(proof));
+            let wire = self.grok_time_wire().map_or_else(|| json!(proof), Value::from);
+            map.insert("writeTimeProof".into(), wire);
         }
         if let Some(slot) = self.settled_checked_slot {
             map.insert("settledCheckedSlot".into(), Value::from(slot));
@@ -742,6 +817,15 @@ impl serde::Serialize for Print {
         if let Some(after) = self.msg_future_after {
             map.serialize_entry("msgFutureAfter", &after)?;
         }
+        if let Some(index) = &self.grok_turns {
+            map.serialize_entry("grokTurns", index.as_ref())?;
+        }
+        if self.grok_recheck {
+            map.serialize_entry("grokRecheck", &true)?;
+        }
+        if self.grok_messages_left {
+            map.serialize_entry("grokMessagesLeft", &true)?;
+        }
         if let Some(rowid) = self.zcode_msg_rowid {
             map.serialize_entry("zcodeMsgRowid", &rowid)?;
         }
@@ -783,7 +867,11 @@ impl serde::Serialize for Print {
             map.serialize_entry("changeStamp", &stamp.to_string())?;
         }
         if let Some(proof) = &self.write_time_proof {
-            map.serialize_entry("writeTimeProof", proof)?;
+            if let Some(wire) = self.grok_time_wire() {
+                map.serialize_entry("writeTimeProof", &wire)?;
+            } else {
+                map.serialize_entry("writeTimeProof", proof)?;
+            }
         }
         if let Some(slot) = self.settled_checked_slot {
             map.serialize_entry("settledCheckedSlot", &slot)?;
@@ -840,28 +928,26 @@ fn has_control(text: &str) -> bool {
 
 fn credential_shaped(text: &str) -> bool {
     let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
-    let at = |i: usize, word: &str| -> bool {
-        let w: Vec<char> = word.chars().collect();
-        lower.len() >= i + w.len() && lower[i..i + w.len()] == w[..]
+    let at = |i: usize, word: &[u8]| {
+        lower
+            .get(i..i + word.len())
+            .is_some_and(|chars| chars.iter().zip(word).all(|(&c, &byte)| c == char::from(byte)))
     };
-    (0..lower.len()).any(|i| {
-        [
-            "sk-",
-            "sk_",
-            "dca:",
-            "http://",
-            "https://",
-            "access_token",
-            "refresh_token",
-        ]
-        .iter()
-        .any(|word| at(i, word))
-            || (at(i, "bearer") && lower.get(i + 6).is_some_and(|c| c.is_whitespace()))
-            || (at(i, "eyj")
+    lower.iter().enumerate().any(|(i, c)| match c {
+        's' => at(i, b"sk-") || at(i, b"sk_"),
+        'd' => at(i, b"dca:"),
+        'h' => at(i, b"http://") || at(i, b"https://"),
+        'a' => at(i, b"access_token"),
+        'r' => at(i, b"refresh_token"),
+        'b' => at(i, b"bearer") && lower.get(i + 6).is_some_and(|c| c.is_whitespace()),
+        'e' => {
+            at(i, b"eyj")
                 && lower.len() >= i + 11
                 && lower[i + 3..i + 11]
                     .iter()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-'))
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-')
+        }
+        _ => false,
     })
 }
 
@@ -1087,6 +1173,33 @@ pub fn head_digest(path: &Path, length: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_labels_keep_the_same_case_and_unicode_boundaries() {
+        for label in [
+            "prefix SK-demo",
+            "prefix sK_demo",
+            "Dca:demo",
+            "prefix HTTPS://example.invalid",
+            "ACCESS_TOKEN",
+            "refresh_token",
+            "Bearer\u{2003}demo",
+            "prefix eyj01234567",
+            "İ Sk-demo",
+        ] {
+            assert!(credential_shaped(label), "{label}");
+        }
+        for label in [
+            "grok-build",
+            "the bearer",
+            "the bearer-token",
+            "eyj0123456",
+            "the http label",
+            "i̇-model",
+        ] {
+            assert!(!credential_shaped(label), "{label}");
+        }
+    }
 
     #[test]
     fn hour_labels_match_python() {

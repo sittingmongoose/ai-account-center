@@ -25,6 +25,7 @@ pub struct Row {
     pub tokens: Tokens,
     pub cost: f64,
     pub events: u64,
+    pub stamped: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -39,10 +40,15 @@ pub struct SessionRow {
     pub tokens: Tokens,
     pub cost: f64,
     pub events: u64,
+    pub stamped: bool,
 }
 
-type RowKey = (String, String, String, String, String, Option<String>, bool);
-type SessionRowKey = (String, String, String, String, String, bool);
+type RowKey = (String, String, String, String, String, Option<String>, u8);
+type SessionRowKey = (String, String, String, String, String, u8);
+
+pub(crate) fn cost_class(cost: f64, stamped: bool) -> u8 {
+    if stamped { 2 } else { u8::from(cost > 0.0) }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionEvidence {
@@ -111,6 +117,10 @@ pub struct Collector {
     pub read_failures: HashMap<String, BTreeSet<String>>,
     pub replaced_files: BTreeSet<String>,
     pub(crate) codex_replaced_files: BTreeSet<String>,
+    pub(crate) grok_replaced_files: BTreeSet<String>,
+    pub(crate) grok_moves: Vec<crate::read::grok::OwnershipMove>,
+    pub(crate) grok_atomic_rows: bool,
+    pub(crate) grok_uncertain_inventory: bool,
     pub root_origins: HashMap<String, Vec<(PathBuf, String)>>,
     pub root_counts: HashMap<(String, PathBuf), (usize, i64)>,
     pub sessions: BTreeMap<String, SessionEvidence>,
@@ -237,6 +247,8 @@ fn saved_codex_print_without_change_stamp(value: &Value) -> Option<Print> {
     print.msg_ids = map.get("msgIds").cloned();
     print.msg_copies = boolean("msgCopies");
     print.msg_future_after = map.get("msgFutureAfter").and_then(Value::as_i64);
+    print.grok_recheck = map.get("grokRecheck") == Some(&Value::Bool(true));
+    print.grok_messages_left = map.get("grokMessagesLeft") == Some(&Value::Bool(true));
     print.zcode_msg_rowid = map.get("zcodeMsgRowid").and_then(Value::as_i64);
     print.unreadable_records = map.get("unreadableRecords").and_then(Value::as_u64);
     print.oldest_unreadable_ms = map.get("oldestUnreadableMs").and_then(Value::as_i64);
@@ -353,6 +365,10 @@ impl Collector {
             read_failures: HashMap::new(),
             replaced_files: BTreeSet::new(),
             codex_replaced_files: BTreeSet::new(),
+            grok_replaced_files: BTreeSet::new(),
+            grok_moves: Vec::new(),
+            grok_atomic_rows: false,
+            grok_uncertain_inventory: false,
             root_origins: HashMap::new(),
             root_counts: HashMap::new(),
             sessions: BTreeMap::new(),
@@ -759,6 +775,21 @@ impl Collector {
     }
 
     pub fn note_file_as(&mut self, kind: &str, path: &Path, key: String, deps: Option<&str>) -> Option<String> {
+        self.note_file_using(kind, path, key, deps, || util::fingerprint(path))
+    }
+
+    pub(crate) fn note_grok_file(&mut self, path: &Path, key: String, print: Print) -> Option<String> {
+        self.note_file_using(crate::read::grok::KIND, path, key, None, || Some(print))
+    }
+
+    fn note_file_using(
+        &mut self,
+        kind: &str,
+        path: &Path,
+        key: String,
+        deps: Option<&str>,
+        fingerprint: impl FnOnce() -> Option<Print>,
+    ) -> Option<String> {
         self.files_seen += 1;
         if self.files_seen > MAX_FILES {
             self.truncated = true;
@@ -767,7 +798,7 @@ impl Collector {
         let change_stamp = (kind == "codex")
             .then(|| crate::read::codex::settled_change_stamp(path))
             .flatten();
-        let Some(mut current) = util::fingerprint(path) else {
+        let Some(mut current) = fingerprint() else {
             self.read_failure(kind, key);
             return None;
         };
@@ -859,6 +890,13 @@ impl Collector {
             {
                 crate::read::codex::restore_message_cursor(&mut file, prior, &mut current, true, self.deadline, None);
             }
+        } else if kind == "grok" {
+            if same && let Some(prior) = prior {
+                current.msg_through = prior.msg_through();
+                current.msg_head = prior.msg_head().map(|head| head.to_hex_string());
+                current.grok_recheck = prior.grok_recheck();
+                current.grok_messages_left = prior.grok_messages_left();
+            }
         } else if let Some(prior) = prior
             && let Some(through) = prior.msg_through()
         {
@@ -885,6 +923,7 @@ impl Collector {
         if recheck_omp_skipped {
             self.omp_skipped_rechecks.insert(key.clone());
         }
+        let recheck_grok = current.grok_recheck || (current.grok_messages_left && self.messages_wanted);
         self.pending
             .entry(kind.to_string())
             .or_default()
@@ -898,6 +937,7 @@ impl Collector {
             && !recheck_omp_skipped
             && !replay_prefix
             && !recheck_stamp
+            && !recheck_grok
         {
             None
         } else {
@@ -1070,9 +1110,20 @@ impl Collector {
     }
 
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
-        let Some(mut pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
+        let Some(pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
         };
+        self.keep_confirmed(kind, key, pending);
+    }
+
+    pub(crate) fn confirm_grok_file(&mut self, key: &str) {
+        let kind = crate::read::grok::KIND;
+        if let Some(pending) = self.pending.get_mut(kind).and_then(|m| m.remove(key)) {
+            self.keep_confirmed(kind, key, pending);
+        }
+    }
+
+    fn keep_confirmed(&mut self, kind: &str, key: &str, mut pending: Print) {
         let rechecked_omp_skipped = kind == "omp" && self.omp_skipped_rechecks.remove(key);
         let verified_append = pending
             .progress
@@ -1274,6 +1325,36 @@ impl Collector {
         tokens: Tokens,
         cost: f64,
     ) {
+        self.add_classed(kind, filekey, model, provider, hour, tokens, cost, 1, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_stamped(
+        &mut self,
+        kind: &str,
+        filekey: &str,
+        model: &str,
+        hour: &str,
+        tokens: Tokens,
+        cost: f64,
+        events: u64,
+    ) -> bool {
+        self.add_classed(kind, filekey, model, None, hour, tokens, cost, events, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_classed(
+        &mut self,
+        kind: &str,
+        filekey: &str,
+        model: &str,
+        provider: Option<&str>,
+        hour: &str,
+        tokens: Tokens,
+        cost: f64,
+        events: u64,
+        stamped: bool,
+    ) -> bool {
         let key = (
             kind.to_string(),
             filekey.to_string(),
@@ -1281,15 +1362,21 @@ impl Collector {
             provider.unwrap_or("").to_string(),
             hour.to_string(),
             None,
-            cost > 0.0,
+            cost_class(cost, stamped),
         );
         let index = match self.rows.get(&key) {
             Some(index) => *index,
             None => {
-                if self.row_list.len() >= MAX_ROWS {
+                if self.row_list.len()
+                    >= if self.grok_atomic_rows {
+                        crate::read::grok::MAX_ATOMIC_ROWS
+                    } else {
+                        MAX_ROWS
+                    }
+                {
                     self.truncated = true;
                     self.row_cap = true;
-                    return;
+                    return false;
                 }
                 self.row_list.push(Row {
                     kind: kind.to_string(),
@@ -1301,6 +1388,7 @@ impl Collector {
                     tokens: [0; 4],
                     cost: 0.0,
                     events: 0,
+                    stamped,
                 });
                 self.rows.insert(key, self.row_list.len() - 1);
                 self.row_list.len() - 1
@@ -1311,7 +1399,8 @@ impl Collector {
             *slot += value;
         }
         row.cost += cost;
-        row.events += 1;
+        row.events += events;
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1333,7 +1422,7 @@ impl Collector {
             provider.unwrap_or("").to_string(),
             hour.to_string(),
             Some(session.to_string()),
-            false,
+            0,
         );
         let index = match self.rows.get(&key) {
             Some(index) => *index,
@@ -1353,6 +1442,7 @@ impl Collector {
                     tokens: [0; 4],
                     cost: 0.0,
                     events: 0,
+                    stamped: false,
                 });
                 self.rows.insert(key, self.row_list.len() - 1);
                 self.row_list.len() - 1
@@ -1414,6 +1504,7 @@ impl Collector {
             cost,
             1,
             false,
+            false,
         );
     }
 
@@ -1435,7 +1526,34 @@ impl Collector {
         events: u64,
     ) -> bool {
         self.sadd_range_clock(
-            kind, filekey, session, model, provider, span, tokens, cost, events, true,
+            kind, filekey, session, model, provider, span, tokens, cost, events, true, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sadd_stamped(
+        &mut self,
+        kind: &str,
+        filekey: &str,
+        session: Option<&str>,
+        model: &str,
+        epoch_ms: i64,
+        tokens: Tokens,
+        cost: f64,
+        events: u64,
+    ) -> bool {
+        self.sadd_range_clock(
+            kind,
+            filekey,
+            session,
+            model,
+            None,
+            (epoch_ms, epoch_ms),
+            tokens,
+            cost,
+            events,
+            true,
+            true,
         )
     }
 
@@ -1452,6 +1570,7 @@ impl Collector {
         cost: f64,
         events: u64,
         verified: bool,
+        stamped: bool,
     ) -> bool {
         let Some(session) = session.filter(|s| !s.is_empty()) else {
             return true;
@@ -1472,12 +1591,18 @@ impl Collector {
             session.to_string(),
             model.to_string(),
             provider.unwrap_or("").to_string(),
-            cost > 0.0,
+            cost_class(cost, stamped),
         );
         let index = match self.srows.get(&key) {
             Some(index) => *index,
             None => {
-                if self.srow_list.len() >= MAX_SROWS {
+                if self.srow_list.len()
+                    >= if self.grok_atomic_rows {
+                        crate::read::grok::MAX_ATOMIC_ROWS
+                    } else {
+                        MAX_SROWS
+                    }
+                {
                     self.truncated = true;
                     return false;
                 }
@@ -1492,6 +1617,7 @@ impl Collector {
                     tokens: [0; 4],
                     cost: 0.0,
                     events: 0,
+                    stamped,
                 });
                 self.srows.insert(key, self.srow_list.len() - 1);
                 self.srow_list.len() - 1
@@ -1527,7 +1653,7 @@ impl Collector {
                 row.provider.clone().unwrap_or_default(),
                 row.hour.clone(),
                 row.session.clone(),
-                row.cost > 0.0,
+                cost_class(row.cost, row.stamped),
             );
             self.row_list.push(row);
             self.rows.insert(key, self.row_list.len() - 1);
@@ -1539,7 +1665,7 @@ impl Collector {
                 row.session.clone(),
                 row.model.clone(),
                 row.provider.clone().unwrap_or_default(),
-                row.cost > 0.0,
+                cost_class(row.cost, row.stamped),
             );
             self.srow_list.push(row);
             self.srows.insert(key, self.srow_list.len() - 1);

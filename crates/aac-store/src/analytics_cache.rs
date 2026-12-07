@@ -150,6 +150,19 @@ impl Rewrite<'_> {
         Ok(())
     }
 
+    pub fn insert_json(&mut self, key: &str, len: usize, value: &(impl serde::Serialize + ?Sized)) -> Result<()> {
+        let mut storage = self.table.insert_reserve(key, len)?;
+        let mut bytes: &mut [u8] = storage.as_mut();
+        serde_json::to_writer(&mut bytes, value)?;
+        if !bytes.is_empty() {
+            crate::fail!(
+                "invalid",
+                "the reserved Analytics cache length did not match the encoded value"
+            );
+        }
+        Ok(())
+    }
+
     pub fn remove(&mut self, key: &str) -> Result<()> {
         self.table.remove(key)?;
         Ok(())

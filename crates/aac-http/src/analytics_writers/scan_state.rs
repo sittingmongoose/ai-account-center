@@ -19,6 +19,7 @@ const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ROWS: usize = 100_000;
 const BUCKETS: u32 = 64;
+const GROK_DIRECT_JSON_ROWS: usize = 4_096;
 pub(super) const REMOTE_ARCHIVE: &str = "legacy/cache/analytics-remote-v1/";
 
 pub(super) struct LegacyCache {
@@ -116,7 +117,11 @@ struct PartRef<'a> {
     fingerprints: PrintRefs<'a>,
     rows: &'a [&'a ScanRow],
     srows: &'a [&'a ScanRow],
+    #[serde(rename = "costBasisKept", skip_serializing_if = "std::ops::Not::not")]
+    cost_basis_kept: bool,
 }
+
+const COST_BASIS_KIND: &str = "grok";
 
 struct PrintRefs<'a>(Vec<(&'a Arc<str>, &'a Print)>);
 
@@ -219,14 +224,180 @@ pub(super) struct StagedMessage {
     pub claude_mirror: Option<String>,
 }
 
+#[derive(Serialize)]
+struct StagedMessageRef<'m> {
+    #[serde(flatten)]
+    message: &'m Message,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "_claudeMirror")]
+    claude_mirror: Option<&'m str>,
+}
+
+struct OrderedMessages<'m>(Vec<(Option<u64>, usize, StagedMessageRef<'m>)>);
+
+impl<'m> OrderedMessages<'m> {
+    fn merge(pending: &'m [StagedMessage], incoming: &'m [StagedMessage]) -> Self {
+        let mut order: Vec<_> = pending
+            .iter()
+            .chain(incoming)
+            .enumerate()
+            .map(|(index, entry)| {
+                let hour = aac_store::contract::parse_iso(&entry.message.at)
+                    .map(|at| at / aac_store::contract::HOUR_MS);
+                (
+                    hour,
+                    index,
+                    StagedMessageRef {
+                        message: &entry.message,
+                        claude_mirror: entry.claude_mirror.as_deref(),
+                    },
+                )
+            })
+            .collect();
+        order.sort_unstable_by(|a, b| {
+            (a.0, &a.2.message.key, a.1).cmp(&(b.0, &b.2.message.key, b.1))
+        });
+        order.dedup_by(|new, old| {
+            if (new.0, &new.2.message.key) != (old.0, &old.2.message.key) {
+                return false;
+            }
+            let keep_primary = old.2.claude_mirror.is_none();
+            std::mem::swap(new, old);
+            if keep_primary {
+                old.2.claude_mirror = None;
+            }
+            true
+        });
+        Self(order)
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Serialize for OrderedMessages<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|(_, _, entry)| entry))
+    }
+}
+
+struct CompactMessages<'a, 'm> {
+    ordered: &'a OrderedMessages<'m>,
+}
+
+impl Serialize for CompactMessages<'_, '_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.ordered
+                .0
+                .iter()
+                .map(|(_, _, entry)| CompactMessage(entry)),
+        )
+    }
+}
+
+struct CompactMessage<'a, 'm>(&'a StagedMessageRef<'m>);
+
+impl Serialize for CompactMessage<'_, '_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let Message {
+            at,
+            key,
+            session_key,
+            thread,
+            route,
+            model_raw,
+            effort,
+            effort_source,
+            account_key,
+            account_source,
+            input_tokens,
+            output_tokens,
+            cache_creation_tokens,
+            cache_read_tokens,
+            reasoning_output_tokens,
+            logged_cost_usd,
+            cost_usd,
+            fallback_cost_usd,
+        } = self.0.message;
+        let mut out = serializer.serialize_map(None)?;
+        for (name, value) in [
+            ("at", Some(at.as_str())),
+            ("key", Some(key.as_str())),
+            ("sessionKey", session_key.as_deref()),
+            ("thread", thread.as_deref()),
+            ("route", Some(route.as_str())),
+            ("modelRaw", Some(model_raw.as_str())),
+            ("effort", effort.as_deref()),
+            ("effortSource", effort_source.as_deref()),
+            ("accountKey", account_key.as_deref()),
+            ("accountSource", account_source.as_deref()),
+            ("_claudeMirror", self.0.claude_mirror),
+        ] {
+            if let Some(value) = value {
+                out.serialize_entry(name, value)?;
+            }
+        }
+        for (name, value) in [
+            ("inputTokens", Some(*input_tokens)),
+            ("outputTokens", Some(*output_tokens)),
+            ("cacheCreationTokens", Some(*cache_creation_tokens)),
+            ("cacheReadTokens", Some(*cache_read_tokens)),
+            ("reasoningOutputTokens", *reasoning_output_tokens),
+        ] {
+            if let Some(value) = value {
+                out.serialize_entry(name, &value)?;
+            }
+        }
+        for (name, value) in [
+            ("loggedCostUsd", *logged_cost_usd),
+            ("costUsd", *cost_usd),
+            ("fallbackCostUsd", *fallback_cost_usd),
+        ] {
+            if let Some(value) = value {
+                out.serialize_entry(name, &value)?;
+            }
+        }
+        out.end()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MessageReceipt {
+    len: usize,
+    digest: [u8; 32],
+}
+
+#[cfg(test)]
 pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
-    Ok(analytics_cache::get(store, &messages_key(host, tool))?
-        .map(|bytes| serde_json::from_slice::<Vec<StagedMessage>>(&bytes))
-        .transpose()?
-        .unwrap_or_default()
-        .into_iter()
-        .map(|staged| staged.message)
-        .collect())
+    pending_message_snapshot(store, host, tool).map(|(messages, _)| messages)
+}
+
+pub(super) fn pending_message_snapshot(
+    store: &Engine,
+    host: &str,
+    tool: &str,
+) -> Result<(Vec<Message>, Option<MessageReceipt>)> {
+    let mut messages = Vec::new();
+    let mut receipt = None;
+    analytics_cache::read_each(store, &[messages_key(host, tool)], |_, bytes| {
+        if tool == "grok" {
+            messages = serde_json::from_slice(bytes)?;
+            if messages.len() >= GROK_DIRECT_JSON_ROWS {
+                receipt = Some(MessageReceipt {
+                    len: messages.len(),
+                    digest: digest(bytes),
+                });
+            }
+        } else {
+            messages = serde_json::from_slice::<Vec<StagedMessage>>(bytes)?
+                .into_iter()
+                .map(|staged| staged.message)
+                .collect();
+        }
+        Ok(())
+    })?;
+    Ok((messages, receipt))
 }
 
 pub(super) fn prune_claude_mirror_messages(
@@ -277,12 +448,24 @@ pub(super) fn acknowledge_messages(
     host: &str,
     tool: &str,
     published: &[usize],
+    receipt: Option<MessageReceipt>,
 ) -> Result<()> {
     if published.is_empty() {
         return Ok(());
     }
     let key = messages_key(host, tool);
     let (_, saved) = analytics_cache::rewrite(store, |txn| {
+        if let Some(receipt) = receipt {
+            if txn.read(&key, |bytes| digest(bytes) == receipt.digest)? != Some(true) {
+                return Ok(());
+            }
+            if published.iter().copied().eq(0..receipt.len) {
+                txn.remove(&key)?;
+                txn.remove(&messages_paused_key(host, tool))?;
+                txn.commit();
+                return Ok(());
+            }
+        }
         let Some(messages) = txn.read(&key, |bytes| {
             serde_json::from_slice::<Vec<StagedMessage>>(bytes)
         })?
@@ -363,6 +546,37 @@ fn json_len<T: Serialize + ?Sized>(value: &T) -> usize {
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
+}
+
+fn measure_json(
+    value: &(impl Serialize + ?Sized),
+    hash: bool,
+) -> Result<(usize, Option<[u8; 32]>)> {
+    struct Measure {
+        len: usize,
+        hash: Option<Sha256>,
+    }
+
+    impl std::io::Write for Measure {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.len += bytes.len();
+            if let Some(hash) = &mut self.hash {
+                hash.update(bytes);
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut output = Measure {
+        len: 0,
+        hash: hash.then(Sha256::new),
+    };
+    serde_json::to_writer(&mut output, value)?;
+    Ok((output.len, output.hash.map(|hash| hash.finalize().into())))
 }
 
 fn hex(bytes: &[u8; 32]) -> String {
@@ -671,6 +885,60 @@ fn open(store: &Engine, host: &str) -> Result<Opened> {
 struct PartPrints {
     #[serde(default)]
     fingerprints: Prints,
+    #[serde(default, rename = "costBasisKept")]
+    cost_basis_kept: bool,
+}
+
+impl PartPrints {
+    fn read(kind: &str, bytes: &[u8]) -> serde_json::Result<Prints> {
+        let part = serde_json::from_slice::<PartPrints>(bytes)?;
+        Ok(if kind == COST_BASIS_KIND && !part.cost_basis_kept {
+            Prints::default()
+        } else {
+            part.fingerprints
+        })
+    }
+}
+
+fn needs_legacy_hours(print: &Print) -> bool {
+    let fields = print.fields();
+    scan_print::text(fields.grok_turns).is_none()
+        && fields.newest_usage_ms.is_some()
+        && scan_print::text(fields.read_through).is_none()
+        && !scan_print::is_true(fields.unread_usage)
+}
+
+fn prove_legacy_hours(prints: &mut Prints, rows: &[ScanRow]) -> Result<()> {
+    use aac_usage::read::grok::{LEGACY_HOURS_PROOF, LegacyHours};
+
+    let mut summaries: HashMap<_, _> = prints
+        .iter()
+        .filter(|(_, print)| needs_legacy_hours(print))
+        .map(|(file, _)| (Arc::clone(file), LegacyHours::default()))
+        .collect();
+    for row in rows {
+        if let Some(summary) = summaries.get_mut(&row.file)
+            && let Some(hour) = row.hour.as_deref()
+        {
+            summary.push(
+                hour,
+                &row.model,
+                row.tokens,
+                row.events,
+                row.cost,
+                aac_store::collect::known_cost(row),
+            );
+        }
+    }
+    for (file, proof) in summaries {
+        if let Some(print) = prints.get_mut(&file) {
+            *print = print.with(
+                LEGACY_HOURS_PROOF,
+                &serde_json::value::to_raw_value(&proof.digest())?,
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn clear_codex_tail_bytes(store: &Engine) -> Result<Vec<String>> {
@@ -795,7 +1063,17 @@ impl Checkpoint {
             analytics_cache::read_each(store, &keys, |key, bytes| {
                 Self::note(seen, key, bytes)?;
                 found += 1;
-                prints.extend(serde_json::from_slice::<PartPrints>(bytes)?.fingerprints.0);
+                let mut part = PartPrints::read(kind, bytes)?;
+                if kind == COST_BASIS_KIND && part.values().any(needs_legacy_hours) {
+                    #[derive(Deserialize)]
+                    struct Rows {
+                        rows: Vec<ScanRow>,
+                    }
+                    if let Ok(rows) = serde_json::from_slice::<Rows>(bytes) {
+                        prove_legacy_hours(&mut part, &rows.rows)?;
+                    }
+                }
+                prints.extend(part.0);
                 Ok(())
             })
         });
@@ -832,10 +1110,26 @@ impl Checkpoint {
             }
         }
         if let Some(whole) = &self.whole {
+            self.held = if whole
+                .fingerprints
+                .get(COST_BASIS_KIND)
+                .is_some_and(|prints| prints.values().any(needs_legacy_hours))
+            {
+                let mut fingerprints = whole.fingerprints.clone();
+                if let Some(prints) = fingerprints.get_mut(COST_BASIS_KIND) {
+                    prove_legacy_hours(prints, &whole.rows)?;
+                }
+                Some(fingerprints)
+            } else {
+                None
+            };
             let whole = paused.is_empty()
                 && json_len(&Frame {
                     args: &args,
-                    prints: PrintsArg::All(&whole.fingerprints, &settings),
+                    prints: PrintsArg::All(
+                        self.held.as_ref().unwrap_or(&whole.fingerprints),
+                        &settings,
+                    ),
                 }) <= REQUEST_BYTES;
             return Ok(Requests::assemble(
                 args, settings, settled, kinds, whole, paused,
@@ -874,7 +1168,7 @@ impl Checkpoint {
         batch: &[String],
     ) -> Result<Option<ScanArgs>> {
         if let Some(whole) = &self.whole {
-            return Ok(requests.args(batch, &whole.fingerprints));
+            return Ok(requests.args(batch, self.held.as_ref().unwrap_or(&whole.fingerprints)));
         }
         if requests.whole {
             let held = self.held.take().unwrap_or_default();
@@ -1535,29 +1829,17 @@ impl Change<'_, '_, '_> {
         if incoming.is_empty() {
             return Ok(true);
         }
-        let pending_len = pending.len();
-        let mut merged: BTreeMap<(Option<u64>, String), StagedMessage> = BTreeMap::new();
-        for mut entry in pending.into_iter().chain(incoming.iter().cloned()) {
-            let hour = aac_store::contract::parse_iso(&entry.message.at)
-                .map(|at| at / aac_store::contract::HOUR_MS);
-            let id = (hour, entry.message.key.clone());
-            if let Some(prev) = merged.get(&id)
-                && prev.claude_mirror.is_none()
-            {
-                entry.claude_mirror = None;
-            }
-            merged.insert(id, entry);
-        }
-        if merged.len() > MAX_MESSAGES {
+        let messages = OrderedMessages::merge(&pending, incoming);
+        if messages.len() > MAX_MESSAGES {
             self.txn.insert(&paused_key, b"1")?;
             self.written.keys += 1;
             self.written.bytes += 1;
             tracing::warn!(
                 host = self.host,
                 tool,
-                pending = pending_len,
+                pending = pending.len(),
                 incoming = incoming.len(),
-                merged = merged.len(),
+                merged = messages.len(),
                 cap = MAX_MESSAGES,
                 "Analytics message outbox would exceed cap; applying back-pressure and keeping old message cursors"
             );
@@ -1566,11 +1848,18 @@ impl Change<'_, '_, '_> {
             }
             return Ok(false);
         }
-        let messages: Vec<_> = merged.into_values().collect();
-        let bytes = serde_json::to_vec(&messages)?;
-        self.txn.insert(&key, &bytes)?;
+        let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
+            let messages = CompactMessages { ordered: &messages };
+            let (size, _) = measure_json(&messages, false)?;
+            self.txn.insert_json(&key, size, &messages)?;
+            size
+        } else {
+            let bytes = serde_json::to_vec(&messages)?;
+            self.txn.insert(&key, &bytes)?;
+            bytes.len()
+        };
         self.written.keys += 1;
-        self.written.bytes += bytes.len();
+        self.written.bytes += size;
         if messages.len() >= MAX_MESSAGES {
             self.txn.insert(&paused_key, b"1")?;
             self.written.keys += 1;
@@ -1639,9 +1928,7 @@ impl Change<'_, '_, '_> {
         }
         let key = part_key(self.host, kind, bucket);
         let (prints, _) = with_interner(Interner::default(), || {
-            self.part(&key, |bytes| {
-                Ok(serde_json::from_slice::<PartPrints>(bytes)?.fingerprints)
-            })
+            self.part(&key, |bytes| Ok(PartPrints::read(kind, bytes)?))
         });
         prints
     }
@@ -1855,14 +2142,8 @@ impl Change<'_, '_, '_> {
         cache
             .srows
             .retain(|row| retain(row) && window.keeps(row, true));
-        cache.rows.reserve_exact(rows.len());
-        cache.srows.reserve_exact(srows.len());
-        cache
-            .rows
-            .extend(rows.into_iter().filter(|row| window.keeps(row, false)));
-        cache
-            .srows
-            .extend(srows.into_iter().filter(|row| window.keeps(row, true)));
+        window.push(&mut cache.rows, rows, false);
+        window.push(&mut cache.srows, srows, true);
         fold(&mut cache.rows, false);
         fold(&mut cache.srows, true);
         cache.order_rows();
@@ -1994,18 +2275,31 @@ impl Change<'_, '_, '_> {
             }
             let mut sorted: Vec<(&Arc<str>, &Print)> = prints.iter().collect();
             sorted.sort_by(|left, right| left.0.cmp(right.0));
-            let bytes = serde_json::to_vec(&PartRef {
+            let part = PartRef {
                 fingerprints: PrintRefs(sorted),
                 rows: &bucket_rows,
                 srows: &bucket_srows,
-            })?;
-            tool.bytes += bytes.len();
+                cost_basis_kept: kind == COST_BASIS_KIND,
+            };
             let key = part_key(self.host, kind, bucket);
-            let sum = digest(&bytes);
+            let direct =
+                kind == "grok" && bucket_rows.len() + bucket_srows.len() >= GROK_DIRECT_JSON_ROWS;
+            let (size, sum, bytes) = if direct {
+                let (size, sum) = measure_json(&part, true)?;
+                (size, sum.expect("requested a part digest"), None)
+            } else {
+                let bytes = serde_json::to_vec(&part)?;
+                (bytes.len(), digest(&bytes), Some(bytes))
+            };
+            tool.bytes += size;
             if self.current.get(&key) != Some(&sum) {
-                self.txn.insert(&key, &bytes)?;
+                if let Some(bytes) = bytes {
+                    self.txn.insert(&key, &bytes)?;
+                } else {
+                    self.txn.insert_json(&key, size, &part)?;
+                }
                 self.written.keys += 1;
-                self.written.bytes += bytes.len();
+                self.written.bytes += size;
                 self.current.insert(key, sum);
             }
             tool.parts.push((bucket, sum));
@@ -2294,6 +2588,7 @@ impl Cache {
                 fingerprints: PrintRefs(prints),
                 rows: &rows,
                 srows: &srows,
+                cost_basis_kept: kind == COST_BASIS_KIND,
             })?;
             total += bytes.len();
             if total > CACHE_BYTES {
@@ -2553,6 +2848,16 @@ impl Window {
         self.hours.insert(Arc::clone(hour), keep);
         keep
     }
+
+    fn push(&mut self, held: &mut Vec<ScanRow>, mut incoming: Vec<ScanRow>, session: bool) {
+        if held.is_empty() && !incoming.is_empty() {
+            incoming.retain(|row| self.keeps(row, session));
+            *held = incoming;
+        } else {
+            held.reserve_exact(incoming.len());
+            held.extend(incoming.into_iter().filter(|row| self.keeps(row, session)));
+        }
+    }
 }
 
 fn fold(rows: &mut Vec<ScanRow>, session: bool) {
@@ -2570,6 +2875,7 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
             hour,
             row.session.clone(),
             row.cost > 0.0,
+            row.cost_basis.clone(),
         );
         match positions.get(&key) {
             Some(&position) => {
@@ -2606,6 +2912,130 @@ mod oracle;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_grok_outbox_keeps_present_fields_and_defaults() {
+        let entries = [
+            StagedMessage {
+                message: Message {
+                    at: "2026-12-01T10:00:00.000Z".into(),
+                    key: "0000000000000001".into(),
+                    route: "grok".into(),
+                    model_raw: "grok-build".into(),
+                    input_tokens: 31,
+                    ..Message::default()
+                },
+                claude_mirror: None,
+            },
+            StagedMessage {
+                message: Message {
+                    at: "2026-12-01T11:00:00.000Z".into(),
+                    key: "0000000000000002".into(),
+                    session_key: Some("0000000000000003".into()),
+                    thread: Some("thread".into()),
+                    route: "grok".into(),
+                    model_raw: "grok-build".into(),
+                    effort: Some("high".into()),
+                    effort_source: Some("fixture".into()),
+                    account_key: Some("account".into()),
+                    account_source: Some("fixture".into()),
+                    input_tokens: 1,
+                    output_tokens: 2,
+                    cache_creation_tokens: 3,
+                    cache_read_tokens: 4,
+                    reasoning_output_tokens: Some(5),
+                    logged_cost_usd: Some(0.02),
+                    cost_usd: Some(0.03),
+                    fallback_cost_usd: Some(0.01),
+                },
+                claude_mirror: Some("fixture".into()),
+            },
+        ];
+        let ordered = OrderedMessages::merge(&[], &entries);
+        let full = serde_json::to_vec(&ordered).expect("encode the existing outbox format");
+        let compact = serde_json::to_vec(&CompactMessages { ordered: &ordered })
+            .expect("encode the compact Grok outbox");
+        assert!(compact.len() < full.len());
+        let restored: Vec<StagedMessage> =
+            serde_json::from_slice(&compact).expect("restore all staged fields");
+        let pending: Vec<Message> =
+            serde_json::from_slice(&compact).expect("read the messages without mirror tags");
+        assert_eq!(restored.len(), entries.len());
+        assert_eq!(pending.len(), entries.len());
+        for ((restored, pending), original) in restored.iter().zip(pending).zip(entries) {
+            assert_eq!(restored.message, original.message);
+            assert_eq!(pending, original.message);
+            assert_eq!(restored.claude_mirror, original.claude_mirror);
+        }
+    }
+
+    #[test]
+    fn a_complete_grok_acknowledgment_only_clears_the_observed_outbox() {
+        let home = tempfile::tempdir().expect("outbox receipt fixture home");
+        let store = fixture_store(home.path());
+        let key = messages_key("ubuntu", "grok");
+        let previous = b"[]";
+        let replacement = br#"[{"key":"1111111111111111"}]"#;
+        analytics_cache::put(&store, &key, previous).expect("seed the original outbox");
+        let stale = MessageReceipt {
+            len: 1,
+            digest: digest(previous),
+        };
+        analytics_cache::put(&store, &key, replacement).expect("save a replacement outbox");
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(stale))
+            .expect("apply a stale acknowledgment without clearing the replacement");
+        assert_eq!(
+            analytics_cache::get(&store, &key)
+                .expect("read the replacement outbox")
+                .as_deref(),
+            Some(replacement.as_slice())
+        );
+        let live = MessageReceipt {
+            len: 1,
+            digest: digest(replacement),
+        };
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(live))
+            .expect("acknowledge the observed outbox");
+        assert!(
+            analytics_cache::get(&store, &key)
+                .expect("read after clearing the outbox")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ordered_message_merge_keeps_cache_bytes_and_primary_attribution() {
+        let message = |at: &str, tokens, mirror: Option<&str>| StagedMessage {
+            message: Message {
+                at: at.into(),
+                key: "1111111111111111".into(),
+                model_raw: "grok-4.6".into(),
+                input_tokens: tokens,
+                ..Default::default()
+            },
+            claude_mirror: mirror.map(str::to_owned),
+        };
+        let morning = "2026-12-06T06:00:00.000Z";
+        let later = "2026-12-06T06:01:00.000Z";
+        let noon = "2026-12-06T12:00:00.000Z";
+        let pending = [message(noon, 9, Some("mirror")), message(morning, 10, None)];
+        let incoming = [
+            message(later, 20, Some("mirror")),
+            message(later, 30, Some("next")),
+        ];
+        let ordered = OrderedMessages::merge(&pending, &incoming);
+        let expected =
+            serde_json::to_vec(&[message(later, 30, None), message(noon, 9, Some("mirror"))])
+                .expect("encode the expected ordered messages");
+        assert_eq!(
+            serde_json::to_vec(&ordered).expect("encode the merged message order"),
+            expected
+        );
+        assert_eq!(
+            measure_json(&ordered, true).expect("measure the encoded messages"),
+            (expected.len(), Some(digest(&expected)))
+        );
+    }
     use serde_json::json;
     use std::io::Write;
 
@@ -2642,6 +3072,89 @@ mod tests {
                 (Some(""), 50, 1),
             ]
         );
+    }
+
+    #[test]
+    fn the_checkpoint_keeps_an_unstamped_and_a_stamped_zero_of_one_hour_apart() {
+        let answer = json!({
+            "kinds": {"grok": {"state": "ok", "fingerprints": {"file": {"size": 100}}}},
+            "rows": [
+                {"k": "grok", "f": "file", "h": "2026-12-04 18:00", "m": "grok-4.6", "i": 5, "c": 0.0, "n": 1},
+                {"k": "grok", "f": "file", "h": "2026-12-04 18:00", "m": "grok-4.6", "i": 7, "c": 0.0, "n": 1,
+                    "costBasis": "reported"}
+            ]
+        });
+        let mut cache = Cache::default();
+        assert!(cache.apply_value("grok", &answer, true, 0));
+        let saved = cache.encode().expect("checkpoint");
+        let reopened = Cache::decode(&saved).expect("reload checkpoint");
+        let rows = reopened
+            .rows
+            .iter()
+            .map(|row| (row.cost_basis.as_deref(), row.tokens[0], row.events))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [(None, 5, 1), (Some("reported"), 7, 1)]);
+    }
+
+    #[test]
+    fn the_checkpoint_keeps_the_scanners_unstamped_and_stamped_zero_rows_of_one_hour_apart() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let now = aac_store::engine::now_ms() as i64;
+        let at = aac_num::ecma::to_iso_string(now - 2 * 3_600_000).expect("turn time");
+        let turn = |id: &str, input: u64, ticks: Option<u64>| {
+            let mut row = json!({"turnId": id, "endedAt": at, "primaryModelId": "grok-4.6",
+                "inputTokens": input, "outputTokens": 0, "totalTokens": input});
+            if let Some(ticks) = ticks {
+                row["costUsdTicks"] = json!(ticks);
+            }
+            row
+        };
+        let folder = home
+            .path()
+            .join(".grok/agent-host/sessions/78eef469-7f05-41ae-a0c8-8289db557342");
+        std::fs::create_dir_all(&folder).expect("session folder");
+        std::fs::write(
+            folder.join("usage.json"),
+            json!({"turns": [turn("t-1", 5, None), turn("t-2", 7, Some(0))]}).to_string(),
+        )
+        .expect("session usage");
+        let env = aac_usage::discover::Env::from([
+            (
+                "HOME".to_owned(),
+                home.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".to_owned(), String::new()),
+        ]);
+        let request =
+            json!({"kinds": ["grok"], "minDateMs": now - 31 * 86_400_000, "deadlineMs": 60_000});
+        let request =
+            aac_usage::protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        let answer = aac_usage::protocol::scan(&request, home.path(), &env);
+        let mut cache = Cache::default();
+        assert!(
+            cache.apply_value("grok", &answer, true, 0),
+            "{}",
+            answer["kinds"]
+        );
+        let saved = cache.encode().expect("checkpoint");
+        let reopened = Cache::decode(&saved).expect("reload checkpoint");
+        let classes = |rows: &[ScanRow]| {
+            let mut classes = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.cost_basis.as_deref().map(str::to_owned),
+                        row.tokens[0],
+                        row.events,
+                    )
+                })
+                .collect::<Vec<_>>();
+            classes.sort();
+            classes
+        };
+        let expected = [(None, 5, 1), (Some("stamped".to_owned()), 7, 1)];
+        assert_eq!(classes(&reopened.rows), expected, "hourly rows");
+        assert_eq!(classes(&reopened.srows), expected, "session rows");
     }
 
     #[test]

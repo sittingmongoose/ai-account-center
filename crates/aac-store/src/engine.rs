@@ -3,7 +3,7 @@ use crate::error::{Error, Result};
 use crate::event::Event;
 use crate::fail;
 use crate::fsx;
-use crate::log::{Finding, Log};
+use crate::log::{BufferedEvent, EncodedEvent, Finding, Log};
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, WriteTransaction};
 use serde_json::{Value as Json, json};
 use std::fs;
@@ -896,13 +896,13 @@ impl Engine {
                 .find(|(i, _)| self.projectors[*i].name() == "runs")
                 .map(|(_, cp)| cp.last_sequence_id);
             crate::scoreboard_agg::finish_commit(&txn, new_runs_seq)?;
-            let touches_runs = log_id == LogId::Ledger && events.iter().any(|e| e.event_type.starts_with("run."));
+            let touches_runs = log_id == LogId::Ledger && events.iter().any(BufferedEvent::touches_runs);
             let next_file_rev = if touches_runs {
                 Some(crate::runs::bump_file_rev_tx(&txn)?)
             } else {
                 None
             };
-            log.write(&events)?;
+            log.write_buffered(&events)?;
             #[cfg(feature = "parity-fixtures")]
             self.drill_checkpoint("append-synced");
             merge_findings(&mut self.findings.lock().unwrap(), log.length_loss_findings());
@@ -1375,11 +1375,19 @@ pub struct Batch<'a> {
     log_id: LogId,
     engine: &'a Engine,
     checkpoints: Vec<(usize, Checkpoint)>,
-    events: Vec<Event>,
+    events: Vec<BufferedEvent>,
 }
 
 impl Batch<'_> {
-    pub fn push(&mut self, mut event: Event) -> Result<u64> {
+    pub fn push(&mut self, event: Event) -> Result<u64> {
+        self.push_event(event, false)
+    }
+
+    pub(crate) fn push_compact(&mut self, event: Event) -> Result<u64> {
+        self.push_event(event, true)
+    }
+
+    fn push_event(&mut self, mut event: Event, compact: bool) -> Result<u64> {
         if self.events.len() >= PROJECTOR_BATCH {
             fail!("too_large", "a batch holds at most {PROJECTOR_BATCH} events");
         }
@@ -1396,7 +1404,11 @@ impl Batch<'_> {
             cp.advance(event.sequence_id, &event.event_id);
         }
         let seq = event.sequence_id;
-        self.events.push(event);
+        self.events.push(if compact {
+            BufferedEvent::Encoded(EncodedEvent::new(&event)?)
+        } else {
+            BufferedEvent::Decoded(event)
+        });
         Ok(seq)
     }
 

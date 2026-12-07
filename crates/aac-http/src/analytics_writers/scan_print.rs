@@ -62,6 +62,8 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub msg_head: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
+    pub grok_turns: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
     pub msg_future_after: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub msg_copies: Option<&'a RawValue>,

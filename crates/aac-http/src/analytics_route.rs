@@ -316,6 +316,7 @@ fn compose_mode(
                 .or_insert_with(|| aac_views::pricing::Resolver::new(root));
             resolver.facts_table(&names("models"), &names("routes"))
         };
+        drop(models);
         let table = aac_providers::analytics_provider_table()
             .into_iter()
             .map(|(id, label, order)| json!({ "id": id, "label": label, "order": order }))

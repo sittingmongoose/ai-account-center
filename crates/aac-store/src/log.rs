@@ -4,6 +4,7 @@ use crate::fail;
 use crate::frame::{self, Problem};
 use crate::fsx;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,44 @@ pub const ZSTD_LEVEL: i32 = 9;
 const MANIFEST_MAGIC: [u8; 8] = *b"AACMAN1\0";
 const MANIFEST_FILE: &str = "manifest.v1.msgpack";
 const DAY_MS: u64 = 86_400_000;
+
+#[derive(Clone)]
+pub(crate) struct EncodedEvent {
+    sequence_id: u64,
+    observed_at_ms: u64,
+    touches_runs: bool,
+    bytes: Vec<u8>,
+}
+
+impl EncodedEvent {
+    pub(crate) fn new(event: &Event) -> Result<Self> {
+        let header = event.header_bytes()?;
+        let payload = event.payload_bytes()?;
+        if header.len() > frame::MAX_HEADER || payload.len() > frame::MAX_PAYLOAD {
+            fail!("too_large", "event {} is over the frame caps", event.event_type);
+        }
+        Ok(Self {
+            sequence_id: event.sequence_id,
+            observed_at_ms: event.observed_at_ms,
+            touches_runs: event.event_type.starts_with("run."),
+            bytes: frame::encode(GENERATION, event.sequence_id, &header, &payload),
+        })
+    }
+}
+
+pub(crate) enum BufferedEvent {
+    Decoded(Event),
+    Encoded(EncodedEvent),
+}
+
+impl BufferedEvent {
+    pub(crate) fn touches_runs(&self) -> bool {
+        match self {
+            Self::Decoded(event) => event.event_type.starts_with("run."),
+            Self::Encoded(event) => event.touches_runs,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SegmentEntry {
@@ -698,10 +737,21 @@ impl Log {
     }
 
     pub fn write(&mut self, events: &[Event]) -> Result<()> {
+        self.write_frames(events.iter().map(|event| EncodedEvent::new(event).map(Cow::Owned)))
+    }
+
+    pub(crate) fn write_buffered(&mut self, events: &[BufferedEvent]) -> Result<()> {
+        self.write_frames(events.iter().map(|event| match event {
+            BufferedEvent::Decoded(event) => EncodedEvent::new(event).map(Cow::Owned),
+            BufferedEvent::Encoded(event) => Ok(Cow::Borrowed(event)),
+        }))
+    }
+
+    fn write_frames<'a>(&mut self, events: impl ExactSizeIterator<Item = Result<Cow<'a, EncodedEvent>>>) -> Result<()> {
         if self.failed {
             fail!("writer_closed", "the {} log stopped after a failed write", self.name);
         }
-        if events.is_empty() {
+        if events.len() == 0 {
             return Ok(());
         }
         let result = self.write_inner(events);
@@ -722,14 +772,10 @@ impl Log {
         result
     }
 
-    fn write_inner(&mut self, events: &[Event]) -> Result<()> {
+    fn write_inner<'a>(&mut self, events: impl Iterator<Item = Result<Cow<'a, EncodedEvent>>>) -> Result<()> {
         for event in events {
-            let header = event.header_bytes()?;
-            let payload = event.payload_bytes()?;
-            if header.len() > frame::MAX_HEADER || payload.len() > frame::MAX_PAYLOAD {
-                fail!("too_large", "event {} is over the frame caps", event.event_type);
-            }
-            let bytes = frame::encode(GENERATION, event.sequence_id, &header, &payload);
+            let event = event?;
+            let bytes = &event.bytes;
             if let Some(active) = &self.active {
                 let new_day = event.observed_at_ms / DAY_MS != active.start_ms / DAY_MS;
                 if active.len + bytes.len() as u64 > SEGMENT_MAX_BYTES || new_day {
@@ -751,7 +797,7 @@ impl Log {
             }
             let active = self.active.as_mut().unwrap();
             active.file.seek(SeekFrom::Start(active.len))?;
-            active.file.write_all(&bytes)?;
+            active.file.write_all(bytes)?;
             active.len += bytes.len() as u64;
             active.last_seq = Some(event.sequence_id);
         }
