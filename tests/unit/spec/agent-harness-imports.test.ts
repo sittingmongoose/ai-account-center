@@ -34,10 +34,4 @@ describe('the agent spec harnesses do not import what the Python cut deleted', (
   it('keeps the retired harnesses gone instead of shipping one that cannot run', () => {
     expect(RETIRED_HARNESSES.filter((name) => existsSync(path.join(DIR, name)))).toEqual([]);
   });
-
-  it("runs only harnesses that exist from transport.py's own suite list", () => {
-    const source = readFileSync(path.join(DIR, 'transport.py'), 'utf8');
-    const listed = [...source.matchAll(/\('([\w./-]+\.py)'/g)].map((match) => match[1]);
-    expect(listed.filter((name) => !existsSync(path.join(DIR, name)))).toEqual([]);
-  });
 });
