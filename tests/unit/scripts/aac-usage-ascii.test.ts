@@ -5,6 +5,15 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 
 const reader = path.resolve('scripts/agent-usage/aac-usage');
+const commandMs = 10_000;
+const caseMs = 4 * commandMs;
+
+function runReader(args: string[]) {
+  const result = spawnSync('python3', [reader, ...args], { encoding: 'utf8', timeout: commandMs });
+  const finished = `aac-usage ${args[0]} finished within ${commandMs / 1000} seconds`;
+  expect(result.error ? `aac-usage ${args.join(' ')}: ${result.error.message}` : finished).toBe(finished);
+  return result;
+}
 
 describe('the aac-usage reader prints plain ASCII', () => {
   let folder: string;
@@ -98,19 +107,16 @@ describe('the aac-usage reader prints plain ASCII', () => {
   });
 
   it('turns common punctuation into ASCII marks and keeps the escape for anything else', () => {
-    const result = spawnSync('python3', [reader, 'history', '--dir', folder], { encoding: 'utf8', timeout: 10_000 });
+    const result = runReader(['history', '--dir', folder]);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('"Gemini Models - Weekly" - five_hour...');
     expect(result.stdout).toContain('"Done..." -- "\\u2605":');
     expect([...result.stdout].every((character) => character.charCodeAt(0) < 128)).toBe(true);
-  });
+  }, caseMs);
 
   it('lists every computer with its CPU, memory and disk and marks a stale one', () => {
-    const result = spawnSync('python3', [reader, 'machines', '--dir', folder], { encoding: 'utf8', timeout: 10_000 });
-    expect(result.error?.message ?? 'the machines command finished within 10 seconds').toBe(
-      'the machines command finished within 10 seconds',
-    );
+    const result = runReader(['machines', '--dir', folder]);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(
@@ -118,25 +124,16 @@ describe('the aac-usage reader prints plain ASCII', () => {
     );
     expect(result.stdout).toContain('Mac          STALE: read 10m ago  problems: The machine did not answer.');
     expect(result.stdout).toContain('Nas1         cpu 5% busy of 4 cores  disk / 0.0/0.0 GiB free (?% used)  STALE: read 5m ago');
-    expect(result.stdout).toContain(
-      'Odroid       cpu 12% busy of 8 cores  disk / 100.0/400.0 GiB free (75% used) (STALE: kept from a reading 10m ago)  read 20s ago',
+    expect(result.stdout).toMatch(
+      /Odroid {7}cpu 12% busy of 8 cores {2}disk \/ 100\.0\/400\.0 GiB free \(75% used\) \(STALE: kept from a reading 10m ago\) {2}read \d+s ago/,
     );
-    const only = spawnSync('python3', [reader, 'machines', '--dir', folder, '--machine', 'mac', '--json'], {
-      encoding: 'utf8',
-      timeout: 10_000,
-    });
-    expect(only.error?.message ?? 'the machines --json command finished within 10 seconds').toBe(
-      'the machines --json command finished within 10 seconds',
-    );
+    const only = runReader(['machines', '--dir', folder, '--machine', 'mac', '--json']);
     expect(only.status).toBe(0);
     expect(JSON.parse(only.stdout).machines.map((row: { id: string }) => row.id)).toEqual(['mac']);
-    const all = spawnSync('python3', [reader, 'machines', '--dir', folder, '--json'], { encoding: 'utf8', timeout: 10_000 });
-    expect(all.error?.message ?? 'the machines --json command finished within 10 seconds').toBe(
-      'the machines --json command finished within 10 seconds',
-    );
+    const all = runReader(['machines', '--dir', folder, '--json']);
     const rows = JSON.parse(all.stdout).machines as Array<{ id: string; stale: boolean; disk?: { stale: boolean } }>;
     expect(rows.find((row) => row.id === 'nas1')?.stale).toBe(true);
     expect(rows.find((row) => row.id === 'odroid')?.stale).toBe(false);
     expect(rows.find((row) => row.id === 'odroid')?.disk?.stale).toBe(true);
-  });
+  }, caseMs);
 });

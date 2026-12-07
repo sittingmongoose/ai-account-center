@@ -517,12 +517,7 @@ impl Produce {
             }
             #[cfg(test)]
             self.jobs_ticks.fetch_add(1, Ordering::SeqCst);
-            let now = now_ms();
-            #[cfg(test)]
-            let now = {
-                let override_now = self.jobs_now_override.load(Ordering::SeqCst);
-                if override_now > 0 { override_now } else { now }
-            };
+            let now = self.jobs_clock();
             let day = now.div_euclid(86_400_000);
             if day != self.zone_checked_day.load(Ordering::Acquire) {
                 self.zone_checked_day.store(day, Ordering::Release);
@@ -564,12 +559,13 @@ impl Produce {
                     }
                 }
             }
+            let now = self.jobs_clock();
             let collected = self.last_collect.load(Ordering::Relaxed);
             let wanted = now.saturating_sub(collected) >= COLLECT_EVERY_MS
                 && !self.collecting.load(Ordering::Acquire);
             if wanted {
                 let owner = Arc::clone(&self);
-                tokio::spawn(async move { owner.collect(now).await });
+                tokio::spawn(async move { owner.collect().await });
             } else {
                 #[cfg(test)]
                 let skip_pins = self.skip_background_pins.load(Ordering::Acquire);
@@ -594,6 +590,17 @@ impl Produce {
             let tick_ms = 5_000u64;
             tokio::time::sleep(Duration::from_millis(tick_ms)).await;
         }
+    }
+
+    fn jobs_clock(&self) -> u64 {
+        #[cfg(test)]
+        {
+            let override_now = self.jobs_now_override.load(Ordering::SeqCst);
+            if override_now > 0 {
+                return override_now;
+            }
+        }
+        now_ms()
     }
 
     fn maybe_collect(self: &Arc<Self>) {
@@ -621,7 +628,7 @@ impl Produce {
         handle.spawn(async move { owner.collect_running().await });
     }
 
-    pub(crate) async fn collect(self: &Arc<Self>, now: u64) {
+    pub(crate) async fn collect(self: &Arc<Self>) {
         if self
             .collecting
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -629,6 +636,7 @@ impl Produce {
         {
             return;
         }
+        let now = self.jobs_clock();
         if now.saturating_sub(self.last_collect.load(Ordering::Relaxed)) < COLLECT_EVERY_MS {
             self.collecting.store(false, Ordering::Release);
             return;
@@ -805,8 +813,10 @@ impl Produce {
         }
         let machines = self.state().machines.clone();
         let ccs_dir = self.ccs_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || publish_machines(&ccs_dir, &machines, now_i64))
-            .await;
+        let _ = tokio::task::spawn_blocking(move || {
+            publish_machines(&ccs_dir, &machines, &local, now_i64)
+        })
+        .await;
         let owner = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || owner.publish_once_and_hint(true)).await;
     }
@@ -1469,7 +1479,12 @@ impl Produce {
     }
 }
 
-fn publish_machines(ccs_dir: &Path, machines: &BTreeMap<String, Collected<Sample>>, now: i64) {
+fn publish_machines(
+    ccs_dir: &Path,
+    machines: &BTreeMap<String, Collected<Sample>>,
+    local: &str,
+    now: i64,
+) {
     let Some(settings) = crate::registered::snapshot_settings(ccs_dir) else {
         return;
     };
@@ -1477,7 +1492,7 @@ fn publish_machines(ccs_dir: &Path, machines: &BTreeMap<String, Collected<Sample
     if !directory.is_dir() {
         return;
     }
-    let (json_text, markdown) = machines_files(machines, now);
+    let (json_text, markdown) = machines_files(machines, local, now);
     let _ = aac_files::share::write_atomically(&directory, MACHINES_JSON, &json_text, 0o644);
     let _ = aac_files::share::write_atomically(&directory, MACHINES_MARKDOWN, &markdown, 0o644);
 }
@@ -1500,12 +1515,29 @@ fn ascii_text(text: &str) -> String {
         .collect()
 }
 
-fn public_mount(mount: &str) -> String {
-    let lower = mount.to_ascii_lowercase().replace('\\', "/");
-    let under_a_home = lower == "/root"
+fn public_mount(mount: &str, sampled_home: bool) -> String {
+    let lower = mount.trim().to_ascii_lowercase().replace('\\', "/");
+    let drive_rest = lower
+        .as_bytes()
+        .first()
+        .filter(|letter| letter.is_ascii_alphabetic())
+        .and_then(|_| lower.get(1..))
+        .and_then(|rest| rest.strip_prefix(':'));
+    let under_root = |root: &str| {
+        lower
+            .strip_prefix(root)
+            .is_some_and(|rest| !rest.trim_matches('/').is_empty())
+    };
+    let under_a_home = sampled_home
+        || lower == "/root"
         || lower.starts_with("/root/")
-        || lower.contains("/home/")
-        || lower.contains("/users/");
+        || under_root("/home/")
+        || under_root("/users/")
+        || under_root("/var/home/")
+        || drive_rest.is_some_and(|rest| {
+            rest.strip_prefix("/users/")
+                .is_some_and(|name| !name.trim_matches('/').is_empty())
+        });
     if under_a_home {
         "home".to_owned()
     } else {
@@ -1549,7 +1581,11 @@ fn age_words(ms: i64) -> String {
     }
 }
 
-fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (String, String) {
+fn machines_files(
+    machines: &BTreeMap<String, Collected<Sample>>,
+    local: &str,
+    now: i64,
+) -> (String, String) {
     let labels: BTreeMap<&str, &str> = aac_status::computers::machine_labels()
         .into_iter()
         .collect();
@@ -1578,6 +1614,7 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
     for id in &ids {
         let label = ascii_text(labels.get(id.as_str()).copied().unwrap_or(id.as_str()));
         let held = machines.get(id);
+        let sampled_home = !local.is_empty() && id == local;
         let id = ascii_text(id);
         let sample = held.and_then(|collected| collected.data.as_ref());
         let read_at = held.and_then(|collected| collected.as_of);
@@ -1622,7 +1659,7 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
                 "stale": memory_age.stale,
             })),
             "disk": disk.map(|disk| json!({
-                "mount": public_mount(&disk.mount),
+                "mount": public_mount(&disk.mount, sampled_home),
                 "freeBytes": disk.free_bytes,
                 "totalBytes": disk.total_bytes,
                 "usedPercent": used_percent(disk.free_bytes, disk.total_bytes),
@@ -1655,7 +1692,7 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
             if let Some(disk) = disk {
                 parts.push(format!(
                     "disk {} {:.1} GiB free of {:.1} GiB ({}% used){}",
-                    public_mount(&disk.mount),
+                    public_mount(&disk.mount, sampled_home),
                     disk.free_bytes / GIB,
                     disk.total_bytes / GIB,
                     percent_words(used_percent(disk.free_bytes, disk.total_bytes)),
@@ -1955,7 +1992,7 @@ fn apply_machine(
         if let Some(held) = &earlier {
             data.busy_pct = held.busy_pct;
             data.cpu_times = held.cpu_times;
-            data.cpu_read_at = held.cpu_read_at;
+            data.cpu_read_at = held.cpu_read_at.or(held.busy_pct.and(before.as_of));
         }
         problems.push(next_problem(
             before
@@ -1971,7 +2008,9 @@ fn apply_machine(
         if let Some(held) = &earlier {
             data.mem_available_bytes = held.mem_available_bytes;
             data.mem_total_bytes = held.mem_total_bytes;
-            data.memory_read_at = held.memory_read_at;
+            data.memory_read_at = held
+                .memory_read_at
+                .or(held.mem_available_bytes.and(before.as_of));
         }
         problems.push(next_problem(
             before
@@ -3779,7 +3818,7 @@ mod pins_tests {
                 false,
             ),
         );
-        let (json_text, markdown) = machines_files(&machines, now);
+        let (json_text, markdown) = machines_files(&machines, "", now);
         let doc: Json = serde_json::from_str(&json_text).unwrap();
         let rows = doc["machines"].as_array().unwrap();
         assert_eq!(rows.len(), aac_status::computers::machine_ids().len());
@@ -3869,7 +3908,35 @@ mod pins_tests {
                 now - 20_000,
             ),
         );
-        let (json_text, markdown) = machines_files(&machines, now);
+        machines.insert(
+            "odroid".to_owned(),
+            Collected::succeeded(
+                Sample {
+                    disk: Some(machines_produce::Disk {
+                        mount: "/srv/aac-profiles/review-fixture-user".to_owned(),
+                        free_bytes: 1.0 * GIB,
+                        total_bytes: 2.0 * GIB,
+                    }),
+                    ..Sample::default()
+                },
+                now - 20_000,
+            ),
+        );
+        machines.insert(
+            "mac".to_owned(),
+            Collected::succeeded(
+                Sample {
+                    disk: Some(machines_produce::Disk {
+                        mount: "/mnt/storage/users/archive".to_owned(),
+                        free_bytes: 1.0 * GIB,
+                        total_bytes: 2.0 * GIB,
+                    }),
+                    ..Sample::default()
+                },
+                now - 20_000,
+            ),
+        );
+        let (json_text, markdown) = machines_files(&machines, "odroid", now);
         assert!(json_text.is_ascii(), "{json_text}");
         assert!(markdown.is_ascii(), "{markdown}");
         assert!(!json_text.contains("review-fixture-user"), "{json_text}");
@@ -3902,8 +3969,88 @@ mod pins_tests {
         );
         assert_eq!(row("windows")["disk"]["mount"], "home");
         assert_eq!(row("1070ti")["disk"]["mount"], "/vol/caf?");
+        assert_eq!(row("odroid")["disk"]["mount"], "home");
+        assert_eq!(row("mac")["disk"]["mount"], "/mnt/storage/users/archive");
         assert!(
             markdown.contains("disk /vol/caf? 1.0 GiB free"),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn kept_cpu_memory_and_disk_keep_their_first_read_time_through_partial_reads_and_a_failure() {
+        let now = 1_796_700_000_000_i64;
+        let first = now - 600_000;
+        let before = Collected::succeeded(
+            Sample {
+                cores: Some(8),
+                busy_pct: Some(42),
+                mem_available_bytes: Some(8.0 * GIB),
+                mem_total_bytes: Some(32.0 * GIB),
+                disk: Some(machines_produce::Disk {
+                    mount: "/".to_owned(),
+                    free_bytes: 100.0 * GIB,
+                    total_bytes: 400.0 * GIB,
+                }),
+                ..Sample::default()
+            },
+            first,
+        );
+        let partial = || {
+            Ok(Sample {
+                cores: Some(8),
+                cpu_error: Some("The CPU counters could not be read.".to_owned()),
+                memory_error: Some("The memory could not be read.".to_owned()),
+                disk_error: Some("The system disk could not be read.".to_owned()),
+                ..Sample::default()
+            })
+        };
+        let once = apply_machine(before, partial(), now - 20_000);
+        let twice = apply_machine(once, partial(), now - 10_000);
+        let failed = apply_machine(
+            twice.clone(),
+            Err("The machine did not answer.".to_owned()),
+            now,
+        );
+        for held in [&twice, &failed] {
+            let data = held.data.as_ref().unwrap();
+            assert_eq!(data.busy_pct, Some(42));
+            assert_eq!(data.cpu_read_at, Some(first), "kept CPU lost its read time");
+            assert_eq!(
+                data.memory_read_at,
+                Some(first),
+                "kept memory lost its read time"
+            );
+            assert_eq!(
+                data.disk_read_at,
+                Some(first),
+                "kept disk lost its read time"
+            );
+        }
+        let mut machines = BTreeMap::new();
+        machines.insert("nas1".to_owned(), failed);
+        let (json_text, markdown) = machines_files(&machines, "", now);
+        let doc: Json = serde_json::from_str(&json_text).unwrap();
+        let nas1 = doc["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "nas1")
+            .unwrap()
+            .clone();
+        for metric in ["cpu", "memory", "disk"] {
+            assert_eq!(nas1[metric]["stale"], true, "{metric}: {json_text}");
+            assert_eq!(
+                nas1[metric]["readAt"],
+                iso_at(first),
+                "{metric}: {json_text}"
+            );
+        }
+        assert_eq!(
+            markdown
+                .matches("(STALE: kept from a reading 10m ago)")
+                .count(),
+            3,
             "{markdown}"
         );
     }
@@ -3918,14 +4065,27 @@ mod pins_tests {
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
         produce.skip_background_pins.store(true, Ordering::Release);
         let due = now_ms();
-        produce.collect(due).await;
-        produce.collect(due).await;
+        produce.jobs_now_override.store(due, Ordering::SeqCst);
+        produce.collect().await;
+        produce.collect().await;
         assert_eq!(
             produce.background_collects.load(Ordering::SeqCst),
             1,
             "a second collect started although the first had just read the machines"
         );
-        produce.collect(due + COLLECT_EVERY_MS).await;
+        produce
+            .jobs_now_override
+            .store(due + COLLECT_EVERY_MS - 1, Ordering::SeqCst);
+        produce.collect().await;
+        assert_eq!(
+            produce.background_collects.load(Ordering::SeqCst),
+            1,
+            "a collect started before a minute had passed since the last read"
+        );
+        produce
+            .jobs_now_override
+            .store(due + COLLECT_EVERY_MS, Ordering::SeqCst);
+        produce.collect().await;
         assert_eq!(produce.background_collects.load(Ordering::SeqCst), 2);
     }
 
