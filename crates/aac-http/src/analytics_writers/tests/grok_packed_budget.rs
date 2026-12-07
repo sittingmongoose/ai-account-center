@@ -118,38 +118,49 @@ fn packed_reply_check() {
     crate::allocator::tune();
     let home = tempfile::tempdir().expect("fixture home");
     let engine = grok_store(home.path());
-    let (at, expected, bytes) = match std::env::var_os("AAC_GROK_PACKED_REAL_FIXTURE") {
-        None => {
-            let at = now() + HOUR;
-            (at, ROWS as u64, write_fixture(home.path(), at))
-        }
-        Some(path) => {
-            let path = std::path::PathBuf::from(path);
-            let read = |name| fs::read_to_string(path.join(name)).unwrap();
-            let at: i64 = read("at-ms").trim().parse().unwrap();
-            let expected: u64 = read("expected").trim().parse().unwrap();
-            let seed = fs::read(path.join("seed.json")).unwrap();
-            assert_eq!(
-                grok_input(&ingest(&engine, home.path(), at - 60_000, seed)),
-                100
-            );
-            let bytes = fs::read(path.join("packed.json")).unwrap();
-            assert!(bytes.len() <= AGENT_REPLY_CAP);
-            let outer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert!(
-                outer["grokAtomic"].is_string(),
-                "the production scanner used an atomic unit"
-            );
-            let compressed = STANDARD_NO_PAD
-                .decode(outer["grokAtomic"].as_str().unwrap())
-                .unwrap();
-            let raw = zstd::zstd_safe::get_frame_content_size(&compressed)
-                .unwrap()
-                .unwrap();
-            println!("real packed Grok reply: raw={raw} wire={}", bytes.len());
-            (at, expected, bytes)
-        }
-    };
+    let (at, expected, expected_messages, bytes) =
+        match std::env::var_os("AAC_GROK_PACKED_REAL_FIXTURE") {
+            None => {
+                let at = now() + HOUR;
+                (
+                    at,
+                    ROWS as u64,
+                    Some(MESSAGES as u64),
+                    write_fixture(home.path(), at),
+                )
+            }
+            Some(path) => {
+                let path = std::path::PathBuf::from(path);
+                let read = |name| fs::read_to_string(path.join(name)).unwrap();
+                let at: i64 = read("at-ms").trim().parse().unwrap();
+                let expected: u64 = read("expected").trim().parse().unwrap();
+                let seed = fs::read(path.join("seed.json")).unwrap();
+                assert_eq!(
+                    grok_input(&ingest(&engine, home.path(), at - 60_000, seed)),
+                    100
+                );
+                let bytes = fs::read(path.join("packed.json")).unwrap();
+                assert!(bytes.len() <= AGENT_REPLY_CAP);
+                let outer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(
+                    outer["grokAtomic"].is_string(),
+                    "the production scanner used an atomic unit"
+                );
+                let compressed = STANDARD_NO_PAD
+                    .decode(outer["grokAtomic"].as_str().unwrap())
+                    .unwrap();
+                let raw = zstd::zstd_safe::get_frame_content_size(&compressed)
+                    .unwrap()
+                    .unwrap();
+                println!("real packed Grok reply: raw={raw} wire={}", bytes.len());
+                let expected_messages = match fs::read_to_string(path.join("messages")) {
+                    Ok(count) => Some(count.trim().parse().expect("fixture message count")),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => panic!("read the fixture message count: {error}"),
+                };
+                (at, expected, expected_messages, bytes)
+            }
+        };
     crate::allocator::reclaim_after_pass();
     let mut ballast = vec![0u8; STEADY_KIB.saturating_sub(rss("VmRSS:")) * 1024];
     for page in ballast.chunks_mut(4096) {
@@ -171,6 +182,11 @@ fn packed_reply_check() {
         peak <= LIMIT_KIB,
         "packed Grok ingest exceeded {LIMIT_KIB} KiB: {peak} KiB"
     );
+    if let Some(expected_messages) = expected_messages {
+        let counts =
+            aac_store::activity::counts(&engine).expect("stored packed Grok activity counts");
+        assert_eq!(counts["messages"].as_u64(), Some(expected_messages));
+    }
 }
 
 #[test]
