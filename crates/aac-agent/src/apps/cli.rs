@@ -358,6 +358,28 @@ mod tests {
         assert_eq!(row.version.as_deref(), Some("1.5.25"));
     }
 
+    #[tokio::test]
+    async fn agy_inventory_skips_the_managed_copy_in_a_custom_t3_home() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path();
+        let tools = root.join("srv/t3/tools/antigravity-acp");
+        let managed = tools.join("linux-x64/versions/current/agy");
+        fixture_program(&managed);
+        let standalone = tools.join("not-a-platform/agy");
+        let mut host = home(root, Platform::Ubuntu);
+        host.path = vec![
+            managed.parent().expect("managed PATH folder").into(),
+            standalone.parent().expect("standalone PATH folder").into(),
+        ];
+
+        assert!(detect(&host, &Refused, "agy").await.is_none());
+        fixture_program(&standalone);
+        let row = detect(&host, &AgyFixture(standalone), "agy")
+            .await
+            .expect("standalone agy outside the managed platform shape");
+        assert_eq!(row.version.as_deref(), Some("1.5.25"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn grok_build_joins_the_inventory_only_through_its_standard_entry() {

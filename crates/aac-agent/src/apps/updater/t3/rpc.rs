@@ -1557,16 +1557,6 @@ pub(super) enum RpcError {
 }
 
 impl RpcError {
-    #[cfg(test)]
-    pub(super) fn is_recoverable(&self) -> bool {
-        match self {
-            Self::Io | Self::SettleTimeout => true,
-            Self::Failure(failure) => {
-                matches!(failure.code, "t3_install_timeout" | "t3_unreachable")
-            }
-        }
-    }
-
     pub(super) fn into_failure(self) -> UpdateFailure {
         match self {
             Self::Failure(failure) => failure,

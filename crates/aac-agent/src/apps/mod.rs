@@ -188,25 +188,41 @@ fn within(path: &Path, root: &Path, platform: Platform) -> bool {
 }
 
 fn agy_user_path(host: &Host, path: &Path) -> bool {
+    use std::path::Component::Normal;
+
     let platform = host.platform;
-    let managed = host
-        .home
-        .join(".t3/tools")
-        .join(aac_providers::RETIRED_APP_UPDATE);
+    let adapter = aac_providers::RETIRED_APP_UPDATE;
+    let managed = host.home.join(".t3/tools").join(adapter);
     let resolved_managed = real(&managed);
+    let matches = |part: &str, expected: &str| {
+        if platform == Platform::Windows {
+            part.eq_ignore_ascii_case(expected)
+        } else {
+            part == expected
+        }
+    };
+    let platform_arch = |part: &str| {
+        part.split_once('-').is_some_and(|(os, arch)| {
+            ["linux", "darwin", "win32"]
+                .into_iter()
+                .any(|platform| matches(os, platform))
+                && !arch.is_empty()
+                && arch.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+    };
     let managed_path = |candidate: &Path| {
-        let expected = [".t3", "tools", aac_providers::RETIRED_APP_UPDATE];
         let parts: Vec<_> = candidate.components().collect();
-        parts.windows(expected.len()).any(|parts| {
-            parts.iter().zip(expected).all(|(part, expected)| {
-                part.as_os_str().to_str().is_some_and(|part| {
-                    if platform == Platform::Windows {
-                        part.eq_ignore_ascii_case(expected)
-                    } else {
-                        part == expected
-                    }
-                })
-            })
+        parts.windows(3).any(|parts| {
+            let [Normal(first), Normal(second), Normal(third)] = parts else {
+                return false;
+            };
+            let (Some(first), Some(second), Some(third)) =
+                (first.to_str(), second.to_str(), third.to_str())
+            else {
+                return false;
+            };
+            (matches(first, ".t3") && matches(second, "tools") && matches(third, adapter))
+                || (matches(first, "tools") && matches(second, adapter) && platform_arch(third))
         }) || within(candidate, &resolved_managed, platform)
     };
     let resolved = real(path);

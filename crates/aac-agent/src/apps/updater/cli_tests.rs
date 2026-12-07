@@ -357,6 +357,51 @@ async fn windows_path_skips_the_managed_agy_and_keeps_the_standalone_cli() {
     assert_eq!(fake.ran().len(), 2);
 }
 
+#[tokio::test]
+async fn windows_path_outside_home_skips_case_variant_t3_managed_agy() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path();
+    let managed = "second-profile/.T3/Tools/ANTIGRAVITY-ACP/WIN32-X64/versions/current";
+    program(&root.join(managed).join("agy.exe"));
+    let fake = Arc::new(Fake::new(|_| {
+        Ok(CommandOutput {
+            stdout: "1.5.25".into(),
+        })
+    }));
+    let cx = context(
+        root,
+        host(root, Platform::Windows, &[managed]),
+        fake.clone(),
+    );
+
+    assert!(matches!(
+        ANTIGRAVITY_CLI.detect(&cx).await,
+        Detection::Absent
+    ));
+    assert!(fake.ran().is_empty());
+}
+
+#[tokio::test]
+async fn perform_cli_update_refuses_a_managed_agy_without_starting_it() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path();
+    let path = root.join("home/.t3/tools/antigravity-acp/linux-x64/versions/current/agy");
+    program(&path);
+    let fake = Arc::new(Fake::new(|_| {
+        Ok(CommandOutput {
+            stdout: String::new(),
+        })
+    }));
+    let cx = context(root, host(root, Platform::Ubuntu, &[]), fake.clone());
+    let install = Installed::new("antigravity-cli", Platform::Ubuntu, path, None, "native");
+
+    let denied = perform_cli_update(&cx, &install)
+        .await
+        .err()
+        .map(|error| error.code);
+    assert_eq!((denied, fake.ran()), (Some("unsupported"), vec![]));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_global_npm_codex_under_a_posix_prefix_is_npm_managed() {
