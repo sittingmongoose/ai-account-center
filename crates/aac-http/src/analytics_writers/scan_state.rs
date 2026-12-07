@@ -281,6 +281,87 @@ impl Serialize for OrderedMessages<'_> {
     }
 }
 
+struct CompactMessages<'a, 'm> {
+    ordered: &'a OrderedMessages<'m>,
+}
+
+impl Serialize for CompactMessages<'_, '_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.ordered
+                .0
+                .iter()
+                .map(|(_, _, entry)| CompactMessage(entry)),
+        )
+    }
+}
+
+struct CompactMessage<'a, 'm>(&'a StagedMessageRef<'m>);
+
+impl Serialize for CompactMessage<'_, '_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let Message {
+            at,
+            key,
+            session_key,
+            thread,
+            route,
+            model_raw,
+            effort,
+            effort_source,
+            account_key,
+            account_source,
+            input_tokens,
+            output_tokens,
+            cache_creation_tokens,
+            cache_read_tokens,
+            reasoning_output_tokens,
+            logged_cost_usd,
+            cost_usd,
+            fallback_cost_usd,
+        } = self.0.message;
+        let mut out = serializer.serialize_map(None)?;
+        for (name, value) in [
+            ("at", Some(at.as_str())),
+            ("key", Some(key.as_str())),
+            ("sessionKey", session_key.as_deref()),
+            ("thread", thread.as_deref()),
+            ("route", Some(route.as_str())),
+            ("modelRaw", Some(model_raw.as_str())),
+            ("effort", effort.as_deref()),
+            ("effortSource", effort_source.as_deref()),
+            ("accountKey", account_key.as_deref()),
+            ("accountSource", account_source.as_deref()),
+            ("_claudeMirror", self.0.claude_mirror),
+        ] {
+            if let Some(value) = value {
+                out.serialize_entry(name, value)?;
+            }
+        }
+        for (name, value) in [
+            ("inputTokens", Some(*input_tokens)),
+            ("outputTokens", Some(*output_tokens)),
+            ("cacheCreationTokens", Some(*cache_creation_tokens)),
+            ("cacheReadTokens", Some(*cache_read_tokens)),
+            ("reasoningOutputTokens", *reasoning_output_tokens),
+        ] {
+            if let Some(value) = value {
+                out.serialize_entry(name, &value)?;
+            }
+        }
+        for (name, value) in [
+            ("loggedCostUsd", *logged_cost_usd),
+            ("costUsd", *cost_usd),
+            ("fallbackCostUsd", *fallback_cost_usd),
+        ] {
+            if let Some(value) = value {
+                out.serialize_entry(name, &value)?;
+            }
+        }
+        out.end()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct MessageReceipt {
     len: usize,
@@ -300,15 +381,19 @@ pub(super) fn pending_message_snapshot(
     let mut messages = Vec::new();
     let mut receipt = None;
     analytics_cache::read_each(store, &[messages_key(host, tool)], |_, bytes| {
-        messages = serde_json::from_slice::<Vec<StagedMessage>>(bytes)?
-            .into_iter()
-            .map(|staged| staged.message)
-            .collect();
-        if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
-            receipt = Some(MessageReceipt {
-                len: messages.len(),
-                digest: digest(bytes),
-            });
+        if tool == "grok" {
+            messages = serde_json::from_slice(bytes)?;
+            if messages.len() >= GROK_DIRECT_JSON_ROWS {
+                receipt = Some(MessageReceipt {
+                    len: messages.len(),
+                    digest: digest(bytes),
+                });
+            }
+        } else {
+            messages = serde_json::from_slice::<Vec<StagedMessage>>(bytes)?
+                .into_iter()
+                .map(|staged| staged.message)
+                .collect();
         }
         Ok(())
     })?;
@@ -1764,6 +1849,7 @@ impl Change<'_, '_, '_> {
             return Ok(false);
         }
         let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
+            let messages = CompactMessages { ordered: &messages };
             let (size, _) = measure_json(&messages, false)?;
             self.txn.insert_json(&key, size, &messages)?;
             size
@@ -2826,6 +2912,59 @@ mod oracle;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_grok_outbox_keeps_present_fields_and_defaults() {
+        let entries = [
+            StagedMessage {
+                message: Message {
+                    at: "2026-12-01T10:00:00.000Z".into(),
+                    key: "0000000000000001".into(),
+                    route: "grok".into(),
+                    model_raw: "grok-build".into(),
+                    input_tokens: 31,
+                    ..Message::default()
+                },
+                claude_mirror: None,
+            },
+            StagedMessage {
+                message: Message {
+                    at: "2026-12-01T11:00:00.000Z".into(),
+                    key: "0000000000000002".into(),
+                    session_key: Some("0000000000000003".into()),
+                    thread: Some("thread".into()),
+                    route: "grok".into(),
+                    model_raw: "grok-build".into(),
+                    effort: Some("high".into()),
+                    effort_source: Some("fixture".into()),
+                    account_key: Some("account".into()),
+                    account_source: Some("fixture".into()),
+                    input_tokens: 1,
+                    output_tokens: 2,
+                    cache_creation_tokens: 3,
+                    cache_read_tokens: 4,
+                    reasoning_output_tokens: Some(5),
+                    logged_cost_usd: Some(0.02),
+                    cost_usd: Some(0.03),
+                    fallback_cost_usd: Some(0.01),
+                },
+                claude_mirror: Some("fixture".into()),
+            },
+        ];
+        let ordered = OrderedMessages::merge(&[], &entries);
+        let full = serde_json::to_vec(&ordered).unwrap();
+        let compact = serde_json::to_vec(&CompactMessages { ordered: &ordered }).unwrap();
+        assert!(compact.len() < full.len());
+        let restored: Vec<StagedMessage> = serde_json::from_slice(&compact).unwrap();
+        let pending: Vec<Message> = serde_json::from_slice(&compact).unwrap();
+        assert_eq!(restored.len(), entries.len());
+        assert_eq!(pending.len(), entries.len());
+        for ((restored, pending), original) in restored.iter().zip(pending).zip(entries) {
+            assert_eq!(restored.message, original.message);
+            assert_eq!(pending, original.message);
+            assert_eq!(restored.claude_mirror, original.claude_mirror);
+        }
+    }
 
     #[test]
     fn a_complete_grok_acknowledgment_only_clears_the_observed_outbox() {
