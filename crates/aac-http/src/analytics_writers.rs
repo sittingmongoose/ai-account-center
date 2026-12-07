@@ -5261,7 +5261,8 @@ mod tests {
     }
 
     fn grok_orphan_lands_first(dir: &Path) -> bool {
-        let sessions = aac_usage::util::realpath(&dir.join(".grok/agent-host/sessions"));
+        let sessions = std::fs::canonicalize(dir.join(".grok").join("agent-host").join("sessions"))
+            .expect("canonical sessions dir");
         let key =
             |id: &str| aac_usage::util::filekey("grok", &sessions.join(id).join("usage.json"));
         key(GROK_TAIL_ROOT) < key(GROK_PARENT)
