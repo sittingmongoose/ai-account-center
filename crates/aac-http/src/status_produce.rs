@@ -1515,33 +1515,23 @@ fn ascii_text(text: &str) -> String {
         .collect()
 }
 
-fn public_mount(mount: &str, sampled_home: bool) -> String {
-    let lower = mount.trim().to_ascii_lowercase().replace('\\', "/");
-    let drive_rest = lower
-        .as_bytes()
-        .first()
-        .filter(|letter| letter.is_ascii_alphabetic())
-        .and_then(|_| lower.get(1..))
-        .and_then(|rest| rest.strip_prefix(':'));
-    let under_root = |root: &str| {
-        lower
-            .strip_prefix(root)
-            .is_some_and(|rest| !rest.trim_matches('/').is_empty())
-    };
-    let under_a_home = sampled_home
-        || lower == "/root"
-        || lower.starts_with("/root/")
-        || under_root("/home/")
-        || under_root("/users/")
-        || under_root("/var/home/")
-        || drive_rest.is_some_and(|rest| {
-            rest.strip_prefix("/users/")
-                .is_some_and(|name| !name.trim_matches('/').is_empty())
-        });
-    if under_a_home {
-        "home".to_owned()
-    } else {
-        ascii_text(mount)
+#[derive(Clone, Copy)]
+enum DiskSampled {
+    HomeFolder,
+    HomeFilesystem,
+    SystemVolume,
+}
+
+fn public_mount(mount: &str, sampled: DiskSampled) -> String {
+    match (sampled, mount.trim().as_bytes()) {
+        (DiskSampled::HomeFolder, _) => "home".to_owned(),
+        (_, [letter, b':'] | [letter, b':', b'\\' | b'/']) if letter.is_ascii_alphabetic() => {
+            format!("{}:", char::from(letter.to_ascii_uppercase()))
+        }
+        (_, b"/") => "/".to_owned(),
+        (DiskSampled::HomeFilesystem, _) => "home".to_owned(),
+        (DiskSampled::SystemVolume, b"/System/Volumes/Data") => "/System/Volumes/Data".to_owned(),
+        (DiskSampled::SystemVolume, _) => "other".to_owned(),
     }
 }
 
@@ -1589,6 +1579,10 @@ fn machines_files(
     let labels: BTreeMap<&str, &str> = aac_status::computers::machine_labels()
         .into_iter()
         .collect();
+    let systems: BTreeMap<&str, &str> = aac_status::computers::machine_rows()
+        .into_iter()
+        .map(|(machine, os, _)| (machine, os))
+        .collect();
     let mut ids: Vec<String> = aac_status::computers::machine_ids()
         .into_iter()
         .map(str::to_owned)
@@ -1614,7 +1608,13 @@ fn machines_files(
     for id in &ids {
         let label = ascii_text(labels.get(id.as_str()).copied().unwrap_or(id.as_str()));
         let held = machines.get(id);
-        let sampled_home = !local.is_empty() && id == local;
+        let sampled = if !local.is_empty() && id == local {
+            DiskSampled::HomeFolder
+        } else if systems.get(id.as_str()) == Some(&"linux") {
+            DiskSampled::HomeFilesystem
+        } else {
+            DiskSampled::SystemVolume
+        };
         let id = ascii_text(id);
         let sample = held.and_then(|collected| collected.data.as_ref());
         let read_at = held.and_then(|collected| collected.as_of);
@@ -1659,7 +1659,7 @@ fn machines_files(
                 "stale": memory_age.stale,
             })),
             "disk": disk.map(|disk| json!({
-                "mount": public_mount(&disk.mount, sampled_home),
+                "mount": public_mount(&disk.mount, sampled),
                 "freeBytes": disk.free_bytes,
                 "totalBytes": disk.total_bytes,
                 "usedPercent": used_percent(disk.free_bytes, disk.total_bytes),
@@ -1692,7 +1692,7 @@ fn machines_files(
             if let Some(disk) = disk {
                 parts.push(format!(
                     "disk {} {:.1} GiB free of {:.1} GiB ({}% used){}",
-                    public_mount(&disk.mount, sampled_home),
+                    public_mount(&disk.mount, sampled),
                     disk.free_bytes / GIB,
                     disk.total_bytes / GIB,
                     percent_words(used_percent(disk.free_bytes, disk.total_bytes)),
@@ -3899,7 +3899,7 @@ mod pins_tests {
             Collected::succeeded(
                 Sample {
                     disk: Some(machines_produce::Disk {
-                        mount: "/vol/caf\u{e9}".to_owned(),
+                        mount: "/srv/aac-profiles/review-fixture-user".to_owned(),
                         free_bytes: 1.0 * GIB,
                         total_bytes: 2.0 * GIB,
                     }),
@@ -3927,7 +3927,7 @@ mod pins_tests {
             Collected::succeeded(
                 Sample {
                     disk: Some(machines_produce::Disk {
-                        mount: "/mnt/storage/users/archive".to_owned(),
+                        mount: "/Volumes/caf\u{e9}".to_owned(),
                         free_bytes: 1.0 * GIB,
                         total_bytes: 2.0 * GIB,
                     }),
@@ -3967,14 +3967,50 @@ mod pins_tests {
             markdown.contains("memory 0.0 GiB free of 0.0 GiB (?% used); disk home 0.0 GiB free of 0.0 GiB (?% used); read 20s ago"),
             "{markdown}"
         );
-        assert_eq!(row("windows")["disk"]["mount"], "home");
-        assert_eq!(row("1070ti")["disk"]["mount"], "/vol/caf?");
+        assert_eq!(row("windows")["disk"]["mount"], "other");
+        assert_eq!(row("1070ti")["disk"]["mount"], "home");
         assert_eq!(row("odroid")["disk"]["mount"], "home");
-        assert_eq!(row("mac")["disk"]["mount"], "/mnt/storage/users/archive");
-        assert!(
-            markdown.contains("disk /vol/caf? 1.0 GiB free"),
-            "{markdown}"
-        );
+        assert_eq!(row("mac")["disk"]["mount"], "other");
+        assert!(markdown.contains("disk other 1.0 GiB free"), "{markdown}");
+    }
+
+    #[test]
+    fn public_mount_names_only_what_the_probe_measured() {
+        for (mount, sampled, shown) in [
+            (
+                "/srv/aac-profiles/review-fixture-user",
+                DiskSampled::HomeFolder,
+                "home",
+            ),
+            (
+                "C:\\Users\\review-fixture-user",
+                DiskSampled::HomeFolder,
+                "home",
+            ),
+            (
+                "/srv/aac-profiles/review-fixture-user",
+                DiskSampled::HomeFilesystem,
+                "home",
+            ),
+            ("/HOME/archive", DiskSampled::HomeFilesystem, "home"),
+            ("/", DiskSampled::HomeFilesystem, "/"),
+            ("/", DiskSampled::SystemVolume, "/"),
+            (
+                "/System/Volumes/Data",
+                DiskSampled::SystemVolume,
+                "/System/Volumes/Data",
+            ),
+            ("C:", DiskSampled::SystemVolume, "C:"),
+            ("d:\\", DiskSampled::SystemVolume, "D:"),
+            (
+                "C:\\Users\\review-fixture-user",
+                DiskSampled::SystemVolume,
+                "other",
+            ),
+            ("/Volumes/caf\u{e9}", DiskSampled::SystemVolume, "other"),
+        ] {
+            assert_eq!(public_mount(mount, sampled), shown, "{mount}");
+        }
     }
 
     #[test]
@@ -4087,6 +4123,25 @@ mod pins_tests {
             .store(due + COLLECT_EVERY_MS, Ordering::SeqCst);
         produce.collect().await;
         assert_eq!(produce.background_collects.load(Ordering::SeqCst), 2);
+        let scheduled = due + 2 * COLLECT_EVERY_MS;
+        let started = scheduled + COLLECT_EVERY_MS;
+        produce.jobs_now_override.store(started, Ordering::SeqCst);
+        produce.collect().await;
+        assert_eq!(produce.background_collects.load(Ordering::SeqCst), 3);
+        produce
+            .jobs_now_override
+            .store(scheduled + 2 * COLLECT_EVERY_MS - 1, Ordering::SeqCst);
+        produce.collect().await;
+        assert_eq!(
+            produce.background_collects.load(Ordering::SeqCst),
+            3,
+            "the minute was counted from when the read was due, not from when it started"
+        );
+        produce
+            .jobs_now_override
+            .store(started + COLLECT_EVERY_MS, Ordering::SeqCst);
+        produce.collect().await;
+        assert_eq!(produce.background_collects.load(Ordering::SeqCst), 4);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -32,7 +32,8 @@ folder, as the dashboard's owner set it, and `aac-usage rules` includes them.
   Each machine, and each of its CPU, memory and disk readings, has `readAt` and `stale` (read
   more than `staleAfterSeconds` ago); a reading kept from an earlier pass after a failed read
   keeps its own older `readAt`, and the read problem is listed. A stale number is old, not
-  current. The disk is named by its mount point, or `home` for the drive holding a home folder.
+  current. The disk is `/`, the Mac data volume or a Windows drive letter; `home` when the
+  reading is the filesystem holding the home folder at another mount point; otherwise `other`.
 
 ## Which account is which
 

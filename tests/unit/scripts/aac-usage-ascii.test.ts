@@ -10,8 +10,14 @@ const caseMs = 4 * commandMs;
 
 function runReader(args: string[]) {
   const result = spawnSync('python3', [reader, ...args], { encoding: 'utf8', timeout: commandMs });
-  const finished = `aac-usage ${args[0]} finished within ${commandMs / 1000} seconds`;
-  expect(result.error ? `aac-usage ${args.join(' ')}: ${result.error.message}` : finished).toBe(finished);
+  const command = `aac-usage ${args.join(' ')}`;
+  const clean = `${command} exited 0 within ${commandMs / 1000} seconds with nothing on stderr`;
+  const outcome = result.error
+    ? `${command}: ${result.error.message}`
+    : result.status !== 0 || result.stderr !== ''
+      ? `${command}: exit ${result.status}, stderr ${JSON.stringify(result.stderr)}`
+      : clean;
+  expect(outcome).toBe(clean);
   return result;
 }
 
@@ -108,8 +114,6 @@ describe('the aac-usage reader prints plain ASCII', () => {
 
   it('turns common punctuation into ASCII marks and keeps the escape for anything else', () => {
     const result = runReader(['history', '--dir', folder]);
-    expect(result.stderr).toBe('');
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain('"Gemini Models - Weekly" - five_hour...');
     expect(result.stdout).toContain('"Done..." -- "\\u2605":');
     expect([...result.stdout].every((character) => character.charCodeAt(0) < 128)).toBe(true);
@@ -117,8 +121,6 @@ describe('the aac-usage reader prints plain ASCII', () => {
 
   it('lists every computer with its CPU, memory and disk and marks a stale one', () => {
     const result = runReader(['machines', '--dir', folder]);
-    expect(result.stderr).toBe('');
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain(
       'Ubuntu VM    cpu 23% busy of 8 cores  mem 8.0/32.0 GiB free (75% used)  disk / 100.0/400.0 GiB free (75% used)  read',
     );
@@ -128,7 +130,6 @@ describe('the aac-usage reader prints plain ASCII', () => {
       /Odroid {7}cpu 12% busy of 8 cores {2}disk \/ 100\.0\/400\.0 GiB free \(75% used\) \(STALE: kept from a reading 10m ago\) {2}read \d+s ago/,
     );
     const only = runReader(['machines', '--dir', folder, '--machine', 'mac', '--json']);
-    expect(only.status).toBe(0);
     expect(JSON.parse(only.stdout).machines.map((row: { id: string }) => row.id)).toEqual(['mac']);
     const all = runReader(['machines', '--dir', folder, '--json']);
     const rows = JSON.parse(all.stdout).machines as Array<{ id: string; stale: boolean; disk?: { stale: boolean } }>;
