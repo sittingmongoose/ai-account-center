@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: breaking-change-guard-${{ github.ref }}
+  group: breaking-change-guard-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -55,20 +55,52 @@ jobs:
         id: contract
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_CREATED: ${{ github.event.created }}
         run: |
           set -euo pipefail
 
+          ZERO_SHA="0000000000000000000000000000000000000000"
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
-            BASE="origin/${BASE_REF}"
+            BASE="${PR_BASE_SHA:-}"
+            if [[ -z "${BASE}" || "${BASE}" == "${ZERO_SHA}" ]]; then
+              echo "[X] Missing pull request base commit SHA" >&2
+              exit 1
+            fi
+          elif [[ "${EVENT_NAME}" == "push" ]]; then
+            BASE="${PUSH_BEFORE:-}"
+            if [[ "${BASE}" == "${ZERO_SHA}" || ( "${PUSH_CREATED:-}" == "true" && -z "${BASE}" ) ]]; then
+              echo "[i] Push reports ref creation — skipping contract check"
+              echo "breaking=0" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ -z "${BASE}" ]]; then
+              echo "[X] Missing push before commit SHA" >&2
+              exit 1
+            fi
           else
-            BASE="${PUSH_BEFORE}"
+            echo "[X] Unsupported event '${EVENT_NAME}'" >&2
+            exit 1
           fi
 
-          # Guard: if docker/compose.yaml does not exist in the base branch, this
-          # is a new file — no contract existed before, so no regression is possible.
-          if ! git cat-file -e "${BASE}:docker/compose.yaml" 2>/dev/null; then
+          if [[ ! "${BASE}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "[X] Invalid base commit SHA: ${BASE}" >&2
+            exit 1
+          fi
+
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "${BASE}" 2>/dev/null || true
+          fi
+
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${BASE}^{tree}" 2>/dev/null; then
+            echo "[X] Base commit ${BASE} is unavailable locally and could not be fetched read-only" >&2
+            exit 1
+          fi
+
+          echo "base=${BASE}" >> "$GITHUB_OUTPUT"
+
+          if [[ -z "$(git ls-tree "${BASE}" -- docker/compose.yaml)" ]]; then
             echo "[i] docker/compose.yaml is new (not present on ${BASE}) — skipping contract check"
             echo "breaking=0" >> "$GITHUB_OUTPUT"
             exit 0
@@ -262,19 +294,15 @@ jobs:
       - name: Require breaking-change commit marker if contract changed
         if: steps.contract.outputs.breaking == '1'
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          PUSH_BEFORE: ${{ github.event.before }}
+          BASE: ${{ steps.contract.outputs.base }}
         run: |
           set -euo pipefail
 
-          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
-            BASE="origin/${BASE_REF}"
-          else
-            BASE="${PUSH_BEFORE}"
+          if [[ ! "${BASE:-}" =~ ^[0-9a-fA-F]{40}$ ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "[X] Base commit ${BASE:-missing} is unavailable" >&2
+            exit 1
           fi
 
-          # Check the commit messages the PR or the push adds for a feat! or fix! marker
           HAS_BREAKING_MARKER=$(
             git log "${BASE}..HEAD" --format="%s" \
             | grep -cE "^(feat|fix)(\([^)]+\))?!:" || true

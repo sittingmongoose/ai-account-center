@@ -46,8 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-parity-${{ github.ref }}
-  cancel-in-progress: true
+  group: docs-parity-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   docs-parity:
