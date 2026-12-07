@@ -23,6 +23,7 @@ const words = {
 };
 
 async function checkDetails(t, details, pane, label) {
+  await t.check(`${label}: one card details disclosure is present`, await details.count() === 1, '', { hard: true });
   await details.locator('summary').click({ timeout: 8000 });
   const display = await details.evaluate((root, selector) => {
     const container = document.querySelector(selector);
@@ -53,8 +54,15 @@ async function checkDetails(t, details, pane, label) {
     display.fits && display.pageFits && display.paneFits, JSON.stringify({ fits: display.fits, pageFits: display.pageFits, paneFits: display.paneFits }));
 }
 
+async function openCardDetailsFixture(t, view) {
+  await t.viewport(390, 844);
+  await t.app.stub('/api/accounts/registry', { schemaVersion: 1, accounts: [] });
+  await t.app.stub('/api/status', view);
+  await t.app.open({ page: 'status' });
+}
+
 export const tests = {
-  async 'status card details: answered history and the pinned Needs you sheet at 390 px'(t) {
+  async 'status card details: answered history at 390 px'(t) {
     const view = fixture('status-view');
     const answered = view.cards.answered[0];
     const blank = { ...answered, card: {
@@ -62,23 +70,25 @@ export const tests = {
       project: null, stream: null, askedBy: 'vm.t3-1234abcd', now: '', recommendation: null, options: [],
     } };
     view.cards.answered = [{ ...answered, card: { ...answered.card, ...words } }, blank];
-    view.cards.open[0] = { ...view.cards.open[0], ...words, writer: 'vm.fixture' };
-    const pin = fixture('status-c2-pins').pinned.updates.find(({ id }) => id === 'c2-readme');
-    pin.reported.writer = 'vm.fixture';
-    view.pinned = { ...view.pinned, updates: [pin] };
-
-    await t.viewport(390, 844);
-    await t.app.stub('/api/accounts/registry', { schemaVersion: 1, accounts: [] });
-    await t.app.stub('/api/status', view);
-    await t.app.open({ page: 'status' });
+    await openCardDetailsFixture(t, view);
 
     await t.page.getByRole('button', { name: /^Answered \(2\)$/ }).click({ timeout: 15000 });
     const history = t.page.locator('.sec-questions ul.answered');
+    await history.waitFor({ timeout: 8000 });
     await checkDetails(t, history.locator('li').filter({ hasText: words.title }).locator('details.q-answered-context'), '.sec-questions', 'answered history');
     const blankDetails = history.locator('li').filter({ hasText: 'Blank context fixture' }).locator('details.q-answered-context');
     await blankDetails.locator('summary').click({ timeout: 8000 });
     await t.check('blank history card has no invented identity, context or filler',
       (await blankDetails.innerText({ timeout: 8000 })).trim() === 'Card details');
+  },
+
+  async 'status card details: pinned Needs you sheet at 390 px'(t) {
+    const view = fixture('status-view');
+    view.cards.open[0] = { ...view.cards.open[0], ...words, writer: 'vm.fixture' };
+    const pin = fixture('status-c2-pins').pinned.updates.find(({ id }) => id === 'c2-readme');
+    pin.reported.writer = 'vm.fixture';
+    view.pinned = { ...view.pinned, updates: [pin] };
+    await openCardDetailsFixture(t, view);
 
     await t.page.locator('.c2-row').filter({ hasText: pin.title }).click({ timeout: 8000 });
     const sheet = t.page.locator('.c2-sheet-host .c2-sheet');

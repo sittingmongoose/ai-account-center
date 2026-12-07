@@ -17,22 +17,27 @@ export const tests = {
       const { token } = await pair.json();
       if (!token) return { pair: pair.status };
       const headers = { Authorization: `Bearer ${token}` };
-      const get = await request(cardsPath, { headers });
-      const head = await request(cardsPath, { headers, method: 'HEAD' });
-      const post = await request(cardsPath, { headers, method: 'POST' });
-      const anonymous = await request(cardsPath);
-      const queried = await request(cardsPath + query, { headers });
-      const card = get.ok ? (await get.json()).cards?.find(({ id }) => id === 'vm.pm-fo-lead--Q3') : null;
-      return {
-        pair: pair.status,
-        get: get.status,
-        card: Boolean(card),
-        head: head.status,
-        headBody: await head.text(),
-        post: post.status,
-        anonymous: anonymous.status,
-        query: queried.status,
-      };
+      try {
+        const get = await request(cardsPath, { headers });
+        const head = await request(cardsPath, { headers, method: 'HEAD' });
+        const post = await request(cardsPath, { headers, method: 'POST' });
+        const anonymous = await request(cardsPath);
+        const queried = await request(cardsPath + query, { headers });
+        const card = get.ok ? (await get.json()).cards?.find(({ id }) => id === 'vm.pm-fo-lead--Q3') : null;
+        return {
+          pair: pair.status,
+          get: get.status,
+          card: Boolean(card),
+          head: head.status,
+          headBody: await head.text(),
+          post: post.status,
+          anonymous: anonymous.status,
+          query: queried.status,
+        };
+      } finally {
+        const revoked = await request('/api/auth/devices/me', { headers, method: 'DELETE' });
+        if (revoked.status !== 204) throw new Error(`Fixture device cleanup answered ${revoked.status}`);
+      }
     }, { credentials, cardsPath, query });
 
     await t.noConsoleErrors('console (only the expected tray refusals)', { allow: [/status of (400|401|403) .*\/api\/status\/cards\b/] });
