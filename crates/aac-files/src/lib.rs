@@ -378,6 +378,13 @@ impl WriterLease {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl std::os::fd::AsFd for WriterLease {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self._file)
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 impl Drop for WriterLease {
     fn drop(&mut self) {

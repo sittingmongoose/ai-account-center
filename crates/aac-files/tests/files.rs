@@ -4,6 +4,12 @@ use aac_core::Cause;
 use aac_files::*;
 use std::path::{Path, PathBuf};
 
+fn temp_root() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    (dir, root)
+}
+
 fn registry(max: usize) -> Registry {
     let mut registry = Registry::default();
     registry
@@ -18,6 +24,86 @@ fn registry(max: usize) -> Registry {
         })
         .unwrap();
     registry
+}
+
+#[cfg(target_os = "linux")]
+struct ChildGuard {
+    child: Option<std::process::Child>,
+}
+
+#[cfg(target_os = "linux")]
+impl ChildGuard {
+    fn new() -> Self {
+        Self { child: None }
+    }
+
+    fn spawn_sleep(&mut self) {
+        self.child = Some(
+            std::process::Command::new("sleep")
+                .arg("60")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+    }
+
+    fn running(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        let Some(child) = &self.child else {
+            return false;
+        };
+        std::fs::read_dir(format!("/proc/{}/fd", child.id()))
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .any(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == path))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn dropped_writer_lease_is_free_while_a_child_keeps_the_inherited_handle() {
+    let (_dir, root) = temp_root();
+    let path = root.join("writer.lock");
+    let lease = WriterLease::try_take(&path).unwrap();
+    rustix::io::fcntl_setfd(&lease, rustix::io::FdFlags::empty()).unwrap();
+    let mut child = ChildGuard::new();
+    child.spawn_sleep();
+    assert!(
+        child.running(),
+        "the child that inherits the lock is running"
+    );
+    assert!(
+        child.holds(&path),
+        "the child did not inherit the lock handle"
+    );
+    drop(lease);
+    let next = WriterLease::try_take(&path)
+        .map(drop)
+        .map_err(|failure| failure.cause);
+    assert_eq!(
+        next,
+        Ok(()),
+        "a child holding the inherited lock handle kept the dropped writer lease"
+    );
 }
 
 #[test]
