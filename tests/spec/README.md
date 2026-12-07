@@ -2,7 +2,7 @@
 
 The TypeScript server (`src/`) and its TS-vs-Rust parity harnesses were deleted on 2026-11-27.
 What remains checks the shared tables and vectors, and replays the recorded contracts against the
-native binary. The recorded goldens (`routes.json`, `fixture.json`, `m6-dashboard.json`,
+native binary. The recorded goldens (`routes.json`, `m6-dashboard.json`,
 `contract/*.json`, the vector and corpus JSON files) stay as data: Rust tests read them with
 `include_str!` or from disk, and they are no longer regenerated from TypeScript.
 
