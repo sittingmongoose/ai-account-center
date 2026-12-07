@@ -52,7 +52,7 @@ async function openIndex(t) {
 
 async function choose(t, local) {
   await openIndex(t);
-  const row = await search(t, id(local));
+  const row = await search(t, `--${local}`);
   await row.click({ timeout: wait });
   await t.page.locator(`${card} .q-label[data-card-id="${id(local)}"]`).waitFor({ timeout: wait });
 }
@@ -157,12 +157,12 @@ export const tests = {
     });
     await open(t);
     await openIndex(t);
-    const before = await search(t, id('stream-search'));
+    const before = await search(t, '--stream-search');
     await t.check('the quiet notice is shown before picking an option', (await before.innerText({ timeout: wait })).includes(notice));
     await before.click({ timeout: wait });
     await t.page.locator(`${card} .opt-pick`).first().click({ timeout: wait });
     await openIndex(t);
-    const after = await search(t, id('stream-search'));
+    const after = await search(t, '--stream-search');
     const words = await after.innerText({ timeout: wait });
     await t.check('the quiet notice and draft status are both shown after picking an option',
       words.includes(notice) && words.includes('answered, not sent'));

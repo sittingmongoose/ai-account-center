@@ -7,7 +7,9 @@ const parentDir = fileURLToPath(new URL('..', import.meta.url));
 const fixtureDir = fileURLToPath(new URL('./fixtures/', import.meta.url));
 
 export default (ctx) => {
-  const base = dashboard({ ...ctx, configDir: parentDir });
+  const nested = Object.create(ctx);
+  nested.configDir = parentDir;
+  const base = dashboard(nested);
   return {
     ...base,
     async setup(...args) {
