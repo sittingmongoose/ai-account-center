@@ -499,6 +499,7 @@ export function writeStatusFixture(
       state: 'open',
       title: fields.title,
       now: fields.now ?? null,
+      ...(fields.about ? { about: fields.about } : {}),
       nowAsOf: fields.nowAsOf ?? null,
       oldAnswer: fields.oldAnswer ?? null,
       whatChanged: fields.whatChanged ?? null,
@@ -540,6 +541,9 @@ export function writeStatusFixture(
     stream: 'F',
     title: 'Where should the lines chart put its label?',
     now: 'On small windows the chart label covers the newest point, so the latest value is hidden.',
+    about: 'Chart labels in the usage history',
+    neededBy: { at: at(-2 * HOUR), ifNoAnswer: 'The shorter chart stays out of the next release.' },
+    reversible: { yes: true, how: 'Move the label back.' },
     nowAsOf: at(2 * HOUR),
     options: [
       option(
