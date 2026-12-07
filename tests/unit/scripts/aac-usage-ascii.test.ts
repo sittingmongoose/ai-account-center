@@ -61,6 +61,16 @@ describe('the aac-usage reader prints plain ASCII', () => {
             disk: null,
             problems: ['The machine did not answer.'],
           },
+          {
+            id: 'nas1',
+            label: 'Nas1',
+            readAt: new Date(Date.parse(now) - 320_000).toISOString(),
+            stale: false,
+            cpu: { cores: 4, busyPercent: 5, load1: 0.2 },
+            memory: null,
+            disk: { mount: '/', freeBytes: 0, totalBytes: 0, usedPercent: null },
+            problems: [],
+          },
         ],
       }),
     );
@@ -87,6 +97,7 @@ describe('the aac-usage reader prints plain ASCII', () => {
       'Ubuntu VM    cpu 23% busy of 8 cores  mem 8.0/32.0 GiB free (75% used)  disk / 100.0/400.0 GiB free (75% used)  read',
     );
     expect(result.stdout).toContain('Mac          STALE: read 10m ago  problems: The machine did not answer.');
+    expect(result.stdout).toContain('Nas1         cpu 5% busy of 4 cores  disk / 0.0/0.0 GiB free (?% used)  STALE: read 5m ago');
     const only = spawnSync('python3', [reader, 'machines', '--dir', folder, '--machine', 'mac', '--json'], {
       encoding: 'utf8',
     });

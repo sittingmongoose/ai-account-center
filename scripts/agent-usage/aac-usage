@@ -544,6 +544,10 @@ def gib(value):
     return "?" if value is None else "%.1f" % (value / 1073741824.0)
 
 
+def percent(value):
+    return "?" if value is None else value
+
+
 def cmd_machines(args):
     folder = require_folder(args.dir)
     doc = load(folder, "machines.json")
@@ -569,16 +573,17 @@ def cmd_machines(args):
             parts.append("cpu busy not measured yet, %s cores" % cpu["cores"])
         if memory:
             parts.append("mem %s/%s GiB free (%s%% used)" % (gib(memory.get("availableBytes")), gib(memory.get("totalBytes")),
-                                                            memory.get("usedPercent", "?")))
+                                                            percent(memory.get("usedPercent"))))
         if disk:
             parts.append("disk %s %s/%s GiB free (%s%% used)" % (disk.get("mount") or "?", gib(disk.get("freeBytes")),
-                                                                gib(disk.get("totalBytes")), disk.get("usedPercent", "?")))
+                                                                gib(disk.get("totalBytes")), percent(disk.get("usedPercent"))))
         read_at = parse_time(row.get("readAt"))
         if read_at is None:
             when = "not read yet"
         else:
             age = span((now - read_at).total_seconds())
-            when = ("STALE: read %s ago" if row.get("stale") else "read %s ago") % age
+            stale = row.get("stale") or (now - read_at).total_seconds() > stale_after
+            when = ("STALE: read %s ago" if stale else "read %s ago") % age
         problems = row.get("problems") or []
         print("  %-12s %s%s%s" % (row.get("label") or row.get("id") or "?", "  ".join(parts) + ("  " if parts else ""), when,
                                   ("  problems: " + "; ".join(problems)) if problems else ""))
