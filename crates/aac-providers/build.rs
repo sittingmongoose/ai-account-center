@@ -92,6 +92,15 @@ fn add_synthetic(providers: &mut Map<String, Value>, tools: &mut Map<String, Val
         .filter_map(|row| row["analytics"]["order"].as_u64())
         .max()
         .map_or(0, |max| max + 1);
+    for bucket in tools["toolBuckets"]
+        .as_object_mut()
+        .expect("toolBuckets")
+        .values_mut()
+    {
+        if let Some(taken) = bucket["order"].as_u64().filter(|taken| *taken >= order) {
+            bucket["order"] = (taken + 1).into();
+        }
+    }
     rows.insert(
         "zz-synthetic".into(),
         serde_json::json!({

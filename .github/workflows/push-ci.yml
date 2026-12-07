@@ -318,4 +318,4 @@ jobs:
         run: cargo build --release -p aac-agent
 
       - name: R4 scan memory ceilings
-        run: AAC_AGENT_BENCH_BIN=target/release/aac-agent cargo test --release -p aac-agent --test scan_memory -- --ignored --nocapture --test-threads=1
+        run: AAC_AGENT_BENCH_BIN="$GITHUB_WORKSPACE/target/release/aac-agent" cargo test --release -p aac-agent --test scan_memory -- --ignored --nocapture --test-threads=1
