@@ -16,7 +16,7 @@ X2 adds these commands; `scripts/dev-install.sh` now stages through `release sta
 | `tests/docs/documentation-freshness.js` (deleted; Rust is the source of truth) | `check docs` |
 | `scripts/run-test-bucket.js` (deleted) | `test fast\|slow\|all` |
 | `scripts/scratch-space.js` (deleted) | `scratch` |
-| `tests/docs/quickstart-parity.sh` | `check quickstart` |
+| `tests/docs/quickstart-parity.sh` (deleted) | `check quickstart` |
 | `tests/spec/inventory.mjs` | `check inventory [--regenerate]` |
 | `scripts/foundation/one-file-policy.mjs` (retired; the oracle is `crates/aac-xtask/tests/oracles/one-file-policy.mjs`) | `check one-file-policy` |
 | `scripts/foundation/generate-wire-words.mjs` | `check wire-words` |
