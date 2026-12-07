@@ -349,9 +349,13 @@ pub struct MsgRec {
 const MSGS_VERSION: u8 = 1;
 const MAX_MSG_BLOCK_BYTES: usize = 64 << 20;
 
+fn message_position(message: &MsgRec) -> (u32, [u8; 8]) {
+    (message.off, message.key)
+}
+
 pub fn encode_msgs(msgs: &[MsgRec]) -> Result<Vec<u8>> {
     let mut sorted: Vec<&MsgRec> = msgs.iter().collect();
-    sorted.sort_by_key(|m| (m.off, m.key));
+    sorted.sort_by_key(|m| message_position(m));
     let mut payload = Vec::with_capacity(4 + msgs.len() * 32);
     put_varint(&mut payload, sorted.len() as u64);
     for m in sorted {
@@ -1426,6 +1430,27 @@ struct MessageHourChanges {
     put: BTreeMap<[u8; 8], MsgRec>,
 }
 
+impl MessageHourChanges {
+    fn merge(mut self, mut held: Vec<MsgRec>) -> Vec<MsgRec> {
+        if !held.is_empty() {
+            held.reverse();
+            let mut seen = HashSet::with_capacity(held.len());
+            held.retain_mut(|message| {
+                if self.remove.contains(&message.key) || !seen.insert(message.key) {
+                    return false;
+                }
+                if let Some(updated) = self.put.remove(&message.key) {
+                    *message = updated;
+                }
+                true
+            });
+        }
+        held.reserve_exact(self.put.len());
+        held.extend(self.put.into_values());
+        held
+    }
+}
+
 fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, source: MessageSource) -> Result<()> {
     let c = intern(txn, K_COMPUTER, &ev.c)?;
     let t = intern(txn, K_TOOL, &ev.t)?;
@@ -1464,20 +1489,12 @@ fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, source: MessageSource) 
     }
     for (h, changes) in hours {
         let (day, hour) = (h / 24, (h % 24) as u8);
-        let mut by_key: BTreeMap<[u8; 8], MsgRec> = if changes.clear {
-            BTreeMap::new()
+        let held = if changes.clear {
+            Vec::new()
         } else {
             load_msgs(txn, day, c, t, hour)?
-                .into_iter()
-                .map(|m| (m.key, m))
-                .collect()
         };
-        for key in changes.remove {
-            by_key.remove(&key);
-        }
-        by_key.extend(changes.put);
-        let list: Vec<MsgRec> = by_key.into_values().collect();
-        store_msgs(txn, day, c, t, hour, &list)?;
+        store_msgs(txn, day, c, t, hour, &changes.merge(held))?;
     }
     Ok(())
 }
@@ -2084,19 +2101,29 @@ fn push_scanner_messages(
             },
         )
     };
-    for (hour, list) in hours {
-        let stored: BTreeMap<[u8; 8], MsgRec> = load_msgs(batch.txn, hour / 24, computer, tool, (hour % 24) as u8)?
-            .into_iter()
-            .map(|m| (m.key, m))
-            .collect();
-        for (index, at) in list {
-            let event = message_event(&report.messages[index], at);
-            let incoming = msg_from_ev(batch.txn, &event)?;
-            if stored.get(&incoming.key) != Some(&incoming) {
-                put.push(event);
-                if put.len() == MSGS_PER_EVENT {
-                    flush(batch, std::mem::replace(&mut put, Vec::with_capacity(MSGS_PER_EVENT)))?;
+    for (hour, mut list) in hours {
+        let stored = load_msgs(batch.txn, hour / 24, computer, tool, (hour % 24) as u8)?;
+        if !stored.is_empty() {
+            let mut writes = 0;
+            for read in 0..list.len() {
+                let (index, at) = list[read];
+                let incoming = msg_from_ev(batch.txn, &message_event(&report.messages[index], at))?;
+                if stored
+                    .binary_search_by_key(&message_position(&incoming), message_position)
+                    .ok()
+                    .is_none_or(|found| stored[found] != incoming)
+                {
+                    list[writes] = (index, at);
+                    writes += 1;
                 }
+            }
+            list.truncate(writes);
+        }
+        drop(stored);
+        for (index, at) in list {
+            put.push(message_event(&report.messages[index], at));
+            if put.len() == MSGS_PER_EVENT {
+                flush(batch, std::mem::replace(&mut put, Vec::with_capacity(MSGS_PER_EVENT)))?;
             }
         }
     }
@@ -4158,6 +4185,23 @@ mod tests {
         assert!(decode_msgs(&[]).is_err());
         assert!(decode_msgs(&[1, 2, 3]).is_err());
         assert!(decode_msgs(&[9, 2, 3]).is_err());
+
+        let mut latest = msgs[0].clone();
+        latest.off += 1;
+        latest.i += 1;
+        let mut replacement = msgs[1].clone();
+        replacement.off += 2;
+        replacement.o += 2;
+        let changes = MessageHourChanges {
+            clear: false,
+            remove: BTreeSet::from([replacement.key]),
+            put: BTreeMap::from([(replacement.key, replacement.clone())]),
+        };
+        let kept = changes.merge(vec![msgs[0].clone(), msgs[1].clone(), latest.clone()]);
+        assert_eq!(
+            encode_msgs(&kept).unwrap(),
+            encode_msgs(&[latest, replacement]).unwrap()
+        );
     }
 
     #[test]
