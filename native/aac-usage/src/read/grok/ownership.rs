@@ -316,9 +316,6 @@ fn roots(entries: &[Entry]) -> Vec<usize> {
                 join(&mut parent, &mut ranks, index, peer);
                 active[peer] = true;
             }
-            Location::Retired { legacy_peer: None } if entry.saved.is_none() => {
-                return vec![0; entries.len()];
-            }
             _ => {}
         }
     }
@@ -358,6 +355,81 @@ fn roots(entries: &[Entry]) -> Vec<usize> {
         }
     }
     (0..parent.len()).map(|index| root(&mut parent, index)).collect()
+}
+
+fn legacy_hours_unchanged(entry: &Entry, groups: &[Group], collector: &Collector) -> bool {
+    let Location::Present { group, .. } = entry.place else {
+        return false;
+    };
+    let family = &groups[group];
+    if family.orphan || family.members.len() != 1 || entry.saved.is_some() || entry.unsound() {
+        return false;
+    }
+    let Some(prior) = collector.prior_print(KIND, &entry.key) else {
+        return false;
+    };
+    let Some(expected) = prior.grok_legacy_hours() else {
+        return false;
+    };
+    if !prior.has_newest_usage_key() || prior.read_through().is_some() || prior.unread_usage() || prior.grok_recheck() {
+        return false;
+    }
+    let Some(read) = &entry.read else { return false };
+    if read.incomplete() {
+        return false;
+    }
+    let mut hours = LegacyHours::default();
+    for turn in read.members.iter().flat_map(|member| &member.turns) {
+        if turn.at < collector.min_date_ms {
+            continue;
+        }
+        if let Some(hour) = util::hour_label(turn.at, collector.now_ms) {
+            for part in &turn.parts {
+                hours.push(
+                    &hour,
+                    &part.model,
+                    part.tokens,
+                    1,
+                    part.cost,
+                    part.stamped || part.cost > 0.0,
+                );
+            }
+        }
+    }
+    expected.eq_str(&hours.digest())
+}
+
+fn scope_opaque_retirement(
+    roots: &mut [usize],
+    entries: &[Entry],
+    groups: &[Group],
+    collector: &Collector,
+) -> HashSet<usize> {
+    let Some(offset) = entries[groups.len()..]
+        .iter()
+        .position(|entry| matches!(entry.place, Location::Retired { legacy_peer: None }) && entry.saved.is_none())
+    else {
+        return HashSet::new();
+    };
+    let retired = roots[groups.len() + offset];
+    let mut sizes = vec![0; roots.len()];
+    for &root in roots.iter() {
+        sizes[root] += 1;
+    }
+    let mut preserved = HashSet::new();
+    for (index, (root, entry)) in roots.iter_mut().zip(entries).enumerate() {
+        if sizes[*root] == 1 {
+            if !entry.dirty {
+                continue;
+            }
+            if legacy_hours_unchanged(entry, groups, collector) {
+                preserved.insert(index);
+                continue;
+            }
+        }
+        *root = retired;
+    }
+    preserved
 }
 
 fn root(parent: &mut [usize], mut index: usize) -> usize {
@@ -757,6 +829,9 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
             _ => {}
         }
     }
+    if pass.inventory_complete && blind_folders.is_empty() && loose_folders.is_empty() {
+        return false;
+    }
     let affected_groups: HashSet<_> = entries
         .iter()
         .filter_map(|entry| {
@@ -839,9 +914,16 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         }
     }
     collector.grok_uncertain_inventory = protect_unverified_topology(&mut entries, &sessions, &groups, pass);
-    let parent = roots(&entries);
+    let mut parent = roots(&entries);
+    let preserved = scope_opaque_retirement(&mut parent, &entries, &groups, collector);
     let mut units: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (entry, root) in parent.into_iter().enumerate() {
+        if preserved.contains(&entry) {
+            pass.doubt();
+            collector.reopen_file(KIND, &entries[entry].key);
+            entries[entry].read = None;
+            continue;
+        }
         units.entry(root).or_default().push(entry);
     }
     let mut snapshot = Snapshot {

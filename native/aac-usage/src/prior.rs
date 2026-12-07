@@ -954,6 +954,7 @@ pub struct PriorRare {
     pub oldest_unreadable_ms: Option<Option<i64>>,
     pub sqlite_min_date_ms: Option<i64>,
     pub grok_turns: Option<std::sync::Arc<str>>,
+    grok_legacy_hours: Option<CompactHash>,
     pub unknown: Vec<(Box<str>, Box<RawValue>)>,
 }
 
@@ -1306,6 +1307,10 @@ impl PriorPrint {
 
     pub(crate) fn grok_turns(&self) -> Option<&std::sync::Arc<str>> {
         self.rare.as_deref()?.grok_turns.as_ref()
+    }
+
+    pub(crate) fn grok_legacy_hours(&self) -> Option<&CompactHash> {
+        self.rare.as_ref()?.grok_legacy_hours.as_ref()
     }
 
     pub fn grok_recheck(&self) -> bool {
@@ -1815,6 +1820,9 @@ impl PriorPrint {
             "grokTurns" => {
                 self.rare_mut().grok_turns = v.as_str().map(std::sync::Arc::from);
             }
+            crate::read::grok::LEGACY_HOURS_PROOF => {
+                self.rare_mut().grok_legacy_hours = v.as_str().map(CompactHash::from_text);
+            }
             "readState" => {
                 if let Ok(raw) = serde_json::value::to_raw_value(v) {
                     self.rare_mut().read_state = Some(raw);
@@ -2267,6 +2275,10 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                         "grokTurns" => {
                             let turns = map.next_value::<LenientStr>()?.0;
                             print.rare_mut().grok_turns = turns.map(std::sync::Arc::from);
+                        }
+                        crate::read::grok::LEGACY_HOURS_PROOF => {
+                            let proof = map.next_value::<LenientStr>()?.0;
+                            print.rare_mut().grok_legacy_hours = proof.as_deref().map(CompactHash::from_text);
                         }
                         "readState" => {
                             let raw: Box<RawValue> = map.next_value()?;

@@ -159,7 +159,7 @@ fn listed(unlogged: [f64; 4], rates: Rates) -> f64 {
         + (read / 1_000_000.0) * rates.cache_read
 }
 
-fn known_cost(row: &ScanRow) -> bool {
+pub fn known_cost(row: &ScanRow) -> bool {
     match row.cost_basis.as_deref() {
         Some("stamped") => row.cost.is_finite() && row.cost >= 0.0,
         Some("unknown") => false,

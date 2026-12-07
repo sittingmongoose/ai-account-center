@@ -22,6 +22,7 @@ const MAX_USAGE_BYTES: u64 = 32 << 20;
 const MAX_SIDE_BYTES: u64 = 64 << 10;
 const TICKS_PER_USD: f64 = 1e10;
 const FORK_MARK: &str = "grok-fork";
+pub const LEGACY_HOURS_PROOF: &str = "grokLegacyHours";
 pub const UNALLOCATED_MODEL: &str = "aac-unallocated-cost";
 pub const MAX_PASS_FILES: usize = 20_000;
 pub const MAX_PASS_BYTES: u64 = 1 << 30;
@@ -32,6 +33,43 @@ const TOTAL_FIELDS: [&str; 5] = [
     "cacheCreationTokens",
     "reasoningTokens",
 ];
+
+#[derive(Default)]
+pub struct LegacyHours(BTreeMap<(String, String, bool), [u64; 6]>);
+
+impl LegacyHours {
+    pub fn push(&mut self, hour: &str, model: &str, tokens: [u64; 4], events: u64, cost: f64, known: bool) {
+        let cost = if known {
+            (cost * TICKS_PER_USD).round() as u64
+        } else {
+            0
+        };
+        if tokens == [0; 4] && cost == 0 {
+            return;
+        }
+        let [input, output, creation, read] = tokens;
+        let total = self.0.entry((hour.into(), model.into(), known)).or_default();
+        for (total, value) in total.iter_mut().zip([input, output, creation, read, events, cost]) {
+            *total = total.saturating_add(value);
+        }
+    }
+
+    pub fn digest(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"aac-grok-legacy-hours-v1");
+        for ((hour, model, known), totals) in &self.0 {
+            for text in [hour, model] {
+                hash.update((text.len() as u64).to_le_bytes());
+                hash.update(text);
+            }
+            hash.update([u8::from(*known)]);
+            for total in totals {
+                hash.update(total.to_le_bytes());
+            }
+        }
+        CompactHash::Sha256(hash.finalize().into()).to_hex_string()
+    }
+}
 
 struct Session {
     usage: PathBuf,
@@ -1478,41 +1516,51 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let at = now() - 3_600_000;
         let mut legacy = Map::new();
-        let mut prior = |path: &Path| {
+        let mut prior = |path: &Path, hours: Option<LegacyHours>| {
             let mut print = util::fingerprint(path).expect("older scanner fingerprint");
             print.usage_clock = true;
             print.newest_usage_ms = Some(at);
-            legacy.insert(fixture_key(path), print.to_json());
+            let mut value = print.to_json();
+            if let Some(hours) = hours {
+                value[LEGACY_HOURS_PROOF] = json!(hours.digest());
+            }
+            legacy.insert(fixture_key(path), value);
         };
         let removed = session(home.path(), "a-removed-legacy", &[("retired", at, 100)]);
-        prior(&removed);
+        prior(&removed, None);
         let removed_key = fixture_key(&removed);
         let active = session(home.path(), "z-active", &[("existing", at, 10)]);
-        prior(&active);
+        prior(&active, None);
         let active_key = fixture_key(&active);
         let times: Vec<_> = (0..120)
-            .map(|hour| util::iso_from_ms(at - hour * 3_600_000))
+            .map(|hour| {
+                let end = at - hour * 3_600_000;
+                (util::iso_from_ms(end), util::hour_label(end, at).unwrap())
+            })
             .collect();
-        let suffix = "x".repeat(168);
+        let suffix = "x".repeat(136);
         for file in 0..files {
             let name = format!("independent-{file:04}");
             let dir = home.path().join(".grok/agent-host/sessions").join(&name);
             std::fs::create_dir_all(&dir).unwrap();
             let usage = dir.join("usage.json");
             let mut sink = std::io::BufWriter::new(std::fs::File::create(&usage).unwrap());
+            let mut hours = LegacyHours::default();
             write!(sink, r#"{{"sessionId":"{name}","turns":["#).unwrap();
             for turn in 0..turns {
                 let comma = if turn == 0 { "" } else { "," };
-                let end = &times[turn % times.len()];
+                let (end, hour) = &times[turn % times.len()];
+                let model = format!("grok-build-{file:04}-{turn:04}-{suffix}");
+                hours.push(hour, &model, [66, 20, 17, 17], 1, 12_345.0 / TICKS_PER_USD, true);
                 write!(
                     sink,
-                    r#"{comma}{{"turnId":"{file}-{turn}","endedAt":"{end}","primaryModelId":"grok-build-{file:04}-{turn:04}-{suffix}","inputTokens":1,"totalTokens":1}}"#
+                    r#"{comma}{{"turnId":"{file}-{turn}","endedAt":"{end}","primaryModelId":"{model}","inputTokens":100,"outputTokens":20,"cachedReadTokens":17,"cacheCreationTokens":17,"totalTokens":120,"costUsdTicks":12345}}"#
                 ).unwrap();
             }
             write!(sink, "]}}").unwrap();
             sink.flush().unwrap();
             drop(sink);
-            prior(&usage);
+            prior(&usage, Some(hours));
         }
         std::fs::remove_dir_all(removed.parent().unwrap()).unwrap();
         session(home.path(), "z-active", &[("existing", at, 10), ("appended", at, 17)]);
@@ -1545,6 +1593,10 @@ mod tests {
                 full.len()
             );
         }
+        assert!(
+            reply.len() <= 2_300,
+            "the retirement picked up unrelated legacy file rows"
+        );
     }
 
     #[test]

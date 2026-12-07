@@ -781,6 +781,47 @@ impl PartPrints {
     }
 }
 
+fn needs_legacy_hours(print: &Print) -> bool {
+    let fields = print.fields();
+    scan_print::text(fields.grok_turns).is_none()
+        && fields.newest_usage_ms.is_some()
+        && scan_print::text(fields.read_through).is_none()
+        && !scan_print::is_true(fields.unread_usage)
+}
+
+fn prove_legacy_hours(prints: &mut Prints, rows: &[ScanRow]) -> Result<()> {
+    use aac_usage::read::grok::{LEGACY_HOURS_PROOF, LegacyHours};
+
+    let mut summaries: HashMap<_, _> = prints
+        .iter()
+        .filter(|(_, print)| needs_legacy_hours(print))
+        .map(|(file, _)| (Arc::clone(file), LegacyHours::default()))
+        .collect();
+    for row in rows {
+        if let Some(summary) = summaries.get_mut(&row.file)
+            && let Some(hour) = row.hour.as_deref()
+        {
+            summary.push(
+                hour,
+                &row.model,
+                row.tokens,
+                row.events,
+                row.cost,
+                aac_store::collect::known_cost(row),
+            );
+        }
+    }
+    for (file, proof) in summaries {
+        if let Some(print) = prints.get_mut(&file) {
+            *print = print.with(
+                LEGACY_HOURS_PROOF,
+                &serde_json::value::to_raw_value(&proof.digest())?,
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn clear_codex_tail_bytes(store: &Engine) -> Result<Vec<String>> {
     let mut legacy: HashMap<String, (String, String)> = HashMap::new();
     analytics_cache::rewrite_prefixed(
@@ -903,7 +944,17 @@ impl Checkpoint {
             analytics_cache::read_each(store, &keys, |key, bytes| {
                 Self::note(seen, key, bytes)?;
                 found += 1;
-                prints.extend(PartPrints::read(kind, bytes)?.0);
+                let mut part = PartPrints::read(kind, bytes)?;
+                if kind == COST_BASIS_KIND && part.values().any(needs_legacy_hours) {
+                    #[derive(Deserialize)]
+                    struct Rows {
+                        rows: Vec<ScanRow>,
+                    }
+                    if let Ok(rows) = serde_json::from_slice::<Rows>(bytes) {
+                        prove_legacy_hours(&mut part, &rows.rows)?;
+                    }
+                }
+                prints.extend(part.0);
                 Ok(())
             })
         });
@@ -940,10 +991,26 @@ impl Checkpoint {
             }
         }
         if let Some(whole) = &self.whole {
+            self.held = if whole
+                .fingerprints
+                .get(COST_BASIS_KIND)
+                .is_some_and(|prints| prints.values().any(needs_legacy_hours))
+            {
+                let mut fingerprints = whole.fingerprints.clone();
+                if let Some(prints) = fingerprints.get_mut(COST_BASIS_KIND) {
+                    prove_legacy_hours(prints, &whole.rows)?;
+                }
+                Some(fingerprints)
+            } else {
+                None
+            };
             let whole = paused.is_empty()
                 && json_len(&Frame {
                     args: &args,
-                    prints: PrintsArg::All(&whole.fingerprints, &settings),
+                    prints: PrintsArg::All(
+                        self.held.as_ref().unwrap_or(&whole.fingerprints),
+                        &settings,
+                    ),
                 }) <= REQUEST_BYTES;
             return Ok(Requests::assemble(
                 args, settings, settled, kinds, whole, paused,
@@ -982,7 +1049,7 @@ impl Checkpoint {
         batch: &[String],
     ) -> Result<Option<ScanArgs>> {
         if let Some(whole) = &self.whole {
-            return Ok(requests.args(batch, &whole.fingerprints));
+            return Ok(requests.args(batch, self.held.as_ref().unwrap_or(&whole.fingerprints)));
         }
         if requests.whole {
             let held = self.held.take().unwrap_or_default();
