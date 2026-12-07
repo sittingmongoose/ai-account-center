@@ -1,7 +1,7 @@
 use super::{
     AGENT_REPLY_CAP, GROK_FORK, GROK_GRANDCHILD, GROK_OTHER, GROK_PARENT, GROK_TAIL_ROOT,
     grok_input, grok_parts, grok_pass_with, grok_session, grok_settle, grok_source,
-    grok_stamped_hours, grok_store, grok_turn,
+    grok_stamped_hours, grok_store, grok_turn, land_calls,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -162,7 +162,7 @@ fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
                     "rows":[],"srows":[],"grokAtomic":packed
                 }))
                 .unwrap();
-                super::super::land_calls(
+                land_calls(
                     &store,
                     home.path(),
                     "ubuntu",
