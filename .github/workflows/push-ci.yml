@@ -73,7 +73,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            web-dashboard/leptos/target
           key: ${{ runner.os }}-rust-build-v1-${{ hashFiles('Cargo.lock', 'web-dashboard/leptos/Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-rust-build-v1-${{ hashFiles('Cargo.lock', 'web-dashboard/leptos/Cargo.lock', 'rust-toolchain.toml') }}-
@@ -107,7 +106,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            web-dashboard/leptos/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Upload dist artifact
