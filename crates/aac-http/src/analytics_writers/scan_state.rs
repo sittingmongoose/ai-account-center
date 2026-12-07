@@ -224,6 +224,63 @@ pub(super) struct StagedMessage {
     pub claude_mirror: Option<String>,
 }
 
+#[derive(Serialize)]
+struct StagedMessageRef<'m> {
+    #[serde(flatten)]
+    message: &'m Message,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "_claudeMirror")]
+    claude_mirror: Option<&'m str>,
+}
+
+struct OrderedMessages<'m>(Vec<(Option<u64>, usize, StagedMessageRef<'m>)>);
+
+impl<'m> OrderedMessages<'m> {
+    fn merge(pending: &'m [StagedMessage], incoming: &'m [StagedMessage]) -> Self {
+        let mut order: Vec<_> = pending
+            .iter()
+            .chain(incoming)
+            .enumerate()
+            .map(|(index, entry)| {
+                let hour = aac_store::contract::parse_iso(&entry.message.at)
+                    .map(|at| at / aac_store::contract::HOUR_MS);
+                (
+                    hour,
+                    index,
+                    StagedMessageRef {
+                        message: &entry.message,
+                        claude_mirror: entry.claude_mirror.as_deref(),
+                    },
+                )
+            })
+            .collect();
+        order.sort_unstable_by(|a, b| {
+            (a.0, &a.2.message.key, a.1).cmp(&(b.0, &b.2.message.key, b.1))
+        });
+        order.dedup_by(|new, old| {
+            if (new.0, &new.2.message.key) != (old.0, &old.2.message.key) {
+                return false;
+            }
+            let keep_primary = old.2.claude_mirror.is_none();
+            std::mem::swap(new, old);
+            if keep_primary {
+                old.2.claude_mirror = None;
+            }
+            true
+        });
+        Self(order)
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Serialize for OrderedMessages<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|(_, _, entry)| entry))
+    }
+}
+
 pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
     let mut messages = Vec::new();
     analytics_cache::read_each(store, &[messages_key(host, tool)], |_, bytes| {
@@ -1532,16 +1589,7 @@ impl Change<'_, '_, '_> {
     /// back-pressure. Never drops an unacked message: when the outbox is full or paused above
     /// `MESSAGES_LOW_WATER`, refuses to stage more and marks the active plan to keep old message
     /// cursors so hours still commit while messages retry after the outbox drains.
-    #[cfg(test)]
     pub fn stage_tool_messages(&mut self, tool: &str, incoming: &[StagedMessage]) -> Result<bool> {
-        self.stage_owned_tool_messages(tool, incoming.to_vec())
-    }
-
-    pub fn stage_owned_tool_messages(
-        &mut self,
-        tool: &str,
-        incoming: Vec<StagedMessage>,
-    ) -> Result<bool> {
         let key = messages_key(self.host, tool);
         let paused_key = messages_paused_key(self.host, tool);
         let pending: Vec<StagedMessage> = self
@@ -1595,30 +1643,17 @@ impl Change<'_, '_, '_> {
         if incoming.is_empty() {
             return Ok(true);
         }
-        let pending_len = pending.len();
-        let incoming_len = incoming.len();
-        let mut merged: BTreeMap<(Option<u64>, String), StagedMessage> = BTreeMap::new();
-        for mut entry in pending.into_iter().chain(incoming) {
-            let hour = aac_store::contract::parse_iso(&entry.message.at)
-                .map(|at| at / aac_store::contract::HOUR_MS);
-            let id = (hour, entry.message.key.clone());
-            if let Some(prev) = merged.get(&id)
-                && prev.claude_mirror.is_none()
-            {
-                entry.claude_mirror = None;
-            }
-            merged.insert(id, entry);
-        }
-        if merged.len() > MAX_MESSAGES {
+        let messages = OrderedMessages::merge(&pending, incoming);
+        if messages.len() > MAX_MESSAGES {
             self.txn.insert(&paused_key, b"1")?;
             self.written.keys += 1;
             self.written.bytes += 1;
             tracing::warn!(
                 host = self.host,
                 tool,
-                pending = pending_len,
-                incoming = incoming_len,
-                merged = merged.len(),
+                pending = pending.len(),
+                incoming = incoming.len(),
+                merged = messages.len(),
                 cap = MAX_MESSAGES,
                 "Analytics message outbox would exceed cap; applying back-pressure and keeping old message cursors"
             );
@@ -1627,7 +1662,6 @@ impl Change<'_, '_, '_> {
             }
             return Ok(false);
         }
-        let messages: Vec<_> = merged.into_values().collect();
         let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
             let (size, _) = measure_json(&messages, false)?;
             self.txn.insert_json(&key, size, &messages)?;

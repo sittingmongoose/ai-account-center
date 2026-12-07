@@ -1077,7 +1077,9 @@ fn stage_tool_messages(
     pricing: &dyn Pricing,
     claude_identities: Option<&scan_print::Identities>,
 ) -> Vec<scan_state::StagedMessage> {
-    use aac_store::contract::{MAX_MESSAGES, Message, REPORT_SCHEMA, Report};
+    use aac_store::contract::{Message, REPORT_SCHEMA, Report};
+
+    const STAGE_MESSAGE_BATCH: usize = 4_096;
 
     if msgs.is_empty() {
         return Vec::new();
@@ -1116,11 +1118,8 @@ fn stage_tool_messages(
         ..Default::default()
     };
     for (mirror, refs) in groups {
-        let (list, future) = collect::typed_report_messages(&refs, now, pricing);
-        future_total = future_total.saturating_add(future);
         let mirror_tag = mirror.map(str::to_owned);
-        let mut messages = list.into_iter();
-        while let Some(chunk) = message_batch(&mut messages, MAX_MESSAGES) {
+        let mut stage = |chunk| {
             let batch = make_report(chunk);
             if batch.check_at(now_u64).is_ok() {
                 staged.extend(batch.messages.into_iter().map(|message| {
@@ -1129,7 +1128,7 @@ fn stage_tool_messages(
                         claude_mirror: mirror_tag.clone(),
                     }
                 }));
-                continue;
+                return;
             }
             for message in batch.messages {
                 let single = make_report(vec![message]);
@@ -1144,7 +1143,21 @@ fn stage_tool_messages(
                     skipped += 1;
                 }
             }
+        };
+        let mut chunk = Vec::with_capacity(STAGE_MESSAGE_BATCH.min(refs.len()));
+        let future = collect::each_report_message(&refs, now, pricing, |message| {
+            chunk.push(message);
+            if chunk.len() == STAGE_MESSAGE_BATCH {
+                stage(std::mem::replace(
+                    &mut chunk,
+                    Vec::with_capacity(STAGE_MESSAGE_BATCH),
+                ));
+            }
+        });
+        if !chunk.is_empty() {
+            stage(chunk);
         }
+        future_total = future_total.saturating_add(future);
     }
     if future_total > 0 {
         let existing = source["counts"]["futureDated"].as_u64().unwrap_or(0);
@@ -1313,7 +1326,8 @@ fn apply_calls<'h>(
                                 claude_identities.as_ref(),
                             );
                             drop(msgs);
-                            change.stage_owned_tool_messages(kind, tool_staged)?;
+                            change.stage_tool_messages(kind, &tool_staged)?;
+                            drop(tool_staged);
                             if hours_only_retry {
                                 change.defer_retry_messages();
                             }

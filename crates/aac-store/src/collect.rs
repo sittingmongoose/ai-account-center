@@ -512,8 +512,9 @@ pub fn cells_of_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &
 }
 
 pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
-    assemble_messages(msgs, now, pricing, |message| {
-        json!({
+    let mut messages = Vec::new();
+    let future = each_report_message(msgs, now, pricing, |message| {
+        messages.push(json!({
             "at": message.at,
             "key": message.key,
             "sessionKey": message.session_key,
@@ -526,27 +527,19 @@ pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -
             "loggedCostUsd": message.logged_cost_usd,
             "costUsd": message.cost_usd,
             "fallbackCostUsd": message.fallback_cost_usd,
-        })
-    })
+        }));
+    });
+    (messages, future)
 }
 
-pub fn typed_report_messages(
+pub fn each_report_message(
     msgs: &[&ScanMessage],
     now: i64,
     pricing: &dyn Pricing,
-) -> (Vec<crate::contract::Message>, u64) {
-    assemble_messages(msgs, now, pricing, std::convert::identity)
-}
-
-fn assemble_messages<T>(
-    msgs: &[&ScanMessage],
-    now: i64,
-    pricing: &dyn Pricing,
-    mut output: impl FnMut(crate::contract::Message) -> T,
-) -> (Vec<T>, u64) {
+    mut output: impl FnMut(crate::contract::Message),
+) -> u64 {
     let limit = now + FUTURE_SLACK_MS;
     let mut resolved: HashMap<(String, String), PricingResolution> = HashMap::new();
-    let mut out = Vec::new();
     let mut future = 0u64;
     for msg in msgs {
         let Some(at) = msg.at else { continue };
@@ -595,7 +588,7 @@ fn assemble_messages<T>(
             continue;
         }
         let [input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens] = tokens;
-        out.push(output(crate::contract::Message {
+        output(crate::contract::Message {
             at: iso(at),
             key: msg.key.to_string(),
             session_key: msg.session.as_deref().filter(|key| is_hex16(key)).map(str::to_owned),
@@ -609,9 +602,9 @@ fn assemble_messages<T>(
             cost_usd: Some(cost_usd),
             fallback_cost_usd: Some(fallback_usd),
             ..Default::default()
-        }));
+        });
     }
-    (out, future)
+    future
 }
 
 fn entry_message_tokens(msg: &ScanMessage) -> [u64; 4] {

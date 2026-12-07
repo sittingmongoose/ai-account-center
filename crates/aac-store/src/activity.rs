@@ -1650,28 +1650,32 @@ fn prepare_messages(
 ) -> BTreeMap<u32, Vec<MsgEv>> {
     let mut msgs: BTreeMap<u32, Vec<MsgEv>> = BTreeMap::new();
     for (index, at) in selected {
-        let m = &checked.report.messages[index];
-        let ev = MsgEv {
-            at,
-            k: m.key.clone(),
-            s: m.session_key.clone(),
-            th: m.thread.clone(),
-            r: m.route.clone(),
-            m: m.model_raw.clone(),
-            e: m.effort.clone(),
-            a: m.account_key.clone(),
-            i: m.input_tokens,
-            o: m.output_tokens,
-            cw: m.cache_creation_tokens,
-            cr: m.cache_read_tokens,
-            rs: m.reasoning_output_tokens,
-            ln: nano_opt(m.logged_cost_usd),
-            cn: nano_opt(m.cost_usd),
-            fb: nano_opt(m.fallback_cost_usd),
-        };
-        msgs.entry((at / HOUR_MS) as u32).or_default().push(ev);
+        msgs.entry((at / HOUR_MS) as u32)
+            .or_default()
+            .push(message_event(&checked.report.messages[index], at));
     }
     msgs
+}
+
+fn message_event(message: &contract::Message, at: u64) -> MsgEv {
+    MsgEv {
+        at,
+        k: message.key.clone(),
+        s: message.session_key.clone(),
+        th: message.thread.clone(),
+        r: message.route.clone(),
+        m: message.model_raw.clone(),
+        e: message.effort.clone(),
+        a: message.account_key.clone(),
+        i: message.input_tokens,
+        o: message.output_tokens,
+        cw: message.cache_creation_tokens,
+        cr: message.cache_read_tokens,
+        rs: message.reasoning_output_tokens,
+        ln: nano_opt(message.logged_cost_usd),
+        cn: nano_opt(message.cost_usd),
+        fb: nano_opt(message.fallback_cost_usd),
+    }
 }
 
 fn sess_ev(s: &contract::Session, computer: &str, (f, l): (u64, u64)) -> SessEv {
@@ -2037,20 +2041,69 @@ fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgE
             },
             clear: clear.by_ref().take(MSGS_PER_EVENT).collect(),
         };
-        let mut event = Event::new(
-            "activity.messages",
-            now_ms(),
-            msgpack::from_json(&serde_json::to_value(&ev)?)?,
-        );
-        event.source_at_ms = ev.put.iter().map(|x| x.at).min();
-        if t == "grok" {
-            batch.push_compact(event)?;
-        } else {
-            batch.push(event)?;
-        }
+        push_message_event(batch, ev)?;
         events += 1;
     }
     Ok(events)
+}
+
+fn push_message_event(batch: &mut engine::Batch<'_>, message_batch: MsgsEv) -> Result<()> {
+    let mut event = Event::new(
+        "activity.messages",
+        now_ms(),
+        msgpack::from_json(&serde_json::to_value(&message_batch)?)?,
+    );
+    event.source_at_ms = message_batch.put.iter().map(|x| x.at).min();
+    if message_batch.t == "grok" {
+        batch.push_compact(event)?;
+    } else {
+        batch.push(event)?;
+    }
+    Ok(())
+}
+
+fn push_scanner_messages(
+    batch: &mut engine::Batch<'_>,
+    report: &Report,
+    (computer, tool): (u32, u32),
+    selected: &BTreeMap<&str, (usize, u64)>,
+) -> Result<()> {
+    let mut hours = BTreeMap::<u32, Vec<(usize, u64)>>::new();
+    for &(index, at) in selected.values() {
+        hours.entry((at / HOUR_MS) as u32).or_default().push((index, at));
+    }
+    let mut put = Vec::with_capacity(MSGS_PER_EVENT.min(selected.len()));
+    let flush = |batch: &mut engine::Batch<'_>, put| {
+        push_message_event(
+            batch,
+            MsgsEv {
+                c: report.computer.clone(),
+                t: report.tool.clone(),
+                put,
+                clear: Vec::new(),
+            },
+        )
+    };
+    for (hour, list) in hours {
+        let stored: BTreeMap<[u8; 8], MsgRec> = load_msgs(batch.txn, hour / 24, computer, tool, (hour % 24) as u8)?
+            .into_iter()
+            .map(|m| (m.key, m))
+            .collect();
+        for (index, at) in list {
+            let event = message_event(&report.messages[index], at);
+            let incoming = msg_from_ev(batch.txn, &event)?;
+            if stored.get(&incoming.key) != Some(&incoming) {
+                put.push(event);
+                if put.len() == MSGS_PER_EVENT {
+                    flush(batch, std::mem::replace(&mut put, Vec::with_capacity(MSGS_PER_EVENT)))?;
+                }
+            }
+        }
+    }
+    if !put.is_empty() {
+        flush(batch, put)?;
+    }
+    Ok(())
 }
 
 fn ingest_prepared_messages(engine: &Engine, prepared: &[(usize, Prepared<'_>)]) -> Result<(usize, usize)> {
@@ -2099,9 +2152,7 @@ pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<u
             }
         }
         let selected = select_messages(&checked, |h| days[&(h / 24)] & (1 << (h % 24)) != 0);
-        let msgs = prepare_messages(&checked, selected.values().copied());
-        let puts = decide_messages(batch.txn, report, &msgs)?;
-        push_messages(batch, &report.computer, &report.tool, puts, Vec::new())?;
+        push_scanner_messages(batch, report, (c, t), &selected)?;
         Ok(checked
             .message_ats
             .iter()
