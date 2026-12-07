@@ -414,6 +414,7 @@ enum Health {
     Readable,
     Truncated,
     PartlyParsed,
+    MissingEnd,
     InvalidMark,
     #[cfg(unix)]
     DeniedFolder,
@@ -451,6 +452,8 @@ impl Log {
             .collect();
         if self.health == Health::PartlyParsed {
             turns[0]["modelUsage"]["grok-4.6"]["inputTokens"] = json!("bad counter");
+        } else if self.health == Health::MissingEnd {
+            turns[0] = json!({"turnId": "incomplete-turn"});
         }
         let dir = grok_session(home, SLOTS[slot], turns);
         let mark = dir.join("grok-fork");
@@ -683,17 +686,86 @@ impl Sequence<'_> {
         });
     }
 
+    fn change_damaged_topology(&mut self, history: &mut History, variant: u64) {
+        self.settle(
+            history,
+            "verify the live family before changing its topology",
+        );
+        let original = history.files.clone();
+        if variant == 3 {
+            self.change(
+                history,
+                "attach a readable grandchild to the live fork",
+                |h| {
+                    h.files[2].as_mut().expect("grandchild").parent = Some(GROK_FORK);
+                },
+            );
+            self.settle(history, "verify the multi-level live family");
+        }
+        let saved = history.total();
+        let changed = self.change(
+            history,
+            "change the marker on a partly unreadable live family",
+            |h| {
+                let fork = h.files[1].as_mut().expect("live fork");
+                match variant {
+                    0 => {
+                        fork.parent = None;
+                        fork.health = Health::MissingEnd;
+                    }
+                    1 => {
+                        fork.parent = Some("corrupted-parent-prefix");
+                        fork.health = Health::Truncated;
+                    }
+                    2 => {
+                        fork.parent = Some(SLOTS[5]);
+                        fork.health = Health::PartlyParsed;
+                    }
+                    _ => {
+                        fork.parent = None;
+                        fork.health = Health::Truncated;
+                        h.files[2].as_mut().expect("grandchild").health = Health::Truncated;
+                    }
+                }
+            },
+        );
+        assert_eq!(
+            changed.recorded(),
+            (saved, saved),
+            "seed {}, variant {variant}, cap {:?}: {changed:?}",
+            self.seed,
+            self.cap
+        );
+        self.change(
+            history,
+            "restore the verified family's files and markers",
+            |h| h.files = original,
+        );
+    }
+
     fn cut_deadline(&mut self, history: &mut History, first: u8) {
         use aac_usage::read::grok::with_scan_fixture;
 
-        self.settle(history, "verify rows before cutting the scan");
+        self.settle(history, "verify rows before cutting a legacy upgrade");
+        let donor = aac_usage::util::realpath(
+            &self
+                .home
+                .join(".grok/agent-host/sessions")
+                .join(SLOTS[5])
+                .join("usage.json"),
+        );
+        let donor = aac_usage::util::filekey("grok", &donor);
+        assert_eq!(
+            legacy_grok_prints_matching(self.home, |key| key == donor),
+            1
+        );
         let limited = with_scan_fixture(Some(1), None, || {
             self.change(
                 history,
-                "publish two sessions under a one-file deadline",
+                "publish a new copy and a standalone session under a one-file upgrade deadline",
                 |h| {
                     h.files[6] = Some(Log::readable(vec![first], None));
-                    h.files[7] = Some(Log::readable(vec![first + 1], None));
+                    h.files[7] = Some(Log::readable(vec![6, first + 1], Some("g-upgrade-orphan")));
                 },
             )
         });
@@ -774,6 +846,7 @@ enum Event {
     Repair,
     DeleteCompetitor,
     InvalidMark,
+    DamagedTopology,
     DeadlineCut,
     MessagePages,
     SameTickRewrite,
@@ -799,7 +872,7 @@ impl Round {
             Append => history.files[self.extra]
                 .as_ref()
                 .is_some_and(|log| log.health == Health::Readable),
-            Rewrite | InvalidMark => donor && history.all_readable(),
+            Rewrite | InvalidMark | DamagedTopology => donor && history.all_readable(),
             DeadlineCut | MessagePages | SameTickRewrite => history.all_readable(),
             #[cfg(unix)]
             DeniedFolder => donor && history.all_readable(),
@@ -903,6 +976,8 @@ impl Round {
                     "blank mark and truncate a live fork",
                 );
             }
+            Event::DamagedTopology => sequence
+                .change_damaged_topology(history, (sequence.seed + u64::from(self.round)) % 4),
             Event::DeadlineCut => sequence.cut_deadline(history, 24 + self.round * 2),
             Event::MessagePages => sequence.page_messages(history, 28 + self.round * 12),
             Event::SameTickRewrite => sequence.rewrite_in_one_tick(history, 20 + self.round * 2),
@@ -935,6 +1010,7 @@ impl Round {
             Repair,
             DeleteCompetitor,
             InvalidMark,
+            DamagedTopology,
             #[cfg(unix)]
             DeniedFolder,
             DeadlineCut,
@@ -1310,13 +1386,18 @@ fn review_neon_m1_shared_turn_groups_can_drain_messages_without_replacing_hours(
 }
 
 fn legacy_grok_prints(home: &Path) -> usize {
+    legacy_grok_prints_matching(home, |_| true)
+}
+
+fn legacy_grok_prints_matching(home: &Path, keep: impl Fn(&str) -> bool) -> usize {
     let engine = grok_store(home);
     let mut removed = 0;
     for (key, mut part) in grok_parts(&engine) {
-        for print in part["fingerprints"]
+        for (_, print) in part["fingerprints"]
             .as_object_mut()
             .expect("fingerprints")
-            .values_mut()
+            .iter_mut()
+            .filter(|(key, _)| keep(key))
         {
             removed += usize::from(
                 print
