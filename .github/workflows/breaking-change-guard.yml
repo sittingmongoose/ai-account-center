@@ -9,17 +9,25 @@ name: Breaking Change Guard – Docker Compose Contract
 #   services.ccs.container_name (if set)
 #   services keys (Docker DNS uses the service key; "ccs:" remains a migration identity)
 #
-# If any of these fields change in a PR, the workflow fails unless at least
-# one commit in the PR includes a breaking-change marker (feat!: or fix!:).
+# If any of these fields change in a PR, or in a push to main, the workflow fails unless at
+# least one commit in the PR (or the push) includes a breaking-change marker (feat!: or fix!:).
 # This enforces a deliberate, visible decision to change the contract.
 
 on:
   pull_request:
     paths:
       - "docker/compose.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "docker/compose.yaml"
 
 permissions:
   contents: read
+
+concurrency:
+  group: breaking-change-guard-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   guard:
@@ -34,28 +42,34 @@ jobs:
     # install, or arbitrary scripts from the PR branch. There is no untrusted code execution,
     # so running on a GitHub-hosted runner is safe and required for universal coverage.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout PR branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Fetch base branch
-        run: git fetch origin ${{ github.base_ref }} --depth=50
-
       - name: Check for contract-breaking changes
         id: contract
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
 
-          BASE="origin/${{ github.base_ref }}"
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            BASE="origin/${BASE_REF}"
+          else
+            BASE="${PUSH_BEFORE}"
+          fi
 
           # Guard: if docker/compose.yaml does not exist in the base branch, this
           # is a new file — no contract existed before, so no regression is possible.
           if ! git cat-file -e "${BASE}:docker/compose.yaml" 2>/dev/null; then
-            echo "[i] docker/compose.yaml is new in this PR (not present on ${BASE}) — skipping contract check"
+            echo "[i] docker/compose.yaml is new (not present on ${BASE}) — skipping contract check"
             echo "breaking=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -247,14 +261,22 @@ jobs:
 
       - name: Require breaking-change commit marker if contract changed
         if: steps.contract.outputs.breaking == '1'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
 
-          BASE="origin/${{ github.base_ref }}"
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            BASE="origin/${BASE_REF}"
+          else
+            BASE="${PUSH_BEFORE}"
+          fi
 
-          # Check all commit messages in the PR for feat! or fix! marker
+          # Check the commit messages the PR or the push adds for a feat! or fix! marker
           HAS_BREAKING_MARKER=$(
-            git log "${BASE}"...HEAD --format="%s" \
+            git log "${BASE}..HEAD" --format="%s" \
             | grep -cE "^(feat|fix)(\([^)]+\))?!:" || true
           )
 

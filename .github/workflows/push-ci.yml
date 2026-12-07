@@ -2,87 +2,60 @@ name: Push CI
 
 on:
   push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: push-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   validate:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
-    env:
-      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
-    strategy:
-      fail-fast: false
-      matrix:
-        check:
-          - { name: personal-details, cmd: 'cargo run --locked -p aac-xtask -- check personal' }
-          - { name: test-inventory, cmd: 'cargo run --locked -p aac-xtask -- check inventory' }
-    name: ${{ matrix.check.name }}
-
+    timeout-minutes: 20
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          bun-version: '1.4.4'
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-
-      - name: Restore bun package cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.BUN_INSTALL_CACHE_DIR }}
-          key: ${{ runner.os }}-bun-cache-v3-${{ hashFiles('bun.lock', 'web-dashboard/Cargo.lock') }}
+          persist-credentials: false
 
       - name: Setup pinned Rust toolchain
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
         with:
           toolchain: '1.99.1'
 
-      - name: Ensure dependencies
-        run: bun install --frozen-lockfile
+      - name: Check personal details
+        run: cargo run --locked -p aac-xtask -- check personal
 
-      - name: Run ${{ matrix.check.name }}
-        run: ${{ matrix.check.cmd }}
+      - name: Check the test inventory
+        if: ${{ !cancelled() }}
+        run: cargo run --locked -p aac-xtask -- check inventory
 
   build:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     name: build
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
+      CARGO_INCREMENTAL: '0'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          bun-version: '1.4.4'
+          persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-
-      - name: Restore bun package cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.BUN_INSTALL_CACHE_DIR }}
-          key: ${{ runner.os }}-bun-cache-v3-${{ hashFiles('bun.lock', 'web-dashboard/Cargo.lock') }}
-
-      - name: Ensure dependencies
-        run: bun install --frozen-lockfile
+      - name: Setup JavaScript tooling
+        uses: ./.github/actions/setup-js
 
       - name: Setup pinned Rust browser toolchain
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
@@ -91,8 +64,33 @@ jobs:
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
 
-      - name: Setup pinned wasm-pack
-        run: cargo install wasm-pack --version 0.15.1 --locked
+      - name: Restore Rust build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            web-dashboard/leptos/target
+          key: ${{ runner.os }}-rust-build-v1-${{ hashFiles('Cargo.lock', 'web-dashboard/leptos/Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-build-v1-${{ hashFiles('Cargo.lock', 'web-dashboard/leptos/Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-build-v1-
+
+      - name: Install pinned wasm-pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive='wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz'
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/$archive"
+          echo "410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2  $RUNNER_TEMP/$archive" | sha256sum --check
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$HOME/.local/bin" "wasm-pack-v0.15.1-x86_64-unknown-linux-musl/wasm-pack"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/wasm-pack" --version
 
       - name: Build
         run: bun run build:all
@@ -100,21 +98,20 @@ jobs:
       - name: Validate and stage a copied dashboard build
         run: bash scripts/test-copied-dist.sh
 
-      # The history store's Rust crate keeps its own toolchain and target folder
-      # (crates/aac-store), so its check keeps its own cache. The readers' crate is tested by
-      # the workspace's rust-tests job; the dashboard links both, so no dist artifact is needed.
-      - name: Restore history store crate cache
-        uses: actions/cache@v6
+      - name: Save Rust build cache
+        if: ${{ always() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            crates/aac-store/target
-          key: ${{ runner.os }}-store-cargo-v3-${{ hashFiles('Cargo.lock', 'crates/aac-store/rust-toolchain.toml') }}
+            target
+            web-dashboard/leptos/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Upload dist artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist
           path: dist/
@@ -122,51 +119,51 @@ jobs:
           if-no-files-found: error
 
   test:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     name: test
     needs: [build]
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
+      AAC_XTASK_BINARY: ${{ github.workspace }}/target/debug/aac-xtask
       FAST_TEST_BUDGET_SECONDS: '90'
-      # Over the budget warns; over the ceiling fails. A bucket 2x over budget means an
-      # undeclared slow test is inside it, and a warning alone kept that green (U-3).
       FAST_TEST_CEILING_SECONDS: '180'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          bun-version: '1.4.4'
+          persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - name: Setup JavaScript tooling
+        uses: ./.github/actions/setup-js
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
         with:
-          node-version: '26'
+          toolchain: '1.99.1'
 
-      - name: Restore bun package cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.BUN_INSTALL_CACHE_DIR }}
-          key: ${{ runner.os }}-bun-cache-v3-${{ hashFiles('bun.lock', 'web-dashboard/Cargo.lock') }}
-
-      - name: Ensure dependencies
-        run: bun install --frozen-lockfile
+      - name: Build the test runner outside the timer
+        run: cargo build --locked -p aac-xtask
 
       - name: Download dist artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dist
           path: dist/
 
-      # upload/download-artifact drop the executable bit, so the native launcher the tests spawn
-      # fails with EACCES (every Push CI run since the Rust cut). Restore it on the shipped binaries.
       - name: Restore executable bits on native binaries
+        shell: bash
         run: |
-          find dist/native dist/agent -type f ! -name '*.json' ! -name '*.md' ! -name '*.txt' -exec chmod +x {} + 2>/dev/null || true
-          ls -l dist/native | head -20
+          set -euo pipefail
+          for directory in dist/native dist/agent; do
+            test -d "$directory" || { echo "::error::$directory is missing from the dist artifact"; exit 1; }
+          done
+          find dist/native dist/agent -type f ! -name '*.json' ! -name '*.md' ! -name '*.txt' -exec chmod +x {} +
+          test -n "$(find dist/native dist/agent -type f -perm -u+x -print -quit)" || { echo "::error::no native binary found in the dist artifact"; exit 1; }
+          ls -l dist/native
 
       - name: Test fast bucket with perf budget
         shell: bash
@@ -201,7 +198,6 @@ jobs:
             echo "- Result: ${result}."
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # Keep the measured seconds: one annotation per run has no history to compare against.
           printf '{"elapsedSeconds":%s,"budgetSeconds":%s,"ceilingSeconds":%s,"testStatus":%s}\n' \
             "$elapsed_seconds" "$FAST_TEST_BUDGET_SECONDS" "$FAST_TEST_CEILING_SECONDS" "$test_status" \
             > fast-bucket.json
@@ -217,7 +213,7 @@ jobs:
 
       - name: Keep the fast bucket's elapsed seconds
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fast-bucket-timing
           path: fast-bucket.json
@@ -226,42 +222,27 @@ jobs:
       - name: Test slow bucket
         run: bun run test:slow
 
-  # The whole Rust workspace's tests (every crate under crates/), so a red Rust test can no
-  # longer sit on main behind a green Push CI. Debug info is off to keep the cached target small
-  # and the build quick; the cache key follows the lockfile and the pinned toolchain.
   rust-tests:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     name: rust-tests
-    needs: [build]
     env:
-      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          bun-version: '1.4.4'
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
-
-      - name: Restore bun package cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.BUN_INSTALL_CACHE_DIR }}
-          key: ${{ runner.os }}-bun-cache-v3-${{ hashFiles('bun.lock', 'web-dashboard/Cargo.lock') }}
-
-      # Some crate tests compare against the retained Node oracles under scripts/.
-      - name: Ensure dependencies
-        run: bun install --frozen-lockfile
 
       - name: Setup pinned Rust toolchain
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
@@ -269,35 +250,28 @@ jobs:
           toolchain: '1.99.1'
 
       - name: Restore Rust workspace test cache
-        uses: actions/cache@v6
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-tests-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-
-      - name: Download dist for the fixture server tests
-        uses: actions/download-artifact@v8
-        with:
-          name: dist
-          path: dist/
+          key: ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-tests-v2-
 
       - name: Test the Rust workspace
-        run: cargo test --workspace --locked
-      # The Analytics memory twin is `#[ignore]`d and feature-gated, so the workspace run above
-      # never compiles it: its ceiling is the crate's only real memory budget and it has to fail a
-      # PR like any other assertion. `--no-default-features` drops `linux-jemalloc`, which the
-      # counting allocator replaces (the feature does not build beside it), and the filter names
-      # the whole pass alone: a bare `memory_twin` also selects `memory_twin_soak`, a 20-minute soak.
-      - name: Analytics memory twin ceiling
-        run: cargo test -p aac-http --locked --no-default-features --features memory-twin --lib memory_twin_whole_pass -- --ignored --test-threads=1
+        run: >-
+          cargo test --workspace --locked -- --exact
+          --skip installs_the_packaged_service_worker_from_real_fixture_responses
+          --skip rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent
+          --skip serves_packaged_computers_byte_for_byte
+          --skip serves_shells_and_media_ranges
+          --skip serves_the_packaged_service_worker_and_its_import_byte_for_byte
 
-      # readonly/TEST-AUDIT.md SMALL-2: nothing builds the `synthetic-table` feature, so the
-      # `if aac_providers::SYNTHETIC` assertions never run. The whole suites cannot run under it
-      # (the pinned JS parity cases have no synthetic row: 164 of 190 Home cases differ), so this
-      # leg compiles the feature and runs exactly the three feature-aware tests.
       - name: Test the synthetic-table feature leg
         run: |
           cargo test -p aac-providers --features aac-providers/synthetic-table --locked synthetic_rows_join_the_end_of_each_table
@@ -305,17 +279,349 @@ jobs:
           cargo test -p aac-http --features aac-providers/synthetic-table --locked synthetic_provider_reaches_the_visibility_filter
           cargo test -p aac-http --features aac-providers/synthetic-table --locked synthetic_usage_log_tool_reaches_the_source_rule
 
-      # The agent's fixture installers are a default-off feature, so the
-      # app-update wire, cancel and recovery targets compile to zero tests
-      # under the plain workspace run. One extra target build enables it.
       - name: Test the agent's parity fixtures
         run: cargo test -p aac-agent --locked --features parity-fixtures
 
-      # The R4 peak-RSS benches spawn the release agent against a live-shaped home (thousands of
-      # transcripts). They are `#[ignore]`d and their ceiling is now a default, so a job has to run
-      # them: main only, because the release build costs about six minutes.
+      - name: Save Rust workspace test cache
+        if: ${{ always() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  rust-dist-tests:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    name: rust-dist-tests
+    needs: [build]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Restore Rust workspace test cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-dist-tests-v1-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-tests-v2-
+
+      - name: Download dist for the packaged-build tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dist
+          path: dist/
+
+      - name: Restore executable bits on native binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          for directory in dist/native dist/agent; do
+            test -d "$directory" || { echo "::error::$directory is missing from the dist artifact"; exit 1; }
+          done
+          find dist/native dist/agent -type f ! -name '*.json' ! -name '*.md' ! -name '*.txt' -exec chmod +x {} +
+          test -n "$(find dist/native dist/agent -type f -perm -u+x -print -quit)" || { echo "::error::no native binary found in the dist artifact"; exit 1; }
+
+      - name: Test the packaged-build targets
+        run: cargo test -p aac-xtask --locked --test dev_server
+
+  rust-memory:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    name: rust-memory
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Restore Rust memory cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-memory-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-memory-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-memory-v1-
+
+      - name: Analytics memory twin ceiling
+        run: cargo test -p aac-http --locked --no-default-features --features memory-twin --lib memory_twin_whole_pass -- --ignored --test-threads=1
+
       - name: Build the release agent for the R4 memory benches
-        run: cargo build --release -p aac-agent
+        run: cargo build --release --locked -p aac-agent
 
       - name: R4 scan memory ceilings
-        run: AAC_AGENT_BENCH_BIN="$GITHUB_WORKSPACE/target/release/aac-agent" cargo test --release -p aac-agent --test scan_memory -- --ignored --nocapture --test-threads=1
+        run: AAC_AGENT_BENCH_BIN="$GITHUB_WORKSPACE/target/release/aac-agent" cargo test --locked -p aac-agent --test scan_memory -- --ignored --nocapture --test-threads=1
+
+      - name: Save Rust memory cache
+        if: ${{ always() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  rust-native:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    name: rust-native
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+
+      - name: Restore Rust native cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            native/aac-usage/target
+            native/aac-cursor-account/target
+            web-dashboard/leptos/target
+          key: ${{ runner.os }}-rust-native-v1-${{ hashFiles('Cargo.lock', 'native/aac-usage/Cargo.lock', 'native/aac-cursor-account/Cargo.lock', 'web-dashboard/leptos/Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-native-v1-${{ hashFiles('Cargo.lock', 'native/aac-usage/Cargo.lock', 'native/aac-cursor-account/Cargo.lock', 'web-dashboard/leptos/Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-native-v1-
+
+      - name: Check formatting
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path native/aac-usage/Cargo.toml --check
+          cargo fmt --manifest-path native/aac-cursor-account/Cargo.toml --check
+          cargo fmt --manifest-path web-dashboard/leptos/Cargo.toml --check
+
+      - name: Test the usage scanners
+        run: cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast
+
+      - name: Test the Cursor account crate
+        run: cargo test --locked --manifest-path native/aac-cursor-account/Cargo.toml --no-fail-fast
+
+      - name: Test the dashboard page crate on the host
+        run: cargo test --locked --manifest-path web-dashboard/leptos/Cargo.toml --lib --no-fail-fast
+
+      - name: Lint the workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Save Rust native cache
+        if: ${{ always() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            native/aac-usage/target
+            native/aac-cursor-account/target
+            web-dashboard/leptos/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  store-check:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    name: store-check
+    env:
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup JavaScript tooling
+        uses: ./.github/actions/setup-js
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+
+      - name: Restore history store cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-store-cargo-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-store-cargo-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-store-cargo-v4-
+
+      - name: History store crate (format, lints, crash-cut and corruption suites)
+        run: bun run store:check
+
+      - name: Save history store cache
+        if: ${{ always() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  windows-tests:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: windows-latest
+    name: windows-tests
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Restore Rust test cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target
+          key: ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-tests-v2-
+
+      - name: Test the aac-http Windows lib suite
+        run: cargo test --locked --lib -p aac-http --no-fail-fast
+
+      - name: Test aac-files on Windows (lib and integration)
+        run: cargo test --locked -p aac-files --no-fail-fast
+
+      - name: Save Rust test cache
+        if: ${{ always() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  ci-gate:
+    if: always()
+    needs: [validate, build, test, rust-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: CI Gate
+    steps:
+      - name: Verify every applicable job succeeded
+        env:
+          TRUSTED: ${{ github.event_name != 'pull_request' || contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) }}
+          RESULTS: >-
+            validate=${{ needs.validate.result }}
+            build=${{ needs.build.result }}
+            test=${{ needs.test.result }}
+            rust-tests=${{ needs.rust-tests.result }}
+            rust-dist-tests=${{ needs.rust-dist-tests.result }}
+            rust-memory=${{ needs.rust-memory.result }}
+            rust-native=${{ needs.rust-native.result }}
+            store-check=${{ needs.store-check.result }}
+            windows-tests=${{ needs.windows-tests.result }}
+        run: |
+          echo "trusted=$TRUSTED $RESULTS"
+          if [ "$TRUSTED" != "true" ]; then
+            echo "[OK] A reviewed-fork pull request: the source jobs are skipped by design"
+            exit 0
+          fi
+          missing=0
+          for pair in $RESULTS; do
+            if [ "${pair#*=}" != "success" ]; then
+              echo "[X] ${pair%%=*} did not succeed (result: ${pair#*=})"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "[OK] CI gate satisfied: every job succeeded"

@@ -1,0 +1,25 @@
+name: Setup JavaScript tooling
+description: Bun, Node, the Bun package cache and the frozen lockfile install. The caller checks out the repository first and sets BUN_INSTALL_CACHE_DIR on its job.
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      with:
+        bun-version: '1.4.4'
+
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version: '26'
+
+    - name: Restore bun package cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ env.BUN_INSTALL_CACHE_DIR }}
+        key: ${{ runner.os }}-bun-cache-v4-${{ hashFiles('bun.lock') }}
+
+    - name: Ensure dependencies
+      shell: bash
+      run: bun install --frozen-lockfile

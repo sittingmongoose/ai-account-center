@@ -44,15 +44,15 @@ are retired.
 
 ## Validation and publication boundary
 
-[CI](../.github/workflows/ci.yml) and
-[Push CI](../.github/workflows/push-ci.yml) validate current product source and
-pinned Leptos inputs. Trusted-PR checks and read-only token restrictions remain;
+[Push CI](../.github/workflows/push-ci.yml) validates current product source and
+pinned Leptos inputs on every push to `main`, on trusted pull requests and on
+demand through `workflow_dispatch` for any branch. Trusted-PR checks and read-only token restrictions remain;
 build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
 `windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
 no workflow needs a self-hosted machine.
 Linux runs source/unit checks,
 while dashboard browser verification is scoped to Mac and Windows.
-Cache inputs are root `bun.lock` and `web-dashboard/Cargo.lock`.
+Cache inputs are root `bun.lock`, the root and Leptos `Cargo.lock` files and the pinned toolchain.
 
 There is no active semantic-release or npm publication lane, and the retired
 upstream development publication lane has no script entry. Publishing packages,

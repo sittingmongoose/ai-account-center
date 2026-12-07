@@ -759,7 +759,7 @@ All tests use a temporary `CCS_HOME`, never the real home.
 
 ### 9.4 CI parity and the build lane
 
-`scripts/ci-parity-gate.sh` and `.github/workflows/ci.yml` run `cargo fmt --check`, `cargo clippy
+`scripts/ci-parity-gate.sh` and `.github/workflows/push-ci.yml` (its `store-check` job) run `cargo fmt --check`, `cargo clippy
 --locked -D warnings` and `cargo test --locked` for `crates/aac-store` (`bun run store:check`); the
 workspace job also covers `crates/aac-status`. There is no module build and no artifact to carry.
 
