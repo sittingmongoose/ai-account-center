@@ -1473,7 +1473,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn fixture_key(path: &Path) -> String {
-        filekey(&util::realpath(path))
+        filekey(&std::fs::canonicalize(path).expect("canonical scanner fixture path"))
     }
 
     fn now() -> i64 {
