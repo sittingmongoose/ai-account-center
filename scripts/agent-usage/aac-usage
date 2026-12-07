@@ -605,9 +605,8 @@ def cmd_machines(args):
             parts.append("mem %s/%s GiB free (%s%% used)%s" % (gib(memory.get("availableBytes")), gib(memory.get("totalBytes")),
                                                               percent(memory.get("usedPercent")), kept(memory, row, now)))
         if disk:
-            parts.append("disk %s %s/%s GiB free (%s%% used)%s" % (disk.get("mount") or "?", gib(disk.get("freeBytes")),
-                                                                  gib(disk.get("totalBytes")), percent(disk.get("usedPercent")),
-                                                                  kept(disk, row, now)))
+            parts.append("disk %s/%s GiB free (%s%% used)%s" % (gib(disk.get("freeBytes")), gib(disk.get("totalBytes")),
+                                                               percent(disk.get("usedPercent")), kept(disk, row, now)))
         age = age_of(row.get("readAt"), now)
         if age is None:
             when = "not read yet"

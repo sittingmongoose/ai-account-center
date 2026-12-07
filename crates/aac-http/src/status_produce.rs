@@ -813,10 +813,8 @@ impl Produce {
         }
         let machines = self.state().machines.clone();
         let ccs_dir = self.ccs_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            publish_machines(&ccs_dir, &machines, &local, now_i64)
-        })
-        .await;
+        let _ = tokio::task::spawn_blocking(move || publish_machines(&ccs_dir, &machines, now_i64))
+            .await;
         let owner = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || owner.publish_once_and_hint(true)).await;
     }
@@ -1479,12 +1477,7 @@ impl Produce {
     }
 }
 
-fn publish_machines(
-    ccs_dir: &Path,
-    machines: &BTreeMap<String, Collected<Sample>>,
-    local: &str,
-    now: i64,
-) {
+fn publish_machines(ccs_dir: &Path, machines: &BTreeMap<String, Collected<Sample>>, now: i64) {
     let Some(settings) = crate::registered::snapshot_settings(ccs_dir) else {
         return;
     };
@@ -1492,7 +1485,7 @@ fn publish_machines(
     if !directory.is_dir() {
         return;
     }
-    let (json_text, markdown) = machines_files(machines, local, now);
+    let (json_text, markdown) = machines_files(machines, now);
     let _ = aac_files::share::write_atomically(&directory, MACHINES_JSON, &json_text, 0o644);
     let _ = aac_files::share::write_atomically(&directory, MACHINES_MARKDOWN, &markdown, 0o644);
 }
@@ -1513,26 +1506,6 @@ fn ascii_text(text: &str) -> String {
     text.chars()
         .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
         .collect()
-}
-
-#[derive(Clone, Copy)]
-enum DiskSampled {
-    HomeFolder,
-    HomeFilesystem,
-    SystemVolume,
-}
-
-fn public_mount(mount: &str, sampled: DiskSampled) -> String {
-    match (sampled, mount.trim().as_bytes()) {
-        (DiskSampled::HomeFolder, _) => "home".to_owned(),
-        (_, [letter, b':'] | [letter, b':', b'\\' | b'/']) if letter.is_ascii_alphabetic() => {
-            format!("{}:", char::from(letter.to_ascii_uppercase()))
-        }
-        (_, b"/") => "/".to_owned(),
-        (DiskSampled::HomeFilesystem, _) => "home".to_owned(),
-        (DiskSampled::SystemVolume, b"/System/Volumes/Data") => "/System/Volumes/Data".to_owned(),
-        (DiskSampled::SystemVolume, _) => "other".to_owned(),
-    }
 }
 
 struct MetricAge {
@@ -1571,17 +1544,9 @@ fn age_words(ms: i64) -> String {
     }
 }
 
-fn machines_files(
-    machines: &BTreeMap<String, Collected<Sample>>,
-    local: &str,
-    now: i64,
-) -> (String, String) {
+fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (String, String) {
     let labels: BTreeMap<&str, &str> = aac_status::computers::machine_labels()
         .into_iter()
-        .collect();
-    let systems: BTreeMap<&str, &str> = aac_status::computers::machine_rows()
-        .into_iter()
-        .map(|(machine, os, _)| (machine, os))
         .collect();
     let mut ids: Vec<String> = aac_status::computers::machine_ids()
         .into_iter()
@@ -1608,13 +1573,6 @@ fn machines_files(
     for id in &ids {
         let label = ascii_text(labels.get(id.as_str()).copied().unwrap_or(id.as_str()));
         let held = machines.get(id);
-        let sampled = if !local.is_empty() && id == local {
-            DiskSampled::HomeFolder
-        } else if systems.get(id.as_str()) == Some(&"linux") {
-            DiskSampled::HomeFilesystem
-        } else {
-            DiskSampled::SystemVolume
-        };
         let id = ascii_text(id);
         let sample = held.and_then(|collected| collected.data.as_ref());
         let read_at = held.and_then(|collected| collected.as_of);
@@ -1659,7 +1617,6 @@ fn machines_files(
                 "stale": memory_age.stale,
             })),
             "disk": disk.map(|disk| json!({
-                "mount": public_mount(&disk.mount, sampled),
                 "freeBytes": disk.free_bytes,
                 "totalBytes": disk.total_bytes,
                 "usedPercent": used_percent(disk.free_bytes, disk.total_bytes),
@@ -1691,8 +1648,7 @@ fn machines_files(
             }
             if let Some(disk) = disk {
                 parts.push(format!(
-                    "disk {} {:.1} GiB free of {:.1} GiB ({}% used){}",
-                    public_mount(&disk.mount, sampled),
+                    "disk {:.1} GiB free of {:.1} GiB ({}% used){}",
                     disk.free_bytes / GIB,
                     disk.total_bytes / GIB,
                     percent_words(used_percent(disk.free_bytes, disk.total_bytes)),
@@ -3818,7 +3774,7 @@ mod pins_tests {
                 false,
             ),
         );
-        let (json_text, markdown) = machines_files(&machines, "", now);
+        let (json_text, markdown) = machines_files(&machines, now);
         let doc: Json = serde_json::from_str(&json_text).unwrap();
         let rows = doc["machines"].as_array().unwrap();
         assert_eq!(rows.len(), aac_status::computers::machine_ids().len());
@@ -3831,7 +3787,7 @@ mod pins_tests {
         assert_eq!(mac["stale"], true);
         assert_eq!(mac["problems"][0], "The machine did not answer.");
         assert_eq!(doc["readEverySeconds"], 60);
-        assert!(markdown.contains("CPU 23% busy of 8 cores, load 1.50; memory 8.0 GiB free of 32.0 GiB (75% used); disk / 100.0 GiB free of 400.0 GiB (75% used); read 40s ago"), "{markdown}");
+        assert!(markdown.contains("CPU 23% busy of 8 cores, load 1.50; memory 8.0 GiB free of 32.0 GiB (75% used); disk 100.0 GiB free of 400.0 GiB (75% used); read 40s ago"), "{markdown}");
         assert!(
             markdown.contains("(mac): not read yet. Problems: The machine did not answer."),
             "{markdown}"
@@ -3840,7 +3796,7 @@ mod pins_tests {
     }
 
     #[test]
-    fn machines_files_keep_each_reading_age_and_publish_only_safe_ascii_mounts() {
+    fn machines_files_keep_each_reading_age_and_publish_no_path_and_only_ascii() {
         let now = 1_796_700_000_000_i64;
         let mut machines = BTreeMap::new();
         machines.insert(
@@ -3936,7 +3892,7 @@ mod pins_tests {
                 now - 20_000,
             ),
         );
-        let (json_text, markdown) = machines_files(&machines, "odroid", now);
+        let (json_text, markdown) = machines_files(&machines, now);
         assert!(json_text.is_ascii(), "{json_text}");
         assert!(markdown.is_ascii(), "{markdown}");
         assert!(!json_text.contains("review-fixture-user"), "{json_text}");
@@ -3952,7 +3908,7 @@ mod pins_tests {
         assert_eq!(nas1["disk"]["readAt"], iso_at(now - 600_000));
         assert_eq!(nas1["memory"]["readAt"], iso_at(now - 20_000));
         assert!(
-            markdown.contains("disk / 100.0 GiB free of 400.0 GiB (75% used) (STALE: kept from a reading 10m ago); read 20s ago"),
+            markdown.contains("disk 100.0 GiB free of 400.0 GiB (75% used) (STALE: kept from a reading 10m ago); read 20s ago"),
             "{markdown}"
         );
         assert!(
@@ -3960,57 +3916,25 @@ mod pins_tests {
             "{markdown}"
         );
         let vm = row("vm");
-        assert_eq!(vm["disk"]["mount"], "home");
+        assert!(vm["disk"].get("mount").is_none(), "{json_text}");
         assert_eq!(vm["disk"]["usedPercent"], Json::Null);
         assert_eq!(vm["memory"]["usedPercent"], Json::Null);
         assert!(
-            markdown.contains("memory 0.0 GiB free of 0.0 GiB (?% used); disk home 0.0 GiB free of 0.0 GiB (?% used); read 20s ago"),
+            markdown.contains("memory 0.0 GiB free of 0.0 GiB (?% used); disk 0.0 GiB free of 0.0 GiB (?% used); read 20s ago"),
             "{markdown}"
         );
-        assert_eq!(row("windows")["disk"]["mount"], "other");
-        assert_eq!(row("1070ti")["disk"]["mount"], "home");
-        assert_eq!(row("odroid")["disk"]["mount"], "home");
-        assert_eq!(row("mac")["disk"]["mount"], "other");
-        assert!(markdown.contains("disk other 1.0 GiB free"), "{markdown}");
-    }
-
-    #[test]
-    fn public_mount_names_only_what_the_probe_measured() {
-        for (mount, sampled, shown) in [
-            (
-                "/srv/aac-profiles/review-fixture-user",
-                DiskSampled::HomeFolder,
-                "home",
-            ),
-            (
-                "C:\\Users\\review-fixture-user",
-                DiskSampled::HomeFolder,
-                "home",
-            ),
-            (
-                "/srv/aac-profiles/review-fixture-user",
-                DiskSampled::HomeFilesystem,
-                "home",
-            ),
-            ("/HOME/archive", DiskSampled::HomeFilesystem, "home"),
-            ("/", DiskSampled::HomeFilesystem, "/"),
-            ("/", DiskSampled::SystemVolume, "/"),
-            (
-                "/System/Volumes/Data",
-                DiskSampled::SystemVolume,
-                "/System/Volumes/Data",
-            ),
-            ("C:", DiskSampled::SystemVolume, "C:"),
-            ("d:\\", DiskSampled::SystemVolume, "D:"),
-            (
-                "C:\\Users\\review-fixture-user",
-                DiskSampled::SystemVolume,
-                "other",
-            ),
-            ("/Volumes/caf\u{e9}", DiskSampled::SystemVolume, "other"),
-        ] {
-            assert_eq!(public_mount(mount, sampled), shown, "{mount}");
+        for text in [&json_text, &markdown] {
+            for path in ["/srv", "/home", "/Volumes", "Users", "mount"] {
+                assert!(
+                    !text.contains(path),
+                    "{path} reached the shared files: {text}"
+                );
+            }
         }
+        assert!(
+            markdown.contains("(windows): CPU busy not measured yet; disk 1.0 GiB free of 2.0 GiB (50% used); read 20s ago"),
+            "{markdown}"
+        );
     }
 
     #[test]
@@ -4065,7 +3989,7 @@ mod pins_tests {
         }
         let mut machines = BTreeMap::new();
         machines.insert("nas1".to_owned(), failed);
-        let (json_text, markdown) = machines_files(&machines, "", now);
+        let (json_text, markdown) = machines_files(&machines, now);
         let doc: Json = serde_json::from_str(&json_text).unwrap();
         let nas1 = doc["machines"]
             .as_array()

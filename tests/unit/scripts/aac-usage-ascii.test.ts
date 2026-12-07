@@ -12,10 +12,9 @@ function runReader(args: string[]) {
   const result = spawnSync('python3', [reader, ...args], { encoding: 'utf8', timeout: commandMs });
   const command = `aac-usage ${args.join(' ')}`;
   const clean = `${command} exited 0 within ${commandMs / 1000} seconds with nothing on stderr`;
-  const outcome = result.error
-    ? `${command}: ${result.error.message}`
-    : result.status !== 0 || result.stderr !== ''
-      ? `${command}: exit ${result.status}, stderr ${JSON.stringify(result.stderr)}`
+  const outcome =
+    result.error || result.status !== 0 || result.stderr !== ''
+      ? `${command}: ${result.error?.message ?? 'ran'}, exit ${result.status}, signal ${result.signal}, stderr ${JSON.stringify(result.stderr)}`
       : clean;
   expect(outcome).toBe(clean);
   return result;
@@ -63,7 +62,7 @@ describe('the aac-usage reader prints plain ASCII', () => {
             stale: false,
             cpu: { cores: 8, busyPercent: 23, load1: 1.5 },
             memory: { availableBytes: 8 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, usedPercent: 75 },
-            disk: { mount: '/', freeBytes: 100 * 1024 ** 3, totalBytes: 400 * 1024 ** 3, usedPercent: 75 },
+            disk: { freeBytes: 100 * 1024 ** 3, totalBytes: 400 * 1024 ** 3, usedPercent: 75 },
             problems: [],
           },
           {
@@ -83,7 +82,7 @@ describe('the aac-usage reader prints plain ASCII', () => {
             stale: false,
             cpu: { cores: 4, busyPercent: 5, load1: 0.2 },
             memory: null,
-            disk: { mount: '/', freeBytes: 0, totalBytes: 0, usedPercent: null },
+            disk: { freeBytes: 0, totalBytes: 0, usedPercent: null },
             problems: [],
           },
           {
@@ -94,7 +93,6 @@ describe('the aac-usage reader prints plain ASCII', () => {
             cpu: { cores: 8, busyPercent: 12, load1: 0.5, readAt: new Date(Date.parse(now) - 20_000).toISOString(), stale: false },
             memory: null,
             disk: {
-              mount: '/',
               freeBytes: 100 * 1024 ** 3,
               totalBytes: 400 * 1024 ** 3,
               usedPercent: 75,
@@ -122,12 +120,12 @@ describe('the aac-usage reader prints plain ASCII', () => {
   it('lists every computer with its CPU, memory and disk and marks a stale one', () => {
     const result = runReader(['machines', '--dir', folder]);
     expect(result.stdout).toContain(
-      'Ubuntu VM    cpu 23% busy of 8 cores  mem 8.0/32.0 GiB free (75% used)  disk / 100.0/400.0 GiB free (75% used)  read',
+      'Ubuntu VM    cpu 23% busy of 8 cores  mem 8.0/32.0 GiB free (75% used)  disk 100.0/400.0 GiB free (75% used)  read',
     );
     expect(result.stdout).toContain('Mac          STALE: read 10m ago  problems: The machine did not answer.');
-    expect(result.stdout).toContain('Nas1         cpu 5% busy of 4 cores  disk / 0.0/0.0 GiB free (?% used)  STALE: read 5m ago');
+    expect(result.stdout).toContain('Nas1         cpu 5% busy of 4 cores  disk 0.0/0.0 GiB free (?% used)  STALE: read 5m ago');
     expect(result.stdout).toMatch(
-      /Odroid {7}cpu 12% busy of 8 cores {2}disk \/ 100\.0\/400\.0 GiB free \(75% used\) \(STALE: kept from a reading 10m ago\) {2}read \d+s ago/,
+      /Odroid {7}cpu 12% busy of 8 cores {2}disk 100\.0\/400\.0 GiB free \(75% used\) \(STALE: kept from a reading 10m ago\) {2}read \d+s ago/,
     );
     const only = runReader(['machines', '--dir', folder, '--machine', 'mac', '--json']);
     expect(JSON.parse(only.stdout).machines.map((row: { id: string }) => row.id)).toEqual(['mac']);
