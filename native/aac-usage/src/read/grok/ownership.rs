@@ -309,14 +309,12 @@ fn roots(entries: &[Entry]) -> Vec<usize> {
     let mut ranks = vec![0_u8; parent.len()];
     let mut active: Vec<_> = entries.iter().map(|entry| entry.dirty).collect();
     for (index, entry) in entries.iter().enumerate() {
-        match entry.place {
-            Location::Retired {
-                legacy_peer: Some(peer),
-            } => {
-                join(&mut parent, &mut ranks, index, peer);
-                active[peer] = true;
-            }
-            _ => {}
+        if let Location::Retired {
+            legacy_peer: Some(peer),
+        } = entry.place
+        {
+            join(&mut parent, &mut ranks, index, peer);
+            active[peer] = true;
         }
     }
     let mut claims: HashMap<Signature, usize> = HashMap::new();
