@@ -1431,6 +1431,74 @@ fn legacy_grok_prints_matching(home: &Path, keep: impl Fn(&str) -> bool) -> usiz
     removed
 }
 
+#[test]
+fn a_deleted_legacy_donor_and_its_orphan_transfer_before_unrelated_usage_pages() {
+    let home = tempfile::tempdir().unwrap();
+    let at = now();
+    for file in 0..4 {
+        grok_session(
+            home.path(),
+            &format!("independent-{file}"),
+            (1..=120)
+                .map(|hour| {
+                    grok_turn(
+                        &format!("private-{file}-{hour}"),
+                        at - hour * HOUR,
+                        10,
+                        0,
+                        0,
+                    )
+                })
+                .collect(),
+        );
+    }
+    let shared = grok_turn("legacy-retired-turn", at - HOUR, 100, 0, 0);
+    let donor = grok_session(home.path(), "deleted-donor", vec![shared.clone()]);
+    grok_session(
+        home.path(),
+        "z-active",
+        vec![grok_turn("active-old", at - HOUR, 10, 0, 0)],
+    );
+    let previous = 4_910;
+    read(home.path(), at, None, false).assert_exact(previous);
+    assert_eq!(legacy_grok_prints(home.path()), 6);
+    fs::remove_dir_all(donor).unwrap();
+    fork(
+        home.path(),
+        "fresh-orphan",
+        "a-different-absent-root",
+        vec![shared, grok_turn("orphan-private", at - HOUR, 7, 0, 0)],
+    );
+    grok_session(
+        home.path(),
+        "z-active",
+        vec![
+            grok_turn("active-old", at - HOUR, 10, 0, 0),
+            grok_turn("active-new", at - HOUR, 17, 0, 0),
+        ],
+    );
+    for pass in 1..=40 {
+        let reading = read(home.path(), at + pass * MINUTE, Some(2_300), false);
+        reading.assert_bounded(previous + 24);
+        assert!(
+            reading.input >= previous && reading.checkpoint >= previous,
+            "pass {pass}: {reading:?}"
+        );
+        if pass == 4 {
+            assert_eq!(
+                reading.recorded(),
+                (previous + 24, previous + 24),
+                "{reading:?}"
+            );
+        }
+        if reading.complete() {
+            reading.assert_exact(previous + 24);
+            return;
+        }
+    }
+    panic!("the upgrade did not settle in 40 capped scans");
+}
+
 fn legacy_donor_and_orphan(orphan_already_saved: bool, cut: bool) {
     use aac_usage::read::grok::with_scan_fixture;
 

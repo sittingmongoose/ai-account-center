@@ -1471,6 +1471,91 @@ mod tests {
         collector.row_list.iter().map(|row| row.tokens[0]).sum()
     }
 
+    fn legacy_retirement_beside_unrelated_usage(cap: usize, files: usize, turns: usize) {
+        use std::io::Write as _;
+
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        let mut legacy = Map::new();
+        let mut prior = |path: &Path| {
+            let mut print = util::fingerprint(path).expect("older scanner fingerprint");
+            print.usage_clock = true;
+            print.newest_usage_ms = Some(at);
+            legacy.insert(fixture_key(path), print.to_json());
+        };
+        let removed = session(home.path(), "a-removed-legacy", &[("retired", at, 100)]);
+        prior(&removed);
+        let removed_key = fixture_key(&removed);
+        let active = session(home.path(), "z-active", &[("existing", at, 10)]);
+        prior(&active);
+        let active_key = fixture_key(&active);
+        let times: Vec<_> = (0..120)
+            .map(|hour| aac_num::ecma::to_iso_string(at - hour * 3_600_000).unwrap())
+            .collect();
+        let suffix = "x".repeat(168);
+        for file in 0..files {
+            let name = format!("independent-{file:04}");
+            let dir = home.path().join(".grok/agent-host/sessions").join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let usage = dir.join("usage.json");
+            let mut sink = std::io::BufWriter::new(std::fs::File::create(&usage).unwrap());
+            write!(sink, r#"{{"sessionId":"{name}","turns":["#).unwrap();
+            for turn in 0..turns {
+                let comma = if turn == 0 { "" } else { "," };
+                let end = &times[turn % times.len()];
+                write!(
+                    sink,
+                    r#"{comma}{{"turnId":"{file}-{turn}","endedAt":"{end}","primaryModelId":"grok-build-{file:04}-{turn:04}-{suffix}","inputTokens":1,"totalTokens":1}}"#
+                ).unwrap();
+            }
+            write!(sink, "]}}").unwrap();
+            sink.flush().unwrap();
+            drop(sink);
+            prior(&usage);
+        }
+        std::fs::remove_dir_all(removed.parent().unwrap()).unwrap();
+        session(home.path(), "z-active", &[("existing", at, 10), ("appended", at, 17)]);
+        let request = crate::protocol::parse_request(
+            &serde_json::to_vec(&json!({
+                "kinds":["grok"], "minDateMs":0, "deadlineMs":60_000,
+                "fingerprints":{"grok":legacy},
+            }))
+            .unwrap(),
+        )
+        .expect("upgrade request");
+        let env = env(home.path());
+        let reply = crate::protocol::scan_persistent_bounded_bytes(request.clone(), home.path(), &env, cap);
+        assert!(reply.len() <= cap);
+        let mut answer: Value = serde_json::from_slice(&reply).unwrap();
+        if let Some(packed) = answer["grokAtomic"].as_str() {
+            let bytes = crate::protocol::unpack_grok_atomic(packed).expect("valid packed reply");
+            answer = serde_json::from_slice(&bytes).expect("packed reply object");
+        }
+        let read = &answer["kinds"]["grok"];
+        let changed = read["fingerprints"].get(&active_key).is_some()
+            && read["replacedFiles"]
+                .as_array()
+                .is_some_and(|files| files.contains(&json!(removed_key)));
+        if !changed {
+            let full = crate::protocol::scan_persistent_owned_bytes(request, home.path(), &env);
+            let rows = answer["rows"].as_array().map_or(0, Vec::len);
+            panic!(
+                "cap {cap}, the uncapped reply used {} bytes, but {rows} capped rows landed without the deletion and active print",
+                full.len()
+            );
+        }
+    }
+
+    #[test]
+    fn review_wonder_s1_a_deleted_legacy_key_does_not_freeze_the_small_cap() {
+        legacy_retirement_beside_unrelated_usage(2_300, 4, 120);
+    }
+
+    #[test]
+    fn review_wonder_s1_a_deleted_legacy_key_does_not_freeze_the_agent_cap() {
+        legacy_retirement_beside_unrelated_usage(8_389_504, 40, 2_400);
+    }
+
     #[test]
     fn review_fix1_the_pass_after_migrating_older_prints_only_reads_the_unavailable_file() {
         let home = tempfile::tempdir().unwrap();
