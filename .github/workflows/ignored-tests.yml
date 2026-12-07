@@ -29,14 +29,14 @@ jobs:
         run: |
           docker run --rm --privileged \
             -v "$PWD:/work" -w /work \
-            ubuntu:20.04 bash -lc '
+            ubuntu:22.04 bash -lc '
               set -euo pipefail
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y -qq build-essential curl sudo python3 libssl-dev zlib1g-dev pkg-config openssh-client openssh-server
               curl -fsSLo /tmp/openssh-8.1p1.tar.gz https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-8.1p1.tar.gz
               tar -xzf /tmp/openssh-8.1p1.tar.gz -C /tmp
-              (cd /tmp/openssh-8.1p1 && ./configure --without-openssl-header-check >/dev/null && make -j"$(nproc)" ssh >/dev/null)
+              (cd /tmp/openssh-8.1p1 && CFLAGS="-O2 -fcommon" ./configure --without-openssl >/dev/null && make -j"$(nproc)" ssh >/dev/null)
               curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.1
               . "$HOME/.cargo/env"
               export AAC_TEST_OPENSSH_81=/tmp/openssh-8.1p1/ssh
