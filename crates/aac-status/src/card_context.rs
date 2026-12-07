@@ -77,7 +77,10 @@ fn add_names(card: &mut Value, projects: &Value, machines: &Value) {
 
 pub(crate) fn add_names_to_cards(snapshot: &mut Value) {
     let Some(view) = snapshot.as_object_mut() else { return };
-    let Some(mut cards) = view.remove("cards") else { return };
+    let Some(held_cards) = view.get_mut("cards") else {
+        return;
+    };
+    let mut cards = std::mem::take(held_cards);
     let empty = Value::Null;
     let projects = view.get("projects").unwrap_or(&empty);
     let machines = view.get("machines").and_then(|m| m.get("rows")).unwrap_or(&empty);
