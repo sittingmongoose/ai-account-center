@@ -1368,12 +1368,32 @@ impl Store {
             sql(tx.commit())?;
             return Ok(None);
         }
-        let settled_since: bool = sql(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM attempts WHERE lock_key=? AND pending=0 AND created>=?)",
-            params![canonical, snapshot.observed_at_ms],
-            |r| r.get(0),
-        ))?;
-        if settled_since {
+        let completed_since = {
+            let mut stmt =
+                sql(tx.prepare("SELECT key,pending,provider_success FROM attempts WHERE lock_key=? AND created>=?"))?;
+            let rows = sql(stmt.query_map(params![canonical, snapshot.observed_at_ms], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, bool>(2)?))
+            }))?;
+            let mut completed = false;
+            for row in rows {
+                let (attempt_key, pending, provider_success) = sql(row)?;
+                if !pending || provider_success {
+                    completed = true;
+                    break;
+                }
+                let verified_row: bool = sql(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM history WHERE event='verification' AND target_hash=?)",
+                    [hash(&attempt_key)],
+                    |r| r.get(0),
+                ))?;
+                if verified_row {
+                    completed = true;
+                    break;
+                }
+            }
+            completed
+        };
+        if completed_since {
             sql(tx.commit())?;
             return Ok(None);
         }

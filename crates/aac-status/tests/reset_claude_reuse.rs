@@ -256,3 +256,62 @@ fn route_binding_reports_alias_rebind_for_hint_detection() {
     let second = store.route_binding(route).expect("binding b").expect("some b");
     assert_ne!(first, second);
 }
+
+#[test]
+fn reusable_claude_inventory_refuses_unconfirmed_claim_after_finish_both_reset_and_ambiguous() {
+    for (index, (route, account_id, outcome)) in [
+        ("claude:unconf-reset", "acct-u1", Outcome::Reset),
+        ("claude:unconf-ambig", "acct-u2", Outcome::Ambiguous),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_dir, mut store) = open_store();
+        let offset = (index as u8) * 10;
+        let mut snap = claude_snapshot(NOW, account_id);
+        let (_, ticket) = store
+            .capture_identity_read(route, || Ok(((), snap.identity.clone())))
+            .expect("capture");
+        snap.read_ticket = Some(ticket);
+        let inv = store
+            .inventory(route, &snap, NOW, &hex(60 + offset))
+            .expect("inventory");
+        let key = inv["grants"][0]["grantKey"].as_str().expect("grantKey").to_owned();
+
+        let prep = store
+            .prepare(route, &key, &caller(), &snap, NOW + 1_000, &hex(61 + offset))
+            .expect("prepare");
+        let token = prep["confirmationToken"].as_str().expect("token").to_owned();
+        let attempt = hex(62 + offset);
+        store
+            .begin(route, &key, &caller(), &token, &snap, NOW + 2_000, &attempt)
+            .expect("begin");
+
+        let in_flight = store
+            .reusable_claude_inventory_at(route, NOW + 2_500, 29_000)
+            .expect("in-flight reuse check")
+            .expect("in-flight attempt before finish still serves cached inventory");
+        assert_eq!(in_flight["pendingAttempt"], attempt);
+
+        let finished = store
+            .finish(route, &attempt, outcome, None, NOW + 3_000, None)
+            .expect("finish unconfirmed");
+        assert_eq!(finished["outcome"], "claimed-unconfirmed");
+        assert_eq!(finished["pending"], true);
+
+        assert!(
+            store
+                .reusable_claude_inventory_at(route, NOW + 3_500, 29_000)
+                .expect("post-finish reuse check")
+                .is_none(),
+            "finished unconfirmed claim ({route}) must refuse cached ok inventory reuse"
+        );
+
+        let ledger = store
+            .ledger_inventory_at(route, NOW + 3_500, 29_000)
+            .expect("ledger inventory after unconfirmed finish");
+        assert_eq!(ledger["status"], "ledger");
+        assert_eq!(ledger["grants"], serde_json::json!([]));
+        assert_eq!(ledger["pendingAttempt"], attempt);
+    }
+}
