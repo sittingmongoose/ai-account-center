@@ -84,12 +84,12 @@ pub(crate) fn add_names_to_cards(snapshot: &mut Value) {
     let empty = Value::Null;
     let projects = view.get("projects").unwrap_or(&empty);
     let machines = view.get("machines").and_then(|m| m.get("rows")).unwrap_or(&empty);
-    if let Some(open) = cards["open"].as_array_mut() {
+    if let Some(open) = cards.get_mut("open").and_then(Value::as_array_mut) {
         for card in open {
             add_names(card, projects, machines);
         }
     }
-    if let Some(answered) = cards["answered"].as_array_mut() {
+    if let Some(answered) = cards.get_mut("answered").and_then(Value::as_array_mut) {
         for entry in answered {
             if let Some(card) = entry.get_mut("card") {
                 add_names(card, projects, machines);
@@ -125,6 +125,14 @@ mod tests {
         assert_eq!(open["computerName"], "Ubuntu VM");
         assert_eq!(open["seq"], 2);
         assert_eq!(open["cardSha256"], "exact");
+    }
+
+    #[test]
+    fn an_invalid_card_list_is_left_for_the_status_shape_check() {
+        let original = json!({"cards": 1});
+        let mut view = original.clone();
+        add_names_to_cards(&mut view);
+        assert_eq!(view, original);
     }
 
     #[test]
