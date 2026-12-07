@@ -926,6 +926,7 @@ impl Computer {
         else {
             return Err(Failure::new(Cause::Refused, "SCP needs SSH transport"));
         };
+        self.policy.prepare_control_directory()?;
         let invocation = self.policy.invocation(key, options.scan).await?;
         let mut command = Command::new(&self.policy.scp);
         ssh_environment(&mut command);
@@ -1560,7 +1561,11 @@ mod scp_loopback {
             )
             .await;
         let report = match &result {
-            Ok(output) => serde_json::json!({"ok": true, "code": output.code}),
+            Ok(output) => serde_json::json!({
+                "ok": true,
+                "code": output.code,
+                "stderr": String::from_utf8_lossy(&output.stderr),
+            }),
             Err(failure) => {
                 serde_json::json!({"ok": false, "cause": format!("{:?}", failure.cause)})
             }

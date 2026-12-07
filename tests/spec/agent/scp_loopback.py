@@ -37,7 +37,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
 Subsystem sftp internal-sftp
-LogLevel ERROR
+LogLevel VERBOSE
 ''')
 (root/'home/.ssh/config').write_text(f'''IgnoreUnknown KnownHostsCommand
 Host *
@@ -46,7 +46,11 @@ Host *
     GlobalKnownHostsFile {root}/global-known-hosts
     KnownHostsCommand /bin/cat {root}/global-known-hosts
 ''')
-server = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', str(root/'sshd_config')], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+server = subprocess.Popen(['/usr/sbin/sshd', '-D', '-E', str(root/'sshd.log'), '-f', str(root/'sshd_config')], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+def sshd_log():
+    log = root/'sshd.log'
+    return log.read_text(errors='replace')[-4000:] if log.exists() else ''
 
 def stop_masters():
     for sock in root.rglob('cm-*'):
@@ -75,12 +79,12 @@ try:
     for _ in range(100):
         with socket.socket() as sock:
             if sock.connect_ex(('127.0.0.1', port)) == 0: break
-        assert server.poll() is None, server.stderr.read().decode()
+        assert server.poll() is None, (server.stderr.read().decode(), sshd_log())
         time.sleep(.01)
     modern = '/usr/bin:/bin'
     old = f'{root}/old-bin:/usr/bin:/bin'
     result, copied = case('m-trusted', 'a', modern, 'trusted-pin')
-    assert result['ok'] and result['code'] == 0 and copied, ('trusted pin must copy', result)
+    assert result['ok'] and result['code'] == 0 and copied, ('trusted pin must copy', result, sshd_log())
     assert (root/'remote/m-trusted').read_text() == 'fixture payload\n'
     result, copied = case('m-empty', 'b', modern, 'empty-pin')
     assert not copied and not (result['ok'] and result['code'] == 0), ('empty AAC pin copied (modern ssh)', result)
