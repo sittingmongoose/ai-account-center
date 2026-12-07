@@ -720,7 +720,7 @@ fn parse(bytes: &[u8]) -> Parsed {
                     }
                 }
             }
-            (_, _, Some(_)) if empty => {}
+            (Some(id), None, Some(_)) if empty && id.starts_with("unfinished:") => {}
             _ => unread = true,
         }
     }
@@ -1434,6 +1434,10 @@ mod tests {
     use crate::collector::MAX_FILES;
     use std::collections::BTreeMap;
 
+    fn fixture_key(path: &Path) -> String {
+        filekey(&util::realpath(path))
+    }
+
     fn now() -> i64 {
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1524,7 +1528,7 @@ mod tests {
         let prints = Map::from_iter(
             [&parent, &child, &peer]
                 .into_iter()
-                .map(|path| (filekey(path), util::fingerprint(path).unwrap().to_json())),
+                .map(|path| (fixture_key(path), util::fingerprint(path).unwrap().to_json())),
         );
         std::fs::write(&peer, "{").unwrap();
         let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
@@ -1536,40 +1540,55 @@ mod tests {
             "the covered group can replace its old per-file rows"
         );
         assert_eq!(collector.grok_replaced_files.len(), 1);
-        assert!(collector.grok_replaced_files.contains(&filekey(&child)));
+        assert!(collector.grok_replaced_files.contains(&fixture_key(&child)));
         assert!(collector.usage_partial.contains(KIND));
         let moves = &collector.grok_moves;
         assert_eq!(moves.len(), 1);
-        assert_eq!(moves[0].fresh, [filekey(&parent)]);
-        assert_eq!(moves[0].retired, [filekey(&child)]);
+        assert_eq!(moves[0].fresh, [fixture_key(&parent)]);
+        assert_eq!(moves[0].retired, [fixture_key(&child)]);
     }
 
     #[test]
-    fn review_fix1_a_legacy_plain_failure_does_not_freeze_a_readable_orphan_and_its_donor() {
+    fn review_fix1_a_legacy_plain_failure_only_holds_the_readable_orphan() {
         let home = tempfile::tempdir().unwrap();
         let at = now() - 3_600_000;
         let donor = session(home.path(), "donor", &[("copy", at, 100)]);
         let dangling = session(home.path(), "dangling", &[("copy", at, 100), ("own", at, 7)]);
         let separate = session(home.path(), "separate", &[("unavailable", at, 10)]);
         std::fs::write(dangling.parent().unwrap().join(FORK_MARK), "gone-fork-root").unwrap();
-        let prints = Map::from_iter(
+        let mut prints = Map::from_iter(
             [&donor, &dangling, &separate]
                 .into_iter()
-                .map(|path| (filekey(path), util::fingerprint(path).unwrap().to_json())),
+                .map(|path| (fixture_key(path), util::fingerprint(path).unwrap().to_json())),
         );
         std::fs::write(&separate, "{").unwrap();
         session(home.path(), "donor", &[("copy", at, 100), ("append", at, 50)]);
-        let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+        let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints.clone()))]);
         let mut collector = Collector::new(0, 60.0, prior);
         collect(&mut collector, home.path(), &env(home.path()));
         assert_eq!(
             input(&collector),
-            157,
-            "both readable groups must migrate without counting their copy twice"
+            150,
+            "the readable legacy donor can migrate while the orphan waits"
         );
-        assert!(collector.fresh[KIND].contains_key(&filekey(&donor)));
-        assert!(collector.grok_replaced_files.contains(&filekey(&dangling)));
+        assert!(collector.fresh[KIND].contains_key(&fixture_key(&donor)));
+        assert!(!collector.grok_replaced_files.contains(&fixture_key(&dangling)));
         assert!(collector.usage_partial.contains(KIND));
+        let donor_key = fixture_key(&donor);
+        let mut donor = collector.fresh[KIND][&donor_key].to_json();
+        donor["newestUsageMs"] = Value::from(at);
+        prints.insert(donor_key, donor);
+        session(home.path(), "separate", &[("unavailable", at, 10)]);
+        let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+        let mut repaired = Collector::new(0, 60.0, prior);
+        collect(&mut repaired, home.path(), &env(home.path()));
+        assert_eq!(
+            input(&repaired),
+            17,
+            "the orphan and repaired peer now land without replaying the donor"
+        );
+        assert!(repaired.grok_replaced_files.contains(&fixture_key(&dangling)));
+        assert!(!repaired.usage_partial.contains(KIND));
     }
 
     #[test]
@@ -1577,7 +1596,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let at = now() - 3_600_000;
         let usage = session(home.path(), "settles", &[("turn", at, 25)]);
-        let key = filekey(&usage);
+        let key = fixture_key(&usage);
         let scan = |prior, observed| {
             let mut collector = Collector::new(0, 60.0, prior);
             let mut pass = Pass::new(MAX_PASS_FILES, MAX_PASS_BYTES);
@@ -1777,9 +1796,9 @@ mod tests {
                 "the byte or file cut cannot discard a sound, covered unit: {limits:?}"
             );
             assert_eq!(collector.fresh[KIND].len(), 1);
-            let mut print = collector.fresh[KIND][&filekey(&first)].to_json();
+            let mut print = collector.fresh[KIND][&fixture_key(&first)].to_json();
             print["newestUsageMs"] = Value::from(at);
-            let prints = Map::from_iter([(filekey(&first), print)]);
+            let prints = Map::from_iter([(fixture_key(&first), print)]);
             let prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
             let mut resumed = Collector::new(0, 60.0, prior);
             let mut cut = Pass::new(limits.0, limits.1);

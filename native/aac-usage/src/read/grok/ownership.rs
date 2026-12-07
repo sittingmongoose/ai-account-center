@@ -178,6 +178,9 @@ impl ReadGroup {
             }
             match load(pass, session, hash.as_mut()) {
                 Loaded::Turns(turns, unread) => {
+                    if unread {
+                        pass.doubt();
+                    }
                     read.signatures.extend(turns.iter().map(|turn| signature(&turn.id)));
                     let workspace = if let Some(hash) = &mut hash
                         && collector.capture_cwd
@@ -266,6 +269,7 @@ struct Entry {
 impl Entry {
     fn read(&mut self, collector: &mut Collector, pass: &mut Pass, sessions: &[Session], groups: &[Group]) {
         if let Location::Present { group, tail: Some(_) } = self.place
+            && !self.blocked
             && self.read.is_none()
             && !pass.cut
         {
@@ -404,7 +408,9 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
                 collector.is_pending(KIND, &key).then_some(tail)
             });
             if tail.is_none() {
-                collector.read_failure(KIND, key.clone());
+                if !pass.cut {
+                    collector.read_failure(KIND, key.clone());
+                }
             } else if !had_prior && read.is_none() && !pass.cut {
                 read = Some(ReadGroup::read(collector, pass, sessions, group, false));
             }
@@ -728,17 +734,24 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
                     }
                 }
             }
-            Location::Present { group, .. } if entry.unsound() && entry.saved.is_none() => {
+            Location::Present { group, .. }
+                if entry.blocked || entry.read.as_ref().map_or(entry.dirty, ReadGroup::incomplete) =>
+            {
                 let group = &groups[group];
-                let standalone = group.members.len() == 1 && !group.orphan;
-                if !entry.had_prior || !standalone {
-                    blind_folders.insert(group.folder.as_path());
+                let folder = group.folder.as_path();
+                if !entry.had_prior
+                    || entry
+                        .saved
+                        .as_ref()
+                        .is_some_and(|saved| saved.topology() != topology_stamp(sessions, group))
+                {
+                    loose_folders.insert(folder);
                 }
-                if !entry.had_prior && standalone {
-                    loose_folders.insert(group.folder.as_path());
-                }
-                if entry.had_prior && (group.orphan || group.members.len() > 1) {
-                    legacy_fork_folders.insert(group.folder.as_path());
+                if entry.saved.is_none() {
+                    blind_folders.insert(folder);
+                    if entry.had_prior && (group.orphan || group.members.len() > 1) {
+                        legacy_fork_folders.insert(folder);
+                    }
                 }
             }
             _ => {}
@@ -756,10 +769,11 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
                 .saved
                 .as_ref()
                 .is_none_or(|saved| saved.topology() != topology_stamp(sessions, group));
-        if topology_could_omit_member
-            || group.orphan && blind_folders.contains(folder)
-            || entry.dirty && legacy_fork_folders.contains(folder)
-        {
+        let orphan_waits = group.orphan && blind_folders.contains(folder);
+        if orphan_waits && entry.saved.is_none() {
+            entry.read = None;
+        }
+        if topology_could_omit_member || orphan_waits || entry.dirty && legacy_fork_folders.contains(folder) {
             entry.blocked = true;
             entry.dirty = true;
         }
@@ -842,7 +856,9 @@ mod tests {
             let path = dir.join("usage.json");
             if future {
                 let until = SystemTime::now() + Duration::from_secs(3600);
-                std::fs::File::open(&path)
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
                     .unwrap()
                     .set_times(std::fs::FileTimes::new().set_modified(until))
                     .unwrap();
@@ -877,7 +893,9 @@ mod tests {
             .0
             .unwrap();
         std::fs::write(&meta, br#"{"workspacePaths":["/fixture/two"]}"#).unwrap();
-        std::fs::File::open(&meta)
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&meta)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(original))
             .unwrap();
