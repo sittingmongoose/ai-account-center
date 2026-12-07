@@ -367,12 +367,9 @@ profile settings and drops Electron and Crashpad runtime keys.
 keeps that sign-in in one login-keychain entry per user, not one per instance,
 so two T3 Antigravity instances on the same Mac (one per Google account) hold
 the same entry: whichever signed in last is the account both report, and two
-runtimes renewing it at the same moment can sign the other out. The agent
-therefore follows T3's own post-install re-check, one instance at a time and
-90 seconds each, instead of refreshing a second time beside it (a T3 without
-that pass gets the single refresh, as before). One sign-in per instance needs a
-change in T3 or Antigravity, not here; until it lands, signing in to one
-instance again signs the other in as that account.
+runtimes renewing it at the same moment can sign the other out. One sign-in
+per instance needs a change in T3 or Antigravity, not here. Until then, signing
+in to one instance again signs the other in as that account.
 
 On Linux the updater checks for a running app from each relaunch. This also
 works when a wrapper exits before the app or the app runs in a nested systemd
@@ -396,7 +393,7 @@ an undo.
 unknown. It starts a new job for only those rows, on the computers where they
 failed, through the same native agent and guards as Update apps; every
 other app and computer is left alone. The Update apps line counts the run:
-for example "84 results, 64 updated, 8 current, 3 failed, 1 unknown". A retry
+for example "77 results, 65 updated, 8 current, 3 failed, 1 unknown". A retry
 job's table lists only the computers it reruns.
 
 ## The optional second Linux computer

@@ -23,7 +23,7 @@ CCS fork, retaining original authorship, license, private state and history.
   local network setting.
 - Server-confirmed refresh settings and explicitly started allowlisted app-update
   jobs with Cancel, covering seven computers (Ubuntu, Mac, Windows, Nas1, Alexis PC,
-  Odroid and 1070ti) and 84 result rows.
+  Odroid and 1070ti) and 77 result rows.
 - Nas1, Odroid and 1070ti, extra Ubuntu computers reached over fixed SSH aliases, for
   app updates, Status and Analytics. They run no dashboard, no builds and hold no
   account state; their quota sources stay where they are unless one is saved for them.

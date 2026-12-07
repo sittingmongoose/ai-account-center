@@ -76,28 +76,46 @@ async fn timed_out_capability_probe_preserves_transport_outcome() {
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn flagless_capability_uses_the_old_agent_outcome() {
+    assert_old_agent_capability("flagless_capability_uses_the_old_agent_outcome", "flagless").await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn explicit_false_capability_uses_the_old_agent_outcome() {
+    assert_old_agent_capability(
+        "explicit_false_capability_uses_the_old_agent_outcome",
+        "explicit-false",
+    )
+    .await;
+}
+
+#[cfg(target_os = "linux")]
+async fn assert_old_agent_capability(test: &str, reply: &str) {
     let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
-        run_transport_fixture("flagless_capability_uses_the_old_agent_outcome").await;
+        run_transport_fixture(test).await;
         return;
     };
     seed_windows_cli_retry(&root);
     let alias = host_alias("windows");
-    fs::write(root.join(format!("capabilities-{alias}")), "flagless")
-        .expect("flagless agent reply");
+    fs::write(root.join(format!("capabilities-{alias}")), reply).expect("old agent reply");
     let result = cli_only_retry(&root).await;
-    assert_eq!(result["status"], "failed");
+    let probes = trace(&root, alias)
+        .iter()
+        .filter(|row| row["stage"] == "capabilities")
+        .count();
     assert_eq!(
-        result["message"],
-        "This computer's AAC agent needs an update before Update apps can run here."
+        (
+            probes,
+            result["status"].as_str(),
+            result["message"].as_str()
+        ),
+        (
+            1,
+            Some("failed"),
+            Some("This computer's AAC agent needs an update before Update apps can run here."),
+        )
     );
     assert_eq!(result["updateAttempted"], false);
-    assert_eq!(
-        trace(&root, alias)
-            .iter()
-            .filter(|row| row["stage"] == "capabilities")
-            .count(),
-        1
-    );
     assert!(requests(&root, alias).is_empty());
 }
 

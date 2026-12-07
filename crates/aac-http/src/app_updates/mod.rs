@@ -956,7 +956,9 @@ impl AppUpdates {
                 Ok(true)
             }
             Some(Event::Result { value, .. })
-                if value.get("antigravityCliManagedPathGuard").is_none() =>
+                if value
+                    .get("antigravityCliManagedPathGuard")
+                    .is_none_or(|flag| flag == false) =>
             {
                 Ok(false)
             }

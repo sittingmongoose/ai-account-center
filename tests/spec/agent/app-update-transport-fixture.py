@@ -179,9 +179,11 @@ def main():
                 if mode.endswith("-once"):
                     probe.unlink()
                     mode = mode.removesuffix("-once")
-                if mode == "flagless":
+                if mode in ("flagless", "explicit-false"):
+                    value = ({"supportsGrokBuild":True} if mode == "flagless"
+                             else {"antigravityCliManagedPathGuard":False})
                     print(json.dumps({"type":"result","protocol":1,"id":request["id"],
-                                      "value":{"supportsGrokBuild":True}}), flush=True)
+                                      "value":value}), flush=True)
                     return
                 if mode == "timeout":
                     late = time.monotonic() + request["deadlineMs"] / 1000 + 0.5
