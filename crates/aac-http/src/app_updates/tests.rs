@@ -2408,7 +2408,7 @@ fn journal_recovery_reclaims_the_pid_one_lease() {
 #[cfg(windows)]
 #[test]
 fn journal_recovery_reclaims_a_windows_system_process_lease() {
-    assert_orphaned_lease_is_reclaimed(4, std::time::SystemTime::now() - Duration::from_secs(1));
+    assert_orphaned_lease_is_reclaimed(4, std::time::UNIX_EPOCH);
 }
 
 #[test]
