@@ -1595,7 +1595,8 @@ mod tests {
         }
         assert!(
             reply.len() <= 2_300,
-            "the retirement picked up unrelated legacy file rows"
+            "the retirement picked up unrelated legacy file rows: {} bytes",
+            reply.len()
         );
     }
 

@@ -412,24 +412,41 @@ fn scope_opaque_retirement(
         return HashSet::new();
     };
     let retired = roots[groups.len() + offset];
-    let mut sizes = vec![0; roots.len()];
-    for &root in roots.iter() {
-        sizes[root] += 1;
+    let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, &root) in roots.iter().enumerate() {
+        components.entry(root).or_default().push(index);
     }
     let mut preserved = HashSet::new();
-    for (index, (root, entry)) in roots.iter_mut().zip(entries).enumerate() {
-        if sizes[*root] == 1 {
-            if !entry.dirty {
-                continue;
-            }
-            if legacy_hours_unchanged(entry, groups, collector) {
-                preserved.insert(index);
-                continue;
-            }
+    for indices in components.into_values() {
+        if indices.iter().all(|&index| !entries[index].dirty) {
+            continue;
         }
-        *root = retired;
+        if indices
+            .iter()
+            .all(|&index| legacy_hours_unchanged(&entries[index], groups, collector))
+            && distinct_file_turns(entries, &indices)
+        {
+            preserved.extend(indices);
+            continue;
+        }
+        for index in indices {
+            roots[index] = retired;
+        }
     }
     preserved
+}
+
+fn distinct_file_turns(entries: &[Entry], indices: &[usize]) -> bool {
+    if indices.len() <= 1 {
+        return true;
+    }
+    let mut seen = HashSet::new();
+    indices.iter().all(|&index| {
+        entries[index]
+            .read
+            .as_ref()
+            .is_some_and(|read| read.turn_ids().all(|id| seen.insert(id)))
+    })
 }
 
 fn root(parent: &mut [usize], mut index: usize) -> usize {
