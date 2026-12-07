@@ -40,7 +40,7 @@ jobs:
               curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.1
               . "$HOME/.cargo/env"
               export AAC_TEST_OPENSSH_81=/tmp/openssh-8.1p1/ssh
-              cargo test --locked -p aac-transport -- --ignored
+              cargo test --locked --no-fail-fast -p aac-transport -- --ignored
             '
   usage-ignored:
     runs-on: ubuntu-latest

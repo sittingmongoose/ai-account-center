@@ -1560,7 +1560,11 @@ mod scp_loopback {
             )
             .await;
         let report = match &result {
-            Ok(output) => serde_json::json!({"ok": true, "code": output.code}),
+            Ok(output) => serde_json::json!({
+                "ok": true,
+                "code": output.code,
+                "stderr": String::from_utf8_lossy(&output.stderr),
+            }),
             Err(failure) => {
                 serde_json::json!({"ok": false, "cause": format!("{:?}", failure.cause)})
             }
