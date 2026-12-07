@@ -73,7 +73,21 @@ impl Drop for ChildGuard {
             if matches!(child.try_wait(), Ok(None)) {
                 let _ = child.kill();
             }
-            let _ = child.wait();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(None) => {
+                        panic!("the child holding the inherited lock did not exit within 5 seconds")
+                    }
+                    Err(error) => {
+                        panic!("the child holding the inherited lock could not be reaped: {error}")
+                    }
+                }
+            }
         }
     }
 }
