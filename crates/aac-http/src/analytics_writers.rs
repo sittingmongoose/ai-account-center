@@ -1297,8 +1297,20 @@ fn apply_calls<'h>(
                 });
                 match answer {
                     Ok((mut answer, hours_only_retry)) if valid_scan_answer(&answer, &batch) => {
-                        scanned = true;
                         for kind in &batch {
+                            if kind == aac_usage::read::grok::KIND && !answer.grok_fits_projection()
+                            {
+                                states.push(scan_source_state(
+                                    &answer,
+                                    kind,
+                                    host,
+                                    now,
+                                    "scanning",
+                                    Some("source_limit"),
+                                ));
+                                continue;
+                            }
+                            scanned = true;
                             let (limited, discovering) = flags(kind);
                             let mut cache = change.tool(kind)?;
                             let claude_identities = (kind == "claude").then(|| {

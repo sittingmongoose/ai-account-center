@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use std::fmt;
 
 static NULL: Value = Value::Null;
+const MAX_GROK_MODELS: usize = 2_048;
+const MAX_GROK_HOURLY_MODELS: usize = 8_192;
 
 #[derive(Default)]
 pub(super) struct Answer {
@@ -140,6 +142,38 @@ impl Answer {
     /// Whether the answer as read held rows of `kind`.
     pub fn had_rows(&self, kind: &str) -> bool {
         self.row_kinds.contains(kind)
+    }
+
+    pub fn grok_fits_projection(&self) -> bool {
+        let grok = aac_usage::read::grok::KIND;
+        let mut labels = HashSet::new();
+        let mut hourly = HashSet::new();
+        for row in self.rows.iter().filter(|row| &*row.kind == grok) {
+            let model = (&*row.model, row.provider.as_deref());
+            labels.insert(model);
+            hourly.insert((row.hour.as_deref(), model));
+            if labels.len() > MAX_GROK_MODELS || hourly.len() > MAX_GROK_HOURLY_MODELS {
+                return false;
+            }
+        }
+        for model in self
+            .srows
+            .iter()
+            .filter(|row| &*row.kind == grok)
+            .map(|row| (&*row.model, row.provider.as_deref()))
+            .chain(
+                self.messages
+                    .iter()
+                    .filter(|message| &*message.kind == grok)
+                    .map(|message| (&*message.model, message.provider.as_deref())),
+            )
+        {
+            labels.insert(model);
+            if labels.len() > MAX_GROK_MODELS {
+                return false;
+            }
+        }
+        true
     }
 
     /// Move out the rows and session rows of `kind` whose file `keep` accepts.
