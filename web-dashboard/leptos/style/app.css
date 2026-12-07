@@ -2166,7 +2166,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-vis
 .sent { padding: 16px; display: grid; gap: 10px; justify-items: start; }
 .q-empty { padding: 14px 16px 16px; color: var(--ink-3); }
 .answered { padding: 0 16px 12px; font-size: var(--fs-small); color: var(--ink-2); }
-.answered li { padding: 8px 0; border-top: 1px solid var(--rule-2); display: grid; gap: 2px; }
+.answered li { padding: 8px 0; border-top: 1px solid var(--rule-2); display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; overflow-wrap: anywhere; }
 .answered blockquote { margin: 0; color: var(--ink-3); }
 .talk { margin: 10px 0 0; display: grid; gap: 6px; font-size: var(--fs-small); color: var(--ink-2); }
 .talk .who { display: block; color: var(--ink-3); }
@@ -2809,6 +2809,7 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .fx dt, .fx dd { margin: 0; padding: 9px 0; border-top: 1px solid var(--rule-2); }
 .fx dt { padding-top: 12px; font-family: var(--mono); font-stretch: 87.5%; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
 .fx dt[data-k='you'] { color: var(--warn-text); }
+.fx dd[data-k='you']:not(.t) { overflow-wrap: anywhere; }
 .fx dd.t { text-align: right; color: var(--ink-3); font-size: 12.5px; padding-left: 12px; white-space: nowrap; }
 .fx dd.t .fx-when { display: block; }
 .fx dd.t .c2-answer { display: inline-flex; margin-left: 10px; vertical-align: baseline; }
