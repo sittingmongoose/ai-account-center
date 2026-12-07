@@ -14,7 +14,7 @@ export const tests = {
     const example = {
       ...original,
       id, label: 'CTX1', askedBy: 'vm.pm-fo-lead',
-      title: 'Where should the chart put its label?',
+      title: longWord.slice(0, 96) + ' chart label?',
       about, now: 'A label hides the newest point.',
       blocks: 'The phone layout review',
       neededBy: { at: '2026-12-20T15:00:00Z', ifNoAnswer: consequence },
@@ -61,7 +61,7 @@ export const tests = {
       const body = card.innerText;
       const right = card.getBoundingClientRect().right;
       const left = card.getBoundingClientRect().left;
-      const checks = [...card.querySelectorAll('.q-facts dd, .opt-gc dd')];
+      const checks = [...card.querySelectorAll('.q-title, .q-facts dd, .opt-gc dd')];
       const fragments = checks.flatMap((el) => {
         const range = document.createRange();
         range.selectNodeContents(el);
@@ -77,7 +77,7 @@ export const tests = {
       ['Puppet Master', 'PM7 follow-ups', 'Pm fo lead', context.Computer, about, consequence].every((part) =>
         layout.body.includes(part) && layout.body.indexOf(part) < layout.body.indexOf('Under the chart'))
       && !layout.body.includes(original.writer));
-    await t.check('phone wraps long option text without sideways scrolling', layout.fits && layout.pageFits);
+    await t.check('phone wraps long headings and option text without sideways scrolling', layout.fits && layout.pageFits);
     await t.check('phone deck retains the decision facts and recommendation',
       ['The phone layout review', 'Needed by', 'Yes — Move the label back.', 'Recommended — Under the chart.', 'Uncovered readings', longWord]
         .every((part) => layout.body.includes(part)));
