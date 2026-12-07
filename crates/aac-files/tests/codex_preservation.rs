@@ -5,14 +5,20 @@ use aac_files::profile_writes::CodexLease;
 use aac_files::profile_writes::LegacyLease;
 use std::ffi::OsString;
 use std::fs;
+use std::path::PathBuf;
+
+fn temp_root() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    Ok((dir, root))
+}
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 #[cfg(unix)]
 #[test]
 fn preserves_only_the_staged_profile_under_its_activation_lease() -> std::io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
+    let (_dir, root) = temp_root()?;
     let home = root.join("codex");
     let marker = home.join(".ccs-activation.lock");
     fs::create_dir_all(&marker)?;
@@ -116,8 +122,7 @@ fn native_profile_names() -> (OsString, OsString, OsString) {
 
 #[test]
 fn preserves_native_profile_entries_under_codex_lease() -> std::io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
+    let (_dir, root) = temp_root()?;
     let home = root.join("codex");
     let instances = root.join("codex-instances");
     let staged = "profile.deleting.456.native";

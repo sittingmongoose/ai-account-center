@@ -803,6 +803,12 @@ mod tests {
     const AT: &str = "2026-11-27T18:00:00Z";
     const IDENTITY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    fn temp_root() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        (dir, root)
+    }
+
     fn places(dir: &Path) -> Places {
         let home = dir.join("home");
         let ccs = home.join(".ccs");
@@ -858,8 +864,8 @@ mod tests {
 
     #[test]
     fn quarantine_moves_never_deletes_and_one_restore_puts_everything_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         let codex = p.codex_copy("work").unwrap();
         let claude = p.claude_signin("default").unwrap();
         let t3 = p.claude_signin("party").unwrap();
@@ -931,8 +937,8 @@ mod tests {
 
     #[test]
     fn quarantine_records_the_file_that_was_actually_moved() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         let codex = p.codex_copy("work").unwrap();
         private_file(&codex, b"before-preflight");
         let replacement = b"replacement-before-rename";
@@ -956,8 +962,8 @@ mod tests {
 
     #[test]
     fn a_rewritten_quarantine_copy_is_never_restored() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         let codex = p.codex_copy("work").unwrap();
         private_file(&codex, b"moved-as-is");
         let one = [Planned {
@@ -983,8 +989,8 @@ mod tests {
 
     #[test]
     fn restore_never_writes_over_a_newer_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         let codex = p.codex_copy("work").unwrap();
         let claude = p.claude_signin("party").unwrap();
         private_file(&codex, b"old-codex");
@@ -1004,8 +1010,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unsafe_file_moves_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         let codex = p.codex_copy("work").unwrap();
         private_file(&codex, b"codex");
         let claude = p.claude_signin("party").unwrap();
@@ -1029,12 +1035,12 @@ mod tests {
 
     #[test]
     fn restore_writes_only_to_login_places() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         private_file(&p.codex_copy("work").unwrap(), b"codex");
         quarantine(&p, &plan()[..1], None, AT, "restore").unwrap();
         let record = p.folder().join("manifest.json");
-        let elsewhere = dir.path().join("elsewhere");
+        let elsewhere = root.join("elsewhere");
         let json_text = |path: &Path| {
             let quoted = serde_json::to_string(&path.to_string_lossy()).unwrap();
             quoted.trim_matches('"').to_owned()
@@ -1051,8 +1057,8 @@ mod tests {
 
     #[test]
     fn a_bad_name_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         for bad in ["../x", ".hidden", "a/b", ""] {
             let plan = [Planned {
                 kind: Kind::ClaudeSignin,
@@ -1067,8 +1073,8 @@ mod tests {
 
     #[test]
     fn a_damaged_switch_is_an_error_never_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = places(dir.path());
+        let (_dir, root) = temp_root();
+        let p = places(&root);
         private_file(&p.ccs.join("logins-step3.json"), b"{\"version\":2}");
         assert!(read_switch(&p.ccs).is_err());
         let mut bad = switch();
@@ -1082,8 +1088,8 @@ mod tests {
     }
     #[test]
     fn a_linked_destination_folder_is_never_used() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
+        let (_dir, root) = temp_root();
+        let home = root.join("home");
         let places = Places {
             home: home.clone(),
             ccs: home.join(".ccs"),
@@ -1145,8 +1151,8 @@ mod tests {
 
     #[test]
     fn an_undo_never_replaces_a_file_that_came_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
+        let (_dir, root) = temp_root();
+        let home = root.join("home");
         let places = Places {
             ccs: home.join(".ccs"),
             home,
@@ -1199,8 +1205,8 @@ mod tests {
 
     #[test]
     fn an_undo_never_replaces_a_sign_in_that_arrives_after_its_preflight() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
+        let (_dir, root) = temp_root();
+        let home = root.join("home");
         let places = Places {
             ccs: home.join(".ccs"),
             home,
@@ -1261,8 +1267,8 @@ mod tests {
 
     #[test]
     fn a_failed_undo_keeps_a_recovery_record_for_what_stays_quarantined() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
+        let (_dir, root) = temp_root();
+        let home = root.join("home");
         let places = Places {
             ccs: home.join(".ccs"),
             home,
@@ -1357,16 +1363,16 @@ mod tests {
     #[test]
     fn private_folder_tightens_through_the_open_handle_not_a_swapped_link() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-        let dir = tempfile::tempdir().expect("tempdir");
-        let quarantine = dir.path().join("quarantine");
+        let (_dir, root) = temp_root();
+        let quarantine = root.join("quarantine");
         std::fs::create_dir(&quarantine).expect("create quarantine");
         std::fs::set_permissions(&quarantine, std::fs::Permissions::from_mode(0o755))
             .expect("loosen quarantine");
-        let elsewhere = dir.path().join("elsewhere");
+        let elsewhere = root.join("elsewhere");
         std::fs::create_dir(&elsewhere).expect("create elsewhere");
         std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755))
             .expect("loosen elsewhere");
-        let moved = dir.path().join("quarantine-moved");
+        let moved = root.join("quarantine-moved");
         private_folder_with(&quarantine, &mut || {
             let _ = std::fs::rename(&quarantine, &moved);
             let _ = symlink(&elsewhere, &quarantine);
@@ -1386,12 +1392,12 @@ mod tests {
     #[test]
     fn owner_only_folder_refuses_symlink_instead_of_chmodding_target() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-        let dir = tempfile::tempdir().expect("tempdir");
-        let elsewhere = dir.path().join("elsewhere");
+        let (_dir, root) = temp_root();
+        let elsewhere = root.join("elsewhere");
         std::fs::create_dir(&elsewhere).expect("create elsewhere");
         std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755))
             .expect("loosen elsewhere");
-        let link = dir.path().join("link");
+        let link = root.join("link");
         symlink(&elsewhere, &link).expect("symlink");
         assert!(owner_only_folder(&link).is_err());
         assert_eq!(

@@ -55,8 +55,16 @@ impl Guard for FixtureGuard {
         }
     }
 }
+fn temp_root() -> PathBuf {
+    tempfile::tempdir()
+        .expect("fixture root")
+        .keep()
+        .canonicalize()
+        .expect("canonical fixture root")
+}
+
 fn setup() -> (PathBuf, PathBuf) {
-    let root = tempfile::tempdir().expect("fixture root").keep();
+    let root = temp_root();
     let registry = root.join("registry");
     fs::create_dir(&registry).expect("registry");
     fs::write(root.join("config.json"), b"protected").expect("protected file");
@@ -136,7 +144,7 @@ fn invalid_records_never_create_a_snapshot() {
 #[test]
 fn portable_snapshot_cleanup_matches_frozen_receipts_and_preserves_foreign_contents() {
     fn snapshots() -> PathBuf {
-        let root = tempfile::tempdir().expect("retention root").keep();
+        let root = temp_root();
         for i in 0..6 {
             let dir = root.join(format!(".history-index-snapshot-{i:032x}"));
             fs::create_dir(&dir).expect("snapshot");

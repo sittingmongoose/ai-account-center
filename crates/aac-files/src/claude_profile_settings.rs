@@ -828,14 +828,20 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    fn temp_root() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        (dir, root)
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_finished_profile_write_frees_its_lock_while_a_forked_child_still_holds_its_handle() {
-        let dir = tempfile::tempdir().unwrap();
-        let lease = lock_profile(dir.path(), "fixture-profile").unwrap();
+        let (_dir, root) = temp_root();
+        let lease = lock_profile(&root, "fixture-profile").unwrap();
         let child = crate::forked_child::HeldBeforeExec::fork();
         drop(lease);
-        let next = lock_profile(dir.path(), "fixture-profile")
+        let next = lock_profile(&root, "fixture-profile")
             .map(drop)
             .map_err(|failure| failure.cause);
         child.exec();
@@ -851,8 +857,7 @@ mod tests {
     const TOKEN_B: &str = "sk-ant-oat01-TESTONLY-settings-token-bbbbbbbbbb";
 
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let home = crate::path::node::absolute(dir.path()).unwrap();
+        let (dir, home) = temp_root();
         let ccs = home.join(".ccs");
         let profile = home.join(".claude-t3").join("work");
         fs::create_dir_all(&profile).unwrap();

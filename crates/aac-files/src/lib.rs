@@ -378,6 +378,13 @@ impl WriterLease {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Drop for WriterLease {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self._file);
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 impl Drop for WriterLease {
     fn drop(&mut self) {
@@ -1901,7 +1908,7 @@ pub(crate) mod forked_child {
     const CAP: Duration = Duration::from_secs(20);
 
     pub(crate) struct HeldBeforeExec {
-        let_exec: Option<PipeWriter>,
+        let_exec: PipeWriter,
         child: Option<JoinHandle<std::io::Result<ExitStatus>>>,
     }
 
@@ -1911,7 +1918,11 @@ pub(crate) mod forked_child {
             let (mut forked, mut tell_forked) = std::io::pipe().expect("fork signal pipe");
             let (mut may_exec, let_exec) = std::io::pipe().expect("exec gate pipe");
             let parents_end = let_exec.as_raw_fd();
-            let child = thread::spawn(move || {
+            let mut held = Self {
+                let_exec,
+                child: None,
+            };
+            held.child = Some(thread::spawn(move || {
                 let mut command = Command::new("true");
                 unsafe {
                     command.pre_exec(move || {
@@ -1921,11 +1932,7 @@ pub(crate) mod forked_child {
                     });
                 }
                 command.status()
-            });
-            let held = Self {
-                let_exec: Some(let_exec),
-                child: Some(child),
-            };
+            }));
             let (seen, forked_seen) = mpsc::channel();
             thread::spawn(move || {
                 let _ = seen.send(forked.read_exact(&mut [0u8; 1]).map_err(|e| e.kind()));
@@ -1937,33 +1944,41 @@ pub(crate) mod forked_child {
         }
 
         pub(crate) fn exec(mut self) {
-            if let Some(mut gate) = self.let_exec.take() {
-                gate.write_all(b"g").expect("let the forked child start");
-            }
+            self.release_and_reap().expect("finish the forked child");
+        }
+
+        fn release_and_reap(&mut self) -> Result<(), String> {
             let child = self.child.take().expect("forked child");
+            let released = self.let_exec.write_all(b"g");
             let deadline = Instant::now() + CAP;
             while !child.is_finished() {
-                assert!(
-                    Instant::now() < deadline,
-                    "the forked child did not finish within {CAP:?}"
-                );
+                if Instant::now() >= deadline {
+                    return Err(format!("the forked child was not reaped within {CAP:?}"));
+                }
                 thread::sleep(Duration::from_millis(5));
             }
-            let status = child.join().expect("fork thread").expect("child status");
-            assert!(status.success(), "{status:?}");
+            let status = child
+                .join()
+                .map_err(|_| "the fork thread panicked".to_owned())?
+                .map_err(|error| format!("could not run and reap the forked child: {error}"))?;
+            released.map_err(|error| format!("could not release the forked child: {error}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("the forked child exited with {status}"))
+            }
         }
     }
 
     impl Drop for HeldBeforeExec {
         fn drop(&mut self) {
-            self.let_exec.take();
-            if let Some(child) = self.child.take() {
-                let deadline = Instant::now() + CAP;
-                while !child.is_finished() && Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                if child.is_finished() {
-                    let _ = child.join();
+            if self.child.is_some()
+                && let Err(error) = self.release_and_reap()
+            {
+                if thread::panicking() {
+                    eprintln!("{error}");
+                } else {
+                    panic!("{error}");
                 }
             }
         }
@@ -1992,6 +2007,25 @@ mod tests {
             Ok(()),
             "a child forked under the lease and not yet started kept the lock"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropped_writer_lease_is_free_while_a_child_keeps_the_inherited_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("writer.lock");
+        let lease = WriterLease::try_take(&path).unwrap();
+        let child = forked_child::HeldBeforeExec::fork();
+        drop(lease);
+        let next = WriterLease::try_take(&path)
+            .map(drop)
+            .map_err(|failure| failure.cause);
+        assert_eq!(
+            next,
+            Ok(()),
+            "a child holding the inherited lock handle kept the dropped writer lease"
+        );
+        child.exec();
     }
 
     fn store(root: &Path, parents: Parents, lease: Lease) -> OwnedStore {
