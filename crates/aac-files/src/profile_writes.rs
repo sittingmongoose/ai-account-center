@@ -1714,12 +1714,18 @@ fn install_login(
 mod tests {
     use super::*;
 
+    fn temp_root() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        Ok((dir, root))
+    }
+
     #[test]
     fn live_failure_rolls_back_or_reports_the_partial_commit()
     -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let saved = root.path().join("saved");
-        let live = root.path().join("live");
+        let (_dir, root) = temp_root()?;
+        let saved = root.join("saved");
+        let live = root.join("live");
         for fail_restore in [false, true] {
             let old = [0x11_u8; 8];
             let next = [0x22_u8; 8];
@@ -1741,7 +1747,7 @@ mod tests {
             assert_eq!(outcome, Err(expected));
             assert!(fs::read(&saved)? == kept);
             assert!(fs::read(&live)? == old);
-            assert_eq!(fs::read_dir(root.path())?.count(), 2);
+            assert_eq!(fs::read_dir(&root)?.count(), 2);
         }
         Ok(())
     }
@@ -1751,8 +1757,7 @@ mod tests {
     fn lock_staging_restricts_and_writes_through_the_open_handle()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
+        let (_dir, root) = temp_root()?;
         AntigravityMaintenanceLease::initialize(&root)?;
         let parent = root.join("antigravity-profiles");
         let elsewhere = root.join("elsewhere");
@@ -1809,8 +1814,7 @@ mod tests {
     #[test]
     fn maintenance_lease_claims_recovers_and_restricts_holder_file()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
+        let (_dir, root) = temp_root()?;
         AntigravityMaintenanceLease::initialize(&root)?;
         let lease = AntigravityMaintenanceLease::claim(&root, b"first-holder")?;
         let holder = root.join("antigravity-profiles/.transaction-lock/holder.json");
@@ -1869,8 +1873,7 @@ mod tests {
 
     #[test]
     fn staged_profile_writes_publish_owner_only_files() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
+        let (_dir, root) = temp_root()?;
         AntigravityMaintenanceLease::initialize(&root)?;
         let lease = AntigravityMaintenanceLease::claim(&root, b"writer-holder")?;
         let fingerprint = "a".repeat(64);
@@ -1910,8 +1913,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::profile_staging::{antigravity_root, prepare_antigravity_with};
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
+        let (_dir, root) = temp_root()?;
         antigravity_root(&root)?;
         let elsewhere = root.join("elsewhere");
         fs::create_dir(&elsewhere)?;
@@ -1961,8 +1963,7 @@ mod tests {
             antigravity_root, claim_antigravity_marker, marker_identity, prepare,
             prepare_antigravity, remove_antigravity_marker,
         };
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
+        let (_dir, root) = temp_root()?;
         let shared = root.join("config.toml");
         fs::write(&shared, b"model = \"fixture\"\n")?;
         prepare(&root, ".staging-job_0123456789abcdef", &shared)?;
@@ -2037,8 +2038,7 @@ mod tests {
     #[test]
     fn failed_staged_write_leaves_no_incomplete_file_or_lock_folder()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
+        let (_dir, root) = temp_root()?;
         AntigravityMaintenanceLease::initialize(&root)?;
         let parent = root.join("antigravity-profiles");
         let root_dir = open_owned_dir(&root)?;

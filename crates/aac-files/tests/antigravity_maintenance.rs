@@ -5,12 +5,18 @@ use aac_files::profile_writes::LegacyLease;
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
 };
+
+fn temp_root() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    Ok((dir, root))
+}
 
 #[test]
 fn sweeps_only_owned_unnamed_antigravity_credentials() -> std::io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
+    let (_dir, root) = temp_root()?;
     let marker = root.join("antigravity-profiles/.transaction-lock");
     let instances = root.join("antigravity-instances");
     let name = format!("credential-{}.bin", "a".repeat(64));

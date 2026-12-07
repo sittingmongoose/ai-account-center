@@ -2,7 +2,14 @@
 #![allow(clippy::unwrap_used)]
 use aac_core::Cause;
 use aac_files::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn temp_root() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    (dir, root)
+}
+
 fn registry() -> Registry {
     let mut registry = Registry::default();
     registry
@@ -65,16 +72,16 @@ fn max1_relative_root_cannot_redirect_a_held_writer() {
         );
         return;
     }
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("a")).unwrap();
-    std::fs::create_dir(root.path().join("b")).unwrap();
+    let (_dir, root) = temp_root();
+    std::fs::create_dir(root.join("a")).unwrap();
+    std::fs::create_dir(root.join("b")).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "max1_relative_root_cannot_redirect_a_held_writer",
         ])
-        .current_dir(root.path().join("a"))
-        .env("AAC_MAX1_STORE_CHILD", root.path())
+        .current_dir(root.join("a"))
+        .env("AAC_MAX1_STORE_CHILD", &root)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);

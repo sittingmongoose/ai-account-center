@@ -108,21 +108,21 @@ fn dropped_writer_lease_is_free_while_a_child_keeps_the_inherited_handle() {
 
 #[test]
 fn writer_ownership_and_advisory_lock_are_enforced() {
-    let root = tempfile::tempdir().unwrap();
+    let (_root_dir, root) = temp_root();
     let registry = registry(32);
     assert_eq!(
         registry
-            .claim(root.path(), Path::new("state.json"), "other-role")
+            .claim(&root, Path::new("state.json"), "other-role")
             .unwrap_err()
             .cause,
         Cause::Refused
     );
     let first = registry
-        .claim(root.path(), Path::new("state.json"), "fixture-writer")
+        .claim(&root, Path::new("state.json"), "fixture-writer")
         .unwrap();
     assert_eq!(
         registry
-            .claim(root.path(), Path::new("state.json"), "fixture-writer")
+            .claim(&root, Path::new("state.json"), "fixture-writer")
             .unwrap_err()
             .cause,
         Cause::Busy
@@ -130,7 +130,7 @@ fn writer_ownership_and_advisory_lock_are_enforced() {
     drop(first);
     assert!(
         registry
-            .claim(root.path(), Path::new("state.json"), "fixture-writer")
+            .claim(&root, Path::new("state.json"), "fixture-writer")
             .is_ok()
     );
 }
@@ -152,9 +152,9 @@ fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
         });
         return;
     }
-    let root = tempfile::tempdir().unwrap();
+    let (_root_dir, root) = temp_root();
     let store = registry(32)
-        .claim(root.path(), Path::new("state.json"), "fixture-writer")
+        .claim(&root, Path::new("state.json"), "fixture-writer")
         .unwrap();
     store.write(b"original").unwrap();
     let result = store.write_with(|out| {
@@ -171,7 +171,7 @@ fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
     }));
     assert!(panic.is_err());
     assert_eq!(store.read().unwrap(), b"original");
-    let mut left: Vec<String> = std::fs::read_dir(root.path())
+    let mut left: Vec<String> = std::fs::read_dir(&root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -181,9 +181,9 @@ fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
 
 #[test]
 fn killed_writer_keeps_the_committed_file_and_releases_its_lock() {
-    let root = tempfile::tempdir().unwrap();
+    let (_root_dir, root) = temp_root();
     let store = registry(32)
-        .claim(root.path(), Path::new("state.json"), "fixture-writer")
+        .claim(&root, Path::new("state.json"), "fixture-writer")
         .unwrap();
     store.write(b"committed original").unwrap();
     drop(store);
@@ -192,13 +192,13 @@ fn killed_writer_keeps_the_committed_file_and_releases_its_lock() {
             "--exact",
             "failed_partial_write_never_replaces_original_and_staging_is_removed",
         ])
-        .env("AAC_M1_CRASH_ROOT", root.path())
+        .env("AAC_M1_CRASH_ROOT", &root)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.path().join("stage-ready").exists() {
+    while !root.join("stage-ready").exists() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
@@ -209,16 +209,16 @@ fn killed_writer_keeps_the_committed_file_and_releases_its_lock() {
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
     let store = registry(32)
-        .claim(root.path(), Path::new("state.json"), "fixture-writer")
+        .claim(&root, Path::new("state.json"), "fixture-writer")
         .unwrap();
     assert_eq!(store.read().unwrap(), b"committed original");
 }
 
 #[test]
 fn caps_apply_to_streaming_writes_and_reads() {
-    let root = tempfile::tempdir().unwrap();
+    let (_root_dir, root) = temp_root();
     let store = registry(8)
-        .claim(root.path(), Path::new("state.json"), "fixture-writer")
+        .claim(&root, Path::new("state.json"), "fixture-writer")
         .unwrap();
     store.write(b"12345678").unwrap();
     assert_eq!(
@@ -236,19 +236,19 @@ fn caps_apply_to_streaming_writes_and_reads() {
             .cause,
         Cause::OutputTooLarge
     );
-    std::fs::write(root.path().join("state.json"), b"123456789").unwrap();
+    std::fs::write(root.join("state.json"), b"123456789").unwrap();
     assert_eq!(store.read().unwrap_err().cause, Cause::OutputTooLarge);
 }
 
 #[test]
 fn trash_is_atomic_and_retains_original_bytes() {
-    let root = tempfile::tempdir().unwrap();
+    let (_root_dir, root) = temp_root();
     let store = registry(32)
-        .claim(root.path(), Path::new("state.json"), "fixture-writer")
+        .claim(&root, Path::new("state.json"), "fixture-writer")
         .unwrap();
     store.write(b"retained").unwrap();
     let trash = store.trash().unwrap();
-    assert!(!root.path().join("state.json").exists());
+    assert!(!root.join("state.json").exists());
     assert_eq!(read_bounded(&trash, 32).unwrap(), b"retained");
     store.write(b"new").unwrap();
     assert_eq!(std::fs::read(trash).unwrap(), b"retained");
@@ -300,14 +300,14 @@ fn registry_refuses_weak_modes_duplicates_and_path_escape() {
 #[test]
 fn private_modes_and_symlink_refusal() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let root = tempfile::tempdir().unwrap();
+    let (_root_dir, root) = temp_root();
     let store = registry(32)
-        .claim(root.path(), Path::new("state.json"), "fixture-writer")
+        .claim(&root, Path::new("state.json"), "fixture-writer")
         .unwrap();
     store.write(b"secret-free fixture").unwrap();
     for file in ["state.json", "state.json.lock"] {
         assert_eq!(
-            std::fs::metadata(root.path().join(file))
+            std::fs::metadata(root.join(file))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -315,16 +315,16 @@ fn private_modes_and_symlink_refusal() {
             0o600
         );
     }
-    let target = root.path().join("outside");
+    let target = root.join("outside");
     std::fs::write(&target, b"outside").unwrap();
-    std::fs::remove_file(root.path().join("state.json")).unwrap();
-    symlink(&target, root.path().join("state.json")).unwrap();
+    std::fs::remove_file(root.join("state.json")).unwrap();
+    symlink(&target, root.join("state.json")).unwrap();
     assert!(store.write(b"replacement").is_err());
     assert!(store.read().is_err());
     assert!(store.trash().is_err());
     assert_eq!(std::fs::read(target).unwrap(), b"outside");
-    let alias = root.path().join("alias");
-    symlink(root.path(), &alias).unwrap();
+    let alias = root.join("alias");
+    symlink(&root, &alias).unwrap();
     assert!(
         registry(32)
             .claim(&alias, Path::new("state.json"), "fixture-writer")
@@ -377,8 +377,8 @@ fn dead_pid() -> u32 {
 #[test]
 #[cfg(unix)]
 fn an_aged_legacy_takeover_gate_does_not_block_the_next_session_owner() {
-    let root = tempfile::tempdir().unwrap();
-    let auth = root.path().join("auth");
+    let (_root_dir, root) = temp_root();
+    let auth = root.join("auth");
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
     let claim = serde_json::json!({
@@ -392,7 +392,7 @@ fn an_aged_legacy_takeover_gate_does_not_block_the_next_session_owner() {
     let gate = auth.join("sessions.owner.lock");
     std::fs::create_dir(&gate).unwrap();
     age(&gate, 61);
-    let owner = auth_owner::SessionOwner::take(root.path()).expect("stale gate is reclaimed");
+    let owner = auth_owner::SessionOwner::take(&root).expect("stale gate is reclaimed");
     owner.verify().unwrap();
     assert!(!gate.exists());
     drop(owner);
@@ -402,8 +402,8 @@ fn an_aged_legacy_takeover_gate_does_not_block_the_next_session_owner() {
 #[test]
 #[cfg(target_os = "linux")]
 fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
-    let root = tempfile::tempdir().unwrap();
-    let auth = root.path().join("auth");
+    let (_root_dir, root) = temp_root();
+    let auth = root.join("auth");
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
     let claim = serde_json::json!({
@@ -421,7 +421,7 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
         builder.mode(0o1700);
     }
     builder.create(&gate).unwrap();
-    let owner = auth_owner::SessionOwner::take(root.path()).expect("crash-released gate");
+    let owner = auth_owner::SessionOwner::take(&root).expect("crash-released gate");
     owner.verify().unwrap();
     assert!(!gate.exists());
     drop(owner);
@@ -430,8 +430,8 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
 #[test]
 #[cfg(unix)]
 fn a_quiet_claim_from_a_recreated_container_is_reclaimed_after_a_quiet_watch() {
-    let root = tempfile::tempdir().unwrap();
-    let auth = root.path().join("auth");
+    let (_root_dir, root) = temp_root();
+    let auth = root.join("auth");
     private_dir(&auth);
     let claim = serde_json::json!({
         "pid": 7, "host": "killed-container.invalid", "boot": 29_000_000, "writer": "rust", "token": "killed"
@@ -440,7 +440,7 @@ fn a_quiet_claim_from_a_recreated_container_is_reclaimed_after_a_quiet_watch() {
     private_file(&marker, &serde_json::to_vec(&claim).unwrap());
     age(&marker, 46);
     let started = std::time::Instant::now();
-    let owner = auth_owner::SessionOwner::take(root.path()).expect("a quiet foreign claim");
+    let owner = auth_owner::SessionOwner::take(&root).expect("a quiet foreign claim");
     assert!(
         started.elapsed() >= std::time::Duration::from_secs(44),
         "an old-looking foreign claim is watched, not taken at once: {:?}",
@@ -463,8 +463,8 @@ fn a_quiet_claim_from_a_recreated_container_is_reclaimed_after_a_quiet_watch() {
 #[test]
 #[cfg(unix)]
 fn a_claim_from_this_host_with_a_live_pid_is_refused_at_once() {
-    let root = tempfile::tempdir().unwrap();
-    let auth = root.path().join("auth");
+    let (_root_dir, root) = temp_root();
+    let auth = root.join("auth");
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
     let claim = serde_json::to_vec(&serde_json::json!({
@@ -475,7 +475,7 @@ fn a_claim_from_this_host_with_a_live_pid_is_refused_at_once() {
     private_file(&marker, &claim);
     age(&marker, 600);
     let started = std::time::Instant::now();
-    let refused = auth_owner::SessionOwner::take(root.path());
+    let refused = auth_owner::SessionOwner::take(&root);
     assert_eq!(refused.err().map(|error| error.cause), Some(Cause::Busy));
     assert!(
         started.elapsed() < std::time::Duration::from_secs(1),
@@ -488,11 +488,11 @@ fn a_claim_from_this_host_with_a_live_pid_is_refused_at_once() {
 #[test]
 #[cfg(target_os = "linux")]
 fn an_abandoned_empty_legacy_config_marker_is_reclaimed() {
-    let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("config.yaml.lock");
+    let (_dir, root) = temp_root();
+    let marker = root.join("config.yaml.lock");
     private_file(&marker, b"");
     age(&marker, 6);
-    let lock = ConfigLock::take(dir.path()).expect("stale empty marker is reclaimed");
+    let lock = ConfigLock::take(&root).expect("stale empty marker is reclaimed");
     assert!(marker.exists());
     drop(lock);
     assert!(!marker.exists());
@@ -501,18 +501,18 @@ fn an_abandoned_empty_legacy_config_marker_is_reclaimed() {
 #[test]
 #[cfg(target_os = "linux")]
 fn a_fresh_or_open_empty_config_marker_stays_busy() {
-    let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("config.yaml.lock");
+    let (_dir, root) = temp_root();
+    let marker = root.join("config.yaml.lock");
     private_file(&marker, b"");
-    assert_eq!(ConfigLock::take(dir.path()).unwrap_err().cause, Cause::Busy);
+    assert_eq!(ConfigLock::take(&root).unwrap_err().cause, Cause::Busy);
     age(&marker, 6);
     let writer = std::fs::OpenOptions::new()
         .write(true)
         .open(&marker)
         .unwrap();
-    assert_eq!(ConfigLock::take(dir.path()).unwrap_err().cause, Cause::Busy);
+    assert_eq!(ConfigLock::take(&root).unwrap_err().cause, Cause::Busy);
     drop(writer);
-    assert!(ConfigLock::take(dir.path()).is_ok());
+    assert!(ConfigLock::take(&root).is_ok());
 }
 
 #[cfg(unix)]
@@ -530,8 +530,7 @@ fn account_keys_folder_lease_exclusion_fsync_and_crash_recovery() {
         return;
     }
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let (_dir, root) = temp_root();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -597,8 +596,7 @@ fn account_keys_folder_lease_exclusion_fsync_and_crash_recovery() {
 #[test]
 fn non_linux_writer_lease_enforces_exclusion_waits_and_cleans_up_on_drop() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let (_dir, root) = temp_root();
     let lease_path = root.join("writer.lock");
     let first = WriterLease::try_take(&lease_path).unwrap();
     assert!(lease_path.is_dir());

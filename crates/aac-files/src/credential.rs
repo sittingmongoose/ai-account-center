@@ -689,13 +689,16 @@ mod tests {
         }
     }
 
+    fn temp_root() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        (dir, root)
+    }
+
     #[cfg(unix)]
     fn root() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = crate::path::node::absolute(dir.path())
-            .unwrap()
-            .join(".ccs");
-        (dir, root)
+        let (dir, root) = temp_root();
+        (dir, root.join(".ccs"))
     }
 
     #[test]
@@ -992,8 +995,7 @@ mod tests {
 
     #[test]
     fn r73_m3_replace_with_backup_checks_live_and_backup_under_lease() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = crate::path::node::absolute(dir.path()).unwrap();
+        let (_dir, root) = temp_root();
         let other = "sk-ant-oat01-TESTONLY-second-token-2222222222";
         let third = "sk-ant-oat01-TESTONLY-third-token-33333333333";
         let first = Record::new(summary(TOKEN), TOKEN.into()).unwrap();
@@ -1033,8 +1035,7 @@ mod tests {
         use crate::claude_settings::{self, Inspection, Problem};
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
-        let home = crate::path::node::absolute(dir.path()).unwrap();
+        let (_dir, home) = temp_root();
         let profile = home.join(".claude-t3/work");
         std::fs::create_dir_all(&profile).unwrap();
         let settings = profile.join("settings.json");
