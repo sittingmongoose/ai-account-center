@@ -179,6 +179,10 @@ def main():
                 if mode.endswith("-once"):
                     probe.unlink()
                     mode = mode.removesuffix("-once")
+                if mode == "flagless":
+                    print(json.dumps({"type":"result","protocol":1,"id":request["id"],
+                                      "value":{"supportsGrokBuild":True}}), flush=True)
+                    return
                 if mode == "timeout":
                     late = time.monotonic() + request["deadlineMs"] / 1000 + 0.5
                     hold_until(lambda: time.monotonic() >= late)

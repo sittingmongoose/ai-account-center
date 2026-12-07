@@ -955,6 +955,11 @@ impl AppUpdates {
             {
                 Ok(true)
             }
+            Some(Event::Result { value, .. })
+                if value.get("antigravityCliManagedPathGuard").is_none() =>
+            {
+                Ok(false)
+            }
             Some(Event::Failure { failure, .. })
                 if failure.cause == Cause::Refused
                     && failure.detail.as_str() == "invalid apps action" =>

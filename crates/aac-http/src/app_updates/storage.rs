@@ -79,6 +79,7 @@ impl Writer {
         let full_scope = if job.scope.is_none() {
             Some(json!(scope))
         } else {
+            recorded.expected_results = Some(scope_size(&scope));
             recorded.scope = Some(scope);
             None
         };
@@ -132,7 +133,9 @@ fn legacy_projection(job: &Job) -> Job {
         .iter()
         .filter(|row| {
             hosts().any(|host| host.legacy && row["platform"] == host.id)
-                && row["appId"].as_str().is_some_and(legacy_projection_app)
+                && row["appId"]
+                    .as_str()
+                    .is_some_and(|app| app == RETIRED_APP_UPDATE || legacy_projection_app(app))
         })
         .map(rows::legacy_row)
         .collect();
@@ -173,7 +176,7 @@ fn legacy_projection(job: &Job) -> Job {
 const RELEASE_77: &str = "release77";
 
 fn legacy_projection_app(app: &str) -> bool {
-    app == RETIRED_APP_UPDATE || rows::legacy(app) && rows::app_known(app)
+    rows::legacy(app) && rows::app_known(app)
 }
 
 fn retain_legacy_scope(scope: &mut Map<String, Value>) {
@@ -222,7 +225,7 @@ fn release_76_view(job: &Job) -> Job {
             }
         }
         scope.retain(|_, apps| apps.as_array().is_some_and(|apps| !apps.is_empty()));
-        let remaining = active_scope_size(scope);
+        let remaining = scope_size(scope);
         view.expected_results = Some(remaining);
         if scope.is_empty() {
             view.scope = None;

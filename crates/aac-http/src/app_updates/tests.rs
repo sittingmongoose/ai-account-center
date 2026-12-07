@@ -150,29 +150,23 @@ fn archive_observations_are_in_rollback_scope_but_not_active_retry_totals() {
     job.host_done(host);
     job.finish();
     writer.save(&job).expect("saved mixed retry");
-    for (file, view) in [
-        ("dashboard-job.json", "/job"),
-        ("dashboard-job-expanded.json", "/job"),
-        ("dashboard-job-expanded.json", "/release77/job"),
-    ] {
-        let raw: Value =
-            serde_json::from_slice(&std::fs::read(root.path().join(file)).expect("checkpoint"))
-                .expect("checkpoint JSON");
-        let older = raw.pointer(view).expect("older reader checkpoint");
-        let scope = older["scope"]["ubuntu"]
-            .as_array()
-            .expect("recorded Ubuntu scope");
+    let checkpoint = |file| {
+        serde_json::from_slice::<Value>(&std::fs::read(root.path().join(file)).expect("checkpoint"))
+            .expect("checkpoint JSON")
+    };
+    let legacy = checkpoint("dashboard-job.json");
+    assert_eq!(legacy["job"]["scope"], json!({"ubuntu":["omp"]}));
+    assert_eq!(
+        legacy["retryScope"],
+        json!({"ubuntu":["omp", RETIRED_APP_UPDATE]})
+    );
+    let expanded = checkpoint("dashboard-job-expanded.json");
+    for older in [&expanded["job"], &expanded["release77"]["job"]] {
+        assert_eq!(older["scope"], legacy["retryScope"]);
+        assert_eq!(older["expectedResults"], 2);
         let rows = older["results"].as_array().expect("recorded rows");
-        let visible = rows
-            .iter()
-            .filter(|row| scope.contains(&row["appId"]))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            visible.len(),
-            2,
-            "{file} {view}: a rollback reader filters to stored scope"
-        );
-        assert_eq!(visible[0]["appLabel"], "Antigravity ACP (T3)");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["appLabel"], "Antigravity ACP (T3)");
     }
     assert_eq!(job.apps(host), ["omp"]);
     assert_eq!(job.expected_results, Some(1));
@@ -181,6 +175,12 @@ fn archive_observations_are_in_rollback_scope_but_not_active_retry_totals() {
     assert_eq!(reloaded.results, job.results);
     assert_eq!(reloaded.expected_results, Some(1));
     assert_eq!(retry_scope(&reloaded), job.scope);
+    std::fs::remove_file(root.path().join("dashboard-job-expanded.json"))
+        .expect("legacy-only recovery");
+    let fallback = storage::load(root.path()).expect("legacy retry loads");
+    assert_eq!(fallback.expected_results, Some(1));
+    assert_eq!(retry_scope(&fallback), job.scope);
+    assert_eq!(fallback.results.len(), 2);
 }
 
 #[test]

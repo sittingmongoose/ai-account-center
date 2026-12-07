@@ -441,6 +441,33 @@ async fn legacy_acp_admission_settles_running_and_deferred_journals() {
 }
 
 #[tokio::test]
+async fn an_acp_only_request_cannot_retire_a_mixed_release_79_journal() {
+    let root = root();
+    let saved = json!({
+        "job": JOB, "platform":"ubuntu", "apps":["omp",LEGACY_ACP],
+        "running":["omp",LEGACY_ACP], "results":{}
+    });
+    seed_legacy_journal(&root, saved);
+    let journal = root.path().join("fixture-journal.json");
+    let before = std::fs::read(&journal).expect("fixture journal");
+    let (mut child, mut lines) =
+        spawn_scoped(root.path(), "ubuntu", JOB, "update", &[LEGACY_ACP]).await;
+    assert!(
+        matches!(
+            event(&mut lines).await,
+            Event::Failure { failure, .. } if failure.cause == aac_core::Cause::Refused
+                && failure.detail.as_str() == "invalid app update request"
+        ),
+        "an ACP-only request must refuse the saved mixed scope"
+    );
+    assert!(!reap(&mut child).await.success());
+    assert_eq!(
+        std::fs::read(&journal).expect("fixture journal after refusal"),
+        before
+    );
+}
+
+#[tokio::test]
 async fn release_79_replay_keeps_an_updated_acp_result() {
     let saved_row = json!({
         "appId":LEGACY_ACP, "platform":"ubuntu", "status":"updated",

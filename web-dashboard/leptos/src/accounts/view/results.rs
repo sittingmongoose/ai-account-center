@@ -539,6 +539,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
             .iter()
             .filter(|(id, _, _)| {
                 scope.is_none_or(|scope| scope.get(*id).is_some_and(Value::is_array))
+                    || results.iter().any(|row| text(row, "platform") == *id)
             })
             .map(|(id, label, platform)| {
                 let rows: Vec<&Value> = results
@@ -890,6 +891,34 @@ mod tests {
         assert_eq!(ubuntu.items[1].app, "Antigravity ACP (T3)");
         assert_eq!(ubuntu.items[1].result, "Failed");
         assert_eq!(ubuntu.items[1].tip, "The old agent's result.");
+    }
+
+    #[test]
+    fn archived_retry_hosts_stay_visible_outside_the_active_scope() {
+        for with_active in [false, true] {
+            let mut job = json!({
+                "state":"completed","expectedResults":0,"scope":{},
+                "results":[{"platform":"ubuntu","appId":"antigravity-acp",
+                    "appLabel":"Antigravity ACP (T3)","status":"failed","message":"Saved outcome.","legacy":true}]
+            });
+            if with_active {
+                job["scope"] = json!({"mac":["omp"]});
+                job["expectedResults"] = json!(1);
+                job["results"].as_array_mut().expect("saved rows").push(
+                    json!({"platform":"mac","appId":"omp","appLabel":"OMP","status":"current"}),
+                );
+            }
+            let view = update_results(&job, &clock(1_763_121_600_000.0));
+            let ubuntu = view
+                .hosts
+                .iter()
+                .find(|host| host.id == "ubuntu")
+                .expect("saved Ubuntu history");
+            assert_eq!(ubuntu.items[0].app, "Antigravity ACP (T3)");
+            assert_eq!(ubuntu.items[0].tip, "Saved outcome.");
+            assert_eq!(view.hosts.len(), if with_active { 2 } else { 1 });
+            assert!(!view.retry);
+        }
     }
 
     #[test]

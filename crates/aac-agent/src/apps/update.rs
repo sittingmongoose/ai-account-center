@@ -166,6 +166,9 @@ impl Worker {
         let saved = self.journal()?.filter(|journal| journal.job == job);
         let mut journal = match saved {
             Some(journal) if journal.platform != platform.name() => return Err(refused()),
+            Some(journal) if create && !journal.same_scope(Some(&[RETIRED_APP_UPDATE])) => {
+                return Err(refused());
+            }
             Some(journal) if journal.kept_legacy_app() => journal,
             Some(_) if create => return Err(refused()),
             Some(_) => return Ok(retired_acp_reply(platform, None)),

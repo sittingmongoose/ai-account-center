@@ -73,6 +73,165 @@ async fn timed_out_capability_probe_preserves_transport_outcome() {
     run_transport_fixture("timed_out_capability_probe_preserves_transport_outcome").await;
 }
 
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn flagless_capability_uses_the_old_agent_outcome() {
+    let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
+        run_transport_fixture("flagless_capability_uses_the_old_agent_outcome").await;
+        return;
+    };
+    seed_windows_cli_retry(&root);
+    let alias = host_alias("windows");
+    fs::write(root.join(format!("capabilities-{alias}")), "flagless")
+        .expect("flagless agent reply");
+    let result = cli_only_retry(&root).await;
+    assert_eq!(result["status"], "failed");
+    assert_eq!(
+        result["message"],
+        "This computer's AAC agent needs an update before Update apps can run here."
+    );
+    assert_eq!(result["updateAttempted"], false);
+    assert_eq!(
+        trace(&root, alias)
+            .iter()
+            .filter(|row| row["stage"] == "capabilities")
+            .count(),
+        1
+    );
+    assert!(requests(&root, alias).is_empty());
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn cli_only_capability_retry_reports_agent_setup_and_timeout() {
+    let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
+        run_transport_fixture("cli_only_capability_retry_reports_agent_setup_and_timeout").await;
+        return;
+    };
+    seed_windows_cli_retry(&root);
+    let missing = root.join("missing-windows-agent");
+    fs::write(&missing, "").expect("missing pinned Windows agent");
+    let result = cli_only_retry(&root).await;
+    assert_eq!(result["status"], "failed");
+    assert_eq!(
+        result["message"],
+        "This computer's AAC agent needs setup before Update apps can run here."
+    );
+    assert_eq!(result["updateAttempted"], false);
+    fs::remove_file(missing).expect("restore the pinned agent");
+
+    let _hold = CapabilityConnectionHold::new(&root);
+    let result = cli_only_retry(&root).await;
+    assert_eq!(result["status"], "unknown");
+    assert_eq!(
+        result["message"],
+        "Timed out: this computer did not finish in time."
+    );
+    assert_eq!(result["updateAttempted"], false);
+    assert!(requests(&root, host_alias("windows")).is_empty());
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_full_sweep_accepts_the_guard_after_an_8_second_stall() {
+    let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
+        run_transport_fixture("a_full_sweep_accepts_the_guard_after_an_8_second_stall").await;
+        return;
+    };
+    let hold = CapabilityConnectionHold::new(&root);
+    let owner = AppUpdates::new(root.clone());
+    assert_eq!(owner.start().await.status, 202);
+    let alias = host_alias("windows");
+    let connection = root.join(format!("trace-{alias}.jsonl"));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !fs::read_to_string(&connection)
+            .is_ok_and(|rows| rows.contains("\"stage\":\"connecting\""))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first Windows capability attempt did not reach its held connection");
+    tokio::time::sleep(Duration::from_millis(8600)).await;
+    hold.release();
+    let done = until_within(&owner, Duration::from_secs(30), |job| {
+        job["state"] != "running"
+    })
+    .await;
+    let rows = done["results"].as_array().expect("sweep rows");
+    let result = |app: &str| {
+        rows.iter()
+            .find(|row| row["platform"] == "windows" && row["appId"] == app)
+            .expect("Windows app row")
+    };
+    assert_eq!(result("omp")["status"], "not_installed");
+    assert_eq!(result("antigravity-cli")["status"], "held");
+    assert_eq!(
+        requests(&root, alias)[0]["action"],
+        "prepare-guarded-update"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn seed_windows_cli_retry(root: &Path) {
+    let directory = root.join("app-updates");
+    fs::create_dir(&directory).expect("fixture journal directory");
+    let job = json!({"job":{
+        "id":"10234567-0123-4123-8123-0123456789ab","state":"failed",
+        "startedAt":"2026-11-25T10:00:00Z","finishedAt":"2026-11-25T10:01:00Z",
+        "scope":{"windows":["antigravity-cli"]},"hosts":{"windows":{"state":"done"}},
+        "expectedResults":1,"results":[{
+            "appId":"antigravity-cli","platform":"windows","status":"failed",
+            "message":"The update helper returned an unsupported result."
+        }]
+    }});
+    fs::write(directory.join("dashboard-job.json"), job.to_string())
+        .expect("seed Windows CLI-only retry");
+}
+
+#[cfg(target_os = "linux")]
+async fn cli_only_retry(root: &Path) -> Value {
+    let owner = AppUpdates::new(root.to_path_buf());
+    let started = owner.retry().await;
+    assert_eq!(started.status, 202, "{}", started.body);
+    assert_eq!(
+        started.body["job"]["scope"],
+        json!({"windows":["antigravity-cli"]})
+    );
+    let job = until_within(&owner, Duration::from_secs(30), |job| {
+        job["state"] != "running"
+    })
+    .await;
+    let rows = job["results"].as_array().expect("CLI-only retry rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["appId"], "antigravity-cli");
+    rows[0].clone()
+}
+
+#[cfg(target_os = "linux")]
+struct CapabilityConnectionHold(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl CapabilityConnectionHold {
+    fn new(root: &Path) -> Self {
+        let guard = Self(root.join("release-windows-connection"));
+        fs::write(root.join("hold-windows-connection"), "")
+            .expect("hold the Windows fixture connection");
+        guard
+    }
+
+    fn release(&self) {
+        fs::write(&self.0, "").expect("release the Windows fixture connection");
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for CapabilityConnectionHold {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, "");
+    }
+}
+
 #[cfg(target_os = "linux")]
 async fn run_transport_fixture(test: &str) {
     let dir = tempfile::tempdir().expect("fixture root");
