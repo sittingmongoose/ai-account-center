@@ -64,7 +64,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const COLLECT_EVERY_MS: u64 = 60_000;
-const DEMAND_WINDOW_MS: u64 = 15 * 60_000;
 const HINT_GAP_MS: u64 = 5_000;
 
 const REPORTS: &str = "status-reports";
@@ -328,7 +327,6 @@ pub(crate) struct Produce {
     published_rx: tokio::sync::watch::Receiver<u64>,
     compose: StatusCompose,
     clock: AtomicU64,
-    last_demand: AtomicU64,
     last_collect: AtomicU64,
     last_pins_collect: AtomicU64,
     collecting: AtomicBool,
@@ -360,6 +358,8 @@ pub(crate) struct Produce {
     pins_reader_override: Mutex<Option<Arc<dyn Fn() -> Pins + Send + Sync>>>,
     #[cfg(test)]
     skip_background_pins: AtomicBool,
+    #[cfg(test)]
+    background_collects: AtomicU64,
 }
 
 impl Produce {
@@ -388,7 +388,6 @@ impl Produce {
             published_rx,
             compose: StatusCompose::default(),
             clock: AtomicU64::new(0),
-            last_demand: AtomicU64::new(0),
             last_collect: AtomicU64::new(0),
             last_pins_collect: AtomicU64::new(0),
             collecting: AtomicBool::new(false),
@@ -420,6 +419,8 @@ impl Produce {
             pins_reader_override: Mutex::new(None),
             #[cfg(test)]
             skip_background_pins: AtomicBool::new(false),
+            #[cfg(test)]
+            background_collects: AtomicU64::new(0),
         });
         produce.state().answers_dirty = false;
         produce.publish(None, true);
@@ -442,10 +443,6 @@ impl Produce {
                 Err(held) => last = held,
             }
         }
-    }
-
-    pub(crate) fn touch(&self) {
-        self.last_demand.store(now_ms(), Ordering::Relaxed);
     }
 
     pub(crate) fn set_usage(self: &Arc<Self>, usage: Option<UsageInput>) {
@@ -563,10 +560,8 @@ impl Produce {
                     }
                 }
             }
-            let demand = self.last_demand.load(Ordering::Relaxed);
             let collected = self.last_collect.load(Ordering::Relaxed);
-            let wanted = now.saturating_sub(demand) < DEMAND_WINDOW_MS
-                && now.saturating_sub(collected) >= COLLECT_EVERY_MS
+            let wanted = now.saturating_sub(collected) >= COLLECT_EVERY_MS
                 && !self.collecting.load(Ordering::Acquire);
             if wanted {
                 let owner = Arc::clone(&self);
@@ -599,11 +594,8 @@ impl Produce {
 
     fn maybe_collect(self: &Arc<Self>) {
         let now = now_ms();
-        let demand = self.last_demand.load(Ordering::Relaxed);
         let collected = self.last_collect.load(Ordering::Relaxed);
-        if now.saturating_sub(demand) >= DEMAND_WINDOW_MS
-            || now.saturating_sub(collected) < COLLECT_EVERY_MS
-        {
+        if now.saturating_sub(collected) < COLLECT_EVERY_MS {
             return;
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -629,6 +621,15 @@ impl Produce {
             return;
         }
         self.last_collect.store(now_ms(), Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            self.background_collects.fetch_add(1, Ordering::SeqCst);
+            self.collecting.store(false, Ordering::Release);
+            if !self.skip_background_pins.load(Ordering::Acquire) {
+                self.collect_pins().await;
+            }
+        }
+        #[cfg(not(test))]
         self.collect_running().await;
     }
 
@@ -1340,7 +1341,6 @@ impl Produce {
         accept_gzip: bool,
         if_none_match: Option<&str>,
     ) -> Result<crate::view_reply::EncodedView, Decline> {
-        self.touch();
         self.maybe_collect();
         let zone = zone_facts.zone().ok_or(Decline::Locale)?;
         let now_i64 = clamp_i64(now);
@@ -1386,7 +1386,6 @@ impl Produce {
         time_zone: &str,
         zone_facts: &ZoneFacts,
     ) -> Result<(Vec<u8>, String), Decline> {
-        self.touch();
         self.maybe_collect();
         let zone = zone_facts.zone().ok_or(Decline::Locale)?;
         let now_i64 = clamp_i64(now);
@@ -3509,6 +3508,41 @@ mod pins_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn jobs_read_the_machines_every_minute_without_a_status_view() {
+        let scratch = tempfile::tempdir().unwrap();
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).unwrap();
+        std::fs::create_dir_all(&reports).unwrap();
+        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        produce.skip_background_pins.store(true, Ordering::Release);
+        produce.jobs_tick_ms.store(20, Ordering::SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
+        let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while produce.background_collects.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the jobs loop never read the machines while nobody viewed Status"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let first = produce.background_collects.load(Ordering::SeqCst);
+        produce
+            .jobs_now_override
+            .store(now_ms() + COLLECT_EVERY_MS, Ordering::SeqCst);
+        while produce.background_collects.load(Ordering::SeqCst) == first {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the jobs loop did not read the machines again a minute later without a Status view"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stop.store(true, Ordering::Release);
+        jobs.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn jobs_collects_pins_at_boot_without_status_page_demand() {
         let scratch = tempfile::tempdir().unwrap();
         let ccs = scratch.path().join("ccs");
@@ -3518,7 +3552,6 @@ mod pins_tests {
 
         let feeds = Feeds::new();
         let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
-        assert_eq!(produce.last_demand.load(Ordering::Relaxed), 0);
         *produce.pins_reader_override.lock().unwrap() = Some(Arc::new(|| Pins {
             machines: BTreeMap::new(),
             merged: vec![aac_status::pins::MergedPin {
