@@ -61,6 +61,7 @@ describe('workflow execution safety', () => {
       const { jobs } = parsedWorkflow(file);
       for (const [name, job] of Object.entries(jobs)) {
         expect(job['timeout-minutes'], `${file}:${name} needs timeout-minutes`).toBeGreaterThan(0);
+        expect(job['timeout-minutes'], `${file}:${name} must fail a hang in under an hour`).toBeLessThan(60);
         for (const step of job.steps ?? []) {
           if (!step.uses?.startsWith('actions/checkout@')) continue;
           expect(step.with?.['persist-credentials'], `${file}:${name} checkout`).toBe(false);
