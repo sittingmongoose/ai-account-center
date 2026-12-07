@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::{AGENT_REPLY_CAP, HOUR, grok_input, grok_store, now};
 use crate::analytics_writers::{Call, scan_answer::Held, scan_state::Checkpoint};
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};

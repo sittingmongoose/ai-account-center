@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::{
     AGENT_REPLY_CAP, GROK_FORK, GROK_GRANDCHILD, GROK_OTHER, GROK_PARENT, GROK_TAIL_ROOT,
     grok_input, grok_parts, grok_pass_with, grok_session, grok_settle, grok_source,
