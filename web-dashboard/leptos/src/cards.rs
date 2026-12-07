@@ -435,10 +435,8 @@ fn Deck(
             Standing::Ready if card.kind == "action" => "marked done".to_owned(),
             Standing::Ready => "answered, not sent".to_owned(),
             Standing::Changed | Standing::NeedsWords => "look again".to_owned(),
-            Standing::Empty => card
-                .quiet_notice
-                .clone()
-                .unwrap_or_else(|| fmt::age_words_since(&card.asked_at, live.now_ms.get())),
+            Standing::Empty if card.quiet_notice.is_some() => String::new(),
+            Standing::Empty => fmt::age_words_since(&card.asked_at, live.now_ms.get()),
         };
         let context = [
             card.project_words(),
@@ -462,7 +460,8 @@ fn Deck(
             {(!context.is_empty()).then(|| view! { <span class="q-index-context">{context}</span> })}
             {(card.kind == "action").then(|| view! { <span class="q-index-context">"Only you can do this"</span> })}
             {blocks.map(|words| view! { <span class="q-index-context" data-tone="warn">{words}</span> })}
-            <span data-tone=match draft { Standing::Ready => Some("good"), Standing::Changed | Standing::NeedsWords => Some("warn"), Standing::Empty => None }>{detail}</span>
+            {card.quiet_notice.clone().map(|words| view! { <span class="q-index-context">{words}</span> })}
+            {(!detail.is_empty()).then(|| view! { <span data-tone=match draft { Standing::Ready => Some("good"), Standing::Changed | Standing::NeedsWords => Some("warn"), Standing::Empty => None }>{detail}</span> })}
         }.into_any()
     };
     let list_items = move || {

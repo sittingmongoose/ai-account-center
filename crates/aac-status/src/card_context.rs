@@ -14,44 +14,41 @@ fn named<'a>(rows: &'a Value, id: &str) -> Option<&'a Value> {
     rows.as_array()?.iter().find(|row| row["id"] == id)
 }
 
-fn is_computer_prefix(prefix: &str) -> bool {
-    COMPUTERS.as_object().is_some_and(|computers| {
-        computers.iter().any(|(id, computer)| {
-            id.eq_ignore_ascii_case(prefix)
-                || text(&computer["machineId"]).is_some_and(|id| id.eq_ignore_ascii_case(prefix))
-                || computer["names"].as_array().is_some_and(|names| {
-                    names
-                        .iter()
-                        .filter_map(text)
-                        .any(|name| name.eq_ignore_ascii_case(prefix))
-                })
-        })
-    })
+fn handle_words(s: &str) -> bool {
+    let mut chars = s.bytes();
+    chars
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && chars.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+}
+
+fn generated_handle(name: &str) -> bool {
+    name.strip_prefix("t3-")
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn agent_name(asked_by: &Value) -> Option<String> {
     let name = text(asked_by)?;
-    let name = match name.split_once('.') {
-        Some((prefix, agent)) if is_computer_prefix(prefix) && !agent.contains('.') => agent.trim(),
-        Some(_) => return None,
-        None => name,
-    };
-    if name.starts_with("t3-") && name[3..].len() == 8 && name[3..].bytes().all(|b| b.is_ascii_hexdigit()) {
+    if generated_handle(name) {
         return None;
     }
-    if name
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
-    {
-        let words = name
-            .split(['-', '_'])
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut chars = words.chars();
-        return chars.next().map(|first| first.to_uppercase().chain(chars).collect());
+    let Some((prefix, agent)) = name
+        .split_once('.')
+        .filter(|(prefix, agent)| handle_words(prefix) && handle_words(agent))
+    else {
+        return Some(name.to_owned());
+    };
+    crate::computers::exact_computer(prefix)?;
+    if generated_handle(agent) {
+        return None;
     }
-    Some(name.to_owned())
+    let words = agent
+        .split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = words.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect())
 }
 
 fn add_names(card: &mut Value, projects: &Value, machines: &Value) {
@@ -59,9 +56,11 @@ fn add_names(card: &mut Value, projects: &Value, machines: &Value) {
     let board = project.and_then(|id| named(projects, id));
     let project_name = board.and_then(|p| text(&p["label"])).or(project);
     let stream = text(&card["stream"]);
-    let stream_name = stream.and_then(|id| {
-        text(&card["streamLabel"])
-            .or_else(|| named(&board?["streams"], id).and_then(|s| text(&s["label"])))
+    let stream_name = text(&card["streamLabel"]).or_else(|| {
+        let id = stream?;
+        board
+            .and_then(|board| named(&board["streams"], id))
+            .and_then(|row| text(&row["label"]))
             .or(Some(id))
     });
     let computer = text(&card["writer"]).and_then(|writer| writer.split_once('.').map(|(computer, _)| computer));

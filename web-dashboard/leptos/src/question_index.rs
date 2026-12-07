@@ -134,7 +134,7 @@ fn matching(cards: &[Card], query: &str, writer: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, c)| {
             let text = format!(
-                "{} {} {} {} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {} {}",
                 c.title,
                 c.label,
                 c.id,
@@ -142,6 +142,7 @@ fn matching(cards: &[Card], query: &str, writer: &str) -> Vec<usize> {
                 c.project_words(),
                 c.asked_by,
                 c.agent_words(),
+                c.stream.as_deref().unwrap_or_default(),
                 c.stream_words(),
                 c.computer_name.as_deref().unwrap_or_default(),
                 c.about.as_deref().unwrap_or_default(),

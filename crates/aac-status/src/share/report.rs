@@ -748,6 +748,17 @@ pub fn section(value: &Json, field: &str) -> Valid<Json> {
     Ok(Json::Object(out))
 }
 
+fn card_display_text(words: &str, limit: usize) -> String {
+    let mut units = 0;
+    for (offset, ch) in words.char_indices() {
+        units += ch.len_utf16();
+        if units > limit {
+            return format!("{}…", &words[..offset]);
+        }
+    }
+    words.to_owned()
+}
+
 pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json> {
     let base = head(doc, CARD_SCHEMA, writer)?;
     if doc.get("id").and_then(Json::as_str) != Some(file_id) {
@@ -848,7 +859,12 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
     out.insert("id".to_string(), json!(file_id));
     out.insert(
         "label".to_string(),
-        json!(opt_text(doc.get("label"), "label", 32)?.unwrap_or_else(|| local.to_string())),
+        json!(card_display_text(
+            opt_text(doc.get("label"), "label", usize::MAX)?
+                .as_deref()
+                .unwrap_or(local),
+            32
+        )),
     );
     out.insert("project".to_string(), json!(opt_slug(doc.get("project"), "project")?));
     out.insert("stream".to_string(), json!(opt_slug(doc.get("stream"), "stream")?));
@@ -880,7 +896,10 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
             opt_text(doc.get("reason"), "reason", 500)?
         }),
     );
-    out.insert("title".to_string(), json!(text(doc.get("title"), "title", 300)?));
+    out.insert(
+        "title".to_string(),
+        json!(card_display_text(&text(doc.get("title"), "title", usize::MAX)?, 2000)),
+    );
     for (key, max) in [("about", 140), ("streamLabel", 100)] {
         if let Ok(Some(words)) = opt_text(doc.get(key), key, max)
             && !words.trim().is_empty()

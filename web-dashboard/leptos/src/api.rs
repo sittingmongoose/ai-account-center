@@ -582,6 +582,7 @@ pub struct Card {
     pub stream: Option<String>,
     pub project_name: Option<String>,
     pub stream_name: Option<String>,
+    pub stream_label: Option<String>,
     pub agent_name: Option<String>,
     pub computer_name: Option<String>,
     pub about: Option<String>,
@@ -633,27 +634,44 @@ pub struct Card {
     pub answerable: Option<bool>,
 }
 
+fn hidden_card_handle(name: &str) -> bool {
+    fn token(s: &str) -> bool {
+        let mut chars = s.bytes();
+        chars
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && chars.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+    }
+
+    name.strip_prefix("t3-")
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        || name
+            .split_once('.')
+            .is_some_and(|(prefix, rest)| token(prefix) && token(rest))
+}
+
 impl Card {
     pub fn project_words(&self) -> &str {
         self.project_name.as_deref().unwrap_or(&self.project).trim()
     }
 
     pub fn stream_words(&self) -> &str {
-        self.stream_name
-            .as_deref()
-            .or(self.stream.as_deref())
-            .unwrap_or("")
-            .trim()
+        [
+            self.stream_label.as_deref(),
+            self.stream_name.as_deref(),
+            self.stream.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|words| !words.is_empty())
+        .unwrap_or_default()
     }
 
     pub fn agent_words(&self) -> &str {
         self.agent_name.as_deref().unwrap_or_else(|| {
             let asked = self.asked_by.trim();
-            if asked.contains('.') || asked.starts_with("t3-") {
-                ""
-            } else {
-                asked
-            }
+            if hidden_card_handle(asked) { "" } else { asked }
         })
     }
 
