@@ -246,7 +246,11 @@ fn is_this_directory(dir: &Path) -> io::Result<bool> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        let wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        let spelled = super::windows_acl::long_spelling(dir).unwrap_or_else(|| dir.to_path_buf());
+        if canonical == spelled {
+            return Ok(true);
+        }
+        let wide: Vec<u16> = spelled.as_os_str().encode_wide().collect();
         let verbatim: Vec<u16> = if wide.starts_with(&[u16::from(b'\\'), u16::from(b'\\')]) {
             r"\\?\UNC\"
                 .encode_utf16()

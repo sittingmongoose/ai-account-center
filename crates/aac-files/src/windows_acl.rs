@@ -318,6 +318,28 @@ fn nt_create_owner_only_at(
     })
 }
 
+pub(crate) fn long_spelling(path: &Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let written =
+            unsafe { GetLongPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+                as usize;
+        if written == 0 {
+            return None;
+        }
+        if written < buffer.len() {
+            return Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                &buffer[..written],
+            )));
+        }
+        buffer.resize(written + 1, 0);
+    }
+}
+
 pub(crate) fn open_dir(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     let file = fs::OpenOptions::new()
