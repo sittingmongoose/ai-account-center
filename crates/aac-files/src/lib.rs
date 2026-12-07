@@ -385,6 +385,13 @@ impl std::os::fd::AsFd for WriterLease {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Drop for WriterLease {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self._file);
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 impl Drop for WriterLease {
     fn drop(&mut self) {
