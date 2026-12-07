@@ -1066,9 +1066,8 @@ mod tests {
             "writtenAt":"2026-12-07T00:00:00.000Z", "askedAt":"2026-12-07T00:00:00.000Z",
             "title":"Review the results", "kind":"action", "about":"Usage history labels"
         });
-        let parse = |doc: &Json| {
-            card(doc.as_object().expect("card fixture"), "vm.lead", "vm.lead--Q1").expect("valid card")
-        };
+        let parse =
+            |doc: &Json| card(doc.as_object().expect("card fixture"), "vm.lead", "vm.lead--Q1").expect("valid card");
         assert_eq!(parse(&doc)["about"], "Usage history labels");
         for about in [Json::Null, json!("  "), json!(123), json!("X".repeat(141))] {
             doc["about"] = about;
