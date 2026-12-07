@@ -4,7 +4,7 @@ mod rpc;
 #[cfg(test)]
 mod tests;
 
-pub(super) use rpc::{ISSUER_FLAG, Session, discover, session_signals, wait_ready};
+pub(super) use rpc::{ISSUER_FLAG, session_signals};
 
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandSpec, Context, Detection, FailureCause, Installed,
@@ -2071,7 +2071,6 @@ fn worker_context(root: &Path) -> Option<Context> {
         Instant::now() + Duration::from_secs(35 * 60),
         root.join("t3-restart-stage"),
         root.to_path_buf(),
-        None,
         || false,
         |_| {},
     ))

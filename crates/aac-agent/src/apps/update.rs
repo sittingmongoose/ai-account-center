@@ -8,19 +8,14 @@ use super::{
 };
 use aac_files::{BackupClass, Class, OwnedStore, Registry, StoreSpec};
 use aac_protocol::{Event, Request};
-use aac_providers::APP_INVENTORY;
+use aac_providers::{APP_INVENTORY, RETIRED_APP_UPDATE};
 use serde::{Deserialize, Serialize};
-use std::{
-    io::ErrorKind,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{io::ErrorKind, sync::Arc, time::Duration};
 use tokio::{io::AsyncWrite, sync::mpsc, task::JoinSet, time::Instant};
 
 const MAX_JOURNAL: usize = 64 * 1024;
 const DESKTOP: &str = "codex-desktop";
-const ACP: &str = "antigravity-acp";
-const TAILED: [&str; 2] = ["t3-code", ACP];
+const T3_CODE: &str = "t3-code";
 const MAX_PARALLEL: usize = 4;
 const NEXT_VERSION: &str = "26.1113.36452.0";
 #[cfg(feature = "parity-fixtures")]
@@ -43,6 +38,7 @@ struct Worker {
 pub(crate) async fn run(
     request: &Request,
     out: &mut (impl AsyncWrite + Unpin),
+    admitted: bool,
 ) -> Result<Value, Failure> {
     let platform = match request.args["platform"].as_str() {
         Some("ubuntu") => Platform::Ubuntu,
@@ -65,6 +61,14 @@ pub(crate) async fn run(
     {
         return Err(refused());
     }
+    let action = request.args["action"].as_str();
+    let legacy_full = (action == Some("update") && admitted && scope.is_none()).then(|| {
+        APP_INVENTORY
+            .into_iter()
+            .chain([RETIRED_APP_UPDATE])
+            .collect::<Vec<_>>()
+    });
+    let scope = scope.as_deref().or(legacy_full.as_deref());
     let Some(worker) = Worker::open(platform) else {
         return Err(if Platform::native() == Some(platform) {
             Failure::new(Cause::Damaged, "app update host has no home folder")
@@ -72,29 +76,32 @@ pub(crate) async fn run(
             refused()
         });
     };
-    match request.args["action"].as_str() {
-        Some("update") => {
-            worker
-                .update(request, out, platform, job, scope.as_deref())
-                .await
+    match action {
+        Some("retired-acp-reply") if scope.is_none() && platform == Platform::Ubuntu => {
+            worker.retire_acp_only(platform, job, false)
         }
+        Some("update") if scope == Some(&[RETIRED_APP_UPDATE]) => {
+            worker.retire_acp_only(platform, job, true)
+        }
+        Some("update") => worker.update(request, out, platform, job, scope).await,
         Some("cancel") if scope.is_none() => worker.cancel(platform, job),
-        Some("acp-follow-up") if scope.is_none() && platform == Platform::Ubuntu => {
-            worker.follow_up(job, request.deadline_ms).await
-        }
         _ => Err(refused()),
     }
 }
 
 fn scope(value: &Value) -> Option<Vec<&'static str>> {
     let listed = value.as_array()?;
-    if listed.is_empty() || listed.len() > APP_INVENTORY.len() {
+    if listed.is_empty() || listed.len() > APP_INVENTORY.len() + 1 {
         return None;
     }
     let mut apps: Vec<&'static str> = Vec::with_capacity(listed.len());
     for app in listed {
         let app = app.as_str()?;
-        let app = APP_INVENTORY.iter().copied().find(|known| *known == app)?;
+        let app = APP_INVENTORY
+            .iter()
+            .copied()
+            .chain([RETIRED_APP_UPDATE])
+            .find(|known| *known == app)?;
         if apps.contains(&app) {
             return None;
         }
@@ -148,6 +155,31 @@ impl Worker {
         )
     }
 
+    fn retire_acp_only(
+        &self,
+        platform: Platform,
+        job: &str,
+        create: bool,
+    ) -> Result<Value, Failure> {
+        let _host_lease = claim(&self.helper_lock_root, "helper-update")?;
+        let store = claim(&self.root, &self.name("journal.json"))?;
+        let saved = self.journal()?.filter(|journal| journal.job == job);
+        let mut journal = match saved {
+            Some(journal) if journal.platform != platform.name() => return Err(refused()),
+            Some(journal) if create && !journal.same_scope(Some(&[RETIRED_APP_UPDATE])) => {
+                return Err(refused());
+            }
+            Some(journal) if journal.kept_legacy_app() => journal,
+            Some(_) if create => return Err(refused()),
+            Some(_) => return Ok(retired_acp_reply(platform, None)),
+            None if create => Journal::new(platform, job, [RETIRED_APP_UPDATE]),
+            None => return Ok(retired_acp_reply(platform, None)),
+        };
+        journal.retire_acp(platform);
+        journal.save(&store)?;
+        Ok(retired_acp_reply(platform, journal.legacy_result()))
+    }
+
     async fn update(
         &self,
         request: &Request,
@@ -171,6 +203,7 @@ impl Worker {
             self.clear_partial()?;
         }
         let expected = expected(platform, scope);
+        let compatibility = scope.is_some_and(|apps| apps.contains(&RETIRED_APP_UPDATE));
         if let Some(mut journal) = saved
             && journal.job == job
         {
@@ -187,17 +220,27 @@ impl Worker {
                     journal.finish(app, row);
                 }
             }
+            if compatibility
+                && !journal.kept_legacy_app()
+                && let Some(apps) = journal.apps.as_mut()
+            {
+                apps.push(RETIRED_APP_UPDATE.to_owned());
+            }
+            if journal.kept_legacy_app() {
+                journal.retire_acp(platform);
+            }
             journal.save(&journal_store)?;
-            return Ok(journal.payload(platform));
+            return Ok(journal.payload(platform, compatibility));
         }
 
-        let mut journal = Journal {
-            job: job.into(),
-            platform: platform.name().into(),
-            results: serde_json::Map::new(),
-            running: Vec::new(),
-            apps: Some(expected.iter().map(|app| (*app).to_owned()).collect()),
-        };
+        let admitted_scope = expected
+            .iter()
+            .copied()
+            .chain(compatibility.then_some(RETIRED_APP_UPDATE));
+        let mut journal = Journal::new(platform, job, admitted_scope);
+        if compatibility {
+            journal.retire_acp(platform);
+        }
         journal.save(&journal_store)?;
         let mut progress = Progress {
             id: &request.id,
@@ -292,11 +335,10 @@ impl Worker {
                 let installer = self.clone();
                 let phases = phase_tx.clone();
                 let job = job.to_owned();
-                let t3_row = journal.results.get("t3-code").cloned();
                 let shared = shared.clone();
                 workers.spawn(async move {
                     let update = installer
-                        .run_app(app, platform, &job, deadline, t3_row, shared, phases)
+                        .run_app(app, platform, &job, deadline, shared, phases)
                         .await;
                     let row = match update {
                         Ok(row) => row,
@@ -338,77 +380,7 @@ impl Worker {
                 return Err(Failure::new(Cause::Bug, "app update dependencies stalled"));
             }
         }
-        Ok(journal.payload(platform))
-    }
-
-    async fn follow_up(&self, job: &str, deadline_ms: u64) -> Result<Value, Failure> {
-        let platform = Platform::Ubuntu;
-        let store = claim(&self.root, &self.name("journal.json"))?;
-        let Some(mut journal) = self.journal()?.filter(|journal| {
-            journal.job == job && journal.platform == platform.name() && journal.acp_pending()
-        }) else {
-            return Err(refused());
-        };
-        let row = if self.cancelled(job)? {
-            result(
-                platform,
-                ACP,
-                "skipped",
-                "skipped_cancelled",
-                None,
-                None,
-                None,
-            )
-        } else {
-            let Some(t3) = journal.results.get("t3-code") else {
-                return Err(refused());
-            };
-            let version = follow_up_version(t3);
-            let budget = Duration::from_millis(deadline_ms.saturating_sub(12_000))
-                .min(Duration::from_millis(
-                    aac_protocol::ACP_FOLLOW_UP_DEADLINE_MS,
-                ))
-                .max(Duration::from_secs(1));
-            let outcome = match &self.installer {
-                Installer::Native(host) => {
-                    let expected = (version != "any").then_some(version);
-                    runner::follow_up(
-                        Job {
-                            host: host.clone(),
-                            state: &self.root,
-                            platform,
-                            shared: Arc::new(Shared::default()),
-                            deadline: Instant::now() + budget,
-                            t3_row: Some(t3.clone()),
-                            cancelled: self.cancel_check(job),
-                        },
-                        expected,
-                    )
-                    .await
-                }
-                #[cfg(feature = "parity-fixtures")]
-                Installer::Fixture => return Err(refused()),
-            };
-            match outcome {
-                Outcome::Row(row)
-                    if row["appId"] == ACP
-                        && row["platform"] == platform.name()
-                        && row["status"].is_string()
-                        && row["messageCode"] != "t3_restart_pending" =>
-                {
-                    row
-                }
-                Outcome::TimedOut => {
-                    result(platform, ACP, "unknown", "host_timeout", None, None, None)
-                }
-                Outcome::Row(_) => {
-                    result(platform, ACP, "failed", "helper_invalid", None, None, None)
-                }
-            }
-        };
-        journal.finish(ACP, row.clone());
-        journal.save(&store)?;
-        Ok(json!({"results":[row]}))
+        Ok(journal.payload(platform, compatibility))
     }
 
     fn resources(&self, platform: Platform, app: &str) -> u8 {
@@ -425,17 +397,12 @@ impl Worker {
         Arc::new(move || worker.cancelled(&job).unwrap_or(true))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one app run carries its job, deadline, dependency row and progress"
-    )]
     async fn run_app(
         &self,
         app: &'static str,
         platform: Platform,
         job: &str,
         deadline: Instant,
-        t3_row: Option<Value>,
         shared: Arc<Shared>,
         phases: Phases,
     ) -> Result<Value, Failure> {
@@ -462,7 +429,6 @@ impl Worker {
                         platform,
                         shared,
                         deadline,
-                        t3_row,
                         cancelled,
                     };
                     runner::run_app(app, job, phases).await
@@ -566,28 +532,13 @@ impl Worker {
     }
     fn cancel(&self, platform: Platform, job: &str) -> Result<Value, Failure> {
         let active = self.journal()?.is_some_and(|journal| {
-            journal.job == job
-                && journal.platform == platform.name()
-                && (!journal.complete(platform) || journal.acp_pending())
+            journal.job == job && journal.platform == platform.name() && !journal.complete(platform)
         });
         if active {
             claim(&self.root, &self.name(&format!("cancel-{job}.json")))?.write(b"true")?;
         }
         Ok(json!({"cancelled": active}))
     }
-}
-
-fn follow_up_version(row: &Value) -> &str {
-    static NIGHTLY: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+\z")
-            .expect("T3 nightly version")
-    });
-    row["version"]
-        .as_str()
-        .filter(|version| {
-            row["status"] == "updated" && version.len() <= 64 && NIGHTLY.is_match(version)
-        })
-        .unwrap_or("any")
 }
 
 fn receipt(app: &str) -> String {
@@ -602,7 +553,7 @@ fn manager(platform: Platform, app: &str) -> &'static str {
             Platform::Mac => "official-download",
             Platform::Ubuntu => "apt",
         },
-        "zcode" | "t3-code" | "antigravity-acp" => "official-download",
+        "zcode" | T3_CODE => "official-download",
         _ => "native",
     }
 }
@@ -630,13 +581,13 @@ fn resources(platform: Platform, app: &str) -> u8 {
 fn ordered(platform: Platform) -> Vec<&'static str> {
     let mut order: Vec<_> = APP_INVENTORY
         .into_iter()
-        .filter(|app| *app != DESKTOP && !TAILED.contains(app))
+        .filter(|app| *app != DESKTOP && *app != T3_CODE)
         .collect();
     if platform == Platform::Ubuntu {
         order.push(DESKTOP);
-        order.extend(TAILED);
+        order.push(T3_CODE);
     } else {
-        order.extend(TAILED);
+        order.push(T3_CODE);
         order.push(DESKTOP);
     }
     order
@@ -660,10 +611,9 @@ fn ready_to_start(app: &str, platform: Platform, journal: &Journal) -> bool {
     match app {
         DESKTOP => done("codex-cli"),
         "t3-acp-adapters" => done("zcode"),
-        "antigravity-acp" => done("t3-code"),
-        "t3-code" => APP_INVENTORY
+        T3_CODE => APP_INVENTORY
             .into_iter()
-            .filter(|id| !TAILED.contains(id) && (*id != DESKTOP || platform == Platform::Ubuntu))
+            .filter(|id| *id != T3_CODE && (*id != DESKTOP || platform == Platform::Ubuntu))
             .all(done),
         _ => true,
     }
@@ -703,23 +653,39 @@ struct Journal {
 }
 
 impl Journal {
-    fn same_scope(&self, scope: Option<&[&'static str]>) -> bool {
-        match (&self.apps, scope) {
-            (None, None) => true,
-            (Some(saved), None) => {
-                saved.len() == APP_INVENTORY.len()
-                    && APP_INVENTORY
-                        .iter()
-                        .all(|app| saved.iter().any(|saved| saved.as_str() == *app))
-            }
-            (Some(saved), Some(incoming)) => {
-                saved.len() == incoming.len()
-                    && incoming
-                        .iter()
-                        .all(|app| saved.iter().any(|saved| saved.as_str() == *app))
-            }
-            _ => false,
+    fn new(platform: Platform, job: &str, apps: impl IntoIterator<Item = &'static str>) -> Self {
+        Self {
+            job: job.into(),
+            platform: platform.name().into(),
+            results: serde_json::Map::new(),
+            running: Vec::new(),
+            apps: Some(apps.into_iter().map(str::to_owned).collect()),
         }
+    }
+
+    fn same_scope(&self, scope: Option<&[&'static str]>) -> bool {
+        let Some(saved) = &self.apps else {
+            return scope.is_none_or(|apps| {
+                apps.contains(&RETIRED_APP_UPDATE)
+                    && APP_INVENTORY.iter().all(|app| apps.contains(app))
+            });
+        };
+        let mut active_incoming = scope
+            .unwrap_or(&APP_INVENTORY)
+            .iter()
+            .copied()
+            .filter(|app| *app != RETIRED_APP_UPDATE);
+        let active_saved = saved
+            .iter()
+            .filter(|app| app.as_str() != RETIRED_APP_UPDATE);
+        active_saved.clone().count() == active_incoming.clone().count()
+            && active_incoming.all(|app| active_saved.clone().any(|saved| saved == app))
+    }
+
+    fn kept_legacy_app(&self) -> bool {
+        self.apps
+            .as_ref()
+            .is_none_or(|apps| apps.iter().any(|app| app == RETIRED_APP_UPDATE))
     }
 
     fn expected(&self, platform: Platform) -> Vec<&'static str> {
@@ -739,17 +705,6 @@ impl Journal {
             .all(|app| self.results.contains_key(*app))
     }
 
-    fn acp_pending(&self) -> bool {
-        self.platform == "ubuntu"
-            && self.running.is_empty()
-            && self.expected(Platform::Ubuntu).contains(&ACP)
-            && self.complete(Platform::Ubuntu)
-            && self.results.contains_key("t3-code")
-            && self.results.get(ACP).is_some_and(|row| {
-                row["status"] == "action_required" && row["messageCode"] == "t3_restart_pending"
-            })
-    }
-
     fn save(&self, store: &OwnedStore) -> Result<(), Failure> {
         store.write(&serde_json::to_vec(self).map_err(|_| damaged())?)
     }
@@ -759,11 +714,45 @@ impl Journal {
         self.results.insert(app.into(), row);
     }
 
-    fn payload(&self, platform: Platform) -> Value {
+    fn legacy_result(&self) -> Option<&Value> {
+        if self.kept_legacy_app() {
+            self.results.get(RETIRED_APP_UPDATE)
+        } else {
+            None
+        }
+    }
+
+    fn retire_acp(&mut self, platform: Platform) {
+        self.running.retain(|app| app != RETIRED_APP_UPDATE);
+        let existing = self.results.get(RETIRED_APP_UPDATE);
+        let deferred = existing.filter(|row| {
+            row["status"] == "action_required" && row["messageCode"] == "t3_restart_pending"
+        });
+        if existing.is_none() || deferred.is_some() {
+            let mut terminal = retired_row(platform, RETIRED_APP_UPDATE);
+            terminal["retiredByAgent"] = json!(true);
+            if let Some(archived) = deferred {
+                terminal["archivedResult"] = archived.clone();
+            }
+            self.finish(RETIRED_APP_UPDATE, terminal);
+        }
+    }
+
+    fn payload(&self, platform: Platform, compatibility: bool) -> Value {
+        let archived = self.legacy_result().and_then(|row| {
+            if compatibility {
+                Some(wire_legacy_row(row))
+            } else if row["retiredByAgent"] == true {
+                row.get("archivedResult").cloned()
+            } else {
+                Some(row.clone())
+            }
+        });
         let results: Vec<_> = self
             .expected(platform)
             .into_iter()
-            .filter_map(|app| self.results.get(app))
+            .filter_map(|app| self.results.get(app).cloned())
+            .chain(archived)
             .collect();
         json!({"results": results, "supportsGrokBuild": true})
     }
@@ -774,7 +763,10 @@ const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
 
 pub(crate) fn finished_ubuntu_job(raw: &[u8]) -> Option<String> {
     let journal = serde_json::from_slice::<Journal>(raw).ok()?;
-    let expected = journal.expected(Platform::Ubuntu);
+    let mut expected = journal.expected(Platform::Ubuntu);
+    if journal.kept_legacy_app() {
+        expected.push(RETIRED_APP_UPDATE);
+    }
     (valid_job(&journal.job)
         && journal.platform == Platform::Ubuntu.name()
         && journal.running.is_empty()
@@ -788,6 +780,22 @@ pub(crate) fn finished_ubuntu_job(raw: &[u8]) -> Option<String> {
             .iter()
             .all(|app| journal.results.contains_key(*app)))
     .then_some(journal.job)
+}
+
+fn wire_legacy_row(row: &Value) -> Value {
+    let mut row = row.clone();
+    if let Some(record) = row.as_object_mut() {
+        record.remove("retiredByAgent");
+        record.remove("archivedResult");
+    }
+    row
+}
+
+fn retired_acp_reply(platform: Platform, row: Option<&Value>) -> Value {
+    let row = row
+        .map(wire_legacy_row)
+        .unwrap_or_else(|| retired_row(platform, RETIRED_APP_UPDATE));
+    json!({"results":[row],"supportsGrokBuild":true})
 }
 
 fn retired_row(platform: Platform, app: &str) -> Value {
@@ -1081,70 +1089,6 @@ mod tests {
         assert!(!root.join("agent-worker-cursor-cli.lock").exists());
     }
 
-    #[cfg(feature = "parity-fixtures")]
-    #[tokio::test]
-    async fn a_cancelled_follow_up_saves_the_skipped_row_and_a_fixture_never_follows_up() {
-        let dir = tempfile::tempdir().expect("root");
-        let root = dir.path().to_path_buf();
-        let worker = Worker {
-            root: root.clone(),
-            helper_lock_root: root.clone(),
-            installer: Installer::Fixture,
-        };
-        assert!(matches!(
-            worker.follow_up("job", 60_000).await,
-            Err(failure) if failure.cause == Cause::Refused
-        ));
-        let mut journal = saved(Platform::Ubuntu, Some(&["t3-code", ACP]));
-        journal.finish(
-            "t3-code",
-            row(
-                Platform::Ubuntu,
-                "t3-code",
-                "updated",
-                "t3_restart_scheduled",
-            ),
-        );
-        journal.finish(
-            ACP,
-            row(
-                Platform::Ubuntu,
-                ACP,
-                "action_required",
-                "t3_restart_pending",
-            ),
-        );
-        assert!(journal.acp_pending());
-        {
-            let store = claim(&root, "fixture-journal.json").expect("journal store");
-            journal.save(&store).expect("journal saved");
-        }
-        assert!(matches!(
-            worker.follow_up("job", 60_000).await,
-            Err(failure) if failure.cause == Cause::Refused
-        ));
-        claim(&root, "fixture-cancel-job.json")
-            .expect("cancel store")
-            .write(b"true")
-            .expect("cancel marker");
-        let answer = worker
-            .follow_up("job", 60_000)
-            .await
-            .expect("a cancelled follow-up");
-        assert_eq!(answer["results"][0]["appId"], ACP);
-        assert_eq!(answer["results"][0]["status"], "skipped");
-        assert_eq!(answer["results"][0]["messageCode"], "skipped_cancelled");
-        let after = worker
-            .journal()
-            .expect("journal read")
-            .expect("saved journal");
-        assert_eq!(
-            after.results.get(ACP).expect("acp row")["messageCode"],
-            "skipped_cancelled"
-        );
-        assert!(!after.acp_pending());
-    }
-
     #[tokio::test]
     async fn a_foreign_platform_is_refused_never_a_helper_fallback() {
         let foreign = match Platform::native() {
@@ -1159,7 +1103,7 @@ mod tests {
             args: json!({"action": "update", "platform": foreign, "jobId": "0123456789abcdef0123456789abcdef"}),
         };
         let mut sink = Vec::new();
-        let answer = run(&request, &mut sink).await;
+        let answer = run(&request, &mut sink, false).await;
         assert!(
             matches!(answer, Err(ref failure) if failure.cause == Cause::Refused),
             "{answer:?}"
@@ -1190,55 +1134,9 @@ mod tests {
             row(Platform::Ubuntu, "antigravity-cli", "updated", "updated"),
         );
         assert!(journal.complete(Platform::Ubuntu));
-        let rows = journal.payload(Platform::Ubuntu);
+        let rows = journal.payload(Platform::Ubuntu, false);
         assert_eq!(rows["results"].as_array().expect("rows").len(), 2);
         assert_eq!(rows["results"][0]["appId"], "antigravity-cli");
-    }
-
-    #[test]
-    fn acp_follow_up_requires_acp_inside_the_scope() {
-        let mut journal = saved(Platform::Ubuntu, Some(&["t3-code"]));
-        journal.finish(
-            "t3-code",
-            row(
-                Platform::Ubuntu,
-                "t3-code",
-                "updated",
-                "t3_restart_scheduled",
-            ),
-        );
-        assert!(!journal.acp_pending());
-        journal.apps = Some(vec!["t3-code".into(), ACP.into()]);
-        journal.finish(
-            ACP,
-            row(
-                Platform::Ubuntu,
-                ACP,
-                "action_required",
-                "t3_restart_pending",
-            ),
-        );
-        assert!(journal.acp_pending());
-        journal.apps = None;
-        assert!(
-            !journal.acp_pending(),
-            "a full journal still needs every app"
-        );
-        for app in APP_INVENTORY {
-            if !journal.results.contains_key(app) {
-                journal.finish(app, row(Platform::Ubuntu, app, "current", "current"));
-            }
-        }
-        journal.finish(
-            ACP,
-            row(
-                Platform::Ubuntu,
-                ACP,
-                "action_required",
-                "t3_restart_pending",
-            ),
-        );
-        assert!(journal.acp_pending());
     }
 
     #[test]
@@ -1254,119 +1152,6 @@ mod tests {
         assert!(ready_to_start(DESKTOP, Platform::Mac, &journal));
         let journal = saved(Platform::Ubuntu, Some(&["t3-code"]));
         assert!(ready_to_start("t3-code", Platform::Ubuntu, &journal));
-        let journal = saved(Platform::Ubuntu, Some(&["t3-code", ACP]));
-        assert!(!ready_to_start(ACP, Platform::Ubuntu, &journal));
-    }
-
-    fn native(root: &Path) -> Worker {
-        Worker {
-            root: root.to_path_buf(),
-            helper_lock_root: root.to_path_buf(),
-            installer: Installer::Native(Arc::new(Host {
-                platform: Platform::Ubuntu,
-                home: root.join("home"),
-                local: root.join("home/.local"),
-                roaming: root.join("home/.config"),
-                program_files: root.join("opt"),
-                path: Vec::new(),
-                path_ext: Vec::new(),
-                powershell: None,
-                npm_prefix: None,
-                arch: "x86_64",
-                system_root: None,
-            })),
-        }
-    }
-
-    fn release_76_journal(missing: Option<&str>) -> Journal {
-        let mut journal = saved(Platform::Ubuntu, None);
-        for app in APP_INVENTORY {
-            if app != "grok-build" && Some(app) != missing {
-                journal.finish(app, row(Platform::Ubuntu, app, "current", "current"));
-            }
-        }
-        journal.finish(
-            "t3-code",
-            row(
-                Platform::Ubuntu,
-                "t3-code",
-                "updated",
-                "t3_restart_scheduled",
-            ),
-        );
-        journal.finish(
-            ACP,
-            row(
-                Platform::Ubuntu,
-                ACP,
-                "action_required",
-                "t3_restart_pending",
-            ),
-        );
-        journal
-    }
-
-    fn put_journal(root: &Path, journal: &Journal) {
-        let path = root.join("agent-journal.json");
-        std::fs::write(&path, serde_json::to_vec(journal).expect("journal JSON")).expect("journal");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("journal mode");
-        }
-        std::fs::write(root.join("agent-cancel-job.json"), "true").expect("cancel marker");
-    }
-
-    #[tokio::test]
-    async fn a_complete_release_76_journal_admits_its_pending_acp_follow_up() {
-        let dir = tempfile::tempdir().expect("root");
-        let journal = release_76_journal(None);
-        assert_eq!(journal.results.len(), 12);
-        put_journal(dir.path(), &journal);
-        let reply = native(dir.path())
-            .follow_up("job", 60_000)
-            .await
-            .expect("the release 76 follow-up is admitted");
-        assert_eq!(reply["results"][0]["appId"], ACP);
-        assert_eq!(reply["results"][0]["messageCode"], "skipped_cancelled");
-        let saved = native(dir.path())
-            .journal()
-            .expect("journal")
-            .expect("saved");
-        assert_eq!(saved.results[ACP]["messageCode"], "skipped_cancelled");
-        assert!(saved.apps.is_none());
-    }
-
-    #[tokio::test]
-    async fn an_incomplete_release_76_journal_still_refuses_the_follow_up() {
-        let dir = tempfile::tempdir().expect("root");
-        put_journal(dir.path(), &release_76_journal(Some("zcode")));
-        assert!(native(dir.path()).follow_up("job", 60_000).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_release_77_full_journal_without_grok_build_still_refuses_the_follow_up() {
-        let dir = tempfile::tempdir().expect("root");
-        let mut journal = release_76_journal(None);
-        journal.apps = Some(
-            ordered(Platform::Ubuntu)
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-        );
-        put_journal(dir.path(), &journal);
-        assert!(native(dir.path()).follow_up("job", 60_000).await.is_err());
-        journal.finish(
-            "grok-build",
-            row(Platform::Ubuntu, "grok-build", "current", "current"),
-        );
-        put_journal(dir.path(), &journal);
-        let reply = native(dir.path())
-            .follow_up("job", 60_000)
-            .await
-            .expect("the complete release 77 follow-up is admitted");
-        assert_eq!(reply["results"][0]["messageCode"], "skipped_cancelled");
     }
 
     #[test]

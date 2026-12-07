@@ -74,7 +74,7 @@ async fn inventory_answers_every_reported_app_with_grok_build_before_the_adapter
             .map(|app| app["appId"].as_str().expect("app id"))
             .collect();
         assert_eq!(ids, aac_providers::APP_INVENTORY.to_vec());
-        assert_eq!(ids.last(), Some(&"antigravity-acp"));
+        assert_eq!(ids.last(), Some(&"grok-build"));
         let at = ids
             .iter()
             .position(|app| *app == "grok-build")

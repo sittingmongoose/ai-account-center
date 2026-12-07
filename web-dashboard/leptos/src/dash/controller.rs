@@ -1415,16 +1415,18 @@ fn accept_update_conflict(job: &Value, retry: bool) -> bool {
 }
 
 fn update_notice(job: &Value) -> (&'static str, &'static str, String) {
-    let results = job["results"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let count = |status| results.iter().filter(|row| row["status"] == status).count();
+    let results = update::active_results(Some(job));
+    let count = |status| {
+        results
+            .clone()
+            .filter(|row| row["status"] == status)
+            .count()
+    };
     let updated = count("updated");
     let failed = count("failed") + count("restart_failed");
     let unknown = count("unknown");
     let catalog = results
-        .iter()
+        .clone()
         .filter(|row| update::is_catalog_pending(row))
         .count();
     let incomplete = job["state"] == "failed" || failed > 0 || unknown > 0;
@@ -1498,6 +1500,17 @@ mod tests {
         assert_eq!(install_row(false, false, "macintosh", 5), "ios");
         assert_eq!(install_row(false, false, "macintosh", 0), "hidden");
         assert_eq!(install_row(false, false, "linux android", 5), "hidden");
+    }
+
+    #[test]
+    fn an_archived_app_failure_does_not_trigger_an_update_alert() {
+        let notice = update_notice(&json!({"state":"completed","results":[
+            {"appId":"omp","status":"current"},
+            {"appId":"antigravity-acp","status":"failed","legacy":true}
+        ]}));
+        assert_eq!(notice.0, "ok");
+        assert_eq!(notice.1, "App checks finished");
+        assert!(notice.2.contains("0 failed"));
     }
 
     #[test]

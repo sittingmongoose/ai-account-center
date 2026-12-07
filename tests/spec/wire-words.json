@@ -151,13 +151,6 @@
     ]
   },
   {
-    "word": "antigravity-acp",
-    "cause": null,
-    "sources": [
-      "src/web-server/services/app-update-diagnostics.ts:CAUSE_CODE_RULES"
-    ]
-  },
-  {
     "word": "antigravity-private-store-unavailable",
     "cause": "provider_error",
     "sources": [

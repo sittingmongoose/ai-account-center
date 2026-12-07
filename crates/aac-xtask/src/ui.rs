@@ -1123,6 +1123,7 @@ mod tests {
     const EMBEDDED_TABLES: &[&str] = &[
         "config/tables/antigravity-columns.json",
         "config/tables/cursor-plans.json",
+        "config/tables/app-updates-legacy.json",
         "crates/aac-views/src/pricing/data.json",
         "config/words/transport.json",
         "config/words/claude-open.json",

@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "appId": "antigravity-acp",
+  "label": "Antigravity ACP (T3)",
+  "messages": {
+    "antigravity_acp_updated": "T3 installed and activated its newest Antigravity ACP runtime and refreshed its models. Existing sessions keep their version; new sessions use the update.",
+    "antigravity_acp_newer_kept": "Newer kept: T3's active Antigravity ACP runtime is newer than its pin.",
+    "antigravity_acp_activation_unsettled": "T3's Antigravity ACP activation kept changing. Update apps could not verify a stable newest runtime; run it again.",
+    "antigravity_acp_staged": "An earlier update staged Antigravity ACP. Run Update apps again with T3 running so T3 can install and activate its pin.",
+    "t3_session_issue_unknown": "T3 may have issued an update session, but its reply never arrived and AAC could not find it to revoke; no install started. That session expires within 15 minutes.",
+    "t3_issuer_protection_failed": "T3 session issuer could not be protected against helper termination. No install started. Check the local T3 installation and process permissions.",
+    "t3_install_state_unknown": "Install state unknown, check T3.",
+    "t3_session_revoke_failed": "T3 session revocation could not be confirmed; the session expires within 15 minutes. Check T3.",
+    "t3_install_timeout": "T3 installation timed out. Its installer may still be running. Check T3 before retrying.",
+    "t3_install_failed:protocol": "T3 returned an unsupported installation response. Update T3 and retry.",
+    "t3_install_failed:rpc": "T3 rejected the installation request. Check the provider installation in T3.",
+    "t3_install_failed:provider_unavailable": "No Antigravity provider supports managed installation in the local T3 server. Check its provider settings.",
+    "t3_install_failed:server_outdated": "The running T3 server pins an older Antigravity runtime than AAC. Update and restart T3 before retrying.",
+    "t3_install_failed:readiness_unknown": "The active T3 Antigravity runtime could not be verified. Check its installation in T3.",
+    "t3_install_failed:operation_changed": "The T3 installation operation changed while AAC was observing it. Check its status in T3.",
+    "t3_install_failed:installer": "T3 could not install Antigravity ACP. See the provider installation error in T3.",
+    "t3_install_failed:cancelled": "The T3 Antigravity installation was cancelled.",
+    "t3_install_failed:verification": "T3 reported completion, but its active Antigravity runtime did not verify at or above its pin.",
+    "t3_session_reply_lost": "T3 issued an update session, but AAC did not get a usable reply, so no install started. AAC found that session and revoked it.",
+    "t3_unreachable": "Action required: the local T3 server or bundled CLI is unavailable. Start T3 and run Update apps again. AAC did not write its active runtime pointer.",
+    "t3_auth_failed": "Action required: T3 could not issue, authorize, or revoke the temporary update session. Check local T3 access, then run Update apps again.",
+    "t3_absent": "T3 Code is not installed, or has never run, on this computer; its Antigravity ACP runtime updates only through T3.",
+    "t3_not_ready": "T3's server did not answer in time (it may still be starting or upgrading its database), so nothing was installed. Run Update apps again once T3 is open.",
+    "t3_restart_pending": "T3 was updated in this run and its server restarts after this computer's other updates; Update apps then checks Antigravity ACP against the new T3 by itself.",
+    "antigravity_acp_signin_hold": "Sign-in needed: the newer Antigravity runtime cannot read the sign-in saved on this computer, so Update apps did not install it. Install it from T3's Antigravity settings when you can sign in again there.",
+    "antigravity_acp_signin_needed": "Updated, but Antigravity needs a new sign-in: the new runtime could not use the saved one. Sign in again in T3's Antigravity settings, then press Refresh provider status.",
+    "antigravity_acp_models_stale": "T3 installed and activated its newest Antigravity ACP runtime, but could not refresh its model list. Press Refresh provider status in T3.",
+    "antigravity_acp_qualified": "Updated Antigravity ACP; account isolation verified.",
+    "antigravity_acp_isolation_unverified": "Updated Antigravity ACP; account isolation is not verified yet.",
+    "antigravity_acp_offer_unknown": "Unknown: neither T3 nor Google's release channel said which Antigravity ACP release is newest, so nothing was installed. Try Update apps again."
+  },
+  "statuses": {
+    "antigravity_acp_updated": "updated",
+    "antigravity_acp_newer_kept": "current",
+    "antigravity_acp_activation_unsettled": "failed",
+    "antigravity_acp_staged": "action_required",
+    "t3_session_issue_unknown": "failed",
+    "t3_issuer_protection_failed": "failed",
+    "t3_install_state_unknown": "failed",
+    "t3_session_revoke_failed": "failed",
+    "t3_install_timeout": "failed",
+    "t3_install_failed:protocol": "failed",
+    "t3_install_failed:rpc": "failed",
+    "t3_install_failed:provider_unavailable": "failed",
+    "t3_install_failed:server_outdated": "failed",
+    "t3_install_failed:readiness_unknown": "failed",
+    "t3_install_failed:operation_changed": "failed",
+    "t3_install_failed:installer": "failed",
+    "t3_install_failed:cancelled": "failed",
+    "t3_install_failed:verification": "failed",
+    "t3_session_reply_lost": "failed",
+    "t3_unreachable": "action_required",
+    "t3_auth_failed": "action_required",
+    "t3_absent": "action_required",
+    "t3_not_ready": "action_required",
+    "t3_restart_pending": "action_required",
+    "antigravity_acp_signin_hold": "action_required",
+    "antigravity_acp_signin_needed": "action_required",
+    "antigravity_acp_models_stale": "updated",
+    "antigravity_acp_qualified": "updated",
+    "antigravity_acp_isolation_unverified": "updated",
+    "antigravity_acp_offer_unknown": "unknown"
+  },
+  "legacyMessages": {
+    "antigravity_acp_updated": [
+      "T3 installed and activated its pinned Antigravity ACP runtime. Existing sessions keep their version; new sessions use the update."
+    ],
+    "t3_session_issue_unknown": [
+      "No T3 session in time; no install started. One session may stay valid up to 15 minutes. Check T3."
+    ],
+    "t3_restart_pending": [
+      "T3 was updated in this run and its server restarts after the job, so Antigravity ACP is checked against the new T3 on the next Update apps."
+    ]
+  },
+  "heldVersionCode": "antigravity_acp_signin_hold",
+  "diagnosticCauses": [
+    "t3_restart_pending"
+  ]
+}

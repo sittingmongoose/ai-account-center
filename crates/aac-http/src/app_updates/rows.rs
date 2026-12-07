@@ -1,10 +1,16 @@
-use super::Host;
+use super::{Host, RETIRED_APP_UPDATE};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
 static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../config/tables/app-updates.json"))
         .expect("app update contract")
+});
+static LEGACY: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../config/tables/app-updates-legacy.json"
+    ))
+    .expect("legacy app update contract")
 });
 static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\A[0-9]+(?:\.[0-9A-Za-z-]+){1,5}(?:[+-][0-9A-Za-z.-]+)?\z")
@@ -33,8 +39,24 @@ pub(super) fn app_ids() -> impl Iterator<Item = &'static str> {
 pub(super) fn app_known(app: &str) -> bool {
     CONTRACT["labels"].get(app).is_some()
 }
-pub(super) fn is_acp_deferred(row: &Value) -> bool {
-    row["message"] == CONTRACT["messages"]["t3_restart_pending"]
+pub(super) fn recorded_app(app: &str) -> bool {
+    app_known(app) || app == RETIRED_APP_UPDATE
+}
+fn app_label(app: &str) -> &Value {
+    if app == RETIRED_APP_UPDATE {
+        &LEGACY["label"]
+    } else {
+        &CONTRACT["labels"][app]
+    }
+}
+fn message(app: &str, code: &str) -> &'static Value {
+    if app == RETIRED_APP_UPDATE
+        && let Some(legacy) = LEGACY["messages"].get(code)
+    {
+        legacy
+    } else {
+        &CONTRACT["messages"][code]
+    }
 }
 pub(super) fn legacy(app: &str) -> bool {
     listed(&CONTRACT["legacyApps"], app)
@@ -59,9 +81,9 @@ fn count(value: &Value, limit: u64) -> Option<u64> {
 
 pub(super) fn blank(host: Host, app: &str, status: &str, code: &str) -> Value {
     json!({
-        "appId": app, "appLabel": CONTRACT["labels"][app], "platform": host.id,
+        "appId": app, "appLabel": app_label(app), "platform": host.id,
         "status": status, "previousVersion": null, "version": null, "manager": null,
-        "message": CONTRACT["messages"][code], "updateAttempted": false,
+        "message": message(app, code), "updateAttempted": false,
         "restartedProcesses": 0, "forcedStops":0, "restartTargets": []
     })
 }
@@ -69,13 +91,21 @@ pub(super) fn blank(host: Host, app: &str, status: &str, code: &str) -> Value {
 const NO_VENDOR_TEXT: [&str; 1] = ["grok-build"];
 
 pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
-    if row["appId"] != app || !app_known(app) || row["platform"] != host.os {
+    if row["appId"] != app || !recorded_app(app) || row["platform"] != host.os {
         return None;
     }
     let status = row["status"].as_str()?;
     let code = row["messageCode"].as_str()?;
-    let label = CONTRACT["labels"][app].as_str()?;
-    let base_message = CONTRACT["messages"][code].as_str()?;
+    let label = app_label(app).as_str()?;
+    let base_message = message(app, code).as_str()?;
+    let archived = app == RETIRED_APP_UPDATE;
+    if archived
+        && LEGACY["statuses"]
+            .get(code)
+            .is_some_and(|expected| expected != status)
+    {
+        return None;
+    }
     let quota_reset = match row.get("quotaReset") {
         None => None,
         Some(value)
@@ -198,18 +228,6 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
             app == "muse-code" && matches!(status, "failed" | "restart_failed")
         }
         "grok_updated" => app == "grok-build" && status == "updated",
-        "antigravity_acp_updated" => app == "antigravity-acp" && status == "updated",
-        "antigravity_acp_newer_kept" => app == "antigravity-acp" && status == "current",
-        "antigravity_acp_activation_unsettled" => app == "antigravity-acp" && status == "failed",
-        "antigravity_acp_staged" => app == "antigravity-acp" && status == "action_required",
-        "t3_install_timeout"
-        | "t3_install_state_unknown"
-        | "t3_session_revoke_failed"
-        | "t3_session_issue_unknown"
-        | "t3_issuer_protection_failed" => app == "antigravity-acp" && status == "failed",
-        code if code.starts_with("t3_install_failed:") => {
-            app == "antigravity-acp" && status == "failed"
-        }
         "mac_keychain_locked" | "mac_gui_unavailable" | "mac_gui_cleanup_failed" => {
             host.os == "mac"
                 && ["muse-code", "grok-build"].contains(&app)
@@ -242,7 +260,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
     } else {
         Vec::new()
     };
-    let kept = diagnostics(&row["diagnostics"]).map(|mut kept| {
+    let kept = diagnostics(&row["diagnostics"], archived).map(|mut kept| {
         if NO_VENDOR_TEXT.contains(&app)
             && let Some(fields) = kept.as_object_mut()
         {
@@ -292,7 +310,10 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         "previousVersion":previous, "version":current, "manager":manager, "message":words,
         "updateAttempted":attempted, "restartedProcesses":restarted, "forcedStops":count(&row["forcedStops"],10000).unwrap_or(0)
     });
-    if matches!(code, "held_for_review" | "antigravity_acp_signin_hold")
+    if archived {
+        public["legacy"] = json!(true);
+    }
+    if (code == "held_for_review" || (archived && LEGACY["heldVersionCode"] == code))
         && let Some(held) = version(&row["heldVersion"])
     {
         public["heldVersion"] = json!(held);
@@ -430,10 +451,11 @@ fn older_copy(label: &str, strays: &[Value], current: Option<&str>) -> Option<St
     None
 }
 
-fn diagnostics(value: &Value) -> Option<Value> {
-    let cause = value["cause"]
-        .as_str()
-        .filter(|value| listed(&CONTRACT["diagnosticCauses"], value))?;
+fn diagnostics(value: &Value, archived: bool) -> Option<Value> {
+    let cause = value["cause"].as_str().filter(|value| {
+        listed(&CONTRACT["diagnosticCauses"], value)
+            || (archived && listed(&LEGACY["diagnosticCauses"], value))
+    })?;
     let mut row = json!({"cause":cause});
     if let Some(reason) = word(&value["reason"]) {
         row["reason"] = json!(reason);
@@ -587,26 +609,70 @@ fn legacy_isolation_message(code: &str, value: &Value) -> Option<String> {
 pub(super) fn restore(host: Host, app: &str, value: &Value) -> Value {
     let mut input = value.clone();
     input["platform"] = json!(host.os);
+    let archived = app == RETIRED_APP_UPDATE;
+    let legacy_codes = archived
+        .then(|| &LEGACY["messages"])
+        .into_iter()
+        .flat_map(|messages| messages.as_object().into_iter().flat_map(Map::keys));
     for code in CONTRACT["messages"]
         .as_object()
         .into_iter()
         .flat_map(Map::keys)
+        .chain(legacy_codes)
     {
         input["messageCode"] = json!(code);
-        if let Some(row) = normalize(host, app, &input)
+        if let Some(mut row) = normalize(host, app, &input)
             && (row["message"] == value["message"]
-                || legacy_isolation_message(code, value)
-                    .is_some_and(|word| value["message"] == word)
+                || (archived
+                    && (legacy_isolation_message(code, value)
+                        .is_some_and(|word| value["message"] == word)
+                        || array(&LEGACY["legacyMessages"][code]).contains(&value["message"])))
                 || array(&CONTRACT["legacyMessages"][code]).contains(&value["message"])
                 || release_75_apt_words(code, &row, value)
                 || (app == "antigravity-cli"
                     && code == "updated"
                     && CONTRACT["messages"]["updated"] == value["message"]))
         {
+            if archived {
+                row["message"] = value["message"].clone();
+                if legacy_isolation_message(code, value)
+                    .is_some_and(|word| value["message"] == word)
+                {
+                    if let Some(kept) = value.get("wrapperVersion") {
+                        row["wrapperVersion"] = kept.clone();
+                    }
+                    if let Some(reason) = value["qualifyReason"].as_str() {
+                        let reason = aac_core::scrub(reason);
+                        if reason.as_str().encode_utf16().count() <= 160 {
+                            row["qualifyReason"] = json!(reason.as_str());
+                        }
+                        if let Some(message) = legacy_isolation_message(code, &row) {
+                            row["message"] = json!(message);
+                        }
+                    }
+                }
+            }
             return row;
         }
     }
-    blank(host, app, "failed", "helper_invalid")
+    let mut row = blank(host, app, "failed", "helper_invalid");
+    if archived {
+        row["legacy"] = json!(true);
+    }
+    row
+}
+
+pub(super) fn hide_retired_follow_up(row: &mut Value) {
+    let code = "t3_restart_pending";
+    if row["appId"] == RETIRED_APP_UPDATE
+        && (row["message"] == LEGACY["messages"][code]
+            || array(&LEGACY["legacyMessages"][code]).contains(&row["message"]))
+    {
+        row["message"] = json!("Update deferred.");
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("diagnostics");
+        }
+    }
 }
 
 pub(super) fn legacy_row(row: &Value) -> Value {

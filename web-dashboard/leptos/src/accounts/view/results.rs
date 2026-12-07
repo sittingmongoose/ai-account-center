@@ -1,4 +1,5 @@
 use super::super::model::{UpdHost, UpdItem, Update};
+use super::super::update;
 use super::{Clock, boolean, run, text};
 use crate::words;
 use serde_json::Value;
@@ -13,8 +14,6 @@ pub const UPDATE_HOSTS: &[(&str, &str, &str)] = &[
     ("1070ti", "1070ti", "ubuntu"),
 ];
 
-const UPDATE_APPS_PER_HOST: f64 = 12.0;
-
 fn app_name(id: &str) -> &str {
     match id {
         "antigravity-cli" => "Antigravity CLI",
@@ -28,7 +27,6 @@ fn app_name(id: &str) -> &str {
         "t3-acp-adapters" => "T3 ACP adapters",
         "t3-code" => "T3 Code",
         "grok-build" => "Grok Build",
-        "antigravity-acp" => "Antigravity ACP (T3)",
         _ => "",
     }
 }
@@ -344,6 +342,12 @@ fn diagnostics_words(row: &Value) -> String {
 fn row_word(row: &Value, label: &str) -> (String, &'static str) {
     let cause = cause_of(row);
     let status = text(row, "status");
+    if status == "action_required"
+        && boolean(row, "legacy")
+        && text(row, "message") == "Update deferred."
+    {
+        return ("Update deferred".into(), "");
+    }
     if !cause_word(cause).is_empty() && matches!(status, "action_required" | "failed" | "unknown") {
         return (
             cause_word(cause).to_string(),
@@ -414,18 +418,17 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
         && job
             .map(|job| boolean(job, "cancelRequested"))
             .unwrap_or(false);
+    let active_rows = update::active_results(job);
+    let active_count = active_rows.clone().count();
     let count = |status: &str| {
-        results
-            .iter()
+        active_rows
+            .clone()
             .filter(|row| text(row, "status") == status)
             .count()
     };
     let failed = count("failed") + count("restart_failed");
     let unknown = count("unknown");
-    let expected = job
-        .and_then(|job| job.get("expectedResults"))
-        .and_then(Value::as_f64);
-    let total = words::update_total(expected, UPDATE_HOSTS.len(), UPDATE_APPS_PER_HOST as u32);
+    let total = update::update_total(job);
     let head_runs = match job {
         None => vec![
             run("No run yet. ", false, ""),
@@ -436,20 +439,12 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
             if cancelling {
                 vec![
                     run("Cancelling\u{2026}", true, ""),
-                    run(
-                        format!(" \u{b7} {} of {total} done", results.len()),
-                        false,
-                        "",
-                    ),
+                    run(format!(" \u{b7} {active_count} of {total} done"), false, ""),
                 ]
             } else {
                 vec![
                     run("Running now", true, ""),
-                    run(
-                        format!(" \u{b7} {} of {total} done", results.len()),
-                        false,
-                        "",
-                    ),
+                    run(format!(" \u{b7} {active_count} of {total} done"), false, ""),
                 ]
             }
         }
@@ -466,9 +461,8 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                         .map(str::to_string)
                 });
             let mut parts = vec![format!(
-                "{} {}",
-                results.len(),
-                if results.len() == 1 {
+                "{active_count} {}",
+                if active_count == 1 {
                     "result"
                 } else {
                     "results"
@@ -545,6 +539,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
             .iter()
             .filter(|(id, _, _)| {
                 scope.is_none_or(|scope| scope.get(*id).is_some_and(Value::is_array))
+                    || results.iter().any(|row| text(row, "platform") == *id)
             })
             .map(|(id, label, platform)| {
                 let rows: Vec<&Value> = results
@@ -844,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_twelve_apps() {
+    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_eleven_apps() {
         let job = json!({
             "state": "running", "startedAt": "2026-12-04T12:00:00Z",
             "results": [
@@ -861,7 +856,7 @@ mod tests {
         });
         let view = update_results(&job, &clock(1_763_121_600_000.0));
         assert!(
-            view.head_runs[1].text.contains("2 of 84 done"),
+            view.head_runs[1].text.contains("2 of 77 done"),
             "{}",
             view.head_runs[1].text
         );
@@ -874,6 +869,76 @@ mod tests {
         assert_eq!(ubuntu.items[1].result, "Not installed");
         assert_eq!(ubuntu.items[2].key, "ubuntu|current");
         assert_eq!(ubuntu.items[2].app, "Grok Build");
+    }
+
+    #[test]
+    fn old_agent_rows_are_displayed_but_not_counted_or_retried() {
+        let job = json!({
+            "state": "completed", "results": [
+                {"platform":"ubuntu","appId":"omp","appLabel":"OMP","status":"current"},
+                {"platform":"ubuntu","appId":"antigravity-acp","appLabel":"Antigravity ACP (T3)",
+                 "status":"failed","message":"The old agent's result.","legacy":true}
+            ]
+        });
+        let view = update_results(&job, &clock(1_763_121_600_000.0));
+        assert!(!view.retry);
+        assert!(view.head_runs[2].text.contains("1 result, 1 current"));
+        let ubuntu = view
+            .hosts
+            .iter()
+            .find(|host| host.id == "ubuntu")
+            .expect("Ubuntu");
+        assert_eq!(ubuntu.items[1].app, "Antigravity ACP (T3)");
+        assert_eq!(ubuntu.items[1].result, "Failed");
+        assert_eq!(ubuntu.items[1].tip, "The old agent's result.");
+    }
+
+    #[test]
+    fn archived_retry_hosts_stay_visible_outside_the_active_scope() {
+        for with_active in [false, true] {
+            let mut job = json!({
+                "state":"completed","expectedResults":0,"scope":{},
+                "results":[{"platform":"ubuntu","appId":"antigravity-acp",
+                    "appLabel":"Antigravity ACP (T3)","status":"failed","message":"Saved outcome.","legacy":true}]
+            });
+            if with_active {
+                job["scope"] = json!({"mac":["omp"]});
+                job["expectedResults"] = json!(1);
+                job["results"].as_array_mut().expect("saved rows").push(
+                    json!({"platform":"mac","appId":"omp","appLabel":"OMP","status":"current"}),
+                );
+            }
+            let view = update_results(&job, &clock(1_763_121_600_000.0));
+            let ubuntu = view
+                .hosts
+                .iter()
+                .find(|host| host.id == "ubuntu")
+                .expect("saved Ubuntu history");
+            assert_eq!(ubuntu.items[0].app, "Antigravity ACP (T3)");
+            assert_eq!(ubuntu.items[0].tip, "Saved outcome.");
+            assert_eq!(view.hosts.len(), if with_active { 2 } else { 1 });
+            assert!(!view.retry);
+        }
+    }
+
+    #[test]
+    fn deferred_legacy_updates_show_an_outcome_without_asking_for_action() {
+        let job = json!({
+            "state":"completed","results":[
+                {"platform":"ubuntu","appId":"antigravity-acp","appLabel":"Antigravity ACP (T3)",
+                 "status":"action_required","message":"Update deferred.","legacy":true}
+            ]
+        });
+        let view = update_results(&job, &clock(1_763_121_600_000.0));
+        let ubuntu = view
+            .hosts
+            .iter()
+            .find(|host| host.id == "ubuntu")
+            .expect("Ubuntu row");
+        assert_eq!(ubuntu.items[0].app, "Antigravity ACP (T3)");
+        assert_eq!(ubuntu.items[0].result, "Update deferred");
+        assert_eq!(ubuntu.items[0].tip, "Update deferred.");
+        assert!(!view.retry);
     }
 
     #[test]

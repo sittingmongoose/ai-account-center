@@ -11,7 +11,6 @@ fn job<'a>(root: &'a Path, platform: Platform, cancelled: bool) -> Job<'a> {
         platform,
         shared: Arc::new(Shared::default()),
         deadline: Instant::now() + Duration::from_secs(60),
-        t3_row: None,
         cancelled: Arc::new(move || cancelled),
     }
 }

@@ -27,13 +27,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-agent/src/apps/updater/antigravity.rs",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP"
-      ]
-    },
-    {
       "file": "crates/aac-agent/src/apps/updater/cli_tests.rs",
       "kind": "internal",
       "evidence": [],

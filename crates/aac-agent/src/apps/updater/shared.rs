@@ -1063,7 +1063,13 @@ pub(crate) fn display_path(host: &Host, path: &Path) -> String {
     last_chars(&scrubbed, 160).to_owned()
 }
 
-pub(crate) struct ExecutionLock(#[allow(dead_code)] std::fs::File);
+pub(crate) struct ExecutionLock(std::fs::File);
+
+impl Drop for ExecutionLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 pub(crate) fn execution_lock(root: &Path, name: &str) -> Result<ExecutionLock, UpdateFailure> {
     super::common::private_dir(root).map_err(|_| UpdateFailure::new("busy"))?;
@@ -1076,4 +1082,20 @@ pub(crate) fn execution_lock(root: &Path, name: &str) -> Result<ExecutionLock, U
         .map_err(|_| UpdateFailure::new("busy"))?;
     file.try_lock().map_err(|_| UpdateFailure::new("busy"))?;
     Ok(ExecutionLock(file))
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn dropping_an_execution_lock_releases_even_a_duplicated_handle() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let name = "helper-update.lock";
+    let held = execution_lock(root.path(), name).expect("first lock");
+    let duplicate = held.0.try_clone().expect("duplicated fixture handle");
+    assert!(execution_lock(root.path(), name).is_err());
+    drop(held);
+    let reacquired =
+        execution_lock(root.path(), name).expect("lock released despite live duplicate");
+    drop(duplicate);
+    assert!(execution_lock(root.path(), name).is_err());
+    drop(reacquired);
 }

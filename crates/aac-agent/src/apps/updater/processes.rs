@@ -1316,7 +1316,6 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(60),
             PathBuf::from("/unused/stage"),
             PathBuf::from("/unused/state"),
-            None,
             || false,
             |_| {},
         )

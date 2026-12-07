@@ -337,7 +337,6 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(60),
             root.join("stage"),
             root.join("state"),
-            None,
             || false,
             |_| {},
         )
@@ -363,7 +362,6 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(60),
             root.join("stage"),
             root.join("state"),
-            None,
             || false,
             |_| {},
         )

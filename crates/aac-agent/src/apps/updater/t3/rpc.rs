@@ -36,7 +36,6 @@ const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const DESCRIPTOR_PATH: &str = "/.well-known/t3/environment";
 const DESCRIPTOR_LIMIT: usize = 256 * 1024;
 const MAINTAIN_SCOPE: &str = "environment:maintain";
-const DEFAULT_SCOPES: [&str; 2] = ["providers:manage", "orchestration:read"];
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1558,15 +1557,6 @@ pub(super) enum RpcError {
 }
 
 impl RpcError {
-    pub(super) fn is_recoverable(&self) -> bool {
-        match self {
-            Self::Io | Self::SettleTimeout => true,
-            Self::Failure(failure) => {
-                matches!(failure.code, "t3_install_timeout" | "t3_unreachable")
-            }
-        }
-    }
-
     pub(super) fn into_failure(self) -> UpdateFailure {
         match self {
             Self::Failure(failure) => failure,
@@ -1962,15 +1952,6 @@ impl Rpc {
         self.reset_stream();
         Ok(value)
     }
-
-    pub(super) fn interrupt(&mut self, identifier: &str) {
-        self.settle = None;
-        let _ = self.send(&json!({
-            "_tag": "Interrupt",
-            "requestId": identifier,
-            "interruptors": [],
-        }));
-    }
 }
 
 struct SessionInner {
@@ -1980,7 +1961,6 @@ struct SessionInner {
     prefix: &'static str,
     bearer: Option<Bearer>,
     client: Option<Rpc>,
-    started: bool,
 }
 
 impl SessionInner {
@@ -2022,14 +2002,6 @@ impl SessionInner {
 
     async fn call_raw(&mut self, method: &str, payload: Value) -> Result<Value, RpcError> {
         self.refresh().await.map_err(RpcError::Failure)?;
-        if method == "provider.install.start" {
-            if self.started {
-                return Err(RpcError::Failure(UpdateFailure::new(
-                    "t3_install_state_unknown",
-                )));
-            }
-            self.started = true;
-        }
         let Some(mut client) = self.client.take() else {
             return Err(RpcError::Io);
         };
@@ -2041,13 +2013,7 @@ impl SessionInner {
         .await
         .map_err(|_| RpcError::Io)?;
         self.client = Some(client);
-        match outcome {
-            Ok(value) => Ok(value),
-            Err(error) if method == "provider.install.start" && error.is_recoverable() => Err(
-                RpcError::Failure(UpdateFailure::new("t3_install_state_unknown")),
-            ),
-            Err(error) => Err(error),
-        }
+        outcome
     }
 }
 
@@ -2057,10 +2023,6 @@ pub(in crate::apps::updater) struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    pub(in crate::apps::updater) fn new(cx: &'a Context, endpoint: &Endpoint) -> Self {
-        Self::with_scopes(cx, endpoint, &DEFAULT_SCOPES, "aac-acp-")
-    }
-
     pub(super) fn with_scopes(
         cx: &'a Context,
         endpoint: &Endpoint,
@@ -2077,7 +2039,6 @@ impl<'a> Session<'a> {
                 prefix,
                 bearer: None,
                 client: None,
-                started: false,
             },
         }
     }
@@ -2086,75 +2047,8 @@ impl<'a> Session<'a> {
         self.inner.disconnect();
     }
 
-    pub(in crate::apps::updater) async fn call(
-        &mut self,
-        method: &str,
-        payload: Value,
-    ) -> Result<Value, UpdateFailure> {
-        self.inner
-            .call_raw(method, payload)
-            .await
-            .map_err(RpcError::into_failure)
-    }
-
     async fn call_raw(&mut self, method: &str, payload: Value) -> Result<Value, RpcError> {
         self.inner.call_raw(method, payload).await
-    }
-
-    pub(in crate::apps::updater) async fn subscribe(
-        &mut self,
-        instance: &str,
-    ) -> Result<Subscription<'_>, UpdateFailure> {
-        Ok(Subscription {
-            session: &mut self.inner,
-            instance: instance.to_owned(),
-            mode: SubscriptionMode::Reconnect {
-                backoff: Duration::from_secs(1),
-            },
-            identifier: None,
-            finished: false,
-        })
-    }
-
-    pub(in crate::apps::updater) async fn watch(
-        &mut self,
-        instance: &str,
-        settle: Duration,
-    ) -> Result<Subscription<'_>, UpdateFailure> {
-        self.inner.refresh().await?;
-        let Some(mut client) = self.inner.client.take() else {
-            return Err(UpdateFailure::new("t3_unreachable"));
-        };
-        let instance_owned = instance.to_owned();
-        let settle_at = StdInstant::now() + settle;
-        let (client, requested) = tokio::task::spawn_blocking(move || {
-            client.reset_stream();
-            client.settle = Some(settle_at);
-            let id = client.request(
-                "provider.install.subscribe",
-                json!({"instanceId": instance_owned}),
-            );
-            (client, id)
-        })
-        .await
-        .map_err(|_| UpdateFailure::new("t3_unreachable"))?;
-        self.inner.client = Some(client);
-        let identifier = match requested {
-            Ok(id) => id,
-            Err(error) => {
-                if let Some(client) = self.inner.client.as_mut() {
-                    client.settle = None;
-                }
-                return Err(error.into_failure());
-            }
-        };
-        Ok(Subscription {
-            session: &mut self.inner,
-            instance: instance.to_owned(),
-            mode: SubscriptionMode::Watch,
-            identifier: Some(identifier),
-            finished: false,
-        })
     }
 
     pub(in crate::apps::updater) async fn close(mut self) -> Result<(), UpdateFailure> {
@@ -2163,20 +2057,6 @@ impl<'a> Session<'a> {
             bearer.retire().await?;
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(super) fn with_test_bearer(cx: &'a Context, endpoint: &Endpoint, token: &str) -> Self {
-        let mut session = Self::new(cx, endpoint);
-        session.inner.bearer = Some(Bearer {
-            session_id: "test-session".into(),
-            token: token.to_owned(),
-            cli: endpoint.cli.clone(),
-            base: endpoint.base.clone(),
-            retired: true,
-        });
-        session
     }
 }
 
@@ -2190,168 +2070,6 @@ impl Drop for Session<'_> {
                 FINAL_REVOKE_TIMEOUT
             };
             bearer.revoke_best_effort(budget);
-        }
-    }
-}
-
-enum SubscriptionMode {
-    Reconnect { backoff: Duration },
-    Watch,
-}
-
-pub(in crate::apps::updater) struct Subscription<'s> {
-    session: &'s mut SessionInner,
-    instance: String,
-    mode: SubscriptionMode,
-    identifier: Option<String>,
-    finished: bool,
-}
-
-impl Subscription<'_> {
-    pub(in crate::apps::updater) async fn next(&mut self) -> Option<Result<Value, UpdateFailure>> {
-        if self.finished {
-            return None;
-        }
-        match &mut self.mode {
-            SubscriptionMode::Watch => {
-                let Some(identifier) = self.identifier.clone() else {
-                    self.finished = true;
-                    return None;
-                };
-                let Some(mut client) = self.session.client.take() else {
-                    self.finished = true;
-                    return Some(Err(UpdateFailure::new("t3_unreachable")));
-                };
-                let (client, item) = tokio::task::spawn_blocking(move || {
-                    let outcome = client.receive_next(&identifier);
-                    (client, outcome)
-                })
-                .await
-                .ok()?;
-                self.session.client = Some(client);
-                match item {
-                    Ok(Some(value)) => Some(Ok(value)),
-                    Ok(None) => {
-                        self.finished = true;
-                        None
-                    }
-                    Err(RpcError::SettleTimeout) => {
-                        self.identifier = None;
-                        self.finished = true;
-                        self.session.disconnect();
-                        Some(Err(UpdateFailure::new("t3_install_timeout")))
-                    }
-                    Err(error) => {
-                        self.finished = true;
-                        Some(Err(error.into_failure()))
-                    }
-                }
-            }
-            SubscriptionMode::Reconnect { backoff } => loop {
-                if self.identifier.is_none() {
-                    if let Err(error) = self.session.refresh().await {
-                        let rpc_err = RpcError::Failure(error);
-                        if !rpc_err.is_recoverable() {
-                            self.finished = true;
-                            return Some(Err(rpc_err.into_failure()));
-                        }
-                        self.session.disconnect();
-                        let Ok(wait) = remaining(self.session.deadline, Some(*backoff)) else {
-                            self.finished = true;
-                            return Some(Err(UpdateFailure::new("t3_install_timeout")));
-                        };
-                        tokio::time::sleep(wait).await;
-                        *backoff = (*backoff * 2).min(Duration::from_secs(8));
-                        continue;
-                    }
-                    let Some(mut client) = self.session.client.take() else {
-                        self.session.disconnect();
-                        continue;
-                    };
-                    let instance = self.instance.clone();
-                    let Ok((client, req)) = tokio::task::spawn_blocking(move || {
-                        client.reset_stream();
-                        let res = client.request(
-                            "provider.install.subscribe",
-                            json!({"instanceId": instance}),
-                        );
-                        (client, res)
-                    })
-                    .await
-                    else {
-                        self.session.disconnect();
-                        continue;
-                    };
-                    self.session.client = Some(client);
-                    match req {
-                        Ok(id) => self.identifier = Some(id),
-                        Err(error) if error.is_recoverable() => {
-                            self.session.disconnect();
-                            let Ok(wait) = remaining(self.session.deadline, Some(*backoff)) else {
-                                self.finished = true;
-                                return Some(Err(UpdateFailure::new("t3_install_timeout")));
-                            };
-                            tokio::time::sleep(wait).await;
-                            *backoff = (*backoff * 2).min(Duration::from_secs(8));
-                            continue;
-                        }
-                        Err(error) => {
-                            self.finished = true;
-                            return Some(Err(error.into_failure()));
-                        }
-                    }
-                }
-                let identifier = self.identifier.clone().unwrap_or_default();
-                let Some(mut client) = self.session.client.take() else {
-                    self.identifier = None;
-                    continue;
-                };
-                let Ok((client, item)) = tokio::task::spawn_blocking(move || {
-                    let outcome = client.receive_next(&identifier);
-                    (client, outcome)
-                })
-                .await
-                else {
-                    self.identifier = None;
-                    self.session.disconnect();
-                    continue;
-                };
-                self.session.client = Some(client);
-                match item {
-                    Ok(Some(value)) => return Some(Ok(value)),
-                    Ok(None) => {
-                        self.identifier = None;
-                        self.finished = true;
-                        return None;
-                    }
-                    Err(error) if error.is_recoverable() => {
-                        self.identifier = None;
-                        self.session.disconnect();
-                        let Ok(wait) = remaining(self.session.deadline, Some(*backoff)) else {
-                            self.finished = true;
-                            return Some(Err(UpdateFailure::new("t3_install_timeout")));
-                        };
-                        tokio::time::sleep(wait).await;
-                        *backoff = (*backoff * 2).min(Duration::from_secs(8));
-                    }
-                    Err(error) => {
-                        self.finished = true;
-                        return Some(Err(error.into_failure()));
-                    }
-                }
-            },
-        }
-    }
-}
-
-impl Drop for Subscription<'_> {
-    fn drop(&mut self) {
-        if let (Some(identifier), Some(client)) =
-            (self.identifier.take(), self.session.client.as_mut())
-        {
-            client.interrupt(&identifier);
-        } else if let Some(client) = self.session.client.as_mut() {
-            client.settle = None;
         }
     }
 }

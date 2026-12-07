@@ -102,17 +102,21 @@ impl Host {
     }
 
     fn which(&self, name: &str) -> Option<PathBuf> {
+        self.which_matching(name, |_| true)
+    }
+
+    fn which_matching(&self, name: &str, allowed: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         for folder in self.path.iter().filter(|path| path.is_absolute()) {
             if self.platform == Platform::Windows {
                 if let Some(path) = self.path_ext.iter().find_map(|ext| {
                     let path = folder.join(format!("{name}{}", ext.to_ascii_lowercase()));
-                    path.is_file().then_some(path)
+                    (path.is_file() && allowed(&path)).then_some(path)
                 }) {
                     return Some(path);
                 }
             } else {
                 let path = folder.join(name);
-                if path.is_file() && executable(&path) {
+                if path.is_file() && executable(&path) && allowed(&path) {
                     return Some(path);
                 }
             }
@@ -167,6 +171,62 @@ fn unique<T: std::cmp::Eq + std::hash::Hash + Clone>(mut values: Vec<T>) -> Vec<
 
 fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn within(path: &Path, root: &Path, platform: Platform) -> bool {
+    if platform == Platform::Windows {
+        let (path, root) = (
+            path.to_string_lossy().to_lowercase(),
+            root.to_string_lossy().to_lowercase(),
+        );
+        return path == root
+            || path
+                .strip_prefix(&root)
+                .is_some_and(|rest| rest.starts_with(['\\', '/']));
+    }
+    path.starts_with(root)
+}
+
+fn agy_user_path(host: &Host, path: &Path) -> bool {
+    use std::path::Component::Normal;
+
+    let platform = host.platform;
+    let adapter = aac_providers::RETIRED_APP_UPDATE;
+    let managed = host.home.join(".t3/tools").join(adapter);
+    let resolved_managed = real(&managed);
+    let matches = |part: &str, expected: &str| {
+        if matches!(platform, Platform::Windows | Platform::Mac) {
+            part.eq_ignore_ascii_case(expected)
+        } else {
+            part == expected
+        }
+    };
+    let platform_arch = |part: &str| {
+        part.split_once('-').is_some_and(|(os, arch)| {
+            ["linux", "darwin", "win32"]
+                .into_iter()
+                .any(|platform| matches(os, platform))
+                && !arch.is_empty()
+                && arch.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+    };
+    let managed_path = |candidate: &Path| {
+        let parts: Vec<_> = candidate.components().collect();
+        parts.windows(3).any(|parts| {
+            let [Normal(first), Normal(second), Normal(third)] = parts else {
+                return false;
+            };
+            let (Some(first), Some(second), Some(third)) =
+                (first.to_str(), second.to_str(), third.to_str())
+            else {
+                return false;
+            };
+            (matches(first, ".t3") && matches(second, "tools") && matches(third, adapter))
+                || (matches(first, "tools") && matches(second, adapter) && platform_arch(third))
+        }) || within(candidate, &resolved_managed, platform)
+    };
+    let resolved = real(path);
+    !managed_path(path) && !managed_path(&resolved)
 }
 
 fn executable(path: &Path) -> bool {
@@ -433,7 +493,6 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         t3,
         cursor,
         grok,
-        acp,
     ) = tokio::join!(
         cli::detect(host, probe, "agy"),
         cli::detect(host, probe, "muse"),
@@ -447,7 +506,6 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         packages::t3(host, probe),
         async { None::<Install> },
         cli::grok(host, probe),
-        async { packages::antigravity_acp(host) },
     );
     let apps: Vec<_> = aac_providers::app_inventory()
         .zip([
@@ -463,7 +521,6 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
             t3,
             cursor,
             grok,
-            acp,
         ])
         .map(|(id, install)| row(id, install))
         .collect();
@@ -481,6 +538,9 @@ pub(crate) async fn run_inventory(value: &Value) -> Result<Value, Failure> {
         return Err(Failure::new(Cause::Refused, "invalid apps request"));
     }
     match input.get("action").and_then(Value::as_str) {
+        Some("capabilities") if input.len() == 2 => {
+            Ok(json!({"antigravityCliManagedPathGuard": true}))
+        }
         Some("inventory") if input.len() == 2 => {
             let Some(host) = Platform::native().and_then(Host::native) else {
                 return Err(Failure::new(

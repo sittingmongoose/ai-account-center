@@ -1,6 +1,9 @@
-# T3 Antigravity ACP update sessions
+# T3 Antigravity ACP update sessions (historical)
 
-AAC uses the running T3 server's installer. T3 alone writes its runtime and
+This page documents the former Antigravity ACP updater. Update apps no longer
+updates the separate T3 adapter. Antigravity CLI remains an Update apps item.
+
+The updater used the running T3 server's installer. T3 alone wrote its runtime and
 `active.json`. Discovery uses the official Desktop shim or the matching
 standalone CLI and the persisted loopback endpoint.
 

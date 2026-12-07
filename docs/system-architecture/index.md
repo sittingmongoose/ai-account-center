@@ -247,7 +247,7 @@ saved-login renewal. Account switching (activation and
 auto-switch) was removed on 2026-11-14.
 [App updates](../../crates/aac-http/src/app_updates/mod.rs) are allowlisted
 jobs triggered explicitly, never from startup or routine polling. One job covers
-the seven computers above (84 result rows: seven computers x twelve apps); each
+eleven apps on each of the seven computers above, for 77 result rows. Each
 computer updates its own apps while the others run in parallel.
 
 The dashboard response lists every supported provider in `providers[]` (labels,

@@ -10,7 +10,8 @@ pub(super) async fn detect(host: &Host, probe: &impl Probe, name: &str) -> Optio
         "claude" => Some(home.join(".local/share/claude/versions")),
         _ => None,
     };
-    let located = host.which(name).filter(|path| {
+    let user_path = |path: &Path| name != "agy" || agy_user_path(host, path);
+    let located = host.which_matching(name, user_path).filter(|path| {
         name != "agy" || host.platform != Platform::Ubuntu || *path != home.join(MANAGED_AGY)
     });
     let mut candidates: Vec<PathBuf> = located.into_iter().collect();
@@ -46,7 +47,7 @@ pub(super) async fn detect(host: &Host, probe: &impl Probe, name: &str) -> Optio
     }
     let found: Vec<_> = unique(candidates)
         .into_iter()
-        .filter(|path| path.is_file())
+        .filter(|path| path.is_file() && user_path(path))
         .collect();
     let managed = managed_root
         .filter(|_| host.platform != Platform::Windows)
@@ -286,6 +287,97 @@ mod tests {
             arch: "x86_64",
             system_root: Some(root.join("system")),
         }
+    }
+
+    struct AgyFixture(PathBuf);
+
+    impl Probe for AgyFixture {
+        async fn run(&self, program: &Path, args: &[OsString], _: u64) -> ProbeResult {
+            assert_eq!(program, self.0);
+            assert_eq!(args, [OsString::from("--version")]);
+            ProbeResult::Output("agy 1.5.25".into())
+        }
+    }
+
+    fn fixture_program(path: &Path) {
+        std::fs::create_dir_all(path.parent().expect("fixture folder"))
+            .expect("make fixture folder");
+        std::fs::write(path, "fixture program").expect("write fixture program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .expect("make fixture executable");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_inventory_skips_a_managed_symlink_before_probing() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path();
+        let managed = root
+            .join("another-home/.t3/tools/antigravity-acp/linux-x64/versions/current/antigravity");
+        fixture_program(&managed);
+        let first = root.join("first");
+        std::fs::create_dir(&first).expect("first PATH folder");
+        std::os::unix::fs::symlink(&managed, first.join("agy")).expect("fixture symlink");
+
+        let mut host = home(root, Platform::Ubuntu);
+        let standalone = root.join("second/agy");
+        host.path = vec![
+            first,
+            standalone.parent().expect("standalone PATH folder").into(),
+        ];
+        assert!(detect(&host, &Refused, "agy").await.is_none());
+        fixture_program(&standalone);
+        let row = detect(&host, &AgyFixture(standalone), "agy")
+            .await
+            .expect("standalone agy");
+        assert_eq!(row.version.as_deref(), Some("1.5.25"));
+    }
+
+    #[tokio::test]
+    async fn agy_inventory_skips_a_windows_managed_path_before_probing() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path();
+        let managed =
+            root.join("home/.T3/Tools/ANTIGRAVITY-ACP/win32-x64/versions/current/agy.exe");
+        fixture_program(&managed);
+        let standalone = root.join("standalone/agy.exe");
+        let mut host = home(root, Platform::Windows);
+        host.path = vec![
+            managed.parent().expect("managed PATH folder").into(),
+            standalone.parent().expect("standalone PATH folder").into(),
+        ];
+        assert!(detect(&host, &Refused, "agy").await.is_none());
+        fixture_program(&standalone);
+        let row = detect(&host, &AgyFixture(standalone), "agy")
+            .await
+            .expect("standalone agy");
+        assert_eq!(row.version.as_deref(), Some("1.5.25"));
+    }
+
+    #[tokio::test]
+    async fn agy_inventory_skips_the_managed_copy_in_a_custom_t3_home() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path();
+        let tools = root.join("srv/t3/tools/antigravity-acp");
+        let managed = tools.join("linux-x64/versions/current/agy");
+        fixture_program(&managed);
+        let standalone = tools.join("not-a-platform/agy");
+        let mut host = home(root, Platform::Ubuntu);
+        host.path = vec![
+            managed.parent().expect("managed PATH folder").into(),
+            standalone.parent().expect("standalone PATH folder").into(),
+        ];
+
+        assert!(detect(&host, &Refused, "agy").await.is_none());
+        fixture_program(&standalone);
+        let row = detect(&host, &AgyFixture(standalone), "agy")
+            .await
+            .expect("standalone agy outside the managed platform shape");
+        assert_eq!(row.version.as_deref(), Some("1.5.25"));
     }
 
     #[cfg(unix)]

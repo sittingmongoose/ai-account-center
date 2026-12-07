@@ -25,7 +25,6 @@ HOSTS = {
 APPS = (
     "antigravity-cli", "muse-code", "omp", "codex-cli", "codex-desktop", "claude-code",
     "claude-desktop", "zcode", "t3-acp-adapters", "t3-code", "cursor-cli", "grok-build",
-    "antigravity-acp",
 )
 RELEASE_76_APPS = tuple(app for app in APPS if app != "grok-build")
 
@@ -42,7 +41,11 @@ def trace(host, stage, warm=False):
 
 
 def hold_until(released):
-    while not released() and ROOT.exists() and os.getppid() == STARTED_BY:
+    deadline = time.monotonic() + 20
+    while not released():
+        if not ROOT.exists() or os.getppid() != STARTED_BY:
+            sys.exit(0)
+        assert time.monotonic() < deadline, "fixture helper was not released"
         time.sleep(0.01)
 
 
@@ -57,36 +60,12 @@ def messages(host, request):
         print(json.dumps(record, separators=(",", ":")), flush=True)
 
     action = request["args"]["action"]
+    assert action in ("update", "cancel"), "unexpected fixture action"
     if action == "cancel":
         active = marker.exists()
         if active:
             flag.touch()
         emit("result", value={"cancelled": active})
-        return
-
-    if action == "acp-follow-up":
-        assert os_name == "ubuntu" and (ROOT / "defer-acp").exists()
-        saved = json.loads((ROOT / "app-updates/dashboard-job-expanded.json").read_text())["job"]
-        machine = next(key for key, value in COMPUTERS.items()
-                       if ("ubuntu" if key == "ubuntu" else value.get("sshAlias")) == host)
-        assert saved["hosts"][machine]["state"] == "done" and saved["state"] == "running"
-        marker.touch()
-        if (ROOT / "hold-acp").exists():
-            hold_until(flag.exists)
-        status, code = ("skipped", "skipped_cancelled") if flag.exists() else ("updated", "antigravity_acp_updated")
-        row = {"appId": "antigravity-acp", "platform": os_name, "status": status,
-               "messageCode": code, "previousVersion": "1.5.12", "version": "1.5.13",
-               "manager": "official-download", "updateAttempted": not flag.exists()}
-        if (ROOT / "invalid-acp").exists() and host == "ubuntu":
-            emit("result", value={"results": [row, row]})
-        elif (ROOT / "invalid-acp").exists() and host == "nas1-agent":
-            emit("failure", failure={"cause":"timeout","reason":None,
-                                     "detail":"PRIVATE_SENTINEL","retry":{"kind":"never"},"at":None})
-        elif (ROOT / "invalid-acp").exists() and host == "odroid":
-            sys.exit(1)
-        else:
-            emit("result", value={"results": [row]})
-        marker.unlink(missing_ok=True)
         return
 
     marker.touch()
@@ -118,13 +97,23 @@ def messages(host, request):
         elif app == "t3-acp-adapters":
             status, code = "action_required", "in_use"
             extra = {"parts":[{"name":"muse-acp","version":"0.21.0","inUse":True}]}
-        elif (ROOT / "defer-acp").exists() and os_name == "ubuntu" and app == "antigravity-acp":
-            status, code = "action_required", "t3_restart_pending"
         elif flag.exists() and app == "t3-code":
             status, code = "skipped", "skipped_cancelled"
         row = {"appId":app,"platform":os_name,"status":status,"messageCode":code,**extra}
         rows.append(row)
         emit("progress", data={"event":"result","result":row})
+    if (ROOT / "legacy-acp-result").exists():
+        row = {"appId":"antigravity-acp","platform":os_name}
+        if host == MAC:
+            row.update(status="updated", messageCode="antigravity_acp_updated",
+                       version="1.5.13", manager="official-download", updateAttempted=True)
+            emit("progress", data={"event":"result","result":row})
+        elif host == WINDOWS:
+            row.update(status="failed", messageCode="t3_install_failed:installer")
+        else:
+            row.update(status="action_required", messageCode="t3_restart_pending",
+                       diagnostics={"cause":"t3_restart_pending"})
+        rows.append(row)
     emit("result", value={"results": rows})
     marker.unlink(missing_ok=True)
 
@@ -180,7 +169,49 @@ def main():
         else:
             assert "AAC_APP_UPDATE_STATE_DIR" not in os.environ
         start = request["args"]["action"]
-        if start in ("prepare-update", "prepare-acp-follow-up"):
+        legacy_guard = ROOT / f"legacy-guard-{host}"
+        release = int(legacy_guard.read_text(encoding="ascii")) if legacy_guard.exists() else None
+        if start == "capabilities":
+            trace(host, "capabilities")
+            probe = ROOT / f"capabilities-{host}"
+            if probe.exists():
+                mode = probe.read_text(encoding="ascii").strip()
+                if mode.endswith("-once"):
+                    probe.unlink()
+                    mode = mode.removesuffix("-once")
+                if mode in ("flagless", "explicit-false"):
+                    value = ({"supportsGrokBuild":True} if mode == "flagless"
+                             else {"antigravityCliManagedPathGuard":False})
+                    print(json.dumps({"type":"result","protocol":1,"id":request["id"],
+                                      "value":value}), flush=True)
+                    return
+                if mode == "timeout":
+                    late = time.monotonic() + request["deadlineMs"] / 1000 + 0.5
+                    hold_until(lambda: time.monotonic() >= late)
+                    return
+                assert mode == "busy", "unexpected capability fixture mode"
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"busy","reason":None,
+                                             "detail":"fixture capability probe busy","retry":{"kind":"never"},"at":None}}), flush=True)
+                return
+            guarded = release is None and not (ROOT / f"release-76-agent-{host}").exists()
+            if (ROOT / f"old-agent-after-admission-{host}").exists() or (
+                    host == WINDOWS and (ROOT / "old-windows-agent").exists()):
+                guarded = False
+            if guarded:
+                print(json.dumps({"type":"result","protocol":1,"id":request["id"],
+                                  "value":{"antigravityCliManagedPathGuard":True}}), flush=True)
+            else:
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"refused","reason":None,
+                                             "detail":"invalid apps action","retry":{"kind":"never"},"at":None}}), flush=True)
+            return
+        if start in ("prepare-update", "prepare-guarded-update"):
+            if start == "prepare-guarded-update" and release is not None:
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"refused","reason":None,
+                                             "detail":"invalid apps action","retry":{"kind":"never"},"at":None}}))
+                sys.exit(1)
             if host == WINDOWS and (ROOT / "old-windows-agent").exists():
                 trace(host, "legacy-refusal", True)
                 print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
@@ -195,7 +226,7 @@ def main():
             assert json.loads(grant) == {"admit": True}, grant
             record(host, request["args"])
             requested = request["args"].get("apps")
-            if (ROOT / f"release-76-agent-{host}").exists() and (
+            if (release == 76 or (ROOT / f"release-76-agent-{host}").exists()) and (
                     requested is not None and any(app not in RELEASE_76_APPS for app in requested)):
                 trace(host, "release-76-refusal", True)
                 print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
@@ -216,7 +247,7 @@ def main():
                                   "failure":{"cause":cause,"reason":None,
                                              "detail":"fixture retained failure","retry":{"kind":"never"},"at":None}}), flush=True)
                 sys.exit(1)
-            start = request["args"]["action"] = start.removeprefix("prepare-")
+            start = request["args"]["action"] = "update"
         trace(host, start, True)
         messages(host, request)
         trace(host, start + "-end", True)

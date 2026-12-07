@@ -6,7 +6,7 @@ use super::{
     shared::{self, Probed},
     terminal,
 };
-use crate::apps::{Host, read_json, real, unique};
+use crate::apps::{Host, agy_user_path, read_json, real, unique, within};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -133,7 +133,11 @@ fn candidates(host: &Host, name: &str) -> Vec<PathBuf> {
             host.system("/usr/local/bin").join(name),
         ]
     };
-    if let Some(located) = host.which(name)
+    if name == "agy" {
+        paths.retain(|path| agy_user_path(host, path));
+    }
+    let allowed = |path: &Path| name != "agy" || agy_user_path(host, path);
+    if let Some(located) = host.which_matching(name, allowed)
         && !(name == "agy"
             && host.platform == Platform::Ubuntu
             && located == home.join(MANAGED_AGY))
@@ -151,20 +155,6 @@ fn candidates(host: &Host, name: &str) -> Vec<PathBuf> {
         paths = unique(copies);
     }
     paths
-}
-
-fn within(path: &Path, root: &Path, platform: Platform) -> bool {
-    if platform == Platform::Windows {
-        let (path, root) = (
-            path.to_string_lossy().to_lowercase(),
-            root.to_string_lossy().to_lowercase(),
-        );
-        return path == root
-            || path
-                .strip_prefix(&root)
-                .is_some_and(|rest| rest.starts_with(['\\', '/']));
-    }
-    path.starts_with(root)
 }
 
 fn managed_copy<'a>(host: &Host, name: &str, found: &'a [PathBuf]) -> Option<&'a PathBuf> {
@@ -765,6 +755,9 @@ async fn npm_view_latest(cx: &Context, install: &Installed) -> Option<String> {
 }
 
 async fn perform_cli_update(cx: &Context, install: &Installed) -> Result<(), UpdateFailure> {
+    if install.app_id == "antigravity-cli" && !agy_user_path(&cx.host, &install.path) {
+        return Err(UpdateFailure::new("unsupported"));
+    }
     let path = &install.path;
     let host = &cx.host;
     let windows = install.platform == Platform::Windows;

@@ -1,19 +1,19 @@
 //! Exercise the public job-owner API over the real L5 client with a closed SSH recorder.
 use aac_http::app_updates::AppUpdates;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use serde_json::Value;
 use serde_json::json;
 use std::{fs, time::Duration};
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::Stdio,
 };
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const SOURCE: &str = include_str!("../../../tests/spec/agent/app-update-transport-fixture.py");
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn host_alias(machine: &str) -> &'static str {
     if machine == "ubuntu" {
         return "ubuntu";
@@ -23,7 +23,7 @@ fn host_alias(machine: &str) -> &'static str {
         .unwrap_or("ubuntu")
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn hosts() -> [(&'static str, &'static str); 7] {
     [
         "ubuntu", "mac", "windows", "nas1", "alexis", "odroid", "1070ti",
@@ -31,13 +31,227 @@ fn hosts() -> [(&'static str, &'static str); 7] {
     .map(|machine| (machine, host_alias(machine)))
 }
 
-#[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "the fixture is a Linux-hosted dashboard; elsewhere that OS's own computer is the dashboard's (vm-ssh placement), so its aliased Mac is no longer remote"
-)]
-#[cfg(unix)]
-fn fixture_transport_and_service_api() {
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn fixture_transport_and_service_api() {
+    if let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT") {
+        service_fixture(PathBuf::from(root)).await;
+        return;
+    }
+    run_transport_fixture("fixture_transport_and_service_api").await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn busy_capability_probe_preserves_transport_outcome() {
+    if let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT") {
+        capability_probe_fixture(
+            PathBuf::from(root),
+            "busy",
+            "failed",
+            "Another app update is already running on this computer.",
+        )
+        .await;
+        return;
+    }
+    run_transport_fixture("busy_capability_probe_preserves_transport_outcome").await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn timed_out_capability_probe_preserves_transport_outcome() {
+    if let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT") {
+        capability_probe_fixture(
+            PathBuf::from(root),
+            "timeout",
+            "unknown",
+            "Timed out: this computer did not finish in time.",
+        )
+        .await;
+        return;
+    }
+    run_transport_fixture("timed_out_capability_probe_preserves_transport_outcome").await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn flagless_capability_uses_the_old_agent_outcome() {
+    assert_old_agent_capability("flagless_capability_uses_the_old_agent_outcome", "flagless").await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn explicit_false_capability_uses_the_old_agent_outcome() {
+    assert_old_agent_capability(
+        "explicit_false_capability_uses_the_old_agent_outcome",
+        "explicit-false",
+    )
+    .await;
+}
+
+#[cfg(target_os = "linux")]
+async fn assert_old_agent_capability(test: &str, reply: &str) {
+    let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
+        run_transport_fixture(test).await;
+        return;
+    };
+    seed_windows_cli_retry(&root);
+    let alias = host_alias("windows");
+    fs::write(root.join(format!("capabilities-{alias}")), reply).expect("old agent reply");
+    let result = cli_only_retry(&root).await;
+    let probes = trace(&root, alias)
+        .iter()
+        .filter(|row| row["stage"] == "capabilities")
+        .count();
+    assert_eq!(
+        (
+            probes,
+            result["status"].as_str(),
+            result["message"].as_str()
+        ),
+        (
+            1,
+            Some("failed"),
+            Some("This computer's AAC agent needs an update before Update apps can run here."),
+        )
+    );
+    assert_eq!(result["updateAttempted"], false);
+    assert!(requests(&root, alias).is_empty());
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn cli_only_capability_retry_reports_agent_setup_and_timeout() {
+    let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
+        run_transport_fixture("cli_only_capability_retry_reports_agent_setup_and_timeout").await;
+        return;
+    };
+    seed_windows_cli_retry(&root);
+    let missing = root.join("missing-windows-agent");
+    fs::write(&missing, "").expect("missing pinned Windows agent");
+    let result = cli_only_retry(&root).await;
+    assert_eq!(result["status"], "failed");
+    assert_eq!(
+        result["message"],
+        "This computer's AAC agent needs setup before Update apps can run here."
+    );
+    assert_eq!(result["updateAttempted"], false);
+    fs::remove_file(missing).expect("restore the pinned agent");
+
+    let _hold = CapabilityConnectionHold::new(&root);
+    let result = cli_only_retry(&root).await;
+    assert_eq!(result["status"], "unknown");
+    assert_eq!(
+        result["message"],
+        "Timed out: this computer did not finish in time."
+    );
+    assert_eq!(result["updateAttempted"], false);
+    assert!(requests(&root, host_alias("windows")).is_empty());
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_full_sweep_accepts_the_guard_after_an_8_second_stall() {
+    let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
+        run_transport_fixture("a_full_sweep_accepts_the_guard_after_an_8_second_stall").await;
+        return;
+    };
+    let hold = CapabilityConnectionHold::new(&root);
+    let owner = AppUpdates::new(root.clone());
+    assert_eq!(owner.start().await.status, 202);
+    let alias = host_alias("windows");
+    let connection = root.join(format!("trace-{alias}.jsonl"));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !fs::read_to_string(&connection)
+            .is_ok_and(|rows| rows.contains("\"stage\":\"connecting\""))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first Windows capability attempt did not reach its held connection");
+    tokio::time::sleep(Duration::from_millis(8600)).await;
+    hold.release();
+    let done = until_within(&owner, Duration::from_secs(30), |job| {
+        job["state"] != "running"
+    })
+    .await;
+    let rows = done["results"].as_array().expect("sweep rows");
+    let result = |app: &str| {
+        rows.iter()
+            .find(|row| row["platform"] == "windows" && row["appId"] == app)
+            .expect("Windows app row")
+    };
+    assert_eq!(result("omp")["status"], "not_installed");
+    assert_eq!(result("antigravity-cli")["status"], "held");
+    assert_eq!(
+        requests(&root, alias)[0]["action"],
+        "prepare-guarded-update"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn seed_windows_cli_retry(root: &Path) {
+    let directory = root.join("app-updates");
+    fs::create_dir(&directory).expect("fixture journal directory");
+    let job = json!({"job":{
+        "id":"10234567-0123-4123-8123-0123456789ab","state":"failed",
+        "startedAt":"2026-11-25T10:00:00Z","finishedAt":"2026-11-25T10:01:00Z",
+        "scope":{"windows":["antigravity-cli"]},"hosts":{"windows":{"state":"done"}},
+        "expectedResults":1,"results":[{
+            "appId":"antigravity-cli","platform":"windows","status":"failed",
+            "message":"The update helper returned an unsupported result."
+        }]
+    }});
+    fs::write(directory.join("dashboard-job.json"), job.to_string())
+        .expect("seed Windows CLI-only retry");
+}
+
+#[cfg(target_os = "linux")]
+async fn cli_only_retry(root: &Path) -> Value {
+    let owner = AppUpdates::new(root.to_path_buf());
+    let started = owner.retry().await;
+    assert_eq!(started.status, 202, "{}", started.body);
+    assert_eq!(
+        started.body["job"]["scope"],
+        json!({"windows":["antigravity-cli"]})
+    );
+    let job = until_within(&owner, Duration::from_secs(30), |job| {
+        job["state"] != "running"
+    })
+    .await;
+    let rows = job["results"].as_array().expect("CLI-only retry rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["appId"], "antigravity-cli");
+    rows[0].clone()
+}
+
+#[cfg(target_os = "linux")]
+struct CapabilityConnectionHold(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl CapabilityConnectionHold {
+    fn new(root: &Path) -> Self {
+        let guard = Self(root.join("release-windows-connection"));
+        fs::write(root.join("hold-windows-connection"), "")
+            .expect("hold the Windows fixture connection");
+        guard
+    }
+
+    fn release(&self) {
+        fs::write(&self.0, "").expect("release the Windows fixture connection");
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for CapabilityConnectionHold {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, "");
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn run_transport_fixture(test: &str) {
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir.path().canonicalize().expect("canonical fixture root");
     let bin = root.join("worker");
@@ -79,13 +293,13 @@ fn fixture_transport_and_service_api() {
         PathBuf::from("/bin"),
     ])
     .expect("fixture PATH");
-    let child = Command::new(std::env::current_exe().expect("test bin"))
-        .args([
-            "--exact",
-            "service_fixture_child",
-            "--nocapture",
-            "--ignored",
-        ])
+    let _control = FixtureControl::new(&run);
+    let mut command = tokio::process::Command::new(std::env::current_exe().expect("test bin"));
+    command
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .args(["--exact", test, "--nocapture"])
         .env_clear()
         .env("PATH", path)
         .env("HOME", &root)
@@ -97,8 +311,10 @@ fn fixture_transport_and_service_api() {
             root.join("fixture-known-hosts"),
         )
         .env("AAC_AGENT_CATALOG", root.join("catalog.json"))
-        .env("AAC_TEST_UPDATE_SERVICE_ROOT", &root)
-        .output()
+        .env("AAC_TEST_UPDATE_SERVICE_ROOT", &root);
+    let child = tokio::time::timeout(Duration::from_secs(120), command.output())
+        .await
+        .expect("isolated update service exceeded its fixture deadline")
         .expect("run isolated test service");
     let stdout = String::from_utf8_lossy(&child.stdout).into_owned();
     print!("{stdout}");
@@ -113,27 +329,95 @@ fn fixture_transport_and_service_api() {
         String::from_utf8_lossy(&child.stderr)
     );
     assert!(
-        stdout.contains("test service_fixture_child ... ok"),
+        stdout.contains(&format!("test {test} ... ok")),
         "the child did not run its test: {stdout}"
     );
     assert!(
         stdout.contains("test result: ok. 1 passed"),
         "the isolated service case did not run and pass:\n{stdout}"
     );
-    let hash = aac_core::sha256_hex(root.join("run/agent-ssh").as_os_str().as_encoded_bytes());
-    let uid = fs::metadata(&root)
-        .map(|meta| {
-            use std::os::unix::fs::MetadataExt;
-            meta.uid()
-        })
-        .expect("fixture uid");
-    let control = PathBuf::from(format!("/tmp/aac-{uid}-{}", &hash[..8]));
-    if control.is_dir() {
-        fs::remove_dir(control).expect("only the fixture control directory");
+}
+
+#[cfg(target_os = "linux")]
+async fn capability_probe_fixture(root: PathBuf, mode: &str, status: &str, message: &str) {
+    let (blocked, recovered) = ("ubuntu", "mac");
+    for (host, behavior) in [
+        (blocked, mode.to_owned()),
+        (recovered, format!("{mode}-once")),
+    ] {
+        fs::write(
+            root.join(format!("capabilities-{}", host_alias(host))),
+            behavior,
+        )
+        .expect("select the fixture capability failure");
+    }
+    let owner = AppUpdates::new(root.clone());
+    assert_eq!(owner.start().await.status, 202);
+    let done = until_within(&owner, Duration::from_secs(30), |job| {
+        matches!(job["state"].as_str(), Some("completed" | "failed"))
+    })
+    .await;
+    let rows = done["results"].as_array().expect("terminal rows");
+    let row = |host: &str, app: &str| {
+        rows.iter()
+            .find(|row| row["platform"] == host && row["appId"] == app)
+            .expect("fixture result")
+    };
+    let failed = row(blocked, "antigravity-cli");
+    assert_eq!(
+        failed["message"], message,
+        "persistent {mode} must not become an agent-update result"
+    );
+    assert_eq!(failed["status"], status);
+    assert_eq!(failed["updateAttempted"], false);
+    assert_eq!(row(blocked, "omp")["status"], "not_installed");
+    assert_eq!(row(recovered, "antigravity-cli")["status"], "held");
+    for (host, cli_allowed) in [(blocked, false), (recovered, true)] {
+        let alias = host_alias(host);
+        assert_eq!(
+            trace(&root, alias)
+                .iter()
+                .filter(|row| row["stage"] == "capabilities")
+                .count(),
+            2
+        );
+        let sent = requests(&root, alias);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(scope_of(&sent[0]).contains(&"antigravity-cli"), cli_allowed);
+        assert_eq!(
+            sent[0]["action"],
+            if cli_allowed {
+                "prepare-guarded-update"
+            } else {
+                "prepare-update"
+            }
+        );
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+struct FixtureControl(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl FixtureControl {
+    fn new(run: &Path) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        let hash = aac_core::sha256_hex(run.join("agent-ssh").as_os_str().as_encoded_bytes());
+        let uid = fs::metadata(run).expect("fixture run directory").uid();
+        Self(PathBuf::from(format!("/tmp/aac-{uid}-{}", &hash[..8])))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for FixtureControl {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn package(root: &Path) -> PathBuf {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = root.join("package");
@@ -146,29 +430,22 @@ fn package(root: &Path) -> PathBuf {
     package
 }
 
-#[tokio::test]
-#[ignore = "driven by fixture_transport_and_service_api, which exports AAC_TEST_UPDATE_SERVICE_ROOT; on its own there is no fixture tree"]
-#[cfg(unix)]
-async fn service_fixture_child() {
-    let root = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT")
-        .map(PathBuf::from)
-        .expect(
-            "AAC_TEST_UPDATE_SERVICE_ROOT must be set: this case is a child of the service run",
-        );
+#[cfg(target_os = "linux")]
+async fn service_fixture(root: PathBuf) {
     let owner = AppUpdates::new(root.clone());
     assert_eq!(owner.status().await.body, json!({"job":null}));
     assert_eq!(owner.cancel().await.status, 200);
     let start = owner.start().await;
     assert_eq!(start.status, 202, "{}", start.body);
-    assert_eq!(start.body["job"]["expectedResults"], 84);
+    assert_eq!(start.body["job"]["expectedResults"], 77);
     let done = until(&owner, |job| job["state"] == "completed").await;
     let rows = done["results"].as_array().expect("job rows");
-    assert_eq!(rows.len(), 84);
+    assert_eq!(rows.len(), 77);
     for (status, expected) in [
         ("updated", hosts().len()),
         ("held", hosts().len()),
         ("action_required", hosts().len()),
-        ("not_installed", 9 * hosts().len()),
+        ("not_installed", 8 * hosts().len()),
     ] {
         assert_eq!(
             rows.iter().filter(|r| r["status"] == status).count(),
@@ -236,10 +513,15 @@ async fn service_fixture_child() {
     }
     fs::write(root.join("hold-windows-connection"), "fixture").expect("hold Windows SSH");
     assert_eq!(owner.start().await.status, 202);
+    let connection_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while !trace(&root, host_alias("windows"))
         .iter()
         .any(|row| row["stage"] == "connecting")
     {
+        assert!(
+            tokio::time::Instant::now() < connection_deadline,
+            "Windows fixture never reached its held connection"
+        );
         let state = owner.status().await.body["job"]["state"].clone();
         assert_eq!(
             state, "running",
@@ -269,7 +551,7 @@ async fn service_fixture_child() {
                     && row["updateAttempted"] == false
             })
             .count(),
-        12
+        11
     );
     fs::remove_file(root.join("hold")).expect("stop holding capable hosts");
     fs::write(root.join("old-windows-agent"), "fixture").expect("select old agent refusal");
@@ -282,7 +564,7 @@ async fn service_fixture_child() {
         .iter()
         .filter(|row| row["platform"] == "windows")
         .collect::<Vec<_>>();
-    assert_eq!(windows.len(), 12);
+    assert_eq!(windows.len(), 11);
     for row in windows {
         assert_eq!(
             row["message"],
@@ -311,7 +593,9 @@ async fn service_fixture_child() {
             .count(),
         2
     );
-    acp_follow_up(&root, &owner).await;
+    fs::remove_file(root.join("old-windows-agent")).expect("restore fixture agent");
+    mixed_releases_wait_for_the_antigravity_cli_guard(&root, &owner).await;
+    old_agents_return_archived_acp_rows(&root, &owner).await;
     retry_failed_rows(&root, &owner).await;
     old_agent_after_admission(&root, &owner).await;
     release_76_agent_never_reaches_cursor_cli(&root, &owner).await;
@@ -353,7 +637,7 @@ async fn service_fixture_child() {
             .iter()
             .filter(|row| row["platform"] == platform)
             .collect::<Vec<_>>();
-        assert_eq!(affected.len(), 12);
+        assert_eq!(affected.len(), 11);
         for row in affected {
             assert_eq!(
                 row["message"],
@@ -378,7 +662,7 @@ async fn service_fixture_child() {
     no_request_ever_names_cursor_cli(&root);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn retry_failed_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::write(root.join("fail-apps"), "zcode\nantigravity-cli\n").expect("fail two apps");
     assert_eq!(owner.start().await.status, 202);
@@ -441,7 +725,7 @@ async fn retry_failed_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     assert_eq!(nothing.body["error"], "There is nothing to retry.");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn old_agent_after_admission(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::write(root.join("fail-apps"), "zcode\nantigravity-cli\n").expect("fail two apps");
     assert_eq!(owner.start().await.status, 202);
@@ -473,8 +757,8 @@ async fn old_agent_after_admission(root: &Path, owner: &std::sync::Arc<AppUpdate
     fs::remove_file(marker).expect("restore the fixture agent");
 }
 
-#[cfg(unix)]
-const CATALOG: [&str; 12] = [
+#[cfg(target_os = "linux")]
+const CATALOG: [&str; 11] = [
     "antigravity-cli",
     "muse-code",
     "omp",
@@ -486,10 +770,9 @@ const CATALOG: [&str; 12] = [
     "t3-acp-adapters",
     "t3-code",
     "grok-build",
-    "antigravity-acp",
 ];
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn requests(root: &Path, host: &str) -> Vec<Value> {
     fs::read_to_string(root.join(format!("requests-{host}.jsonl")))
         .unwrap_or_default()
@@ -498,7 +781,7 @@ fn requests(root: &Path, host: &str) -> Vec<Value> {
         .collect()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn scope_of(request: &Value) -> Vec<&str> {
     request["apps"]
         .as_array()
@@ -508,12 +791,16 @@ fn scope_of(request: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn release_76_agent_never_reaches_cursor_cli(
     root: &Path,
     owner: &std::sync::Arc<AppUpdates>,
 ) {
     let earlier = requests(root, "ubuntu").len();
+    let earlier_refusals = trace(root, "ubuntu")
+        .iter()
+        .filter(|row| row["stage"] == "release-76-refusal")
+        .count();
     let marker = root.join("release-76-agent-ubuntu");
     fs::write(&marker, "").expect("select the release 76 agent");
     fs::write(root.join("fail-apps"), "zcode\n").expect("fail one retained app");
@@ -525,9 +812,12 @@ async fn release_76_agent_never_reaches_cursor_cli(
         .iter()
         .filter(|row| row["platform"] == "ubuntu")
         .collect();
-    assert_eq!(ubuntu.len(), 12);
+    assert_eq!(ubuntu.len(), 11);
     for row in &ubuntu {
-        if row["appId"] == "grok-build" {
+        if matches!(
+            row["appId"].as_str(),
+            Some("grok-build" | "antigravity-cli")
+        ) {
             assert_eq!(row["status"], "failed");
             assert_eq!(
                 row["message"],
@@ -545,11 +835,11 @@ async fn release_76_agent_never_reaches_cursor_cli(
     assert_eq!(retry.status, 202, "{}", retry.body);
     assert_eq!(
         retry.body["job"]["scope"],
-        json!({"ubuntu":["zcode","grok-build"]})
+        json!({"ubuntu":["antigravity-cli","zcode","grok-build"]})
     );
     let done = until(owner, |job| job["state"] == "failed").await;
     let rows = done["results"].as_array().expect("retry rows");
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     let zcode = rows
         .iter()
         .find(|row| row["appId"] == "zcode")
@@ -562,21 +852,18 @@ async fn release_76_agent_never_reaches_cursor_cli(
     assert_eq!(grok["status"], "failed");
     let sent = requests(root, "ubuntu");
     let sent = &sent[earlier..];
-    for request in sent {
-        println!("RELEASE 76 OUTBOUND {request}");
-    }
-    let retained: Vec<&str> = CATALOG
+    let wanted: Vec<&str> = CATALOG
         .into_iter()
+        .filter(|app| *app != "antigravity-cli")
+        .collect();
+    let retained: Vec<&str> = wanted
+        .iter()
+        .copied()
         .filter(|app| *app != "grok-build")
         .collect();
     assert_eq!(
         sent.iter().map(scope_of).collect::<Vec<_>>(),
-        [
-            CATALOG.to_vec(),
-            retained,
-            vec!["zcode", "grok-build"],
-            vec!["zcode"],
-        ]
+        [wanted, retained, vec!["zcode", "grok-build"], vec!["zcode"],]
     );
     for request in sent {
         let mut keys: Vec<&str> = request
@@ -595,12 +882,12 @@ async fn release_76_agent_never_reaches_cursor_cli(
             .iter()
             .filter(|row| row["stage"] == "release-76-refusal")
             .count(),
-        2
+        earlier_refusals + 2
     );
     fs::remove_file(marker).expect("restore the fixture agent");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn release_76_retained_failure_keeps_the_grok_result(
     root: &Path,
     owner: &std::sync::Arc<AppUpdates>,
@@ -618,9 +905,12 @@ async fn release_76_retained_failure_keeps_the_grok_result(
             .iter()
             .filter(|row| row["platform"] == "ubuntu")
             .collect();
-        assert_eq!(ubuntu.len(), 12, "{cause}");
+        assert_eq!(ubuntu.len(), 11, "{cause}");
         for row in ubuntu {
-            if row["appId"] == "grok-build" {
+            if matches!(
+                row["appId"].as_str(),
+                Some("grok-build" | "antigravity-cli")
+            ) {
                 assert_eq!(row["status"], "failed", "{cause}: {row}");
                 assert_eq!(
                     row["message"],
@@ -644,13 +934,16 @@ async fn release_76_retained_failure_keeps_the_grok_result(
     fs::remove_file(agent).expect("restore the fixture agent");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn no_request_ever_names_cursor_cli(root: &Path) {
     for (machine, alias) in hosts() {
         let sent = requests(root, alias);
         assert!(!sent.is_empty(), "{machine} was asked");
         for request in sent {
-            if request["action"] == "prepare-update" {
+            if matches!(
+                request["action"].as_str(),
+                Some("prepare-update" | "prepare-guarded-update")
+            ) {
                 assert!(
                     !scope_of(&request).contains(&"cursor-cli"),
                     "{machine}: {request}"
@@ -666,75 +959,135 @@ fn no_request_ever_names_cursor_cli(root: &Path) {
     }
 }
 
-#[cfg(unix)]
-async fn acp_follow_up(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
-    fs::remove_file(root.join("old-windows-agent")).expect("restore fixture agent");
-    fs::write(root.join("defer-acp"), "").expect("defer Linux ACP rows");
+#[cfg(target_os = "linux")]
+async fn mixed_releases_wait_for_the_antigravity_cli_guard(
+    root: &Path,
+    owner: &std::sync::Arc<AppUpdates>,
+) {
+    let target_hosts = ["ubuntu", "mac", "windows"];
+    for release in 76..=79 {
+        let starts = target_hosts.map(|host| requests(root, host_alias(host)).len());
+        for host in target_hosts {
+            fs::write(
+                root.join(format!("legacy-guard-{}", host_alias(host))),
+                release.to_string(),
+            )
+            .expect("select the old agent");
+        }
+        assert_eq!(owner.start().await.status, 202);
+        let done = until(owner, |job| {
+            matches!(job["state"].as_str(), Some("completed" | "failed"))
+        })
+        .await;
+        for (host, earlier) in target_hosts.into_iter().zip(starts) {
+            let sent = requests(root, host_alias(host));
+            assert!(
+                sent[earlier..]
+                    .iter()
+                    .all(|request| !scope_of(request).contains(&"antigravity-cli")),
+                "release {release} on {host} received the unguarded CLI update"
+            );
+            let rows = done["results"].as_array().expect("terminal rows");
+            let cli = rows
+                .iter()
+                .find(|row| row["platform"] == host && row["appId"] == "antigravity-cli")
+                .expect("CLI needs an agent update");
+            assert_eq!(cli["status"], "failed");
+            assert_eq!(cli["updateAttempted"], false);
+            assert_eq!(
+                cli["message"],
+                "This computer's AAC agent needs an update before Update apps can run here."
+            );
+            assert!(rows.iter().any(|row| row["platform"] == host
+                && row["appId"] == "omp"
+                && row["status"] == "not_installed"));
+            fs::remove_file(root.join(format!("legacy-guard-{}", host_alias(host))))
+                .expect("restore the current agent");
+        }
+    }
+    let retry = owner.retry().await;
+    assert_eq!(retry.status, 202);
+    let done = until(owner, |job| job["state"] == "completed").await;
+    for host in target_hosts {
+        assert!(
+            done["results"]
+                .as_array()
+                .expect("terminal retry rows")
+                .iter()
+                .any(|row| row["platform"] == host
+                    && row["appId"] == "antigravity-cli"
+                    && row["status"] == "held")
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn old_agents_return_archived_acp_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
+    let marker = root.join("legacy-acp-result");
+    fs::write(&marker, "").expect("select legacy results");
     assert_eq!(owner.start().await.status, 202);
     let done = until(owner, |job| job["state"] == "completed").await;
+    let rows = done["results"].as_array().expect("completed rows");
+    assert_eq!(done["expectedResults"], 77);
+    assert_eq!(rows.len(), 77 + hosts().len());
     for (machine, alias) in hosts() {
-        let linux = matches!(machine, "ubuntu" | "nas1" | "odroid" | "1070ti");
-        let row = acp_row(&done, machine);
+        let row = rows
+            .iter()
+            .find(|row| row["platform"] == machine && row["appId"] == "antigravity-acp")
+            .expect("archived agent result");
+        assert_eq!(row["appLabel"], "Antigravity ACP (T3)");
+        assert_eq!(row["legacy"], true);
+        let (status, message) = match machine {
+            "mac" => (
+                "updated",
+                "T3 installed and activated its newest Antigravity ACP runtime and refreshed its models. Existing sessions keep their version; new sessions use the update.",
+            ),
+            "windows" => (
+                "failed",
+                "T3 could not install Antigravity ACP. See the provider installation error in T3.",
+            ),
+            _ => ("action_required", "Update deferred."),
+        };
+        assert_eq!(row["status"], status);
+        assert_eq!(row["message"], message);
+        if message == "Update deferred." {
+            assert!(row.get("diagnostics").is_none());
+        }
         assert_eq!(
-            row["status"],
-            if linux { "updated" } else { "not_installed" }
-        );
-        assert_eq!(
-            trace(root, alias)
-                .iter()
-                .filter(|row| row["stage"] == "acp-follow-up")
+            rows.iter()
+                .filter(|row| row["platform"] == machine && row["legacy"] != true)
                 .count(),
-            usize::from(linux)
+            11
         );
+        assert!(requests(root, alias).iter().all(|request| {
+            request["action"] != "prepare-acp-follow-up"
+                && !scope_of(request).contains(&"antigravity-acp")
+        }));
     }
-    assert_eq!(done["results"].as_array().expect("complete rows").len(), 84);
-
-    fs::write(root.join("invalid-acp"), "").expect("invalid follow-up fixtures");
-    assert_eq!(owner.start().await.status, 202);
-    let done = until(owner, |job| job["state"] == "failed").await;
-    assert_eq!(acp_row(&done, "ubuntu")["status"], "failed");
-    for host in ["nas1", "odroid"] {
-        assert_eq!(acp_row(&done, host)["status"], "unknown");
-    }
-    assert_ne!(
-        acp_row(&done, "nas1")["message"],
-        acp_row(&done, "odroid")["message"]
-    );
-    assert!(!done.to_string().contains("PRIVATE_SENTINEL"));
-    fs::remove_file(root.join("invalid-acp")).expect("restore valid fixture");
-
-    fs::write(root.join("hold-acp"), "").expect("hold follow-up until cancel");
-    assert_eq!(owner.start().await.status, 202);
-    until(owner, |job| {
-        job["state"] == "running"
-            && job["hosts"]["ubuntu"]["state"] == "done"
-            && trace(root, "ubuntu")
-                .iter()
-                .filter(|row| row["stage"] == "acp-follow-up")
-                .count()
-                == 3
-    })
-    .await;
-    assert_eq!(owner.cancel().await.status, 202);
-    let done = until(owner, |job| job["state"] == "completed").await;
-    assert_eq!(done["cancelRequested"], true);
-    for host in ["ubuntu", "nas1", "odroid", "1070ti"] {
-        assert_eq!(acp_row(&done, host)["status"], "skipped");
-    }
-    fs::remove_file(root.join("defer-acp")).expect("reset follow-up fixture");
-}
-
-#[cfg(unix)]
-fn acp_row<'a>(job: &'a Value, machine: &str) -> &'a Value {
-    job["results"]
+    let checkpoint: Value = serde_json::from_slice(
+        &fs::read(root.join("app-updates/dashboard-job-expanded.json"))
+            .expect("saved mixed-version job"),
+    )
+    .expect("saved journal JSON");
+    let raw = checkpoint["release77"]["job"]["results"]
         .as_array()
-        .expect("job results")
+        .expect("stored rows")
         .iter()
-        .find(|row| row["platform"] == machine && row["appId"] == "antigravity-acp")
-        .expect("host ACP row")
+        .find(|row| row["platform"] == "ubuntu" && row["legacy"] == true)
+        .expect("stored deferred result");
+    assert_eq!(
+        raw["message"],
+        "T3 was updated in this run and its server restarts after this computer's other updates; Update apps then checks Antigravity ACP against the new T3 by itself."
+    );
+    assert_eq!(raw["diagnostics"]["cause"], "t3_restart_pending");
+    let reloaded = AppUpdates::new(root.to_path_buf()).status().await.body;
+    assert_eq!(reloaded["job"]["results"], done["results"]);
+    assert_eq!(reloaded["job"]["expectedResults"], 77);
+    assert_eq!(owner.retry().await.status, 409);
+    fs::remove_file(marker).expect("restore current agents");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn trace(root: &Path, host: &str) -> Vec<Value> {
     fs::read_to_string(root.join(format!("trace-{host}.jsonl")))
         .expect("fixture trace")
@@ -743,9 +1096,19 @@ fn trace(root: &Path, host: &str) -> Vec<Value> {
         .collect()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn until(owner: &AppUpdates, check: impl Fn(&Value) -> bool) -> Value {
+    until_within(owner, Duration::from_secs(20), check).await
+}
+
+#[cfg(target_os = "linux")]
+async fn until_within(owner: &AppUpdates, cap: Duration, check: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + cap;
     loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "fixture job did not reach the requested state"
+        );
         let job = owner.status().await.body["job"].clone();
         if check(&job) {
             return job;
