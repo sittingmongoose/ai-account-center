@@ -926,6 +926,7 @@ impl Computer {
         else {
             return Err(Failure::new(Cause::Refused, "SCP needs SSH transport"));
         };
+        self.policy.prepare_control_directory()?;
         let invocation = self.policy.invocation(key, options.scan).await?;
         let mut command = Command::new(&self.policy.scp);
         ssh_environment(&mut command);
