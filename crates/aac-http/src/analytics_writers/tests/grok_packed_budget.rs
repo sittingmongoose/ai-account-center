@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufWriter, Seek, Write};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -14,6 +14,9 @@ static ALLOCATOR: crate::allocator::Selected = crate::allocator::SELECTED;
 
 const ROWS: usize = 90_000;
 const MESSAGES: usize = 100_000;
+const DENSE_ROWS: usize = 100_000;
+const DENSE_MESSAGES: usize = aac_store::contract::MAX_MESSAGES;
+const ATOMIC_RAW_BYTES: u64 = 64 << 20;
 const STEADY_KIB: usize = 88 << 10;
 const LIMIT_KIB: usize = 335 << 10;
 const CHILD: &str = "AAC_GROK_PACKED_BUDGET_CHILD";
@@ -28,46 +31,73 @@ fn rss(field: &str) -> usize {
         .expect("Linux RSS measurement")
 }
 
-fn write_fixture(home: &Path, at: i64) -> Vec<u8> {
+fn write_fixture(home: &Path, at: i64, dense: bool) -> Vec<u8> {
     let path = home.join("reply.json");
     let file_key = "a".repeat(64);
-    let model = format!("grok-{}", "model".repeat(30));
+    let model = if dense {
+        "grok".to_owned()
+    } else {
+        format!("grok-{}", "model".repeat(30))
+    };
     let mut reply = BufWriter::new(File::create(&path).expect("fixture reply"));
-    let kind = json!({
+    let mut kind = json!({
         "state": "ok",
         "verifiedGrokOwnership": true,
         "fingerprints": {file_key.clone(): {"size": 10, "mtimeMs": at, "head": "head", "tail": "tail", "newestUsageMs": at - HOUR}},
     });
+    if dense {
+        kind["replacedFiles"] = json!(["b".repeat(64)]);
+    }
     write!(
         reply,
         r#"{{"version":2,"reader":{{"name":"aac-usage-scan"}},"kinds":{{"grok":{kind}}},"rows":["#
     )
     .unwrap();
-    let hours: Vec<_> = (1..=150)
+    let hours: Vec<_> = (1..=if dense { 66 } else { 150 })
         .map(|index| {
             aac_num::ecma::to_iso_string(at.div_euclid(HOUR) * HOUR - index * HOUR).unwrap()[..16]
                 .replace('T', " ")
         })
         .collect();
-    for index in 0..ROWS {
+    let row_tags = if dense {
+        ""
+    } else {
+        r#", "n":1,"costBasis":"stamped""#
+    };
+    for index in 0..if dense { DENSE_ROWS } else { ROWS } {
         let comma = if index == 0 { "" } else { "," };
         let session = index / hours.len();
         let hour = &hours[index % hours.len()];
-        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","m":"{model}","h":"{hour}","s":"{session:016x}","i":1,"n":1,"costBasis":"stamped"}}"#).unwrap();
+        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","m":"{model}","h":"{hour}","s":"{session:016x}","i":1{row_tags}}}"#).unwrap();
     }
-    write!(reply, r#"],"srows":[],"messages":["#).unwrap();
     let time = at - HOUR;
-    for index in 0..MESSAGES {
+    write!(reply, r#"],"srows":["#).unwrap();
+    if dense {
+        for index in 0..DENSE_ROWS {
+            let comma = if index == 0 { "" } else { "," };
+            let session = index / 25;
+            let model = index % 25;
+            write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","m":"grok-{model}","s":"{session:016x}","a":{time},"z":{time},"i":1}}"#).unwrap();
+        }
+    }
+    write!(reply, r#"],"messages":["#).unwrap();
+    let message_provider = if dense { "" } else { r#", "p":"grok""# };
+    for index in 0..if dense { DENSE_MESSAGES } else { MESSAGES } {
         let comma = if index == 0 { "" } else { "," };
         let session = index % 600;
-        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","key":"{index:016x}","at":{time},"s":"{session:016x}","m":"{model}","i":1,"p":"grok"}}"#).unwrap();
+        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","key":"{index:016x}","at":{time},"s":"{session:016x}","m":"{model}","i":1{message_provider}}}"#).unwrap();
     }
     write!(reply, "]}}").unwrap();
-    let raw_size = reply.stream_position().unwrap();
+    let mut raw_size = reply.stream_position().unwrap();
     assert!(
-        (48 << 20..=64 << 20).contains(&raw_size),
+        (48 << 20..=ATOMIC_RAW_BYTES).contains(&raw_size),
         "raw fixture has {raw_size} bytes"
     );
+    if dense {
+        let mut padding = std::io::repeat(b' ').take(ATOMIC_RAW_BYTES - raw_size);
+        raw_size += std::io::copy(&mut padding, &mut reply).unwrap();
+        assert_eq!(raw_size, ATOMIC_RAW_BYTES);
+    }
     drop(reply);
     let mut compressor = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
     compressor.set_pledged_src_size(Some(raw_size)).unwrap();
@@ -88,6 +118,21 @@ fn write_fixture(home: &Path, at: i64) -> Vec<u8> {
         packed.len()
     );
     packed
+}
+
+fn dense_seed(at: i64) -> Vec<u8> {
+    let hour = aac_num::ecma::to_iso_string(at.div_euclid(HOUR) * HOUR - HOUR).unwrap()[..16]
+        .replace('T', " ");
+    let key = "b".repeat(64);
+    serde_json::to_vec(&json!({
+        "version": 2,
+        "reader": {"name": "aac-usage-scan"},
+        "kinds": {"grok": {"state": "ok", "fingerprints": {key.clone(): {
+            "size": 10, "mtimeMs": at, "head": "head", "tail": "tail", "newestUsageMs": at-HOUR
+        }}}},
+        "rows": [{"k":"grok","f":key,"h":hour,"m":"grok","i":100}]
+    }))
+    .unwrap()
 }
 
 fn ingest(
@@ -122,11 +167,18 @@ fn packed_reply_check() {
         match std::env::var_os("AAC_GROK_PACKED_REAL_FIXTURE") {
             None => {
                 let at = now() + HOUR;
+                let dense = std::env::var_os("AAC_GROK_PACKED_DENSE").is_some();
+                if dense {
+                    assert_eq!(
+                        grok_input(&ingest(&engine, home.path(), at - 60_000, dense_seed(at))),
+                        100
+                    );
+                }
                 (
                     at,
-                    ROWS as u64,
-                    Some(MESSAGES as u64),
-                    write_fixture(home.path(), at),
+                    (if dense { DENSE_ROWS } else { ROWS }) as u64,
+                    Some((if dense { DENSE_MESSAGES } else { MESSAGES }) as u64),
+                    write_fixture(home.path(), at, dense),
                 )
             }
             Some(path) => {
