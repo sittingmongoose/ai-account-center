@@ -176,3 +176,83 @@ fn claude_target_reuse_refuses_account_change_pending_attempt_or_hold() {
             .is_none()
     );
 }
+
+#[test]
+fn reusable_claude_inventory_serves_live_evidence_without_advancing_tickets_and_stops_after_settlement() {
+    let (_dir, mut store) = open_store();
+    let route = "claude:multi";
+    let mut snap = claude_snapshot(NOW, "acct-m1");
+    let (_, ticket) = store
+        .capture_identity_read(route, || Ok(((), snap.identity.clone())))
+        .expect("capture");
+    snap.read_ticket = Some(ticket);
+    let inv = store.inventory(route, &snap, NOW, &hex(41)).expect("inventory");
+    let key = inv["grants"][0]["grantKey"].as_str().expect("grantKey").to_owned();
+
+    let prep = store
+        .prepare(route, &key, &caller(), &snap, NOW + 1_000, &hex(42))
+        .expect("prepare");
+    let token = prep["confirmationToken"].as_str().expect("token").to_owned();
+    let confirmation_key = prep["confirmationKey"].as_str().expect("confirmationKey").to_owned();
+
+    let cached = store
+        .reusable_claude_inventory_at(route, NOW + 27_000, 29_500)
+        .expect("reusable inventory at 27s")
+        .expect("inventory reused");
+    assert_eq!(cached["status"], "ok");
+    assert_eq!(cached["sourceAgeMs"], 27_000);
+    assert_eq!(
+        cached["evidence"]["claimTokens"]["tokenKeys"],
+        serde_json::json!([confirmation_key])
+    );
+
+    assert!(
+        store
+            .reusable_claude_snapshot_at(route, &key, NOW + 27_500, 29_500)
+            .expect("target still reusable after cached inventory")
+            .is_some()
+    );
+
+    store
+        .begin(route, &key, &caller(), &token, &snap, NOW + 28_000, &hex(43))
+        .expect("begin");
+    let during_send = store
+        .reusable_claude_inventory_at(route, NOW + 28_500, 29_500)
+        .expect("reusable during pending claim")
+        .expect("pending claim still served without provider read");
+    assert_eq!(during_send["pendingAttempt"], hex(43));
+
+    store
+        .finish(route, &hex(43), Outcome::NotSent, None, NOW + 29_000, None)
+        .expect("finish not-sent");
+    assert!(
+        store
+            .reusable_claude_inventory_at(route, NOW + 29_100, 29_500)
+            .expect("settled attempt stops inventory reuse")
+            .is_none()
+    );
+
+    let ledger = store
+        .ledger_inventory_at(route, NOW + 29_100, 29_500)
+        .expect("ledger inventory after settlement");
+    assert_eq!(ledger["status"], "ledger");
+    assert_eq!(ledger["evidence"]["latestAttempt"]["outcome"], "not-sent");
+}
+
+#[test]
+fn route_binding_reports_alias_rebind_for_hint_detection() {
+    let (_dir, mut store) = open_store();
+    let route = "claude:alias";
+    assert_eq!(store.route_binding(route).expect("initial"), None);
+    let snap_a = claude_snapshot(NOW, "acct-a");
+    let _ = store
+        .capture_identity_read(route, || Ok(((), snap_a.identity.clone())))
+        .expect("capture a");
+    let first = store.route_binding(route).expect("binding a").expect("some a");
+    let snap_b = claude_snapshot(NOW + 100, "acct-b");
+    let _ = store
+        .capture_identity_read(route, || Ok(((), snap_b.identity.clone())))
+        .expect("capture b");
+    let second = store.route_binding(route).expect("binding b").expect("some b");
+    assert_ne!(first, second);
+}

@@ -204,6 +204,11 @@ impl AccountState {
             .as_ref()
             .and_then(|s| s.latest_attempt.as_ref())
     }
+    pub fn latest_settled_key(&self) -> Option<&str> {
+        self.latest()
+            .filter(|r| !r.pending)
+            .map(|r| r.attempt_key.as_str())
+    }
     pub fn begin_action(&mut self, id: u64) {
         if self.action.as_ref().is_none_or(|a| id > a.id) {
             if let Some(snapshot) = &self.snapshot

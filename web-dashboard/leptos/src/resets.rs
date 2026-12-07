@@ -872,6 +872,20 @@ pub async fn load(account: &str) -> Answer<Inventory> {
     answer(send("GET", &base(account), None).await)
 }
 
+pub async fn load_ledger(account: &str) -> Answer<Inventory> {
+    answer(
+        crate::api::send_dashboard(
+            "GET",
+            &base(account),
+            None,
+            &[("X-AAC-Reset-Hint", "1")],
+            None,
+        )
+        .await
+        .map(|reply| (reply.status, reply.text)),
+    )
+}
+
 pub async fn prepare(account: &str, grant_key: &str) -> Answer<Prepared> {
     let body = serde_json::to_string(&PrepareBody { grant_key }).unwrap_or_default();
     answer(send("POST", &format!("{}/prepare", base(account)), Some(body)).await)
@@ -1568,12 +1582,13 @@ pub enum Dialog {
     },
 }
 
-const OPEN_FRESH_MS: f64 = 20_000.0;
+const OPEN_FRESH_MS: f64 = 29_000.0;
 const SELF_ECHO_MS: f64 = 2_000.0;
 
 #[derive(Clone, Debug, PartialEq)]
 enum ClaimDialogOutcome {
     Closed,
+    AlreadyUsed { fallback: Said },
     NotUsed { fallback: Said },
     NotConfirmed { fallback: Said },
 }
@@ -1599,6 +1614,9 @@ fn should_refresh_after_prepare(answer: &Answer<Prepared>) -> bool {
 fn classify_claim_dialog(answer: &Answer<ClaimResult>, provider: &str) -> ClaimDialogOutcome {
     match answer {
         Answer::Ok(result) if result.outcome == "claimed" => ClaimDialogOutcome::Closed,
+        Answer::Ok(result) if result.outcome == "already-used" => ClaimDialogOutcome::AlreadyUsed {
+            fallback: result_said(result, provider),
+        },
         Answer::Ok(result) if result.outcome == "claimed-unconfirmed" => {
             ClaimDialogOutcome::NotConfirmed {
                 fallback: result_said(result, provider),
@@ -1637,6 +1655,15 @@ fn dialog_after_claim(
 ) -> Dialog {
     match outcome {
         ClaimDialogOutcome::Closed => Dialog::Closed,
+        ClaimDialogOutcome::AlreadyUsed { fallback } => {
+            let shown = said.unwrap_or(fallback);
+            Dialog::Outcome {
+                prepared: prepared.clone(),
+                title: "Reset already used".into(),
+                text: shown.text,
+                check: shown.check,
+            }
+        }
         ClaimDialogOutcome::NotUsed { fallback } => {
             let shown = said.unwrap_or(fallback);
             Dialog::Outcome {
@@ -1713,6 +1740,8 @@ pub struct ResetCtx {
     histories: StoredValue<Vec<(String, Vec<HistoryEvent>)>>,
     self_echo_until_ms: StoredValue<f64>,
     reading: StoredValue<Vec<String>>,
+    syncing: StoredValue<Vec<String>>,
+    sync_again: StoredValue<Vec<String>>,
 }
 
 const ACCOUNT_CHANGED: &str = "The account for this saved profile changed. Reset claims now shows the new account. Earlier claim results stay with the previous account.";
@@ -1739,6 +1768,8 @@ impl ResetCtx {
             histories: StoredValue::new(vec![]),
             self_echo_until_ms: StoredValue::new(0.0),
             reading: StoredValue::new(vec![]),
+            syncing: StoredValue::new(vec![]),
+            sync_again: StoredValue::new(vec![]),
         }
     }
     fn suppress_self_echo(&self, now_ms: f64) {
@@ -1756,6 +1787,30 @@ impl ResetCtx {
         }
         let until = self.self_echo_until_ms.try_get_value().unwrap_or(0.0);
         now_ms >= until
+    }
+    fn should_refresh_on_focus(&self, now_ms: f64) -> bool {
+        if !self.should_refresh_on_hint(now_ms) {
+            return false;
+        }
+        let Some(account) = self.account.try_get_untracked() else {
+            return false;
+        };
+        let identity = self.lock_key(&account);
+        let state = self.state_of(&identity);
+        if state.needs_refresh() {
+            return true;
+        }
+        if state.token_deadline().is_some_and(|until| now_ms >= until) {
+            return true;
+        }
+        !self.cache.with_value(|cache| {
+            cache.iter().any(|(a, started, inv)| {
+                a == &account
+                    && inv.status == "ok"
+                    && now_ms >= *started
+                    && now_ms - *started <= OPEN_FRESH_MS
+            })
+        })
     }
     fn open_needs_read(&self, account: &str, identity: &str, now_ms: f64) -> bool {
         let state = self.state_of(identity);
@@ -1994,6 +2049,75 @@ impl ResetCtx {
             self.load.set(Load::Ready(inv));
         }
     }
+    fn take_hint(&self, account: &str, mut inv: Inventory) {
+        if !self.owner_alive() {
+            return;
+        }
+        let (Some(canonical), Some(binding), Some(evidence)) = (
+            &inv.canonical_account_key,
+            &inv.binding_revision,
+            &inv.evidence,
+        ) else {
+            return;
+        };
+        let Ok(binding) = binding.parse::<u64>() else {
+            return;
+        };
+        if evidence.canonical_account_key != *canonical {
+            return;
+        }
+        self.merge_history(canonical, &inv.history);
+        let alias_changed = self.aliases.with_value(|a| {
+            a.iter()
+                .find(|(route, _, _)| route == account)
+                .is_some_and(|(_, key, _)| key != canonical)
+        });
+        let (accepted, settled_changed) = self.update_state(canonical, |s| {
+            let prior_settled = s.latest_settled_key().map(str::to_owned);
+            let accepted = s.observe(evidence, None);
+            let mut settled_changed = false;
+            if accepted {
+                if inv.status == "ledger" {
+                    if inv.reason == "account-changed-usage-unavailable" {
+                        s.unavailable(true);
+                    } else if s.latest_settled_key().is_some()
+                        && s.latest_settled_key() != prior_settled.as_deref()
+                    {
+                        s.invalidate();
+                        settled_changed = true;
+                    }
+                } else if inv.status != "ok" {
+                    s.unavailable(inv.reason == "account-changed-usage-unavailable");
+                }
+            }
+            (accepted, settled_changed)
+        });
+        if !accepted || !self.bind_alias(account, canonical, binding) {
+            return;
+        }
+        if settled_changed {
+            self.cache
+                .update_value(|c| c.retain(|(a, _, _)| a != account));
+        }
+        let merged = self.history_of(account);
+        if self.account.try_get_untracked().as_deref() != Some(account) {
+            return;
+        }
+        if inv.status == "ok" {
+            inv.history = merged;
+            self.load.set(Load::Ready(inv));
+        } else if inv.reason == "account-changed-usage-unavailable" || alias_changed {
+            inv.status = "unavailable".into();
+            inv.history = merged;
+            self.load.set(Load::Ready(inv));
+        } else if inv.status == "ledger" {
+            let _ = self.load.try_update(|load| {
+                if let Load::Ready(existing) = load {
+                    existing.history = merged;
+                }
+            });
+        }
+    }
     fn invalidate(&self) {
         self.read_epoch.update_value(|epoch| *epoch += 1);
         self.cache.set_value(vec![]);
@@ -2063,15 +2187,70 @@ impl ResetCtx {
             me.read_current(&account).await;
         });
     }
+    async fn sync_current(&self, account: &str) {
+        let _slot = ReadSlot::enter(self.syncing, account);
+        loop {
+            let _ = self
+                .sync_again
+                .try_update_value(|list| list.retain(|entry| entry != account));
+            let got = load_ledger(account).await;
+            if !self.owner_alive() {
+                return;
+            }
+            if let Answer::Ok(inv) = got {
+                self.take_hint(account, inv);
+            }
+            let again = self
+                .sync_again
+                .try_with_value(|list| list.iter().any(|entry| entry == account))
+                .unwrap_or(false);
+            if !again
+                || self.account.try_get_untracked().as_deref() != Some(account)
+                || self.dialog_open()
+            {
+                return;
+            }
+        }
+    }
+    fn sync_evidence(&self) {
+        let me = *self;
+        let account = self.account.get_untracked();
+        if account.is_empty() {
+            return;
+        }
+        let busy = self
+            .syncing
+            .try_with_value(|list| list.iter().any(|entry| entry == &account))
+            .unwrap_or(false);
+        if busy {
+            let _ = self.sync_again.try_update_value(|list| {
+                if !list.iter().any(|entry| entry == &account) {
+                    list.push(account);
+                }
+            });
+            return;
+        }
+        spawn_local(async move {
+            me.sync_current(&account).await;
+        });
+    }
     pub fn watch_changes(&self) {
         let me = *self;
-        let subscription = crate::hints::subscribe(crate::hints::RESETS, move || {
+        let resets = crate::hints::subscribe(crate::hints::RESETS, move || {
             if me.should_refresh_on_hint(js_sys::Date::now()) {
+                me.sync_evidence();
+            }
+        });
+        let focus = crate::hints::subscribe(crate::hints::RESETS_FOCUS, move || {
+            if me.should_refresh_on_focus(js_sys::Date::now()) {
                 me.invalidate();
                 me.refresh();
             }
         });
-        crate::owned::on_owner_cleanup(move || drop(subscription));
+        crate::owned::on_owner_cleanup(move || {
+            drop(resets);
+            drop(focus);
+        });
     }
     fn action_not_sent(&self, identity: &str, action: u64, text: String) {
         self.update_state(identity, |s| s.action_not_sent(action, text));

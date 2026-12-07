@@ -26,14 +26,16 @@ const SOURCE_QUEUE_BUDGET: Duration = Duration::from_secs(5);
 const SOURCE_READ_BUDGET: Duration = Duration::from_secs(36);
 const SOURCE_SEND_BUDGET: Duration = Duration::from_secs(24);
 const LEDGER_RESERVE: Duration = Duration::from_secs(10);
-const CLAUDE_PREPARE_REUSE_MS: i64 = 20_000;
-const CLAUDE_CLAIM_REUSE_MS: i64 = 25_000;
+const CLAUDE_INVENTORY_REUSE_MS: i64 = 29_000;
+const CLAUDE_PREPARE_REUSE_MS: i64 = 29_000;
+const CLAUDE_CLAIM_REUSE_MS: i64 = 29_000;
 
 struct Execution {
     route: Route,
     account: String,
     caller: String,
     body: Value,
+    hint_only: bool,
     deadline: Instant,
     sent: AtomicBool,
     mutated: AtomicBool,
@@ -226,11 +228,14 @@ async fn admitted(
     let Ok(permit) = owner.requests.clone().try_acquire_owned() else {
         return unavailable(route);
     };
+    let hint_only = matches!(route, Route::Inventory)
+        && header(&parts.headers, "x-aac-reset-hint").map(str::trim) == Some("1");
     let execution = Arc::new(Execution {
         route,
         account,
         caller,
         body,
+        hint_only,
         deadline: Instant::now() + TRANSACTION_BUDGET,
         sent: AtomicBool::new(false),
         mutated: AtomicBool::new(false),
@@ -379,6 +384,21 @@ impl ResetRoutes {
                 .with_log(self.log.clone());
         if matches!(route, Route::Inventory) {
             let inventory = result.and_then(|db| {
+                if work.hint_only {
+                    return aac_status::reset::Store::open(&db)
+                        .and_then(|store| {
+                            store.ledger_inventory(account, CLAUDE_INVENTORY_REUSE_MS)
+                        })
+                        .map(reset_claims::sorted);
+                }
+                if account.starts_with("claude:")
+                    && let Ok(Some(cached)) =
+                        aac_status::reset::Store::open(&db).and_then(|store| {
+                            store.reusable_claude_inventory(account, CLAUDE_INVENTORY_REUSE_MS)
+                        })
+                {
+                    return Ok(reset_claims::sorted(cached));
+                }
                 match self.read(&db, &source, account, work.deadline - LEDGER_RESERVE) {
                     Ok(snapshot) => ledger(&db, "inventory", account, json!({"snapshot":snapshot})),
                     Err(error) if account.starts_with("zai:") && error != "zai-quota-unavailable" => {
@@ -468,7 +488,21 @@ impl ResetRoutes {
         };
         let snapshot = match reused {
             Some(snapshot) => snapshot,
-            None => self.read(db, source, account, read_deadline)?,
+            None => {
+                let before_binding = aac_status::reset::Store::open(db)
+                    .ok()
+                    .and_then(|store| store.route_binding(account).ok())
+                    .flatten();
+                let read_result = self.read(db, source, account, read_deadline);
+                let after_binding = aac_status::reset::Store::open(db)
+                    .ok()
+                    .and_then(|store| store.route_binding(account).ok())
+                    .flatten();
+                if after_binding != before_binding {
+                    work.set_mutated(true);
+                }
+                read_result?
+            }
         };
         match route {
             Route::Prepare => ledger(

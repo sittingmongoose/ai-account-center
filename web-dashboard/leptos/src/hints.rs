@@ -9,6 +9,7 @@ use wasm_bindgen::{JsCast, JsValue};
 
 pub const STATUS: &str = "status-changed";
 pub const RESETS: &str = "reset-claims-changed";
+pub const RESETS_FOCUS: &str = "reset-claims-focus";
 pub const ACCOUNTS: &str = "accounts-changed";
 const BUS_KEY: &str = "aac-reset-claims-changed";
 const SEEN_MAX: usize = 128;
@@ -82,7 +83,7 @@ impl Core {
             return false;
         }
         self.last_focus_ms = Some(now_ms);
-        self.notify(RESETS);
+        self.notify(RESETS_FOCUS);
         true
     }
 
@@ -670,16 +671,18 @@ mod tests {
     fn hidden_visibility_is_ignored_and_focus_bursts_coalesce() {
         let mut core = Core::default();
         let (resets, on_reset) = counted();
+        let (focus, on_focus) = counted();
         core.subscribe(RESETS, on_reset);
+        core.subscribe(RESETS_FOCUS, on_focus);
         assert!(!core.notify_visibility(1_000.0, true));
-        assert_eq!(resets.get(), 0);
+        assert_eq!((resets.get(), focus.get()), (0, 0));
         assert!(core.notify_visibility(2_000.0, false));
-        assert_eq!(resets.get(), 1);
+        assert_eq!((resets.get(), focus.get()), (0, 1));
         assert!(!core.notify_focus(2_050.0));
         assert!(!core.notify_focus(2_500.0));
         assert!(!core.notify_visibility(3_999.0, false));
-        assert_eq!(resets.get(), 1);
+        assert_eq!((resets.get(), focus.get()), (0, 1));
         assert!(core.notify_focus(4_000.0));
-        assert_eq!(resets.get(), 2);
+        assert_eq!((resets.get(), focus.get()), (0, 2));
     }
 }

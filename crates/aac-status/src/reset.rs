@@ -1276,6 +1276,171 @@ impl Store {
         }
         Ok(Some(snapshot))
     }
+    pub fn route_binding(&self, account: &str) -> Result<Option<(String, i64)>> {
+        sql(self
+            .db
+            .query_row(
+                "SELECT lock_key,binding_revision FROM aliases WHERE account=?",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())
+    }
+    pub fn reusable_claude_inventory(&self, account: &str, max_age_ms: i64) -> Result<Option<Value>> {
+        self.reusable_claude_inventory_at(account, wall_now()?, max_age_ms)
+    }
+    pub fn reusable_claude_inventory_at(&self, account: &str, now: i64, max_age_ms: i64) -> Result<Option<Value>> {
+        if !account.starts_with("claude:") || max_age_ms <= 0 {
+            return Ok(None);
+        }
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
+        let now = (self.clock)(now)?;
+        Self::expire_tokens(&tx, now)?;
+        let latest_json: Option<String> = sql(tx
+            .query_row(
+                "SELECT snapshot FROM targets WHERE account=? ORDER BY rowid DESC LIMIT 1",
+                [account],
+                |r| r.get(0),
+            )
+            .optional())?;
+        let Some(latest_json) = latest_json else {
+            sql(tx.commit())?;
+            return Ok(None);
+        };
+        let snapshot: Snapshot = serde_json::from_str(&latest_json).map_err(|_| "shape")?;
+        if snapshot.identity.provider != "claude"
+            || snapshot.grants.is_empty()
+            || snapshot.validate(now).is_err()
+            || now - snapshot.observed_at_ms > max_age_ms
+        {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let Some(ticket) = snapshot.read_ticket.as_ref() else {
+            sql(tx.commit())?;
+            return Ok(None);
+        };
+        let Some(sequence) = ticket.order() else {
+            sql(tx.commit())?;
+            return Ok(None);
+        };
+        if ticket.capture_version != 1 || ticket.route_key != hash(account) {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let (issued, accepted): (i64, i64) = sql(tx.query_row(
+            "SELECT COALESCE((SELECT value FROM read_ticket_counters WHERE account=?),0),COALESCE((SELECT ticket FROM route_read_fences WHERE account=?),0)",
+            params![account, account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ))?;
+        if sequence != issued || sequence < accepted {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let canonical = Self::canonical(&snapshot)?;
+        let capture: Option<(String, i64, bool)> = sql(tx
+            .query_row(
+                "SELECT lock_key,since_ticket,account_changed FROM route_capture_bindings WHERE account=?",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional())?;
+        if let Some((lock_key, since_ticket, account_changed)) = capture
+            && (lock_key != canonical || account_changed || sequence < since_ticket)
+        {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let alias: Option<(String, i64)> = sql(tx
+            .query_row(
+                "SELECT lock_key,binding_revision FROM aliases WHERE account=?",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())?;
+        let Some((alias_key, binding_revision)) = alias else {
+            sql(tx.commit())?;
+            return Ok(None);
+        };
+        if alias_key != canonical {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let hold: Option<i64> = sql(tx
+            .query_row("SELECT until_ms FROM holds WHERE account=?", [&canonical], |r| r.get(0))
+            .optional())?;
+        if hold.is_some_and(|until| until > now) {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let settled_since: bool = sql(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE lock_key=? AND pending=0 AND created>=?)",
+            params![canonical, snapshot.observed_at_ms],
+            |r| r.get(0),
+        ))?;
+        if settled_since {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let matched = {
+            let mut stmt =
+                sql(tx.prepare("SELECT key,snapshot,grant_json FROM targets WHERE account=? ORDER BY rowid ASC"))?;
+            let query = sql(stmt.query_map([account], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            }))?;
+            let mut matched = vec![];
+            for row in query {
+                let (key, row_snap_json, grant_json) = sql(row)?;
+                let row_snap: Snapshot = serde_json::from_str(&row_snap_json).map_err(|_| "shape")?;
+                if row_snap.read_ticket == snapshot.read_ticket {
+                    let grant: Grant = serde_json::from_str(&grant_json).map_err(|_| "shape")?;
+                    matched.push((key, grant));
+                }
+            }
+            matched
+        };
+        if matched.len() != snapshot.grants.len() {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let rows: Vec<Value> = matched
+            .iter()
+            .map(|(key, grant)| public(&snapshot, grant, key, now))
+            .collect();
+        let mut response = Self::with_evidence(
+            &tx,
+            &canonical,
+            json!({
+                "status": "ok",
+                "observedAtMs": snapshot.observed_at_ms,
+                "sourceAgeMs": now - snapshot.observed_at_ms,
+                "canonicalAccountKey": canonical,
+                "bindingRevision": binding_revision.to_string(),
+                "grants": rows,
+            }),
+        )?;
+        response["history"] = Self::history_for(&tx, &canonical)?;
+        response["pendingAttempt"] = response["evidence"]["pendingAttempts"][0]["attemptKey"].clone();
+        sql(tx.commit())?;
+        Ok(Some(response))
+    }
+    pub fn ledger_inventory(&self, account: &str, max_age_ms: i64) -> Result<Value> {
+        self.ledger_inventory_at(account, wall_now()?, max_age_ms)
+    }
+    pub fn ledger_inventory_at(&self, account: &str, now: i64, max_age_ms: i64) -> Result<Value> {
+        if account.starts_with("claude:")
+            && let Some(reused) = self.reusable_claude_inventory_at(account, now, max_age_ms)?
+        {
+            return Ok(reused);
+        }
+        let mut response = self.pending(account, now)?;
+        response["status"] = json!("ledger");
+        response["grants"] = json!([]);
+        Ok(response)
+    }
     fn history_for(db: &Connection, canonical: &str) -> Result<Value> {
         let mut targets = std::collections::HashSet::new();
         let mut stmt = sql(db.prepare("SELECT key,snapshot FROM targets"))?;

@@ -4098,6 +4098,7 @@ action = req['action']
 profile = req['profile']
 acct = state['profiles'][profile]
 now_ms = int(time.time() * 1000)
+observed_ms = now_ms - int(acct.get('observedAgeMs', 0))
 
 def record(entry):
     with open(log_file, 'a', encoding='utf-8') as f:
@@ -4116,7 +4117,7 @@ if action == 'capture':
         'account': acct['accountId'],
         'organization': acct['orgId'],
         'savedLoginBinding': {binding:?},
-        'observedAtMs': now_ms,
+        'observedAtMs': observed_ms,
     }}))
     sys.exit(0)
 
@@ -4134,7 +4135,7 @@ if action == 'read':
             'profile': profile,
             'host': req['host'],
         }},
-        'observedAtMs': now_ms,
+        'observedAtMs': observed_ms,
         'savedLoginBinding': {binding:?},
         'raw': {{
             'eligible': True,
@@ -4617,4 +4618,418 @@ async fn claude_reset_no_op_conflict_emits_no_ws_hint() {
         unexpected.is_err(),
         "no-op 409 conflict must not broadcast reset-claims-changed: {unexpected:?}"
     );
+}
+
+#[cfg(target_os = "linux")]
+struct ClaudeFixtureHarness {
+    _work: tempfile::TempDir,
+    srv: ResetServer,
+    ssh_log: PathBuf,
+    state_file: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl ClaudeFixtureHarness {
+    async fn start(profiles_state: Value, profile_names: &[&str]) -> Self {
+        let work = tempfile::tempdir().expect("tempdir");
+        let work_root = fs::canonicalize(work.path()).expect("canonical tempdir");
+        let pkg = work_root.join("pkg");
+        let ssh_dir = work_root.join("ssh");
+        fs::create_dir_all(pkg.join("config")).expect("pkg config dir");
+        fs::create_dir_all(&ssh_dir).expect("ssh dir");
+        let known_hosts = ssh_dir.join("known_hosts");
+        fs::write(&known_hosts, "").expect("known_hosts");
+        let win_sha = "d".repeat(64);
+        fs::write(
+            pkg.join("config/agent-artifacts.json"),
+            json!({"artifacts": [{
+                "target": "x86_64-pc-windows-msvc",
+                "version": "0.1.0",
+                "sha256": win_sha,
+                "file": "dist/agent/x86_64-pc-windows-msvc/aac-agent.exe"
+            }]})
+            .to_string(),
+        )
+        .expect("agent artifacts");
+
+        let ssh_log = work_root.join("claude-calls.jsonl");
+        let state_file = work_root.join("claude-state.json");
+        let binding = "a".repeat(64);
+        let source_binding = "b".repeat(64);
+        fs::write(&state_file, profiles_state.to_string()).expect("state file");
+
+        let fake_ssh =
+            build_claude_fake_ssh(&ssh_log, &state_file, &win_sha, &binding, &source_binding);
+        let profiles: Vec<Value> = profile_names
+            .iter()
+            .map(|name| {
+                json!({
+                    "id": name,
+                    "email": format!("{name}@example.invalid"),
+                    "windows": {
+                        "launcherName": format!("Claude ({name})"),
+                        "profilePath": format!("C:\\Users\\fixture\\AppData\\Roaming\\Claude-{name}"),
+                        "sshHost": "fixture-win"
+                    }
+                })
+            })
+            .collect();
+        let pkg_str = pkg.to_string_lossy().into_owned();
+        let kh_str = known_hosts.to_string_lossy().into_owned();
+        let srv = ResetServer::start_with_env(
+            None,
+            &[
+                ("AAC_DASHBOARD_COMPUTER", "none"),
+                ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
+                ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
+            ],
+            |ccs| {
+                let bin_dir = ccs
+                    .parent()
+                    .expect("ccs parent")
+                    .parent()
+                    .expect("home parent")
+                    .join("bin");
+                aac_test_support::write_executable(bin_dir.join("ssh"), &fake_ssh, 0o755)
+                    .expect("fake ssh");
+                write_private(
+                    &ccs.join("claude-desktop-profiles.json"),
+                    &json!({"version": 1, "profiles": profiles}).to_string(),
+                );
+            },
+        )
+        .await;
+        Self {
+            _work: work,
+            srv,
+            ssh_log,
+            state_file,
+        }
+    }
+
+    fn events(&self, profile: &str) -> Vec<Value> {
+        fs::read_to_string(&self.ssh_log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str::<Value>(line).expect("log json"))
+            .filter(|entry| entry["profile"] == profile)
+            .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_reset_second_tab_gets_do_not_add_provider_reads_or_supersede_claim() {
+    let harness = ClaudeFixtureHarness::start(
+        json!({
+            "profiles": {
+                "twotab": {
+                    "accountId": "77777777-7777-7777-7777-777777777777",
+                    "orgId": "88888888-8888-8888-8888-888888888888",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "claimMode": "ok"
+                }
+            }
+        }),
+        &["twotab"],
+    )
+    .await;
+    let srv = &harness.srv;
+    let url = format!("{}/api/accounts/claude:twotab/reset-claims", srv.base);
+
+    let inv = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("tab A inventory"),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("grantKey")
+        .to_owned();
+
+    let prep_resp = srv
+        .client
+        .post(format!("{url}/prepare"))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("tab A prepare");
+    assert_eq!(prep_resp.status(), StatusCode::OK);
+    let prep = read_json(prep_resp).await;
+    let token = prep["confirmationToken"]
+        .as_str()
+        .expect("confirmationToken")
+        .to_owned();
+    let confirmation_key = prep["confirmationKey"]
+        .as_str()
+        .expect("confirmationKey")
+        .to_owned();
+
+    for hint_header in [true, false, true] {
+        let mut req = srv.client.get(&url).header(header::COOKIE, &srv.cookie_b);
+        if hint_header {
+            req = req.header("x-aac-reset-hint", "1");
+        }
+        let tab_b_resp = req.send().await.expect("tab B GET");
+        assert_eq!(tab_b_resp.status(), StatusCode::OK);
+        let tab_b = read_json(tab_b_resp).await;
+        assert_eq!(tab_b["status"], "ok", "{tab_b}");
+        assert_eq!(
+            tab_b["evidence"]["claimTokens"]["tokenKeys"],
+            json!([confirmation_key]),
+            "tab B GET must observe tab A's outstanding confirmation token: {tab_b}"
+        );
+    }
+
+    let claim_resp = srv
+        .client
+        .post(&url)
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": token}))
+        .send()
+        .await
+        .expect("tab A claim");
+    assert_eq!(claim_resp.status(), StatusCode::OK);
+    let claim = read_json(claim_resp).await;
+    assert_eq!(claim["outcome"], "claimed", "{claim}");
+    assert_eq!(claim["verification"], "confirmed", "{claim}");
+    assert_eq!(claim["pending"], false, "{claim}");
+
+    let events = harness.events("twotab");
+    let post_index = events
+        .iter()
+        .position(|entry| entry["kind"] == "reset_post")
+        .expect("reset_post recorded");
+    let usage_reads_before_post = events[..post_index]
+        .iter()
+        .filter(|entry| entry["kind"] == "usage_read")
+        .count();
+    let total_usage_reads = events
+        .iter()
+        .filter(|entry| entry["kind"] == "usage_read")
+        .count();
+    assert!(
+        usage_reads_before_post <= 2,
+        "interleaved second-tab GETs must keep provider usage reads before POST <= 2, got {usage_reads_before_post}: {events:?}"
+    );
+    assert!(
+        total_usage_reads <= 3,
+        "expected at most 3 usage reads through verification, got {total_usage_reads}: {events:?}"
+    );
+
+    let post_claim_hint_resp = srv
+        .client
+        .get(&url)
+        .header(header::COOKIE, &srv.cookie_b)
+        .header("x-aac-reset-hint", "1")
+        .send()
+        .await
+        .expect("post-claim hint GET");
+    assert_eq!(post_claim_hint_resp.status(), StatusCode::OK);
+    let post_claim_hint = read_json(post_claim_hint_resp).await;
+    assert_eq!(post_claim_hint["status"], "ledger", "{post_claim_hint}");
+    assert_eq!(
+        post_claim_hint["evidence"]["latestAttempt"]["outcome"], "claimed",
+        "{post_claim_hint}"
+    );
+    assert!(
+        post_claim_hint["history"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        "ledger hint must carry claim history: {post_claim_hint}"
+    );
+    let reads_after_hint = harness
+        .events("twotab")
+        .iter()
+        .filter(|entry| entry["kind"] == "usage_read")
+        .count();
+    assert_eq!(
+        reads_after_hint, total_usage_reads,
+        "post-claim ledger hint GET must add zero provider reads"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_reset_confirm_27s_after_details_stays_within_two_usage_reads() {
+    let harness = ClaudeFixtureHarness::start(
+        json!({
+            "profiles": {
+                "slowconfirm": {
+                    "accountId": "99999999-9999-9999-9999-999999999999",
+                    "orgId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "observedAgeMs": 27000,
+                    "claimMode": "ok"
+                }
+            }
+        }),
+        &["slowconfirm"],
+    )
+    .await;
+    let srv = &harness.srv;
+    let url = format!("{}/api/accounts/claude:slowconfirm/reset-claims", srv.base);
+
+    let inv = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("inventory"),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("grantKey")
+        .to_owned();
+
+    let prep_resp = srv
+        .client
+        .post(format!("{url}/prepare"))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("prepare");
+    assert_eq!(prep_resp.status(), StatusCode::OK);
+    let prep = read_json(prep_resp).await;
+    let token = prep["confirmationToken"]
+        .as_str()
+        .expect("confirmationToken")
+        .to_owned();
+
+    let claim_resp = srv
+        .client
+        .post(&url)
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": token}))
+        .send()
+        .await
+        .expect("claim");
+    assert_eq!(claim_resp.status(), StatusCode::OK);
+    let claim = read_json(claim_resp).await;
+    assert_eq!(claim["outcome"], "claimed", "{claim}");
+    assert_eq!(claim["verification"], "confirmed", "{claim}");
+
+    let events = harness.events("slowconfirm");
+    let post_index = events
+        .iter()
+        .position(|entry| entry["kind"] == "reset_post")
+        .expect("reset_post recorded");
+    let usage_reads_before_post = events[..post_index]
+        .iter()
+        .filter(|entry| entry["kind"] == "usage_read")
+        .count();
+    assert!(
+        usage_reads_before_post <= 2,
+        "confirm 27s after Details must make at most 2 provider reads before POST, got {usage_reads_before_post}: {events:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_reset_refused_prepare_that_rebinds_alias_broadcasts_ws_hint() {
+    let harness = ClaudeFixtureHarness::start(
+        json!({
+            "profiles": {
+                "rebind": {
+                    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                    "orgId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "observedAgeMs": 29200,
+                    "claimMode": "ok"
+                }
+            }
+        }),
+        &["rebind"],
+    )
+    .await;
+    let srv = &harness.srv;
+    let url = format!("{}/api/accounts/claude:rebind/reset-claims", srv.base);
+
+    let ws_url = format!("{}/ws", srv.base.replace("http://", "ws://"));
+    let mut ws_req = ws_url.into_client_request().expect("ws request");
+    ws_req
+        .headers_mut()
+        .insert(header::ORIGIN, srv.origin.parse().expect("origin header"));
+    ws_req
+        .headers_mut()
+        .insert(header::COOKIE, srv.cookie_a.parse().expect("cookie header"));
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), connect_async(ws_req))
+        .await
+        .expect("ws connect timed out")
+        .expect("ws connect");
+
+    let inv = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("inventory"),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("grantKey")
+        .to_owned();
+
+    fs::write(
+        &harness.state_file,
+        json!({
+            "profiles": {
+                "rebind": {
+                    "accountId": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+                    "orgId": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "observedAgeMs": 0,
+                    "claimMode": "ok"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("switch account state");
+
+    let prep_resp = srv
+        .client
+        .post(format!("{url}/prepare"))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("rebound prepare");
+    assert_eq!(prep_resp.status(), StatusCode::CONFLICT);
+    let prep_body = read_json(prep_resp).await;
+    assert_eq!(prep_body["reason"], "identity-changed", "{prep_body}");
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("refused prepare that rebound alias must broadcast reset-claims-changed")
+        .expect("ws stream open")
+        .expect("ws frame ok");
+    let msg: Value = match frame {
+        Message::Text(text) => serde_json::from_str(&text).expect("ws json"),
+        other => panic!("unexpected ws frame: {other:?}"),
+    };
+    assert_eq!(msg["type"], "reset-claims-changed");
 }

@@ -946,7 +946,7 @@ fn fresh_inventory_open_skips_redundant_read_while_stale_expired_or_invalidated_
             "fresh ok inventory within window must skip pre-prepare GET"
         );
         assert!(
-            rc.open_needs_read(ROUTE, &canonical, 20_101.0),
+            rc.open_needs_read(ROUTE, &canonical, 29_101.0),
             "inventory older than the reuse window must re-read before prepare"
         );
         rc.invalidate();
@@ -1114,4 +1114,170 @@ fn rate_limited_claim_and_prepare_refusals_skip_post_failure_refresh() {
     assert!(should_refresh_after_claim(&Answer::Ok(retry_result(&t))));
     assert!(should_refresh_after_claim(&Answer::Refused(refusal(&t))));
     assert!(should_refresh_after_claim(&Answer::Lost));
+}
+
+#[test]
+fn open_within_27s_skips_pre_prepare_read_and_stale_after_29s_rereads() {
+    let t = trace(false);
+    Owner::new().with(|| {
+        let (rc, canonical) = start_on(&t, "claude", false);
+        assert!(
+            !rc.open_needs_read(ROUTE, &canonical, 27_100.0),
+            "inventory 27s old must skip redundant pre-prepare read"
+        );
+        assert!(
+            rc.open_needs_read(ROUTE, &canonical, 29_101.0),
+            "inventory past 29s must re-read before prepare"
+        );
+    });
+}
+
+#[test]
+fn already_used_claim_outcome_shows_reset_already_used_title() {
+    let t = trace(false);
+    let prepared: Prepared = serde_json::from_value(t["prepared"].clone()).expect("prepared");
+    let mut already_used = retry_result(&t);
+    already_used.outcome = "already-used".into();
+    already_used.provider_success = false;
+    match dialog_after_claim(
+        &prepared,
+        classify_claim_dialog(&Answer::Ok(already_used), "claude"),
+        None,
+    ) {
+        Dialog::Outcome {
+            title, text, check, ..
+        } => {
+            assert_eq!(title, "Reset already used");
+            assert!(text.contains("already used"), "{text}");
+            assert!(!check);
+        }
+        other => panic!("already-used must stay open with outcome: {other:?}"),
+    }
+}
+
+#[test]
+fn focus_refresh_is_skipped_while_inventory_is_fresh_and_runs_when_stale_or_invalidated() {
+    let t = trace(false);
+    Owner::new().with(|| {
+        let (rc, _) = start_on(&t, "claude", false);
+        assert!(
+            !rc.should_refresh_on_focus(5_000.0),
+            "focus within freshness window must skip live read"
+        );
+        assert!(
+            !rc.should_refresh_on_focus(27_100.0),
+            "focus at 27s must still skip live read"
+        );
+        assert!(
+            rc.should_refresh_on_focus(29_101.0),
+            "focus past 29s must refresh"
+        );
+        rc.invalidate();
+        assert!(
+            rc.should_refresh_on_focus(5_000.0),
+            "focus after invalidation must refresh"
+        );
+    });
+    Owner::new().with(|| {
+        let (rc, _) = start_on(&t, "claude", false);
+        let mut with_live_token = inventory(&t, "withToken");
+        if let Some(tokens) = with_live_token
+            .evidence
+            .as_mut()
+            .and_then(|e| e.claim_tokens.as_mut())
+        {
+            tokens.until_ms = Some(60_000.0);
+        }
+        rc.take_hint(ROUTE, with_live_token);
+        assert!(
+            !rc.should_refresh_on_focus(5_000.0),
+            "focus during another tab's active confirmation token must not trigger a live read"
+        );
+        assert!(
+            rc.should_refresh_on_focus(60_001.0),
+            "focus after confirmation token expiry must refresh"
+        );
+    });
+}
+
+#[test]
+fn hint_sync_observes_second_tab_tokens_and_settlement_without_live_read() {
+    let t = trace(false);
+    Owner::new().with(|| {
+        let (rc, _) = start_on(&t, "claude", false);
+        let initial_grants = match rc.load.get_untracked() {
+            Load::Ready(inv) => inv.grants,
+            other => panic!("expected ready load, got {other:?}"),
+        };
+        assert!(!initial_grants.is_empty());
+
+        let mut token_hint = inventory(&t, "withToken");
+        token_hint.status = "ledger".into();
+        token_hint.grants = vec![];
+        rc.take_hint(ROUTE, token_hint);
+        assert!(
+            rc.unresolved.get_untracked().blocks(),
+            "ledger hint with claimTokens must lock Use reset immediately"
+        );
+        match rc.load.get_untracked() {
+            Load::Ready(inv) => {
+                assert_eq!(inv.status, "ok");
+                assert_eq!(
+                    inv.grants, initial_grants,
+                    "ledger hint must preserve existing grant rows"
+                );
+            }
+            other => panic!("ledger hint must not clobber Ready load: {other:?}"),
+        }
+
+        let mut pending_hint = inventory(&t, "duringRetry");
+        pending_hint.status = "ledger".into();
+        pending_hint.grants = vec![];
+        rc.take_hint(ROUTE, pending_hint);
+        assert!(rc.unresolved.get_untracked().key.is_some());
+        assert!(rc.unresolved.get_untracked().blocks());
+
+        let mut settled_hint = inventory(&t, "afterRetry");
+        settled_hint.status = "ledger".into();
+        settled_hint.grants = vec![];
+        let expected_history = settled_hint.history.clone();
+        rc.take_hint(ROUTE, settled_hint);
+        assert!(
+            rc.state_of(ROUTE).needs_refresh(),
+            "settled claim in ledger hint must invalidate cached grants"
+        );
+        assert!(rc.unresolved.get_untracked().blocks());
+        assert_eq!(rc.history_of(ROUTE), expected_history);
+        match rc.load.get_untracked() {
+            Load::Ready(inv) => {
+                assert_eq!(inv.history, expected_history);
+                assert_eq!(inv.grants, initial_grants);
+            }
+            other => panic!("settled ledger hint must keep Ready view with history: {other:?}"),
+        }
+    });
+
+    Owner::new().with(|| {
+        let (rc, _) = start_on(&t, "claude", false);
+        let mut switched = inventory(&t, "recovered");
+        switched.status = "ledger".into();
+        switched.reason = "account-changed-usage-unavailable".into();
+        switched.grants = vec![];
+        switched.canonical_account_key = Some("f".repeat(64));
+        switched.binding_revision = Some("99".into());
+        if let Some(ev) = switched.evidence.as_mut() {
+            ev.canonical_account_key = "f".repeat(64);
+            ev.revision = "99".into();
+        }
+        rc.take_hint(ROUTE, switched);
+        assert!(rc.unresolved.get_untracked().blocks());
+        match rc.load.get_untracked() {
+            Load::Ready(inv) => {
+                assert_eq!(inv.status, "unavailable");
+                assert_eq!(inv.reason, "account-changed-usage-unavailable");
+                assert!(inv.grants.is_empty());
+            }
+            other => panic!("account change hint must drop stale grants: {other:?}"),
+        }
+    });
 }
