@@ -42,8 +42,7 @@ only live sources.
 
 These run against a built native binary and are not part of `run.mjs`:
 
-- `home-active-open.mjs`, `large-home.mjs`, `native-collection-worker.mjs`,
-  `deep3-fx4-analytics-profiles.ts`: native dashboard regressions and measurements on synthetic homes.
+- `large-home.mjs`: a native dashboard measurement on a synthetic home.
 - `agent/transport.py <aac-agent> <aac-http>`: the agent fixture transport (real private socket, Rust
   computer pool, no real SSH).
 - `views/home/*.json`: the Home view corpus that `crates/aac-views/tests/home_spec.rs` reads.
