@@ -49,14 +49,6 @@ fn confidence_words(c: &str) -> Option<&'static str> {
     }
 }
 
-fn sentence_case(text: &str) -> String {
-    let mut c = text.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
-    }
-}
-
 fn is_plain_leading_word(trimmed: &str) -> bool {
     if trimmed.ends_with(" is missing or not valid") {
         return false;
@@ -780,6 +772,8 @@ fn CardBody(
                     </div>
                 }.into_any(),
                 "objection" => view! {
+                    <div>
+                        <ReadOnlyOptions card=c.clone() show_evidence=true/>
                     <div class="q-actions">
                         <button class="btn" data-tone="warn" disabled=locked aria-pressed=move || chosen("object").to_string()
                             on:click=move |_| drafts.update(|d| drafts::toggle(d, &card.get_value(), "object"))>
@@ -788,6 +782,7 @@ fn CardBody(
                         <Show when=move || standing() == Standing::NeedsWords>
                             <span class="q-problem">"An objection needs a reason before it can be sent."</span>
                         </Show>
+                    </div>
                     </div>
                 }.into_any(),
                 _ => view! {
@@ -1312,6 +1307,34 @@ fn RecommendationWords(card: Card) -> impl IntoView {
 }
 
 #[component]
+fn ReadOnlyOptions(card: Card, #[prop(optional)] show_evidence: bool) -> impl IntoView {
+    card.options.into_iter().map(|option| view! {
+        <div class="q-answered-option">
+            <b>{option.label}</b>
+            <FactRows facts=owned_facts([("You get", option.gets.as_str()), ("It costs", option.costs.as_str())])/>
+            {show_evidence.then(|| view! {
+                <MediaList items=option.media/>
+                <Blocks blocks=option.sections option=option.key/>
+            })}
+        </div>
+    }).collect_view()
+}
+
+#[component]
+pub(crate) fn CardReadDetails(card: Card, summary: String) -> impl IntoView {
+    view! {
+        <details class="q-answered-context">
+            <summary>{summary}</summary>
+            <CardOrigin card=card.clone()/>
+            {nonblank(&card.now).map(|now| view! { <p class="cap q-sub">"What’s happening"</p>{paragraphs(now)} })}
+            <FactRows facts=decision_facts(&card)/>
+            <ReadOnlyOptions card=card.clone()/>
+            <RecommendationWords card=card/>
+        </details>
+    }
+}
+
+#[component]
 fn AnsweredView(answered: AnsweredCard) -> impl IntoView {
     let a = answered.answer;
     let c = answered.card;
@@ -1336,19 +1359,7 @@ fn AnsweredView(answered: AnsweredCard) -> impl IntoView {
             <div>{a.label(&labels)}{(a.via == "recommended").then_some(" (recommended)")}</div>
             {a.note.clone().filter(|n| !n.is_empty()).map(|n| view! { <blockquote>{n}</blockquote> })}
             <div class="q3">{format!("{} · {delivery}", fmt::clock(&a.answered_at))}</div>
-            <details class="q-answered-context">
-                <summary>"Card details"</summary>
-                <CardOrigin card=c.clone()/>
-                {nonblank(&c.now).map(|now| view! { <p class="cap q-sub">"What’s happening"</p>{paragraphs(now)} })}
-                <FactRows facts=decision_facts(&c)/>
-                {c.options.iter().map(|option| view! {
-                    <div class="q-answered-option">
-                        <b>{option.label.clone()}</b>
-                        <FactRows facts=owned_facts([("You get", option.gets.as_str()), ("It costs", option.costs.as_str())])/>
-                    </div>
-                }).collect_view()}
-                <RecommendationWords card=c.clone()/>
-            </details>
+            <CardReadDetails card=c summary="Card details".to_owned()/>
             <DeliveryWarnings delivery=a.delivery.clone()/>
         </li>
     }

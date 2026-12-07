@@ -107,7 +107,7 @@ pub fn group_heading(card: &Card, cards: &[Card], batches: &[Batch]) -> String {
                     .map(|x| x.to_uppercase().chain(c).collect())
                     .unwrap_or_default()
             })
-            .unwrap_or_else(|| "Not in a batch".to_string()),
+            .unwrap_or_default(),
     }
 }
 
@@ -170,12 +170,17 @@ pub fn QuestionIndex(
         let mut groups = std::collections::BTreeMap::<String, (String, usize)>::new();
         cards.with(|cards| {
             for c in cards {
-                if c.agent_words().is_empty() {
-                    continue;
-                }
-                let entry = groups
-                    .entry(c.writer.clone())
-                    .or_insert_with(|| (c.agent_words().to_owned(), 0));
+                let entry = groups.entry(c.writer.clone()).or_insert_with(|| {
+                    let agent = c.agent_words();
+                    (
+                        if agent.is_empty() {
+                            c.title.clone()
+                        } else {
+                            agent.to_owned()
+                        },
+                        0,
+                    )
+                });
                 entry.1 += 1;
             }
         });
@@ -242,7 +247,7 @@ pub fn QuestionIndex(
                     let detail = meta(&card);
                     let answered = ready(&card);
                     view! {
-                        {head.map(|h| view! { <li class="q-group" role="presentation">{h}</li> })}
+                        {head.filter(|h| !h.is_empty()).map(|h| view! { <li class="q-group" role="presentation">{h}</li> })}
                         <li><button class="q-item" class:sel=move || selected.get() == i
                             class:done=answered data-state=answered.then_some("ready")
                             data-label=card.short() on:click=move |_| on_select.run(i)>

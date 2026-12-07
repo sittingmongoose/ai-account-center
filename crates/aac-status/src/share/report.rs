@@ -881,7 +881,9 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
         }),
     );
     out.insert("title".to_string(), json!(text(doc.get("title"), "title", 300)?));
-    if let Some(about) = opt_text(doc.get("about"), "about", 140)? {
+    if let Ok(Some(about)) = opt_text(doc.get("about"), "about", 140)
+        && !about.trim().is_empty()
+    {
         out.insert("about".to_owned(), json!(about));
     }
     out.insert(
@@ -1054,6 +1056,25 @@ pub fn parse_report_file(kind: &str, bytes: &[u8], writer: &str, card_id: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_optional_work_line_is_kept_without_making_older_cards_unreadable() {
+        let mut doc = json!({
+            "id":"vm.lead--Q1", "writer":"vm.lead", "schema":"agent-reports/card@1", "seq":2,
+            "writtenAt":"2026-12-07T00:00:00.000Z", "askedAt":"2026-12-07T00:00:00.000Z",
+            "title":"Review the results", "kind":"action", "about":"Usage history labels"
+        });
+        let parse = |doc: &Json| {
+            card(doc.as_object().expect("card fixture"), "vm.lead", "vm.lead--Q1").expect("valid card")
+        };
+        assert_eq!(parse(&doc)["about"], "Usage history labels");
+        for about in [Json::Null, json!("  "), json!(123), json!("X".repeat(141))] {
+            doc["about"] = about;
+            let view = parse(&doc);
+            assert!(view.get("about").is_none());
+            assert_eq!(view["seq"], 2);
+        }
+    }
 
     fn quote_section(items: Vec<Json>) -> Json {
         json!({"type":"quote","title":"In their words","fold":false,"items":items})

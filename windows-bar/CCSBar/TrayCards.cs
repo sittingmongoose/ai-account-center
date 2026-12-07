@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 
 namespace CCSBar;
 
@@ -41,9 +40,7 @@ internal static class TrayCardView
         foreach (var field in fields)
         {
             if (string.IsNullOrWhiteSpace(field.Text)) continue;
-            var row = Ui.Text("", 12, "Ink2", wrap: true);
-            row.Inlines.Add(new Run(field.Label + ": ") { FontWeight = FontWeights.SemiBold });
-            row.Inlines.Add(new Run(field.Text));
+            var row = Ui.Text($"{field.Label}: {field.Text}", 12, "Ink2", wrap: true);
             row.Margin = new Thickness(0, 0, 0, 4);
             content.Children.Add(row);
         }

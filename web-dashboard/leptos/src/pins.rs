@@ -508,6 +508,14 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
         {
             for_you.push(view! { <p><b data-tone="warn">{title}</b></p> }.into_any());
         }
+        for_you.extend(p.cards.iter().enumerate().map(|(index, card)| {
+            let summary = if index == 0 {
+                "Card details".to_owned()
+            } else {
+                card.title.clone()
+            };
+            view! { <crate::cards::CardReadDetails card=card.clone() summary=summary/> }.into_any()
+        }));
         for_you_when = cards_since(p)
             .map(|t| format!("since {t}"))
             .or(for_you_when);

@@ -1,4 +1,5 @@
 use aac_views::decline::Decline;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
@@ -80,12 +81,23 @@ fn card_for_tray(card: &Value, time_zone: chrono_tz::Tz) -> Option<Value> {
     }))
 }
 
-fn tray_view(status: &Value, time_zone: chrono_tz::Tz) -> Option<Value> {
-    let open = status.get("cards")?.get("open")?.as_array()?;
-    Some(json!({
-        "cards": open.iter().filter(|card| card["kind"] != "sample")
-            .filter_map(|card| card_for_tray(card, time_zone)).collect::<Vec<_>>()
-    }))
+#[derive(Deserialize)]
+struct StatusCards {
+    cards: OpenCards,
+}
+
+#[derive(Deserialize)]
+struct OpenCards {
+    open: Vec<Value>,
+}
+
+impl StatusCards {
+    fn tray_view(&self, time_zone: chrono_tz::Tz) -> Value {
+        json!({
+            "cards": self.cards.open.iter().filter(|card| card["kind"] != "sample")
+                .filter_map(|card| card_for_tray(card, time_zone)).collect::<Vec<_>>()
+        })
+    }
 }
 
 pub(crate) async fn read(
@@ -104,9 +116,9 @@ pub(crate) async fn read(
     let crate::view_reply::EncodedView::Payload { bytes, .. } = view else {
         return Err(Decline::Internal);
     };
-    let status = serde_json::from_slice(&bytes).map_err(|_| Decline::Internal)?;
+    let status: StatusCards = serde_json::from_slice(&bytes).map_err(|_| Decline::Shape)?;
     let time_zone = time_zone.parse().map_err(|_| Decline::Locale)?;
-    tray_view(&status, time_zone).ok_or(Decline::Shape)
+    Ok(status.tray_view(time_zone))
 }
 
 #[cfg(test)]
@@ -132,7 +144,8 @@ mod tests {
                 }, {"id":"sample","title":"Not a question","kind":"sample"}]
             }
         });
-        let tray = tray_view(&status, chrono_tz::America::New_York).expect("tray cards");
+        let status: StatusCards = serde_json::from_value(status).expect("tray card input");
+        let tray = status.tray_view(chrono_tz::America::New_York);
         let cards = tray["cards"].as_array().expect("open cards");
         assert_eq!(cards.len(), 1);
         let card = &cards[0];
