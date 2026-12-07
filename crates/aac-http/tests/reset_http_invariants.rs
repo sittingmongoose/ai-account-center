@@ -4112,6 +4112,9 @@ def count_usage_reads():
     return sum(1 for line in lines if line and json.loads(line).get('kind') == 'usage_read' and json.loads(line).get('profile') == profile)
 
 if action == 'capture':
+    if acct.get('spent') and acct.get('captureExitAfterSpent') is not None:
+        record({{'kind': 'capture_down', 'profile': profile}})
+        sys.exit(int(acct['captureExitAfterSpent']))
     record({{'kind': 'capture', 'profile': profile}})
     print(json.dumps({{
         'account': acct['accountId'],
@@ -4123,7 +4126,11 @@ if action == 'capture':
 
 if action == 'read':
     record({{'kind': 'usage_read', 'phase': 'read', 'profile': profile}})
-    if acct.get('readMode') == 'rate-limited' or count_usage_reads() > acct['maxUsageReads']:
+    if (
+        acct.get('readMode') == 'rate-limited'
+        or (acct.get('spent') and acct.get('readModeAfterSpent') == 'rate-limited')
+        or count_usage_reads() > acct['maxUsageReads']
+    ):
         print(json.dumps({{'unavailable': True, 'reason': 'rate-limited'}}))
         sys.exit(0)
     spent = acct['spent']
@@ -5032,4 +5039,219 @@ async fn claude_reset_refused_prepare_that_rebinds_alias_broadcasts_ws_hint() {
         other => panic!("unexpected ws frame: {other:?}"),
     };
     assert_eq!(msg["type"], "reset-claims-changed");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_reset_get_after_unconfirmed_claim_with_capture_down_never_reuses_spent_grant() {
+    let harness = ClaudeFixtureHarness::start(
+        json!({
+            "profiles": {
+                "capturedown": {
+                    "accountId": "11111111-2222-3333-4444-555555555555",
+                    "orgId": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "captureExitAfterSpent": 255,
+                    "claimMode": "ok"
+                }
+            }
+        }),
+        &["capturedown"],
+    )
+    .await;
+    let srv = &harness.srv;
+    let url = format!("{}/api/accounts/claude:capturedown/reset-claims", srv.base);
+
+    let inv = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("initial inventory"),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    assert_eq!(inv["grants"][0]["resetsLeft"], 1, "{inv}");
+    assert_eq!(inv["grants"][0]["claimable"], true, "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("grantKey")
+        .to_owned();
+
+    let prep_resp = srv
+        .client
+        .post(format!("{url}/prepare"))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("prepare");
+    assert_eq!(prep_resp.status(), StatusCode::OK);
+    let prep = read_json(prep_resp).await;
+    let token = prep["confirmationToken"]
+        .as_str()
+        .expect("confirmationToken")
+        .to_owned();
+
+    let claim_resp = srv
+        .client
+        .post(&url)
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": token}))
+        .send()
+        .await
+        .expect("claim");
+    assert_eq!(claim_resp.status(), StatusCode::OK);
+    let claim = read_json(claim_resp).await;
+    assert_eq!(claim["outcome"], "claimed-unconfirmed", "{claim}");
+    assert_eq!(claim["pending"], true, "{claim}");
+    assert_eq!(claim["providerSuccess"], true, "{claim}");
+    let attempt_key = claim["attemptKey"].as_str().expect("attemptKey").to_owned();
+
+    let plain_get = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("plain GET after capture-down unconfirmed claim"),
+    )
+    .await;
+    assert_eq!(
+        plain_get["status"], "unavailable",
+        "plain GET after sent unconfirmed claim with capture down must not reuse spent pre-claim grant: {plain_get}"
+    );
+    assert_eq!(plain_get["grants"], json!([]), "{plain_get}");
+    assert_eq!(plain_get["pendingAttempt"], attempt_key, "{plain_get}");
+
+    let events_before_hint = harness.events("capturedown").len();
+    let hint_get = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_b)
+            .header("x-aac-reset-hint", "1")
+            .send()
+            .await
+            .expect("hint GET after capture-down unconfirmed claim"),
+    )
+    .await;
+    assert_eq!(
+        hint_get["status"], "ledger",
+        "hint GET after sent unconfirmed claim must answer ledger instead of spent pre-claim ok grants: {hint_get}"
+    );
+    assert_eq!(hint_get["grants"], json!([]), "{hint_get}");
+    assert_eq!(hint_get["pendingAttempt"], attempt_key, "{hint_get}");
+    assert_eq!(
+        harness.events("capturedown").len(),
+        events_before_hint,
+        "hint GET must add zero capture or provider calls"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_reset_get_after_unconfirmed_claim_with_rate_limited_verify_stays_unavailable() {
+    let harness = ClaudeFixtureHarness::start(
+        json!({
+            "profiles": {
+                "verifyrl": {
+                    "accountId": "22222222-3333-4444-5555-666666666666",
+                    "orgId": "77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "readModeAfterSpent": "rate-limited",
+                    "claimMode": "ok"
+                }
+            }
+        }),
+        &["verifyrl"],
+    )
+    .await;
+    let srv = &harness.srv;
+    let url = format!("{}/api/accounts/claude:verifyrl/reset-claims", srv.base);
+
+    let inv = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("initial inventory"),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("grantKey")
+        .to_owned();
+
+    let prep_resp = srv
+        .client
+        .post(format!("{url}/prepare"))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("prepare");
+    assert_eq!(prep_resp.status(), StatusCode::OK);
+    let prep = read_json(prep_resp).await;
+    let token = prep["confirmationToken"]
+        .as_str()
+        .expect("confirmationToken")
+        .to_owned();
+
+    let claim_resp = srv
+        .client
+        .post(&url)
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": token}))
+        .send()
+        .await
+        .expect("claim");
+    assert_eq!(claim_resp.status(), StatusCode::OK);
+    let claim = read_json(claim_resp).await;
+    assert_eq!(claim["outcome"], "claimed-unconfirmed", "{claim}");
+    assert_eq!(claim["pending"], true, "{claim}");
+    assert_eq!(claim["providerSuccess"], true, "{claim}");
+    let attempt_key = claim["attemptKey"].as_str().expect("attemptKey").to_owned();
+
+    let plain_get = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("plain GET after rate-limited verification"),
+    )
+    .await;
+    assert_eq!(plain_get["status"], "unavailable", "{plain_get}");
+    assert_eq!(plain_get["reason"], "rate-limited", "{plain_get}");
+    assert_eq!(plain_get["grants"], json!([]), "{plain_get}");
+    assert_eq!(plain_get["pendingAttempt"], attempt_key, "{plain_get}");
+
+    let events_before_hint = harness.events("verifyrl").len();
+    let hint_get = read_json(
+        srv.client
+            .get(&url)
+            .header(header::COOKIE, &srv.cookie_b)
+            .header("x-aac-reset-hint", "1")
+            .send()
+            .await
+            .expect("hint GET after rate-limited verification"),
+    )
+    .await;
+    assert_eq!(hint_get["status"], "ledger", "{hint_get}");
+    assert_eq!(hint_get["grants"], json!([]), "{hint_get}");
+    assert_eq!(hint_get["pendingAttempt"], attempt_key, "{hint_get}");
+    assert_eq!(
+        harness.events("verifyrl").len(),
+        events_before_hint,
+        "hint GET must add zero provider reads"
+    );
 }
