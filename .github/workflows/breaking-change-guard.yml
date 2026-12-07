@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: breaking-change-guard-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: breaking-change-guard-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -100,7 +100,12 @@ jobs:
 
           echo "base=${BASE}" >> "$GITHUB_OUTPUT"
 
-          if [[ -z "$(git ls-tree "${BASE}" -- docker/compose.yaml)" ]]; then
+          if ! BASE_TREE_ENTRY=$(git ls-tree "${BASE}" -- docker/compose.yaml); then
+            echo "[X] Failed to inspect docker/compose.yaml in base commit ${BASE}" >&2
+            exit 1
+          fi
+
+          if [[ -z "${BASE_TREE_ENTRY}" ]]; then
             echo "[i] docker/compose.yaml is new (not present on ${BASE}) — skipping contract check"
             echo "breaking=0" >> "$GITHUB_OUTPUT"
             exit 0
