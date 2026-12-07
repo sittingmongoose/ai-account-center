@@ -2084,8 +2084,10 @@ fn card(i: &Inputs, doc: &V, hash: &V, problem: V, notes: Vec<V>) -> Option<V> {
         },
         "answerable": problem.is_null() && !anchored && doc["kind"] != "sample"
     });
-    if let Some(about) = doc.get("about") {
-        view["about"] = about.clone();
+    for key in ["about", "streamLabel"] {
+        if let Some(words) = doc.get(key) {
+            view[key] = words.clone();
+        }
     }
     Some(view)
 }

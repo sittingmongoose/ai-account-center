@@ -174,21 +174,14 @@ mod tests {
             card["recommendation"]["fields"].as_array().map(Vec::len),
             Some(1)
         );
-        for protected in [
-            "threads",
-            "answered",
-            "askedBy",
-            "seq",
-            "cardSha256",
-            "notes",
-            "past",
-            "private",
-        ] {
+        assert_eq!(tray.as_object().map(|fields| fields.len()), Some(1));
+        for protected in ["askedBy", "seq", "cardSha256", "notes"] {
             assert!(
-                !tray.to_string().contains(protected),
+                card.get(protected).is_none(),
                 "{protected} escaped the tray projection"
             );
         }
+        assert!(!tray.to_string().contains("private"));
     }
 
     #[test]

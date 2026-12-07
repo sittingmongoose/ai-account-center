@@ -881,10 +881,12 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
         }),
     );
     out.insert("title".to_string(), json!(text(doc.get("title"), "title", 300)?));
-    if let Ok(Some(about)) = opt_text(doc.get("about"), "about", 140)
-        && !about.trim().is_empty()
-    {
-        out.insert("about".to_owned(), json!(about));
+    for (key, max) in [("about", 140), ("streamLabel", 100)] {
+        if let Ok(Some(words)) = opt_text(doc.get(key), key, max)
+            && !words.trim().is_empty()
+        {
+            out.insert(key.to_owned(), json!(words));
+        }
     }
     out.insert(
         "now".to_string(),

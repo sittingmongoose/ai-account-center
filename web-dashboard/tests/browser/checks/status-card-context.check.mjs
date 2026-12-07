@@ -59,10 +59,17 @@ export const tests = {
     await deck.getByText(about, { exact: true }).waitFor({ timeout: 8000 });
     const layout = await deck.evaluate((card) => {
       const body = card.innerText;
+      const right = card.getBoundingClientRect().right;
+      const left = card.getBoundingClientRect().left;
       const checks = [...card.querySelectorAll('.q-facts dd, .opt-gc dd')];
+      const fragments = checks.flatMap((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return Array.from(range.getClientRects());
+      });
       return {
         body,
-        fits: checks.every((el) => el.scrollWidth <= el.clientWidth + 1),
+        fits: fragments.length > 0 && fragments.every((rect) => rect.right <= right + 1 && rect.left >= left - 1),
         pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
       };
     });

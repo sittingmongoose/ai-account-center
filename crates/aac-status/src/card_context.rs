@@ -47,16 +47,18 @@ fn add_names(card: &mut Value, projects: &Value, machines: &Value) {
     let board = project.and_then(|id| named(projects, id));
     let project_name = board.and_then(|p| text(&p["label"])).or(project);
     let stream = text(&card["stream"]);
-    let stream_name = stream
-        .and_then(|id| named(&board?["streams"], id))
-        .and_then(|s| text(&s["label"]))
-        .or(stream);
+    let stream_name = stream.and_then(|id| {
+        text(&card["streamLabel"])
+            .or_else(|| named(&board?["streams"], id).and_then(|s| text(&s["label"])))
+            .or(Some(id))
+    });
     let computer = text(&card["writer"]).and_then(|writer| writer.split_once('.').map(|(computer, _)| computer));
     let computer_name = computer.and_then(|id| {
-        let id = if id == "vm" { "ubuntu" } else { id };
+        let configured = if id == "vm" { "ubuntu" } else { id };
         named(machines, id)
+            .or_else(|| named(machines, configured))
             .and_then(|machine| text(&machine["label"]))
-            .or_else(|| text(&COMPUTERS[id]["label"]))
+            .or_else(|| text(&COMPUTERS[configured]["label"]))
     });
     let names = [
         ("projectName", project_name.map(str::to_owned)),
@@ -135,6 +137,10 @@ mod tests {
         assert_eq!(card["streamName"], "F");
         assert_eq!(card["computerName"], "Windows");
         assert!(card.get("agentName").is_none());
+
+        card["streamLabel"] = json!("Human wording from the card");
+        add_names(&mut card, &Value::Null, &Value::Null);
+        assert_eq!(card["streamName"], "Human wording from the card");
 
         let mut empty = json!({"project": "  ", "stream": null, "askedBy": ""});
         let original = empty.clone();
