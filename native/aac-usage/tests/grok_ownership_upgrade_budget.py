@@ -47,21 +47,22 @@ def feedback(args, answer):
     return {**args, "fingerprints": {"grok": prints}}
 
 
-def timed(home, label, mode, binaries, requests, pairs, rss, tracer, compared, limit, warm_rss):
+def timed(home, label, mode, binaries, requests, pairs, rss, tracer, compared, limit, warm_rss, usage_opens):
     rows = log_stats(home, binaries, requests, mode, pairs, rss, tracer, [])
     after, baseline = rows["candidate"], rows[compared]
     speed = after["median_ms"] <= baseline["median_ms"] * limit
     memory = not warm_rss or after["peak_kib"] <= rows["r78"]["peak_kib"] + 4096
     print(json.dumps({"case": label, "mode": mode, "pairs": pairs, "speed": speed,
                       "memory": memory, "comparison": compared, "results": rows}), flush=True)
-    if mode == "post-upgrade-warm":
-        assert after["opens"]["usage"] == 1, "only the unreadable usage file should reopen after migration"
+    if usage_opens is not None:
+        assert after["opens"]["usage"] == usage_opens, "a settled usage file reopened outside the unverified units"
     return speed and memory
 
 
 def check_size(workspace, count, binaries, start, pairs, rss, tracer):
     home = workspace / f"edge-{count}"
-    active, appended = create_grok(home, count, 20, start)
+    orphans = 20
+    active, appended = create_grok(home, count, orphans, start)
     sessions = active.parent.parent
     label = f"grok edge {count} 20 messages=0 cwd=1"
     args = request(["grok"], start, False, True)
@@ -71,8 +72,8 @@ def check_size(workspace, count, binaries, start, pairs, rss, tracer):
     assert all("grokTurns" not in value for value in cached["r79"]["fingerprints"]["grok"].values())
     failed = []
 
-    def measure(mode, requests, compared="r78", limit=1.25, warm_rss=True, runs=binaries):
-        if not timed(home, label, mode, runs, requests, pairs, rss, tracer, compared, limit, warm_rss):
+    def measure(mode, requests, compared="r78", limit=1.25, warm_rss=True, runs=binaries, usage_opens=None):
+        if not timed(home, label, mode, runs, requests, pairs, rss, tracer, compared, limit, warm_rss, usage_opens):
             failed.append(f"{label} {mode}")
 
     denied = sessions / f"session-{count - 21:05d}"
@@ -86,7 +87,7 @@ def check_size(workspace, count, binaries, start, pairs, rss, tracer):
     unreadable = sessions / "session-00101" / "usage.json"
     with changed_usage(unreadable, b"{"):
         measure("unreadable-cold", bare, limit=1.0, warm_rss=False)
-        measure("unreadable-warm", cached)
+        measure("unreadable-warm", cached, usage_opens=1)
         with changed_usage(active, appended):
             older = cached["r79"]
             older_requests = dict.fromkeys(binaries, older)
@@ -105,7 +106,22 @@ def check_size(workspace, count, binaries, start, pairs, rss, tracer):
             quiet = json.loads(call(binaries["candidate"], home, following["candidate"])[0])
             assert quiet["kinds"]["grok"].get("partial"), "the unreadable file is still on disk"
             assert not quiet["rows"] and not quiet["srows"], "migrated usage was sent twice"
-            measure("post-upgrade-warm", following)
+            measure("post-upgrade-warm", following, usage_opens=orphans + 1)
+    settle_fixture()
+    repaired = following["candidate"]
+    for _ in range(6):
+        answer = json.loads(call(binaries["candidate"], home, repaired)[0])
+        repaired = feedback(repaired, answer)
+        if not answer["kinds"]["grok"].get("partial"):
+            break
+    else:
+        raise AssertionError("legacy upgrade did not settle within six repaired passes")
+    raw, _, traced = call(binaries["candidate"], home, repaired, tracer=tracer)
+    quiet = json.loads(raw)
+    assert not quiet["rows"] and not quiet["srows"], "settled upgrade sent usage again"
+    assert not quiet["kinds"]["grok"].get("partial"), "settled upgrade stayed incomplete"
+    opened = [line for line in traced.decode().splitlines() if line.startswith("opens ")]
+    assert len(opened) == 1 and int(opened[0].split()[2]) == 0, "settled upgrade reopened usage files"
     return failed
 
 
@@ -120,7 +136,11 @@ def deadline_probe(workspace, binaries, start):
         (folder / "usage.json").write_bytes(json_bytes({"sessionId": folder.name, "turns": turns}))
     settle_fixture()
     args = {**request(["grok"], start, False, False), "deadlineMs": 1_000, "fingerprints": {"grok": {}}}
-    for name in ("before", "r78", "candidate"):
+    for name, settled in (("before", True), ("r78", True), ("candidate", True), ("candidate", False)):
+        if not settled:
+            mtime = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=2)).timestamp()
+            for folder in sessions.iterdir():
+                os.utime(folder / "usage.json", (mtime, mtime))
         binary = binaries[name]
         readings = []
         current = args
@@ -132,13 +152,15 @@ def deadline_probe(workspace, binaries, start):
             current = feedback(current, answer)
             count_saved = len(current["fingerprints"]["grok"])
             readings.append({"pass": index + 1, "ms": round(elapsed, 2), "saved": count_saved,
-                             "rows": len(answer["rows"]), "partial": bool(state.get("partial"))})
+                             "rows": len(answer["rows"]), "partial": bool(state.get("partial")),
+                             "read_failures": state.get("readFailures", 0)})
             if count_saved == count and not state.get("partial"):
                 break
-        print("deadline " + json.dumps({"reader": name, "readings": readings}), flush=True)
+        print("deadline " + json.dumps({"reader": name, "settled": settled, "readings": readings}), flush=True)
         if name == "candidate":
             assert readings[0]["saved"] > 0, "a deadline cut must commit verified prefix files"
             assert readings[-1]["saved"] == count and not readings[-1]["partial"], "the deadline home did not converge in 20 scans"
+            assert not any(row["read_failures"] for row in readings), "a budget cut reported a false read failure"
 
 
 def main():
