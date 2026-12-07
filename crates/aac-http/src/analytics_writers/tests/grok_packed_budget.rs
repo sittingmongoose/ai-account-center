@@ -52,10 +52,11 @@ fn write_fixture(home: &Path, at: i64, dense: bool) -> Vec<u8> {
         reply,
         r#"{{"version":2,"reader":{{"name":"aac-usage-scan"}},"kinds":{{"grok":{kind}}},"rows":["#
     )
-    .unwrap();
+    .expect("write packed reply header");
     let hours: Vec<_> = (1..=if dense { 66 } else { 150 })
         .map(|index| {
-            aac_num::ecma::to_iso_string(at.div_euclid(HOUR) * HOUR - index * HOUR).unwrap()[..16]
+            aac_num::ecma::to_iso_string(at.div_euclid(HOUR) * HOUR - index * HOUR)
+                .expect("format hourly fixture timestamp")[..16]
                 .replace('T', " ")
         })
         .collect();
@@ -68,47 +69,55 @@ fn write_fixture(home: &Path, at: i64, dense: bool) -> Vec<u8> {
         let comma = if index == 0 { "" } else { "," };
         let session = index / hours.len();
         let hour = &hours[index % hours.len()];
-        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","m":"{model}","h":"{hour}","s":"{session:016x}","i":1{row_tags}}}"#).unwrap();
+        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","m":"{model}","h":"{hour}","s":"{session:016x}","i":1{row_tags}}}"#).expect("write hourly fixture row");
     }
     let time = at - HOUR;
-    write!(reply, r#"],"srows":["#).unwrap();
+    write!(reply, r#"],"srows":["#).expect("open fixture session rows");
     if dense {
         for index in 0..DENSE_ROWS {
             let comma = if index == 0 { "" } else { "," };
             let session = index / 25;
             let model = index % 25;
-            write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","m":"grok-{model}","s":"{session:016x}","a":{time},"z":{time},"i":1}}"#).unwrap();
+            write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","m":"grok-{model}","s":"{session:016x}","a":{time},"z":{time},"i":1}}"#).expect("write fixture session row");
         }
     }
-    write!(reply, r#"],"messages":["#).unwrap();
+    write!(reply, r#"],"messages":["#).expect("open fixture messages");
     let message_provider = if dense { "" } else { r#", "p":"grok""# };
     for index in 0..if dense { DENSE_MESSAGES } else { MESSAGES } {
         let comma = if index == 0 { "" } else { "," };
         let session = index % 600;
-        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","key":"{index:016x}","at":{time},"s":"{session:016x}","m":"{model}","i":1{message_provider}}}"#).unwrap();
+        write!(reply, r#"{comma}{{"k":"grok","f":"{file_key}","key":"{index:016x}","at":{time},"s":"{session:016x}","m":"{model}","i":1{message_provider}}}"#).expect("write fixture message");
     }
-    write!(reply, "]}}").unwrap();
-    let mut raw_size = reply.stream_position().unwrap();
+    write!(reply, "]}}").expect("close fixture reply");
+    let mut raw_size = reply.stream_position().expect("count fixture reply bytes");
     assert!(
         (48 << 20..=ATOMIC_RAW_BYTES).contains(&raw_size),
         "raw fixture has {raw_size} bytes"
     );
     if dense {
         let mut padding = std::io::repeat(b' ').take(ATOMIC_RAW_BYTES - raw_size);
-        raw_size += std::io::copy(&mut padding, &mut reply).unwrap();
+        raw_size += std::io::copy(&mut padding, &mut reply)
+            .expect("pad the reply to the packed size limit");
         assert_eq!(raw_size, ATOMIC_RAW_BYTES);
     }
     drop(reply);
-    let mut compressor = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
-    compressor.set_pledged_src_size(Some(raw_size)).unwrap();
-    std::io::copy(&mut File::open(&path).unwrap(), &mut compressor).unwrap();
-    let zipped = compressor.finish().unwrap();
+    let mut compressor =
+        zstd::stream::write::Encoder::new(Vec::new(), 1).expect("open fixture zstd writer");
+    compressor
+        .set_pledged_src_size(Some(raw_size))
+        .expect("declare the packed reply size");
+    std::io::copy(
+        &mut File::open(&path).expect("open the raw reply fixture"),
+        &mut compressor,
+    )
+    .expect("stream the raw reply into zstd");
+    let zipped = compressor.finish().expect("finish the packed frame");
     let packed = serde_json::to_vec(&json!({
         "version": 2, "reader": {"name": "aac-usage-scan"}, "truncated": true,
         "kinds": {"grok": {"state":"pending", "fingerprints": {}}},
         "rows": [], "srows": [], "grokAtomic": STANDARD_NO_PAD.encode(zipped),
     }))
-    .unwrap();
+    .expect("encode the packed reply wrapper");
     assert!(
         packed.len() <= AGENT_REPLY_CAP,
         "packed fixture is over the wire budget"
@@ -121,7 +130,8 @@ fn write_fixture(home: &Path, at: i64, dense: bool) -> Vec<u8> {
 }
 
 fn dense_seed(at: i64) -> Vec<u8> {
-    let hour = aac_num::ecma::to_iso_string(at.div_euclid(HOUR) * HOUR - HOUR).unwrap()[..16]
+    let hour = aac_num::ecma::to_iso_string(at.div_euclid(HOUR) * HOUR - HOUR)
+        .expect("format the dense seed hour")[..16]
         .replace('T', " ");
     let key = "b".repeat(64);
     serde_json::to_vec(&json!({
@@ -132,7 +142,7 @@ fn dense_seed(at: i64) -> Vec<u8> {
         }}}},
         "rows": [{"k":"grok","f":key,"h":hour,"m":"grok","i":100}]
     }))
-    .unwrap()
+    .expect("encode the dense seed reply")
 }
 
 fn ingest(
@@ -183,27 +193,40 @@ fn packed_reply_check() {
             }
             Some(path) => {
                 let path = std::path::PathBuf::from(path);
-                let read = |name| fs::read_to_string(path.join(name)).unwrap();
-                let at: i64 = read("at-ms").trim().parse().unwrap();
-                let expected: u64 = read("expected").trim().parse().unwrap();
-                let seed = fs::read(path.join("seed.json")).unwrap();
+                let read =
+                    |name| fs::read_to_string(path.join(name)).expect("read real fixture metadata");
+                let at: i64 = read("at-ms")
+                    .trim()
+                    .parse()
+                    .expect("parse the real fixture clock");
+                let expected: u64 = read("expected")
+                    .trim()
+                    .parse()
+                    .expect("parse the expected fixture token count");
+                let seed = fs::read(path.join("seed.json")).expect("read verified seed reply");
                 assert_eq!(
                     grok_input(&ingest(&engine, home.path(), at - 60_000, seed)),
                     100
                 );
-                let bytes = fs::read(path.join("packed.json")).unwrap();
+                let bytes =
+                    fs::read(path.join("packed.json")).expect("read the packed scanner reply");
                 assert!(bytes.len() <= AGENT_REPLY_CAP);
-                let outer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let outer: serde_json::Value = serde_json::from_slice(&bytes)
+                    .expect("decode the packed scanner reply wrapper");
                 assert!(
                     outer["grokAtomic"].is_string(),
                     "the production scanner used an atomic unit"
                 );
                 let compressed = STANDARD_NO_PAD
-                    .decode(outer["grokAtomic"].as_str().unwrap())
-                    .unwrap();
+                    .decode(
+                        outer["grokAtomic"]
+                            .as_str()
+                            .expect("encoded atomic Grok frame"),
+                    )
+                    .expect("decode the compressed frame");
                 let raw = zstd::zstd_safe::get_frame_content_size(&compressed)
-                    .unwrap()
-                    .unwrap();
+                    .expect("valid frame content size")
+                    .expect("frame declares its uncompressed size");
                 println!("real packed Grok reply: raw={raw} wire={}", bytes.len());
                 let expected_messages = match fs::read_to_string(path.join("messages")) {
                     Ok(count) => Some(count.trim().parse().expect("fixture message count")),
@@ -264,7 +287,10 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
         "{}::packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory",
         module_path!()
     );
-    let test = test.split_once("::").unwrap().1;
+    let test = test
+        .split_once("::")
+        .expect("test module includes the crate name")
+        .1;
     guard.0 = Some(
         Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", test, "--nocapture"])
@@ -274,7 +300,10 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
     );
     let started = Instant::now();
     loop {
-        let child = guard.0.as_mut().unwrap();
+        let child = guard
+            .0
+            .as_mut()
+            .expect("guard keeps the running fixture child");
         if let Some(status) = child.try_wait().expect("poll isolated dashboard test") {
             guard.0.take();
             assert!(

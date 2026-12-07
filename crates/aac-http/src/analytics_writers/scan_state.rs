@@ -2952,11 +2952,14 @@ mod tests {
             },
         ];
         let ordered = OrderedMessages::merge(&[], &entries);
-        let full = serde_json::to_vec(&ordered).unwrap();
-        let compact = serde_json::to_vec(&CompactMessages { ordered: &ordered }).unwrap();
+        let full = serde_json::to_vec(&ordered).expect("encode the existing outbox format");
+        let compact = serde_json::to_vec(&CompactMessages { ordered: &ordered })
+            .expect("encode the compact Grok outbox");
         assert!(compact.len() < full.len());
-        let restored: Vec<StagedMessage> = serde_json::from_slice(&compact).unwrap();
-        let pending: Vec<Message> = serde_json::from_slice(&compact).unwrap();
+        let restored: Vec<StagedMessage> =
+            serde_json::from_slice(&compact).expect("restore all staged fields");
+        let pending: Vec<Message> =
+            serde_json::from_slice(&compact).expect("read the messages without mirror tags");
         assert_eq!(restored.len(), entries.len());
         assert_eq!(pending.len(), entries.len());
         for ((restored, pending), original) in restored.iter().zip(pending).zip(entries) {
@@ -2968,28 +2971,36 @@ mod tests {
 
     #[test]
     fn a_complete_grok_acknowledgment_only_clears_the_observed_outbox() {
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().expect("outbox receipt fixture home");
         let store = fixture_store(home.path());
         let key = messages_key("ubuntu", "grok");
         let previous = b"[]";
         let replacement = br#"[{"key":"1111111111111111"}]"#;
-        analytics_cache::put(&store, &key, previous).unwrap();
+        analytics_cache::put(&store, &key, previous).expect("seed the original outbox");
         let stale = MessageReceipt {
             len: 1,
             digest: digest(previous),
         };
-        analytics_cache::put(&store, &key, replacement).unwrap();
-        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(stale)).unwrap();
+        analytics_cache::put(&store, &key, replacement).expect("save a replacement outbox");
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(stale))
+            .expect("apply a stale acknowledgment without clearing the replacement");
         assert_eq!(
-            analytics_cache::get(&store, &key).unwrap().as_deref(),
+            analytics_cache::get(&store, &key)
+                .expect("read the replacement outbox")
+                .as_deref(),
             Some(replacement.as_slice())
         );
         let live = MessageReceipt {
             len: 1,
             digest: digest(replacement),
         };
-        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(live)).unwrap();
-        assert!(analytics_cache::get(&store, &key).unwrap().is_none());
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(live))
+            .expect("acknowledge the observed outbox");
+        assert!(
+            analytics_cache::get(&store, &key)
+                .expect("read after clearing the outbox")
+                .is_none()
+        );
     }
 
     #[test]
@@ -3015,10 +3026,13 @@ mod tests {
         let ordered = OrderedMessages::merge(&pending, &incoming);
         let expected =
             serde_json::to_vec(&[message(later, 30, None), message(noon, 9, Some("mirror"))])
-                .unwrap();
-        assert_eq!(serde_json::to_vec(&ordered).unwrap(), expected);
+                .expect("encode the expected ordered messages");
         assert_eq!(
-            measure_json(&ordered, true).unwrap(),
+            serde_json::to_vec(&ordered).expect("encode the merged message order"),
+            expected
+        );
+        assert_eq!(
+            measure_json(&ordered, true).expect("measure the encoded messages"),
             (expected.len(), Some(digest(&expected)))
         );
     }

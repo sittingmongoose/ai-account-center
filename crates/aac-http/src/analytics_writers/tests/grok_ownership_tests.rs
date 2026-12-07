@@ -131,8 +131,9 @@ fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
             .expect("verified Grok fingerprint");
         let reply =
             |count: usize, system_time: i64, tokens: u64| {
-                let hour =
-                    aac_num::ecma::to_iso_string(anchor - HOUR).unwrap()[..16].replace('T', " ");
+                let hour = aac_num::ecma::to_iso_string(anchor - HOUR)
+                    .expect("format the fixture hour")[..16]
+                    .replace('T', " ");
                 let hourly = |i| {
                     json!({"k":"grok", "f":key, "m":format!("grok-fixture-{i:04}"),
                        "h":hour, "i":tokens, "n":1})
@@ -155,19 +156,20 @@ fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
                 groups["kinds"] = json!({"grok":{"state":"ok", "verifiedGrokOwnership":true,
                 "fingerprints":{key.clone():{"size":system_time,"mtimeMs":system_time,
                     "head":"changed","tail":"changed","newestUsageMs":anchor-HOUR}}}});
-                let inner = serde_json::to_vec(&groups).unwrap();
-                let packed = STANDARD_NO_PAD.encode(zstd::bulk::compress(&inner, 1).unwrap());
+                let inner = serde_json::to_vec(&groups).expect("encode the Grok rows and cursors");
+                let packed = STANDARD_NO_PAD
+                    .encode(zstd::bulk::compress(&inner, 1).expect("compress the Grok reply"));
                 let bytes = serde_json::to_vec(&json!({
                     "version":2,"truncated":true,"kinds":{"grok":{"state":"pending"}},
                     "rows":[],"srows":[],"grokAtomic":packed
                 }))
-                .unwrap();
+                .expect("encode the packed Grok envelope");
                 land_calls(
                     &store,
                     home.path(),
                     "ubuntu",
                     (system_time, system_time - 31 * 24 * HOUR),
-                    Checkpoint::load(&store, "ubuntu").unwrap(),
+                    Checkpoint::load(&store, "ubuntu").expect("load the verified Grok checkpoint"),
                     vec![(
                         vec!["grok".into()],
                         Call::Answered {
@@ -1553,7 +1555,7 @@ fn legacy_grok_prints_matching(home: &Path, keep: impl Fn(&str) -> bool) -> usiz
 
 #[test]
 fn a_deleted_legacy_donor_and_its_orphan_transfer_before_unrelated_usage_pages() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().expect("legacy transfer fixture home");
     let at = now();
     for file in 0..4 {
         grok_session(
@@ -1582,7 +1584,7 @@ fn a_deleted_legacy_donor_and_its_orphan_transfer_before_unrelated_usage_pages()
     let previous = 4_910;
     read(home.path(), at, None, false).assert_exact(previous);
     assert_eq!(legacy_grok_prints(home.path()), 6);
-    fs::remove_dir_all(donor).unwrap();
+    fs::remove_dir_all(donor).expect("delete the legacy donor directory");
     fork(
         home.path(),
         "fresh-orphan",
