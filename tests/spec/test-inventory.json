@@ -3691,13 +3691,6 @@
       ]
     },
     {
-      "file": "tests/unit/spec/python3-resolver.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "tests/unit/store/store-native-routes.test.ts",
       "kind": "internal",
       "evidence": [],
