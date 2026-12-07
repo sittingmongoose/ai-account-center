@@ -4674,12 +4674,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/no-wasm-import.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/overlay-rail.test.mjs",
       "kind": "internal",
       "evidence": [],
