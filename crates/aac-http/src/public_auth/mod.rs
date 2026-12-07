@@ -2105,8 +2105,9 @@ mod tests {
         assert!(
             ["/etc/machine-id", "/var/lib/dbus/machine-id"]
                 .iter()
-                .any(|path| std::path::Path::new(path).is_file()),
-            "missing machine identity file: /etc/machine-id or /var/lib/dbus/machine-id"
+                .any(|path| std::path::Path::new(path).is_file())
+                && aac_files::process::machine_id().is_some(),
+            "a valid machine identity is required in /etc/machine-id or /var/lib/dbus/machine-id"
         );
 
         const ISOLATED: &str = "AAC_TEST_ISOLATED_SESSION_OWNER";
