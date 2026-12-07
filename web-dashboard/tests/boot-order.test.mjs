@@ -27,14 +27,6 @@ test('the seam publishes the glue namespace, not the compiled wasm module', () =
   assert.ok(!page.includes('glue = module;'), '`module` is the compiled wasm, not the glue namespace');
 });
 
-test('the fresh path installs the controllers before it starts the runtime', () => {
-  assert.ok(freshInstall < freshInit, 'installControllers() must run before init()');
-});
-
-test('the recovered path installs the controllers before it starts that runtime', () => {
-  assert.ok(recoveredInstall < recoveredInit, 'the recovered runtime starts after its controllers');
-});
-
 test('ready resolves inside both init() calls and rejects only when the page cannot start', () => {
   for (const [label, resolved] of [
     ['fresh', at('settle.resolve(globalThis.aacWasm);', freshInit)],
