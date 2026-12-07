@@ -740,6 +740,7 @@ describe('push ci workflow policy', () => {
   test('a test that times out has its run and every nested helper killed by the cleanup hooks', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-timed-out-suite-'));
     const nestedPidFile = path.join(dir, 'nested.pid');
+    const groupPidFile = path.join(dir, 'group.pid');
     const helperModule = path.join(import.meta.dir, 'bounded-subprocess.ts');
     let nestedPid = 0;
     try {
@@ -750,8 +751,8 @@ describe('push ci workflow policy', () => {
           `import { installProcessGroupCleanup, runChecked } from ${JSON.stringify(helperModule)};`,
           'installProcessGroupCleanup();',
           "test('hangs past its own timeout', async () => {",
-          "  await runChecked('bash', ['-c', 'sh -c \\'echo $$ > \"$NESTED_PID_FILE\"; exec sleep 30\\'; echo after'], {",
-          "    env: { PATH: process.env.PATH ?? '', NESTED_PID_FILE: process.env.NESTED_PID_FILE ?? '' },",
+          "  await runChecked('bash', ['-c', 'echo $$ > \"$GROUP_PID_FILE\"; sh -c \\'echo $$ > \"$NESTED_PID_FILE\"; exec sleep 30\\'; echo after'], {",
+          "    env: { PATH: process.env.PATH ?? '', NESTED_PID_FILE: process.env.NESTED_PID_FILE ?? '', GROUP_PID_FILE: process.env.GROUP_PID_FILE ?? '' },",
           '    timeoutMs: 60_000,',
           "    label: 'timed-out-probe',",
           '  });',
@@ -761,7 +762,7 @@ describe('push ci workflow policy', () => {
       );
       const child = await runChecked(process.execPath, ['test', './times-out.test.ts'], {
         cwd: dir,
-        env: { PATH: process.env.PATH ?? '', NESTED_PID_FILE: nestedPidFile },
+        env: { PATH: process.env.PATH ?? '', NESTED_PID_FILE: nestedPidFile, GROUP_PID_FILE: groupPidFile },
         allowFailure: true,
         label: 'timed-out-suite',
       });
@@ -787,9 +788,18 @@ describe('push ci workflow policy', () => {
       }
       expect(nestedAlive, `nested sleeper pid ${nestedPid} must be gone after the timed-out suite`).toBe(false);
     } finally {
-      if (nestedPid > 0) {
+      const recordedPid = (file: string) =>
+        fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8').trim()) || 0 : 0;
+      const groupPid = recordedPid(groupPidFile);
+      const sleeperPid = nestedPid || recordedPid(nestedPidFile);
+      if (groupPid > 0) {
         try {
-          process.kill(nestedPid, 'SIGKILL');
+          process.kill(-groupPid, 'SIGKILL');
+        } catch {}
+      }
+      if (sleeperPid > 0) {
+        try {
+          process.kill(sleeperPid, 'SIGKILL');
         } catch {}
       }
       fs.rmSync(dir, { recursive: true, force: true });
