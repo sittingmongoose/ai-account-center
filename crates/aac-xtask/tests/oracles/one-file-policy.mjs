@@ -62,6 +62,14 @@ export const ALLOWLIST = [
       "reached through the walker's admission. Follow-up l2-usage-readers.",
   },
   {
+    path: 'native/aac-usage/src/read/grok.rs',
+    reason:
+      "Scanner reader of Grok Build's own session files (another tool's data), reached " +
+      "through the walker's admission; its Windows file_revision opens with " +
+      'FILE_READ_ATTRIBUTES and FILE_FLAG_OPEN_NO_RECALL so offline files are never recalled. ' +
+      'Follow-up l2-usage-readers.',
+  },
+  {
     path: 'native/aac-usage/src/scan_index.rs',
     reason:
       "The scanner's persistent discovery index (CCS_HOME/analytics-scan-index-v1): directory " +
