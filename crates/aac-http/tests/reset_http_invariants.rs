@@ -4066,3 +4066,555 @@ for line in sys.stdin:
     assert_eq!(off_claim["pending"], true, "{off_claim}");
     assert!(!sw_off_consume.exists());
 }
+
+#[cfg(target_os = "linux")]
+fn build_claude_fake_ssh(
+    log_path: &Path,
+    state_path: &Path,
+    win_sha: &str,
+    binding: &str,
+    source_binding: &str,
+) -> String {
+    format!(
+        r#"#!/usr/bin/python3
+import base64, json, sys, time
+argv = sys.argv[1:]
+if '-G' in argv:
+    sys.exit(0)
+sep = argv.index('--')
+alias = argv[sep + 1]
+remote_cmd = argv[sep + 2]
+raw = sys.stdin.buffer.read().decode('utf-8')
+payload = json.loads(raw)
+req = payload['request']
+assert alias == 'fixture-win', alias
+encoded = remote_cmd.split('-EncodedCommand ', 1)[1]
+decoded = base64.b64decode(encoded).decode('utf-16-le')
+assert {sha:?} in decoded, decoded
+state_file = {state:?}
+log_file = {log:?}
+state = json.load(open(state_file, encoding='utf-8'))
+action = req['action']
+profile = req['profile']
+acct = state['profiles'][profile]
+now_ms = int(time.time() * 1000)
+
+def record(entry):
+    with open(log_file, 'a', encoding='utf-8') as f:
+        f.write(json.dumps(entry) + '\n')
+
+def count_usage_reads():
+    try:
+        lines = open(log_file, encoding='utf-8').read().splitlines()
+    except FileNotFoundError:
+        return 0
+    return sum(1 for line in lines if line and json.loads(line).get('kind') == 'usage_read' and json.loads(line).get('profile') == profile)
+
+if action == 'capture':
+    record({{'kind': 'capture', 'profile': profile}})
+    print(json.dumps({{
+        'account': acct['accountId'],
+        'organization': acct['orgId'],
+        'savedLoginBinding': {binding:?},
+        'observedAtMs': now_ms,
+    }}))
+    sys.exit(0)
+
+if action == 'read':
+    record({{'kind': 'usage_read', 'phase': 'read', 'profile': profile}})
+    if acct.get('readMode') == 'rate-limited' or count_usage_reads() > acct['maxUsageReads']:
+        print(json.dumps({{'unavailable': True, 'reason': 'rate-limited'}}))
+        sys.exit(0)
+    spent = acct['spent']
+    print(json.dumps({{
+        'identity': {{
+            'provider': 'claude',
+            'account': acct['accountId'],
+            'organization': acct['orgId'],
+            'profile': profile,
+            'host': req['host'],
+        }},
+        'observedAtMs': now_ms,
+        'savedLoginBinding': {binding:?},
+        'raw': {{
+            'eligible': True,
+            'grants': [{{
+                'id': 'grant-burst-1',
+                'resets_left': 0 if spent else 1,
+                'resets_total': 1,
+                'paused': False,
+                'usable_now': not spent,
+                'clears': ['five_hour', 'seven_day'],
+            }}]
+        }},
+        'expiries': [None],
+        'windows': {{
+            'five_hour': 0 if spent else 17,
+            'seven_day': 0 if spent else 100,
+        }},
+        'sourceBinding': {source_binding:?},
+        'accountLabel': 'Claude: fixture@example.invalid (Pro)',
+    }}))
+    sys.exit(0)
+
+if action == 'claim':
+    record({{'kind': 'usage_read', 'phase': 'claim_pre_post', 'profile': profile}})
+    mode = acct.get('claimMode', 'ok')
+    if mode == 'not-sent-rate-limited' or count_usage_reads() > acct['maxUsageReads']:
+        print(json.dumps({{'outcome': 'not-sent', 'reason': 'rate-limited'}}))
+        sys.exit(0)
+    if mode == 'not-sent-identity-changed':
+        print(json.dumps({{'outcome': 'not-sent', 'reason': 'identity-changed'}}))
+        sys.exit(0)
+    write = req['write']
+    assert write['sourceBinding'] == {source_binding:?}, write
+    assert write['identity']['account'] == acct['accountId'], write
+    assert write['identity']['organization'] == acct['orgId'], write
+    assert write['body']['grant_id'] == 'grant-burst-1', write
+    record({{'kind': 'reset_post', 'profile': profile}})
+    acct['spent'] = True
+    json.dump(state, open(state_file, 'w', encoding='utf-8'))
+    print(json.dumps({{'outcome': 'reset'}}))
+    sys.exit(0)
+
+sys.exit(2)
+"#,
+        sha = win_sha,
+        state = state_path.to_string_lossy(),
+        log = log_path.to_string_lossy(),
+        binding = binding,
+        source_binding = source_binding,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_reset_flow_stays_within_two_usage_reads_before_claim_post() {
+    let work = tempfile::tempdir().expect("tempdir");
+    let work_root = fs::canonicalize(work.path()).expect("canonical tempdir");
+    let pkg = work_root.join("pkg");
+    let ssh_dir = work_root.join("ssh");
+    fs::create_dir_all(pkg.join("config")).expect("pkg config dir");
+    fs::create_dir_all(&ssh_dir).expect("ssh dir");
+    let known_hosts = ssh_dir.join("known_hosts");
+    fs::write(&known_hosts, "").expect("known_hosts");
+    let win_sha = "e".repeat(64);
+    fs::write(
+        pkg.join("config/agent-artifacts.json"),
+        json!({"artifacts": [{
+            "target": "x86_64-pc-windows-msvc",
+            "version": "0.1.0",
+            "sha256": win_sha,
+            "file": "dist/agent/x86_64-pc-windows-msvc/aac-agent.exe"
+        }]})
+        .to_string(),
+    )
+    .expect("agent artifacts");
+
+    let ssh_log = work_root.join("claude-calls.jsonl");
+    let state_file = work_root.join("claude-state.json");
+    let binding = "a".repeat(64);
+    let source_binding = "b".repeat(64);
+    fs::write(
+        &state_file,
+        json!({
+            "profiles": {
+                "burst": {
+                    "accountId": "11111111-1111-1111-1111-111111111111",
+                    "orgId": "22222222-2222-2222-2222-222222222222",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "claimMode": "ok"
+                },
+                "preflight": {
+                    "accountId": "33333333-3333-3333-3333-333333333333",
+                    "orgId": "44444444-4444-4444-4444-444444444444",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "claimMode": "not-sent-identity-changed"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("state file");
+
+    let fake_ssh =
+        build_claude_fake_ssh(&ssh_log, &state_file, &win_sha, &binding, &source_binding);
+    let pkg_str = pkg.to_string_lossy().into_owned();
+    let kh_str = known_hosts.to_string_lossy().into_owned();
+    let srv = ResetServer::start_with_env(
+        None,
+        &[
+            ("AAC_DASHBOARD_COMPUTER", "none"),
+            ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
+            ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
+        ],
+        |ccs| {
+            let bin_dir = ccs
+                .parent()
+                .expect("ccs parent")
+                .parent()
+                .expect("home parent")
+                .join("bin");
+            aac_test_support::write_executable(bin_dir.join("ssh"), &fake_ssh, 0o755)
+                .expect("fake ssh");
+            write_private(
+                &ccs.join("claude-desktop-profiles.json"),
+                &json!({
+                    "version": 1,
+                    "profiles": [
+                        {
+                            "id": "burst",
+                            "email": "burst@example.invalid",
+                            "windows": {
+                                "launcherName": "Claude (burst)",
+                                "profilePath": "C:\\Users\\fixture\\AppData\\Roaming\\Claude-burst",
+                                "sshHost": "fixture-win"
+                            }
+                        },
+                        {
+                            "id": "preflight",
+                            "email": "preflight@example.invalid",
+                            "windows": {
+                                "launcherName": "Claude (preflight)",
+                                "profilePath": "C:\\Users\\fixture\\AppData\\Roaming\\Claude-preflight",
+                                "sshHost": "fixture-win"
+                            }
+                        }
+                    ]
+                })
+                .to_string(),
+            );
+        },
+    )
+    .await;
+
+    let inv = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/claude:burst/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("inventory"),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("grantKey")
+        .to_owned();
+
+    let prep_resp = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/claude:burst/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("prepare");
+    assert_eq!(prep_resp.status(), StatusCode::OK);
+    let prep = read_json(prep_resp).await;
+    let token = prep["confirmationToken"]
+        .as_str()
+        .expect("confirmationToken")
+        .to_owned();
+
+    let claim_resp = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/claude:burst/reset-claims",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": token}))
+        .send()
+        .await
+        .expect("claim");
+    assert_eq!(claim_resp.status(), StatusCode::OK);
+    let claim = read_json(claim_resp).await;
+    assert_eq!(claim["outcome"], "claimed", "{claim}");
+    assert_eq!(claim["verification"], "confirmed", "{claim}");
+    assert_eq!(claim["pending"], false, "{claim}");
+
+    let events: Vec<Value> = fs::read_to_string(&ssh_log)
+        .expect("call log")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<Value>(line).expect("log json"))
+        .filter(|entry| entry["profile"] == "burst")
+        .collect();
+    let post_index = events
+        .iter()
+        .position(|entry| entry["kind"] == "reset_post")
+        .expect("reset_post recorded");
+    let usage_reads_before_post = events[..post_index]
+        .iter()
+        .filter(|entry| entry["kind"] == "usage_read")
+        .count();
+    let total_usage_reads = events
+        .iter()
+        .filter(|entry| entry["kind"] == "usage_read")
+        .count();
+    let total_posts = events
+        .iter()
+        .filter(|entry| entry["kind"] == "reset_post")
+        .count();
+    assert_eq!(total_posts, 1, "events: {events:?}");
+    assert!(
+        usage_reads_before_post <= 2,
+        "expected at most 2 provider usage reads before reset POST, got {usage_reads_before_post}: {events:?}"
+    );
+    assert!(
+        total_usage_reads <= 3,
+        "expected at most 3 provider usage reads across inventory+prepare+claim+verify, got {total_usage_reads}: {events:?}"
+    );
+
+    let pre_inv = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/claude:preflight/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("preflight inventory"),
+    )
+    .await;
+    let pre_gk = pre_inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("preflight grantKey")
+        .to_owned();
+    let pre_prep = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/claude:preflight/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": pre_gk}))
+            .send()
+            .await
+            .expect("preflight prepare"),
+    )
+    .await;
+    let pre_tok = pre_prep["confirmationToken"]
+        .as_str()
+        .expect("preflight token")
+        .to_owned();
+    let pre_claim = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/claude:preflight/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": pre_gk, "confirmationToken": pre_tok}))
+            .send()
+            .await
+            .expect("preflight claim"),
+    )
+    .await;
+    assert_eq!(pre_claim["outcome"], "not-sent", "{pre_claim}");
+    assert_eq!(
+        pre_claim["refusalReason"], "identity-changed",
+        "{pre_claim}"
+    );
+    assert_eq!(pre_claim["providerSuccess"], false, "{pre_claim}");
+    let pre_events: Vec<Value> = fs::read_to_string(&ssh_log)
+        .expect("call log")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<Value>(line).expect("log json"))
+        .filter(|entry| entry["profile"] == "preflight")
+        .collect();
+    assert_eq!(
+        pre_events
+            .iter()
+            .filter(|entry| entry["kind"] == "reset_post")
+            .count(),
+        0,
+        "pre-POST host guard refusal must never dispatch POST: {pre_events:?}"
+    );
+    assert_eq!(
+        pre_events
+            .iter()
+            .filter(|entry| entry["kind"] == "usage_read")
+            .count(),
+        2,
+        "not-sent pre-POST refusal skips verify read: {pre_events:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_reset_no_op_conflict_emits_no_ws_hint() {
+    let work = tempfile::tempdir().expect("tempdir");
+    let work_root = fs::canonicalize(work.path()).expect("canonical tempdir");
+    let pkg = work_root.join("pkg");
+    let ssh_dir = work_root.join("ssh");
+    fs::create_dir_all(pkg.join("config")).expect("pkg config dir");
+    fs::create_dir_all(&ssh_dir).expect("ssh dir");
+    let known_hosts = ssh_dir.join("known_hosts");
+    fs::write(&known_hosts, "").expect("known_hosts");
+    let win_sha = "f".repeat(64);
+    fs::write(
+        pkg.join("config/agent-artifacts.json"),
+        json!({"artifacts": [{
+            "target": "x86_64-pc-windows-msvc",
+            "version": "0.1.0",
+            "sha256": win_sha,
+            "file": "dist/agent/x86_64-pc-windows-msvc/aac-agent.exe"
+        }]})
+        .to_string(),
+    )
+    .expect("agent artifacts");
+
+    let ssh_log = work_root.join("ws-calls.jsonl");
+    let state_file = work_root.join("ws-state.json");
+    let binding = "a".repeat(64);
+    let source_binding = "b".repeat(64);
+    fs::write(
+        &state_file,
+        json!({
+            "profiles": {
+                "noop": {
+                    "accountId": "55555555-5555-5555-5555-555555555555",
+                    "orgId": "66666666-6666-6666-6666-666666666666",
+                    "spent": false,
+                    "maxUsageReads": 5,
+                    "claimMode": "ok"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("state file");
+
+    let fake_ssh =
+        build_claude_fake_ssh(&ssh_log, &state_file, &win_sha, &binding, &source_binding);
+    let pkg_str = pkg.to_string_lossy().into_owned();
+    let kh_str = known_hosts.to_string_lossy().into_owned();
+    let srv = ResetServer::start_with_env(
+        None,
+        &[
+            ("AAC_DASHBOARD_COMPUTER", "none"),
+            ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
+            ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
+        ],
+        |ccs| {
+            let bin_dir = ccs
+                .parent()
+                .expect("ccs parent")
+                .parent()
+                .expect("home parent")
+                .join("bin");
+            aac_test_support::write_executable(bin_dir.join("ssh"), &fake_ssh, 0o755)
+                .expect("fake ssh");
+            write_private(
+                &ccs.join("claude-desktop-profiles.json"),
+                &json!({
+                    "version": 1,
+                    "profiles": [{
+                        "id": "noop",
+                        "email": "noop@example.invalid",
+                        "windows": {
+                            "launcherName": "Claude (noop)",
+                            "profilePath": "C:\\Users\\fixture\\AppData\\Roaming\\Claude-noop",
+                            "sshHost": "fixture-win"
+                        }
+                    }]
+                })
+                .to_string(),
+            );
+        },
+    )
+    .await;
+
+    let ws_url = format!("{}/ws", srv.base.replace("http://", "ws://"));
+    let mut ws_req = ws_url.into_client_request().expect("ws request");
+    ws_req
+        .headers_mut()
+        .insert(header::ORIGIN, srv.origin.parse().expect("origin header"));
+    ws_req
+        .headers_mut()
+        .insert(header::COOKIE, srv.cookie_a.parse().expect("cookie header"));
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), connect_async(ws_req))
+        .await
+        .expect("ws connect timed out")
+        .expect("ws connect");
+
+    let inv = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/claude:noop/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .expect("inventory"),
+    )
+    .await;
+    let grant_key = inv["grants"][0]["grantKey"]
+        .as_str()
+        .expect("grantKey")
+        .to_owned();
+
+    let prep1 = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/claude:noop/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("first prepare");
+    assert_eq!(prep1.status(), StatusCode::OK);
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("ws frame after successful prepare timed out")
+        .expect("ws stream open")
+        .expect("ws frame ok");
+    let msg: Value = match frame {
+        Message::Text(text) => serde_json::from_str(&text).expect("ws json"),
+        other => panic!("unexpected ws frame: {other:?}"),
+    };
+    assert_eq!(msg["type"], "reset-claims-changed");
+
+    let prep2 = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/claude:noop/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .expect("duplicate prepare");
+    assert_eq!(prep2.status(), StatusCode::CONFLICT);
+    assert_eq!(read_json(prep2).await["reason"], "claim-token-outstanding");
+
+    let unexpected = tokio::time::timeout(Duration::from_millis(300), ws.next()).await;
+    assert!(
+        unexpected.is_err(),
+        "no-op 409 conflict must not broadcast reset-claims-changed: {unexpected:?}"
+    );
+}

@@ -140,8 +140,21 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 			});
 		}],
 		['POST', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, (body) => {
+			if (r.claim === 'rate-limited-409') {
+				return json(409, {
+					code: 'reset-state-unavailable', action: 'check-again', reason: 'rate-limited',
+					sent: false, evidence: evidence(),
+				});
+			}
 			expiresAtMs = null;
 			revision++;
+			if (r.claim === 'not-sent-rate-limited') {
+				latestAttempt = {
+					attemptKey: KEY('9'), attemptOrder: '1', pending: false, providerSuccess: false,
+					outcome: 'not-sent', verification: 'unconfirmed', refusalReason: 'rate-limited', windows: [],
+				};
+				return json(200, { ...latestAttempt, evidence: evidence() });
+			}
 			if (body.confirmationToken !== KEY('1') || r.claim === 'expired') {
 				return json(409, {
 					code: 'reset-state-unavailable', action: 'check-again', reason: 'confirmation-invalid',
@@ -492,13 +505,52 @@ export const tests = {
 		await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+		const getsBeforeClaim = resetRequests(server).filter((q) => q.method === 'GET' && q.path.endsWith('/claude%3Aone/reset-claims')).length;
+		await t.check('opening Details and Use reset sends one inventory GET before claim', getsBeforeClaim === 1, `GETs before claim=${getsBeforeClaim}; ${JSON.stringify(resetRequests(server).map((q) => `${q.method} ${q.path}`))}`);
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the dialog closes on confirmed claim', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 5000 });
 		await t.until('the result shows in place', (words) => document.querySelector('.details [data-probe="reset-result"]')?.innerText.includes(words), PARTIAL, { timeout: 5000 });
 		const sent = claims(server);
 		await t.check('exactly one claim, naming the chosen grant and its confirmation', sent.length === 1 && sent[0].body.grantKey === KEY('a') && sent[0].body.confirmationToken === KEY('1'), JSON.stringify(sent));
 		await t.until('the fresh read shows the grant used', () => document.querySelector('.details [data-probe="resets"] .fg-sum b')?.textContent === '2 rate-limit resets ready.', null, { timeout: 5000 });
 		await t.visible('.details [data-probe="reset-history"]', 'the claim is in the Reset claims history');
 		await t.shot('resets-applied', 'after the claim: AAC names the unobserved Fable limit beneath the table');
+	},
+
+	async 'resets: rate-limited Claude claim keeps the dialog open with the failure and sends no follow-up GET'(t) {
+		for (const mode of ['not-sent-rate-limited', 'rate-limited-409']) {
+			await t.step(mode, async () => {
+				const { server } = resetServer({ claim: mode });
+				await open(t, server);
+				await openDetails(t, 'claude:one');
+				await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
+				await t.page.click('.details [data-probe="reset-use"]');
+				await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+				const getsBefore = resetRequests(server).filter((q) => q.method === 'GET' && q.path.endsWith('/claude%3Aone/reset-claims')).length;
+				await t.check(`${mode}: one GET before claim`, getsBefore === 1, `GETs=${getsBefore}`);
+				await t.page.click('[data-probe="reset-dialog-use"]');
+				await t.until(`${mode}: the dialog stays open with the failure outcome`, () => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes('Claude is limiting reset requests'), null, { timeout: 5000 });
+				const dialog = await t.page.evaluate(() => ({
+					title: document.querySelector('[data-probe="reset-dialog"] #rdialog-title')?.textContent?.trim() ?? '',
+					outcome: document.querySelector('[data-probe="reset-dialog-outcome"]')?.textContent?.trim() ?? '',
+					hasUse: !!document.querySelector('[data-probe="reset-dialog-use"]'),
+					hasClose: !!document.querySelector('[data-probe="reset-dialog-close"]'),
+				}));
+				await t.check(`${mode}: dialog names Reset not used with Close and no Use button`, dialog.title === 'Reset not used' && dialog.hasClose && !dialog.hasUse, JSON.stringify(dialog));
+				await t.page.waitForTimeout(400);
+				const getsAfter = resetRequests(server).filter((q) => q.method === 'GET' && q.path.endsWith('/claude%3Aone/reset-claims')).length;
+				await t.check(`${mode}: no follow-up inventory GET after rate-limited failure`, getsAfter === getsBefore, `before=${getsBefore} after=${getsAfter}`);
+				await t.page.click('[data-probe="reset-dialog-close"]');
+				await t.until(`${mode}: Close dismisses the dialog`, () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 3000 });
+				await t.check(`${mode}: Details keeps the failure line`, (await t.page.locator('.details [data-probe="reset-result"]').innerText()).includes('Claude is limiting reset requests'));
+				if (mode === 'rate-limited-409') {
+					await t.noConsoleErrors('only the injected 409 rate-limit reached the console', {
+						allow: [/^Failed to load resource: the server responded with a status of 409 \(Conflict\) http:\/\/127\.0\.0\.1:\d+\/api\/accounts\/claude%3Aone\/reset-claims$/],
+					});
+					await t.app.provokedRequests([/\/api\/accounts\/claude%3Aone\/reset-claims$/], 'the injected 409 rate-limit');
+				}
+			});
+		}
 	},
 
 	async 'resets: an expired confirmation says so; an unconfirmed claim blocks another until Check again'(t) {
@@ -509,6 +561,9 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the expiry is named in the dialog', () => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes('this confirmation expired or was already used'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
+		await t.until('the dialog closes', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 3000 });
 		await t.until('the expiry is named', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('this confirmation expired or was already used'), null, { timeout: 5000 });
 		await t.noConsoleErrors('only the injected reset conflict reached the console', {
 			allow: [/^Failed to load resource: the server responded with a status of 409 \(Conflict\) http:\/\/127\.0\.0\.1:\d+\/api\/accounts\/claude%3Aone\/reset-claims$/],
@@ -517,6 +572,9 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed words show in the dialog', () => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes('Reset was applied, but AAC could not confirm the new limits. Check again.'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
+		await t.until('the unconfirmed dialog closes', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 3000 });
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Reset was applied, but AAC could not confirm the new limits. Check again.'), null, { timeout: 5000 });
 		await t.check('every Use reset waits on it', await t.page.evaluate(() => [...document.querySelectorAll('.details [data-probe="reset-use"]')].every((b) => b.disabled)));
 		await t.shot('resets-unconfirmed', 'the unconfirmed claim: the sentence and Check again under the table, every Use reset disabled');
@@ -742,6 +800,8 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-close"]'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Reset was applied, but AAC could not confirm the new limits. Check again.'), null, { timeout: 5000 });
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('A shows Checking while its read is held', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Checking\u2026', null, { timeout: 5000 });
@@ -777,6 +837,8 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-close"]'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Check again.'), null, { timeout: 5000 });
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('A shows Checking while its read is held', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Checking\u2026', null, { timeout: 5000 });
@@ -813,6 +875,8 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-close"]'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Check again.'), null, { timeout: 5000 });
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('A shows Checking while its read is held', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Checking\u2026', null, { timeout: 5000 });

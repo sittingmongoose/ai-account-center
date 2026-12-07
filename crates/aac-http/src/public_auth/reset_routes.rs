@@ -26,6 +26,8 @@ const SOURCE_QUEUE_BUDGET: Duration = Duration::from_secs(5);
 const SOURCE_READ_BUDGET: Duration = Duration::from_secs(36);
 const SOURCE_SEND_BUDGET: Duration = Duration::from_secs(24);
 const LEDGER_RESERVE: Duration = Duration::from_secs(10);
+const CLAUDE_PREPARE_REUSE_MS: i64 = 20_000;
+const CLAUDE_CLAIM_REUSE_MS: i64 = 25_000;
 
 struct Execution {
     route: Route,
@@ -34,6 +36,7 @@ struct Execution {
     body: Value,
     deadline: Instant,
     sent: AtomicBool,
+    mutated: AtomicBool,
 }
 
 impl Execution {
@@ -43,6 +46,14 @@ impl Execution {
 
     fn set_sent(&self, value: bool) {
         self.sent.store(value, Ordering::Release);
+    }
+
+    fn mutated(&self) -> bool {
+        self.mutated.load(Ordering::Acquire)
+    }
+
+    fn set_mutated(&self, value: bool) {
+        self.mutated.store(value, Ordering::Release);
     }
 }
 
@@ -222,6 +233,7 @@ async fn admitted(
         body,
         deadline: Instant::now() + TRANSACTION_BUDGET,
         sent: AtomicBool::new(false),
+        mutated: AtomicBool::new(false),
     });
     let work = execution.clone();
     let operation = tokio::task::spawn_blocking(move || {
@@ -392,6 +404,7 @@ impl ResetRoutes {
             .as_ref()
             .map_err(|error| *error)
             .and_then(|db| self.write(db, &source, work));
+        let notify = reply.is_ok() || work.mutated();
         let reply = match reply {
             Ok(value) => response(200, value),
             Err(error) => {
@@ -403,7 +416,9 @@ impl ResetRoutes {
                 refusal(safe_reason(error), work.sent(), evidence)
             }
         };
-        self.events.reset_claims_changed();
+        if notify {
+            self.events.reset_claims_changed();
+        }
         reply
     }
 
@@ -432,7 +447,29 @@ impl ResetRoutes {
         } else {
             work.deadline - LEDGER_RESERVE
         };
-        let snapshot = self.read(db, source, account, read_deadline)?;
+        let reuse_ms = match route {
+            Route::Prepare => Some(CLAUDE_PREPARE_REUSE_MS),
+            Route::Claim => Some(CLAUDE_CLAIM_REUSE_MS),
+            _ => None,
+        };
+        let reused = if account.starts_with("claude:") {
+            reuse_ms
+                .zip(key.as_str())
+                .and_then(|(max_age, grant_key)| {
+                    aac_status::reset::Store::open(db)
+                        .ok()?
+                        .reusable_claude_snapshot(account, grant_key, max_age)
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|snapshot| serde_json::to_value(snapshot).ok())
+        } else {
+            None
+        };
+        let snapshot = match reused {
+            Some(snapshot) => snapshot,
+            None => self.read(db, source, account, read_deadline)?,
+        };
         match route {
             Route::Prepare => ledger(
                 db,
@@ -452,6 +489,7 @@ impl ResetRoutes {
                 if Instant::now() >= reserve_until {
                     return Err("source-deadline");
                 }
+                work.set_mutated(true);
                 let write = ledger(
                     db,
                     "begin",

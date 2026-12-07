@@ -1560,6 +1560,128 @@ pub enum Dialog {
         prepared: Prepared,
         ready: u128,
     },
+    Outcome {
+        prepared: Prepared,
+        title: String,
+        text: String,
+        check: bool,
+    },
+}
+
+const OPEN_FRESH_MS: f64 = 20_000.0;
+const SELF_ECHO_MS: f64 = 2_000.0;
+
+#[derive(Clone, Debug, PartialEq)]
+enum ClaimDialogOutcome {
+    Closed,
+    NotUsed { fallback: Said },
+    NotConfirmed { fallback: Said },
+}
+
+fn should_refresh_after_claim(answer: &Answer<ClaimResult>) -> bool {
+    match answer {
+        Answer::Ok(result) => {
+            result.outcome != "rate-limited"
+                && !(result.outcome == "not-sent" && result.refusal_reason == "rate-limited")
+        }
+        Answer::Refused(refusal) => refusal.reason.as_deref() != Some("rate-limited"),
+        Answer::Failed(_) | Answer::Lost => true,
+    }
+}
+
+fn should_refresh_after_prepare(answer: &Answer<Prepared>) -> bool {
+    match answer {
+        Answer::Refused(refusal) => refusal.reason.as_deref() != Some("rate-limited"),
+        _ => true,
+    }
+}
+
+fn classify_claim_dialog(answer: &Answer<ClaimResult>, provider: &str) -> ClaimDialogOutcome {
+    match answer {
+        Answer::Ok(result) if result.outcome == "claimed" => ClaimDialogOutcome::Closed,
+        Answer::Ok(result) if result.outcome == "claimed-unconfirmed" => {
+            ClaimDialogOutcome::NotConfirmed {
+                fallback: result_said(result, provider),
+            }
+        }
+        Answer::Ok(result) => ClaimDialogOutcome::NotUsed {
+            fallback: result_said(result, provider),
+        },
+        Answer::Refused(refusal) if refusal.sent == Some(false) => ClaimDialogOutcome::NotUsed {
+            fallback: refusal_said(refusal, provider),
+        },
+        Answer::Refused(refusal) => ClaimDialogOutcome::NotConfirmed {
+            fallback: refusal_said(refusal, provider),
+        },
+        Answer::Failed(reason) => ClaimDialogOutcome::NotConfirmed {
+            fallback: Said {
+                text: reset_state::unanswered_answer(Some(reason)),
+                bad: true,
+                check: true,
+            },
+        },
+        Answer::Lost => ClaimDialogOutcome::NotConfirmed {
+            fallback: Said {
+                text: reset_state::UNANSWERED_SEND.into(),
+                bad: true,
+                check: true,
+            },
+        },
+    }
+}
+
+fn dialog_after_claim(
+    prepared: &Prepared,
+    outcome: ClaimDialogOutcome,
+    said: Option<Said>,
+) -> Dialog {
+    match outcome {
+        ClaimDialogOutcome::Closed => Dialog::Closed,
+        ClaimDialogOutcome::NotUsed { fallback } => {
+            let shown = said.unwrap_or(fallback);
+            Dialog::Outcome {
+                prepared: prepared.clone(),
+                title: "Reset not used".into(),
+                text: shown.text,
+                check: shown.check,
+            }
+        }
+        ClaimDialogOutcome::NotConfirmed { fallback } => {
+            let shown = said.unwrap_or(fallback);
+            Dialog::Outcome {
+                prepared: prepared.clone(),
+                title: "Reset not confirmed".into(),
+                text: shown.text,
+                check: true,
+            }
+        }
+    }
+}
+
+struct ReadSlot {
+    reading: StoredValue<Vec<String>>,
+    account: String,
+}
+
+impl ReadSlot {
+    fn enter(reading: StoredValue<Vec<String>>, account: &str) -> Self {
+        let _ = reading.try_update_value(|list| list.push(account.into()));
+        Self {
+            reading,
+            account: account.into(),
+        }
+    }
+}
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        let account = &self.account;
+        let _ = self.reading.try_update_value(|list| {
+            if let Some(pos) = list.iter().position(|entry| entry == account) {
+                list.remove(pos);
+            }
+        });
+    }
 }
 
 pub fn reopen_expired(dialog: RwSignal<Dialog>, open: impl FnOnce()) {
@@ -1589,6 +1711,8 @@ pub struct ResetCtx {
     notice: RwSignal<Option<Said>>,
     older: RwSignal<Vec<String>>,
     histories: StoredValue<Vec<(String, Vec<HistoryEvent>)>>,
+    self_echo_until_ms: StoredValue<f64>,
+    reading: StoredValue<Vec<String>>,
 }
 
 const ACCOUNT_CHANGED: &str = "The account for this saved profile changed. Reset claims now shows the new account. Earlier claim results stay with the previous account.";
@@ -1613,7 +1737,44 @@ impl ResetCtx {
             notice: RwSignal::new(None),
             older: RwSignal::new(vec![]),
             histories: StoredValue::new(vec![]),
+            self_echo_until_ms: StoredValue::new(0.0),
+            reading: StoredValue::new(vec![]),
         }
+    }
+    fn suppress_self_echo(&self, now_ms: f64) {
+        let until = now_ms + SELF_ECHO_MS;
+        let _ = self
+            .self_echo_until_ms
+            .try_update_value(|current| *current = current.max(until));
+    }
+    fn should_refresh_on_hint(&self, now_ms: f64) -> bool {
+        let Some(account) = self.account.try_get_untracked() else {
+            return false;
+        };
+        if account.is_empty() || self.dialog_open() {
+            return false;
+        }
+        let until = self.self_echo_until_ms.try_get_value().unwrap_or(0.0);
+        now_ms >= until
+    }
+    fn open_needs_read(&self, account: &str, identity: &str, now_ms: f64) -> bool {
+        let state = self.state_of(identity);
+        if state.needs_refresh() || state.lock().blocks() {
+            return true;
+        }
+        !self.cache.with_value(|cache| {
+            cache.iter().any(|(a, started, inv)| {
+                a == account
+                    && inv.status == "ok"
+                    && now_ms >= *started
+                    && now_ms - *started <= OPEN_FRESH_MS
+            })
+        })
+    }
+    fn is_reading(&self, account: &str) -> bool {
+        self.reading
+            .try_with_value(|list| list.iter().any(|entry| entry == account))
+            .unwrap_or(false)
     }
     pub fn dialog_open(&self) -> bool {
         self.dialog
@@ -1845,6 +2006,7 @@ impl ResetCtx {
         self.update_state(&account, |s| s.invalidate());
     }
     async fn read_current(&self, account: &str) -> bool {
+        let _slot = ReadSlot::enter(self.reading, account);
         loop {
             let epoch = self.read_epoch.get_value();
             let started = js_sys::Date::now();
@@ -1891,7 +2053,7 @@ impl ResetCtx {
     pub fn refresh(&self) {
         let me = *self;
         let account = self.account.get_untracked();
-        if account.is_empty() {
+        if account.is_empty() || self.is_reading(&account) {
             return;
         }
         if !matches!(self.load.get_untracked(), Load::Ready(_)) {
@@ -1904,7 +2066,7 @@ impl ResetCtx {
     pub fn watch_changes(&self) {
         let me = *self;
         let subscription = crate::hints::subscribe(crate::hints::RESETS, move || {
-            if me.account.try_get_untracked().is_some() {
+            if me.should_refresh_on_hint(js_sys::Date::now()) {
                 me.invalidate();
                 me.refresh();
             }
@@ -2004,29 +2166,36 @@ impl ResetCtx {
         let identity = self.lock_key(&account);
         self.notice.set(None);
         self.project();
+        let sent_at = js_sys::Date::now();
+        let needs_read = self.open_needs_read(&account, &identity, sent_at);
         let action = self.begin_action(&identity);
-        self.invalidate();
+        if needs_read {
+            self.invalidate();
+        }
         self.dialog.set(Dialog::Opening {
             grant_key: grant_key.clone(),
         });
-        let sent_at = js_sys::Date::now();
         spawn_local(async move {
-            let fresh = me.read_current(&account).await;
-            if me.account.try_get_untracked().as_deref() != Some(account.as_str()) {
-                return;
-            }
-            if !me.state_of(&identity).is_current_action(action) {
-                return;
-            }
-            if !fresh || me.lock_key(&account) != identity || me.lock_of(&identity).blocks() {
-                me.action_not_sent(&identity, action, "Not used: AAC could not confirm that this account is ready. Nothing was sent; check again.".into());
-                me.dialog.set(Dialog::Closed);
-                return;
+            if needs_read {
+                let fresh = me.read_current(&account).await;
+                if me.account.try_get_untracked().as_deref() != Some(account.as_str()) {
+                    return;
+                }
+                if !me.state_of(&identity).is_current_action(action) {
+                    return;
+                }
+                if !fresh || me.lock_key(&account) != identity || me.lock_of(&identity).blocks() {
+                    me.action_not_sent(&identity, action, "Not used: AAC could not confirm that this account is ready. Nothing was sent; check again.".into());
+                    me.dialog.set(Dialog::Closed);
+                    return;
+                }
             }
             let got = prepare(&account, &grant_key).await;
             if me.account.try_get_untracked().is_none() {
                 return;
             }
+            let refresh_on_error = should_refresh_after_prepare(&got);
+            let now = js_sys::Date::now();
             let accepted = if let Answer::Ok(p) = &got {
                 p.evidence.as_ref().is_some_and(|e| {
                     e.canonical_account_key == identity
@@ -2037,10 +2206,11 @@ impl ResetCtx {
                 false
             };
             let stale_refusal = if let Answer::Refused(r) = &got {
-                !me.refused(&identity, r, Some(action), js_sys::Date::now())
+                !me.refused(&identity, r, Some(action), now)
             } else {
                 false
             };
+            me.suppress_self_echo(now);
             if accepted {
                 crate::hints::publish();
             }
@@ -2088,7 +2258,9 @@ impl ResetCtx {
                     };
                     if obsolete {
                         me.project();
-                        me.refresh();
+                        if refresh_on_error {
+                            me.refresh();
+                        }
                         return;
                     }
                     let text = match other {
@@ -2102,7 +2274,9 @@ impl ResetCtx {
                     if let Some(text) = text {
                         me.action_not_sent(&identity, action, text);
                     }
-                    me.refresh();
+                    if refresh_on_error {
+                        me.refresh();
+                    }
                 }
             }
         });
@@ -2159,16 +2333,27 @@ impl ResetCtx {
         crate::hints::publish();
         spawn_local(async move {
             let got = claim(&account, &grant_key, &prepared.confirmation_token).await;
+            let now = js_sys::Date::now();
+            let provider = me.provider.try_get_untracked().unwrap_or_default();
+            let refresh = should_refresh_after_claim(&got);
+            let outcome = classify_claim_dialog(&got, &provider);
+            me.suppress_self_echo(now);
             crate::hints::publish();
-            me.claim_answer(&identity, id, got, js_sys::Date::now());
+            me.claim_answer(&identity, id, got, now);
             if me.account.try_get_untracked().as_deref() != Some(account.as_str())
                 || me.lock_key(&account) != identity
                 || !me.state_of(&identity).is_current_action(id)
             {
                 return;
             }
-            me.dialog.set(Dialog::Closed);
-            me.refresh();
+            me.dialog.set(dialog_after_claim(
+                &prepared,
+                outcome,
+                me.said_of(&identity),
+            ));
+            if refresh {
+                me.refresh();
+            }
         });
     }
     fn begin_check(&self, identity: &str) -> u64 {
@@ -2230,6 +2415,7 @@ impl ResetCtx {
             {
                 return;
             }
+            me.suppress_self_echo(js_sys::Date::now());
             me.refresh();
         });
     }
@@ -2494,8 +2680,12 @@ fn ResetRow(
 #[component]
 pub fn ResetDialog(rc: ResetCtx) -> impl IntoView {
     let open = Memo::new(move |_| {
-        rc.dialog
-            .with(|d| matches!(d, Dialog::Open { .. } | Dialog::Sending { .. }))
+        rc.dialog.with(|d| {
+            matches!(
+                d,
+                Dialog::Open { .. } | Dialog::Sending { .. } | Dialog::Outcome { .. }
+            )
+        })
     });
     let close = Callback::new(move |_| rc.close());
     view! {
@@ -2538,6 +2728,50 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
                 prepared,
                 ready,
             } => (grant_key, prepared, f64::MAX, ready, true),
+            Dialog::Outcome {
+                prepared,
+                title,
+                text,
+                check,
+            } => {
+                let g = prepared.grant;
+                let name = if g.label.is_empty() {
+                    kind_name(&g.kind).to_string()
+                } else {
+                    g.label
+                };
+                return Some(
+                    view! {
+                        <div class="ascrim reset-scrim" on:click=move |_| rc.close()>
+                            <div class="adialog reset-dialog" role="dialog" aria-modal="true" aria-labelledby="rdialog-title" data-probe="reset-dialog"
+                                on:click=|ev| ev.stop_propagation()>
+                                <h2 id="rdialog-title">{title}</h2>
+                                <dl class="fp top">
+                                    <dt>"Account"</dt><dd data-probe="reset-dialog-account">{prepared.account.label}</dd>
+                                    <dt>"Reset"</dt><dd>{name}</dd>
+                                </dl>
+                                <p class="a-status w-crit" role="alert" data-probe="reset-dialog-outcome">{text}</p>
+                                <div class="a-btns">
+                                    {if check {
+                                        view! {
+                                            <button class="btn" data-probe="reset-dialog-close"
+                                                on:click=move |_| rc.close()>"Close"</button>
+                                            <button class="btn primary" disabled=move || rc.check_busy() data-probe="reset-dialog-check"
+                                                on:click=move |_| { rc.close(); rc.check_again(); }>"Check again"</button>
+                                        }.into_any()
+                                    } else {
+                                        view! {
+                                            <button class="btn primary" data-probe="reset-dialog-close"
+                                                on:click=move |_| rc.close()>"Close"</button>
+                                        }.into_any()
+                                    }}
+                                </div>
+                            </div>
+                        </div>
+                    }
+                    .into_any(),
+                );
+            }
             _ => return None,
         };
         let g = prepared.grant.clone();
@@ -2566,57 +2800,60 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
         let reopen_at = reopen_deadline(prepared.expires_at_ms, deadline, js_sys::Date::now());
         let reopen = grant_key.clone();
         let confirmation_key = prepared.confirmation_key.clone();
-        Some(view! {
-            <div class="ascrim reset-scrim" on:click=move |_| rc.close()>
-                <div class="adialog reset-dialog" role="dialog" aria-modal="true" aria-labelledby="rdialog-title" data-probe="reset-dialog"
-                    on:click=|ev| ev.stop_propagation()>
-                    <h2 id="rdialog-title">{format!("Use one {name}?")}</h2>
-                    <dl class="fp top">
-                        <dt>"Account"</dt><dd data-probe="reset-dialog-account">{prepared.account.label.clone()}</dd>
-                        <dt>"Reset"</dt><dd>{name.clone()}</dd>
-                        <dt>"Refills"</dt><dd>{g.refills_text.clone()}</dd>
-                        {used.map(|used| view! { <dt>"Used now"</dt><dd data-probe="reset-dialog-usage">{used}</dd> })}
-                        <dt>"Expires"</dt><dd>{expires.unwrap_or_else(|| "No expiry given".into())}</dd>
-                    </dl>
-                    {banked.then(|| view! { <p class="a-warn" data-probe="reset-dialog-openai">{OPENAI_CHOOSES}</p> })}
-                    <p class="a-warn">{cost}</p>
-                    {move || if sending {
-                        view! { <p class="a-status" role="status">"Using the reset and reading the account again\u{2026}"</p> }.into_any()
-                    } else if expired() {
-                        view! { <p class="a-status w-crit" role="status" data-probe="reset-dialog-expired">"This confirmation expired, open it again."</p> }.into_any()
-                    } else {
-                        view! { <p class="a-exp tnum">{move || format!("This confirmation is good for {}.", countdown(deadline - now.get()))}</p> }.into_any()
-                    }}
-                    <div class="a-btns">
-                        <button class="btn" aria-disabled=sending.to_string() data-probe="reset-dialog-cancel"
-                            on:click=move |_| rc.close()>"Cancel"</button>
-                        {move || if expired() {
-                            let k = reopen.clone();
-                            let wait = reopen_at - now.get();
-                            if wait > 0.0 {
-                                let secs = (wait / 1000.0).ceil() as i64;
-                                view! {
-                                    <button class="btn primary" disabled=true aria-disabled="true" data-probe="reset-dialog-reopen">
-                                        {format!("Open it again (available in {secs} s)")}
-                                    </button>
-                                }.into_any()
-                            } else {
-                                view! {
-                                    <button class="btn primary" data-probe="reset-dialog-reopen"
-                                        on:click=move |_| { reopen_expired(rc.dialog, { let k = k.clone(); let rc = rc; move || rc.open(k.clone(), ready) }); }>"Open it again"</button>
-                                }.into_any()
-                            }
+        Some(
+            view! {
+                <div class="ascrim reset-scrim" on:click=move |_| rc.close()>
+                    <div class="adialog reset-dialog" role="dialog" aria-modal="true" aria-labelledby="rdialog-title" data-probe="reset-dialog"
+                        on:click=|ev| ev.stop_propagation()>
+                        <h2 id="rdialog-title">{format!("Use one {name}?")}</h2>
+                        <dl class="fp top">
+                            <dt>"Account"</dt><dd data-probe="reset-dialog-account">{prepared.account.label.clone()}</dd>
+                            <dt>"Reset"</dt><dd>{name.clone()}</dd>
+                            <dt>"Refills"</dt><dd>{g.refills_text.clone()}</dd>
+                            {used.map(|used| view! { <dt>"Used now"</dt><dd data-probe="reset-dialog-usage">{used}</dd> })}
+                            <dt>"Expires"</dt><dd>{expires.unwrap_or_else(|| "No expiry given".into())}</dd>
+                        </dl>
+                        {banked.then(|| view! { <p class="a-warn" data-probe="reset-dialog-openai">{OPENAI_CHOOSES}</p> })}
+                        <p class="a-warn">{cost}</p>
+                        {move || if sending {
+                            view! { <p class="a-status" role="status">"Using the reset and reading the account again\u{2026}"</p> }.into_any()
+                        } else if expired() {
+                            view! { <p class="a-status w-crit" role="status" data-probe="reset-dialog-expired">"This confirmation expired, open it again."</p> }.into_any()
                         } else {
-                            let confirmation_key = confirmation_key.clone();
-                            view! {
-                                <button class="btn primary" disabled=move || sending || !rc.unresolved.with(|lock| lock.can_confirm(&confirmation_key)) aria-disabled=sending.to_string() data-probe="reset-dialog-use"
-                                    on:click=move |_| { if !sending { crate::ui::reconcile_overlay_focus(|| rc.confirm()); } }>"Use this reset"</button>
-                            }.into_any()
+                            view! { <p class="a-exp tnum">{move || format!("This confirmation is good for {}.", countdown(deadline - now.get()))}</p> }.into_any()
                         }}
+                        <div class="a-btns">
+                            <button class="btn" aria-disabled=sending.to_string() data-probe="reset-dialog-cancel"
+                                on:click=move |_| rc.close()>"Cancel"</button>
+                            {move || if expired() {
+                                let k = reopen.clone();
+                                let wait = reopen_at - now.get();
+                                if wait > 0.0 {
+                                    let secs = (wait / 1000.0).ceil() as i64;
+                                    view! {
+                                        <button class="btn primary" disabled=true aria-disabled="true" data-probe="reset-dialog-reopen">
+                                            {format!("Open it again (available in {secs} s)")}
+                                        </button>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <button class="btn primary" data-probe="reset-dialog-reopen"
+                                            on:click=move |_| { reopen_expired(rc.dialog, { let k = k.clone(); let rc = rc; move || rc.open(k.clone(), ready) }); }>"Open it again"</button>
+                                    }.into_any()
+                                }
+                            } else {
+                                let confirmation_key = confirmation_key.clone();
+                                view! {
+                                    <button class="btn primary" disabled=move || sending || !rc.unresolved.with(|lock| lock.can_confirm(&confirmation_key)) aria-disabled=sending.to_string() data-probe="reset-dialog-use"
+                                        on:click=move |_| { if !sending { crate::ui::reconcile_overlay_focus(|| rc.confirm()); } }>"Use this reset"</button>
+                                }.into_any()
+                            }}
+                        </div>
                     </div>
                 </div>
-            </div>
-        })
+            }
+            .into_any(),
+        )
     }
 }
 

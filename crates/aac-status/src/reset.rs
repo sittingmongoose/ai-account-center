@@ -797,6 +797,17 @@ impl Store {
         if outstanding {
             return Err("claim-token-outstanding");
         }
+        if fresh.identity.provider == "claude" {
+            let (old, _) = Self::target_from(&tx, account, key)?;
+            let newer_ticket = fresh.read_ticket.as_ref().and_then(ReadTicket::order)
+                > old.read_ticket.as_ref().and_then(ReadTicket::order);
+            if newer_ticket || fresh.observed_at_ms > old.observed_at_ms {
+                sql(tx.execute(
+                    "UPDATE targets SET snapshot=?,grant_json=? WHERE key=? AND account=?",
+                    params![encode(fresh)?, encode(&g)?, key, account],
+                ))?;
+            }
+        }
         sql(tx.execute(
             "INSERT INTO confirmations VALUES(?,?,?,?,?,?)",
             params![hash(token), hash(caller), account, key, fp, now + 120_000],
@@ -1173,6 +1184,97 @@ impl Store {
         before
             .map(|s| serde_json::from_str(&s).map_err(|_| "shape"))
             .transpose()
+    }
+    pub fn reusable_claude_snapshot(&self, account: &str, key: &str, max_age_ms: i64) -> Result<Option<Snapshot>> {
+        self.reusable_claude_snapshot_at(account, key, wall_now()?, max_age_ms)
+    }
+    pub fn reusable_claude_snapshot_at(
+        &self,
+        account: &str,
+        key: &str,
+        now: i64,
+        max_age_ms: i64,
+    ) -> Result<Option<Snapshot>> {
+        if !account.starts_with("claude:") || max_age_ms <= 0 || !opaque(key) {
+            return Ok(None);
+        }
+        let now = (self.clock)(now)?;
+        let stored: Option<(String, String)> = sql(self
+            .db
+            .query_row(
+                "SELECT snapshot,grant_json FROM targets WHERE key=? AND account=?",
+                params![key, account],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())?;
+        let Some((snapshot_json, grant_json)) = stored else {
+            return Ok(None);
+        };
+        let snapshot: Snapshot = serde_json::from_str(&snapshot_json).map_err(|_| "shape")?;
+        let grant: Grant = serde_json::from_str(&grant_json).map_err(|_| "shape")?;
+        if snapshot.identity.provider != "claude"
+            || snapshot.validate(now).is_err()
+            || now - snapshot.observed_at_ms > max_age_ms
+        {
+            return Ok(None);
+        }
+        let Some(ticket) = snapshot.read_ticket.as_ref() else {
+            return Ok(None);
+        };
+        let Some(sequence) = ticket.order() else {
+            return Ok(None);
+        };
+        if ticket.capture_version != 1 || ticket.route_key != hash(account) {
+            return Ok(None);
+        }
+        let (issued, accepted): (i64, i64) = sql(self.db.query_row(
+            "SELECT COALESCE((SELECT value FROM read_ticket_counters WHERE account=?),0),COALESCE((SELECT ticket FROM route_read_fences WHERE account=?),0)",
+            params![account, account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ))?;
+        if sequence != issued || sequence < accepted {
+            return Ok(None);
+        }
+        let canonical = Self::canonical(&snapshot)?;
+        let capture: Option<(String, i64, bool)> = sql(self
+            .db
+            .query_row(
+                "SELECT lock_key,since_ticket,account_changed FROM route_capture_bindings WHERE account=?",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional())?;
+        if let Some((lock_key, since_ticket, account_changed)) = capture
+            && (lock_key != canonical || account_changed || sequence < since_ticket)
+        {
+            return Ok(None);
+        }
+        let alias: Option<String> = sql(self
+            .db
+            .query_row("SELECT lock_key FROM aliases WHERE account=?", [account], |r| r.get(0))
+            .optional())?;
+        if alias.as_ref().is_some_and(|lock_key| lock_key != &canonical) {
+            return Ok(None);
+        }
+        if blocked(&snapshot, &grant, now).is_some() {
+            return Ok(None);
+        }
+        let hold: Option<i64> = sql(self
+            .db
+            .query_row("SELECT until_ms FROM holds WHERE account=?", [&canonical], |r| r.get(0))
+            .optional())?;
+        if hold.is_some_and(|until| until > now) {
+            return Ok(None);
+        }
+        let pending: i64 = sql(self.db.query_row(
+            "SELECT count(*) FROM attempts WHERE lock_key=? AND pending=1",
+            [&canonical],
+            |r| r.get(0),
+        ))?;
+        if pending > 0 {
+            return Ok(None);
+        }
+        Ok(Some(snapshot))
     }
     fn history_for(db: &Connection, canonical: &str) -> Result<Value> {
         let mut targets = std::collections::HashSet::new();
