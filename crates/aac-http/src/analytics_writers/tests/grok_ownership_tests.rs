@@ -16,6 +16,7 @@ struct Reading {
     input: u64,
     checkpoint: u64,
     state: String,
+    message_cursors: Vec<(u64, bool)>,
 }
 
 impl Reading {
@@ -67,6 +68,21 @@ fn read_with_inventory(
             .as_str()
             .expect("Grok source state")
             .into(),
+        message_cursors: if inventory {
+            parts
+                .iter()
+                .filter_map(|(_, part)| part["fingerprints"].as_object())
+                .flat_map(|prints| prints.values())
+                .filter_map(|print| {
+                    Some((
+                        print["msgThrough"].as_u64()?,
+                        print["grokMessagesLeft"] == true,
+                    ))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     };
     let keys = if inventory && reading.complete() {
         parts
@@ -733,14 +749,22 @@ impl Sequence<'_> {
         if self.last_complete {
             return;
         }
+        let mut passes = Vec::new();
         for _ in 0..12 {
-            if self.sample(history, event).complete() {
+            let pass = self.sample(history, event);
+            if pass.complete() {
                 return;
             }
+            passes.push((
+                pass.input,
+                pass.checkpoint,
+                pass.state,
+                pass.message_cursors,
+            ));
         }
         panic!(
-            "seed {}, cap {:?}, {event}: no complete pass within 12 reads",
-            self.seed, self.cap
+            "seed {}, cap {:?}, {event}: no complete pass within 12 reads: {passes:?}",
+            self.seed, self.cap,
         );
     }
 
@@ -1128,10 +1152,10 @@ impl Round {
     }
 }
 
-fn generated_sequence_reopens(seeds: &[u64], at: i64) -> i64 {
+fn generated_sequence_reopens(seeds: &[u64], at: i64, caps: &[Option<usize>]) -> i64 {
     let mut reopens = 0;
     for &seed in seeds {
-        for cap in [None, Some(2_300), Some(3_600), Some(AGENT_REPLY_CAP)] {
+        for &cap in caps {
             let home = tempfile::tempdir().expect("fixture home");
             let mut sequence = Sequence {
                 home: home.path(),
@@ -1169,10 +1193,11 @@ fn generated_sequence_reopens(seeds: &[u64], at: i64) -> i64 {
 #[test]
 fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
     let at = now() - 4 * HOUR;
+    let caps = [None, Some(2_300), Some(3_600), Some(AGENT_REPLY_CAP)];
     let reopens: i64 = std::thread::scope(|scope| {
         let workers: Vec<_> = SEEDS
             .chunks(2)
-            .map(|seeds| scope.spawn(move || generated_sequence_reopens(seeds, at)))
+            .map(|seeds| scope.spawn(move || generated_sequence_reopens(seeds, at, &caps)))
             .collect();
         workers
             .into_iter()
@@ -1183,6 +1208,11 @@ fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
         "{} seeds at four caps in ordered and shuffled rounds, {reopens} Store reopens",
         SEEDS.len()
     );
+}
+
+#[test]
+fn generated_grok_short_cap_recovers_messages_after_other_ownership_changes() {
+    generated_sequence_reopens(&[865], now() - 4 * HOUR, &[Some(2_300)]);
 }
 
 #[test]
