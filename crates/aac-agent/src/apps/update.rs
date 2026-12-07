@@ -69,12 +69,21 @@ pub(crate) async fn run(
             .filter(|app| *app != RETIRED_APP_UPDATE)
             .collect()
     });
-    if (action == Some("retired-acp-reply") && scope.is_none() && platform == Platform::Ubuntu)
-        || (action == Some("update") && legacy && scope.as_ref().is_some_and(Vec::is_empty))
-    {
-        return Ok(
-            json!({"results":[retired_row(platform, RETIRED_APP_UPDATE)],"supportsGrokBuild":true}),
-        );
+    if action == Some("retired-acp-reply") && scope.is_none() && platform == Platform::Ubuntu {
+        return Ok(retired_acp_reply(platform, None));
+    }
+    if action == Some("update") && legacy && scope.as_ref().is_some_and(Vec::is_empty) {
+        let saved = match Worker::open(platform) {
+            Some(worker) => worker.journal()?,
+            None => None,
+        };
+        let row = saved
+            .as_ref()
+            .filter(|saved| {
+                saved.job == job && saved.platform == platform.name() && saved.same_scope(Some(&[]))
+            })
+            .and_then(Journal::legacy_result);
+        return Ok(retired_acp_reply(platform, row));
     }
     let Some(worker) = Worker::open(platform) else {
         return Err(if Platform::native() == Some(platform) {
@@ -89,10 +98,10 @@ pub(crate) async fn run(
                 .update(request, out, platform, job, scope.as_deref())
                 .await?;
             if legacy {
-                answer["results"]
-                    .as_array_mut()
-                    .expect("agent results")
-                    .push(retired_row(platform, RETIRED_APP_UPDATE));
+                let results = answer["results"].as_array_mut().expect("agent results");
+                if !results.iter().any(|row| row["appId"] == RETIRED_APP_UPDATE) {
+                    results.push(retired_row(platform, RETIRED_APP_UPDATE));
+                }
             }
             Ok(answer)
         }
@@ -206,6 +215,7 @@ impl Worker {
                     journal.finish(app, row);
                 }
             }
+            let payload = journal.payload(platform);
             if journal.kept_legacy_app() && !journal.results.contains_key(RETIRED_APP_UPDATE) {
                 journal.finish(
                     RETIRED_APP_UPDATE,
@@ -214,7 +224,7 @@ impl Worker {
             }
             journal.running.retain(|app| app != RETIRED_APP_UPDATE);
             journal.save(&journal_store)?;
-            return Ok(journal.payload(platform));
+            return Ok(payload);
         }
 
         let mut journal = Journal {
@@ -682,11 +692,20 @@ impl Journal {
         self.results.insert(app.into(), row);
     }
 
+    fn legacy_result(&self) -> Option<&Value> {
+        if self.kept_legacy_app() {
+            self.results.get(RETIRED_APP_UPDATE)
+        } else {
+            None
+        }
+    }
+
     fn payload(&self, platform: Platform) -> Value {
         let results: Vec<_> = self
             .expected(platform)
             .into_iter()
             .filter_map(|app| self.results.get(app))
+            .chain(self.legacy_result())
             .collect();
         json!({"results": results, "supportsGrokBuild": true})
     }
@@ -714,6 +733,13 @@ pub(crate) fn finished_ubuntu_job(raw: &[u8]) -> Option<String> {
             .iter()
             .all(|app| journal.results.contains_key(*app)))
     .then_some(journal.job)
+}
+
+fn retired_acp_reply(platform: Platform, row: Option<&Value>) -> Value {
+    let row = row
+        .cloned()
+        .unwrap_or_else(|| retired_row(platform, RETIRED_APP_UPDATE));
+    json!({"results":[row],"supportsGrokBuild":true})
 }
 
 fn retired_row(platform: Platform, app: &str) -> Value {

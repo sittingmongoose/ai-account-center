@@ -343,6 +343,12 @@ fn diagnostics_words(row: &Value) -> String {
 fn row_word(row: &Value, label: &str) -> (String, &'static str) {
     let cause = cause_of(row);
     let status = text(row, "status");
+    if status == "action_required"
+        && boolean(row, "legacy")
+        && text(row, "message") == "Update deferred."
+    {
+        return ("Update deferred".into(), "");
+    }
     if !cause_word(cause).is_empty() && matches!(status, "action_required" | "failed" | "unknown") {
         return (
             cause_word(cause).to_string(),
@@ -888,6 +894,26 @@ mod tests {
         assert_eq!(ubuntu.items[1].app, "Antigravity ACP (T3)");
         assert_eq!(ubuntu.items[1].result, "Failed");
         assert_eq!(ubuntu.items[1].tip, "The old agent's result.");
+    }
+
+    #[test]
+    fn deferred_legacy_updates_show_an_outcome_without_asking_for_action() {
+        let job = json!({
+            "state":"completed","results":[
+                {"platform":"ubuntu","appId":"antigravity-acp","appLabel":"Antigravity ACP (T3)",
+                 "status":"action_required","message":"Update deferred.","legacy":true}
+            ]
+        });
+        let view = update_results(&job, &clock(1_763_121_600_000.0));
+        let ubuntu = view
+            .hosts
+            .iter()
+            .find(|host| host.id == "ubuntu")
+            .expect("Ubuntu row");
+        assert_eq!(ubuntu.items[0].app, "Antigravity ACP (T3)");
+        assert_eq!(ubuntu.items[0].result, "Update deferred");
+        assert_eq!(ubuntu.items[0].tip, "Update deferred.");
+        assert!(!view.retry);
     }
 
     #[test]

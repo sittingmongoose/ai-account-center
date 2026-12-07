@@ -173,6 +173,46 @@ fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+fn within(path: &Path, root: &Path, platform: Platform) -> bool {
+    if platform == Platform::Windows {
+        let (path, root) = (
+            path.to_string_lossy().to_lowercase(),
+            root.to_string_lossy().to_lowercase(),
+        );
+        return path == root
+            || path
+                .strip_prefix(&root)
+                .is_some_and(|rest| rest.starts_with(['\\', '/']));
+    }
+    path.starts_with(root)
+}
+
+fn agy_user_path(host: &Host, path: &Path) -> bool {
+    let platform = host.platform;
+    let managed = host
+        .home
+        .join(".t3/tools")
+        .join(aac_providers::RETIRED_APP_UPDATE);
+    let resolved_managed = real(&managed);
+    let managed_path = |candidate: &Path| {
+        let expected = [".t3", "tools", aac_providers::RETIRED_APP_UPDATE];
+        let parts: Vec<_> = candidate.components().collect();
+        parts.windows(expected.len()).any(|parts| {
+            parts.iter().zip(expected).all(|(part, expected)| {
+                part.as_os_str().to_str().is_some_and(|part| {
+                    if platform == Platform::Windows {
+                        part.eq_ignore_ascii_case(expected)
+                    } else {
+                        part == expected
+                    }
+                })
+            })
+        }) || within(candidate, &resolved_managed, platform)
+    };
+    let resolved = real(path);
+    !managed_path(path) && !managed_path(&resolved)
+}
+
 fn executable(path: &Path) -> bool {
     #[cfg(unix)]
     {

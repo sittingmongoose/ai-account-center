@@ -111,7 +111,8 @@ def messages(host, request):
         elif host == WINDOWS:
             row.update(status="failed", messageCode="t3_install_failed:installer")
         else:
-            row.update(status="action_required", messageCode="t3_restart_pending")
+            row.update(status="action_required", messageCode="t3_restart_pending",
+                       diagnostics={"cause":"t3_restart_pending"})
         rows.append(row)
     emit("result", value={"results": rows})
     marker.unlink(missing_ok=True)

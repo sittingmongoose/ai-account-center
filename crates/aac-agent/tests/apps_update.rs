@@ -317,6 +317,58 @@ async fn release_79_admitted_requests_get_a_no_op_without_running_an_acp_helper(
 }
 
 #[tokio::test]
+async fn release_79_replay_keeps_an_updated_acp_result() {
+    let saved_row = json!({
+        "appId":LEGACY_ACP, "platform":"ubuntu", "status":"updated",
+        "previousVersion":"1.5.11", "version":"1.5.12", "manager":"official-download",
+        "messageCode":"antigravity_acp_updated", "updateAttempted":true,
+        "restartedProcesses":0, "diagnostics":{"cause":"none"}
+    });
+    for active in [None, Some("zcode")] {
+        let root = root();
+        let mut recorded = vec![LEGACY_ACP];
+        recorded.extend(active);
+        let journal = json!({
+            "job":JOB, "platform":"ubuntu", "apps":recorded, "running":active.into_iter().collect::<Vec<_>>(),
+            "results":{(LEGACY_ACP):saved_row}
+        });
+        put(&root, "fixture-journal.json", &journal.to_string());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                root.path().join("fixture-journal.json"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .expect("private fixture journal");
+        }
+        let mut requests = vec![recorded.as_slice()];
+        if active.is_some() {
+            requests.push(&recorded[1..]);
+        }
+        for apps in requests {
+            let (mut child, mut lines) =
+                spawn_scoped(root.path(), "ubuntu", JOB, "update", apps).await;
+            let (progress, replay) = terminal(&mut child, &mut lines).await;
+            assert!(progress.is_empty());
+            let rows = replay["results"].as_array().expect("replayed rows");
+            let archived: Vec<_> = rows
+                .iter()
+                .filter(|row| row["appId"] == LEGACY_ACP)
+                .collect();
+            assert_eq!(archived, [&saved_row]);
+            if active.is_some() {
+                assert!(
+                    rows.iter()
+                        .any(|row| row["appId"] == "zcode" && row["messageCode"] == "host_unknown")
+                );
+            }
+            assert!(!root.path().join("fixture-installed-zcode.txt").exists());
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_new_agent_replays_a_release_79_journal_without_restarting_any_worker() {
     let root = root();
     let old_row = json!({

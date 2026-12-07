@@ -579,7 +579,13 @@ impl AppUpdates {
                 id: job.id.clone(),
                 state: job.state.clone(),
                 cancel_requested: job.cancel_requested,
-                completed_results: u32::try_from(job.results.len()).unwrap_or(u32::MAX),
+                completed_results: u32::try_from(
+                    job.results
+                        .iter()
+                        .filter(|row| row["appId"] != RETIRED_APP_UPDATE)
+                        .count(),
+                )
+                .unwrap_or(u32::MAX),
                 expected_results: job
                     .expected_results
                     .and_then(|total| u32::try_from(total).ok()),
@@ -596,7 +602,7 @@ impl AppUpdates {
             .as_ref()
             .map(|state| state.published.clone())
             .or_else(|| storage::load(&self.directory));
-        reply(200, json!({"job":job}))
+        reply(200, json!({"job":public_job(job.as_ref())}))
     }
 
     /// Save the new job and launch its fixed host tasks. Call only after the
@@ -616,7 +622,7 @@ impl AppUpdates {
         }
         let cancel = CancellationToken::new();
         self.publish(&job);
-        let result = reply(202, json!({"job":job}));
+        let result = reply(202, json!({"job":public_job(Some(&job))}));
         *active = Some(Active {
             published: job.clone(),
             job,
@@ -653,7 +659,7 @@ impl AppUpdates {
         let Some(scope) = retry_scope(&last) else {
             return reply(
                 409,
-                json!({"error":"There is nothing to retry.","job":last}),
+                json!({"error":"There is nothing to retry.","job":public_job(Some(&last))}),
             );
         };
         let job = Job::retry(public_id, clock(), scope);
@@ -662,7 +668,7 @@ impl AppUpdates {
         }
         let cancel = CancellationToken::new();
         self.publish(&job);
-        let result = reply(202, json!({"job":job}));
+        let result = reply(202, json!({"job":public_job(Some(&job))}));
         let scope = job.scope.clone();
         *active = Some(Active {
             published: job.clone(),
@@ -698,7 +704,10 @@ impl AppUpdates {
             if state.save_checkpoint() {
                 self.publish(&state.published);
             }
-            return reply(202, json!({"job":state.published,"cancelling":true}));
+            return reply(
+                202,
+                json!({"job":public_job(Some(&state.published)),"cancelling":true}),
+            );
         }
         let job = storage::load(&self.directory);
         if job.as_ref().is_some_and(Job::running) {
@@ -706,11 +715,14 @@ impl AppUpdates {
                 409,
                 json!({
                     "error":"This update is run by another dashboard process, so it cannot be cancelled here.",
-                    "code":"not_owner","job":job,"cancelling":false
+                    "code":"not_owner","job":public_job(job.as_ref()),"cancelling":false
                 }),
             )
         } else {
-            reply(200, json!({"job":job,"cancelling":false}))
+            reply(
+                200,
+                json!({"job":public_job(job.as_ref()),"cancelling":false}),
+            )
         }
     }
 
@@ -936,10 +948,18 @@ impl AppUpdates {
     }
 }
 
+fn public_job(job: Option<&Job>) -> Value {
+    let mut value = json!(job);
+    if let Some(results) = value.get_mut("results").and_then(Value::as_array_mut) {
+        results.iter_mut().for_each(rows::hide_retired_follow_up);
+    }
+    value
+}
+
 fn busy(job: Option<&Job>) -> AppUpdateReply {
     reply(
         409,
-        json!({"error":"An app update is already running.","job":job}),
+        json!({"error":"An app update is already running.","job":public_job(job)}),
     )
 }
 

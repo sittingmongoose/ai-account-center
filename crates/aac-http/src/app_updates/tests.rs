@@ -131,6 +131,35 @@ fn retired_antigravity_isolation_rows_remain_updated() {
 }
 
 #[test]
+fn a_replayed_archived_result_is_not_counted_in_live_progress() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let published = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let mut owner = AppUpdates::new(root.path().into());
+    let captured = published.clone();
+    std::sync::Arc::get_mut(&mut owner)
+        .expect("fixture owner")
+        .events = Some(Box::new(move |event| {
+        if let DashboardEvent::AppUpdateJob { job } = event {
+            *captured.lock().expect("recorded progress") = Some(job.completed_results);
+        }
+    }));
+    let host = journal_host("ubuntu");
+    let mut job = Job::new(JOURNAL_JOB.into(), clock());
+    job.event(
+        host,
+        &json!({"event":"result","result":{
+            "appId":RETIRED_APP_UPDATE,"platform":host.os,"status":"updated",
+            "messageCode":"antigravity_acp_updated","version":"1.5.12","manager":"official-download"
+        }}),
+    );
+    job.results
+        .push(rows::blank(host, "omp", "current", "current"));
+    assert_eq!(job.results.len(), 2);
+    owner.publish(&job);
+    assert_eq!(*published.lock().expect("recorded progress"), Some(1));
+}
+
+#[test]
 fn a_valid_legacy_progress_result_survives_a_cut_short_older_agent_reply() {
     let host = journal_host("ubuntu");
     let mut job = Job::new(JOURNAL_JOB.into(), clock());

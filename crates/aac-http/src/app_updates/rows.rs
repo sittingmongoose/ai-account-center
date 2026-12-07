@@ -662,6 +662,19 @@ pub(super) fn restore(host: Host, app: &str, value: &Value) -> Value {
     row
 }
 
+pub(super) fn hide_retired_follow_up(row: &mut Value) {
+    let code = "t3_restart_pending";
+    if row["appId"] == RETIRED_APP_UPDATE
+        && (row["message"] == LEGACY["messages"][code]
+            || array(&LEGACY["legacyMessages"][code]).contains(&row["message"]))
+    {
+        row["message"] = json!("Update deferred.");
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("diagnostics");
+        }
+    }
+}
+
 pub(super) fn legacy_row(row: &Value) -> Value {
     let mut copy = row.clone();
     if let Some(record) = copy.as_object_mut() {

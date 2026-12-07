@@ -1084,18 +1084,18 @@ pub(crate) fn execution_lock(root: &Path, name: &str) -> Result<ExecutionLock, U
     Ok(ExecutionLock(file))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 #[test]
-fn dropping_an_execution_lock_releases_even_an_inherited_handle() {
+fn dropping_an_execution_lock_releases_even_a_duplicated_handle() {
     let root = tempfile::tempdir().expect("fixture root");
     let name = "helper-update.lock";
     let held = execution_lock(root.path(), name).expect("first lock");
-    let inherited = held.0.try_clone().expect("inherited file description");
+    let duplicate = held.0.try_clone().expect("duplicated fixture handle");
     assert!(execution_lock(root.path(), name).is_err());
     drop(held);
     let reacquired =
-        execution_lock(root.path(), name).expect("lock released despite live descriptor");
-    drop(inherited);
+        execution_lock(root.path(), name).expect("lock released despite live duplicate");
+    drop(duplicate);
     assert!(execution_lock(root.path(), name).is_err());
     drop(reacquired);
 }

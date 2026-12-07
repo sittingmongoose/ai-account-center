@@ -706,13 +706,13 @@ async fn old_agents_return_archived_acp_rows(root: &Path, owner: &std::sync::Arc
                 "failed",
                 "T3 could not install Antigravity ACP. See the provider installation error in T3.",
             ),
-            _ => (
-                "action_required",
-                "T3 was updated in this run and its server restarts after this computer's other updates; Update apps then checks Antigravity ACP against the new T3 by itself.",
-            ),
+            _ => ("action_required", "Update deferred."),
         };
         assert_eq!(row["status"], status);
         assert_eq!(row["message"], message);
+        if message == "Update deferred." {
+            assert!(row.get("diagnostics").is_none());
+        }
         assert_eq!(
             rows.iter()
                 .filter(|row| row["platform"] == machine && row["legacy"] != true)
@@ -724,6 +724,22 @@ async fn old_agents_return_archived_acp_rows(root: &Path, owner: &std::sync::Arc
                 && !scope_of(request).contains(&"antigravity-acp")
         }));
     }
+    let checkpoint: Value = serde_json::from_slice(
+        &fs::read(root.join("app-updates/dashboard-job-expanded.json"))
+            .expect("saved mixed-version job"),
+    )
+    .expect("saved journal JSON");
+    let raw = checkpoint["release77"]["job"]["results"]
+        .as_array()
+        .expect("stored rows")
+        .iter()
+        .find(|row| row["platform"] == "ubuntu" && row["legacy"] == true)
+        .expect("stored deferred result");
+    assert_eq!(
+        raw["message"],
+        "T3 was updated in this run and its server restarts after this computer's other updates; Update apps then checks Antigravity ACP against the new T3 by itself."
+    );
+    assert_eq!(raw["diagnostics"]["cause"], "t3_restart_pending");
     let reloaded = AppUpdates::new(root.to_path_buf()).status().await.body;
     assert_eq!(reloaded["job"]["results"], done["results"]);
     assert_eq!(reloaded["job"]["expectedResults"], 77);
