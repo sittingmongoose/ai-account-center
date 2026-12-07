@@ -54,14 +54,66 @@ async function checkDetails(t, details, pane, label) {
     display.fits && display.pageFits && display.paneFits, JSON.stringify({ fits: display.fits, pageFits: display.pageFits, paneFits: display.paneFits }));
 }
 
-async function openCardDetailsFixture(t, view) {
-  await t.viewport(390, 844);
+async function openCardDetailsFixture(t, view, width = 390) {
+  await t.viewport(width, 844);
   await t.app.stub('/api/accounts/registry', { schemaVersion: 1, accounts: [] });
   await t.app.stub('/api/status', view);
   await t.app.open({ page: 'status' });
 }
 
+async function checkTextFitsRow(t, text, row, label) {
+  await text.waitFor({ timeout: 8000 });
+  const bounds = await text.evaluate((node, selector) => {
+    const { left, right } = node.closest(selector).getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const fragments = [...range.getClientRects()];
+    return {
+      left, right, count: fragments.length,
+      textLeft: Math.min(...fragments.map((rect) => rect.left)),
+      textRight: Math.max(...fragments.map((rect) => rect.right)),
+    };
+  }, row, { timeout: 8000 });
+  await t.check(label, bounds.count > 0 && bounds.textLeft >= bounds.left - 1 &&
+    bounds.textRight <= bounds.right + 1, JSON.stringify(bounds));
+}
+
 export const tests = {
+  async 'status card details: long card words fit each list row'(t) {
+    const view = fixture('status-view');
+    const seed = view.cards.open[0];
+    const title = `Review ${'LongUnbrokenSecondWord'.repeat(12)}?`;
+    const option = `Option 1: ${'LongUnbrokenOptionWord'.repeat(14)}`;
+    const maxTitle = `Boundary ${'X'.repeat(1991)}…`;
+    const card = { ...seed, title, writer: 'vm.fixture', options: [{ ...seed.options[0], label: option }] };
+    view.cards.open = [card, { ...seed, id: 'vm.fixture--Boundary', label: 'Boundary', title: maxTitle }];
+    const pin = fixture('status-c2-pins').pinned.updates.find(({ id }) => id === 'c2-readme');
+    pin.reported.writer = card.writer;
+    pin.cardTitle = title;
+    view.pinned = { ...view.pinned, updates: [pin] };
+
+    await openCardDetailsFixture(t, view);
+    await t.page.getByRole('button', { name: 'All questions', exact: true }).click({ timeout: 8000 });
+    const phoneTitles = t.page.locator('.q-list-phone .q-item .q-t');
+    await checkTextFitsRow(t, phoneTitles.filter({ hasText: title }), '.q-item', '390 px All questions: title fits its row');
+    await checkTextFitsRow(t, phoneTitles.filter({ hasText: maxTitle }), '.q-item', '390 px All questions: 2,001-unit display title fits its row');
+    await checkTextFitsRow(t, t.page.locator('.c2-item.needs .c2-row .c2-l2').filter({ hasText: title }),
+      '.c2-row', '390 px Needs you: title fits its row');
+    await phoneTitles.filter({ hasText: title }).click({ timeout: 8000 });
+    await t.page.locator('.q-card .opt-pick').first().click({ timeout: 8000 });
+    await t.page.getByRole('button', { name: 'Review and send (1)', exact: true }).click({ timeout: 8000 });
+    const reviewTitles = t.page.locator('.review-title');
+    await checkTextFitsRow(t, reviewTitles.filter({ hasText: title }), '.review-row', '390 px Review: title fits its row');
+    await checkTextFitsRow(t, reviewTitles.filter({ hasText: maxTitle }), '.review-row', '390 px Review: 2,001-unit display title fits its row');
+    await checkTextFitsRow(t, t.page.locator('.review-what').filter({ hasText: option }),
+      '.review-row', '390 px Review: chosen option fits its row');
+
+    await openCardDetailsFixture(t, view, 1440);
+    const desktopTitles = t.page.locator('.q-list .q-item .q-t');
+    await checkTextFitsRow(t, desktopTitles.filter({ hasText: title }), '.q-item', '1440 px All questions: title fits its row');
+    await checkTextFitsRow(t, desktopTitles.filter({ hasText: maxTitle }), '.q-item', '1440 px All questions: 2,001-unit display title fits its row');
+  },
+
   async 'status card details: answered history at 390 px'(t) {
     const view = fixture('status-view');
     const answered = view.cards.answered[0];

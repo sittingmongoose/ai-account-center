@@ -37,7 +37,7 @@ fn agent_name(asked_by: &Value) -> Option<String> {
         return Some(name.to_owned());
     };
     crate::computers::exact_computer(prefix)?;
-    if generated_handle(agent) {
+    if agent.contains('.') || generated_handle(agent) {
         return None;
     }
     let words = agent
@@ -152,7 +152,7 @@ mod tests {
             ("unknown.helper", None),
             ("unknown.helper-other", None),
             ("mac.t3-1234abcd", None),
-            ("mac.vm.helper", Some("Vm.helper")),
+            ("mac.vm.helper", None),
             ("mac.", Some("mac.")),
         ] {
             let mut card = json!({"writer": "vm.fixture", "askedBy": asked});
