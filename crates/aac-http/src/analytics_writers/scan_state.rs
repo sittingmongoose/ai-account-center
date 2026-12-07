@@ -2056,14 +2056,8 @@ impl Change<'_, '_, '_> {
         cache
             .srows
             .retain(|row| retain(row) && window.keeps(row, true));
-        cache.rows.reserve_exact(rows.len());
-        cache.srows.reserve_exact(srows.len());
-        cache
-            .rows
-            .extend(rows.into_iter().filter(|row| window.keeps(row, false)));
-        cache
-            .srows
-            .extend(srows.into_iter().filter(|row| window.keeps(row, true)));
+        window.push(&mut cache.rows, rows, false);
+        window.push(&mut cache.srows, srows, true);
         fold(&mut cache.rows, false);
         fold(&mut cache.srows, true);
         cache.order_rows();
@@ -2767,6 +2761,16 @@ impl Window {
             .is_some_and(|at| at >= self.cutoff.div_euclid(3_600_000) * 3_600_000);
         self.hours.insert(Arc::clone(hour), keep);
         keep
+    }
+
+    fn push(&mut self, held: &mut Vec<ScanRow>, mut incoming: Vec<ScanRow>, session: bool) {
+        if held.is_empty() && !incoming.is_empty() {
+            incoming.retain(|row| self.keeps(row, session));
+            *held = incoming;
+        } else {
+            held.reserve_exact(incoming.len());
+            held.extend(incoming.into_iter().filter(|row| self.keeps(row, session)));
+        }
     }
 }
 

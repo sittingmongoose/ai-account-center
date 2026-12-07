@@ -149,9 +149,11 @@ impl Answer {
         keep: impl Fn(&str) -> bool,
     ) -> (Vec<ScanRow>, Vec<ScanRow>) {
         let split = |rows: &mut Vec<ScanRow>| {
-            let (taken, kept) = std::mem::take(rows)
-                .into_iter()
-                .partition(|row| &*row.kind == kind && keep(&row.file));
+            let pick = |row: &ScanRow| &*row.kind == kind && keep(&row.file);
+            if rows.iter().all(pick) {
+                return std::mem::take(rows);
+            }
+            let (taken, kept) = std::mem::take(rows).into_iter().partition(pick);
             *rows = kept;
             taken
         };
@@ -160,6 +162,9 @@ impl Answer {
 
     /// Move out the per-message records of `kind`.
     pub fn take_messages(&mut self, kind: &str) -> Vec<ScanMessage> {
+        if self.messages.iter().all(|msg| &*msg.kind == kind) {
+            return std::mem::take(&mut self.messages);
+        }
         let (taken, kept) = std::mem::take(&mut self.messages)
             .into_iter()
             .partition(|msg| &*msg.kind == kind);
