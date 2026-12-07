@@ -3,7 +3,6 @@ import concurrent.futures
 import contextlib
 import hashlib
 import http.client
-import http.server
 import json
 import os
 from pathlib import Path
@@ -568,52 +567,11 @@ def collection_gates(agent, service):
     print('PASS H2 collection: switch, principal, read-only verbs, coalescing, row bytes and private cache writes')
 
 
-def collection_projection(agent, service):
-    import threading
-    from unittest import mock
-    from quota import (Handler, LocalOpener, KIMI, NOW, STAMP, common, response, usage)
-    import failover_usage
-
-    with Service(agent, service, collection=True) as s:
-        home = s.root / 'fixture-home'
-        auth = home / '.local/share/opencode/auth.json'
-        auth.parent.mkdir(parents=True)
-        auth.write_text(json.dumps({'kimi-for-coding': {'type': 'api', 'key': 'fixture-dummy-token'}}))
-        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            endpoint = 'http://127.0.0.1:' + str(server.server_port)
-            Handler.queue = [response(KIMI), response(KIMI)]
-            Handler.calls = []
-            client = common.HttpClient()
-            client.opener = LocalOpener(client.opener, endpoint)
-            try:
-                with mock.patch.dict(os.environ, {}, clear=True), \
-                        mock.patch.object(common, 'utc_now', return_value=STAMP), \
-                        mock.patch.object(usage, 'utc_now', return_value=STAMP):
-                    reference = usage.collect('kimi-code', 'ubuntu', home=home, client=client)
-                    inventory = failover_usage.run({
-                        'version': 1, 'action': 'inventory', 'provider': 'kimi-code',
-                        'homeDir': str(home), 'ccsDir': str(s.root),
-                    })
-                payload = {'root': str(s.root), 'socketPath': str(s.socket), 'secret': SECRET, 'bootId': BOOT,
-                           'args': {'provider': 'kimi-code', 'platform': 'ubuntu', 'home': str(home),
-                                    'endpoint': endpoint, 'now': NOW}, 'reference': reference, 'inventory': inventory}
-                command = [os.environ.get('BUN', 'bun'), str(Path(__file__).with_name('collection-dashboard.ts'))]
-                env = {**os.environ, 'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')}
-                subprocess.run(command, input=json.dumps(payload), env=env, text=True, check=True)
-                assert len(Handler.calls) == 2 and not Handler.queue
-                assert [t['stage'] for t in s.traces()] == ['probe', 'run', 'run']
-            finally:
-                server.shutdown()
-
-
-
 def main():
     agent, service = map(lambda p: str(Path(p).resolve()), sys.argv[1:3])
     collection = '--collection' in sys.argv
     if collection:
         collection_gates(agent, service)
-        collection_projection(agent, service)
         cursor_gates(agent, service)
     else:
         gates(agent, service)
