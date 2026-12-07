@@ -302,7 +302,11 @@ fn swapping_or_replacing_a_donor_cannot_publish_two_owners_uncapped() {
 fn ordered_orphan_home() -> tempfile::TempDir {
     for _ in 0..64 {
         let home = tempfile::tempdir().expect("fixture home");
-        let sessions = aac_usage::util::realpath(home.path()).join(".grok/agent-host/sessions");
+        let sessions = fs::canonicalize(home.path())
+            .expect("canonical fixture home")
+            .join(".grok")
+            .join("agent-host")
+            .join("sessions");
         let key =
             |root: &str| aac_usage::util::filekey("grok", &sessions.join(root).join("usage.json"));
         if key(GROK_PARENT) < key(GROK_TAIL_ROOT) {
@@ -649,7 +653,11 @@ impl History {
     }
 
     fn check_inventory(&self, home: &Path, keys: &HashSet<String>) {
-        let sessions = aac_usage::util::realpath(home).join(".grok/agent-host/sessions");
+        let sessions = fs::canonicalize(home)
+            .expect("canonical fixture home")
+            .join(".grok")
+            .join("agent-host")
+            .join("sessions");
         for (slot, log) in self
             .files
             .iter()
@@ -864,13 +872,15 @@ impl Sequence<'_> {
         use aac_usage::read::grok::with_scan_fixture;
 
         self.settle(history, "verify rows before cutting a legacy upgrade");
-        let donor = aac_usage::util::realpath(
-            &self
-                .home
-                .join(".grok/agent-host/sessions")
+        let donor = fs::canonicalize(
+            self.home
+                .join(".grok")
+                .join("agent-host")
+                .join("sessions")
                 .join(SLOTS[5])
                 .join("usage.json"),
-        );
+        )
+        .expect("canonical donor usage path");
         let donor = aac_usage::util::filekey("grok", &donor);
         assert_eq!(
             legacy_grok_prints_matching(self.home, |key| key == donor),
@@ -917,8 +927,11 @@ impl Sequence<'_> {
         use aac_usage::read::grok::with_scan_fixture;
 
         self.settle(history, "verify usage before the same-tick fixture");
-        let usage = aac_usage::util::realpath(self.home)
-            .join(".grok/agent-host/sessions")
+        let usage = fs::canonicalize(self.home)
+            .expect("canonical fixture home")
+            .join(".grok")
+            .join("agent-host")
+            .join("sessions")
             .join(SLOTS[8])
             .join("usage.json");
         with_scan_fixture(None, Some(&usage), || {
