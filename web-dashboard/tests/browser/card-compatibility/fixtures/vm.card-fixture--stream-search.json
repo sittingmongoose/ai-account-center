@@ -1,0 +1,39 @@
+{
+  "schema": "agent-reports/card@1",
+  "kind": "question",
+  "label": "stream-search",
+  "title": "Move the usage chart labels on phones?",
+  "project": null,
+  "stream": "Stream619",
+  "about": "Phone layout for usage history",
+  "now": "The chart labels cover a point.",
+  "askedBy": "Release 2.1 reviewer",
+  "urgency": "today",
+  "options": [
+    {
+      "key": "A",
+      "label": "Move the label",
+      "gets": "The chart point stays visible.",
+      "costs": "The label moves left."
+    },
+    {
+      "key": "B",
+      "label": "Keep the label",
+      "gets": "The current spacing stays.",
+      "costs": "The label covers the point."
+    }
+  ],
+  "id": "vm.card-fixture--stream-search",
+  "streamLabel": "History charts",
+  "writer": "vm.card-fixture",
+  "seq": 17,
+  "writtenAt": "2026-12-07T09:15:56Z",
+  "nowAsOf": "2026-12-07T09:15:56Z",
+  "replyTo": {
+    "pmMail": "card-fixture",
+    "t3Thread": null
+  },
+  "state": "open",
+  "replies": [],
+  "askedAt": "2026-12-07T09:13:36Z"
+}

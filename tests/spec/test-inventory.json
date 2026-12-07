@@ -4207,6 +4207,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/card-compatibility/status-writer-compatibility.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/accounts-clicks.check.mjs",
       "kind": "internal",
       "evidence": [],

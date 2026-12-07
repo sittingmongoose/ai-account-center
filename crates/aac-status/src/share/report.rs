@@ -1096,6 +1096,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn card_display_limits_keep_the_file_and_never_cut_a_utf16_pair() {
+        let local = "usage-chart-labels-on-small-screens";
+        let id = format!("vm.lead--{local}");
+        let mut doc = json!({
+            "id": id, "writer": "vm.lead", "schema": "agent-reports/card@1", "seq": 7,
+            "writtenAt": "2026-12-07T00:00:00.000Z", "title": "W".repeat(301),
+            "kind": "action"
+        });
+        for stored_label in [Json::Null, json!(local), json!(format!("{}🪁x", "L".repeat(31)))] {
+            doc["label"] = stored_label;
+            let bytes = doc.to_string().into_bytes();
+            let (view, digest) = parse_report_file("card", &bytes, "vm.lead", &id).expect("valid long card");
+            let prefix = if doc["label"].as_str().is_some_and(|label| label.starts_with('L')) {
+                "L".repeat(31)
+            } else {
+                local[..32].to_owned()
+            };
+            assert_eq!(view["label"], format!("{prefix}…"));
+            assert_eq!(view["title"], "W".repeat(301));
+            assert_eq!(view["seq"], 7);
+            assert_eq!(digest, super::super::sha256_hex(&bytes));
+        }
+        for (title, expected) in [
+            ("🪁".repeat(1000), "🪁".repeat(1000)),
+            ("🪁".repeat(1001), format!("{}…", "🪁".repeat(1000))),
+            (format!("{}🪁", "W".repeat(1999)), format!("{}…", "W".repeat(1999))),
+        ] {
+            doc["title"] = json!(title);
+            let (view, _) =
+                parse_report_file("card", doc.to_string().as_bytes(), "vm.lead", &id).expect("valid long card");
+            assert_eq!(view["title"], expected);
+        }
+    }
+
     fn quote_section(items: Vec<Json>) -> Json {
         json!({"type":"quote","title":"In their words","fold":false,"items":items})
     }

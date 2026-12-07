@@ -28,7 +28,7 @@ export const tests = {
     await t.check('native read-only tray endpoint serves the seeded card', read.status === 200 && !!read.card, `HTTP ${read.status}`, { hard: true });
     const context = Object.fromEntries(read.card.context.map((row) => [row.label, row.text]));
     await t.check('tray includes project, stream, asker, computer and work', context.Project === 'Puppet Master' &&
-      context.Stream === 'PM7 follow-ups' && context['Asked by'] === 'Pm fo lead' && !!context.Computer && context.About === about);
+      context.Stream === 'PM7 follow-ups' && context['Asked by'] === 'pm-fo-lead' && !!context.Computer && context.About === about);
     await t.check('tray consequences and undo are distinct', context['If unanswered'] === consequence &&
       context['Waiting on this'] === 'FO-33 landing (group 4)' && !!context['Needed by'] &&
       context['Can be undone'] === 'Yes — Move the label back.');
@@ -58,7 +58,7 @@ export const tests = {
       };
     });
     await t.check('phone deck shows plain identity and what happens before options',
-      ['Puppet Master', 'PM7 follow-ups', 'Pm fo lead', context.Computer, about, consequence].every((part) =>
+      ['Puppet Master', 'PM7 follow-ups', 'pm-fo-lead', context.Computer, about, consequence].every((part) =>
         layout.body.includes(part) && layout.body.indexOf(part) < layout.body.indexOf(option))
       && !layout.body.includes('vm.pm-fo-lead'));
     await t.check('phone wraps long headings and option text without sideways scrolling', layout.fits && layout.pageFits);

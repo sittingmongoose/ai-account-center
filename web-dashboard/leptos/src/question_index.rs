@@ -304,6 +304,17 @@ mod tests {
     }
 
     #[test]
+    fn the_same_card_matches_the_written_and_display_stream_names() {
+        let cards = [Card {
+            stream: Some("Stream619".into()),
+            stream_name: Some("History charts".into()),
+            ..Default::default()
+        }];
+        assert_eq!(matching(&cards, "Stream619", ""), vec![0]);
+        assert_eq!(matching(&cards, "History charts", ""), vec![0]);
+    }
+
+    #[test]
     fn writer_filter_shows_an_agent_or_computer_never_a_card_title() {
         let mut c = card("Q1", "Q1", None, "vm.t3-1234abcd", "vm.t3-1234abcd");
         c.computer_name = Some("Ubuntu VM".into());

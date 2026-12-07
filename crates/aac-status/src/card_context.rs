@@ -15,11 +15,9 @@ fn named<'a>(rows: &'a Value, id: &str) -> Option<&'a Value> {
 }
 
 fn handle_words(s: &str) -> bool {
-    let mut chars = s.bytes();
-    chars
-        .next()
-        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && chars.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
 }
 
 fn generated_handle(name: &str) -> bool {
@@ -143,17 +141,34 @@ mod tests {
         for (asked, expected) in [
             ("mac.helper", Some("Helper")),
             ("vm.status-lead", Some("Status lead")),
-            ("AlexisGamingPC.review-lead", Some("Review lead")),
+            ("alexisgamingpc.review-lead", Some("Review lead")),
+            ("jared-mac.chart-review", Some("Chart review")),
+            ("Dr. Rivera", Some("Dr. Rivera")),
+            ("Release 2.1 reviewer", Some("Release 2.1 reviewer")),
+            ("AlexisGamingPC.review-lead", Some("AlexisGamingPC.review-lead")),
+            ("chart-review", Some("chart-review")),
             ("unknown.helper", None),
             ("unknown.helper-other", None),
             ("mac.t3-1234abcd", None),
-            ("mac.vm.helper", None),
-            ("mac.", None),
+            ("mac.vm.helper", Some("Vm.helper")),
+            ("mac.", Some("mac.")),
         ] {
             let mut card = json!({"writer": "vm.fixture", "askedBy": asked});
             add_names(&mut card, &Value::Null, &Value::Null);
             assert_eq!(card["agentName"].as_str(), expected, "{asked}");
         }
+    }
+
+    #[test]
+    fn a_stream_label_without_an_id_gets_a_name_in_both_card_lists() {
+        let card = json!({"stream": null, "streamLabel": "Editorial review"});
+        let mut snapshot = json!({"cards": {"open": [card], "answered": [{"card": card}]}});
+        add_names_to_cards(&mut snapshot);
+        assert_eq!(snapshot["cards"]["open"][0]["streamName"], "Editorial review");
+        assert_eq!(
+            snapshot["cards"]["answered"][0]["card"]["streamName"],
+            "Editorial review"
+        );
     }
 
     #[test]

@@ -2976,7 +2976,7 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .q-lead { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .q-label { display: inline-block; margin-right: .45em; padding: 0 .4em; border: 1px solid var(--rule-strong); border-radius: 3px;
   font-family: var(--mono); font-stretch: 87.5%; font-size: .8em; line-height: 1.45; letter-spacing: .02em; vertical-align: .08em;
-  font-weight: 600; font-variation-settings: 'wght' 600; color: var(--ink); font-variant-numeric: tabular-nums; max-width: calc(100% - .45em); white-space: normal; overflow-wrap: anywhere;  }
+  font-weight: 600; font-variation-settings: 'wght' 600; color: var(--ink); font-variant-numeric: tabular-nums; max-width: calc(100% - .45em); white-space: normal; overflow-wrap: anywhere; }
 .q-item.done .q-label { color: var(--ink-3); }
 .q-tech .q-id code { color: var(--ink); }
 .q-index-items .q-group { list-style: none; padding: 12px 12px 4px; font-size: 12px; line-height: 1.35; color: var(--ink-2); font-weight: 600; font-variation-settings: 'wght' 600; }

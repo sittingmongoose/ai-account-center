@@ -636,11 +636,9 @@ pub struct Card {
 
 fn hidden_card_handle(name: &str) -> bool {
     fn token(s: &str) -> bool {
-        let mut chars = s.bytes();
-        chars
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            && chars.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
     }
 
     name.strip_prefix("t3-")
