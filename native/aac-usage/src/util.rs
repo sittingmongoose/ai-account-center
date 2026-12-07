@@ -928,28 +928,26 @@ fn has_control(text: &str) -> bool {
 
 fn credential_shaped(text: &str) -> bool {
     let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
-    let at = |i: usize, word: &str| -> bool {
-        let w: Vec<char> = word.chars().collect();
-        lower.len() >= i + w.len() && lower[i..i + w.len()] == w[..]
+    let at = |i: usize, word: &[u8]| {
+        lower
+            .get(i..i + word.len())
+            .is_some_and(|chars| chars.iter().zip(word).all(|(&c, &byte)| c == char::from(byte)))
     };
-    (0..lower.len()).any(|i| {
-        [
-            "sk-",
-            "sk_",
-            "dca:",
-            "http://",
-            "https://",
-            "access_token",
-            "refresh_token",
-        ]
-        .iter()
-        .any(|word| at(i, word))
-            || (at(i, "bearer") && lower.get(i + 6).is_some_and(|c| c.is_whitespace()))
-            || (at(i, "eyj")
+    lower.iter().enumerate().any(|(i, c)| match c {
+        's' => at(i, b"sk-") || at(i, b"sk_"),
+        'd' => at(i, b"dca:"),
+        'h' => at(i, b"http://") || at(i, b"https://"),
+        'a' => at(i, b"access_token"),
+        'r' => at(i, b"refresh_token"),
+        'b' => at(i, b"bearer") && lower.get(i + 6).is_some_and(|c| c.is_whitespace()),
+        'e' => {
+            at(i, b"eyj")
                 && lower.len() >= i + 11
                 && lower[i + 3..i + 11]
                     .iter()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-'))
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-')
+        }
+        _ => false,
     })
 }
 
@@ -1175,6 +1173,33 @@ pub fn head_digest(path: &Path, length: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_labels_keep_the_same_case_and_unicode_boundaries() {
+        for label in [
+            "prefix SK-demo",
+            "prefix sK_demo",
+            "Dca:demo",
+            "prefix HTTPS://example.invalid",
+            "ACCESS_TOKEN",
+            "refresh_token",
+            "Bearer\u{2003}demo",
+            "prefix eyj01234567",
+            "İ Sk-demo",
+        ] {
+            assert!(credential_shaped(label), "{label}");
+        }
+        for label in [
+            "grok-build",
+            "the bearer",
+            "the bearer-token",
+            "eyj0123456",
+            "the http label",
+            "i̇-model",
+        ] {
+            assert!(!credential_shaped(label), "{label}");
+        }
+    }
 
     #[test]
     fn hour_labels_match_python() {
