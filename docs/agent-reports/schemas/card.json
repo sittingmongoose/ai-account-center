@@ -1085,6 +1085,12 @@
   "additionalProperties": false,
   "description": "One question for the owner. Size cap: 64 KB (see spec).",
   "properties": {
+    "about": {
+      "description": "The piece of work the card is about, in one line: not the choice, the title or an internal ticket.",
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 140
+    },
     "askedAt": {
       "$ref": "#/$defs/timestamp",
       "description": "When the card was first asked."
@@ -1433,6 +1439,12 @@
         "string",
         "null"
       ]
+    },
+    "streamLabel": {
+      "description": "The stream's plain name, when the stream id alone is an opaque code.",
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 100
     },
     "supersededBy": {
       "description": "Card id that supersedes this one.",
