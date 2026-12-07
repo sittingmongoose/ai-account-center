@@ -726,7 +726,7 @@ below runs. `on` is accepted explicitly too. The group's parity and measurement 
 
 The checks: `crates/aac-http/tests/lifecycle.rs` (the fed answer and its ETag, a missing, stale or unproven
 generation, a late push, a restarted service), `aac_views::home::fed` and `js_json` unit tests,
-`crates/aac-views/tests/home_spec.rs` (every Home case and the fuzz seeds through the fed path: equal or
+`crates/aac-views/tests/home_spec.rs` (every Home case through the fed path: equal or
 declined, and the memo gate at moved clocks — a minute, two hours, the next local midnight, past every reset),
 `tests/unit/web-server/home-feed.test.ts`, and `tests/spec/home-read-parity.mjs` (in `run.mjs`):
 the fed path against today's handler on the real binary under Node, for every Home case, plus the memo asked

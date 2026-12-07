@@ -46,7 +46,7 @@ These run against a built native binary and are not part of `run.mjs`:
   `deep3-fx4-analytics-profiles.ts`: native dashboard regressions and measurements on synthetic homes.
 - `agent/transport.py <aac-agent> <aac-http>`: the agent fixture transport (real private socket, Rust
   computer pool, no real SSH).
-- `views/home/*.mjs`: the Home view corpus and fuzz seeds that `crates/aac-views/tests/home_spec.rs` reads.
+- `views/home/*.json`: the Home view corpus that `crates/aac-views/tests/home_spec.rs` reads.
 
 ## L3: one numeric layer (`aac-num`)
 
