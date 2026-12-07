@@ -428,6 +428,7 @@ fn compose_native_mode(
         refreshing_remote: Value::Array(Vec::new()),
     };
     let pricing = Pricing::decode(Some(&input.pricing))?;
+    drop(input.pricing);
     let provisional = resolve_range(&query, now, oldest, Some(oldest), &tz, zone.as_ref())?;
     answer(
         Owned {
@@ -535,7 +536,7 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
         let range = store.activity_range(range_query)?;
         let sources_state = store.activity_sources(from, to)?;
         activity::store_activity_answer(
-            &range,
+            range,
             &sources_state,
             &query,
             provisional.from,
