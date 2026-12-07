@@ -548,18 +548,48 @@ def percent(value):
     return "?" if value is None else value
 
 
+def age_of(value, now):
+    moment = parse_time(value)
+    return None if moment is None else (now - moment).total_seconds()
+
+
+def freshen(row, now, stale_after):
+    row = dict(row)
+    age = age_of(row.get("readAt"), now)
+    row["stale"] = bool(row.get("stale")) or age is None or age > stale_after
+    for key in ("cpu", "memory", "disk"):
+        metric = row.get(key)
+        if isinstance(metric, dict):
+            metric = dict(metric)
+            metric_age = age_of(metric.get("readAt"), now)
+            if metric_age is None:
+                metric_age = age
+            metric["stale"] = bool(metric.get("stale")) or metric_age is None or metric_age > stale_after
+            row[key] = metric
+    return row
+
+
+def kept(metric, row, now):
+    if not isinstance(metric, dict):
+        return ""
+    metric_age, row_age = age_of(metric.get("readAt"), now), age_of(row.get("readAt"), now)
+    if metric_age is None or row_age is None or metric_age <= row_age:
+        return ""
+    return " (%skept from a reading %s ago)" % ("STALE: " if metric.get("stale") else "", span(metric_age))
+
+
 def cmd_machines(args):
     folder = require_folder(args.dir)
     doc = load(folder, "machines.json")
+    now = now_utc()
+    stale_after = doc.get("staleAfterSeconds") or 300
     wanted = (args.machine or "").lower()
-    rows = [row for row in doc.get("machines") or []
+    rows = [freshen(row, now, stale_after) for row in doc.get("machines") or []
             if not wanted or wanted in (row.get("id") or "").lower() or wanted in (row.get("label") or "").lower()]
     if args.json:
         print(json.dumps(dict(doc, machines=rows), indent=2))
         return
-    now = now_utc()
     generated = parse_time(doc.get("generatedAt"))
-    stale_after = doc.get("staleAfterSeconds") or 300
     if generated is None or (now - generated).total_seconds() > stale_after:
         print("WARNING: machines.json was written %s ago; AI Account Center has stopped reading the machines, "
               "so every number below is old." % (span((now - generated).total_seconds()) if generated else "at an unknown time"))
@@ -568,22 +598,21 @@ def cmd_machines(args):
         cpu, memory, disk = row.get("cpu") or {}, row.get("memory"), row.get("disk")
         parts = []
         if cpu.get("busyPercent") is not None:
-            parts.append("cpu %s%% busy of %s cores" % (cpu["busyPercent"], cpu.get("cores") or "?"))
+            parts.append("cpu %s%% busy of %s cores%s" % (cpu["busyPercent"], cpu.get("cores") or "?", kept(cpu, row, now)))
         elif cpu.get("cores") is not None:
             parts.append("cpu busy not measured yet, %s cores" % cpu["cores"])
         if memory:
-            parts.append("mem %s/%s GiB free (%s%% used)" % (gib(memory.get("availableBytes")), gib(memory.get("totalBytes")),
-                                                            percent(memory.get("usedPercent"))))
+            parts.append("mem %s/%s GiB free (%s%% used)%s" % (gib(memory.get("availableBytes")), gib(memory.get("totalBytes")),
+                                                              percent(memory.get("usedPercent")), kept(memory, row, now)))
         if disk:
-            parts.append("disk %s %s/%s GiB free (%s%% used)" % (disk.get("mount") or "?", gib(disk.get("freeBytes")),
-                                                                gib(disk.get("totalBytes")), percent(disk.get("usedPercent"))))
-        read_at = parse_time(row.get("readAt"))
-        if read_at is None:
+            parts.append("disk %s %s/%s GiB free (%s%% used)%s" % (disk.get("mount") or "?", gib(disk.get("freeBytes")),
+                                                                  gib(disk.get("totalBytes")), percent(disk.get("usedPercent")),
+                                                                  kept(disk, row, now)))
+        age = age_of(row.get("readAt"), now)
+        if age is None:
             when = "not read yet"
         else:
-            age = span((now - read_at).total_seconds())
-            stale = row.get("stale") or (now - read_at).total_seconds() > stale_after
-            when = ("STALE: read %s ago" if stale else "read %s ago") % age
+            when = ("STALE: read %s ago" if row["stale"] else "read %s ago") % span(age)
         problems = row.get("problems") or []
         print("  %-12s %s%s%s" % (row.get("label") or row.get("id") or "?", "  ".join(parts) + ("  " if parts else ""), when,
                                   ("  problems: " + "; ".join(problems)) if problems else ""))

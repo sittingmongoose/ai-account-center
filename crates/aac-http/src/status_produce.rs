@@ -569,7 +569,7 @@ impl Produce {
                 && !self.collecting.load(Ordering::Acquire);
             if wanted {
                 let owner = Arc::clone(&self);
-                tokio::spawn(async move { owner.collect().await });
+                tokio::spawn(async move { owner.collect(now).await });
             } else {
                 #[cfg(test)]
                 let skip_pins = self.skip_background_pins.load(Ordering::Acquire);
@@ -608,15 +608,20 @@ impl Produce {
         if self
             .collecting
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+            .is_err()
         {
-            self.last_collect.store(now, Ordering::Relaxed);
-            let owner = Arc::clone(self);
-            handle.spawn(async move { owner.collect_running().await });
+            return;
         }
+        if now.saturating_sub(self.last_collect.load(Ordering::Relaxed)) < COLLECT_EVERY_MS {
+            self.collecting.store(false, Ordering::Release);
+            return;
+        }
+        self.last_collect.store(now, Ordering::Relaxed);
+        let owner = Arc::clone(self);
+        handle.spawn(async move { owner.collect_running().await });
     }
 
-    pub(crate) async fn collect(self: &Arc<Self>) {
+    pub(crate) async fn collect(self: &Arc<Self>, now: u64) {
         if self
             .collecting
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -624,7 +629,11 @@ impl Produce {
         {
             return;
         }
-        self.last_collect.store(now_ms(), Ordering::Relaxed);
+        if now.saturating_sub(self.last_collect.load(Ordering::Relaxed)) < COLLECT_EVERY_MS {
+            self.collecting.store(false, Ordering::Release);
+            return;
+        }
+        self.last_collect.store(now, Ordering::Relaxed);
         #[cfg(test)]
         {
             self.background_collects.fetch_add(1, Ordering::SeqCst);
@@ -1481,6 +1490,56 @@ fn used_percent(free: f64, total: f64) -> Option<i64> {
     (total > 0.0).then(|| (((total - free) / total) * 100.0).round().clamp(0.0, 100.0) as i64)
 }
 
+fn percent_words(percent: Option<i64>) -> String {
+    percent.map_or_else(|| "?".to_owned(), |percent| percent.to_string())
+}
+
+fn ascii_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
+        .collect()
+}
+
+fn public_mount(mount: &str) -> String {
+    let lower = mount.to_ascii_lowercase().replace('\\', "/");
+    let under_a_home = lower == "/root"
+        || lower.starts_with("/root/")
+        || lower.contains("/home/")
+        || lower.contains("/users/");
+    if under_a_home {
+        "home".to_owned()
+    } else {
+        ascii_text(mount)
+    }
+}
+
+struct MetricAge {
+    read_at: Option<i64>,
+    stale: bool,
+    words: String,
+}
+
+fn metric_age(row_read_at: Option<i64>, metric_read_at: Option<i64>, now: i64) -> MetricAge {
+    let read_at = metric_read_at.or(row_read_at);
+    let stale = read_at.is_none_or(|at| now.saturating_sub(at) > MACHINES_STALE_AFTER_MS);
+    let words = match (read_at, row_read_at) {
+        (Some(at), Some(row)) if at < row => {
+            let age = age_words(now.saturating_sub(at));
+            if stale {
+                format!(" (STALE: kept from a reading {age} ago)")
+            } else {
+                format!(" (kept from a reading {age} ago)")
+            }
+        }
+        _ => String::new(),
+    };
+    MetricAge {
+        read_at,
+        stale,
+        words,
+    }
+}
+
 fn age_words(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
     match (seconds / 3600, seconds % 3600 / 60) {
@@ -1517,24 +1576,32 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
     ];
     let mut rows = Vec::new();
     for id in &ids {
-        let label = labels.get(id.as_str()).copied().unwrap_or(id.as_str());
+        let label = ascii_text(labels.get(id.as_str()).copied().unwrap_or(id.as_str()));
         let held = machines.get(id);
+        let id = ascii_text(id);
         let sample = held.and_then(|collected| collected.data.as_ref());
         let read_at = held.and_then(|collected| collected.as_of);
         let stale = read_at.is_none_or(|at| now.saturating_sub(at) > MACHINES_STALE_AFTER_MS);
         let mut problems: Vec<String> = Vec::new();
         if let Some(error) = held.and_then(|collected| collected.error.as_ref()) {
-            problems.push(error.reason.clone());
+            problems.push(ascii_text(&error.reason));
         }
         for problem in held
             .and_then(|collected| collected.problems.as_deref())
             .unwrap_or_default()
         {
-            problems.push(format!("{}: {}", problem.item, problem.reason));
+            problems.push(ascii_text(&format!("{}: {}", problem.item, problem.reason)));
         }
         let memory =
             sample.and_then(|sample| Some((sample.mem_available_bytes?, sample.mem_total_bytes?)));
         let disk = sample.and_then(|sample| sample.disk.as_ref());
+        let cpu_age = metric_age(read_at, sample.and_then(|sample| sample.cpu_read_at), now);
+        let memory_age = metric_age(
+            read_at,
+            sample.and_then(|sample| sample.memory_read_at),
+            now,
+        );
+        let disk_age = metric_age(read_at, sample.and_then(|sample| sample.disk_read_at), now);
         rows.push(json!({
             "id": id,
             "label": label,
@@ -1544,17 +1611,23 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
                 "cores": sample.and_then(|sample| sample.cores),
                 "busyPercent": sample.and_then(|sample| sample.busy_pct),
                 "load1": sample.and_then(|sample| sample.load1),
+                "readAt": cpu_age.read_at.map(iso_at),
+                "stale": cpu_age.stale,
             },
             "memory": memory.map(|(free, total)| json!({
                 "availableBytes": free,
                 "totalBytes": total,
                 "usedPercent": used_percent(free, total),
+                "readAt": memory_age.read_at.map(iso_at),
+                "stale": memory_age.stale,
             })),
             "disk": disk.map(|disk| json!({
-                "mount": disk.mount,
+                "mount": public_mount(&disk.mount),
                 "freeBytes": disk.free_bytes,
                 "totalBytes": disk.total_bytes,
                 "usedPercent": used_percent(disk.free_bytes, disk.total_bytes),
+                "readAt": disk_age.read_at.map(iso_at),
+                "stale": disk_age.stale,
             })),
             "problems": problems,
         }));
@@ -1567,24 +1640,26 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
                 .load1
                 .map_or(String::new(), |load| format!(", load {load:.2}"));
             parts.push(match sample.busy_pct {
-                Some(busy) => format!("CPU {busy}% busy{cores}{load}"),
+                Some(busy) => format!("CPU {busy}% busy{cores}{load}{}", cpu_age.words),
                 None => format!("CPU busy not measured yet{cores}{load}"),
             });
             if let Some((free, total)) = memory {
                 parts.push(format!(
-                    "memory {:.1} GiB free of {:.1} GiB ({}% used)",
+                    "memory {:.1} GiB free of {:.1} GiB ({}% used){}",
                     free / GIB,
                     total / GIB,
-                    used_percent(free, total).unwrap_or(0)
+                    percent_words(used_percent(free, total)),
+                    memory_age.words
                 ));
             }
             if let Some(disk) = disk {
                 parts.push(format!(
-                    "disk {} {:.1} GiB free of {:.1} GiB ({}% used)",
-                    disk.mount,
+                    "disk {} {:.1} GiB free of {:.1} GiB ({}% used){}",
+                    public_mount(&disk.mount),
                     disk.free_bytes / GIB,
                     disk.total_bytes / GIB,
-                    used_percent(disk.free_bytes, disk.total_bytes).unwrap_or(0)
+                    percent_words(used_percent(disk.free_bytes, disk.total_bytes)),
+                    disk_age.words
                 ));
             }
         }
@@ -3725,6 +3800,135 @@ mod pins_tests {
         assert!(markdown.is_ascii());
     }
 
+    #[test]
+    fn machines_files_keep_each_reading_age_and_publish_only_safe_ascii_mounts() {
+        let now = 1_796_700_000_000_i64;
+        let mut machines = BTreeMap::new();
+        machines.insert(
+            "nas1".to_owned(),
+            Collected::succeeded(
+                Sample {
+                    cores: Some(4),
+                    busy_pct: Some(5),
+                    cpu_read_at: Some(now - 20_000),
+                    mem_available_bytes: Some(2.0 * GIB),
+                    mem_total_bytes: Some(8.0 * GIB),
+                    memory_read_at: Some(now - 20_000),
+                    disk: Some(machines_produce::Disk {
+                        mount: "/".to_owned(),
+                        free_bytes: 100.0 * GIB,
+                        total_bytes: 400.0 * GIB,
+                    }),
+                    disk_read_at: Some(now - 600_000),
+                    ..Sample::default()
+                },
+                now - 20_000,
+            ),
+        );
+        machines.insert(
+            "vm".to_owned(),
+            Collected::succeeded(
+                Sample {
+                    mem_available_bytes: Some(0.0),
+                    mem_total_bytes: Some(0.0),
+                    disk: Some(machines_produce::Disk {
+                        mount: "/home/review-fixture-user".to_owned(),
+                        free_bytes: 0.0,
+                        total_bytes: 0.0,
+                    }),
+                    ..Sample::default()
+                },
+                now - 20_000,
+            ),
+        );
+        machines.insert(
+            "windows".to_owned(),
+            Collected::succeeded(
+                Sample {
+                    disk: Some(machines_produce::Disk {
+                        mount: "C:\\Users\\review-fixture-user".to_owned(),
+                        free_bytes: 1.0 * GIB,
+                        total_bytes: 2.0 * GIB,
+                    }),
+                    ..Sample::default()
+                },
+                now - 20_000,
+            ),
+        );
+        machines.insert(
+            "1070ti".to_owned(),
+            Collected::succeeded(
+                Sample {
+                    disk: Some(machines_produce::Disk {
+                        mount: "/vol/caf\u{e9}".to_owned(),
+                        free_bytes: 1.0 * GIB,
+                        total_bytes: 2.0 * GIB,
+                    }),
+                    ..Sample::default()
+                },
+                now - 20_000,
+            ),
+        );
+        let (json_text, markdown) = machines_files(&machines, now);
+        assert!(json_text.is_ascii(), "{json_text}");
+        assert!(markdown.is_ascii(), "{markdown}");
+        assert!(!json_text.contains("review-fixture-user"), "{json_text}");
+        assert!(!markdown.contains("review-fixture-user"), "{markdown}");
+        let doc: Json = serde_json::from_str(&json_text).unwrap();
+        let rows = doc["machines"].as_array().unwrap();
+        let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap().clone();
+        let nas1 = row("nas1");
+        assert_eq!(nas1["stale"], false);
+        assert_eq!(nas1["cpu"]["stale"], false);
+        assert_eq!(nas1["memory"]["stale"], false);
+        assert_eq!(nas1["disk"]["stale"], true);
+        assert_eq!(nas1["disk"]["readAt"], iso_at(now - 600_000));
+        assert_eq!(nas1["memory"]["readAt"], iso_at(now - 20_000));
+        assert!(
+            markdown.contains("disk / 100.0 GiB free of 400.0 GiB (75% used) (STALE: kept from a reading 10m ago); read 20s ago"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("memory 2.0 GiB free of 8.0 GiB (75% used); disk"),
+            "{markdown}"
+        );
+        let vm = row("vm");
+        assert_eq!(vm["disk"]["mount"], "home");
+        assert_eq!(vm["disk"]["usedPercent"], Json::Null);
+        assert_eq!(vm["memory"]["usedPercent"], Json::Null);
+        assert!(
+            markdown.contains("memory 0.0 GiB free of 0.0 GiB (?% used); disk home 0.0 GiB free of 0.0 GiB (?% used); read 20s ago"),
+            "{markdown}"
+        );
+        assert_eq!(row("windows")["disk"]["mount"], "home");
+        assert_eq!(row("1070ti")["disk"]["mount"], "/vol/caf?");
+        assert!(
+            markdown.contains("disk /vol/caf? 1.0 GiB free"),
+            "{markdown}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_collect_queued_behind_a_fresh_one_does_not_read_again() {
+        let scratch = tempfile::tempdir().unwrap();
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).unwrap();
+        std::fs::create_dir_all(&reports).unwrap();
+        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        produce.skip_background_pins.store(true, Ordering::Release);
+        let due = now_ms();
+        produce.collect(due).await;
+        produce.collect(due).await;
+        assert_eq!(
+            produce.background_collects.load(Ordering::SeqCst),
+            1,
+            "a second collect started although the first had just read the machines"
+        );
+        produce.collect(due + COLLECT_EVERY_MS).await;
+        assert_eq!(produce.background_collects.load(Ordering::SeqCst), 2);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn jobs_read_the_machines_every_minute_without_a_status_view() {
         let scratch = tempfile::tempdir().unwrap();
@@ -3757,7 +3961,10 @@ mod pins_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         stop.store(true, Ordering::Release);
-        jobs.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), jobs)
+            .await
+            .expect("the jobs loop did not stop within 5 seconds")
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

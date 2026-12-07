@@ -71,6 +71,23 @@ describe('the aac-usage reader prints plain ASCII', () => {
             disk: { mount: '/', freeBytes: 0, totalBytes: 0, usedPercent: null },
             problems: [],
           },
+          {
+            id: 'odroid',
+            label: 'Odroid',
+            readAt: new Date(Date.parse(now) - 20_000).toISOString(),
+            stale: false,
+            cpu: { cores: 8, busyPercent: 12, load1: 0.5, readAt: new Date(Date.parse(now) - 20_000).toISOString(), stale: false },
+            memory: null,
+            disk: {
+              mount: '/',
+              freeBytes: 100 * 1024 ** 3,
+              totalBytes: 400 * 1024 ** 3,
+              usedPercent: 75,
+              readAt: new Date(Date.parse(now) - 600_000).toISOString(),
+              stale: false,
+            },
+            problems: ['disk: The system disk could not be read.'],
+          },
         ],
       }),
     );
@@ -81,7 +98,7 @@ describe('the aac-usage reader prints plain ASCII', () => {
   });
 
   it('turns common punctuation into ASCII marks and keeps the escape for anything else', () => {
-    const result = spawnSync('python3', [reader, 'history', '--dir', folder], { encoding: 'utf8' });
+    const result = spawnSync('python3', [reader, 'history', '--dir', folder], { encoding: 'utf8', timeout: 10_000 });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('"Gemini Models - Weekly" - five_hour...');
@@ -90,7 +107,10 @@ describe('the aac-usage reader prints plain ASCII', () => {
   });
 
   it('lists every computer with its CPU, memory and disk and marks a stale one', () => {
-    const result = spawnSync('python3', [reader, 'machines', '--dir', folder], { encoding: 'utf8' });
+    const result = spawnSync('python3', [reader, 'machines', '--dir', folder], { encoding: 'utf8', timeout: 10_000 });
+    expect(result.error?.message ?? 'the machines command finished within 10 seconds').toBe(
+      'the machines command finished within 10 seconds',
+    );
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(
@@ -98,10 +118,25 @@ describe('the aac-usage reader prints plain ASCII', () => {
     );
     expect(result.stdout).toContain('Mac          STALE: read 10m ago  problems: The machine did not answer.');
     expect(result.stdout).toContain('Nas1         cpu 5% busy of 4 cores  disk / 0.0/0.0 GiB free (?% used)  STALE: read 5m ago');
+    expect(result.stdout).toContain(
+      'Odroid       cpu 12% busy of 8 cores  disk / 100.0/400.0 GiB free (75% used) (STALE: kept from a reading 10m ago)  read 20s ago',
+    );
     const only = spawnSync('python3', [reader, 'machines', '--dir', folder, '--machine', 'mac', '--json'], {
       encoding: 'utf8',
+      timeout: 10_000,
     });
+    expect(only.error?.message ?? 'the machines --json command finished within 10 seconds').toBe(
+      'the machines --json command finished within 10 seconds',
+    );
     expect(only.status).toBe(0);
     expect(JSON.parse(only.stdout).machines.map((row: { id: string }) => row.id)).toEqual(['mac']);
+    const all = spawnSync('python3', [reader, 'machines', '--dir', folder, '--json'], { encoding: 'utf8', timeout: 10_000 });
+    expect(all.error?.message ?? 'the machines --json command finished within 10 seconds').toBe(
+      'the machines --json command finished within 10 seconds',
+    );
+    const rows = JSON.parse(all.stdout).machines as Array<{ id: string; stale: boolean; disk?: { stale: boolean } }>;
+    expect(rows.find((row) => row.id === 'nas1')?.stale).toBe(true);
+    expect(rows.find((row) => row.id === 'odroid')?.stale).toBe(false);
+    expect(rows.find((row) => row.id === 'odroid')?.disk?.stale).toBe(true);
   });
 });

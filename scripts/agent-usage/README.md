@@ -29,8 +29,10 @@ folder, as the dashboard's owner set it, and `aac-usage rules` includes them.
   server's Rust renewal job after each run. `staleAfterSeconds` old means the job stopped.
 - `machines.json`, `machines.md`: CPU busy %, cores, load, free and total memory and the main
   disk on every computer, read about every minute whether or not anyone has the dashboard open.
-  Each machine has `readAt` and `stale` (read more than `staleAfterSeconds` ago) and any read
-  problems; a stale machine's numbers are old, not current.
+  Each machine, and each of its CPU, memory and disk readings, has `readAt` and `stale` (read
+  more than `staleAfterSeconds` ago); a reading kept from an earlier pass after a failed read
+  keeps its own older `readAt`, and the read problem is listed. A stale number is old, not
+  current. The disk is named by its mount point, or `home` for the drive holding a home folder.
 
 ## Which account is which
 
