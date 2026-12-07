@@ -90,26 +90,18 @@ fn write_fixture(home: &Path, at: i64) -> Vec<u8> {
     packed
 }
 
-fn packed_reply_check() {
-    crate::allocator::tune();
-    let home = tempfile::tempdir().expect("fixture home");
-    let at = now() + HOUR;
-    let bytes = write_fixture(home.path(), at);
-    let engine = grok_store(home.path());
-    let checkpoint = Checkpoint::load(&engine, "ubuntu").expect("checkpoint");
-    crate::allocator::reclaim_after_pass();
-    let mut ballast = vec![0u8; STEADY_KIB.saturating_sub(rss("VmRSS:")) * 1024];
-    for page in ballast.chunks_mut(4096) {
-        page[0] = 1;
-    }
-    std::hint::black_box(&ballast);
-    let before = rss("VmRSS:");
-    let (_, activity) = super::super::land_calls(
-        &engine,
-        home.path(),
+fn ingest(
+    engine: &std::sync::Arc<aac_store::engine::Engine>,
+    home: &Path,
+    at: i64,
+    bytes: Vec<u8>,
+) -> serde_json::Value {
+    super::super::land_calls(
+        engine,
+        home,
         "ubuntu",
         (at, at - 31 * 24 * HOUR),
-        checkpoint,
+        Checkpoint::load(engine, "ubuntu").expect("checkpoint"),
         vec![(
             vec!["grok".into()],
             Call::Answered {
@@ -118,12 +110,59 @@ fn packed_reply_check() {
             },
         )],
         &HashSet::from(["grok".to_owned()]),
-    );
+    )
+    .1
+}
+
+fn packed_reply_check() {
+    crate::allocator::tune();
+    let home = tempfile::tempdir().expect("fixture home");
+    let engine = grok_store(home.path());
+    let (at, expected, bytes) = match std::env::var_os("AAC_GROK_PACKED_REAL_FIXTURE") {
+        None => {
+            let at = now() + HOUR;
+            (at, ROWS as u64, write_fixture(home.path(), at))
+        }
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            let read = |name| fs::read_to_string(path.join(name)).unwrap();
+            let at: i64 = read("at-ms").trim().parse().unwrap();
+            let expected: u64 = read("expected").trim().parse().unwrap();
+            let seed = fs::read(path.join("seed.json")).unwrap();
+            assert_eq!(
+                grok_input(&ingest(&engine, home.path(), at - 60_000, seed)),
+                100
+            );
+            let bytes = fs::read(path.join("packed.json")).unwrap();
+            assert!(bytes.len() <= AGENT_REPLY_CAP);
+            let outer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                outer["grokAtomic"].is_string(),
+                "the production scanner used an atomic unit"
+            );
+            let compressed = STANDARD_NO_PAD
+                .decode(outer["grokAtomic"].as_str().unwrap())
+                .unwrap();
+            let raw = zstd::zstd_safe::get_frame_content_size(&compressed)
+                .unwrap()
+                .unwrap();
+            println!("real packed Grok reply: raw={raw} wire={}", bytes.len());
+            (at, expected, bytes)
+        }
+    };
+    crate::allocator::reclaim_after_pass();
+    let mut ballast = vec![0u8; STEADY_KIB.saturating_sub(rss("VmRSS:")) * 1024];
+    for page in ballast.chunks_mut(4096) {
+        page[0] = 1;
+    }
+    std::hint::black_box(&ballast);
+    let before = rss("VmRSS:");
+    let activity = ingest(&engine, home.path(), at, bytes);
     crate::allocator::reclaim_after_pass();
     std::hint::black_box(&ballast);
     assert_eq!(
         grok_input(&activity),
-        ROWS as u64,
+        expected,
         "the whole atomic unit must land"
     );
     let peak = rss("VmHWM:") + STEADY_KIB.saturating_sub(before);
@@ -136,8 +175,9 @@ fn packed_reply_check() {
 
 #[test]
 fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
-    if std::env::var_os(CHILD).is_some() {
+    if let Some(evidence) = std::env::var_os(CHILD) {
         packed_reply_check();
+        fs::write(evidence, b"passed").expect("record completed packed Grok child");
         return;
     }
     struct FixtureChild(Option<Child>);
@@ -150,6 +190,8 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
         }
     }
     let mut guard = FixtureChild(None);
+    let scratch = tempfile::tempdir().expect("guarded packed Grok child evidence");
+    let evidence = scratch.path().join("passed");
     let test = format!(
         "{}::packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory",
         module_path!()
@@ -158,7 +200,7 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
     guard.0 = Some(
         Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", test, "--nocapture"])
-            .env(CHILD, "yes")
+            .env(CHILD, &evidence)
             .spawn()
             .expect("start isolated dashboard memory test"),
     );
@@ -170,6 +212,10 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
             assert!(
                 status.success(),
                 "isolated packed Grok ingest failed: {status}"
+            );
+            assert_eq!(
+                fs::read(&evidence).expect("the isolated test actually ran"),
+                b"passed"
             );
             break;
         }
