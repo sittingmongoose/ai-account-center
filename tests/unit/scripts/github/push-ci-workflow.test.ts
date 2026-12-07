@@ -1,18 +1,22 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { spawn } from 'node:child_process';
+import { describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import {
+  PROCESS_GROUP_REAP_TIMEOUT_MS,
+  STREAM_CLOSE_TIMEOUT_MS,
+  SUBPROCESS_TIMEOUT_MS,
+  TEST_TIMEOUT_MS,
+  installProcessGroupCleanup,
+  runChecked,
+} from './bounded-subprocess';
 
 const repoRoot = path.resolve(import.meta.dir, '../../../..');
 const workflowDirectory = path.join(repoRoot, '.github/workflows');
 const trustedAuthorGate =
   'contains(fromJSON(\'["COLLABORATOR","MEMBER","OWNER"]\'), github.event.pull_request.author_association)';
-const SUBPROCESS_TIMEOUT_MS = 10_000;
-const STREAM_CLOSE_TIMEOUT_MS = 500;
-const PROCESS_GROUP_REAP_TIMEOUT_MS = 2_000;
-const TEST_TIMEOUT_MS = 30_000;
 setDefaultTimeout(TEST_TIMEOUT_MS);
+installProcessGroupCleanup();
 const REAL_COMPOSE_PARENT_SHA = 'abf98e2b71f6d6619d434ce86bd23ca578d542c9';
 const REAL_COMPOSE_HEAD_SHA = 'd5e287af5d5b7451340190360280d4f8da7fab7f';
 const ZERO_SHA = '0000000000000000000000000000000000000000';
@@ -68,203 +72,6 @@ type Workflow = {
 
 type ExprContext = Record<string, string | boolean>;
 
-type RunCheckedOptions = {
-  cwd?: string;
-  env?: Record<string, string>;
-  timeoutMs?: number;
-  allowFailure?: boolean;
-  label?: string;
-};
-
-type RunCheckedResult = {
-  status: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string;
-  stderr: string;
-  detail: string;
-};
-
-function isProcessGroupAlive(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
-}
-
-function killProcessGroup(pgid: number, signal: NodeJS.Signals) {
-  try {
-    process.kill(-pgid, signal);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
-      throw err;
-    }
-  }
-}
-
-const liveProcessGroups = new Set<number>();
-
-function killLiveProcessGroups(): number[] {
-  const survivors: number[] = [];
-  for (const pgid of liveProcessGroups) {
-    if (isProcessGroupAlive(pgid)) {
-      survivors.push(pgid);
-      killProcessGroup(pgid, 'SIGKILL');
-    }
-  }
-  return survivors;
-}
-
-process.on('exit', () => {
-  killLiveProcessGroups();
-});
-
-afterEach(async () => {
-  const survivors = killLiveProcessGroups();
-  for (const pgid of [...liveProcessGroups]) {
-    await terminateAndReapGroup(pgid, `process group ${pgid}`);
-  }
-  if (survivors.length > 0) {
-    throw new Error(`test ended with process groups ${survivors.join(', ')} still running; killed them`);
-  }
-});
-
-async function terminateAndReapGroup(pgid: number, shown: string) {
-  const deadline = Date.now() + PROCESS_GROUP_REAP_TIMEOUT_MS;
-  while (isProcessGroupAlive(pgid)) {
-    killProcessGroup(pgid, 'SIGKILL');
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `process group ${pgid} of ${shown} still alive ${PROCESS_GROUP_REAP_TIMEOUT_MS}ms after SIGKILL`
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  liveProcessGroups.delete(pgid);
-}
-
-async function runChecked(
-  command: string,
-  args: string[],
-  options: RunCheckedOptions = {}
-): Promise<RunCheckedResult> {
-  const {
-    cwd,
-    env,
-    timeoutMs = SUBPROCESS_TIMEOUT_MS,
-    allowFailure = false,
-    label,
-  } = options;
-  const shown = label ?? `${command} ${args.join(' ')}`;
-
-  const outcome = await new Promise<{
-    status: number | null;
-    signal: NodeJS.Signals | null;
-    stdout: string;
-    stderr: string;
-    error?: Error;
-    timedOut: boolean;
-    pgid?: number;
-  }>((resolve) => {
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let settled = false;
-    let timedOut = false;
-    let streamTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const child = spawn(command, args, {
-      cwd,
-      env,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const pgid = child.pid;
-    if (pgid !== undefined) {
-      liveProcessGroups.add(pgid);
-    }
-
-    child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
-
-    const finish = (
-      status: number | null,
-      signal: NodeJS.Signals | null,
-      error?: Error
-    ) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (streamTimer !== undefined) clearTimeout(streamTimer);
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      resolve({
-        status,
-        signal,
-        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        error,
-        timedOut,
-        pgid,
-      });
-    };
-
-    const settleExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      const effectiveSignal = timedOut ? (signal ?? 'SIGKILL') : signal;
-      const error = timedOut ? new Error(`ETIMEDOUT after ${timeoutMs}ms`) : undefined;
-      finish(code, effectiveSignal, error);
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      if (pgid !== undefined) {
-        killProcessGroup(pgid, 'SIGKILL');
-      } else {
-        child.kill('SIGKILL');
-      }
-    }, timeoutMs);
-
-    child.on('error', (error) => {
-      finish(null, null, error);
-    });
-
-    child.on('exit', (code, signal) => {
-      streamTimer = setTimeout(() => settleExit(code, signal), STREAM_CLOSE_TIMEOUT_MS);
-    });
-
-    child.on('close', (code, signal) => {
-      settleExit(code, signal);
-    });
-  });
-
-  if (outcome.pgid !== undefined) {
-    await terminateAndReapGroup(outcome.pgid, shown);
-  }
-
-  const detail = [
-    `command=${shown}`,
-    `status=${String(outcome.status)}`,
-    `signal=${String(outcome.signal)}`,
-    outcome.error ? `error=${outcome.error.message}` : '',
-    `stderr=${outcome.stderr.trim()}`,
-  ]
-    .filter(Boolean)
-    .join(' | ');
-
-  if (outcome.error) {
-    throw new Error(`Subprocess failed or timed out after ${timeoutMs}ms: ${detail}`);
-  }
-  if (!allowFailure && outcome.status !== 0) {
-    throw new Error(`Subprocess exited non-zero: ${detail}`);
-  }
-  return {
-    status: outcome.status,
-    signal: outcome.signal,
-    stdout: outcome.stdout,
-    stderr: outcome.stderr,
-    detail,
-  };
-}
 
 function truthy(value: string | boolean): boolean {
   if (typeof value === 'boolean') return value;
@@ -930,45 +737,55 @@ describe('push ci workflow policy', () => {
     );
   });
 
-  test('a run still going when its test ends is killed with its nested helpers by the test cleanup', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-abandoned-tree-'));
+  test('a test that times out has its run and every nested helper killed by the cleanup hooks', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-timed-out-suite-'));
     const nestedPidFile = path.join(dir, 'nested.pid');
+    const helperModule = path.join(import.meta.dir, 'bounded-subprocess.ts');
     let nestedPid = 0;
     try {
-      const outcome = runChecked(
-        'bash',
-        ['-c', 'sh -c \'echo $$ > "$NESTED_PID_FILE"; exec sleep 30\'; echo after'],
-        {
-          env: { PATH: process.env.PATH ?? '', NESTED_PID_FILE: nestedPidFile },
-          timeoutMs: 60_000,
-          label: 'abandoned-probe',
-        }
-      ).then(
-        () => 'resolved',
-        (error: Error) => error.message
+      fs.writeFileSync(
+        path.join(dir, 'times-out.test.ts'),
+        [
+          "import { test } from 'bun:test';",
+          `import { installProcessGroupCleanup, runChecked } from ${JSON.stringify(helperModule)};`,
+          'installProcessGroupCleanup();',
+          "test('hangs past its own timeout', async () => {",
+          "  await runChecked('bash', ['-c', 'sh -c \\'echo $$ > \"$NESTED_PID_FILE\"; exec sleep 30\\'; echo after'], {",
+          "    env: { PATH: process.env.PATH ?? '', NESTED_PID_FILE: process.env.NESTED_PID_FILE ?? '' },",
+          '    timeoutMs: 60_000,',
+          "    label: 'timed-out-probe',",
+          '  });',
+          '}, 700);',
+          '',
+        ].join('\n')
       );
-      const waitDeadline = Date.now() + 5_000;
-      while (!fs.existsSync(nestedPidFile) || fs.readFileSync(nestedPidFile, 'utf8').trim() === '') {
-        if (Date.now() >= waitDeadline) {
-          throw new Error(`abandoned-probe never wrote ${nestedPidFile} within 5000ms`);
+      const child = await runChecked(process.execPath, ['test', './times-out.test.ts'], {
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? '', NESTED_PID_FILE: nestedPidFile },
+        allowFailure: true,
+        label: 'timed-out-suite',
+      });
+      const output = `${child.stdout}\n${child.stderr}`;
+      if (fs.existsSync(nestedPidFile)) {
+        nestedPid = Number(fs.readFileSync(nestedPidFile, 'utf8').trim());
+      }
+      expect(child.status, output).not.toBe(0);
+      expect(output).toContain('timed out after 700ms');
+      expect(output).toContain('still running; killed them');
+      expect(nestedPid, output).toBeGreaterThan(0);
+
+      const goneDeadline = Date.now() + PROCESS_GROUP_REAP_TIMEOUT_MS;
+      let nestedAlive = true;
+      while (nestedAlive && Date.now() < goneDeadline) {
+        try {
+          process.kill(nestedPid, 0);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        } catch (err) {
+          expect((err as NodeJS.ErrnoException).code).toBe('ESRCH');
+          nestedAlive = false;
         }
-        await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      nestedPid = Number(fs.readFileSync(nestedPidFile, 'utf8').trim());
-      expect(nestedPid).toBeGreaterThan(0);
-
-      expect(killLiveProcessGroups()).toHaveLength(1);
-      expect(await outcome).toMatch(/command=abandoned-probe.*signal=SIGKILL/);
-      expect(liveProcessGroups.size).toBe(0);
-
-      let nestedAlive = false;
-      try {
-        process.kill(nestedPid, 0);
-        nestedAlive = true;
-      } catch (err) {
-        expect((err as NodeJS.ErrnoException).code).toBe('ESRCH');
-      }
-      expect(nestedAlive, `nested sleeper pid ${nestedPid} must be gone after the test cleanup`).toBe(false);
+      expect(nestedAlive, `nested sleeper pid ${nestedPid} must be gone after the timed-out suite`).toBe(false);
     } finally {
       if (nestedPid > 0) {
         try {
@@ -985,28 +802,38 @@ describe('push ci workflow policy', () => {
     let escapedPid = 0;
     try {
       const started = Date.now();
-      const result = await runChecked(
+      const run = runChecked(
         'bash',
         [
           '-c',
-          'perl -MPOSIX -e \'POSIX::setsid(); open(my $f, ">", $ENV{ESCAPED_PID_FILE}) or die; print $f $$; close $f; exec "sleep", "30"\' & echo started',
+          'perl -MPOSIX -e \'$| = 1; POSIX::setsid(); open(my $f, ">", $ENV{ESCAPED_PID_FILE}) or die; print $f $$; close $f; print "held\\n"; exec "sleep", "30"\' & echo started',
         ],
         {
           env: { PATH: process.env.PATH ?? '', ESCAPED_PID_FILE: escapedPidFile },
           label: 'held-pipe-probe',
         }
       );
-      const elapsed = Date.now() - started;
-      expect(result.stdout).toContain('started');
-      expect(elapsed).toBeLessThan(STREAM_CLOSE_TIMEOUT_MS + PROCESS_GROUP_REAP_TIMEOUT_MS);
-      const waitDeadline = Date.now() + 5_000;
+      const outcome = run.then(
+        (result) => ({ result, error: undefined as Error | undefined }),
+        (error: Error) => ({ result: undefined, error })
+      );
+      const pidDeadline = Date.now() + 5_000;
       while (!fs.existsSync(escapedPidFile) || fs.readFileSync(escapedPidFile, 'utf8').trim() === '') {
-        if (Date.now() >= waitDeadline) {
+        if (Date.now() >= pidDeadline) {
           throw new Error(`held-pipe-probe never wrote ${escapedPidFile} within 5000ms`);
         }
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       escapedPid = Number(fs.readFileSync(escapedPidFile, 'utf8').trim());
+      expect(escapedPid).toBeGreaterThan(0);
+
+      const { result, error } = await outcome;
+      const elapsed = Date.now() - started;
+      expect(error).toBeUndefined();
+      expect(result?.stdout).toContain('started');
+      expect(result?.stdout).toContain('held');
+      expect(() => process.kill(escapedPid, 0)).not.toThrow();
+      expect(elapsed).toBeLessThan(STREAM_CLOSE_TIMEOUT_MS + PROCESS_GROUP_REAP_TIMEOUT_MS);
     } finally {
       if (escapedPid > 0) {
         try {
