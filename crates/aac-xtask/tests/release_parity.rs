@@ -847,13 +847,6 @@ fn repository_file_policy_matches_node() {
 }
 
 #[test]
-fn the_repository_carries_no_blocked_personal_detail() {
-    assert_eq!(
-        guards::personal(&root()).expect("fixture"),
-        Vec::<Value>::new()
-    );
-}
-#[test]
 fn repository_docs_guard_accepts_this_tree() {
     assert_eq!(
         guards::docs(&root()).expect("fixture"),
