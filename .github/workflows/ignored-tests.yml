@@ -1,8 +1,8 @@
 name: Ignored tests
 
-# IG-1..IG-4 (readonly/TEST-AUDIT.md section 6): the `#[ignore]`d tests are invisible to every
-# other workflow (none passes `--ignored`), and four of them cover security behaviour nothing else
-# does: the pinned ssh policy, the replaced OpenSSH 8.1 refusal, scp running the probed client, and
+# IG-1..IG-4 (readonly/TEST-AUDIT.md section 6): the `#[ignore]`d tests are invisible to the
+# ordinary test runs (Push CI passes `--ignored` only for the memory twin and the R4 benches, by
+# name), and four of them cover security behaviour nothing else does: the pinned ssh policy, the replaced OpenSSH 8.1 refusal, scp running the probed client, and
 # the unbounded single-frame log read. Run them on demand and nightly, so a green main is not the
 # whole answer. IG-1..IG-3 need sudo, mount namespaces, an owned loopback sshd and a real OpenSSH
 # 8.1 client; the job builds that client inside a privileged container instead of relaxing a test.
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ignored-tests-${{ github.ref }}
+  group: ignored-tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -24,7 +24,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: The SSH policy tests, with a real OpenSSH 8.1 client
         run: |
           docker run --rm --privileged \
@@ -47,10 +49,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup pinned Rust toolchain
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
         with:
           toolchain: '1.99.1'
+      - name: No other usage target holds an ignored test
+        run: |
+          set -euo pipefail
+          unexpected="$(grep -rl '#\[ignore' native/aac-usage --include='*.rs' --exclude-dir=target | grep -v -e '^native/aac-usage/src/' -e '^native/aac-usage/tests/resume\.rs$' || true)"
+          if grep -q '#\[ignore' native/aac-usage/src/main.rs; then
+            unexpected="$unexpected native/aac-usage/src/main.rs"
+          fi
+          if [ -n "${unexpected// /}" ]; then
+            echo "::error::an ignored test sits outside the lib and tests/resume.rs, so the nightly run would skip it: $unexpected"
+            exit 1
+          fi
+
       - name: The unbounded single-frame log read (IG-4)
-        run: cargo test --manifest-path native/aac-usage/Cargo.toml --release -- --ignored
+        run: cargo test --manifest-path native/aac-usage/Cargo.toml --release --locked --no-fail-fast --lib --test resume -- --ignored

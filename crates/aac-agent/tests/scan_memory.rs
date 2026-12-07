@@ -13,7 +13,7 @@
 //! follow the VM's live counts (MEM4: 3,371 Claude transcripts, the agent's peak 66-70 MiB).
 //! `AAC_R4_*` variables change the shape. The printed peak is checked against a measured default
 //! ceiling (`DEFAULT_CLAUDE_MAX_MIB`, `DEFAULT_ANTIGRAVITY_MAX_MIB`); `AAC_R4_MAX_MIB` overrides
-//! it, and `ci.yml` runs both benches in a release build so the budget is checked in CI.
+//! it, and `push-ci.yml` runs both benches against a release agent so the budget is checked in CI.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 

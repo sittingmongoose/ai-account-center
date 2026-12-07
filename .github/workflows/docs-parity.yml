@@ -1,7 +1,9 @@
 name: Docs – Parity and Freshness
 
 on:
+  workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - 'docs/quickstart-snippet.md'
       - 'README.md'
@@ -43,16 +45,21 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: docs-parity-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   docs-parity:
     name: Assert documentation parity and freshness
     if: >-
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
-      || github.event_name == 'push'
+      || github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
