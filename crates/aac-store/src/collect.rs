@@ -321,6 +321,7 @@ pub fn scanner_rows_for_report(
     now: i64,
     pricing: &dyn Pricing,
 ) -> crate::report::ScannerReportRows {
+    let finite = |cost: f64| cost.is_finite().then_some(cost);
     let (cells, future_dated) =
         assemble_cells(rows, srows, now, pricing, |slot, route, model_raw, listed, fallback| {
             let [input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens] = slot.tokens;
@@ -334,9 +335,9 @@ pub fn scanner_rows_for_report(
                 cache_creation_tokens,
                 cache_read_tokens,
                 events: Some(slot.events),
-                logged_cost_usd: (slot.logged > 0.0).then_some(slot.logged),
-                cost_usd: Some(slot.logged + listed),
-                fallback_cost_usd: Some(fallback),
+                logged_cost_usd: finite(slot.logged).filter(|cost| *cost > 0.0),
+                cost_usd: finite(slot.logged + listed),
+                fallback_cost_usd: finite(fallback),
                 ..Default::default()
             }
         });
@@ -660,6 +661,80 @@ mod tests {
                 },
                 source: "fallback".to_owned(),
             }
+        }
+    }
+
+    #[test]
+    fn typed_grok_rows_publish_and_trim_like_the_value_report() {
+        use crate::activity::IngestResult;
+        use crate::report::{Ingestor, OwnedReportArgs, build_activity_reports_owned, build_scanner_report};
+        use std::collections::HashSet;
+
+        let now = 1_795_000_000_000;
+        let start = now - 24 * HOUR;
+        let hour = |at: i64| iso(at.div_euclid(HOUR) * HOUR)[..16].replace('T', " ");
+        let row = ScanRow {
+            kind: Arc::from("grok"),
+            model: Arc::from("grok-4.6"),
+            file: Arc::from("a".repeat(64)),
+            session: Some(Arc::from("0123456789abcdef")),
+            tokens: [1_000_000, 10, 20, 30],
+            events: 3,
+            hour: Some(hour(now - HOUR).into()),
+            ..ScanRow::default()
+        };
+        let future = ScanRow {
+            hour: Some(hour(now + 3 * HOUR).into()),
+            ..row.clone()
+        };
+        let session = ScanRow {
+            first: Some(now - HOUR),
+            last: Some(now - 60_000),
+            hour: None,
+            ..row.clone()
+        };
+        let rows = [&row, &future];
+        let sessions = [&session];
+        let source = json!({"tool":"grok", "host":"ubuntu", "state":"ok", "counts":{"futureDated":2}});
+        let mut partial = source.clone();
+        partial["state"] = json!("partial");
+        partial["verifiedGrokWindow"] = json!(true);
+        let mut old_trimmer = Ingestor::default();
+        let mut new_trimmer = Ingestor::default();
+        for source in [source.clone(), source, partial] {
+            let states = [source.clone()];
+            let old = build_activity_reports_owned(OwnedReportArgs {
+                local: HashMap::new(),
+                remote: vec![
+                    json!({"tool":"grok", "host":"ubuntu", "data": worker_for_report(&rows, &sessions, "ubuntu", now, &FixedPricing)}),
+                ],
+                states: &states,
+                window_from_ms: start,
+                now,
+                local_complete: &HashSet::new(),
+                scanner_owned: &HashSet::from(["grok".to_owned()]),
+            });
+            let typed = build_scanner_report(
+                &source,
+                start,
+                now,
+                scanner_rows_for_report(&rows, &sessions, now, &FixedPricing),
+            )
+            .unwrap();
+            let expected: crate::contract::Report = serde_json::from_value(old[0].clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&expected).unwrap(),
+                serde_json::to_value(&typed).unwrap()
+            );
+            let (old_trimmed, old_remember) = old_trimmer.trim(&old);
+            let (new_trimmed, new_remember) = new_trimmer.trim_scanner_report(typed);
+            let expected: crate::contract::Report = serde_json::from_value(old_trimmed[0].clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&expected).unwrap(),
+                serde_json::to_value(&new_trimmed).unwrap()
+            );
+            old_trimmer.accept(old_remember, &IngestResult::default());
+            new_trimmer.accept(vec![new_remember], &IngestResult::default());
         }
     }
 

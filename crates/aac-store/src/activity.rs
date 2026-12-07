@@ -1550,8 +1550,8 @@ fn nano_opt(v: Option<f64>) -> Option<u64> {
 
 fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>) -> Result<Prepared<'_>> {
     let checked = report.check()?;
-    let mut hours: BTreeMap<u32, BTreeMap<(Option<String>, String, String, Option<String>, Option<String>), CellEv>> =
-        BTreeMap::new();
+    type Identity<'a> = (Option<&'a str>, &'a str, &'a str, Option<&'a str>, Option<&'a str>);
+    let mut hours: BTreeMap<u32, BTreeMap<Identity<'_>, CellEv>> = BTreeMap::new();
     for ((cell, hour_ms), quality) in report
         .cells
         .iter()
@@ -1583,7 +1583,13 @@ fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>
             ev: cell.events,
             q: *quality,
         };
-        let id = (ev.s.clone(), ev.r.clone(), ev.m.clone(), ev.e.clone(), ev.a.clone());
+        let id = (
+            cell.session_key.as_deref(),
+            cell.route.as_str(),
+            cell.model_raw.as_str(),
+            cell.effort.as_deref(),
+            cell.account_key.as_deref(),
+        );
         let slot = hours.entry(h).or_default();
         match slot.get_mut(&id) {
             Some(existing) => {
@@ -1986,7 +1992,11 @@ fn push_cells(
             msgpack::from_json(&serde_json::to_value(&ev)?)?,
         );
         event.source_at_ms = ev.put.iter().map(|x| x.h as u64 * HOUR_MS).min();
-        batch.push(event)?;
+        if t == "grok" {
+            batch.push_compact(event)?;
+        } else {
+            batch.push(event)?;
+        }
         events += 1;
     }
     Ok(events)
@@ -2033,7 +2043,11 @@ fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgE
             msgpack::from_json(&serde_json::to_value(&ev)?)?,
         );
         event.source_at_ms = ev.put.iter().map(|x| x.at).min();
-        batch.push(event)?;
+        if t == "grok" {
+            batch.push_compact(event)?;
+        } else {
+            batch.push(event)?;
+        }
         events += 1;
     }
     Ok(events)
