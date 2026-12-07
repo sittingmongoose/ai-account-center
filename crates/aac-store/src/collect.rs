@@ -184,7 +184,13 @@ struct Slot {
     unlogged: [f64; 4],
 }
 
-fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+fn assemble_cells<T>(
+    rows: &[&ScanRow],
+    srows: &[&ScanRow],
+    now: i64,
+    pricing: &dyn Pricing,
+    mut output: impl FnMut(Slot, &str, &str, f64, f64) -> T,
+) -> (Vec<T>, u64) {
     let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
     for row in srows {
         if let Some(session) = row.session.as_deref()
@@ -283,31 +289,64 @@ fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dy
         if slot.tokens.iter().sum::<u64>() == 0 && slot.logged == 0.0 {
             continue;
         }
-        let mut cell = Map::new();
-        cell.insert("hour".into(), json!(slot.hour));
-        cell.insert("sessionKey".into(), json!(slot.session_key));
-        cell.insert("route".into(), json!(route));
-        cell.insert("modelRaw".into(), json!(model_raw));
-        for (field, value) in TOKEN_FIELDS.iter().zip(slot.tokens) {
-            cell.insert((*field).into(), json!(value));
-        }
-        cell.insert("events".into(), json!(slot.events));
-        cell.insert(
-            "loggedCostUsd".into(),
-            if slot.logged > 0.0 {
-                json!(slot.logged)
-            } else {
-                Value::Null
-            },
-        );
-        cell.insert("costUsd".into(), json!(slot.logged + listed));
-        cell.insert(
-            "fallbackCostUsd".into(),
-            json!(if resolution.source == "fallback" { listed } else { 0.0 }),
-        );
-        cells.push(Value::Object(cell));
+        let fallback = if resolution.source == "fallback" { listed } else { 0.0 };
+        cells.push(output(slot, route, model_raw, listed, fallback));
     }
     (cells, future)
+}
+
+fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+    assemble_cells(rows, srows, now, pricing, |slot, route, model_raw, listed, fallback| {
+        let [input, output, creation, read] = slot.tokens;
+        json!({
+            "hour": slot.hour,
+            "sessionKey": slot.session_key,
+            "route": route,
+            "modelRaw": model_raw,
+            "inputTokens": input,
+            "outputTokens": output,
+            "cacheCreationTokens": creation,
+            "cacheReadTokens": read,
+            "events": slot.events,
+            "loggedCostUsd": (slot.logged > 0.0).then_some(slot.logged),
+            "costUsd": slot.logged + listed,
+            "fallbackCostUsd": fallback,
+        })
+    })
+}
+
+pub fn scanner_rows_for_report(
+    rows: &[&ScanRow],
+    srows: &[&ScanRow],
+    now: i64,
+    pricing: &dyn Pricing,
+) -> crate::report::ScannerReportRows {
+    let (cells, future_dated) =
+        assemble_cells(rows, srows, now, pricing, |slot, route, model_raw, listed, fallback| {
+            let [input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens] = slot.tokens;
+            crate::contract::Cell {
+                hour: slot.hour,
+                session_key: slot.session_key,
+                route: route.to_owned(),
+                model_raw: model_raw.to_owned(),
+                input_tokens,
+                output_tokens,
+                cache_creation_tokens,
+                cache_read_tokens,
+                events: Some(slot.events),
+                logged_cost_usd: (slot.logged > 0.0).then_some(slot.logged),
+                cost_usd: Some(slot.logged + listed),
+                fallback_cost_usd: Some(fallback),
+                ..Default::default()
+            }
+        });
+    let mut sessions = crate::report::SessionsOf::new(now + crate::report::FUTURE_SLACK_MS);
+    each_session(srows, pricing, |session| sessions.push(&session));
+    crate::report::ScannerReportRows {
+        cells,
+        sessions: sessions.finish(),
+        future_dated,
+    }
 }
 
 struct ModelSlot {
@@ -472,6 +511,38 @@ pub fn cells_of_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &
 }
 
 pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+    assemble_messages(msgs, now, pricing, |message| {
+        json!({
+            "at": message.at,
+            "key": message.key,
+            "sessionKey": message.session_key,
+            "route": message.route,
+            "modelRaw": message.model_raw,
+            "inputTokens": message.input_tokens,
+            "outputTokens": message.output_tokens,
+            "cacheCreationTokens": message.cache_creation_tokens,
+            "cacheReadTokens": message.cache_read_tokens,
+            "loggedCostUsd": message.logged_cost_usd,
+            "costUsd": message.cost_usd,
+            "fallbackCostUsd": message.fallback_cost_usd,
+        })
+    })
+}
+
+pub fn typed_report_messages(
+    msgs: &[&ScanMessage],
+    now: i64,
+    pricing: &dyn Pricing,
+) -> (Vec<crate::contract::Message>, u64) {
+    assemble_messages(msgs, now, pricing, std::convert::identity)
+}
+
+fn assemble_messages<T>(
+    msgs: &[&ScanMessage],
+    now: i64,
+    pricing: &dyn Pricing,
+    mut output: impl FnMut(crate::contract::Message) -> T,
+) -> (Vec<T>, u64) {
     let limit = now + FUTURE_SLACK_MS;
     let mut resolved: HashMap<(String, String), PricingResolution> = HashMap::new();
     let mut out = Vec::new();
@@ -522,25 +593,22 @@ pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -
         if !usd_ok(cost_usd) || !usd_ok(logged) || !usd_ok(fallback_usd) || fallback_usd > cost_usd + 1e-9 {
             continue;
         }
-        let mut message = Map::new();
-        message.insert("at".into(), json!(iso(at)));
-        message.insert("key".into(), json!(&*msg.key));
-        message.insert(
-            "sessionKey".into(),
-            json!(msg.session.as_deref().filter(|key| is_hex16(key))),
-        );
-        message.insert("route".into(), json!(route));
-        message.insert("modelRaw".into(), json!(model_raw));
-        for (field, value) in TOKEN_FIELDS.iter().zip(tokens) {
-            message.insert((*field).into(), json!(value));
-        }
-        message.insert(
-            "loggedCostUsd".into(),
-            if logged > 0.0 { json!(logged) } else { Value::Null },
-        );
-        message.insert("costUsd".into(), json!(cost_usd));
-        message.insert("fallbackCostUsd".into(), json!(fallback_usd));
-        out.push(Value::Object(message));
+        let [input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens] = tokens;
+        out.push(output(crate::contract::Message {
+            at: iso(at),
+            key: msg.key.to_string(),
+            session_key: msg.session.as_deref().filter(|key| is_hex16(key)).map(str::to_owned),
+            route,
+            model_raw,
+            input_tokens,
+            output_tokens,
+            cache_creation_tokens,
+            cache_read_tokens,
+            logged_cost_usd: (logged > 0.0).then_some(logged),
+            cost_usd: Some(cost_usd),
+            fallback_cost_usd: Some(fallback_usd),
+            ..Default::default()
+        }));
     }
     (out, future)
 }

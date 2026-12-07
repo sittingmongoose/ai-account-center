@@ -437,83 +437,124 @@ pub fn build_activity_reports_owned(args: OwnedReportArgs<'_>) -> Vec<Value> {
         }
         let (cells, future) = past_cells(read, limit);
         future_dated += future;
-        let (mut state, mut cause) = report_state(source, !cells.is_empty());
-        let mut counts = source["counts"].as_object().cloned().unwrap_or_default();
-        let freshness = &source["counts"]["freshness"];
-        if cause.is_none() && matches!(state.as_str(), "ok" | "no_usage") {
-            cause = match freshness["state"].as_str() {
-                Some("stale") => Some("newer_activity".into()),
-                Some("unknown") if source["state"] == "ok" || freshness["activityComplete"] == false => {
-                    Some("freshness_unverified".into())
-                }
-                _ => None,
-            };
-            if cause.is_some() {
-                state = "partial".into();
-            }
-        }
         let newest_cell = cells
             .iter()
             .filter_map(|c| c["hour"].as_str().and_then(parse_instant))
             .fold(0i64, i64::max);
-        let scanned = source["lastScanAt"].as_str().and_then(parse_instant);
-        let read_at = now.min(scanned.unwrap_or(now).max(newest_cell));
-        let complete = (state == "ok" || state == "no_usage")
-            && !derived
-            && (host != "ubuntu" || scanner_here || local_complete.contains(tool));
-        let report_state_word = if complete {
-            state.clone()
-        } else if state == "ok" {
-            "partial".to_string()
-        } else {
-            state.clone()
-        };
-        let mut report = Map::new();
-        report.insert("schema".into(), json!(USAGE_REPORT_SCHEMA));
-        report.insert("computer".into(), json!(host));
-        report.insert("tool".into(), json!(tool));
-        report.insert("readAt".into(), json!(iso(read_at)));
-        report.insert("state".into(), json!(report_state_word));
-        report.insert("complete".into(), json!(complete));
-        report.insert(
-            "coverFrom".into(),
-            if complete || tool == "grok" && source["verifiedGrokWindow"] == true {
-                json!(iso(cover_from.min(read_at.div_euclid(HOUR) * HOUR)))
-            } else {
-                Value::Null
-            },
+        let complete_source = !derived && (host != "ubuntu" || scanner_here || local_complete.contains(tool));
+        let (mut report, publishes) = report_header(
+            source,
+            (now, cover_from),
+            (!cells.is_empty(), newest_cell, future_dated),
+            complete_source,
         );
-        report.insert("cause".into(), json!(cause));
-        if future_dated > 0 {
-            let existing = counts.get("futureDated").map(count).unwrap_or(0);
-            counts.insert("futureDated".into(), json!(existing.saturating_add(future_dated)));
-        }
-        if !counts.is_empty() {
-            report.insert("counts".into(), Value::Object(counts));
-        }
-        report.insert(
-            "cells".into(),
-            if state == "ok" || state == "partial" {
-                Value::Array(cells)
-            } else {
-                json!([])
-            },
-        );
+        report.insert("cells".into(), if publishes { Value::Array(cells) } else { json!([]) });
         report.insert("sessions".into(), Value::Array(sessions.finish()));
         if !messages.is_empty() {
             messages.truncate(crate::contract::MAX_MESSAGES);
             report.insert(
                 "messages".into(),
-                if state == "ok" || state == "partial" {
-                    Value::Array(messages)
-                } else {
-                    json!([])
-                },
+                if publishes { Value::Array(messages) } else { json!([]) },
             );
         }
         reports.push(Value::Object(report));
     }
     reports
+}
+
+fn report_header(
+    source: &Value,
+    (now, cover_from): (i64, i64),
+    (has_cells, newest_cell, future_dated): (bool, i64, u64),
+    complete_source: bool,
+) -> (Map<String, Value>, bool) {
+    let tool = source["tool"].as_str().unwrap_or("");
+    let host = source["host"].as_str().unwrap_or("");
+    let (mut state, mut cause) = report_state(source, has_cells);
+    let mut counts = source["counts"].as_object().cloned().unwrap_or_default();
+    let freshness = &source["counts"]["freshness"];
+    if cause.is_none() && matches!(state.as_str(), "ok" | "no_usage") {
+        cause = match freshness["state"].as_str() {
+            Some("stale") => Some("newer_activity".into()),
+            Some("unknown") if source["state"] == "ok" || freshness["activityComplete"] == false => {
+                Some("freshness_unverified".into())
+            }
+            _ => None,
+        };
+        if cause.is_some() {
+            state = "partial".into();
+        }
+    }
+    let scanned = source["lastScanAt"].as_str().and_then(parse_instant);
+    let read_at = now.min(scanned.unwrap_or(now).max(newest_cell));
+    let complete = (state == "ok" || state == "no_usage") && complete_source;
+    let report_state_word = if complete {
+        state.clone()
+    } else if state == "ok" {
+        "partial".to_string()
+    } else {
+        state.clone()
+    };
+    let mut report = Map::new();
+    report.insert("schema".into(), json!(USAGE_REPORT_SCHEMA));
+    report.insert("computer".into(), json!(host));
+    report.insert("tool".into(), json!(tool));
+    report.insert("readAt".into(), json!(iso(read_at)));
+    report.insert("state".into(), json!(report_state_word));
+    report.insert("complete".into(), json!(complete));
+    report.insert(
+        "coverFrom".into(),
+        if complete || tool == "grok" && source["verifiedGrokWindow"] == true {
+            json!(iso(cover_from.min(read_at.div_euclid(HOUR) * HOUR)))
+        } else {
+            Value::Null
+        },
+    );
+    report.insert("cause".into(), json!(cause));
+    if future_dated > 0 {
+        let existing = counts.get("futureDated").map(count).unwrap_or(0);
+        counts.insert("futureDated".into(), json!(existing.saturating_add(future_dated)));
+    }
+    if !counts.is_empty() {
+        report.insert("counts".into(), Value::Object(counts));
+    }
+    (report, matches!(state.as_str(), "ok" | "partial"))
+}
+
+pub struct ScannerReportRows {
+    pub(crate) cells: Vec<crate::contract::Cell>,
+    pub(crate) sessions: Vec<Value>,
+    pub(crate) future_dated: u64,
+}
+
+pub fn build_scanner_report(
+    source: &Value,
+    window_from_ms: i64,
+    now: i64,
+    rows: ScannerReportRows,
+) -> Result<crate::contract::Report, serde_json::Error> {
+    let ScannerReportRows {
+        cells,
+        sessions,
+        future_dated,
+    } = rows;
+    let newest_cell = cells
+        .iter()
+        .filter_map(|cell| parse_instant(&cell.hour))
+        .max()
+        .unwrap_or(0);
+    let (mut header, publishes) = report_header(
+        source,
+        (now, div_ceil(window_from_ms, HOUR) * HOUR),
+        (!cells.is_empty(), newest_cell, future_dated),
+        true,
+    );
+    header.insert("sessions".to_owned(), Value::Array(sessions));
+    let mut report: crate::contract::Report = serde_json::from_value(Value::Object(header))?;
+    if publishes {
+        report.cells = cells;
+    }
+    Ok(report)
 }
 
 pub struct RowsReportArgs<'a> {
@@ -625,6 +666,17 @@ fn digest<T: serde::Serialize + ?Sized>(value: &T) -> PartDigest {
     hasher.finalize().into()
 }
 
+fn cell_day(hour: Option<&str>) -> i64 {
+    hour.and_then(parse_instant).map(|at| at.div_euclid(DAY)).unwrap_or(0)
+}
+
+struct DayTrim {
+    same: Vec<i64>,
+    same_set: HashSet<i64>,
+    digests: HashMap<i64, PartDigest>,
+    skipped_same: HashMap<i64, i64>,
+}
+
 #[derive(Default)]
 pub struct Ingestor {
     days: HashMap<String, HashMap<i64, PartDigest>>,
@@ -647,47 +699,15 @@ impl Ingestor {
                 report["computer"].as_str().unwrap_or(""),
                 report["tool"].as_str().unwrap_or(""),
             );
-            let mut by_day: HashMap<i64, Vec<&Value>> = HashMap::new();
-            let mut day_order: Vec<i64> = Vec::new();
-            if let Some(cells) = report["cells"].as_array() {
-                for cell in cells {
-                    let day = cell["hour"]
-                        .as_str()
-                        .and_then(parse_instant)
-                        .map(|at| at.div_euclid(DAY))
-                        .unwrap_or(0);
-                    if !by_day.contains_key(&day) {
-                        day_order.push(day);
-                    }
-                    by_day.entry(day).or_default().push(cell);
-                }
-            }
-            let mut day_digests = HashMap::new();
-            for day in &day_order {
-                day_digests.insert(*day, digest(&by_day[day]));
-            }
-            let before = self.days.get(&key);
-            let before_skipped = self.skipped.get(&key);
+            let cells = report["cells"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let day = |cell: &Value| cell_day(cell["hour"].as_str());
             let read_at = report["readAt"].as_str().and_then(parse_instant);
-            let mut skipped_same = HashMap::new();
-            let same: Vec<i64> = day_order
-                .iter()
-                .filter(|day| {
-                    if before.and_then(|b| b.get(day)) == day_digests.get(day) {
-                        return true;
-                    }
-                    if let (Some((digest, watermark)), Some(at)) = (before_skipped.and_then(|s| s.get(day)), read_at)
-                        && Some(digest) == day_digests.get(day)
-                        && at < *watermark
-                    {
-                        skipped_same.insert(**day, *watermark);
-                        return true;
-                    }
-                    false
-                })
-                .copied()
-                .collect();
-            let same_set: HashSet<i64> = same.iter().copied().collect();
+            let DayTrim {
+                same,
+                same_set,
+                digests: day_digests,
+                skipped_same,
+            } = self.trim_days(&key, cells, day, read_at);
             let empty = Vec::new();
             let session_digests: HashMap<String, PartDigest> = report["sessions"]
                 .as_array()
@@ -711,18 +731,9 @@ impl Ingestor {
             out.insert(
                 "cells".into(),
                 Value::Array(
-                    report["cells"]
-                        .as_array()
-                        .unwrap_or(&empty)
+                    cells
                         .iter()
-                        .filter(|cell| {
-                            let day = cell["hour"]
-                                .as_str()
-                                .and_then(parse_instant)
-                                .map(|at| at.div_euclid(DAY))
-                                .unwrap_or(0);
-                            !same_set.contains(&day)
-                        })
+                        .filter(|cell| !same_set.contains(&day(cell)))
                         .cloned()
                         .collect(),
                 ),
@@ -758,6 +769,90 @@ impl Ingestor {
             });
         }
         (trimmed, remember)
+    }
+
+    fn trim_days<T: serde::Serialize>(
+        &self,
+        key: &str,
+        cells: &[T],
+        day: impl Fn(&T) -> i64,
+        read_at: Option<i64>,
+    ) -> DayTrim {
+        let mut by_day: HashMap<i64, Vec<&T>> = HashMap::new();
+        let mut order = Vec::new();
+        for cell in cells {
+            let day = day(cell);
+            by_day
+                .entry(day)
+                .or_insert_with(|| {
+                    order.push(day);
+                    Vec::new()
+                })
+                .push(cell);
+        }
+        let digests: HashMap<i64, PartDigest> = by_day.into_iter().map(|(day, cells)| (day, digest(&cells))).collect();
+        let before = self.days.get(key);
+        let before_skipped = self.skipped.get(key);
+        let mut skipped_same = HashMap::new();
+        let same: Vec<i64> = order
+            .into_iter()
+            .filter(|day| {
+                if before.and_then(|b| b.get(day)) == digests.get(day) {
+                    return true;
+                }
+                if let (Some((digest, watermark)), Some(at)) = (before_skipped.and_then(|s| s.get(day)), read_at)
+                    && Some(digest) == digests.get(day)
+                    && at < *watermark
+                {
+                    skipped_same.insert(*day, *watermark);
+                    return true;
+                }
+                false
+            })
+            .collect();
+        DayTrim {
+            same_set: same.iter().copied().collect(),
+            same,
+            digests,
+            skipped_same,
+        }
+    }
+
+    pub fn trim_scanner_report(&self, mut report: crate::contract::Report) -> (crate::contract::Report, Remember) {
+        let kind = report.kind.as_deref().unwrap_or("live");
+        let key = format!("{}\u{0}{}\u{0}{kind}", report.computer, report.tool);
+        let day = |cell: &crate::contract::Cell| cell_day(Some(&cell.hour));
+        let DayTrim {
+            same,
+            same_set,
+            digests,
+            skipped_same,
+        } = self.trim_days(&key, &report.cells, day, parse_instant(&report.read_at));
+        report.cells.retain(|cell| !same_set.contains(&day(cell)));
+        if !same.is_empty() {
+            report.same_days = same.into_iter().map(|day| day as u32).collect();
+        }
+        let session_digests: HashMap<_, _> = report
+            .sessions
+            .iter()
+            .map(|session| (session.session_key.clone(), digest(session)))
+            .collect();
+        let before_sessions = self.sessions.get(&key);
+        report.sessions.retain(|session| {
+            before_sessions.and_then(|before| before.get(&session.session_key))
+                != session_digests.get(&session.session_key)
+        });
+        let remember = Remember {
+            key,
+            days: if kind == "live" && !report.complete {
+                HashMap::new()
+            } else {
+                digests
+            },
+            sessions: session_digests,
+            skipped_same,
+        };
+        (report, remember)
     }
 
     pub fn accept(&mut self, remember: Vec<Remember>, result: &crate::activity::IngestResult) {

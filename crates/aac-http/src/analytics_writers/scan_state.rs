@@ -224,13 +224,15 @@ pub(super) struct StagedMessage {
 }
 
 pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
-    Ok(analytics_cache::get(store, &messages_key(host, tool))?
-        .map(|bytes| serde_json::from_slice::<Vec<StagedMessage>>(&bytes))
-        .transpose()?
-        .unwrap_or_default()
-        .into_iter()
-        .map(|staged| staged.message)
-        .collect())
+    let mut messages = Vec::new();
+    analytics_cache::read_each(store, &[messages_key(host, tool)], |_, bytes| {
+        messages = serde_json::from_slice::<Vec<StagedMessage>>(bytes)?
+            .into_iter()
+            .map(|staged| staged.message)
+            .collect();
+        Ok(())
+    })?;
+    Ok(messages)
 }
 
 pub(super) fn prune_claude_mirror_messages(
@@ -1498,7 +1500,16 @@ impl Change<'_, '_, '_> {
     /// back-pressure. Never drops an unacked message: when the outbox is full or paused above
     /// `MESSAGES_LOW_WATER`, refuses to stage more and marks the active plan to keep old message
     /// cursors so hours still commit while messages retry after the outbox drains.
+    #[cfg(test)]
     pub fn stage_tool_messages(&mut self, tool: &str, incoming: &[StagedMessage]) -> Result<bool> {
+        self.stage_owned_tool_messages(tool, incoming.to_vec())
+    }
+
+    pub fn stage_owned_tool_messages(
+        &mut self,
+        tool: &str,
+        incoming: Vec<StagedMessage>,
+    ) -> Result<bool> {
         let key = messages_key(self.host, tool);
         let paused_key = messages_paused_key(self.host, tool);
         let pending: Vec<StagedMessage> = self
@@ -1553,8 +1564,9 @@ impl Change<'_, '_, '_> {
             return Ok(true);
         }
         let pending_len = pending.len();
+        let incoming_len = incoming.len();
         let mut merged: BTreeMap<(Option<u64>, String), StagedMessage> = BTreeMap::new();
-        for mut entry in pending.into_iter().chain(incoming.iter().cloned()) {
+        for mut entry in pending.into_iter().chain(incoming) {
             let hour = aac_store::contract::parse_iso(&entry.message.at)
                 .map(|at| at / aac_store::contract::HOUR_MS);
             let id = (hour, entry.message.key.clone());
@@ -1573,7 +1585,7 @@ impl Change<'_, '_, '_> {
                 host = self.host,
                 tool,
                 pending = pending_len,
-                incoming = incoming.len(),
+                incoming = incoming_len,
                 merged = merged.len(),
                 cap = MAX_MESSAGES,
                 "Analytics message outbox would exceed cap; applying back-pressure and keeping old message cursors"

@@ -90,8 +90,8 @@ impl Answer {
                 return Ok(answer);
             };
             let bad_batch = || de::Error::custom("invalid atomic Grok reply");
-            let raw = aac_usage::protocol::unpack_grok_atomic(&batch).ok_or_else(bad_batch)?;
-            let decoded = serde_json::from_slice::<Answer>(&raw)?;
+            let decoded =
+                aac_usage::protocol::read_grok_atomic::<Answer>(&batch).ok_or_else(bad_batch)?;
             let grok = aac_usage::read::grok::KIND;
             if decoded.grok_atomic.is_some()
                 || !decoded.kinds.as_ref().is_some_and(|kinds| {

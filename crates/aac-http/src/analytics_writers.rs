@@ -334,6 +334,43 @@ impl Shaped {
         }
     }
 
+    fn keep_scanned<'h>(
+        &mut self,
+        frame: &ReportFrame<'_>,
+        ingestor: &Ingestor,
+        states: &[Value],
+        start: usize,
+        applied: Applied<'h>,
+    ) -> Option<ClaudePart<'h>> {
+        let Applied {
+            claude,
+            remote,
+            grok,
+        } = applied;
+        let mut indexes = Self::computer_sources(states, start, frame.scanner_owned);
+        indexes.retain(|index| !grok.contains_key(index));
+        self.keep(
+            ingestor,
+            Self::build(frame, states, indexes, HashMap::new(), remote),
+        );
+        for (index, rows) in grok {
+            self.built.insert(index);
+            match report::build_scanner_report(
+                &states[index],
+                frame.window_from_ms,
+                frame.now,
+                rows,
+            ) {
+                Ok(report) => {
+                    self.reports
+                        .insert(index, ingestor.trim_scanner_report(report));
+                }
+                Err(_) => self.refused = true,
+            }
+        }
+        claude
+    }
+
     fn merge(&mut self, other: Shaped) {
         self.reports.extend(other.reports);
         self.built.extend(other.built);
@@ -1021,6 +1058,16 @@ enum Call {
 struct Applied<'h> {
     claude: Option<ClaudePart<'h>>,
     remote: Vec<Value>,
+    grok: std::collections::BTreeMap<usize, report::ScannerReportRows>,
+}
+
+fn message_batch<T>(messages: &mut impl Iterator<Item = T>, limit: usize) -> Option<Vec<T>> {
+    let first = messages.next()?;
+    Some(
+        std::iter::once(first)
+            .chain(messages.take(limit - 1))
+            .collect(),
+    )
 }
 
 fn stage_tool_messages(
@@ -1069,18 +1116,12 @@ fn stage_tool_messages(
         ..Default::default()
     };
     for (mirror, refs) in groups {
-        let (list, future) = collect::report_messages(&refs, now, pricing);
+        let (list, future) = collect::typed_report_messages(&refs, now, pricing);
         future_total = future_total.saturating_add(future);
-        let mut parsed = Vec::with_capacity(list.len());
-        for value in list {
-            match serde_json::from_value::<Message>(value) {
-                Ok(message) => parsed.push(message),
-                Err(_) => skipped += 1,
-            }
-        }
         let mirror_tag = mirror.map(str::to_owned);
-        for chunk in parsed.chunks(MAX_MESSAGES) {
-            let batch = make_report(chunk.to_vec());
+        let mut messages = list.into_iter();
+        while let Some(chunk) = message_batch(&mut messages, MAX_MESSAGES) {
+            let batch = make_report(chunk);
             if batch.check_at(now_u64).is_ok() {
                 staged.extend(batch.messages.into_iter().map(|message| {
                     scan_state::StagedMessage {
@@ -1137,7 +1178,10 @@ fn ingest_live_reports(
             let messages = scan_state::pending_messages(engine, &report.computer, &report.tool)?;
             let mut published = Vec::new();
             let complete = report.complete && report.cover_from.is_some();
-            for (batch, messages) in messages.chunks(MAX_MESSAGES).enumerate() {
+            let mut messages = messages.into_iter();
+            for (batch, messages) in
+                std::iter::from_fn(|| message_batch(&mut messages, MAX_MESSAGES)).enumerate()
+            {
                 let pending = Report {
                     schema: report.schema.clone(),
                     computer: report.computer.clone(),
@@ -1150,7 +1194,7 @@ fn ingest_live_reports(
                     } else {
                         None
                     },
-                    messages: messages.to_vec(),
+                    messages,
                     ..Default::default()
                 };
                 published.extend(
@@ -1191,6 +1235,7 @@ fn apply_calls<'h>(
             let mut applied = Applied {
                 claude: None,
                 remote: Vec::new(),
+                grok: std::collections::BTreeMap::new(),
             };
             for (batch, call) in calls {
                 let (packed, answer) = match call {
@@ -1262,12 +1307,21 @@ fn apply_calls<'h>(
                                 pricing,
                                 claude_identities.as_ref(),
                             );
-                            change.stage_tool_messages(kind, &tool_staged)?;
+                            drop(msgs);
+                            change.stage_owned_tool_messages(kind, tool_staged)?;
                             if hours_only_retry {
                                 change.defer_retry_messages();
                             }
                             if kind == "claude" {
                                 claude_state = Some(states.len());
+                            } else if kind == aac_usage::read::grok::KIND {
+                                let rows = collect::scanner_rows_for_report(
+                                    &scan_state::of_kind(&cache.rows, kind),
+                                    &scan_state::of_kind(&cache.srows, kind),
+                                    now,
+                                    pricing,
+                                );
+                                applied.grok.insert(states.len(), rows);
                             } else {
                                 let worker = collect::worker_for_report(
                                     &scan_state::of_kind(&cache.rows, kind),
@@ -1541,15 +1595,8 @@ async fn activity_pass(
                 }
             }
         }
-        let Applied {
-            claude: part,
-            remote,
-        } = applied;
-        claude.extend(part);
         drop(checkpoint);
-        let early = Shaped::computer_sources(&states, start_state, &scanner_owned);
-        let built = Shaped::build(&frame, &states, early, HashMap::new(), remote);
-        shaped.keep(&guard.ingestor, built);
+        claude.extend(shaped.keep_scanned(&frame, &guard.ingestor, &states, start_state, applied));
     }
     let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
     if generation != guard.generation {
@@ -3556,11 +3603,9 @@ mod tests {
             local_complete: &none,
             scanner_owned: owned,
         };
-        let early = Shaped::computer_sources(&states, 0, owned);
-        let built = Shaped::build(&frame, &states, early, HashMap::new(), applied.remote);
         let ingestor = Ingestor::default();
         let mut shaped = Shaped::default();
-        shaped.keep(&ingestor, built);
+        shaped.keep_scanned(&frame, &ingestor, &states, 0, applied);
         if let Some((typed, _)) = shaped.finish() {
             ingest_live_reports(engine, &typed).expect("ingest");
         }

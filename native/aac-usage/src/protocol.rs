@@ -35,14 +35,31 @@ const EXTRA_ZCODE_DBS_MAX: usize = 2048;
 const EXPERIMENT_ROOTS_MAX: usize = 256;
 const MAX_GROK_ATOMIC_BYTES: usize = 64 * 1024 * 1024;
 
-pub fn unpack_grok_atomic(encoded: &str) -> Option<Vec<u8>> {
+fn grok_frame(encoded: &str) -> Option<(Vec<u8>, usize)> {
     let compressed = STANDARD_NO_PAD.decode(encoded).ok()?;
     let size = zstd::zstd_safe::get_frame_content_size(&compressed).ok()??;
     let size = usize::try_from(size)
         .ok()
         .filter(|size| *size <= MAX_GROK_ATOMIC_BYTES)?;
+    let frame = zstd::zstd_safe::find_frame_compressed_size(&compressed).ok()?;
+    (frame == compressed.len()).then_some((compressed, size))
+}
+
+pub fn unpack_grok_atomic(encoded: &str) -> Option<Vec<u8>> {
+    let (compressed, size) = grok_frame(encoded)?;
     let data = zstd::bulk::decompress(&compressed, size).ok()?;
     (data.len() == size).then_some(data)
+}
+
+pub fn read_grok_atomic<T: serde::de::DeserializeOwned>(encoded: &str) -> Option<T> {
+    use std::io::Read;
+
+    let (compressed, size) = grok_frame(encoded)?;
+    let mut decoder = zstd::stream::read::Decoder::with_buffer(compressed.as_slice()).ok()?;
+    decoder.window_log_max(MAX_GROK_ATOMIC_BYTES.ilog2()).ok()?;
+    let mut bytes = std::io::BufReader::new(decoder).take(size as u64 + 1);
+    let value = serde_json::from_reader(&mut bytes).ok()?;
+    (bytes.limit() == 1).then_some(value)
 }
 
 fn pack_grok_atomic(data: &[u8], cap: usize) -> Option<Vec<u8>> {
