@@ -70,10 +70,7 @@ public partial class MainWindow
         panel.Children.Add(title);
         foreach (var card in cards)
         {
-            var header = Ui.Text(card.Heading, 13, "Ink", FontWeights.Medium, wrap: true);
-            var body = TrayCardView.Details(card);
-            body.Margin = new Thickness(14, 6, 6, 6);
-            var disclosure = new Expander { Header = header, Content = body, IsExpanded = expandedCards.Contains(card.Id) };
+            var disclosure = TrayCardView.Disclosure(card, expandedCards.Contains(card.Id));
             disclosure.Expanded += (_, _) => expandedCards.Add(card.Id);
             disclosure.Collapsed += (_, _) => expandedCards.Remove(card.Id);
             panel.Children.Add(disclosure);

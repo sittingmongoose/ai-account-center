@@ -14,15 +14,27 @@ fn named<'a>(rows: &'a Value, id: &str) -> Option<&'a Value> {
     rows.as_array()?.iter().find(|row| row["id"] == id)
 }
 
-fn agent_name(asked_by: &Value, writer: &Value) -> Option<String> {
+fn is_computer_prefix(prefix: &str) -> bool {
+    COMPUTERS.as_object().is_some_and(|computers| {
+        computers.iter().any(|(id, computer)| {
+            id.eq_ignore_ascii_case(prefix)
+                || text(&computer["machineId"]).is_some_and(|id| id.eq_ignore_ascii_case(prefix))
+                || computer["names"].as_array().is_some_and(|names| {
+                    names
+                        .iter()
+                        .filter_map(text)
+                        .any(|name| name.eq_ignore_ascii_case(prefix))
+                })
+        })
+    })
+}
+
+fn agent_name(asked_by: &Value) -> Option<String> {
     let name = text(asked_by)?;
-    let name = match (text(writer), name.split_once('.')) {
-        (Some(writer), Some((prefix, agent)))
-            if writer.split_once('.').is_some_and(|(machine, _)| machine == prefix) =>
-        {
-            agent
-        }
-        _ => name,
+    let name = match name.split_once('.') {
+        Some((prefix, agent)) if is_computer_prefix(prefix) && !agent.contains('.') => agent.trim(),
+        Some(_) => return None,
+        None => name,
     };
     if name.starts_with("t3-") && name[3..].len() == 8 && name[3..].bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -63,7 +75,7 @@ fn add_names(card: &mut Value, projects: &Value, machines: &Value) {
     let names = [
         ("projectName", project_name.map(str::to_owned)),
         ("streamName", stream_name.map(str::to_owned)),
-        ("agentName", agent_name(&card["askedBy"], &card["writer"])),
+        ("agentName", agent_name(&card["askedBy"])),
         ("computerName", computer_name.map(str::to_owned)),
     ];
     if let Some(card) = card.as_object_mut() {
@@ -125,6 +137,24 @@ mod tests {
         assert_eq!(open["computerName"], "Ubuntu VM");
         assert_eq!(open["seq"], 2);
         assert_eq!(open["cardSha256"], "exact");
+    }
+
+    #[test]
+    fn dotted_askers_use_known_computer_prefixes_and_never_show_writer_ids() {
+        for (asked, expected) in [
+            ("mac.helper", Some("Helper")),
+            ("vm.status-lead", Some("Status lead")),
+            ("AlexisGamingPC.review-lead", Some("Review lead")),
+            ("unknown.helper", None),
+            ("unknown.helper-other", None),
+            ("mac.t3-1234abcd", None),
+            ("mac.vm.helper", None),
+            ("mac.", None),
+        ] {
+            let mut card = json!({"writer": "vm.fixture", "askedBy": asked});
+            add_names(&mut card, &Value::Null, &Value::Null);
+            assert_eq!(card["agentName"].as_str(), expected, "{asked}");
+        }
     }
 
     #[test]

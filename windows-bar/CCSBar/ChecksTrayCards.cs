@@ -26,12 +26,34 @@ public static partial class Checks
                 "Why: The result unblocks work" });
 
         var longText = string.Concat(Enumerable.Repeat("OneLongUnbrokenWord", 22));
-        var panel = TrayCardView.Details(card with { Context = new() { new("About", longText) } });
         const int width = 280;
-        panel.Measure(new Size(width, double.PositiveInfinity));
-        panel.Arrange(new Rect(0, 0, width, panel.DesiredSize.Height));
-        var row = (TextBlock)panel.Children[0];
+        static void Layout(FrameworkElement element)
+        {
+            element.Measure(new Size(width, double.PositiveInfinity));
+            element.Arrange(new Rect(0, 0, width, element.DesiredSize.Height));
+        }
+        static bool Wraps(TextBlock baseline, TextBlock longer, string text) =>
+            longer.Text.Contains(text, StringComparison.Ordinal) &&
+            baseline.ActualHeight > 0 && longer.ActualHeight > baseline.ActualHeight + 36;
+
+        var shortDisclosure = TrayCardView.Disclosure(card, true);
+        var longDisclosure = TrayCardView.Disclosure(card with { Title = longText }, true);
+        Layout(shortDisclosure);
+        Layout(longDisclosure);
+        report.Checks["card_heading_wraps_in_a_280_point_panel"] =
+            Wraps((TextBlock)shortDisclosure.Header, (TextBlock)longDisclosure.Header, longText);
+
+        var option = card.Options.Single();
+        var longOption = TrayCardView.Disclosure(card with { Options = new() { option with { Title = longText } } }, true);
+        Layout(longOption);
+        report.Checks["card_option_title_wraps_in_a_280_point_panel"] =
+            Wraps((TextBlock)((StackPanel)shortDisclosure.Content).Children[2],
+                (TextBlock)((StackPanel)longOption.Content).Children[2], longText);
+
+        var longContext = TrayCardView.Details(card with { Context = new() { new("About", longText) } });
+        Layout(details);
+        Layout(longContext);
         report.Checks["card_context_wraps_in_a_280_point_panel"] =
-            row.DesiredSize.Width <= width && row.DesiredSize.Height >= 36 && row.Text.Contains(longText);
+            Wraps((TextBlock)details.Children[0], (TextBlock)longContext.Children[0], longText);
     }
 }

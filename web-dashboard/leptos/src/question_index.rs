@@ -153,6 +153,21 @@ fn matching(cards: &[Card], query: &str, writer: &str) -> Vec<usize> {
         .collect()
 }
 
+fn writer_label(card: &Card) -> String {
+    let agent = card.agent_words();
+    if !agent.trim().is_empty() {
+        return agent.to_owned();
+    }
+    card.computer_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(
+            || "Agent".to_owned(),
+            |computer| format!("Agent on {computer}"),
+        )
+}
+
 #[component]
 pub fn QuestionIndex(
     cards: Memo<Vec<Card>>,
@@ -170,17 +185,9 @@ pub fn QuestionIndex(
         let mut groups = std::collections::BTreeMap::<String, (String, usize)>::new();
         cards.with(|cards| {
             for c in cards {
-                let entry = groups.entry(c.writer.clone()).or_insert_with(|| {
-                    let agent = c.agent_words();
-                    (
-                        if agent.is_empty() {
-                            c.title.clone()
-                        } else {
-                            agent.to_owned()
-                        },
-                        0,
-                    )
-                });
+                let entry = groups
+                    .entry(c.writer.clone())
+                    .or_insert_with(|| (writer_label(c), 0));
                 entry.1 += 1;
             }
         });
@@ -293,6 +300,17 @@ mod tests {
             title: format!("Title {id}"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn writer_filter_shows_an_agent_or_computer_never_a_card_title() {
+        let mut c = card("Q1", "Q1", None, "vm.t3-1234abcd", "vm.t3-1234abcd");
+        c.computer_name = Some("Ubuntu VM".into());
+        assert_eq!(writer_label(&c), "Agent on Ubuntu VM");
+        c.computer_name = Some(" ".into());
+        assert_eq!(writer_label(&c), "Agent");
+        c.agent_name = Some("Build lead".into());
+        assert_eq!(writer_label(&c), "Build lead");
     }
 
     #[test]

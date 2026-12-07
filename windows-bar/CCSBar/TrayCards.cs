@@ -17,6 +17,14 @@ internal sealed record TrayCard(string Id, string Title, string? Kind, string? L
 
 internal static class TrayCardView
 {
+    internal static Expander Disclosure(TrayCard card, bool expanded)
+    {
+        var header = Ui.Text(card.Heading, 13, "Ink", FontWeights.Medium, wrap: true);
+        var body = Details(card);
+        body.Margin = new Thickness(14, 6, 6, 6);
+        return new Expander { Header = header, Content = body, IsExpanded = expanded };
+    }
+
     internal static StackPanel Details(TrayCard card)
     {
         var content = new StackPanel();

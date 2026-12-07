@@ -610,6 +610,48 @@ fn render_view(view: &Json) -> (Vec<u8>, Vec<u8>) {
 
 #[test]
 fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors() {
+    compose_status_vector(None);
+}
+
+#[test]
+fn status_payload_keeps_the_work_and_names_from_a_card_file() {
+    const CARD: &str = "vm.lead--Q99";
+    let root = tempfile::tempdir().expect("temporary reports share");
+    let dir = root.path().join("v1/writers/vm.lead/cards");
+    std::fs::create_dir_all(&dir).expect("writer cards directory");
+    std::fs::write(
+        dir.join(format!("{CARD}.json")),
+        json!({
+            "schema": "agent-reports/card@1", "id": CARD, "writer": "vm.lead", "seq": 2,
+            "writtenAt": "2026-09-21T14:12:20.000Z", "project": "aac", "stream": "status",
+            "title": "Review the usage chart", "kind": "action", "about": "Usage history labels",
+            "streamLabel": "Card label overrides the board"
+        })
+        .to_string(),
+    )
+    .expect("write card fixture");
+    let composed = compose_status_vector(Some((root.path(), CARD)));
+    for (path, view) in ["legacy compose", "owned compose", "snapshot route"]
+        .into_iter()
+        .zip(composed)
+    {
+        let card = view["cards"]["open"]
+            .as_array()
+            .expect("open cards")
+            .iter()
+            .find(|card| card["id"] == CARD)
+            .expect("card file appears in the composed view");
+        assert_eq!(card["about"], "Usage history labels", "{path}");
+        assert_eq!(
+            card["streamName"], "Card label overrides the board",
+            "{path}"
+        );
+        assert_eq!(card["projectName"], "AAC", "{path}");
+        assert_eq!(card["computerName"], "Ubuntu VM", "{path}");
+    }
+}
+
+fn compose_status_vector(card_file: Option<(&Path, &str)>) -> [Json; 3] {
     let vectors: Json = serde_json::from_str(include_str!(
         "../../../../tests/spec/status-produce-vectors.json"
     ))
@@ -664,7 +706,25 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
         }
     }
 
-    let legacy_state = Arc::new(reports_state_from_wire(&input["reports"]));
+    let mut legacy_state = reports_state_from_wire(&input["reports"]);
+    if let Some((root, id)) = card_file {
+        let mut reader = aac_status::share::reports::AgentReportsReader::new(
+            root.to_path_buf(),
+            Limits::default(),
+        );
+        assert!(reader.scan(
+            &NodeFs,
+            u64::try_from(now).expect("nonnegative fixture time")
+        ));
+        let card = reader
+            .snapshot()
+            .cards
+            .into_iter()
+            .find(|card| card.doc["id"] == id)
+            .expect("valid fixture card in reports scan");
+        legacy_state.cards.push(card);
+    }
+    let legacy_state = Arc::new(legacy_state);
     let legacy_report_view = ReportView::new(Arc::clone(&legacy_state), &closed, None);
     let legacy_sources = sources::build(&Readings {
         reports: sources::Reports::Native(&legacy_report_view),
@@ -770,6 +830,31 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
         [None, None],
     )
     .unwrap();
+    if let Some((root, id)) = card_file {
+        let mut snapshot = legacy_view.clone();
+        snapshot["cards"]["open"]
+            .as_array_mut()
+            .expect("open snapshot cards")
+            .iter_mut()
+            .filter(|card| card["id"] == id)
+            .for_each(|card| {
+                let row = card.as_object_mut().expect("card object");
+                for key in ["streamName", "projectName", "computerName"] {
+                    row.remove(key);
+                }
+            });
+        let body = json!({"snapshot": snapshot}).to_string();
+        let routed = crate::read_routes::answer(
+            crate::table::Handler::Status,
+            "/api/status",
+            false,
+            root,
+            body.as_bytes(),
+            None,
+        )
+        .expect("status snapshot route");
+        return [legacy_view, compact_view_zone, routed];
+    }
     let (compact_bytes_zone, compact_id_zone) = render_view(&compact_view_zone);
     assert_eq!(
         String::from_utf8_lossy(&compact_bytes_zone),
@@ -792,6 +877,7 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
     let (compact_bytes_wire, compact_id_wire) = render_view(&compact_view_wire);
     assert_eq!(compact_bytes_wire, legacy_bytes);
     assert_eq!(compact_id_wire, legacy_identity);
+    [legacy_view, compact_view_zone, compact_view_wire]
 }
 
 #[test]

@@ -4400,6 +4400,12 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/status-card-details.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/status-live-hints.check.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -4434,6 +4440,13 @@
       "evidence": [
         "HTTP",
         "table"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/status-tray-pairing.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
       ]
     },
     {
