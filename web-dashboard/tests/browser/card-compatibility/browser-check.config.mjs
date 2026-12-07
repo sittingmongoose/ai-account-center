@@ -5,6 +5,8 @@ import dashboard from '../browser-check.config.mjs';
 
 const parentDir = fileURLToPath(new URL('..', import.meta.url));
 const fixtureDir = fileURLToPath(new URL('./fixtures/', import.meta.url));
+const computers = new URL('../../../public/computers.json', import.meta.url);
+const aliasCard = 'vm.card-fixture--legacy-alias.json';
 
 export default (ctx) => {
   const nested = Object.create(ctx);
@@ -18,7 +20,15 @@ export default (ctx) => {
         const cards = path.join(state.reports, 'v1', 'writers', 'vm.card-fixture', 'cards');
         fs.mkdirSync(cards, { recursive: true });
         for (const name of fs.readdirSync(fixtureDir)) {
-          fs.copyFileSync(path.join(fixtureDir, name), path.join(cards, name), fs.constants.COPYFILE_EXCL);
+          const source = path.join(fixtureDir, name);
+          const dest = path.join(cards, name);
+          if (name === aliasCard) {
+            const { mac: { sshAlias } } = JSON.parse(fs.readFileSync(computers, 'utf8'));
+            const card = fs.readFileSync(source, 'utf8').replace('mac.chart-review', `${sshAlias}.chart-review`);
+            fs.writeFileSync(dest, card, { flag: 'wx' });
+          } else {
+            fs.copyFileSync(source, dest, fs.constants.COPYFILE_EXCL);
+          }
         }
         return state;
       } catch (error) {

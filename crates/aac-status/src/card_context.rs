@@ -138,11 +138,13 @@ mod tests {
 
     #[test]
     fn dotted_askers_use_known_computer_prefixes_and_never_show_writer_ids() {
+        let mac_alias = COMPUTERS["mac"]["sshAlias"].as_str().unwrap();
+        let mac_alias_asker = format!("{mac_alias}.chart-review");
         for (asked, expected) in [
             ("mac.helper", Some("Helper")),
             ("vm.status-lead", Some("Status lead")),
             ("alexisgamingpc.review-lead", Some("Review lead")),
-            ("jared-mac.chart-review", Some("Chart review")),
+            (mac_alias_asker.as_str(), Some("Chart review")),
             ("Dr. Rivera", Some("Dr. Rivera")),
             ("Release 2.1 reviewer", Some("Release 2.1 reviewer")),
             ("AlexisGamingPC.review-lead", Some("AlexisGamingPC.review-lead")),
