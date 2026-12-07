@@ -613,6 +613,7 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
     compose_status_vector(None);
 }
 
+#[cfg(unix)]
 #[test]
 fn status_payload_keeps_the_work_and_names_from_a_card_file() {
     const CARD: &str = "vm.lead--Q99";
@@ -830,6 +831,7 @@ fn compose_status_vector(card_file: Option<(&Path, &str)>) -> [Json; 3] {
         [None, None],
     )
     .unwrap();
+    #[cfg(unix)]
     if let Some((root, id)) = card_file {
         let mut snapshot = legacy_view.clone();
         snapshot["cards"]["open"]
