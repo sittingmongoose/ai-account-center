@@ -3620,16 +3620,12 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/scripts/github/ci-workflow.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper",
+        "table"
+      ]
     },
     {
       "file": "tests/unit/scripts/github/release-workflow.test.ts",

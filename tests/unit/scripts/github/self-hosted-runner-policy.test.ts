@@ -6,6 +6,9 @@ const workflowDirectory = path.resolve(import.meta.dir, '../../../../.github/wor
 const forkSafeWorkflows = new Set(['breaking-change-guard.yml']);
 const hostedRunner = /^\s*runs-on: (ubuntu|windows)-latest\s*$/m;
 const hostedMacRunner = /^\s*runs-on: macos-(?:latest|\d+)\s*$/m;
+const pinnedCheckout = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+const pinnedUploadArtifact = 'cf430e030ddbb5b0abf93d22962f4752f3646cd9';
+const actionDirectory = path.resolve(import.meta.dir, '../../../../.github/actions');
 
 function readWorkflow(file: string) {
   return fs.readFileSync(path.join(workflowDirectory, file), 'utf8');
@@ -26,7 +29,46 @@ function jobBlocks(workflow: string) {
   );
 }
 
+type Job = { 'timeout-minutes'?: number; steps?: { uses?: string; with?: Record<string, unknown> }[] };
+
+function parsedWorkflow(file: string) {
+  return Bun.YAML.parse(readWorkflow(file)) as { jobs: Record<string, Job> };
+}
+
+function actionFiles() {
+  return fs
+    .readdirSync(actionDirectory, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(actionDirectory, entry.name, 'action.yml'));
+}
+
 describe('workflow execution safety', () => {
+  test('pins every external action to a full commit SHA', () => {
+    const sources = [
+      ...activeWorkflowFiles().map((file) => [file, readWorkflow(file)] as const),
+      ...actionFiles().map((file) => [path.basename(path.dirname(file)), fs.readFileSync(file, 'utf8')] as const),
+    ];
+    for (const [file, source] of sources) {
+      for (const [, reference] of withoutComments(source).matchAll(/^\s*(?:-\s+)?uses:\s+(\S+)/gm)) {
+        if (reference.startsWith('./')) continue;
+        expect(reference, `${file} must pin ${reference} by commit SHA`).toMatch(/@[0-9a-f]{40}$/);
+      }
+    }
+  });
+
+  test('bounds every job and keeps no checkout credential', () => {
+    for (const file of activeWorkflowFiles()) {
+      const { jobs } = parsedWorkflow(file);
+      for (const [name, job] of Object.entries(jobs)) {
+        expect(job['timeout-minutes'], `${file}:${name} needs timeout-minutes`).toBeGreaterThan(0);
+        for (const step of job.steps ?? []) {
+          if (!step.uses?.startsWith('actions/checkout@')) continue;
+          expect(step.with?.['persist-credentials'], `${file}:${name} checkout`).toBe(false);
+        }
+      }
+    }
+  });
+
   test('runs every job on a GitHub-hosted runner', () => {
     const workflowFiles = activeWorkflowFiles();
     expect(workflowFiles.length).toBeGreaterThan(0);
@@ -44,7 +86,7 @@ describe('workflow execution safety', () => {
           );
           continue;
         }
-        const runner = file === 'ci.yml' && name === 'windows-tests'
+        const runner = file === 'push-ci.yml' && name === 'windows-tests'
           ? 'windows-latest'
           : 'ubuntu-latest';
         expect(source, `${file}:${name} must use ${runner}`).toMatch(
@@ -85,7 +127,7 @@ describe('workflow execution safety', () => {
 
     expect(workflow).toContain('persist-credentials: false');
     expect(workflow.match(/^\s*uses: (.+)$/gm)).toEqual([
-      '        uses: actions/checkout@v7',
+      `        uses: actions/checkout@${pinnedCheckout} # v7`,
     ]);
     expect(workflow).not.toMatch(
       /\b(?:bun|npm|yarn|pnpm|cargo|wasm-pack|node|python\d*|bash|sh|curl|wget)\s/
@@ -107,7 +149,7 @@ describe('workflow execution safety', () => {
     expect(packageJob!.source.split('\n    steps:')[0]).toContain(
       "github.repository == 'sittingmongoose/ai-account-center' && github.ref_name == github.event.repository.default_branch"
     );
-    expect(workflow).toContain('ref: ${{ github.event.repository.default_branch }}');
+    expect(workflow).toContain('ref: ${{ github.sha }}');
     expect(workflow).toContain('persist-credentials: false');
     expect(workflow).toContain('permissions:\n  contents: read');
     expect(workflow).not.toMatch(/^\s*[\w-]+:\s*write\s*$/m);
@@ -115,7 +157,7 @@ describe('workflow execution safety', () => {
     expect(workflow).not.toMatch(
       /action-gh-release|build-push-action|\bgh release\b|\b(?:npm|bun) publish\b|\bdocker\s+(?:buildx\s+)?push\b|\bwrangler\b|\bgit push\b/
     );
-    expect(workflow).toContain('uses: actions/upload-artifact@v7');
+    expect(workflow).toContain(`uses: actions/upload-artifact@${pinnedUploadArtifact} # v7`);
     expect(workflow).toContain('path: macos-bar/dist/AI-Account-Center.app.zip');
   });
 
