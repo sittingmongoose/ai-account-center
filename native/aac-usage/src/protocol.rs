@@ -5928,3 +5928,30 @@ mod r77_wincodex_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod grok_atomic_tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn streamed_grok_atomic_has_one_complete_size_bounded_frame() {
+        let content = br#"{"rows":[17]}"#;
+        let packed = pack_grok_atomic(content, 1_000).expect("pack the test reply");
+        let reply: Value = serde_json::from_slice(&packed).expect("packed reply object");
+        let encoded = reply["grokAtomic"].as_str().expect("packed Grok frame");
+        assert_eq!(read_grok_atomic::<Value>(encoded), Some(json!({"rows": [17]})));
+
+        let compressed = STANDARD_NO_PAD.decode(encoded).unwrap();
+        let mut concatenated = compressed.clone();
+        concatenated.extend_from_slice(&compressed);
+        assert!(read_grok_atomic::<Value>(&STANDARD_NO_PAD.encode(concatenated)).is_none());
+        assert!(read_grok_atomic::<Value>(&STANDARD_NO_PAD.encode(&compressed[..compressed.len() - 1])).is_none());
+
+        let size = MAX_GROK_ATOMIC_BYTES as u64 + 1;
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+        encoder.set_pledged_src_size(Some(size)).unwrap();
+        std::io::copy(&mut std::io::repeat(b' ').take(size), &mut encoder).unwrap();
+        assert!(read_grok_atomic::<Value>(&STANDARD_NO_PAD.encode(encoder.finish().unwrap())).is_none());
+    }
+}

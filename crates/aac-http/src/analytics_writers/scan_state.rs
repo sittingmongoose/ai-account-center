@@ -19,6 +19,7 @@ const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ROWS: usize = 100_000;
 const BUCKETS: u32 = 64;
+const GROK_DIRECT_JSON_ROWS: usize = 4_096;
 pub(super) const REMOTE_ARCHIVE: &str = "legacy/cache/analytics-remote-v1/";
 
 pub(super) struct LegacyCache {
@@ -369,6 +370,37 @@ fn json_len<T: Serialize + ?Sized>(value: &T) -> usize {
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
+}
+
+fn measure_json(
+    value: &(impl Serialize + ?Sized),
+    hash: bool,
+) -> Result<(usize, Option<[u8; 32]>)> {
+    struct Measure {
+        len: usize,
+        hash: Option<Sha256>,
+    }
+
+    impl std::io::Write for Measure {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.len += bytes.len();
+            if let Some(hash) = &mut self.hash {
+                hash.update(bytes);
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut output = Measure {
+        len: 0,
+        hash: hash.then(Sha256::new),
+    };
+    serde_json::to_writer(&mut output, value)?;
+    Ok((output.len, output.hash.map(|hash| hash.finalize().into())))
 }
 
 fn hex(bytes: &[u8; 32]) -> String {
@@ -1596,10 +1628,17 @@ impl Change<'_, '_, '_> {
             return Ok(false);
         }
         let messages: Vec<_> = merged.into_values().collect();
-        let bytes = serde_json::to_vec(&messages)?;
-        self.txn.insert(&key, &bytes)?;
+        let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
+            let (size, _) = measure_json(&messages, false)?;
+            self.txn.insert_json(&key, size, &messages)?;
+            size
+        } else {
+            let bytes = serde_json::to_vec(&messages)?;
+            self.txn.insert(&key, &bytes)?;
+            bytes.len()
+        };
         self.written.keys += 1;
-        self.written.bytes += bytes.len();
+        self.written.bytes += size;
         if messages.len() >= MAX_MESSAGES {
             self.txn.insert(&paused_key, b"1")?;
             self.written.keys += 1;
@@ -2021,19 +2060,31 @@ impl Change<'_, '_, '_> {
             }
             let mut sorted: Vec<(&Arc<str>, &Print)> = prints.iter().collect();
             sorted.sort_by(|left, right| left.0.cmp(right.0));
-            let bytes = serde_json::to_vec(&PartRef {
+            let part = PartRef {
                 fingerprints: PrintRefs(sorted),
                 rows: &bucket_rows,
                 srows: &bucket_srows,
                 cost_basis_kept: kind == COST_BASIS_KIND,
-            })?;
-            tool.bytes += bytes.len();
+            };
             let key = part_key(self.host, kind, bucket);
-            let sum = digest(&bytes);
+            let direct =
+                kind == "grok" && bucket_rows.len() + bucket_srows.len() >= GROK_DIRECT_JSON_ROWS;
+            let (size, sum, bytes) = if direct {
+                let (size, sum) = measure_json(&part, true)?;
+                (size, sum.expect("requested a part digest"), None)
+            } else {
+                let bytes = serde_json::to_vec(&part)?;
+                (bytes.len(), digest(&bytes), Some(bytes))
+            };
+            tool.bytes += size;
             if self.current.get(&key) != Some(&sum) {
-                self.txn.insert(&key, &bytes)?;
+                if let Some(bytes) = bytes {
+                    self.txn.insert(&key, &bytes)?;
+                } else {
+                    self.txn.insert_json(&key, size, &part)?;
+                }
                 self.written.keys += 1;
-                self.written.bytes += bytes.len();
+                self.written.bytes += size;
                 self.current.insert(key, sum);
             }
             tool.parts.push((bucket, sum));

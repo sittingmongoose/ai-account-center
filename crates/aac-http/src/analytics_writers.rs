@@ -1163,10 +1163,15 @@ fn stage_tool_messages(
 
 fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
-    reports: &[aac_store::contract::Report],
+    mut reports: Vec<aac_store::contract::Report>,
 ) -> aac_store::error::Result<activity::IngestResult> {
     use aac_store::contract::{MAX_MESSAGES, Report};
-    let result = activity::ingest_scanner_reports(engine, reports)?;
+    let result = activity::ingest_scanner_reports(engine, &reports)?;
+    for report in &mut reports {
+        report.cells = Vec::new();
+        report.sessions = Vec::new();
+        report.messages = Vec::new();
+    }
     let refused = result.refused_indices();
     for (index, report) in reports.iter().enumerate() {
         let publishable = matches!(report.state.as_str(), "ok" | "partial")
@@ -1629,7 +1634,7 @@ async fn activity_pass(
     if let Some((typed, remember)) = shaped.finish()
         && !typed.is_empty()
     {
-        match ingest_live_reports(engine, &typed) {
+        match ingest_live_reports(engine, typed) {
             Ok(result) => {
                 guard.ingestor.accept(remember, &result);
             }
@@ -2755,7 +2760,7 @@ mod tests {
         }))
         .expect("partial report");
         assert!(
-            ingest_live_reports(&engine, std::slice::from_ref(&report))
+            ingest_live_reports(&engine, vec![report.clone()])
                 .expect("ingest partial")
                 .refused
                 .is_empty()
@@ -2795,7 +2800,7 @@ mod tests {
             1
         );
         assert!(
-            ingest_live_reports(&engine, std::slice::from_ref(&report))
+            ingest_live_reports(&engine, vec![report.clone()])
                 .expect("ingest live")
                 .refused
                 .is_empty()
@@ -2806,7 +2811,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            ingest_live_reports(&engine, &[report])
+            ingest_live_reports(&engine, vec![report])
                 .expect("ingest live again")
                 .refused
                 .is_empty()
@@ -3607,7 +3612,7 @@ mod tests {
         let mut shaped = Shaped::default();
         shaped.keep_scanned(&frame, &ingestor, &states, 0, applied);
         if let Some((typed, _)) = shaped.finish() {
-            ingest_live_reports(engine, &typed).expect("ingest");
+            ingest_live_reports(engine, typed).expect("ingest");
         }
         let activity = crate::analytics_route::compose(
             engine.clone(),
@@ -6091,7 +6096,7 @@ mod tests {
             let mut shaped = Shaped::default();
             shaped.keep(ingestor, vec![(0, report)]);
             let (typed, remember) = shaped.finish().expect("shaped live report");
-            let result = ingest_live_reports(engine, &typed).expect("ingest live report");
+            let result = ingest_live_reports(engine, typed).expect("ingest live report");
             assert!(result.refused.is_empty());
             ingestor.accept(remember, &result);
         };
@@ -6215,7 +6220,7 @@ mod tests {
                 )],
             );
             let (typed, remember) = shaped.finish().expect("shaped live report");
-            let result = ingest_live_reports(&engine, &typed).expect("ingest live report");
+            let result = ingest_live_reports(&engine, typed).expect("ingest live report");
             assert!(result.refused.is_empty());
             ingestor.accept(remember, &result);
             assert_eq!(activity_input_tokens(&engine), vec![stored], "{at}");
@@ -6250,7 +6255,7 @@ mod tests {
             );
             let (typed, remember) = shaped.finish().expect("shaped live report");
             assert_eq!(typed[0].cells.len(), sent, "{at}");
-            let result = ingest_live_reports(&engine, &typed).expect("ingest live report");
+            let result = ingest_live_reports(&engine, typed).expect("ingest live report");
             assert!(result.refused.is_empty());
             ingestor.accept(remember, &result);
             assert_eq!(activity_input_tokens(&engine), vec![stored], "{at}");
@@ -6288,7 +6293,7 @@ mod tests {
         }))
         .expect("newer empty read");
         assert!(
-            ingest_live_reports(&engine, &[newer_empty])
+            ingest_live_reports(&engine, vec![newer_empty])
                 .expect("ingest newer empty read")
                 .refused
                 .is_empty()
@@ -6354,7 +6359,7 @@ mod tests {
             let (typed, remember) = shaped.finish().expect("shaped live report");
             assert!(typed[0].complete, "{read_at}");
             assert_eq!(typed[0].cells.len(), sent, "{read_at}");
-            let result = ingest_live_reports(&engine, &typed).expect("ingest live report");
+            let result = ingest_live_reports(&engine, typed).expect("ingest live report");
             assert!(result.refused.is_empty());
             ingestor.accept(remember, &result);
             assert_eq!(activity_input_tokens(&engine), stored_tokens, "{read_at}");
@@ -7797,7 +7802,7 @@ else:
         );
         let (typed, _) = shaped.finish().expect("shaped reports");
         assert!(
-            ingest_live_reports(&engine, &typed)
+            ingest_live_reports(&engine, typed)
                 .expect("ingest live reports")
                 .refused
                 .is_empty()
@@ -7914,7 +7919,7 @@ else:
         }))
         .expect("partial codex");
         assert!(
-            ingest_live_reports(&engine, &[partial_now])
+            ingest_live_reports(&engine, vec![partial_now])
                 .expect("ingest partial codex")
                 .refused
                 .is_empty()
@@ -7975,7 +7980,7 @@ else:
             "state": "partial",
         }))
         .expect("partial omp now");
-        ingest_live_reports(&engine, &[partial_omp_now]).expect("ingest omp now");
+        ingest_live_reports(&engine, vec![partial_omp_now]).expect("ingest omp now");
         assert_eq!(
             scan_state::pending_messages(&engine, "ubuntu", "omp")
                 .expect("pending omp now")
@@ -7991,7 +7996,7 @@ else:
             "state": "partial",
         }))
         .expect("partial omp later");
-        ingest_live_reports(&engine, &[partial_omp_later]).expect("ingest omp later");
+        ingest_live_reports(&engine, vec![partial_omp_later]).expect("ingest omp later");
         assert!(
             scan_state::pending_messages(&engine, "ubuntu", "omp")
                 .expect("pending omp later")
@@ -8038,7 +8043,7 @@ else:
             "coverFrom": aac_store::usage::iso(cutoff),
         }))
         .expect("complete no_usage muse");
-        ingest_live_reports(&engine, &[complete_empty_muse]).expect("ingest no_usage muse");
+        ingest_live_reports(&engine, vec![complete_empty_muse]).expect("ingest no_usage muse");
         assert!(
             scan_state::pending_messages(&engine, "ubuntu", "muse")
                 .expect("pending muse")
@@ -8134,7 +8139,7 @@ else:
             .finish()
             .expect("both codex and claude reports valid");
         assert!(
-            ingest_live_reports(&engine, &typed)
+            ingest_live_reports(&engine, typed)
                 .expect("ingest live reports")
                 .refused
                 .is_empty()
@@ -8631,7 +8636,7 @@ mod shaped_tests {
             let report: aac_store::contract::Report =
                 serde_json::from_value(report_val).expect("parse report");
             assert!(
-                ingest_live_reports(&engine, &[report])
+                ingest_live_reports(&engine, vec![report])
                     .expect("ingest_live_reports")
                     .refused
                     .is_empty()
