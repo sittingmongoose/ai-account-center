@@ -2721,6 +2721,37 @@ mod oracle;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_message_merge_keeps_cache_bytes_and_primary_attribution() {
+        let message = |at: &str, tokens, mirror: Option<&str>| StagedMessage {
+            message: Message {
+                at: at.into(),
+                key: "1111111111111111".into(),
+                model_raw: "grok-4.6".into(),
+                input_tokens: tokens,
+                ..Default::default()
+            },
+            claude_mirror: mirror.map(str::to_owned),
+        };
+        let morning = "2026-12-06T06:00:00.000Z";
+        let later = "2026-12-06T06:01:00.000Z";
+        let noon = "2026-12-06T12:00:00.000Z";
+        let pending = [message(noon, 9, Some("mirror")), message(morning, 10, None)];
+        let incoming = [
+            message(later, 20, Some("mirror")),
+            message(later, 30, Some("next")),
+        ];
+        let ordered = OrderedMessages::merge(&pending, &incoming);
+        let expected =
+            serde_json::to_vec(&[message(later, 30, None), message(noon, 9, Some("mirror"))])
+                .unwrap();
+        assert_eq!(serde_json::to_vec(&ordered).unwrap(), expected);
+        assert_eq!(
+            measure_json(&ordered, true).unwrap(),
+            (expected.len(), Some(digest(&expected)))
+        );
+    }
     use serde_json::json;
     use std::io::Write;
 

@@ -1038,7 +1038,7 @@ impl Round {
     }
 }
 
-fn generated_sequence_reopens(seeds: &[u64], at: i64) -> usize {
+fn generated_sequence_reopens(seeds: &[u64], at: i64) -> i64 {
     let mut reopens = 0;
     for &seed in seeds {
         for cap in [None, Some(2_300), Some(3_600), Some(AGENT_REPLY_CAP)] {
@@ -1079,7 +1079,7 @@ fn generated_sequence_reopens(seeds: &[u64], at: i64) -> usize {
 #[test]
 fn generated_grok_ownership_sequences_survive_store_reopens_at_every_cap() {
     let at = now() - 4 * HOUR;
-    let reopens: usize = std::thread::scope(|scope| {
+    let reopens: i64 = std::thread::scope(|scope| {
         let workers: Vec<_> = SEEDS
             .chunks(2)
             .map(|seeds| scope.spawn(move || generated_sequence_reopens(seeds, at)))
