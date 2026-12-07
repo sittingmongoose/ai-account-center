@@ -13,6 +13,8 @@ and changes nothing. Run the copy in that folder, or point --dir or AAC_USAGE_DI
   aac-usage --json                   the snapshot itself (usage.json), after the same filters
   aac-usage history [filters] [--hours N] [--json]
                                      the measured readings behind the burn rates (7 days)
+  aac-usage machines [--machine <text>] [--json]
+                                     CPU, memory and disk on every computer, read every minute
   aac-usage rules [claude|other]     the short rules block for agent instruction files
   aac-usage install-rules            write that block into this computer's agent rules files
 
@@ -538,6 +540,50 @@ def cmd_signins(args):
             row.get("state"), ends, ("; last renewal: %s" % last.replace("_", " ")) if last else ""))
 
 
+def gib(value):
+    return "?" if value is None else "%.1f" % (value / 1073741824.0)
+
+
+def cmd_machines(args):
+    folder = require_folder(args.dir)
+    doc = load(folder, "machines.json")
+    wanted = (args.machine or "").lower()
+    rows = [row for row in doc.get("machines") or []
+            if not wanted or wanted in (row.get("id") or "").lower() or wanted in (row.get("label") or "").lower()]
+    if args.json:
+        print(json.dumps(dict(doc, machines=rows), indent=2))
+        return
+    now = now_utc()
+    generated = parse_time(doc.get("generatedAt"))
+    stale_after = doc.get("staleAfterSeconds") or 300
+    if generated is None or (now - generated).total_seconds() > stale_after:
+        print("WARNING: machines.json was written %s ago; AI Account Center has stopped reading the machines, "
+              "so every number below is old." % (span((now - generated).total_seconds()) if generated else "at an unknown time"))
+    print("Machines (read about every %ss; snapshot %s)" % (doc.get("readEverySeconds") or "?", clock(doc.get("generatedAt"), now)))
+    for row in rows:
+        cpu, memory, disk = row.get("cpu") or {}, row.get("memory"), row.get("disk")
+        parts = []
+        if cpu.get("busyPercent") is not None:
+            parts.append("cpu %s%% busy of %s cores" % (cpu["busyPercent"], cpu.get("cores") or "?"))
+        elif cpu.get("cores") is not None:
+            parts.append("cpu busy not measured yet, %s cores" % cpu["cores"])
+        if memory:
+            parts.append("mem %s/%s GiB free (%s%% used)" % (gib(memory.get("availableBytes")), gib(memory.get("totalBytes")),
+                                                            memory.get("usedPercent", "?")))
+        if disk:
+            parts.append("disk %s %s/%s GiB free (%s%% used)" % (disk.get("mount") or "?", gib(disk.get("freeBytes")),
+                                                                gib(disk.get("totalBytes")), disk.get("usedPercent", "?")))
+        read_at = parse_time(row.get("readAt"))
+        if read_at is None:
+            when = "not read yet"
+        else:
+            age = span((now - read_at).total_seconds())
+            when = ("STALE: read %s ago" if row.get("stale") else "read %s ago") % age
+        problems = row.get("problems") or []
+        print("  %-12s %s%s%s" % (row.get("label") or row.get("id") or "?", "  ".join(parts) + ("  " if parts else ""), when,
+                                  ("  problems: " + "; ".join(problems)) if problems else ""))
+
+
 def cmd_history(args):
     folder = require_folder(args.dir)
     history = load(folder, "history.json")
@@ -612,6 +658,9 @@ def rules_text(kind="other", explicit=None):
         "- Check it before a long or parallel run on a quota-limited account, when a provider starts refusing requests, "
         "and when choosing between providers or accounts. Find your own login by its email (T3 names provider "
         "instances after their account email).",
+        "- `aac-usage machines` shows CPU busy %, free memory and free disk on every computer, read every minute "
+        "(`--machine <name>` narrows it, `--json` prints machines.json). Check it before choosing a computer for heavy, "
+        "long or parallel work, and prefer the one with room; treat a computer marked STALE or with problems as unknown.",
         "- A window marked `full in ... BEFORE the reset` will run out at the current pace, sometimes within minutes: "
         "slow down, finish the current step, or tell the user rather than running the account dry. One marked "
         "`at its limit until the reset` is already used up: use another account or provider.",
@@ -707,6 +756,10 @@ def main(argv=None):
     signins.add_argument("--account", default=argparse.SUPPRESS)
     signins.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     signins.add_argument("--dir", default=argparse.SUPPRESS)
+    machines = sub.add_parser("machines", help="CPU, memory and disk on every computer, read every minute")
+    machines.add_argument("--machine", help="only computers whose id or label contains this")
+    machines.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    machines.add_argument("--dir", default=argparse.SUPPRESS)
     install = sub.add_parser("install-rules", help="write the rules block into this computer's agent rules files")
     install.add_argument("--dir", default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -718,6 +771,8 @@ def main(argv=None):
         cmd_install_rules(args)
     elif args.cmd == "signins":
         cmd_signins(args)
+    elif args.cmd == "machines":
+        cmd_machines(args)
     else:
         cmd_show(args)
 

@@ -64,6 +64,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const COLLECT_EVERY_MS: u64 = 60_000;
+const MACHINES_JSON: &str = "machines.json";
+const MACHINES_MARKDOWN: &str = "machines.md";
+const MACHINES_STALE_AFTER_MS: i64 = 5 * 60_000;
+const GIB: f64 = 1_073_741_824.0;
 const HINT_GAP_MS: u64 = 5_000;
 
 const REPORTS: &str = "status-reports";
@@ -790,6 +794,10 @@ impl Produce {
             state.sources_dirty = true;
             state.sources_gen = state.sources_gen.wrapping_add(1);
         }
+        let machines = self.state().machines.clone();
+        let ccs_dir = self.ccs_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || publish_machines(&ccs_dir, &machines, now_i64))
+            .await;
         let owner = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || owner.publish_once_and_hint(true)).await;
     }
@@ -1450,6 +1458,164 @@ impl Produce {
             }));
         }
     }
+}
+
+fn publish_machines(ccs_dir: &Path, machines: &BTreeMap<String, Collected<Sample>>, now: i64) {
+    let Some(settings) = crate::registered::snapshot_settings(ccs_dir) else {
+        return;
+    };
+    let directory = PathBuf::from(settings.directory);
+    if !directory.is_dir() {
+        return;
+    }
+    let (json_text, markdown) = machines_files(machines, now);
+    let _ = aac_files::share::write_atomically(&directory, MACHINES_JSON, &json_text, 0o644);
+    let _ = aac_files::share::write_atomically(&directory, MACHINES_MARKDOWN, &markdown, 0o644);
+}
+
+fn iso_at(ms: i64) -> String {
+    crate::claude_open::markers::iso_from_ms(u64::try_from(ms).unwrap_or(0))
+}
+
+fn used_percent(free: f64, total: f64) -> Option<i64> {
+    (total > 0.0).then(|| (((total - free) / total) * 100.0).round().clamp(0.0, 100.0) as i64)
+}
+
+fn age_words(ms: i64) -> String {
+    let seconds = ms.max(0) / 1000;
+    match (seconds / 3600, seconds % 3600 / 60) {
+        (0, 0) => format!("{seconds}s"),
+        (0, minutes) => format!("{minutes}m"),
+        (hours, minutes) => format!("{hours}h {minutes}m"),
+    }
+}
+
+fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (String, String) {
+    let labels: BTreeMap<&str, &str> = aac_status::computers::machine_labels()
+        .into_iter()
+        .collect();
+    let mut ids: Vec<String> = aac_status::computers::machine_ids()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for id in machines.keys() {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    let stamp = iso_at(now);
+    let mut lines = vec![
+        "# AI Account Center machines".to_owned(),
+        String::new(),
+        format!(
+            "Snapshot {} {} UTC. AI Account Center reads CPU, memory and disk on every machine about every minute; a machine read more than {} minutes ago is marked STALE and its numbers are old. Machine-readable: machines.json, or run aac-usage machines.",
+            &stamp[..10],
+            &stamp[11..16],
+            MACHINES_STALE_AFTER_MS / 60_000
+        ),
+        String::new(),
+    ];
+    let mut rows = Vec::new();
+    for id in &ids {
+        let label = labels.get(id.as_str()).copied().unwrap_or(id.as_str());
+        let held = machines.get(id);
+        let sample = held.and_then(|collected| collected.data.as_ref());
+        let read_at = held.and_then(|collected| collected.as_of);
+        let stale = read_at.is_none_or(|at| now.saturating_sub(at) > MACHINES_STALE_AFTER_MS);
+        let mut problems: Vec<String> = Vec::new();
+        if let Some(error) = held.and_then(|collected| collected.error.as_ref()) {
+            problems.push(error.reason.clone());
+        }
+        for problem in held
+            .and_then(|collected| collected.problems.as_deref())
+            .unwrap_or_default()
+        {
+            problems.push(format!("{}: {}", problem.item, problem.reason));
+        }
+        let memory =
+            sample.and_then(|sample| Some((sample.mem_available_bytes?, sample.mem_total_bytes?)));
+        let disk = sample.and_then(|sample| sample.disk.as_ref());
+        rows.push(json!({
+            "id": id,
+            "label": label,
+            "readAt": read_at.map(iso_at),
+            "stale": stale,
+            "cpu": {
+                "cores": sample.and_then(|sample| sample.cores),
+                "busyPercent": sample.and_then(|sample| sample.busy_pct),
+                "load1": sample.and_then(|sample| sample.load1),
+            },
+            "memory": memory.map(|(free, total)| json!({
+                "availableBytes": free,
+                "totalBytes": total,
+                "usedPercent": used_percent(free, total),
+            })),
+            "disk": disk.map(|disk| json!({
+                "mount": disk.mount,
+                "freeBytes": disk.free_bytes,
+                "totalBytes": disk.total_bytes,
+                "usedPercent": used_percent(disk.free_bytes, disk.total_bytes),
+            })),
+            "problems": problems,
+        }));
+        let mut parts = Vec::new();
+        if let Some(sample) = sample {
+            let cores = sample
+                .cores
+                .map_or(String::new(), |cores| format!(" of {cores} cores"));
+            let load = sample
+                .load1
+                .map_or(String::new(), |load| format!(", load {load:.2}"));
+            parts.push(match sample.busy_pct {
+                Some(busy) => format!("CPU {busy}% busy{cores}{load}"),
+                None => format!("CPU busy not measured yet{cores}{load}"),
+            });
+            if let Some((free, total)) = memory {
+                parts.push(format!(
+                    "memory {:.1} GiB free of {:.1} GiB ({}% used)",
+                    free / GIB,
+                    total / GIB,
+                    used_percent(free, total).unwrap_or(0)
+                ));
+            }
+            if let Some(disk) = disk {
+                parts.push(format!(
+                    "disk {} {:.1} GiB free of {:.1} GiB ({}% used)",
+                    disk.mount,
+                    disk.free_bytes / GIB,
+                    disk.total_bytes / GIB,
+                    used_percent(disk.free_bytes, disk.total_bytes).unwrap_or(0)
+                ));
+            }
+        }
+        let when = match read_at {
+            Some(at) if stale => format!("STALE: read {} ago", age_words(now.saturating_sub(at))),
+            Some(at) => format!("read {} ago", age_words(now.saturating_sub(at))),
+            None => "not read yet".to_owned(),
+        };
+        let mut line = format!("- **{label}** ({id}): ");
+        if parts.is_empty() {
+            line.push_str(&when);
+        } else {
+            line.push_str(&parts.join("; "));
+            line.push_str("; ");
+            line.push_str(&when);
+        }
+        if !problems.is_empty() {
+            line.push_str(". Problems: ");
+            line.push_str(&problems.join("; "));
+        }
+        lines.push(line);
+    }
+    let document = json!({
+        "version": 1,
+        "generatedAt": stamp,
+        "readEverySeconds": COLLECT_EVERY_MS / 1000,
+        "staleAfterSeconds": MACHINES_STALE_AFTER_MS / 1000,
+        "machines": rows,
+    });
+    let json_text = serde_json::to_string_pretty(&document).unwrap_or_default() + "\n";
+    (json_text, lines.join("\n") + "\n")
 }
 
 fn computers_rows() -> Vec<(String, String, Option<String>)> {
@@ -3505,6 +3671,58 @@ mod pins_tests {
         assert!(!remote_seen2.lock().unwrap().contains(&"vm".to_owned()));
         assert_eq!(local_pins_res.merged.len(), 1);
         assert_eq!(local_pins_res.merged[0].machine, "vm");
+    }
+
+    #[test]
+    fn machines_files_show_every_machine_with_its_levels_and_age() {
+        let now = 1_796_700_000_000_i64;
+        let mut machines = BTreeMap::new();
+        machines.insert(
+            "vm".to_owned(),
+            Collected::succeeded(
+                Sample {
+                    cores: Some(8),
+                    load1: Some(1.5),
+                    busy_pct: Some(23),
+                    mem_available_bytes: Some(8.0 * GIB),
+                    mem_total_bytes: Some(32.0 * GIB),
+                    disk: Some(machines_produce::Disk {
+                        mount: "/".to_owned(),
+                        free_bytes: 100.0 * GIB,
+                        total_bytes: 400.0 * GIB,
+                    }),
+                    ..Sample::default()
+                },
+                now - 40_000,
+            ),
+        );
+        machines.insert(
+            "mac".to_owned(),
+            Collected::<Sample>::empty().failed(
+                "The machine did not answer.",
+                now - 600_000,
+                false,
+            ),
+        );
+        let (json_text, markdown) = machines_files(&machines, now);
+        let doc: Json = serde_json::from_str(&json_text).unwrap();
+        let rows = doc["machines"].as_array().unwrap();
+        assert_eq!(rows.len(), aac_status::computers::machine_ids().len());
+        let vm = rows.iter().find(|row| row["id"] == "vm").unwrap();
+        assert_eq!(vm["stale"], false);
+        assert_eq!(vm["cpu"]["busyPercent"], 23);
+        assert_eq!(vm["memory"]["usedPercent"], 75);
+        assert_eq!(vm["disk"]["usedPercent"], 75);
+        let mac = rows.iter().find(|row| row["id"] == "mac").unwrap();
+        assert_eq!(mac["stale"], true);
+        assert_eq!(mac["problems"][0], "The machine did not answer.");
+        assert_eq!(doc["readEverySeconds"], 60);
+        assert!(markdown.contains("CPU 23% busy of 8 cores, load 1.50; memory 8.0 GiB free of 32.0 GiB (75% used); disk / 100.0 GiB free of 400.0 GiB (75% used); read 40s ago"), "{markdown}");
+        assert!(
+            markdown.contains("(mac): not read yet. Problems: The machine did not answer."),
+            "{markdown}"
+        );
+        assert!(markdown.is_ascii());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -33,6 +33,37 @@ describe('the aac-usage reader prints plain ASCII', () => {
         ],
       }),
     );
+    writeFileSync(
+      path.join(folder, 'machines.json'),
+      JSON.stringify({
+        version: 1,
+        generatedAt: now,
+        readEverySeconds: 60,
+        staleAfterSeconds: 300,
+        machines: [
+          {
+            id: 'vm',
+            label: 'Ubuntu VM',
+            readAt: now,
+            stale: false,
+            cpu: { cores: 8, busyPercent: 23, load1: 1.5 },
+            memory: { availableBytes: 8 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, usedPercent: 75 },
+            disk: { mount: '/', freeBytes: 100 * 1024 ** 3, totalBytes: 400 * 1024 ** 3, usedPercent: 75 },
+            problems: [],
+          },
+          {
+            id: 'mac',
+            label: 'Mac',
+            readAt: new Date(Date.parse(now) - 600_000).toISOString(),
+            stale: true,
+            cpu: { cores: null, busyPercent: null, load1: null },
+            memory: null,
+            disk: null,
+            problems: ['The machine did not answer.'],
+          },
+        ],
+      }),
+    );
   });
 
   afterAll(() => {
@@ -46,5 +77,20 @@ describe('the aac-usage reader prints plain ASCII', () => {
     expect(result.stdout).toContain('"Gemini Models - Weekly" - five_hour...');
     expect(result.stdout).toContain('"Done..." -- "\\u2605":');
     expect([...result.stdout].every((character) => character.charCodeAt(0) < 128)).toBe(true);
+  });
+
+  it('lists every computer with its CPU, memory and disk and marks a stale one', () => {
+    const result = spawnSync('python3', [reader, 'machines', '--dir', folder], { encoding: 'utf8' });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(
+      'Ubuntu VM    cpu 23% busy of 8 cores  mem 8.0/32.0 GiB free (75% used)  disk / 100.0/400.0 GiB free (75% used)  read',
+    );
+    expect(result.stdout).toContain('Mac          STALE: read 10m ago  problems: The machine did not answer.');
+    const only = spawnSync('python3', [reader, 'machines', '--dir', folder, '--machine', 'mac', '--json'], {
+      encoding: 'utf8',
+    });
+    expect(only.status).toBe(0);
+    expect(JSON.parse(only.stdout).machines.map((row: { id: string }) => row.id)).toEqual(['mac']);
   });
 });
