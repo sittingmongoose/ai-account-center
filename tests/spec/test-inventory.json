@@ -2670,12 +2670,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-store/tests/replay_memory.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-store/tests/report.rs",
       "kind": "table",
       "evidence": [
@@ -2750,12 +2744,6 @@
       "evidence": [
         "table"
       ]
-    },
-    {
-      "file": "crates/aac-store/tests/zstd_levels.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-sw/src/policy.rs",
