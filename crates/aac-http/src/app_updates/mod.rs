@@ -118,6 +118,7 @@ struct Job {
 
 const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
 const RETIRED_SINCE_RELEASE_77: [&str; 1] = ["cursor-cli"];
+const ANTIGRAVITY_CLI: &str = "antigravity-cli";
 
 impl Job {
     fn new(id: String, now: String) -> Self {
@@ -363,10 +364,16 @@ impl Job {
 
     fn owe_agent_update(&mut self, host: Host) {
         for app in self.apps(host) {
-            if SINCE_RELEASE_77.contains(&app) && self.has(host, app).is_none() {
-                self.results
-                    .push(rows::blank(host, app, "failed", "agent_update_required"));
+            if SINCE_RELEASE_77.contains(&app) {
+                self.owe_app_agent_update(host, app);
             }
+        }
+    }
+
+    fn owe_app_agent_update(&mut self, host: Host, app: &str) {
+        if self.has(host, app).is_none() {
+            self.results
+                .push(rows::blank(host, app, "failed", "agent_update_required"));
         }
     }
 
@@ -813,7 +820,24 @@ impl AppUpdates {
             job.refresh_active();
         }).await;
         let started = Instant::now();
-        let wanted = apps.unwrap_or_else(|| rows::app_ids().map(str::to_owned).collect());
+        let mut wanted = apps.unwrap_or_else(|| rows::app_ids().map(str::to_owned).collect());
+        let cli_blocked = wanted.iter().any(|app| app == ANTIGRAVITY_CLI)
+            && !self.reports_managed_path_guard(host, &id, &cancel).await;
+        if cli_blocked {
+            wanted.retain(|app| app != ANTIGRAVITY_CLI);
+        }
+        if wanted.is_empty() || cancel.is_cancelled() {
+            self.change(|job| {
+                if cancel.is_cancelled() {
+                    job.fill(host, "skipped", "skipped_cancelled");
+                } else if cli_blocked {
+                    job.owe_app_agent_update(host, ANTIGRAVITY_CLI);
+                }
+                job.host_done(host);
+            })
+            .await;
+            return;
+        }
         let mut call = self.call_host(host, &id, &cancel, started, &wanted).await;
         let older = call.refused("invalid app update request")
             && wanted
@@ -857,7 +881,39 @@ impl AppUpdates {
         if let Err(error) = &call.terminal {
             tracing::warn!(host=host.id,cause=?error.cause,"app update transport ended early");
         }
-        self.change(|job| job.finish_call(host, &call, older)).await;
+        self.change(|job| {
+            if cli_blocked && call.admitted {
+                job.owe_app_agent_update(host, ANTIGRAVITY_CLI);
+            }
+            job.finish_call(host, &call, older);
+        })
+        .await;
+    }
+
+    async fn reports_managed_path_guard(
+        &self,
+        host: Host,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> bool {
+        let mut options = CallOptions::new(Duration::from_secs(8), MAX_FRAME_BYTES);
+        options.cancel = cancel.clone();
+        let (_input, controls) = mpsc::channel(1);
+        let (progress, _events) = mpsc::channel(1);
+        self.agents
+            .app_call(
+                Selector::usage(host.os, host.alias),
+                format!("{id}-{}-caps", host.id),
+                json!({"action":"capabilities","platform":host.os}),
+                options,
+                controls,
+                progress,
+            )
+            .await
+            .is_ok_and(|events| {
+                matches!(events.last(), Some(Event::Result { value, .. })
+                    if value["antigravityCliManagedPathGuard"] == true)
+            })
     }
 
     async fn call_host(
@@ -874,8 +930,14 @@ impl AppUpdates {
         options.deadline = started + Duration::from_millis(APP_UPDATE_HOST_TIMEOUT_MS);
         let until = options.deadline;
         let transport_cancel = options.cancel.clone();
+        let guarded_cli = apps.iter().any(|app| app == ANTIGRAVITY_CLI);
+        let action = if guarded_cli {
+            "prepare-guarded-update"
+        } else {
+            "prepare-update"
+        };
         let args = json!({
-            "action": "prepare-update", "platform": host.os, "jobId": id, "apps": apps,
+            "action": action, "platform": host.os, "jobId": id, "apps": apps,
         });
         let work = self.agents.app_call(
             Selector::usage(host.os, host.alias),
@@ -888,7 +950,11 @@ impl AppUpdates {
         let signal = self.signal_cancel(host, id, cancel.clone(), until);
         tokio::pin!(work, signal);
         let mut admitted = false;
-        let terminal = loop {
+        let allowed = |data: &Value| {
+            guarded_cli
+                || data["appId"] != ANTIGRAVITY_CLI && data["result"]["appId"] != ANTIGRAVITY_CLI
+        };
+        let mut terminal = loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled(), if !admitted && !transport_cancel.is_cancelled() => {
@@ -900,7 +966,7 @@ impl AppUpdates {
                         if !admitted && !cancel.is_cancelled() {
                             admitted = admission.try_send(format!("{APP_UPDATE_ADMIT}\n").into_bytes()).is_ok();
                         }
-                    } else {
+                    } else if allowed(&data) {
                         self.change(|job| job.event(host, &data)).await;
                     }
                 }
@@ -910,8 +976,17 @@ impl AppUpdates {
         };
         if admitted || !cancel.is_cancelled() {
             while let Ok(Event::Progress { data, .. }) = events.try_recv() {
-                self.change(|job| job.event(host, &data)).await;
+                if allowed(&data) {
+                    self.change(|job| job.event(host, &data)).await;
+                }
             }
+        }
+        if !guarded_cli
+            && let Ok(events) = &mut terminal
+            && let Some(Event::Result { value, .. }) = events.last_mut()
+            && let Some(rows) = value.get_mut("results").and_then(Value::as_array_mut)
+        {
+            rows.retain(|row| row["appId"] != ANTIGRAVITY_CLI);
         }
         HostCall {
             admitted,

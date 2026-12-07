@@ -131,6 +131,59 @@ fn retired_antigravity_isolation_rows_remain_updated() {
 }
 
 #[test]
+fn archive_observations_are_in_rollback_scope_but_not_active_retry_totals() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let host = journal_host("ubuntu");
+    let mut job = Job::retry(
+        JOURNAL_JOB.into(),
+        clock(),
+        Map::from_iter([(host.id.to_owned(), json!(["omp"]))]),
+    );
+    let writer = storage::Writer::claim(root.path(), &job.id).expect("writer leases");
+    let archived = json!({
+        "appId":RETIRED_APP_UPDATE,"platform":host.os,"status":"updated",
+        "messageCode":"antigravity_acp_updated","version":"1.5.12","manager":"official-download"
+    });
+    job.event(host, &json!({"event":"result","result":archived}));
+    job.results
+        .push(rows::blank(host, "omp", "failed", "update_failed"));
+    job.host_done(host);
+    job.finish();
+    writer.save(&job).expect("saved mixed retry");
+    for (file, view) in [
+        ("dashboard-job.json", "/job"),
+        ("dashboard-job-expanded.json", "/job"),
+        ("dashboard-job-expanded.json", "/release77/job"),
+    ] {
+        let raw: Value =
+            serde_json::from_slice(&std::fs::read(root.path().join(file)).expect("checkpoint"))
+                .expect("checkpoint JSON");
+        let older = raw.pointer(view).expect("older reader checkpoint");
+        let scope = older["scope"]["ubuntu"]
+            .as_array()
+            .expect("recorded Ubuntu scope");
+        let rows = older["results"].as_array().expect("recorded rows");
+        let visible = rows
+            .iter()
+            .filter(|row| scope.contains(&row["appId"]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            visible.len(),
+            2,
+            "{file} {view}: a rollback reader filters to stored scope"
+        );
+        assert_eq!(visible[0]["appLabel"], "Antigravity ACP (T3)");
+    }
+    assert_eq!(job.apps(host), ["omp"]);
+    assert_eq!(job.expected_results, Some(1));
+    drop(writer);
+    let reloaded = storage::load(root.path()).expect("reloaded job");
+    assert_eq!(reloaded.results, job.results);
+    assert_eq!(reloaded.expected_results, Some(1));
+    assert_eq!(retry_scope(&reloaded), job.scope);
+}
+
+#[test]
 fn a_replayed_archived_result_is_not_counted_in_live_progress() {
     let root = tempfile::tempdir().expect("fixture root");
     let published = std::sync::Arc::new(std::sync::Mutex::new(None));

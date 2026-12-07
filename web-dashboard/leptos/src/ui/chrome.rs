@@ -445,7 +445,7 @@ mod tests {
         );
         let no_total =
             UpdatePill::read(r#"{"job":{"state":"running","results":[{},{},{},{}]},"done":false}"#);
-        assert_eq!(no_total.label(), "Updating 4 of 84");
+        assert_eq!(no_total.label(), "Updating 4 of 77");
         let done = UpdatePill::read(r#"{"job":{"state":"completed","results":[]},"done":true}"#);
         assert_eq!(
             (done.label().as_str(), done.icon()),

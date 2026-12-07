@@ -61,7 +61,9 @@ pub const APP_UPDATE_ADMIT: &str = r#"{"admit":true}"#;
 /// Long-running app updates have their own bound. Other agent verbs keep the short bound.
 pub fn deadline_cap(verb: &str, args: &Value) -> u64 {
     match (verb, args["action"].as_str()) {
-        ("apps", Some("update" | "prepare-update")) => APP_UPDATE_DEADLINE_MS,
+        ("apps", Some("update" | "prepare-update" | "prepare-guarded-update")) => {
+            APP_UPDATE_DEADLINE_MS
+        }
         ("apps", Some("prepare-acp-follow-up")) => 36 * 60_000,
         _ => max_deadline_ms(verb),
     }

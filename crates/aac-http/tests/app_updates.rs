@@ -102,7 +102,7 @@ async fn fixture_transport_and_service_api() {
         )
         .env("AAC_AGENT_CATALOG", root.join("catalog.json"))
         .env("AAC_TEST_UPDATE_SERVICE_ROOT", &root);
-    let child = tokio::time::timeout(Duration::from_secs(90), command.output())
+    let child = tokio::time::timeout(Duration::from_secs(120), command.output())
         .await
         .expect("isolated update service exceeded its fixture deadline")
         .expect("run isolated test service");
@@ -327,6 +327,7 @@ async fn service_fixture(root: PathBuf) {
         2
     );
     fs::remove_file(root.join("old-windows-agent")).expect("restore fixture agent");
+    mixed_releases_wait_for_the_antigravity_cli_guard(&root, &owner).await;
     old_agents_return_archived_acp_rows(&root, &owner).await;
     retry_failed_rows(&root, &owner).await;
     old_agent_after_admission(&root, &owner).await;
@@ -529,6 +530,10 @@ async fn release_76_agent_never_reaches_cursor_cli(
     owner: &std::sync::Arc<AppUpdates>,
 ) {
     let earlier = requests(root, "ubuntu").len();
+    let earlier_refusals = trace(root, "ubuntu")
+        .iter()
+        .filter(|row| row["stage"] == "release-76-refusal")
+        .count();
     let marker = root.join("release-76-agent-ubuntu");
     fs::write(&marker, "").expect("select the release 76 agent");
     fs::write(root.join("fail-apps"), "zcode\n").expect("fail one retained app");
@@ -542,7 +547,10 @@ async fn release_76_agent_never_reaches_cursor_cli(
         .collect();
     assert_eq!(ubuntu.len(), 11);
     for row in &ubuntu {
-        if row["appId"] == "grok-build" {
+        if matches!(
+            row["appId"].as_str(),
+            Some("grok-build" | "antigravity-cli")
+        ) {
             assert_eq!(row["status"], "failed");
             assert_eq!(
                 row["message"],
@@ -560,11 +568,11 @@ async fn release_76_agent_never_reaches_cursor_cli(
     assert_eq!(retry.status, 202, "{}", retry.body);
     assert_eq!(
         retry.body["job"]["scope"],
-        json!({"ubuntu":["zcode","grok-build"]})
+        json!({"ubuntu":["antigravity-cli","zcode","grok-build"]})
     );
     let done = until(owner, |job| job["state"] == "failed").await;
     let rows = done["results"].as_array().expect("retry rows");
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     let zcode = rows
         .iter()
         .find(|row| row["appId"] == "zcode")
@@ -577,21 +585,18 @@ async fn release_76_agent_never_reaches_cursor_cli(
     assert_eq!(grok["status"], "failed");
     let sent = requests(root, "ubuntu");
     let sent = &sent[earlier..];
-    for request in sent {
-        println!("RELEASE 76 OUTBOUND {request}");
-    }
-    let retained: Vec<&str> = CATALOG
+    let wanted: Vec<&str> = CATALOG
         .into_iter()
+        .filter(|app| *app != "antigravity-cli")
+        .collect();
+    let retained: Vec<&str> = wanted
+        .iter()
+        .copied()
         .filter(|app| *app != "grok-build")
         .collect();
     assert_eq!(
         sent.iter().map(scope_of).collect::<Vec<_>>(),
-        [
-            CATALOG.to_vec(),
-            retained,
-            vec!["zcode", "grok-build"],
-            vec!["zcode"],
-        ]
+        [wanted, retained, vec!["zcode", "grok-build"], vec!["zcode"],]
     );
     for request in sent {
         let mut keys: Vec<&str> = request
@@ -610,7 +615,7 @@ async fn release_76_agent_never_reaches_cursor_cli(
             .iter()
             .filter(|row| row["stage"] == "release-76-refusal")
             .count(),
-        2
+        earlier_refusals + 2
     );
     fs::remove_file(marker).expect("restore the fixture agent");
 }
@@ -635,7 +640,10 @@ async fn release_76_retained_failure_keeps_the_grok_result(
             .collect();
         assert_eq!(ubuntu.len(), 11, "{cause}");
         for row in ubuntu {
-            if row["appId"] == "grok-build" {
+            if matches!(
+                row["appId"].as_str(),
+                Some("grok-build" | "antigravity-cli")
+            ) {
                 assert_eq!(row["status"], "failed", "{cause}: {row}");
                 assert_eq!(
                     row["message"],
@@ -665,7 +673,10 @@ fn no_request_ever_names_cursor_cli(root: &Path) {
         let sent = requests(root, alias);
         assert!(!sent.is_empty(), "{machine} was asked");
         for request in sent {
-            if request["action"] == "prepare-update" {
+            if matches!(
+                request["action"].as_str(),
+                Some("prepare-update" | "prepare-guarded-update")
+            ) {
                 assert!(
                     !scope_of(&request).contains(&"cursor-cli"),
                     "{machine}: {request}"
@@ -677,6 +688,68 @@ fn no_request_ever_names_cursor_cli(root: &Path) {
                 .iter()
                 .all(|row| row["stage"] != "cursor-dispatch"),
             "{machine} reached Cursor CLI"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn mixed_releases_wait_for_the_antigravity_cli_guard(
+    root: &Path,
+    owner: &std::sync::Arc<AppUpdates>,
+) {
+    let target_hosts = ["ubuntu", "mac", "windows"];
+    for release in 76..=79 {
+        let starts = target_hosts.map(|host| requests(root, host_alias(host)).len());
+        for host in target_hosts {
+            fs::write(
+                root.join(format!("legacy-guard-{}", host_alias(host))),
+                release.to_string(),
+            )
+            .expect("select the old agent");
+        }
+        assert_eq!(owner.start().await.status, 202);
+        let done = until(owner, |job| {
+            matches!(job["state"].as_str(), Some("completed" | "failed"))
+        })
+        .await;
+        for (host, earlier) in target_hosts.into_iter().zip(starts) {
+            let sent = requests(root, host_alias(host));
+            assert!(
+                sent[earlier..]
+                    .iter()
+                    .all(|request| !scope_of(request).contains(&"antigravity-cli")),
+                "release {release} on {host} received the unguarded CLI update"
+            );
+            let rows = done["results"].as_array().expect("terminal rows");
+            let cli = rows
+                .iter()
+                .find(|row| row["platform"] == host && row["appId"] == "antigravity-cli")
+                .expect("CLI needs an agent update");
+            assert_eq!(cli["status"], "failed");
+            assert_eq!(cli["updateAttempted"], false);
+            assert_eq!(
+                cli["message"],
+                "This computer's AAC agent needs an update before Update apps can run here."
+            );
+            assert!(rows.iter().any(|row| row["platform"] == host
+                && row["appId"] == "omp"
+                && row["status"] == "not_installed"));
+            fs::remove_file(root.join(format!("legacy-guard-{}", host_alias(host))))
+                .expect("restore the current agent");
+        }
+    }
+    let retry = owner.retry().await;
+    assert_eq!(retry.status, 202);
+    let done = until(owner, |job| job["state"] == "completed").await;
+    for host in target_hosts {
+        assert!(
+            done["results"]
+                .as_array()
+                .expect("terminal retry rows")
+                .iter()
+                .any(|row| row["platform"] == host
+                    && row["appId"] == "antigravity-cli"
+                    && row["status"] == "held")
         );
     }
 }

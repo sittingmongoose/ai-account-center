@@ -1,4 +1,5 @@
 use super::super::model::{UpdHost, UpdItem, Update};
+use super::super::update;
 use super::{Clock, boolean, run, text};
 use crate::words;
 use serde_json::Value;
@@ -12,8 +13,6 @@ pub const UPDATE_HOSTS: &[(&str, &str, &str)] = &[
     ("odroid", "Odroid", "ubuntu"),
     ("1070ti", "1070ti", "ubuntu"),
 ];
-
-const UPDATE_APPS_PER_HOST: u32 = 11;
 
 fn app_name(id: &str) -> &str {
     match id {
@@ -419,7 +418,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
         && job
             .map(|job| boolean(job, "cancelRequested"))
             .unwrap_or(false);
-    let active_rows = results.iter().filter(|row| !boolean(row, "legacy"));
+    let active_rows = update::active_results(job);
     let active_count = active_rows.clone().count();
     let count = |status: &str| {
         active_rows
@@ -429,10 +428,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
     };
     let failed = count("failed") + count("restart_failed");
     let unknown = count("unknown");
-    let expected = job
-        .and_then(|job| job.get("expectedResults"))
-        .and_then(Value::as_f64);
-    let total = words::update_total(expected, UPDATE_HOSTS.len(), UPDATE_APPS_PER_HOST);
+    let total = update::update_total(job);
     let head_runs = match job {
         None => vec![
             run("No run yet. ", false, ""),

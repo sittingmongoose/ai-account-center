@@ -3,6 +3,8 @@ use super::model::{UpdHost, UpdItem};
 use crate::host_labels::host_rows;
 use crate::ui::*;
 use leptos::prelude::*;
+use serde_json::Value;
+use std::sync::LazyLock;
 
 pub fn app_row(key: &str) -> bool {
     !(key.ends_with("|current") || key.ends_with("|state") || key.ends_with("|more"))
@@ -45,7 +47,15 @@ pub fn host_state(host: &UpdHost) -> Option<UpdItem> {
         .cloned()
 }
 
-const UPDATE_APPS_PER_HOST: u32 = 12;
+static UPDATE_APPS_PER_HOST: LazyLock<u32> = LazyLock::new(|| {
+    let table: Value =
+        serde_json::from_str(include_str!("../../../../config/tables/app-updates.json"))
+            .expect("app update catalog");
+    table["labels"]
+        .as_object()
+        .expect("active app labels")
+        .len() as u32
+});
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UpdateWords {
@@ -63,18 +73,17 @@ fn state_of(job: Option<&serde_json::Value>) -> &str {
         .unwrap_or("")
 }
 
-fn results_of(job: Option<&serde_json::Value>) -> &[serde_json::Value] {
-    job.and_then(|j| j.get("results"))
-        .and_then(|r| r.as_array())
-        .map(|r| r.as_slice())
-        .unwrap_or(&[])
+pub fn is_active_result(row: &Value) -> bool {
+    row.is_object() && row["legacy"] != true && row["appId"] != "antigravity-acp"
 }
 
-fn count_status(results: &[serde_json::Value], status: &str) -> u32 {
-    results
+pub fn active_results(job: Option<&Value>) -> impl Iterator<Item = &Value> + Clone {
+    job.and_then(|j| j.get("results"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
         .iter()
-        .filter(|row| row.get("status").and_then(|s| s.as_str()) == Some(status))
-        .count() as u32
+        .filter(|row| is_active_result(row))
 }
 
 pub fn is_catalog_pending(row: &serde_json::Value) -> bool {
@@ -90,12 +99,8 @@ pub fn is_catalog_pending(row: &serde_json::Value) -> bool {
 pub fn update_total(job: Option<&serde_json::Value>) -> u32 {
     let expected = job
         .and_then(|j| j.get("expectedResults"))
-        .and_then(|v| v.as_f64())
-        .filter(|v| v.is_finite() && *v > 0.0);
-    match expected {
-        Some(v) => v as u32,
-        None => host_rows().len() as u32 * UPDATE_APPS_PER_HOST,
-    }
+        .and_then(Value::as_f64);
+    crate::words::update_total(expected, host_rows().len(), *UPDATE_APPS_PER_HOST) as u32
 }
 
 pub fn update_running_hosts(job: Option<&serde_json::Value>) -> Vec<String> {
@@ -160,11 +165,20 @@ fn dot(count: u32, word: &str) -> String {
 }
 
 pub fn update_words(job: Option<&serde_json::Value>, done: bool) -> UpdateWords {
-    let results = results_of(job);
-    let failed = count_status(results, "failed") + count_status(results, "restart_failed");
-    let action = count_status(results, "action_required");
-    let held = count_status(results, "held");
-    let catalog = results.iter().filter(|row| is_catalog_pending(row)).count() as u32;
+    let results = active_results(job);
+    let count_status = |status| {
+        results
+            .clone()
+            .filter(|row| row["status"] == status)
+            .count() as u32
+    };
+    let failed = count_status("failed") + count_status("restart_failed");
+    let action = count_status("action_required");
+    let held = count_status("held");
+    let catalog = results
+        .clone()
+        .filter(|row| is_catalog_pending(row))
+        .count() as u32;
     let catalog_words = if catalog > 0 {
         format!(
             "{catalog} model{} not yet registered",
@@ -174,7 +188,7 @@ pub fn update_words(job: Option<&serde_json::Value>, done: bool) -> UpdateWords 
         String::new()
     };
     let running = state_of(job) == "running";
-    let count = results.len() as u32;
+    let count = results.count() as u32;
     let tip = if running {
         let where_ = list_words(
             &update_running_hosts(job)
@@ -639,7 +653,7 @@ mod tests {
                 running: true,
                 done: false,
                 count: 2,
-                total: 84,
+                total: 77,
                 tip: "Updating apps on Mac · running apps may restart".into(),
                 summary: "2 results".into(),
             }
@@ -652,7 +666,7 @@ mod tests {
         assert_eq!(update_words(Some(&running), false).total, 32);
         let done = job(r#"{"state":"completed","expectedResults":24,"results":[]}"#);
         assert_eq!(update_words(Some(&done), false).total, 24);
-        assert_eq!(update_words(None, false).total, 84);
+        assert_eq!(update_words(None, false).total, 77);
     }
 
     #[test]
@@ -698,6 +712,25 @@ mod tests {
         assert!(update_words(Some(&failed), true).done);
         let running = job(r#"{"state":"running","results":[]}"#);
         assert!(!update_words(Some(&running), true).done);
+    }
+
+    #[test]
+    fn archived_app_failures_do_not_count_in_the_header_or_progress() {
+        let mut saved = job(r#"{"state":"completed","expectedResults":1,"results":[
+            {"appId":"omp","status":"current"},
+            {"appId":"antigravity-acp","status":"failed","legacy":true}
+        ]}"#);
+        let words = update_words(Some(&saved), false);
+        assert_eq!(words.summary, "1 results");
+        assert!(words.tip.contains("1 results."));
+        saved["state"] = serde_json::json!("running");
+        let words = update_words(Some(&saved), false);
+        assert_eq!((words.count, words.total), (1, 1));
+        saved
+            .as_object_mut()
+            .expect("job")
+            .remove("expectedResults");
+        assert_eq!(update_words(Some(&saved), false).total, 77);
     }
 
     #[test]

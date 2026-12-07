@@ -38,6 +38,7 @@ struct Worker {
 pub(crate) async fn run(
     request: &Request,
     out: &mut (impl AsyncWrite + Unpin),
+    admitted: bool,
 ) -> Result<Value, Failure> {
     let platform = match request.args["platform"].as_str() {
         Some("ubuntu") => Platform::Ubuntu,
@@ -61,30 +62,13 @@ pub(crate) async fn run(
         return Err(refused());
     }
     let action = request.args["action"].as_str();
-    let legacy = scope
-        .as_ref()
-        .is_some_and(|apps| apps.contains(&RETIRED_APP_UPDATE));
-    let scope: Option<Vec<_>> = scope.map(|apps| {
-        apps.into_iter()
-            .filter(|app| *app != RETIRED_APP_UPDATE)
-            .collect()
+    let legacy_full = (action == Some("update") && admitted && scope.is_none()).then(|| {
+        APP_INVENTORY
+            .into_iter()
+            .chain([RETIRED_APP_UPDATE])
+            .collect::<Vec<_>>()
     });
-    if action == Some("retired-acp-reply") && scope.is_none() && platform == Platform::Ubuntu {
-        return Ok(retired_acp_reply(platform, None));
-    }
-    if action == Some("update") && legacy && scope.as_ref().is_some_and(Vec::is_empty) {
-        let saved = match Worker::open(platform) {
-            Some(worker) => worker.journal()?,
-            None => None,
-        };
-        let row = saved
-            .as_ref()
-            .filter(|saved| {
-                saved.job == job && saved.platform == platform.name() && saved.same_scope(Some(&[]))
-            })
-            .and_then(Journal::legacy_result);
-        return Ok(retired_acp_reply(platform, row));
-    }
+    let scope = scope.as_deref().or(legacy_full.as_deref());
     let Some(worker) = Worker::open(platform) else {
         return Err(if Platform::native() == Some(platform) {
             Failure::new(Cause::Damaged, "app update host has no home folder")
@@ -93,18 +77,13 @@ pub(crate) async fn run(
         });
     };
     match action {
-        Some("update") => {
-            let mut answer = worker
-                .update(request, out, platform, job, scope.as_deref())
-                .await?;
-            if legacy {
-                let results = answer["results"].as_array_mut().expect("agent results");
-                if !results.iter().any(|row| row["appId"] == RETIRED_APP_UPDATE) {
-                    results.push(retired_row(platform, RETIRED_APP_UPDATE));
-                }
-            }
-            Ok(answer)
+        Some("retired-acp-reply") if scope.is_none() && platform == Platform::Ubuntu => {
+            worker.retire_acp_only(platform, job, false)
         }
+        Some("update") if scope == Some(&[RETIRED_APP_UPDATE]) => {
+            worker.retire_acp_only(platform, job, true)
+        }
+        Some("update") => worker.update(request, out, platform, job, scope).await,
         Some("cancel") if scope.is_none() => worker.cancel(platform, job),
         _ => Err(refused()),
     }
@@ -176,6 +155,28 @@ impl Worker {
         )
     }
 
+    fn retire_acp_only(
+        &self,
+        platform: Platform,
+        job: &str,
+        create: bool,
+    ) -> Result<Value, Failure> {
+        let _host_lease = claim(&self.helper_lock_root, "helper-update")?;
+        let store = claim(&self.root, &self.name("journal.json"))?;
+        let saved = self.journal()?.filter(|journal| journal.job == job);
+        let mut journal = match saved {
+            Some(journal) if journal.platform != platform.name() => return Err(refused()),
+            Some(journal) if journal.kept_legacy_app() => journal,
+            Some(_) if create => return Err(refused()),
+            Some(_) => return Ok(retired_acp_reply(platform, None)),
+            None if create => Journal::new(platform, job, [RETIRED_APP_UPDATE]),
+            None => return Ok(retired_acp_reply(platform, None)),
+        };
+        journal.retire_acp(platform);
+        journal.save(&store)?;
+        Ok(retired_acp_reply(platform, journal.legacy_result()))
+    }
+
     async fn update(
         &self,
         request: &Request,
@@ -199,6 +200,7 @@ impl Worker {
             self.clear_partial()?;
         }
         let expected = expected(platform, scope);
+        let compatibility = scope.is_some_and(|apps| apps.contains(&RETIRED_APP_UPDATE));
         if let Some(mut journal) = saved
             && journal.job == job
         {
@@ -215,25 +217,27 @@ impl Worker {
                     journal.finish(app, row);
                 }
             }
-            let payload = journal.payload(platform);
-            if journal.kept_legacy_app() && !journal.results.contains_key(RETIRED_APP_UPDATE) {
-                journal.finish(
-                    RETIRED_APP_UPDATE,
-                    retired_row(platform, RETIRED_APP_UPDATE),
-                );
+            if compatibility
+                && !journal.kept_legacy_app()
+                && let Some(apps) = journal.apps.as_mut()
+            {
+                apps.push(RETIRED_APP_UPDATE.to_owned());
             }
-            journal.running.retain(|app| app != RETIRED_APP_UPDATE);
+            if journal.kept_legacy_app() {
+                journal.retire_acp(platform);
+            }
             journal.save(&journal_store)?;
-            return Ok(payload);
+            return Ok(journal.payload(platform, compatibility));
         }
 
-        let mut journal = Journal {
-            job: job.into(),
-            platform: platform.name().into(),
-            results: serde_json::Map::new(),
-            running: Vec::new(),
-            apps: Some(expected.iter().map(|app| (*app).to_owned()).collect()),
-        };
+        let admitted_scope = expected
+            .iter()
+            .copied()
+            .chain(compatibility.then_some(RETIRED_APP_UPDATE));
+        let mut journal = Journal::new(platform, job, admitted_scope);
+        if compatibility {
+            journal.retire_acp(platform);
+        }
         journal.save(&journal_store)?;
         let mut progress = Progress {
             id: &request.id,
@@ -373,7 +377,7 @@ impl Worker {
                 return Err(Failure::new(Cause::Bug, "app update dependencies stalled"));
             }
         }
-        Ok(journal.payload(platform))
+        Ok(journal.payload(platform, compatibility))
     }
 
     fn resources(&self, platform: Platform, app: &str) -> u8 {
@@ -646,18 +650,33 @@ struct Journal {
 }
 
 impl Journal {
+    fn new(platform: Platform, job: &str, apps: impl IntoIterator<Item = &'static str>) -> Self {
+        Self {
+            job: job.into(),
+            platform: platform.name().into(),
+            results: serde_json::Map::new(),
+            running: Vec::new(),
+            apps: Some(apps.into_iter().map(str::to_owned).collect()),
+        }
+    }
+
     fn same_scope(&self, scope: Option<&[&'static str]>) -> bool {
         let Some(saved) = &self.apps else {
-            return scope.is_none();
+            return scope.is_none_or(|apps| {
+                apps.contains(&RETIRED_APP_UPDATE)
+                    && APP_INVENTORY.iter().all(|app| apps.contains(app))
+            });
         };
-        let incoming = scope.unwrap_or(&APP_INVENTORY);
-        let active = saved
+        let mut active_incoming = scope
+            .unwrap_or(&APP_INVENTORY)
+            .iter()
+            .copied()
+            .filter(|app| *app != RETIRED_APP_UPDATE);
+        let active_saved = saved
             .iter()
             .filter(|app| app.as_str() != RETIRED_APP_UPDATE);
-        active.clone().count() == incoming.len()
-            && incoming
-                .iter()
-                .all(|app| active.clone().any(|saved| saved.as_str() == *app))
+        active_saved.clone().count() == active_incoming.clone().count()
+            && active_incoming.all(|app| active_saved.clone().any(|saved| saved == app))
     }
 
     fn kept_legacy_app(&self) -> bool {
@@ -700,12 +719,37 @@ impl Journal {
         }
     }
 
-    fn payload(&self, platform: Platform) -> Value {
+    fn retire_acp(&mut self, platform: Platform) {
+        self.running.retain(|app| app != RETIRED_APP_UPDATE);
+        let existing = self.results.get(RETIRED_APP_UPDATE);
+        let deferred = existing.filter(|row| {
+            row["status"] == "action_required" && row["messageCode"] == "t3_restart_pending"
+        });
+        if existing.is_none() || deferred.is_some() {
+            let mut terminal = retired_row(platform, RETIRED_APP_UPDATE);
+            terminal["retiredByAgent"] = json!(true);
+            if let Some(archived) = deferred {
+                terminal["archivedResult"] = archived.clone();
+            }
+            self.finish(RETIRED_APP_UPDATE, terminal);
+        }
+    }
+
+    fn payload(&self, platform: Platform, compatibility: bool) -> Value {
+        let archived = self.legacy_result().and_then(|row| {
+            if compatibility {
+                Some(wire_legacy_row(row))
+            } else if row["retiredByAgent"] == true {
+                row.get("archivedResult").cloned()
+            } else {
+                Some(row.clone())
+            }
+        });
         let results: Vec<_> = self
             .expected(platform)
             .into_iter()
-            .filter_map(|app| self.results.get(app))
-            .chain(self.legacy_result())
+            .filter_map(|app| self.results.get(app).cloned())
+            .chain(archived)
             .collect();
         json!({"results": results, "supportsGrokBuild": true})
     }
@@ -735,9 +779,18 @@ pub(crate) fn finished_ubuntu_job(raw: &[u8]) -> Option<String> {
     .then_some(journal.job)
 }
 
+fn wire_legacy_row(row: &Value) -> Value {
+    let mut row = row.clone();
+    if let Some(record) = row.as_object_mut() {
+        record.remove("retiredByAgent");
+        record.remove("archivedResult");
+    }
+    row
+}
+
 fn retired_acp_reply(platform: Platform, row: Option<&Value>) -> Value {
     let row = row
-        .cloned()
+        .map(wire_legacy_row)
         .unwrap_or_else(|| retired_row(platform, RETIRED_APP_UPDATE));
     json!({"results":[row],"supportsGrokBuild":true})
 }
@@ -1047,7 +1100,7 @@ mod tests {
             args: json!({"action": "update", "platform": foreign, "jobId": "0123456789abcdef0123456789abcdef"}),
         };
         let mut sink = Vec::new();
-        let answer = run(&request, &mut sink).await;
+        let answer = run(&request, &mut sink, false).await;
         assert!(
             matches!(answer, Err(ref failure) if failure.cause == Cause::Refused),
             "{answer:?}"
@@ -1078,7 +1131,7 @@ mod tests {
             row(Platform::Ubuntu, "antigravity-cli", "updated", "updated"),
         );
         assert!(journal.complete(Platform::Ubuntu));
-        let rows = journal.payload(Platform::Ubuntu);
+        let rows = journal.payload(Platform::Ubuntu, false);
         assert_eq!(rows["results"].as_array().expect("rows").len(), 2);
         assert_eq!(rows["results"][0]["appId"], "antigravity-cli");
     }

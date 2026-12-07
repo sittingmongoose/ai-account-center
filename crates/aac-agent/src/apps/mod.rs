@@ -195,7 +195,7 @@ fn agy_user_path(host: &Host, path: &Path) -> bool {
     let managed = host.home.join(".t3/tools").join(adapter);
     let resolved_managed = real(&managed);
     let matches = |part: &str, expected: &str| {
-        if platform == Platform::Windows {
+        if matches!(platform, Platform::Windows | Platform::Mac) {
             part.eq_ignore_ascii_case(expected)
         } else {
             part == expected
@@ -538,6 +538,9 @@ pub(crate) async fn run_inventory(value: &Value) -> Result<Value, Failure> {
         return Err(Failure::new(Cause::Refused, "invalid apps request"));
     }
     match input.get("action").and_then(Value::as_str) {
+        Some("capabilities") if input.len() == 2 => {
+            Ok(json!({"antigravityCliManagedPathGuard": true}))
+        }
         Some("inventory") if input.len() == 2 => {
             let Some(host) = Platform::native().and_then(Host::native) else {
                 return Err(Failure::new(

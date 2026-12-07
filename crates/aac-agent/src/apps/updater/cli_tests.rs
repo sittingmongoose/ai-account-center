@@ -381,6 +381,41 @@ async fn windows_path_outside_home_skips_case_variant_t3_managed_agy() {
     assert!(fake.ran().is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn mac_custom_t3_home_skips_case_variant_ownership() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path();
+    let managed =
+        root.join("srv/t3/Tools/ANTIGRAVITY-ACP/DARWIN-ARM64/versions/current/antigravity");
+    program(&managed);
+    if cfg!(target_os = "macos") {
+        assert!(
+            root.join("srv/t3/tools/antigravity-acp/darwin-arm64/versions/current/antigravity")
+                .is_file(),
+            "the native Mac fixture requires a case-insensitive volume"
+        );
+    }
+    link(&managed, &root.join("first/agy"));
+    let standalone = root.join("second/agy");
+    let fake = Arc::new(Fake::new(|spec| {
+        version_of(spec, &[("second/agy", "1.5.25")])
+    }));
+    let cx = context(
+        root,
+        host(root, Platform::Mac, &["first", "second"]),
+        fake.clone(),
+    );
+    assert!(matches!(
+        ANTIGRAVITY_CLI.detect(&cx).await,
+        Detection::Absent
+    ));
+    assert!(fake.ran().is_empty());
+    program(&standalone);
+    assert_eq!(found(ANTIGRAVITY_CLI.detect(&cx).await).path, standalone);
+    assert_eq!(fake.ran().len(), 1);
+}
+
 #[tokio::test]
 async fn perform_cli_update_refuses_a_managed_agy_without_starting_it() {
     let dir = tempfile::tempdir().expect("fixture root");

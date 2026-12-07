@@ -85,7 +85,7 @@ async fn spawn_raw(
     action: &str,
     extra: &[(&str, &Path)],
 ) -> (Child, LinesFromAgent) {
-    let job = args["jobId"].as_str().expect("fixture job id");
+    let job = args["jobId"].as_str().unwrap_or(JOB);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_aac-agent"));
     cmd.kill_on_drop(true)
         .env_clear()
@@ -115,7 +115,10 @@ async fn spawn_raw(
         .await
         .expect("timed out sending fixture request")
         .expect("send request");
-    if matches!(action, "prepare-update" | "prepare-acp-follow-up") {
+    if matches!(
+        action,
+        "prepare-update" | "prepare-guarded-update" | "prepare-acp-follow-up"
+    ) {
         child.stdin = Some(stdin);
     } else {
         drop(stdin);
@@ -220,46 +223,64 @@ fn compare(events: &[Value], payload: &Value, platform: &str, scenario: &str) {
 
 #[tokio::test]
 async fn update_and_next_run_keep_native_contracts_on_three_platforms() {
+    let scope = &aac_providers::APP_INVENTORY;
     for platform in ["ubuntu", "mac", "windows"] {
         let root = root();
         for (job, scenario) in [(JOB, "update"), (RETRY, "current")] {
-            let (mut child, mut lines) = agent(root.path(), platform, job, "update").await;
+            let (mut child, mut lines) =
+                spawn_scoped(root.path(), platform, job, "update", scope).await;
             let (events, payload) = terminal(&mut child, &mut lines).await;
             compare(&events, &payload, platform, scenario);
-            let stored = other_call(&root, platform, job, "update").await;
+            let stored = scoped_call(&root, platform, job, scope).await;
             assert_eq!(stored.to_string(), payload.to_string());
         }
     }
 }
 
 #[tokio::test]
-async fn without_apps_keeps_the_full_sweep() {
+async fn release_76_admitted_full_sweeps_get_the_acp_no_op_on_all_platforms() {
     for platform in ["ubuntu", "mac", "windows"] {
         let root = root();
-        let (mut child, mut lines) = agent(root.path(), platform, JOB, "update").await;
+        let (mut child, mut lines) =
+            spawn_request(root.path(), platform, JOB, "prepare-update", None, &[]).await;
+        assert!(matches!(event(&mut lines).await,
+            Event::Progress { data, .. } if data == json!({"event":"admission"})));
+        admit(&mut child).await;
         let (events, payload) = terminal(&mut child, &mut lines).await;
-        compare(&events, &payload, platform, "update");
-        assert_eq!(
-            payload["results"].as_array().expect("rows").len(),
-            aac_providers::APP_INVENTORY.len()
-        );
-        let journal: Value = serde_json::from_str(
-            &std::fs::read_to_string(root.path().join("fixture-journal.json"))
-                .expect("fixture journal"),
-        )
-        .expect("journal JSON");
-        let ran: Vec<Value> = payload["results"]
-            .as_array()
+        let mut active = payload.clone();
+        active["results"]
+            .as_array_mut()
             .expect("rows")
-            .iter()
-            .map(|row| row["appId"].clone())
-            .collect();
+            .retain(|row| row["appId"] != LEGACY_ACP);
+        compare(&events, &active, platform, "release 76");
+        let rows = payload["results"].as_array().expect("rows");
         assert_eq!(
-            journal["apps"],
-            Value::Array(ran),
-            "{platform}: an unscoped request records the catalog it started with"
+            rows.len(),
+            aac_providers::APP_INVENTORY.len() + 1,
+            "{platform}: release 76 expects an ACP row"
         );
+        let retired = rows
+            .iter()
+            .find(|row| row["appId"] == LEGACY_ACP)
+            .expect("ACP no-op");
+        assert_eq!(retired["status"], "not_installed");
+        assert_eq!(retired["updateAttempted"], false);
+        let journal = worker_journal(&root);
+        assert!(
+            journal["apps"]
+                .as_array()
+                .expect("recorded scope")
+                .contains(&json!(LEGACY_ACP))
+        );
+        assert_eq!(journal["results"][LEGACY_ACP]["status"], "not_installed");
     }
+}
+
+fn worker_journal(root: &TempDir) -> Value {
+    serde_json::from_slice(
+        &std::fs::read(root.path().join("fixture-journal.json")).expect("saved worker journal"),
+    )
+    .expect("journal JSON")
 }
 
 const LEGACY_ACP: &str = "antigravity-acp";
@@ -274,19 +295,26 @@ async fn release_79_admitted_requests_get_a_no_op_without_running_an_acp_helper(
         "messageCode":"not_installed", "updateAttempted":false,
         "restartedProcesses":0, "diagnostics":{"cause":"none"},
     });
-    for (action, apps) in [
-        ("prepare-acp-follow-up", None),
-        ("prepare-update", Some(&[LEGACY_ACP][..])),
+    for (action, apps, job) in [
+        ("prepare-acp-follow-up", None, JOB),
+        ("prepare-update", Some(&[LEGACY_ACP][..]), RETRY),
     ] {
         let (mut child, mut lines) =
-            spawn_request(root.path(), "ubuntu", JOB, action, apps, &[]).await;
+            spawn_request(root.path(), "ubuntu", job, action, apps, &[]).await;
         assert!(matches!(event(&mut lines).await,
             Event::Progress { data, .. } if data == json!({"event":"admission"})));
         admit(&mut child).await;
         let (progress, reply) = terminal(&mut child, &mut lines).await;
         assert!(progress.is_empty());
         assert_eq!(reply["results"], json!([no_op]));
-        assert!(!root.path().join("fixture-journal.json").exists());
+        if apps.is_some() {
+            let journal = worker_journal(&root);
+            assert_eq!(journal["job"], RETRY);
+            assert_eq!(journal["apps"], json!([LEGACY_ACP]));
+            assert_eq!(journal["results"][LEGACY_ACP]["status"], "not_installed");
+        } else {
+            assert!(!root.path().join("fixture-journal.json").exists());
+        }
     }
     let mut release_79: Vec<_> = aac_providers::APP_INVENTORY
         .into_iter()
@@ -301,7 +329,14 @@ async fn release_79_admitted_requests_get_a_no_op_without_running_an_acp_helper(
     let bytes = std::fs::read(&journal_file).expect("journal saved");
     let journal: Value = serde_json::from_slice(&bytes).expect("journal JSON");
     assert_ne!(journal["results"]["antigravity-cli"], Value::Null);
-    assert_eq!(journal["results"][LEGACY_ACP], Value::Null);
+    assert!(
+        journal["apps"]
+            .as_array()
+            .expect("recorded scope")
+            .contains(&json!(LEGACY_ACP))
+    );
+    assert_eq!(journal["results"][LEGACY_ACP]["status"], "not_installed");
+    assert_eq!(scoped_call(&root, "ubuntu", JOB, &release_79).await, mixed);
     assert!(
         !root
             .path()
@@ -314,6 +349,95 @@ async fn release_79_admitted_requests_get_a_no_op_without_running_an_acp_helper(
             .join(format!("agent-worker-{LEGACY_ACP}.lock"))
             .exists()
     );
+}
+
+#[tokio::test]
+async fn a_mixed_legacy_update_saves_the_admitted_scope_and_retirement_before_reply() {
+    let root = root();
+    let reply = scoped_call(&root, "ubuntu", JOB, &["omp", LEGACY_ACP]).await;
+    let saved = worker_journal(&root);
+    assert_eq!(saved["apps"], json!(["omp", LEGACY_ACP]));
+    assert_eq!(saved["results"][LEGACY_ACP]["status"], "not_installed");
+    assert_eq!(
+        scoped_call(&root, "ubuntu", JOB, &["omp", LEGACY_ACP]).await,
+        reply
+    );
+    assert!(
+        !root
+            .path()
+            .join("fixture-installed-antigravity-acp.txt")
+            .exists()
+    );
+}
+
+fn seed_legacy_journal(root: &TempDir, journal: Value) {
+    put(root, "fixture-journal.json", &journal.to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            root.path().join("fixture-journal.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("private fixture journal");
+    }
+}
+
+#[tokio::test]
+async fn legacy_acp_admission_settles_running_and_deferred_journals() {
+    for deferred in [false, true] {
+        let root = root();
+        let pending = json!({
+            "appId":LEGACY_ACP,"platform":"ubuntu","status":"action_required",
+            "messageCode":"t3_restart_pending","appLabel":"Antigravity ACP (T3)",
+            "message":"T3 was updated in this run and its server restarts after this computer's other updates; Update apps then checks Antigravity ACP against the new T3 by itself.",
+            "diagnostics":{"cause":"t3_restart_pending"}
+        });
+        let mut journal = json!({
+            "job":JOB,"platform":"ubuntu","apps":[LEGACY_ACP],"running":[LEGACY_ACP],"results":{}
+        });
+        if deferred {
+            journal["apps"] = json!(["t3-code", LEGACY_ACP]);
+            journal["running"] = json!([]);
+            journal["results"] = json!({
+                "t3-code":{"appId":"t3-code","platform":"ubuntu","status":"current","messageCode":"current"},
+                (LEGACY_ACP): pending.clone()
+            });
+        }
+        seed_legacy_journal(&root, journal);
+        let (action, apps) = if deferred {
+            ("prepare-acp-follow-up", None)
+        } else {
+            ("prepare-update", Some(&[LEGACY_ACP][..]))
+        };
+        let (mut child, mut lines) =
+            spawn_request(root.path(), "ubuntu", JOB, action, apps, &[]).await;
+        assert!(matches!(event(&mut lines).await,
+            Event::Progress { data, .. } if data == json!({"event":"admission"})));
+        admit(&mut child).await;
+        let (progress, reply) = terminal(&mut child, &mut lines).await;
+        assert!(progress.is_empty());
+        assert_eq!(reply["results"][0]["status"], "not_installed");
+        let saved = worker_journal(&root);
+        assert_eq!(saved["running"], json!([]));
+        assert_eq!(saved["results"][LEGACY_ACP]["status"], "not_installed");
+        assert_eq!(saved["results"][LEGACY_ACP]["messageCode"], "not_installed");
+        if deferred {
+            assert_eq!(saved["results"][LEGACY_ACP]["archivedResult"], pending);
+            let history = scoped_call(&root, "ubuntu", JOB, &["t3-code"]).await;
+            assert_eq!(history["results"][1], pending);
+        }
+        assert_eq!(
+            other_call(&root, "ubuntu", JOB, "cancel").await["cancelled"],
+            false
+        );
+        assert!(
+            !root
+                .path()
+                .join("fixture-installed-antigravity-acp.txt")
+                .exists()
+        );
+    }
 }
 
 #[tokio::test]
@@ -404,6 +528,11 @@ async fn the_new_agent_replays_a_release_79_journal_without_restarting_any_worke
     assert_eq!(saved["running"], json!([]));
     assert_eq!(saved["apps"], journal["apps"]);
     assert_eq!(saved["results"][LEGACY_ACP]["status"], "not_installed");
+    let again = scoped_call(&root, "ubuntu", JOB, &["t3-code", "zcode"]).await;
+    assert_eq!(
+        again, reply,
+        "the synthetic marker must not become historical data"
+    );
     assert!(!root.path().join("fixture-installed-zcode.txt").exists());
 }
 
@@ -559,7 +688,9 @@ async fn a_malformed_scope_is_refused_before_any_work() {
 #[tokio::test]
 async fn windows_update_waits_for_host_admission() {
     let root = root();
-    let (mut child, mut lines) = agent(root.path(), "windows", JOB, "prepare-update").await;
+    let scope = &aac_providers::APP_INVENTORY;
+    let action = "prepare-guarded-update";
+    let (mut child, mut lines) = spawn_scoped(root.path(), "windows", JOB, action, scope).await;
     let ready = event(&mut lines).await;
     assert!(
         matches!(ready, Event::Progress { data, .. } if data == json!({"event":"admission"})),
@@ -572,12 +703,25 @@ async fn windows_update_waits_for_host_admission() {
     assert!(!reap(&mut child).await.success());
     assert!(!root.path().join("fixture-journal.json").exists());
 
-    let (mut child, mut lines) = agent(root.path(), "windows", JOB, "prepare-update").await;
+    let (mut child, mut lines) = spawn_scoped(root.path(), "windows", JOB, action, scope).await;
     assert!(matches!(event(&mut lines).await,
         Event::Progress { data, .. } if data == json!({"event":"admission"})));
     admit(&mut child).await;
     let (events, payload) = terminal(&mut child, &mut lines).await;
     compare(&events, &payload, "windows", "update");
+}
+
+#[tokio::test]
+async fn the_agent_advertises_the_managed_path_guard_without_starting_work() {
+    let root = root();
+    for platform in ["ubuntu", "mac", "windows"] {
+        let args = json!({"action":"capabilities","platform":platform});
+        let (mut child, mut lines) = spawn_raw(root.path(), args, "capabilities", &[]).await;
+        let (progress, answer) = terminal(&mut child, &mut lines).await;
+        assert!(progress.is_empty());
+        assert_eq!(answer, json!({"antigravityCliManagedPathGuard":true}));
+    }
+    assert!(!root.path().join("fixture-journal.json").exists());
 }
 
 #[tokio::test]

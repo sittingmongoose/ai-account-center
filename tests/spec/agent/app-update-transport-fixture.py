@@ -169,7 +169,27 @@ def main():
         else:
             assert "AAC_APP_UPDATE_STATE_DIR" not in os.environ
         start = request["args"]["action"]
-        if start == "prepare-update":
+        legacy_guard = ROOT / f"legacy-guard-{host}"
+        release = int(legacy_guard.read_text(encoding="ascii")) if legacy_guard.exists() else None
+        if start == "capabilities":
+            guarded = release is None and not (ROOT / f"release-76-agent-{host}").exists()
+            if (ROOT / f"old-agent-after-admission-{host}").exists() or (
+                    host == WINDOWS and (ROOT / "old-windows-agent").exists()):
+                guarded = False
+            if guarded:
+                print(json.dumps({"type":"result","protocol":1,"id":request["id"],
+                                  "value":{"antigravityCliManagedPathGuard":True}}), flush=True)
+            else:
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"refused","reason":None,
+                                             "detail":"invalid apps action","retry":{"kind":"never"},"at":None}}), flush=True)
+            return
+        if start in ("prepare-update", "prepare-guarded-update"):
+            if start == "prepare-guarded-update" and release is not None:
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"refused","reason":None,
+                                             "detail":"invalid apps action","retry":{"kind":"never"},"at":None}}))
+                sys.exit(1)
             if host == WINDOWS and (ROOT / "old-windows-agent").exists():
                 trace(host, "legacy-refusal", True)
                 print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
@@ -184,7 +204,7 @@ def main():
             assert json.loads(grant) == {"admit": True}, grant
             record(host, request["args"])
             requested = request["args"].get("apps")
-            if (ROOT / f"release-76-agent-{host}").exists() and (
+            if (release == 76 or (ROOT / f"release-76-agent-{host}").exists()) and (
                     requested is not None and any(app not in RELEASE_76_APPS for app in requested)):
                 trace(host, "release-76-refusal", True)
                 print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
@@ -205,7 +225,7 @@ def main():
                                   "failure":{"cause":cause,"reason":None,
                                              "detail":"fixture retained failure","retry":{"kind":"never"},"at":None}}), flush=True)
                 sys.exit(1)
-            start = request["args"]["action"] = start.removeprefix("prepare-")
+            start = request["args"]["action"] = "update"
         trace(host, start, True)
         messages(host, request)
         trace(host, start + "-end", True)

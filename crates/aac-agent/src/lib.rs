@@ -464,7 +464,7 @@ async fn run_request(
 
     let deadline = Instant::now() + Duration::from_millis(request.deadline_ms);
     let prepared = match (request.verb.as_str(), request.args["action"].as_str()) {
-        ("apps", Some("prepare-update")) => Some("update"),
+        ("apps", Some("prepare-update" | "prepare-guarded-update")) => Some("update"),
         ("apps", Some("prepare-acp-follow-up")) => Some("retired-acp-reply"),
         _ => None,
     };
@@ -519,7 +519,7 @@ async fn run_request(
                 Some("update" | "cancel" | "retired-acp-reply")
             )
         {
-            return apps::update::run(&request, writer).await;
+            return apps::update::run(&request, writer, prepared.is_some()).await;
         }
         dispatch(&request).await
     };
