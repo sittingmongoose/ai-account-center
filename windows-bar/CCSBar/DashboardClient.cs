@@ -43,6 +43,9 @@ public sealed class DashboardClient : IDisposable
         return dashboard;
     }
 
+    internal Task<TrayCards> GetTrayCards(CancellationToken cancel) =>
+        Request<TrayCards>(HttpMethod.Get, "api/status/cards", cancel: cancel);
+
     internal static bool SupportedDashboard(AccountDashboard dashboard) =>
         dashboard.SchemaVersion == 1 && dashboard.Accounts is not null;
 
@@ -110,13 +113,13 @@ public sealed class DashboardClient : IDisposable
         deviceToken = token;
     }
 
-    private async Task<T> Request<T>(HttpMethod method, string path, object? body = null, DashboardRequestKind requestKind = DashboardRequestKind.General)
+    private async Task<T> Request<T>(HttpMethod method, string path, object? body = null, DashboardRequestKind requestKind = DashboardRequestKind.General, CancellationToken cancel = default)
     {
-        using var first = await Send(method, path, body);
+        using var first = await Send(method, path, body, cancel);
         if (first.StatusCode == HttpStatusCode.Unauthorized && Paired) throw await DeviceSignedOutException.From(first);
         if (first.StatusCode != HttpStatusCode.Unauthorized) return await Decode<T>(first, requestKind);
-        await Login();
-        using var second = await Send(method, path, body);
+        await Login(cancel);
+        using var second = await Send(method, path, body, cancel);
         return await Decode<T>(second, requestKind);
     }
 
@@ -181,16 +184,16 @@ public sealed class DashboardClient : IDisposable
         }
     }
 
-    private async Task Login()
+    private async Task Login(CancellationToken cancel = default)
     {
         if (Paired) throw new InvalidOperationException("Dashboard sign-in needs attention. Check Settings.");
-        await loginGate.WaitAsync();
+        await loginGate.WaitAsync(cancel);
         try
         {
             if (DateTimeOffset.UtcNow - lastLoginAttempt < TimeSpan.FromMinutes(5))
                 throw new InvalidOperationException("Dashboard sign-in needs attention. Check Connection, then try again.");
             lastLoginAttempt = DateTimeOffset.UtcNow;
-            using var response = await Send(HttpMethod.Post, "api/auth/login", new { username = settings.Username, password = settings.Password });
+            using var response = await Send(HttpMethod.Post, "api/auth/login", new { username = settings.Username, password = settings.Password }, cancel);
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException(response.StatusCode == HttpStatusCode.TooManyRequests
                     ? "Dashboard sign-in is temporarily rate limited. Try again later."

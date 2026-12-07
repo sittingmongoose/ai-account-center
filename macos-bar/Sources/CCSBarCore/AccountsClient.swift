@@ -122,6 +122,7 @@ public actor AccountsClient {
     if parts.count == 2 { components.percentEncodedQuery = String(parts[1]) }
     var request = URLRequest(url: components.url!)
     request.httpMethod = method
+    if parts[0] == "api/status/cards" { request.timeoutInterval = 10 }
     request.httpBody = body
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if method != "GET" {
@@ -194,6 +195,10 @@ public actor AccountsClient {
     let data = try await request(path)
     do { return try JSONDecoder().decode(type, from: data) }
     catch { throw BarClientError.decoding }
+  }
+
+  public func trayCards() async throws -> [TrayCard] {
+    try await get("api/status/cards", as: TrayCards.self).cards
   }
 
   public func dashboard(refresh: Bool = false) async throws -> AccountDashboard {

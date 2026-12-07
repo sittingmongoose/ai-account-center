@@ -50,12 +50,14 @@ fn owner(update: &V) -> Option<String> {
 
 pub fn status(snapshot: &V) -> Option<V> {
     let mut result = snapshot.clone();
+    crate::card_context::add_names_to_cards(&mut result);
     result["headline"] = headline(snapshot)?;
     result["headline"]["strip"] = crate::read_status::headline_strip(&result)?;
     Some(result)
 }
 
 pub fn status_owned(mut snapshot: V) -> Option<V> {
+    crate::card_context::add_names_to_cards(&mut snapshot);
     snapshot["headline"] = headline(&snapshot)?;
     Some(snapshot)
 }

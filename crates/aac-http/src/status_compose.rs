@@ -2036,7 +2036,7 @@ fn card(i: &Inputs, doc: &V, hash: &V, problem: V, notes: Vec<V>) -> Option<V> {
             .map(|(_, s)| s)
             .unwrap_or(s(&doc["id"]))
     );
-    Some(json!({
+    let mut view = json!({
         "id": doc["id"],
         "media": doc.get("media").cloned().unwrap_or(json!([])),
         "label": doc.get("label").filter(|v| !v.is_null()).unwrap_or(&fallback_label),
@@ -2083,7 +2083,13 @@ fn card(i: &Inputs, doc: &V, hash: &V, problem: V, notes: Vec<V>) -> Option<V> {
             V::Null
         },
         "answerable": problem.is_null() && !anchored && doc["kind"] != "sample"
-    }))
+    });
+    for key in ["about", "streamLabel"] {
+        if let Some(words) = doc.get(key) {
+            view[key] = words.clone();
+        }
+    }
+    Some(view)
 }
 
 fn quiet_notice(i: &Inputs, doc: &V) -> Option<String> {

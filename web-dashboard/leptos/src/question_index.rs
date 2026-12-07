@@ -75,11 +75,7 @@ pub fn group_heading(card: &Card, cards: &[Card], batches: &[Batch]) -> String {
     let key = group_key(card);
     let mut threads: Vec<String> = Vec::new();
     for c in cards.iter().filter(|c| group_key(c) == key) {
-        let who = if c.asked_by.is_empty() {
-            c.writer.clone()
-        } else {
-            c.asked_by.clone()
-        };
+        let who = c.agent_words().to_owned();
         if !who.is_empty() && !threads.contains(&who) {
             threads.push(who);
         }
@@ -111,7 +107,7 @@ pub fn group_heading(card: &Card, cards: &[Card], batches: &[Batch]) -> String {
                     .map(|x| x.to_uppercase().chain(c).collect())
                     .unwrap_or_default()
             })
-            .unwrap_or_else(|| "Not in a batch".to_string()),
+            .unwrap_or_default(),
     }
 }
 
@@ -138,19 +134,39 @@ fn matching(cards: &[Card], query: &str, writer: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, c)| {
             let text = format!(
-                "{} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {} {}",
                 c.title,
                 c.label,
                 c.id,
                 c.project,
+                c.project_words(),
                 c.asked_by,
+                c.agent_words(),
                 c.stream.as_deref().unwrap_or_default(),
+                c.stream_words(),
+                c.computer_name.as_deref().unwrap_or_default(),
+                c.about.as_deref().unwrap_or_default(),
                 c.batch.as_deref().map(batch_words).unwrap_or_default()
             )
             .to_lowercase();
             ((writer.is_empty() || c.writer == writer) && text.contains(&query)).then_some(i)
         })
         .collect()
+}
+
+fn writer_label(card: &Card) -> String {
+    let agent = card.agent_words();
+    if !agent.trim().is_empty() {
+        return agent.to_owned();
+    }
+    card.computer_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(
+            || "Agent".to_owned(),
+            |computer| format!("Agent on {computer}"),
+        )
 }
 
 #[component]
@@ -172,7 +188,7 @@ pub fn QuestionIndex(
             for c in cards {
                 let entry = groups
                     .entry(c.writer.clone())
-                    .or_insert_with(|| (c.asked_by.clone(), 0));
+                    .or_insert_with(|| (writer_label(c), 0));
                 entry.1 += 1;
             }
         });
@@ -239,7 +255,7 @@ pub fn QuestionIndex(
                     let detail = meta(&card);
                     let answered = ready(&card);
                     view! {
-                        {head.map(|h| view! { <li class="q-group" role="presentation">{h}</li> })}
+                        {head.filter(|h| !h.is_empty()).map(|h| view! { <li class="q-group" role="presentation">{h}</li> })}
                         <li><button class="q-item" class:sel=move || selected.get() == i
                             class:done=answered data-state=answered.then_some("ready")
                             data-label=card.short() on:click=move |_| on_select.run(i)>
@@ -285,6 +301,28 @@ mod tests {
             title: format!("Title {id}"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_same_card_matches_the_written_and_display_stream_names() {
+        let cards = [Card {
+            stream: Some("Stream619".into()),
+            stream_name: Some("History charts".into()),
+            ..Default::default()
+        }];
+        assert_eq!(matching(&cards, "Stream619", ""), vec![0]);
+        assert_eq!(matching(&cards, "History charts", ""), vec![0]);
+    }
+
+    #[test]
+    fn writer_filter_shows_an_agent_or_computer_never_a_card_title() {
+        let mut c = card("Q1", "Q1", None, "vm.t3-1234abcd", "vm.t3-1234abcd");
+        c.computer_name = Some("Ubuntu VM".into());
+        assert_eq!(writer_label(&c), "Agent on Ubuntu VM");
+        c.computer_name = Some(" ".into());
+        assert_eq!(writer_label(&c), "Agent");
+        c.agent_name = Some("Build lead".into());
+        assert_eq!(writer_label(&c), "Build lead");
     }
 
     #[test]

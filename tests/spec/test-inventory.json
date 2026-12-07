@@ -1689,6 +1689,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/status_tray_cards.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/store_host.rs",
       "kind": "internal",
       "evidence": [],
@@ -2186,6 +2192,12 @@
     },
     {
       "file": "crates/aac-status/src/answers_engine.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-status/src/card_context.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4194,6 +4206,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/card-compatibility/status-writer-compatibility.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/accounts-clicks.check.mjs",
       "kind": "internal",
       "evidence": [],
@@ -4380,6 +4399,19 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/status-card-context.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/status-card-details.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/status-live-hints.check.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -4414,6 +4446,13 @@
       "evidence": [
         "HTTP",
         "table"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/status-tray-pairing.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
       ]
     },
     {

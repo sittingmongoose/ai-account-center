@@ -580,6 +580,12 @@ pub struct Card {
     #[serde(deserialize_with = "nullable")]
     pub project: String,
     pub stream: Option<String>,
+    pub project_name: Option<String>,
+    pub stream_name: Option<String>,
+    pub stream_label: Option<String>,
+    pub agent_name: Option<String>,
+    pub computer_name: Option<String>,
+    pub about: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub asked_by: String,
     pub asker_state: Option<String>,
@@ -628,7 +634,45 @@ pub struct Card {
     pub answerable: Option<bool>,
 }
 
+fn hidden_card_handle(name: &str) -> bool {
+    fn token(s: &str) -> bool {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+    }
+
+    name.strip_prefix("t3-")
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        || name
+            .split_once('.')
+            .is_some_and(|(prefix, rest)| token(prefix) && token(rest))
+}
+
 impl Card {
+    pub fn project_words(&self) -> &str {
+        self.project_name.as_deref().unwrap_or(&self.project).trim()
+    }
+
+    pub fn stream_words(&self) -> &str {
+        [
+            self.stream_label.as_deref(),
+            self.stream_name.as_deref(),
+            self.stream.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|words| !words.is_empty())
+        .unwrap_or_default()
+    }
+
+    pub fn agent_words(&self) -> &str {
+        self.agent_name.as_deref().unwrap_or_else(|| {
+            let asked = self.asked_by.trim();
+            if hidden_card_handle(asked) { "" } else { asked }
+        })
+    }
+
     pub fn version_key(&self) -> String {
         format!("{}#{}#{}", self.id, self.seq, self.card_sha256)
     }

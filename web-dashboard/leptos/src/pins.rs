@@ -513,6 +513,15 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
             .or(for_you_when);
         answer = answer_button(p);
     }
+    let card_details = (p.word == Word::WaitingOnYou).then(|| {
+        p.cards
+            .iter()
+            .map(|card| {
+                let summary = format!("Card details — {}", card.title);
+                view! { <crate::cards::CardReadDetails card=card.clone() summary=summary/> }
+            })
+            .collect_view()
+    });
     let needs_you = !for_you.is_empty();
     let for_you_view = if needs_you {
         for_you.into_iter().collect_view().into_any()
@@ -606,6 +615,7 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
             {now_view.map(|v| fact("Now", v, now_when).into_any())}
             {fact("Next", next_view, next_when)}
         </dl>
+        {card_details}
         {thin.map(|line| view! { <p class="q3 c2-sub c2-thin">{line}</p> })}
     }
 }

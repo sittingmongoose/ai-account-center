@@ -82,6 +82,7 @@ mod status_owned;
 mod status_produce;
 mod status_run;
 mod status_tools;
+mod status_tray_cards;
 mod store_host;
 mod table;
 #[cfg(unix)]

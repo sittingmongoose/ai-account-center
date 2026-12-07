@@ -748,6 +748,17 @@ pub fn section(value: &Json, field: &str) -> Valid<Json> {
     Ok(Json::Object(out))
 }
 
+fn card_display_text(words: &str, limit: usize) -> String {
+    let mut units = 0;
+    for (offset, ch) in words.char_indices() {
+        units += ch.len_utf16();
+        if units > limit {
+            return format!("{}…", &words[..offset]);
+        }
+    }
+    words.to_owned()
+}
+
 pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json> {
     let base = head(doc, CARD_SCHEMA, writer)?;
     if doc.get("id").and_then(Json::as_str) != Some(file_id) {
@@ -848,7 +859,12 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
     out.insert("id".to_string(), json!(file_id));
     out.insert(
         "label".to_string(),
-        json!(opt_text(doc.get("label"), "label", 32)?.unwrap_or_else(|| local.to_string())),
+        json!(card_display_text(
+            opt_text(doc.get("label"), "label", usize::MAX)?
+                .as_deref()
+                .unwrap_or(local),
+            32
+        )),
     );
     out.insert("project".to_string(), json!(opt_slug(doc.get("project"), "project")?));
     out.insert("stream".to_string(), json!(opt_slug(doc.get("stream"), "stream")?));
@@ -880,7 +896,17 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
             opt_text(doc.get("reason"), "reason", 500)?
         }),
     );
-    out.insert("title".to_string(), json!(text(doc.get("title"), "title", 300)?));
+    out.insert(
+        "title".to_string(),
+        json!(card_display_text(&text(doc.get("title"), "title", usize::MAX)?, 2000)),
+    );
+    for (key, max) in [("about", 140), ("streamLabel", 100)] {
+        if let Ok(Some(words)) = opt_text(doc.get(key), key, max)
+            && !words.trim().is_empty()
+        {
+            out.insert(key.to_owned(), json!(words));
+        }
+    }
     out.insert(
         "now".to_string(),
         json!(opt_text(
@@ -1051,6 +1077,59 @@ pub fn parse_report_file(kind: &str, bytes: &[u8], writer: &str, card_id: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_optional_work_line_is_kept_without_making_older_cards_unreadable() {
+        let mut doc = json!({
+            "id":"vm.lead--Q1", "writer":"vm.lead", "schema":"agent-reports/card@1", "seq":2,
+            "writtenAt":"2026-12-07T00:00:00.000Z", "askedAt":"2026-12-07T00:00:00.000Z",
+            "title":"Review the results", "kind":"action", "about":"Usage history labels"
+        });
+        let parse =
+            |doc: &Json| card(doc.as_object().expect("card fixture"), "vm.lead", "vm.lead--Q1").expect("valid card");
+        assert_eq!(parse(&doc)["about"], "Usage history labels");
+        for about in [Json::Null, json!("  "), json!(123), json!("X".repeat(141))] {
+            doc["about"] = about;
+            let view = parse(&doc);
+            assert!(view.get("about").is_none());
+            assert_eq!(view["seq"], 2);
+        }
+    }
+
+    #[test]
+    fn card_display_limits_keep_the_file_and_never_cut_a_utf16_pair() {
+        let local = "usage-chart-labels-on-small-screens";
+        let id = format!("vm.lead--{local}");
+        let mut doc = json!({
+            "id": id, "writer": "vm.lead", "schema": "agent-reports/card@1", "seq": 7,
+            "writtenAt": "2026-12-07T00:00:00.000Z", "title": "W".repeat(301),
+            "kind": "action"
+        });
+        for stored_label in [Json::Null, json!(local), json!(format!("{}🪁x", "L".repeat(31)))] {
+            doc["label"] = stored_label;
+            let bytes = doc.to_string().into_bytes();
+            let (view, digest) = parse_report_file("card", &bytes, "vm.lead", &id).expect("valid long card");
+            let prefix = if doc["label"].as_str().is_some_and(|label| label.starts_with('L')) {
+                "L".repeat(31)
+            } else {
+                local[..32].to_owned()
+            };
+            assert_eq!(view["label"], format!("{prefix}…"));
+            assert_eq!(view["title"], "W".repeat(301));
+            assert_eq!(view["seq"], 7);
+            assert_eq!(digest, super::super::sha256_hex(&bytes));
+        }
+        for (title, expected) in [
+            ("🪁".repeat(1000), "🪁".repeat(1000)),
+            ("🪁".repeat(1001), format!("{}…", "🪁".repeat(1000))),
+            (format!("{}🪁", "W".repeat(1999)), format!("{}…", "W".repeat(1999))),
+        ] {
+            doc["title"] = json!(title);
+            let (view, _) =
+                parse_report_file("card", doc.to_string().as_bytes(), "vm.lead", &id).expect("valid long card");
+            assert_eq!(view["title"], expected);
+        }
+    }
 
     fn quote_section(items: Vec<Json>) -> Json {
         json!({"type":"quote","title":"In their words","fold":false,"items":items})
