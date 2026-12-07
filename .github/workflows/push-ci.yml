@@ -573,6 +573,7 @@ jobs:
         run: cargo test --locked --lib -p aac-http --no-fail-fast
 
       - name: Test aac-files on Windows (lib and integration)
+        if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-files --no-fail-fast
 
       - name: Save Rust test cache
