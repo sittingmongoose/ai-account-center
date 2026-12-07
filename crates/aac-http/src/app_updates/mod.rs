@@ -7,6 +7,7 @@ use crate::agent_transport::Selector;
 #[cfg(unix)]
 use crate::feed::Feeds;
 use crate::public_auth::{AppUpdateHostProgress, AppUpdateProgress, DashboardEvent};
+use aac_core::Cause;
 use aac_protocol::{
     APP_UPDATE_ADMISSION, APP_UPDATE_ADMIT, APP_UPDATE_HOST_TIMEOUT_MS, Event, MAX_FRAME_BYTES,
 };
@@ -374,6 +375,19 @@ impl Job {
         if self.has(host, app).is_none() {
             self.results
                 .push(rows::blank(host, app, "failed", "agent_update_required"));
+        }
+    }
+
+    fn record_cli_probe_failure(&mut self, host: Host, cause: Cause) {
+        let (status, code) = match cause {
+            Cause::Busy => ("failed", "busy"),
+            Cause::Timeout => ("unknown", "host_timeout"),
+            Cause::AgentMissing | Cause::AgentMismatch => ("failed", "agent_setup_required"),
+            _ => ("unknown", "host_unknown"),
+        };
+        if self.has(host, ANTIGRAVITY_CLI).is_none() {
+            self.results
+                .push(rows::blank(host, ANTIGRAVITY_CLI, status, code));
         }
     }
 
@@ -821,16 +835,25 @@ impl AppUpdates {
         }).await;
         let started = Instant::now();
         let mut wanted = apps.unwrap_or_else(|| rows::app_ids().map(str::to_owned).collect());
-        let cli_blocked = wanted.iter().any(|app| app == ANTIGRAVITY_CLI)
-            && !self.reports_managed_path_guard(host, &id, &cancel).await;
-        if cli_blocked {
+        let cli_guard = if wanted.iter().any(|app| app == ANTIGRAVITY_CLI) {
+            self.reports_managed_path_guard(host, &id, &cancel).await
+        } else {
+            Ok(true)
+        };
+        if cli_guard != Ok(true) {
             wanted.retain(|app| app != ANTIGRAVITY_CLI);
+        }
+        if let Err(cause) = cli_guard
+            && !cancel.is_cancelled()
+        {
+            self.change(|job| job.record_cli_probe_failure(host, cause))
+                .await;
         }
         if wanted.is_empty() || cancel.is_cancelled() {
             self.change(|job| {
                 if cancel.is_cancelled() {
                     job.fill(host, "skipped", "skipped_cancelled");
-                } else if cli_blocked {
+                } else if cli_guard == Ok(false) {
                     job.owe_app_agent_update(host, ANTIGRAVITY_CLI);
                 }
                 job.host_done(host);
@@ -882,7 +905,7 @@ impl AppUpdates {
             tracing::warn!(host=host.id,cause=?error.cause,"app update transport ended early");
         }
         self.change(|job| {
-            if cli_blocked && call.admitted {
+            if cli_guard == Ok(false) && call.admitted {
                 job.owe_app_agent_update(host, ANTIGRAVITY_CLI);
             }
             job.finish_call(host, &call, older);
@@ -895,12 +918,27 @@ impl AppUpdates {
         host: Host,
         id: &str,
         cancel: &CancellationToken,
-    ) -> bool {
+    ) -> Result<bool, Cause> {
+        let first = self.probe_managed_path_guard(host, id, cancel).await;
+        if first.is_err() && !cancel.is_cancelled() {
+            self.probe_managed_path_guard(host, id, cancel).await
+        } else {
+            first
+        }
+    }
+
+    async fn probe_managed_path_guard(
+        &self,
+        host: Host,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cause> {
         let mut options = CallOptions::new(Duration::from_secs(8), MAX_FRAME_BYTES);
         options.cancel = cancel.clone();
         let (_input, controls) = mpsc::channel(1);
         let (progress, _events) = mpsc::channel(1);
-        self.agents
+        let events = self
+            .agents
             .app_call(
                 Selector::usage(host.os, host.alias),
                 format!("{id}-{}-caps", host.id),
@@ -910,10 +948,22 @@ impl AppUpdates {
                 progress,
             )
             .await
-            .is_ok_and(|events| {
-                matches!(events.last(), Some(Event::Result { value, .. })
-                    if value["antigravityCliManagedPathGuard"] == true)
-            })
+            .map_err(|failure| failure.cause)?;
+        match events.last() {
+            Some(Event::Result { value, .. })
+                if value["antigravityCliManagedPathGuard"] == true =>
+            {
+                Ok(true)
+            }
+            Some(Event::Failure { failure, .. })
+                if failure.cause == Cause::Refused
+                    && failure.detail.as_str() == "invalid apps action" =>
+            {
+                Ok(false)
+            }
+            Some(Event::Failure { failure, .. }) => Err(failure.cause),
+            _ => Err(Cause::Damaged),
+        }
     }
 
     async fn call_host(

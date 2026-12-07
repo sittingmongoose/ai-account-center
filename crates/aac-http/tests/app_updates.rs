@@ -38,6 +38,43 @@ async fn fixture_transport_and_service_api() {
         service_fixture(PathBuf::from(root)).await;
         return;
     }
+    run_transport_fixture("fixture_transport_and_service_api").await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn busy_capability_probe_preserves_transport_outcome() {
+    if let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT") {
+        capability_probe_fixture(
+            PathBuf::from(root),
+            "busy",
+            "failed",
+            "Another app update is already running on this computer.",
+        )
+        .await;
+        return;
+    }
+    run_transport_fixture("busy_capability_probe_preserves_transport_outcome").await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn timed_out_capability_probe_preserves_transport_outcome() {
+    if let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT") {
+        capability_probe_fixture(
+            PathBuf::from(root),
+            "timeout",
+            "unknown",
+            "Timed out: this computer did not finish in time.",
+        )
+        .await;
+        return;
+    }
+    run_transport_fixture("timed_out_capability_probe_preserves_transport_outcome").await;
+}
+
+#[cfg(target_os = "linux")]
+async fn run_transport_fixture(test: &str) {
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir.path().canonicalize().expect("canonical fixture root");
     let bin = root.join("worker");
@@ -85,11 +122,7 @@ async fn fixture_transport_and_service_api() {
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .args([
-            "--exact",
-            "fixture_transport_and_service_api",
-            "--nocapture",
-        ])
+        .args(["--exact", test, "--nocapture"])
         .env_clear()
         .env("PATH", path)
         .env("HOME", &root)
@@ -119,13 +152,70 @@ async fn fixture_transport_and_service_api() {
         String::from_utf8_lossy(&child.stderr)
     );
     assert!(
-        stdout.contains("test fixture_transport_and_service_api ... ok"),
+        stdout.contains(&format!("test {test} ... ok")),
         "the child did not run its test: {stdout}"
     );
     assert!(
         stdout.contains("test result: ok. 1 passed"),
         "the isolated service case did not run and pass:\n{stdout}"
     );
+}
+
+#[cfg(target_os = "linux")]
+async fn capability_probe_fixture(root: PathBuf, mode: &str, status: &str, message: &str) {
+    let (blocked, recovered) = ("ubuntu", "mac");
+    for (host, behavior) in [
+        (blocked, mode.to_owned()),
+        (recovered, format!("{mode}-once")),
+    ] {
+        fs::write(
+            root.join(format!("capabilities-{}", host_alias(host))),
+            behavior,
+        )
+        .expect("select the fixture capability failure");
+    }
+    let owner = AppUpdates::new(root.clone());
+    assert_eq!(owner.start().await.status, 202);
+    let done = until_within(&owner, Duration::from_secs(30), |job| {
+        matches!(job["state"].as_str(), Some("completed" | "failed"))
+    })
+    .await;
+    let rows = done["results"].as_array().expect("terminal rows");
+    let row = |host: &str, app: &str| {
+        rows.iter()
+            .find(|row| row["platform"] == host && row["appId"] == app)
+            .expect("fixture result")
+    };
+    let failed = row(blocked, "antigravity-cli");
+    assert_eq!(
+        failed["message"], message,
+        "persistent {mode} must not become an agent-update result"
+    );
+    assert_eq!(failed["status"], status);
+    assert_eq!(failed["updateAttempted"], false);
+    assert_eq!(row(blocked, "omp")["status"], "not_installed");
+    assert_eq!(row(recovered, "antigravity-cli")["status"], "held");
+    for (host, cli_allowed) in [(blocked, false), (recovered, true)] {
+        let alias = host_alias(host);
+        assert_eq!(
+            trace(&root, alias)
+                .iter()
+                .filter(|row| row["stage"] == "capabilities")
+                .count(),
+            2
+        );
+        let sent = requests(&root, alias);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(scope_of(&sent[0]).contains(&"antigravity-cli"), cli_allowed);
+        assert_eq!(
+            sent[0]["action"],
+            if cli_allowed {
+                "prepare-guarded-update"
+            } else {
+                "prepare-update"
+            }
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -831,7 +921,12 @@ fn trace(root: &Path, host: &str) -> Vec<Value> {
 
 #[cfg(target_os = "linux")]
 async fn until(owner: &AppUpdates, check: impl Fn(&Value) -> bool) -> Value {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    until_within(owner, Duration::from_secs(20), check).await
+}
+
+#[cfg(target_os = "linux")]
+async fn until_within(owner: &AppUpdates, cap: Duration, check: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + cap;
     loop {
         assert!(
             tokio::time::Instant::now() < deadline,

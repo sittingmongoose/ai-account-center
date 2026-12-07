@@ -172,6 +172,22 @@ def main():
         legacy_guard = ROOT / f"legacy-guard-{host}"
         release = int(legacy_guard.read_text(encoding="ascii")) if legacy_guard.exists() else None
         if start == "capabilities":
+            trace(host, "capabilities")
+            probe = ROOT / f"capabilities-{host}"
+            if probe.exists():
+                mode = probe.read_text(encoding="ascii").strip()
+                if mode.endswith("-once"):
+                    probe.unlink()
+                    mode = mode.removesuffix("-once")
+                if mode == "timeout":
+                    late = time.monotonic() + request["deadlineMs"] / 1000 + 0.5
+                    hold_until(lambda: time.monotonic() >= late)
+                    return
+                assert mode == "busy", "unexpected capability fixture mode"
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"busy","reason":None,
+                                             "detail":"fixture capability probe busy","retry":{"kind":"never"},"at":None}}), flush=True)
+                return
             guarded = release is None and not (ROOT / f"release-76-agent-{host}").exists()
             if (ROOT / f"old-agent-after-admission-{host}").exists() or (
                     host == WINDOWS and (ROOT / "old-windows-agent").exists()):
