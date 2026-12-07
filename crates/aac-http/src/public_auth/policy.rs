@@ -407,7 +407,8 @@ pub(super) fn device_scope(method: &Method, path: &str) -> bool {
     if get(method) {
         if matches!(
             path,
-            "/api/accounts/dashboard"
+            crate::status_tray_cards::PATH
+                | "/api/accounts/dashboard"
                 | "/api/claude/desktop-profiles"
                 | "/api/antigravity/profiles"
                 | "/api/bar/auth"
@@ -486,6 +487,16 @@ mod tests {
             );
         }
         assert!(!device_scope(&Method::POST, "/api/usage/history"));
+    }
+
+    #[test]
+    fn paired_devices_can_read_only_the_tray_cards_from_status() {
+        assert!(device_scope(&Method::GET, crate::status_tray_cards::PATH));
+        assert!(device_scope(&Method::HEAD, crate::status_tray_cards::PATH));
+        assert!(!device_scope(&Method::POST, crate::status_tray_cards::PATH));
+        assert!(!device_scope(&Method::GET, "/api/status"));
+        assert!(!device_scope(&Method::GET, "/api/status/answers"));
+        assert!(!device_scope(&Method::POST, "/api/status/answers"));
     }
 
     #[test]

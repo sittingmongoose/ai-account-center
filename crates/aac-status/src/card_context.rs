@@ -1,0 +1,144 @@
+use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+static COMPUTERS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../web-dashboard/public/computers.json"))
+        .expect("the dashboard computer table is valid JSON")
+});
+
+fn text(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn named<'a>(rows: &'a Value, id: &str) -> Option<&'a Value> {
+    rows.as_array()?.iter().find(|row| row["id"] == id)
+}
+
+fn agent_name(asked_by: &Value, writer: &Value) -> Option<String> {
+    let name = text(asked_by)?;
+    let name = match (text(writer), name.split_once('.')) {
+        (Some(writer), Some((prefix, agent)))
+            if writer.split_once('.').is_some_and(|(machine, _)| machine == prefix) =>
+        {
+            agent
+        }
+        _ => name,
+    };
+    if name.starts_with("t3-") && name[3..].len() == 8 && name[3..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+    {
+        let words = name
+            .split(['-', '_'])
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut chars = words.chars();
+        return chars.next().map(|first| first.to_uppercase().chain(chars).collect());
+    }
+    Some(name.to_owned())
+}
+
+fn add_names(card: &mut Value, projects: &Value, machines: &Value) {
+    let project = text(&card["project"]);
+    let board = project.and_then(|id| named(projects, id));
+    let project_name = board.and_then(|p| text(&p["label"])).or(project);
+    let stream = text(&card["stream"]);
+    let stream_name = stream
+        .and_then(|id| named(&board?["streams"], id))
+        .and_then(|s| text(&s["label"]))
+        .or(stream);
+    let computer = text(&card["writer"]).and_then(|writer| writer.split_once('.').map(|(computer, _)| computer));
+    let computer_name = computer.and_then(|id| {
+        let id = if id == "vm" { "ubuntu" } else { id };
+        named(machines, id)
+            .and_then(|machine| text(&machine["label"]))
+            .or_else(|| text(&COMPUTERS[id]["label"]))
+    });
+    let names = [
+        ("projectName", project_name.map(str::to_owned)),
+        ("streamName", stream_name.map(str::to_owned)),
+        ("agentName", agent_name(&card["askedBy"], &card["writer"])),
+        ("computerName", computer_name.map(str::to_owned)),
+    ];
+    if let Some(card) = card.as_object_mut() {
+        for (key, name) in names {
+            if let Some(name) = name {
+                card.insert(key.to_owned(), json!(name));
+            }
+        }
+    }
+}
+
+pub(crate) fn add_names_to_cards(snapshot: &mut Value) {
+    let Some(view) = snapshot.as_object_mut() else { return };
+    let Some(mut cards) = view.remove("cards") else { return };
+    let empty = Value::Null;
+    let projects = view.get("projects").unwrap_or(&empty);
+    let machines = view.get("machines").and_then(|m| m.get("rows")).unwrap_or(&empty);
+    if let Some(open) = cards["open"].as_array_mut() {
+        for card in open {
+            add_names(card, projects, machines);
+        }
+    }
+    if let Some(answered) = cards["answered"].as_array_mut() {
+        for entry in answered {
+            if let Some(card) = entry.get_mut("card") {
+                add_names(card, projects, machines);
+            }
+        }
+    }
+    view.insert("cards".to_owned(), cards);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_use_the_card_and_the_matching_project_and_computer() {
+        let card = json!({
+            "id": "vm.status-lead--Q1", "seq": 2, "cardSha256": "exact",
+            "writer": "vm.status-lead", "project": "aac", "stream": "STATUS",
+            "askedBy": "vm.status-lead"
+        });
+        let mut snapshot = json!({
+            "cards": {"open": [card], "answered": [{"card": card}]},
+            "projects": [{"id": "aac", "label": "AI Account Center",
+                "streams": [{"id": "STATUS", "label": "Agent status"}]}],
+            "machines": {"rows": [{"id": "ubuntu", "label": "Ubuntu VM"}]}
+        });
+        add_names_to_cards(&mut snapshot);
+        let open = &snapshot["cards"]["open"][0];
+        assert_eq!(open, &snapshot["cards"]["answered"][0]["card"]);
+        assert_eq!(open["projectName"], "AI Account Center");
+        assert_eq!(open["streamName"], "Agent status");
+        assert_eq!(open["agentName"], "Status lead");
+        assert_eq!(open["computerName"], "Ubuntu VM");
+        assert_eq!(open["seq"], 2);
+        assert_eq!(open["cardSha256"], "exact");
+    }
+
+    #[test]
+    fn missing_fields_do_not_borrow_context_from_an_unrelated_project() {
+        let mut card =
+            json!({"writer": "windows.t3-1234abcd", "askedBy": "t3-1234abcd", "project": "other", "stream": "F"});
+        add_names(
+            &mut card,
+            &json!([{"id": "aac", "streams": [{"id": "F", "label": "Unrelated"}]}]),
+            &Value::Null,
+        );
+        assert_eq!(card["projectName"], "other");
+        assert_eq!(card["streamName"], "F");
+        assert_eq!(card["computerName"], "Windows");
+        assert!(card.get("agentName").is_none());
+
+        let mut empty = json!({"project": "  ", "stream": null, "askedBy": ""});
+        let original = empty.clone();
+        add_names(&mut empty, &Value::Null, &Value::Null);
+        assert_eq!(empty, original);
+    }
+}

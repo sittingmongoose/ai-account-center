@@ -881,6 +881,9 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
         }),
     );
     out.insert("title".to_string(), json!(text(doc.get("title"), "title", 300)?));
+    if let Some(about) = opt_text(doc.get("about"), "about", 140)? {
+        out.insert("about".to_owned(), json!(about));
+    }
     out.insert(
         "now".to_string(),
         json!(opt_text(

@@ -29,6 +29,7 @@ public static partial class Checks
     {
         var report = new CheckReport();
         await ReviewR2Checks(report);
+        CheckTrayCards(report);
         AntigravityHomeParityChecks(report);
         AntigravityServiceChecks(report);
         report.Checks["cursor_plan_names_are_provider_scoped"] = Formatting.PlanLabel("plus", "cursor") == "X Plus" && Formatting.PlanLabel("plus", "codex") == "Plus";

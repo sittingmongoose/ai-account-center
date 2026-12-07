@@ -3,6 +3,7 @@ pub mod answer_signing;
 pub mod answers_engine;
 pub mod computers;
 pub mod error;
+mod card_context;
 pub mod http_views;
 pub mod model_identity;
 pub mod ops;

@@ -439,42 +439,39 @@ fn Deck(
     on_cleanup(move || keys.remove());
     let item_meta = move |card: &Card| -> AnyView {
         let draft = drafts.with(|d| drafts::standing(d, card));
-        let first = if card.kind == "action" {
-            view! { <span>"Only you can do this"</span> }.into_any()
-        } else if let Some(b) = card.blocks.clone().filter(|b| !b.is_empty()) {
-            view! { <span data-tone="warn">{format!("Holds up {b}")}</span> }.into_any()
-        } else {
-            view! { <span>{sentence_case(card.stream.as_deref().unwrap_or("Nothing waits on it"))}</span> }.into_any()
+        let detail = match draft {
+            Standing::Ready if card.kind == "action" => "marked done".to_owned(),
+            Standing::Ready => "answered, not sent".to_owned(),
+            Standing::Changed | Standing::NeedsWords => "look again".to_owned(),
+            Standing::Empty => card
+                .quiet_notice
+                .clone()
+                .unwrap_or_else(|| fmt::age_words_since(&card.asked_at, live.now_ms.get())),
         };
-        let second = match draft {
-            Standing::Ready if card.kind == "action" => {
-                view! { <span data-tone="good">"marked done"</span> }.into_any()
-            }
-            Standing::Ready => {
-                view! { <span data-tone="good">"answered, not sent"</span> }.into_any()
-            }
-            Standing::Changed | Standing::NeedsWords => {
-                view! { <span data-tone="warn">"look again"</span> }.into_any()
-            }
-            Standing::Empty
-                if card.blocks.as_deref().unwrap_or("").is_empty() && card.stream.is_some() =>
-            {
-                view! { <span>"nothing waits on it"</span> }.into_any()
-            }
-            Standing::Empty => {
-                view! { <span>{fmt::age_words_since(&card.asked_at, live.now_ms.get())}</span> }
-                    .into_any()
-            }
-        };
-        let quiet = card
-            .quiet_notice
-            .clone()
-            .map(|notice| view! { <span>{notice}</span> }.into_any());
-        match (draft, quiet) {
-            (Standing::Empty, Some(quiet)) => view! { {first}" · "{quiet} }.into_any(),
-            (_, Some(quiet)) => view! { {first}" · "{second}" · "{quiet} }.into_any(),
-            (_, None) => view! { {first}" · "{second} }.into_any(),
-        }
+        let context = [
+            card.project_words(),
+            card.stream_words(),
+            card.agent_words(),
+            card.computer_name.as_deref().unwrap_or_default(),
+            card.about.as_deref().unwrap_or_default(),
+        ]
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let blocks = card
+            .blocks
+            .as_deref()
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(|words| format!("Holds up {words}"));
+        view! {
+            {(!context.is_empty()).then(|| view! { <span class="q-index-context">{context}</span> })}
+            {(card.kind == "action").then(|| view! { <span class="q-index-context">"Only you can do this"</span> })}
+            {blocks.map(|words| view! { <span class="q-index-context" data-tone="warn">{words}</span> })}
+            <span data-tone=match draft { Standing::Ready => Some("good"), Standing::Changed | Standing::NeedsWords => Some("warn"), Standing::Empty => None }>{detail}</span>
+        }.into_any()
     };
     let list_items = move || {
         view! {
@@ -633,11 +630,7 @@ fn CardBody(
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let asker = if c.asked_by.is_empty() {
-        c.writer.clone()
-    } else {
-        c.asked_by.clone()
-    };
+    let asker = c.agent_words().to_owned();
     let live = expect_context::<Live>();
     let reason = c.problem.clone();
     let file = format!("writers/{}/cards/{}.json", c.writer, c.id);
@@ -672,43 +665,10 @@ fn CardBody(
         ),
         _ => None,
     };
-    let mut facts: Vec<(&'static str, String)> = Vec::new();
-    facts.push((
-        "Waiting on it",
-        c.blocks
-            .clone()
-            .filter(|b| !b.is_empty())
-            .unwrap_or_else(|| "nothing".into()),
-    ));
-    if let Some(n) = c.needed_by.clone() {
-        let when = n.at.as_deref().map(fmt::clock).unwrap_or_default();
-        let what = n.if_no_answer.unwrap_or_default();
-        let words = [when, what]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        if !words.is_empty() {
-            facts.push(("Needed by", words));
-        }
+    let mut facts = decision_facts(&c);
+    if let Some(rule) = c.exception.as_ref().and_then(|e| nonblank(&e.rule)) {
+        facts.push(("Rules loosened", rule.to_owned()));
     }
-    if let Some(r) = c.reversible.clone() {
-        let words = match (r.yes, r.how) {
-            (true, Some(how)) if !how.is_empty() => how,
-            (true, _) => "yes".to_string(),
-            (false, Some(how)) if !how.is_empty() => format!("no: {how}"),
-            (false, _) => "no".to_string(),
-        };
-        facts.push(("Undo", words));
-    }
-    facts.push((
-        "Rules loosened",
-        c.exception
-            .clone()
-            .map(|e| e.rule)
-            .filter(|r| !r.is_empty())
-            .unwrap_or_else(|| "none".into()),
-    ));
     if let Some(a) = c.applies_to.clone() {
         let words = match a.count {
             Some(n) => format!("{n} cases · {}", a.description),
@@ -741,13 +701,13 @@ fn CardBody(
         <article class="q-card" data-urgency=c.urgency.clone() data-kind=c.kind.clone()>
             <div class="q-kicker">
                 <span class="cap">{if place.is_empty() { c.batch.as_deref().map(crate::question_index::batch_words).unwrap_or_default() } else { place.clone() }}</span>
-                <span class="when" title=fmt::clock(&c.asked_at)>
-                    {c.quiet_notice.is_none().then(|| view! { <span class="nw">{let asked_at = c.asked_at.clone(); move || format!("{} ·", fmt::age_words_since(&asked_at, live.now_ms.get()))}</span> })}
-                    " "<span class="nw">{format!("from {asker}")}</span>
-                </span>
+                {c.quiet_notice.is_none().then(|| view! {
+                    <span class="when" title=fmt::clock(&c.asked_at)>{let asked_at = c.asked_at.clone(); move || fmt::age_words_since(&asked_at, live.now_ms.get())}</span>
+                })}
             </div>
             <h3 class="q-title">{labelled_title(&c)}</h3>
             <div class="q-why">
+                <CardOrigin card=c.clone()/>
                 {c.quiet_notice.clone().map(|notice| view! { <p class="q3">{notice}</p> })}
                 {(c.kind == "sample").then(|| view! {
                     <p class="sample-banner">"Format sample · no answer wanted. Nothing on this card is sent."</p>
@@ -784,8 +744,8 @@ fn CardBody(
                         {group.clone().map(|g| view! { <span class="q3">{format!(" · group {g}")}</span> })}
                     </p>
                 })}
-                {(!c.now.is_empty()).then(|| view! {
-                    <p class="cap q-sub">"What is wrong today"</p>
+                {nonblank(&c.now).is_some().then(|| view! {
+                    <p class="cap q-sub">"What’s happening"</p>
                     {paragraphs(&split_calm(&c.now).0)}
                     {c.now_as_of.as_deref().map(|t| view! { <p class="q-calm">{format!("As of {}.", fmt::clock(t))}</p> })}
                 })}
@@ -808,9 +768,7 @@ fn CardBody(
             </div>
             <div class="q-meta">
                 {split_calm(&c.now).1.map(|calm| view! { <p class="q-calm">{calm}</p> })}
-                <div class="q-facts">
-                    {facts.into_iter().map(|(k, v)| view! { <span>{format!("{k}: ")}<b>{v}</b></span> }).collect_view()}
-                </div>
+                <FactRows facts=facts/>
             </div>
             {match c.kind.as_str() {
                 "action" => view! {
@@ -860,8 +818,8 @@ fn CardBody(
                                             </span>
                                         </span>
                                         <dl class="opt-gc">
-                                            {(!o.gets.is_empty()).then(|| view! { <dt>"You get"</dt><dd>{o.gets.clone()}</dd> })}
-                                            {(!o.costs.is_empty()).then(|| view! { <dt>"It costs"</dt><dd>{o.costs.clone()}</dd> })}
+                                            {nonblank(&o.gets).is_some().then(|| view! { <dt>"You get"</dt><dd>{o.gets.clone()}</dd> })}
+                                            {nonblank(&o.costs).is_some().then(|| view! { <dt>"It costs"</dt><dd>{o.costs.clone()}</dd> })}
                                         </dl>
                                     </button>
                                     {has_extra.then(|| view! {
@@ -877,15 +835,7 @@ fn CardBody(
                 }.into_any(),
             }}
             <div class="q-after">
-                {recommendation.clone().map(|r| {
-                    let sure = r.confidence.as_deref().and_then(confidence_words);
-                    let why = r.why.clone();
-                    let key = r.key.clone();
-                    view! {
-                        <p class="rec"><span data-tone="acc">{format!("We recommend {key}.")}</span>" "{why}{sure.map(|w| view! { <span class="q3">{format!(" {w}")}</span> })}</p>
-                        {r.flip.filter(|x| !x.is_empty()).map(|f| view! { <p class="q-calm">{format!("What would change it: {f}")}</p> })}
-                    }
-                })}
+                <RecommendationWords card=c.clone()/>
                 {(group_size > 1 && c.can_answer() && recommendation.is_some()).then(|| view! {
                     <button class="link" on:click=use_group.clone()>{format!("Use the recommendations for this group ({group_size})")}</button>
                 })}
@@ -911,7 +861,7 @@ fn CardBody(
                             </li>
                         }).collect_view()}
                         {c.replies.iter().map(|r| view! {
-                            <li><span class="who">{format!("{} · {}", asker, r.at.as_deref().map(fmt::clock).unwrap_or_default())}</span>{r.text.clone()}</li>
+                            <li><span class="who">{[asker.clone(), r.at.as_deref().map(fmt::clock).unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")}</span>{r.text.clone()}</li>
                         }).collect_view()}
                     </ul>
                 })}
@@ -994,9 +944,10 @@ fn Review(
                             "recorded" => {
                                 summary.recorded += 1;
                                 if let Some(c) = cards.iter().find(|c| c.id == r.card_id)
-                                    && !summary.askers.contains(&c.asked_by)
+                                    && !c.agent_words().is_empty()
+                                    && !summary.askers.iter().any(|agent| agent == c.agent_words())
                                 {
-                                    summary.askers.push(c.asked_by.clone());
+                                    summary.askers.push(c.agent_words().to_owned());
                                 }
                                 if let Some(sent) = entries.iter().find(|e| e.card_id == r.card_id)
                                 {
@@ -1262,6 +1213,104 @@ pub fn labelled_title(c: &Card) -> AnyView {
     .into_any()
 }
 
+fn nonblank(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+fn owned_facts<const N: usize>(facts: [(&'static str, &str); N]) -> Vec<(&'static str, String)> {
+    facts
+        .into_iter()
+        .filter_map(|(label, text)| Some((label, nonblank(text)?.to_owned())))
+        .collect()
+}
+
+fn decision_facts(card: &Card) -> Vec<(&'static str, String)> {
+    let needed = card.needed_by.as_ref();
+    let when = needed
+        .and_then(|n| n.at.as_deref())
+        .and_then(nonblank)
+        .map(fmt::clock);
+    let undo = card.reversible.as_ref().map(|undo| {
+        let answer = if undo.yes { "Yes" } else { "No" };
+        match undo.how.as_deref().and_then(nonblank) {
+            Some(how) => format!("{answer} — {how}"),
+            None => answer.to_owned(),
+        }
+    });
+    owned_facts([
+        (
+            "Waiting on this",
+            card.blocks.as_deref().unwrap_or_default(),
+        ),
+        (
+            "If unanswered",
+            needed
+                .and_then(|n| n.if_no_answer.as_deref())
+                .unwrap_or_default(),
+        ),
+        ("Needed by", when.as_deref().unwrap_or_default()),
+        ("Can be undone", undo.as_deref().unwrap_or_default()),
+    ])
+}
+
+#[component]
+fn FactRows(facts: Vec<(&'static str, String)>) -> impl IntoView {
+    (!facts.is_empty()).then(|| {
+        view! {
+            <dl class="q-facts">
+                {facts.into_iter().map(|(label, text)| view! {
+                    <div><dt>{label}</dt><dd>{text}</dd></div>
+                }).collect_view()}
+            </dl>
+        }
+    })
+}
+
+#[component]
+fn CardOrigin(card: Card) -> impl IntoView {
+    let facts = owned_facts([
+        ("Project", card.project_words()),
+        ("Stream", card.stream_words()),
+        ("Asked by", card.agent_words()),
+        (
+            "Computer",
+            card.computer_name.as_deref().unwrap_or_default(),
+        ),
+        ("About", card.about.as_deref().unwrap_or_default()),
+    ]);
+    view! { <FactRows facts=facts/> }
+}
+
+#[component]
+fn RecommendationWords(card: Card) -> impl IntoView {
+    card.recommendation
+        .as_ref()
+        .filter(|_| !card.is_judgement())
+        .and_then(|r| {
+            let label = card
+                .options
+                .iter()
+                .find(|o| o.key == r.key)
+                .and_then(|o| nonblank(&o.label))
+                .or_else(|| nonblank(&r.key))?;
+            let recommendation = format!("Recommended — {label}.");
+            let why = nonblank(&r.why).map(|why| format!(" {why}"));
+            let sure = r.confidence.as_deref().and_then(confidence_words);
+            let flip = r
+                .flip
+                .as_deref()
+                .and_then(nonblank)
+                .map(|f| format!("What would change it: {f}"));
+            Some(view! {
+                <p class="rec"><span data-tone="acc">{recommendation}</span>{why}
+                    {sure.map(|w| view! { <span class="q3">{format!(" {w}")}</span> })}
+                </p>
+                {flip.map(|f| view! { <p class="q-calm">{f}</p> })}
+            })
+        })
+}
+
 #[component]
 fn AnsweredView(answered: AnsweredCard) -> impl IntoView {
     let a = answered.answer;
@@ -1286,7 +1335,20 @@ fn AnsweredView(answered: AnsweredCard) -> impl IntoView {
             <div><b>{labelled_title(&c)}</b></div>
             <div>{a.label(&labels)}{(a.via == "recommended").then_some(" (recommended)")}</div>
             {a.note.clone().filter(|n| !n.is_empty()).map(|n| view! { <blockquote>{n}</blockquote> })}
-            <div class="q3">{format!("{} · {} · {delivery}", c.asked_by, fmt::clock(&a.answered_at))}</div>
+            <div class="q3">{format!("{} · {delivery}", fmt::clock(&a.answered_at))}</div>
+            <details class="q-answered-context">
+                <summary>"Card details"</summary>
+                <CardOrigin card=c.clone()/>
+                {nonblank(&c.now).map(|now| view! { <p class="cap q-sub">"What’s happening"</p>{paragraphs(now)} })}
+                <FactRows facts=decision_facts(&c)/>
+                {c.options.iter().map(|option| view! {
+                    <div class="q-answered-option">
+                        <b>{option.label.clone()}</b>
+                        <FactRows facts=owned_facts([("You get", option.gets.as_str()), ("It costs", option.costs.as_str())])/>
+                    </div>
+                }).collect_view()}
+                <RecommendationWords card=c.clone()/>
+            </details>
             <DeliveryWarnings delivery=a.delivery.clone()/>
         </li>
     }

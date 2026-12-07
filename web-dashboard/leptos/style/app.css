@@ -2980,3 +2980,13 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .q-tech .q-id code { color: var(--ink); }
 .q-index-items .q-group { list-style: none; padding: 12px 12px 4px; font-size: 12px; line-height: 1.35; color: var(--ink-2); font-weight: 600; font-variation-settings: 'wght' 600; }
 .q-index-items .q-group:first-child { padding-top: 4px; }
+
+.q-facts > div { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.q-facts dt, .q-facts dd { display: inline; }
+.q-facts dt::after { content: ": "; }
+.q-facts dd { margin: 0; color: var(--ink-2); font-weight: 560; }
+.q-why, .q-title, .q-after, .opt-label, .opt-gc, .q-answered-context { overflow-wrap: anywhere; }
+.q-index-items .q-m { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.q-index-context { display: block; }
+.q-answered-context { margin-block: 6px; }
+.q-answered-option { margin-block: 8px; }

@@ -63,7 +63,12 @@ public partial class MainWindow : Window
     private Popup? openPopup;
     private readonly RotateTransform refreshTurn = new(), gearTurn = new();
     private System.Threading.CancellationTokenSource? connectionCheck;
-    private int connectionGeneration;
+    private int activeConnectionGeneration;
+    private int connectionGeneration
+    {
+        get => activeConnectionGeneration;
+        set { activeConnectionGeneration = value; ClearTrayCards(); }
+    }
     private string pendingResets = "";
     private bool renderDirty;
     private bool renderFailed;
@@ -306,6 +311,7 @@ public partial class MainWindow : Window
 
     public async Task Refresh(bool force)
     {
+        _ = RefreshTrayCards();
         if (busy || client is null) return;
         if (!force && DateTimeOffset.UtcNow - lastFailure < TimeSpan.FromMinutes(1)) return;
         busy = true; SetRefreshing(true);
@@ -317,7 +323,12 @@ public partial class MainWindow : Window
         try
         {
             var sample = await client.Dashboard(force);
-            if (generation == connectionGeneration) { ApplyDashboardSample(sample); sampled = true; lastGoodSample = DateTimeOffset.UtcNow; }
+            if (generation == connectionGeneration)
+            {
+                var first = dashboard is null;
+                ApplyDashboardSample(sample); sampled = true; lastGoodSample = DateTimeOffset.UtcNow;
+                if (first) _ = RefreshTrayCards();
+            }
         }
         catch (Exception error) when (generation == connectionGeneration)
         {

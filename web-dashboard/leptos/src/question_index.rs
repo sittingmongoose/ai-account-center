@@ -75,11 +75,7 @@ pub fn group_heading(card: &Card, cards: &[Card], batches: &[Batch]) -> String {
     let key = group_key(card);
     let mut threads: Vec<String> = Vec::new();
     for c in cards.iter().filter(|c| group_key(c) == key) {
-        let who = if c.asked_by.is_empty() {
-            c.writer.clone()
-        } else {
-            c.asked_by.clone()
-        };
+        let who = c.agent_words().to_owned();
         if !who.is_empty() && !threads.contains(&who) {
             threads.push(who);
         }
@@ -138,13 +134,17 @@ fn matching(cards: &[Card], query: &str, writer: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, c)| {
             let text = format!(
-                "{} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {}",
                 c.title,
                 c.label,
                 c.id,
                 c.project,
+                c.project_words(),
                 c.asked_by,
-                c.stream.as_deref().unwrap_or_default(),
+                c.agent_words(),
+                c.stream_words(),
+                c.computer_name.as_deref().unwrap_or_default(),
+                c.about.as_deref().unwrap_or_default(),
                 c.batch.as_deref().map(batch_words).unwrap_or_default()
             )
             .to_lowercase();
@@ -170,9 +170,12 @@ pub fn QuestionIndex(
         let mut groups = std::collections::BTreeMap::<String, (String, usize)>::new();
         cards.with(|cards| {
             for c in cards {
+                if c.agent_words().is_empty() {
+                    continue;
+                }
                 let entry = groups
                     .entry(c.writer.clone())
-                    .or_insert_with(|| (c.asked_by.clone(), 0));
+                    .or_insert_with(|| (c.agent_words().to_owned(), 0));
                 entry.1 += 1;
             }
         });

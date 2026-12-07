@@ -580,6 +580,11 @@ pub struct Card {
     #[serde(deserialize_with = "nullable")]
     pub project: String,
     pub stream: Option<String>,
+    pub project_name: Option<String>,
+    pub stream_name: Option<String>,
+    pub agent_name: Option<String>,
+    pub computer_name: Option<String>,
+    pub about: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub asked_by: String,
     pub asker_state: Option<String>,
@@ -629,6 +634,29 @@ pub struct Card {
 }
 
 impl Card {
+    pub fn project_words(&self) -> &str {
+        self.project_name.as_deref().unwrap_or(&self.project).trim()
+    }
+
+    pub fn stream_words(&self) -> &str {
+        self.stream_name
+            .as_deref()
+            .or(self.stream.as_deref())
+            .unwrap_or("")
+            .trim()
+    }
+
+    pub fn agent_words(&self) -> &str {
+        self.agent_name.as_deref().unwrap_or_else(|| {
+            let asked = self.asked_by.trim();
+            if asked.contains('.') || asked.starts_with("t3-") {
+                ""
+            } else {
+                asked
+            }
+        })
+    }
+
     pub fn version_key(&self) -> String {
         format!("{}#{}#{}", self.id, self.seq, self.card_sha256)
     }
