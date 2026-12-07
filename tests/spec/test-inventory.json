@@ -2413,6 +2413,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-status/tests/reset_claude_reuse.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-status/tests/reset_claude_unavailable.rs",
       "kind": "helper",
       "evidence": [

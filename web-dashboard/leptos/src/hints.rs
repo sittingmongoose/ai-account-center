@@ -9,9 +9,11 @@ use wasm_bindgen::{JsCast, JsValue};
 
 pub const STATUS: &str = "status-changed";
 pub const RESETS: &str = "reset-claims-changed";
+pub const RESETS_FOCUS: &str = "reset-claims-focus";
 pub const ACCOUNTS: &str = "accounts-changed";
 const BUS_KEY: &str = "aac-reset-claims-changed";
 const SEEN_MAX: usize = 128;
+const FOCUS_COALESCE_MS: f64 = 2_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Received {
@@ -34,6 +36,7 @@ pub(crate) struct Core {
     seen: VecDeque<String>,
     ids: HashSet<String>,
     listeners: Vec<Listener>,
+    last_focus_ms: Option<f64>,
 }
 
 impl Core {
@@ -70,6 +73,25 @@ impl Core {
         if again {
             self.notify(ACCOUNTS);
         }
+    }
+
+    fn notify_focus(&mut self, now_ms: f64) -> bool {
+        if self
+            .last_focus_ms
+            .is_some_and(|last| now_ms >= last && now_ms - last < FOCUS_COALESCE_MS)
+        {
+            return false;
+        }
+        self.last_focus_ms = Some(now_ms);
+        self.notify(RESETS_FOCUS);
+        true
+    }
+
+    fn notify_visibility(&mut self, now_ms: f64, hidden: bool) -> bool {
+        if hidden {
+            return false;
+        }
+        self.notify_focus(now_ms)
     }
 
     fn remember(&mut self, id: &str) -> bool {
@@ -230,11 +252,11 @@ fn start(state: &Rc<State>) {
     state.generation.set(state.generation.get() + 1);
     state.delay.set(1_000);
     let target = target_of(&window());
-    listen(state, &target, "focus");
+    listen_focus(state, &target, "focus");
     listen(state, &target, "online");
-    listen(state, &target, crate::SHOWN_EVENT);
+    listen_focus(state, &target, crate::SHOWN_EVENT);
     let target = target_of(&document());
-    listen(state, &target, "visibilitychange");
+    listen_visibility(state, &target);
     listen_storage(state);
     if let Ok(channel) = web_sys::BroadcastChannel::new(BUS_KEY) {
         let me = state.clone();
@@ -261,6 +283,35 @@ fn listen(state: &Rc<State>, target: &web_sys::EventTarget, event: &'static str)
     state.listeners.borrow_mut().push(Owned {
         target: target.clone(),
         event,
+        closure,
+    });
+}
+
+fn listen_focus(state: &Rc<State>, target: &web_sys::EventTarget, event: &'static str) {
+    let me = state.clone();
+    let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        me.core.borrow_mut().notify_focus(js_sys::Date::now());
+    });
+    let _ = target.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref());
+    state.listeners.borrow_mut().push(Owned {
+        target: target.clone(),
+        event,
+        closure,
+    });
+}
+
+fn listen_visibility(state: &Rc<State>, target: &web_sys::EventTarget) {
+    let me = state.clone();
+    let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        me.core
+            .borrow_mut()
+            .notify_visibility(js_sys::Date::now(), document().hidden());
+    });
+    let _ = target
+        .add_event_listener_with_callback("visibilitychange", closure.as_ref().unchecked_ref());
+    state.listeners.borrow_mut().push(Owned {
+        target: target.clone(),
+        event: "visibilitychange",
         closure,
     });
 }
@@ -614,5 +665,24 @@ mod tests {
             Received::Ignored
         );
         assert_eq!(resets.get(), 0);
+    }
+
+    #[test]
+    fn hidden_visibility_is_ignored_and_focus_bursts_coalesce() {
+        let mut core = Core::default();
+        let (resets, on_reset) = counted();
+        let (focus, on_focus) = counted();
+        core.subscribe(RESETS, on_reset);
+        core.subscribe(RESETS_FOCUS, on_focus);
+        assert!(!core.notify_visibility(1_000.0, true));
+        assert_eq!((resets.get(), focus.get()), (0, 0));
+        assert!(core.notify_visibility(2_000.0, false));
+        assert_eq!((resets.get(), focus.get()), (0, 1));
+        assert!(!core.notify_focus(2_050.0));
+        assert!(!core.notify_focus(2_500.0));
+        assert!(!core.notify_visibility(3_999.0, false));
+        assert_eq!((resets.get(), focus.get()), (0, 1));
+        assert!(core.notify_focus(4_000.0));
+        assert_eq!((resets.get(), focus.get()), (0, 2));
     }
 }

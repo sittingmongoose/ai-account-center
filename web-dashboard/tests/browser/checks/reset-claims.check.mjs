@@ -53,9 +53,10 @@ const inventory = (spent = false, pending = null) => ({
 	] : [],
 });
 
-function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false, readHold = null } = {}) {
+function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, claimGate = null, onHint = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false, readHold = null } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
+	const stats = { liveGets: 0, hintGets: 0 };
 	const accounts = DASHBOARD.accounts.map((a) => (a === CLAUDE && claudeAccount ? claudeAccount(structuredClone(a)) : a === ZAI && zaiAccount ? zaiAccount(structuredClone(a)) : a));
 	if (two) accounts.push(CLAUDE_TWO);
 	if (largeCodex) accounts.push(unsampledCodex ? { ...BANKED_CODEX, sampledAt: null } : BANKED_CODEX);
@@ -114,7 +115,24 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 				grant(KEY('f'), 'unknown', 'Other reset', 1, 16, false, 'unknown-grant-kind', '5-hour reset pack'),
 			],
 		} : { status: 'unavailable', reason: zaiRefusal ?? 'provider-read-only', grants: [] })],
-		['GET', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, async () => {
+		['GET', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, async (_body, _m, meta) => {
+			if (meta?.hintOnly) {
+				stats.hintGets++;
+				if (expiresAtMs && expiresAtMs <= Date.now()) { expiresAtMs = null; revision++; }
+				if (r.spent) {
+					return json(200, {
+						status: 'ledger',
+						pendingAttempt: r.pending,
+						grants: [],
+						history: inventory(true, null).history,
+						canonicalAccountKey,
+						bindingRevision: '1',
+						evidence: evidence(),
+					});
+				}
+				return json(200, { ...inventory(false, r.pending), canonicalAccountKey, bindingRevision: '1', evidence: evidence() });
+			}
+			stats.liveGets++;
 			if (readHold?.gate) await readHold.gate;
 			if (readRefusal) {
 				return json(200, readEvidence
@@ -132,6 +150,7 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 		['POST', /^\/api\/accounts\/claude%3Aone\/reset-claims\/prepare$/, (body) => {
 			expiresAtMs = Date.now() + confirmMs;
 			revision++;
+			onHint?.('prepare');
 			return json(200, {
 				account: { label: 'Claude: fresh.label@example.invalid (Pro)' },
 				confirmationToken: KEY('1'), confirmationKey, expiresAtMs, evidence: evidence(),
@@ -139,16 +158,48 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 				costText: 'Spends one selected reset. This cannot be undone.',
 			});
 		}],
-		['POST', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, (body) => {
+		['POST', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, async (body) => {
+			if (r.claim === 'rate-limited-409') {
+				return json(409, {
+					code: 'reset-state-unavailable', action: 'check-again', reason: 'rate-limited',
+					sent: false, evidence: evidence(),
+				});
+			}
 			expiresAtMs = null;
 			revision++;
+			if (r.claim === 'not-sent-rate-limited') {
+				latestAttempt = {
+					attemptKey: KEY('9'), attemptOrder: '1', pending: false, providerSuccess: false,
+					outcome: 'not-sent', verification: 'unconfirmed', refusalReason: 'rate-limited', windows: [],
+				};
+				return json(200, { ...latestAttempt, evidence: evidence() });
+			}
+			if (r.claim === 'already-used') {
+				latestAttempt = {
+					attemptKey: KEY('9'), attemptOrder: '1', pending: false, providerSuccess: false,
+					outcome: 'already-used', verification: 'unconfirmed', windows: [],
+				};
+				return json(200, { ...latestAttempt, evidence: evidence() });
+			}
 			if (body.confirmationToken !== KEY('1') || r.claim === 'expired') {
 				return json(409, {
 					code: 'reset-state-unavailable', action: 'check-again', reason: 'confirmation-invalid',
 					sent: false, evidence: evidence(),
 				});
 			}
-			return json(200, receipt(r.claim === 'unconfirmed'));
+			if (claimGate) {
+				r.pending = KEY('9');
+				latestAttempt = {
+					attemptKey: KEY('9'), attemptOrder: '1', pending: true, providerSuccess: false,
+					outcome: 'claimed-unconfirmed', verification: 'unconfirmed', windows: [],
+				};
+				revision++;
+				onHint?.('begin');
+				await claimGate;
+			}
+			const answer = receipt(r.claim === 'unconfirmed');
+			onHint?.('finish');
+			return json(200, answer);
 		}],
 		['POST', /^\/api\/accounts\/claude%3Aone\/reset-claims\/check$/, async () => {
 			if (checkGate) await checkGate;
@@ -170,25 +221,44 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 			}),
 		]] : []),
 	);
-	return { server, r };
+	return { server, r, stats };
 }
 
-async function serveResets(t, server) {
-	await serve(t, server);
-	await t.page.route((u) => /\/reset-claims/.test(new URL(u).pathname), async (route) => {
+function fakeHintSocket() {
+	const sockets = [];
+	window.__hints = {
+		sockets,
+		open() { for (const s of sockets) s.onopen && s.onopen({}); },
+		send(text) { for (const s of sockets) s.onmessage && s.onmessage({ data: text }); },
+	};
+	window.WebSocket = class {
+		constructor(url) { this.url = url; this.closed = false; sockets.push(this); }
+		close() { this.closed = true; }
+		send() {}
+	};
+}
+
+async function serveResetsOn(t, page, server, tab = 'A') {
+	await serve({ page, app: t.app }, server);
+	await page.route((u) => /\/reset-claims/.test(new URL(u).pathname), async (route) => {
 		const url = new URL(route.request().url());
+		const hintOnly = route.request().headers()['x-aac-reset-hint'] === '1';
 		for (const [method, re, answer] of server.routes) {
 			const m = url.pathname.match(re);
 			if (route.request().method() === method && m) {
 				let body = {};
 				try { body = route.request().postData() ? JSON.parse(route.request().postData()) : {}; } catch {}
-				server.s.requests.push({ method, path: url.pathname, body });
-				return route.fulfill(await answer(body, m));
+				server.s.requests.push({ method, path: url.pathname, body, hintOnly, tab });
+				return route.fulfill(await answer(body, m, { hintOnly, tab }));
 			}
 		}
-		server.s.requests.push({ method: route.request().method(), path: url.pathname, body: null, aborted: true });
+		server.s.requests.push({ method: route.request().method(), path: url.pathname, body: null, hintOnly, tab, aborted: true });
 		return route.abort();
 	});
+}
+
+async function serveResets(t, server) {
+	await serveResetsOn(t, t.page, server, 'A');
 }
 
 async function open(t, server, { width = 1440, height = 900, phone = false, duo = false, safe = '' } = {}) {
@@ -492,13 +562,52 @@ export const tests = {
 		await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+		const getsBeforeClaim = resetRequests(server).filter((q) => q.method === 'GET' && q.path.endsWith('/claude%3Aone/reset-claims')).length;
+		await t.check('opening Details and Use reset sends one inventory GET before claim', getsBeforeClaim === 1, `GETs before claim=${getsBeforeClaim}; ${JSON.stringify(resetRequests(server).map((q) => `${q.method} ${q.path}`))}`);
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the dialog closes on confirmed claim', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 5000 });
 		await t.until('the result shows in place', (words) => document.querySelector('.details [data-probe="reset-result"]')?.innerText.includes(words), PARTIAL, { timeout: 5000 });
 		const sent = claims(server);
 		await t.check('exactly one claim, naming the chosen grant and its confirmation', sent.length === 1 && sent[0].body.grantKey === KEY('a') && sent[0].body.confirmationToken === KEY('1'), JSON.stringify(sent));
 		await t.until('the fresh read shows the grant used', () => document.querySelector('.details [data-probe="resets"] .fg-sum b')?.textContent === '2 rate-limit resets ready.', null, { timeout: 5000 });
 		await t.visible('.details [data-probe="reset-history"]', 'the claim is in the Reset claims history');
 		await t.shot('resets-applied', 'after the claim: AAC names the unobserved Fable limit beneath the table');
+	},
+
+	async 'resets: rate-limited Claude claim keeps the dialog open with the failure and sends no follow-up GET'(t) {
+		for (const mode of ['not-sent-rate-limited', 'rate-limited-409']) {
+			await t.step(mode, async () => {
+				const { server } = resetServer({ claim: mode });
+				await open(t, server);
+				await openDetails(t, 'claude:one');
+				await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
+				await t.page.click('.details [data-probe="reset-use"]');
+				await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+				const getsBefore = resetRequests(server).filter((q) => q.method === 'GET' && q.path.endsWith('/claude%3Aone/reset-claims')).length;
+				await t.check(`${mode}: one GET before claim`, getsBefore === 1, `GETs=${getsBefore}`);
+				await t.page.click('[data-probe="reset-dialog-use"]');
+				await t.until(`${mode}: the dialog stays open with the failure outcome`, () => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes('Claude is limiting reset requests'), null, { timeout: 5000 });
+				const dialog = await t.page.evaluate(() => ({
+					title: document.querySelector('[data-probe="reset-dialog"] #rdialog-title')?.textContent?.trim() ?? '',
+					outcome: document.querySelector('[data-probe="reset-dialog-outcome"]')?.textContent?.trim() ?? '',
+					hasUse: !!document.querySelector('[data-probe="reset-dialog-use"]'),
+					hasClose: !!document.querySelector('[data-probe="reset-dialog-close"]'),
+				}));
+				await t.check(`${mode}: dialog names Reset not used with Close and no Use button`, dialog.title === 'Reset not used' && dialog.hasClose && !dialog.hasUse, JSON.stringify(dialog));
+				await t.page.waitForTimeout(400);
+				const getsAfter = resetRequests(server).filter((q) => q.method === 'GET' && q.path.endsWith('/claude%3Aone/reset-claims')).length;
+				await t.check(`${mode}: no follow-up inventory GET after rate-limited failure`, getsAfter === getsBefore, `before=${getsBefore} after=${getsAfter}`);
+				await t.page.click('[data-probe="reset-dialog-close"]');
+				await t.until(`${mode}: Close dismisses the dialog`, () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 3000 });
+				await t.check(`${mode}: Details keeps the failure line`, (await t.page.locator('.details [data-probe="reset-result"]').innerText()).includes('Claude is limiting reset requests'));
+				if (mode === 'rate-limited-409') {
+					await t.noConsoleErrors('only the injected 409 rate-limit reached the console', {
+						allow: [/^Failed to load resource: the server responded with a status of 409 \(Conflict\) http:\/\/127\.0\.0\.1:\d+\/api\/accounts\/claude%3Aone\/reset-claims$/],
+					});
+					await t.app.provokedRequests([/\/api\/accounts\/claude%3Aone\/reset-claims$/], 'the injected 409 rate-limit');
+				}
+			});
+		}
 	},
 
 	async 'resets: an expired confirmation says so; an unconfirmed claim blocks another until Check again'(t) {
@@ -509,6 +618,9 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the expiry is named in the dialog', () => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes('this confirmation expired or was already used'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
+		await t.until('the dialog closes', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 3000 });
 		await t.until('the expiry is named', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('this confirmation expired or was already used'), null, { timeout: 5000 });
 		await t.noConsoleErrors('only the injected reset conflict reached the console', {
 			allow: [/^Failed to load resource: the server responded with a status of 409 \(Conflict\) http:\/\/127\.0\.0\.1:\d+\/api\/accounts\/claude%3Aone\/reset-claims$/],
@@ -517,6 +629,9 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed words show in the dialog', () => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes('Reset was applied, but AAC could not confirm the new limits. Check again.'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
+		await t.until('the unconfirmed dialog closes', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 3000 });
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Reset was applied, but AAC could not confirm the new limits. Check again.'), null, { timeout: 5000 });
 		await t.check('every Use reset waits on it', await t.page.evaluate(() => [...document.querySelectorAll('.details [data-probe="reset-use"]')].every((b) => b.disabled)));
 		await t.shot('resets-unconfirmed', 'the unconfirmed claim: the sentence and Check again under the table, every Use reset disabled');
@@ -742,6 +857,8 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-close"]'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Reset was applied, but AAC could not confirm the new limits. Check again.'), null, { timeout: 5000 });
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('A shows Checking while its read is held', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Checking\u2026', null, { timeout: 5000 });
@@ -777,6 +894,8 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-close"]'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Check again.'), null, { timeout: 5000 });
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('A shows Checking while its read is held', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Checking\u2026', null, { timeout: 5000 });
@@ -813,6 +932,8 @@ export const tests = {
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the unconfirmed dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-close"]'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Check again.'), null, { timeout: 5000 });
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('A shows Checking while its read is held', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Checking\u2026', null, { timeout: 5000 });
@@ -856,5 +977,143 @@ export const tests = {
 		await t.until('the button offers Check again after the read', (sel) => document.querySelector(sel)?.textContent === 'Check again', button, { timeout: 10000 });
 		await t.check('Check again is enabled after the read', await t.page.evaluate((sel) => document.querySelector(sel)?.disabled === false, button));
 		await t.check('no claim check was sent without an attempt', checks() === 0 && claims(server).length === 0, JSON.stringify(resetRequests(server)));
+	},
+
+	async 'resets: an already-used claim keeps the dialog open with Reset already used'(t) {
+		const { server } = resetServer({ claim: 'already-used' });
+		await open(t, server);
+		await openDetails(t, 'claude:one');
+		await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
+		await t.page.click('.details [data-probe="reset-use"]');
+		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the dialog stays open with the already-used outcome',
+			() => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes('That reset was already used.'),
+			null, { timeout: 5000 });
+		const dialog = await t.page.evaluate(() => ({
+			title: document.querySelector('[data-probe="reset-dialog"] #rdialog-title')?.textContent?.trim() ?? '',
+			outcome: document.querySelector('[data-probe="reset-dialog-outcome"]')?.textContent?.trim() ?? '',
+			hasUse: !!document.querySelector('[data-probe="reset-dialog-use"]'),
+			hasClose: !!document.querySelector('[data-probe="reset-dialog-close"]'),
+		}));
+		await t.check('already-used dialog shows Reset already used with Close and no Use button',
+			dialog.title === 'Reset already used' && dialog.hasClose && !dialog.hasUse, JSON.stringify(dialog));
+		await t.page.click('[data-probe="reset-dialog-close"]');
+		await t.until('Close dismisses the dialog', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 3000 });
+		await t.check('Details keeps the already-used line',
+			(await t.page.locator('.details [data-probe="reset-result"]').innerText()).includes('That reset was already used.'));
+	},
+
+	async 'resets: returning focus or visibility to a fresh Details tab adds no live inventory read'(t) {
+		const { server, stats } = resetServer();
+		await open(t, server);
+		await openDetails(t, 'claude:one');
+		await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
+		const liveBefore = stats.liveGets;
+		await t.equal('opening Details made one live inventory GET', liveBefore, 1);
+		await t.page.evaluate(() => {
+			document.dispatchEvent(new Event('visibilitychange'));
+			window.dispatchEvent(new Event('focus'));
+			window.dispatchEvent(new Event('aac-shown'));
+		});
+		await t.page.waitForTimeout(2_200);
+		await t.page.evaluate(() => {
+			window.dispatchEvent(new Event('focus'));
+			document.dispatchEvent(new Event('visibilitychange'));
+		});
+		await t.page.waitForTimeout(400);
+		await t.equal('focus and visibility events on fresh Details add zero live GETs', stats.liveGets, liveBefore);
+		await t.page.click('.details [data-probe="reset-use"]');
+		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+		await t.equal('pressing Use after focus bursts still made one live GET total', stats.liveGets, 1);
+		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the dialog closes on confirmed claim', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 5000 });
+		await t.equal('one claim was sent', claims(server).length, 1);
+	},
+
+	async 'resets: a second tab on the same Details syncs hints from ledger only and adds no live read before claim'(t) {
+		let releaseClaim;
+		const claimGate = new Promise((resolve) => { releaseClaim = resolve; });
+		const pages = [];
+		let hintSeq = 0;
+		const broadcastHint = (stage) => {
+			const payload = JSON.stringify({ type: 'reset-claims-changed', id: `srv-${stage}-${++hintSeq}` });
+			setTimeout(() => {
+				for (const page of pages) {
+					if (!page.isClosed()) {
+						page.evaluate((msg) => window.__hints?.send(msg), payload).catch(() => {});
+					}
+				}
+			}, 10);
+		};
+		const { server, stats } = resetServer({ claimGate, onHint: broadcastHint });
+		await t.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+		await t.page.addInitScript(fakeHintSocket);
+		await t.app.signIn();
+		await serveResetsOn(t, t.page, server, 'A');
+		pages.push(t.page);
+		await t.goto('/app/accounts?e2e', { settleMs: 300 });
+		await t.until('Page A accounts drawn', () => document.querySelectorAll('.prov[data-provider]').length >= 9, null, { timeout: 45000, hard: true });
+		await openDetails(t, 'claude:one');
+		await t.until('Page A usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
+		await t.until('Page A opened hint socket', () => window.__hints.sockets.length > 0, null, { timeout: 10000 });
+
+		const pageB = await t.context.newPage();
+		try {
+			await pageB.addInitScript(fakeHintSocket);
+			await serveResetsOn(t, pageB, server, 'B');
+			pages.push(pageB);
+			await pageB.goto(new URL('/app/accounts?e2e', t.page.url()).href, { waitUntil: 'domcontentloaded' });
+			await pageB.waitForFunction(() => document.querySelectorAll('.prov[data-provider]').length >= 9, null, { timeout: 45000 });
+			await pageB.click('.acc-item[data-row="claude:one"] .acc-email');
+			await pageB.waitForFunction(() => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
+			await pageB.waitForFunction(() => window.__hints.sockets.length > 0, null, { timeout: 10000 });
+			await t.page.evaluate(() => window.__hints.open());
+			await pageB.evaluate(() => window.__hints.open());
+			await t.page.waitForTimeout(400);
+
+			const liveBeforePress = stats.liveGets;
+			const hintCountBefore = stats.hintGets;
+			await t.page.click('.details [data-probe="reset-use"]');
+			await t.until('Page A dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+			await pageB.waitForFunction(
+				() => {
+					const buttons = [...document.querySelectorAll('.details [data-probe="reset-use"]')];
+					return buttons.length > 0 && buttons.every((b) => b.disabled);
+				},
+				null,
+				{ timeout: 10000 },
+			);
+			await t.page.waitForTimeout(300);
+			await t.equal('Page B hint sync after prepare added zero live GETs', stats.liveGets, liveBeforePress);
+			await t.check('Page B synced prepare via ledger-only hint GET', stats.hintGets > hintCountBefore, `hintGets=${stats.hintGets}`);
+
+			await t.page.click('[data-probe="reset-dialog-use"]');
+			await pageB.waitForFunction(
+				() => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('still unconfirmed'),
+				null,
+				{ timeout: 10000 },
+			);
+			await t.page.waitForTimeout(300);
+			await t.equal('in-flight claim hint added zero live GETs on either tab', stats.liveGets, liveBeforePress);
+
+			releaseClaim();
+			await t.until('Page A dialog closes on confirmed claim', () => !document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 5000 });
+			await t.until('Page A shows confirmed result', (words) => document.querySelector('.details [data-probe="reset-result"]')?.innerText.includes(words), PARTIAL, { timeout: 5000 });
+			await pageB.waitForFunction(() => !!document.querySelector('.details [data-probe="reset-history"]'), null, { timeout: 10000 });
+			const pageBLiveAfterOpen = resetRequests(server).filter(
+				(q) => q.tab === 'B' && q.method === 'GET' && !q.hintOnly,
+			).length;
+			await t.equal('Page B made only its initial open GET and zero live hint GETs', pageBLiveAfterOpen, 1);
+			const pageALiveBeforeClaim = resetRequests(server)
+				.slice(0, resetRequests(server).findIndex((q) => q.method === 'POST' && /\/reset-claims$/.test(q.path)))
+				.filter((q) => q.tab === 'A' && q.method === 'GET' && !q.hintOnly)
+				.length;
+			await t.equal('Page A made exactly one live GET before claim POST', pageALiveBeforeClaim, 1);
+			await t.equal('exactly one claim was sent', claims(server).length, 1);
+		} finally {
+			releaseClaim();
+			await pageB.close();
+		}
 	},
 };
