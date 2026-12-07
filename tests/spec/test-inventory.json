@@ -3621,9 +3621,8 @@
     },
     {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
-      "kind": "helper",
+      "kind": "table",
       "evidence": [
-        "helper",
         "table"
       ]
     },

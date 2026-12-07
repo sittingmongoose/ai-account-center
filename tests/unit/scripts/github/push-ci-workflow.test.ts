@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -9,6 +9,7 @@ const workflowDirectory = path.join(repoRoot, '.github/workflows');
 const trustedAuthorGate =
   'contains(fromJSON(\'["COLLABORATOR","MEMBER","OWNER"]\'), github.event.pull_request.author_association)';
 const SUBPROCESS_TIMEOUT_MS = 15_000;
+const PROCESS_GROUP_REAP_TIMEOUT_MS = 2_000;
 const REAL_COMPOSE_PARENT_SHA = 'abf98e2b71f6d6619d434ce86bd23ca578d542c9';
 const REAL_COMPOSE_HEAD_SHA = 'd5e287af5d5b7451340190360280d4f8da7fab7f';
 const ZERO_SHA = '0000000000000000000000000000000000000000';
@@ -72,7 +73,49 @@ type RunCheckedOptions = {
   label?: string;
 };
 
-function runChecked(command: string, args: string[], options: RunCheckedOptions = {}) {
+type RunCheckedResult = {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  detail: string;
+};
+
+function isProcessGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+function killProcessGroup(pgid: number, signal: NodeJS.Signals) {
+  try {
+    process.kill(-pgid, signal);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
+      throw err;
+    }
+  }
+}
+
+async function terminateAndReapGroup(pgid: number) {
+  const deadline = Date.now() + PROCESS_GROUP_REAP_TIMEOUT_MS;
+  while (isProcessGroupAlive(pgid)) {
+    killProcessGroup(pgid, 'SIGKILL');
+    if (Date.now() >= deadline) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function runChecked(
+  command: string,
+  args: string[],
+  options: RunCheckedOptions = {}
+): Promise<RunCheckedResult> {
   const {
     cwd,
     env,
@@ -81,29 +124,103 @@ function runChecked(command: string, args: string[], options: RunCheckedOptions 
     label,
   } = options;
   const shown = label ?? `${command} ${args.join(' ')}`;
-  const result = spawnSync(command, args, {
-    cwd,
-    env,
-    timeout: timeoutMs,
-    killSignal: 'SIGKILL',
-    encoding: 'utf8',
+
+  const outcome = await new Promise<{
+    status: number | null;
+    signal: NodeJS.Signals | null;
+    stdout: string;
+    stderr: string;
+    error?: Error;
+    timedOut: boolean;
+    pgid?: number;
+  }>((resolve) => {
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+    let timedOut = false;
+    let reapInterval: ReturnType<typeof setInterval> | undefined;
+
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const pgid = child.pid;
+
+    child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+
+    const finish = (
+      status: number | null,
+      signal: NodeJS.Signals | null,
+      error?: Error
+    ) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (reapInterval !== undefined) clearInterval(reapInterval);
+      resolve({
+        status,
+        signal,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        error,
+        timedOut,
+        pgid,
+      });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (pgid !== undefined) {
+        killProcessGroup(pgid, 'SIGKILL');
+        reapInterval = setInterval(() => killProcessGroup(pgid, 'SIGKILL'), 25);
+      } else {
+        child.kill('SIGKILL');
+      }
+    }, timeoutMs);
+
+    child.on('error', (error) => {
+      finish(null, null, error);
+    });
+
+    child.on('close', (code, signal) => {
+      const effectiveSignal = timedOut ? (signal ?? 'SIGKILL') : signal;
+      const error = timedOut
+        ? new Error(`ETIMEDOUT after ${timeoutMs}ms`)
+        : undefined;
+      finish(code, effectiveSignal, error);
+    });
   });
+
+  if (outcome.pgid !== undefined && (outcome.timedOut || isProcessGroupAlive(outcome.pgid))) {
+    await terminateAndReapGroup(outcome.pgid);
+  }
+
   const detail = [
     `command=${shown}`,
-    `status=${String(result.status)}`,
-    `signal=${String(result.signal)}`,
-    result.error ? `error=${result.error.message}` : '',
-    `stderr=${(result.stderr ?? '').trim()}`,
+    `status=${String(outcome.status)}`,
+    `signal=${String(outcome.signal)}`,
+    outcome.error ? `error=${outcome.error.message}` : '',
+    `stderr=${outcome.stderr.trim()}`,
   ]
     .filter(Boolean)
     .join(' | ');
-  if (result.error) {
+
+  if (outcome.error) {
     throw new Error(`Subprocess failed or timed out after ${timeoutMs}ms: ${detail}`);
   }
-  if (!allowFailure && result.status !== 0) {
+  if (!allowFailure && outcome.status !== 0) {
     throw new Error(`Subprocess exited non-zero: ${detail}`);
   }
-  return { ...result, detail };
+  return {
+    status: outcome.status,
+    signal: outcome.signal,
+    stdout: outcome.stdout,
+    stderr: outcome.stderr,
+    detail,
+  };
 }
 
 function truthy(value: string | boolean): boolean {
@@ -273,7 +390,7 @@ function step(jobName: string, stepName: string): Step {
   return found;
 }
 
-function runGate(trusted: boolean, results: Record<string, string>) {
+async function runGate(trusted: boolean, results: Record<string, string>) {
   const gate = step('ci-gate', 'Verify every applicable job succeeded');
   const resultList = String(gate.env!.RESULTS).replace(
     /\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}/g,
@@ -286,14 +403,14 @@ function runGate(trusted: boolean, results: Record<string, string>) {
   });
 }
 
-function runFastBucket(options: { ceiling: string; bunExit: number }) {
+async function runFastBucket(options: { ceiling: string; bunExit: number }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-fast-bucket-'));
   try {
     const binDirectory = path.join(directory, 'bin');
     fs.mkdirSync(binDirectory);
     const stub = path.join(binDirectory, 'bun');
     fs.writeFileSync(stub, `#!/bin/sh\nexit ${options.bunExit}\n`, { mode: 0o755 });
-    const result = runChecked(
+    const result = await runChecked(
       'bash',
       ['-c', step('test', 'Test fast bucket with perf budget').run!],
       {
@@ -315,50 +432,65 @@ function runFastBucket(options: { ceiling: string; bunExit: number }) {
   }
 }
 
-function historicalComposeBlobs(): { oldCompose: string; newCompose: string } {
-  const hasBoth =
-    runChecked('git', ['cat-file', '-e', `${REAL_COMPOSE_PARENT_SHA}^{commit}`], {
-      cwd: repoRoot,
-      allowFailure: true,
-    }).status === 0 &&
-    runChecked('git', ['cat-file', '-e', `${REAL_COMPOSE_HEAD_SHA}^{commit}`], {
-      cwd: repoRoot,
-      allowFailure: true,
-    }).status === 0;
-  if (!hasBoth) {
-    return { oldCompose: FALLBACK_OLD_COMPOSE, newCompose: FALLBACK_NEW_COMPOSE };
+let cachedHistoricalBlobs: Promise<{ oldCompose: string; newCompose: string }> | null = null;
+
+function historicalComposeBlobs(): Promise<{ oldCompose: string; newCompose: string }> {
+  if (!cachedHistoricalBlobs) {
+    cachedHistoricalBlobs = (async () => {
+      const parentCheck = await runChecked('git', ['cat-file', '-e', `${REAL_COMPOSE_PARENT_SHA}^{commit}`], {
+        cwd: repoRoot,
+        allowFailure: true,
+      });
+      const headCheck = await runChecked('git', ['cat-file', '-e', `${REAL_COMPOSE_HEAD_SHA}^{commit}`], {
+        cwd: repoRoot,
+        allowFailure: true,
+      });
+      if (parentCheck.status !== 0 || headCheck.status !== 0) {
+        return { oldCompose: FALLBACK_OLD_COMPOSE, newCompose: FALLBACK_NEW_COMPOSE };
+      }
+      const oldCompose = (
+        await runChecked('git', ['show', `${REAL_COMPOSE_PARENT_SHA}:docker/compose.yaml`], {
+          cwd: repoRoot,
+        })
+      ).stdout;
+      const newCompose = (
+        await runChecked('git', ['show', `${REAL_COMPOSE_HEAD_SHA}:docker/compose.yaml`], {
+          cwd: repoRoot,
+        })
+      ).stdout;
+      return { oldCompose, newCompose };
+    })();
   }
-  const oldCompose = runChecked('git', ['show', `${REAL_COMPOSE_PARENT_SHA}:docker/compose.yaml`], {
-    cwd: repoRoot,
-  }).stdout;
-  const newCompose = runChecked('git', ['show', `${REAL_COMPOSE_HEAD_SHA}:docker/compose.yaml`], {
-    cwd: repoRoot,
-  }).stdout;
-  return { oldCompose, newCompose };
+  return cachedHistoricalBlobs;
 }
 
-function initGitRepo(directory: string) {
-  runChecked('git', ['init', '-b', 'main'], { cwd: directory });
-  runChecked('git', ['config', 'user.name', 'Test Fixture'], { cwd: directory });
-  runChecked('git', ['config', 'user.email', 'fixture@example.invalid'], { cwd: directory });
-  runChecked('git', ['config', 'commit.gpgsign', 'false'], { cwd: directory });
+async function initGitRepo(directory: string) {
+  await runChecked('git', ['init', '-b', 'main'], { cwd: directory });
+  await runChecked('git', ['config', 'user.name', 'Test Fixture'], { cwd: directory });
+  await runChecked('git', ['config', 'user.email', 'fixture@example.invalid'], { cwd: directory });
+  await runChecked('git', ['config', 'commit.gpgsign', 'false'], { cwd: directory });
 }
 
-function commitFile(directory: string, relativePath: string, content: string, message: string): string {
+async function commitFile(
+  directory: string,
+  relativePath: string,
+  content: string,
+  message: string
+): Promise<string> {
   const fullPath = path.join(directory, relativePath);
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, content, 'utf8');
-  runChecked('git', ['add', relativePath], { cwd: directory });
-  runChecked('git', ['commit', '-m', message], { cwd: directory });
-  return runChecked('git', ['rev-parse', 'HEAD'], { cwd: directory }).stdout.trim();
+  await runChecked('git', ['add', relativePath], { cwd: directory });
+  await runChecked('git', ['commit', '-m', message], { cwd: directory });
+  return (await runChecked('git', ['rev-parse', 'HEAD'], { cwd: directory })).stdout.trim();
 }
 
-function runGuardStep(script: string, cwd: string, env: Record<string, string>, label: string) {
+async function runGuardStep(script: string, cwd: string, env: Record<string, string>, label: string) {
   const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-guard-out-'));
   const outputPath = path.join(outputDir, 'github-output.txt');
   fs.writeFileSync(outputPath, '', 'utf8');
   try {
-    const result = runChecked('bash', ['-c', script], {
+    const result = await runChecked('bash', ['-c', script], {
       cwd,
       env: {
         PATH: process.env.PATH ?? '',
@@ -388,7 +520,7 @@ describe('push ci workflow policy', () => {
     expect(workflow.concurrency!['cancel-in-progress']).toContain('refs/heads/main');
   });
 
-  test('every workflow triggered by main pushes gives each main commit its own non-cancelling group and keeps PR supersession', () => {
+  test('every workflow triggered by main pushes gives each main run its own non-cancelling group even at the same SHA and keeps PR supersession', () => {
     const files = fs.readdirSync(workflowDirectory).filter((file) => /\.ya?ml$/.test(file));
     const mainPushWorkflows: [string, Workflow][] = [];
     for (const file of files) {
@@ -411,7 +543,8 @@ describe('push ci workflow policy', () => {
     ];
     for (const [file, parsed] of mainPushWorkflows) {
       expect(parsed.concurrency, `${file} must configure concurrency`).toBeDefined();
-      const groups = new Set<string>();
+
+      const distinctShaGroups = new Set<string>();
       for (const [idx, sha] of mainShas.entries()) {
         const ctx: ExprContext = {
           'github.event_name': 'push',
@@ -422,12 +555,53 @@ describe('push ci workflow policy', () => {
         const group = String(evalActionsTemplate(parsed.concurrency!.group, ctx));
         const cancel = Boolean(evalActionsTemplate(parsed.concurrency!['cancel-in-progress'], ctx));
         expect(cancel, `${file} must not cancel main push runs`).toBe(false);
-        groups.add(group);
+        distinctShaGroups.add(group);
       }
       expect(
-        groups.size,
-        `${file} must give each main push its own concurrency group so a third push never drops a pending run`
+        distinctShaGroups.size,
+        `${file} must give each distinct-SHA main push its own concurrency group`
       ).toBe(mainShas.length);
+
+      const sameShaPushGroups = new Set<string>();
+      for (const runId of ['3001', '3002', '3003']) {
+        const ctx: ExprContext = {
+          'github.event_name': 'push',
+          'github.ref': 'refs/heads/main',
+          'github.sha': REAL_COMPOSE_HEAD_SHA,
+          'github.run_id': runId,
+        };
+        const group = String(evalActionsTemplate(parsed.concurrency!.group, ctx));
+        const cancel = Boolean(evalActionsTemplate(parsed.concurrency!['cancel-in-progress'], ctx));
+        expect(cancel, `${file} must not cancel same-SHA main pushes`).toBe(false);
+        sameShaPushGroups.add(group);
+      }
+      expect(
+        sameShaPushGroups.size,
+        `${file} must give three main pushes at the same SHA three distinct non-cancelling groups`
+      ).toBe(3);
+
+      const sameShaMixedGroups = new Set<string>();
+      const mixedRuns: [string, string][] = [
+        ['push', '4001'],
+        ['workflow_dispatch', '4002'],
+        ['workflow_dispatch', '4003'],
+      ];
+      for (const [eventName, runId] of mixedRuns) {
+        const ctx: ExprContext = {
+          'github.event_name': eventName,
+          'github.ref': 'refs/heads/main',
+          'github.sha': REAL_COMPOSE_HEAD_SHA,
+          'github.run_id': runId,
+        };
+        const group = String(evalActionsTemplate(parsed.concurrency!.group, ctx));
+        const cancel = Boolean(evalActionsTemplate(parsed.concurrency!['cancel-in-progress'], ctx));
+        expect(cancel, `${file} must not cancel main ${eventName} runs`).toBe(false);
+        sameShaMixedGroups.add(group);
+      }
+      expect(
+        sameShaMixedGroups.size,
+        `${file} must give same-SHA push and workflow_dispatch runs on main three distinct groups`
+      ).toBe(3);
 
       if (parsed.on.pull_request !== undefined) {
         const prGroup1 = String(
@@ -457,6 +631,33 @@ describe('push ci workflow policy', () => {
         expect(prGroup2, `${file} must share one concurrency group per PR`).toBe(prGroup1);
         expect(prCancel, `${file} must supersede older runs on the same PR`).toBe(true);
       }
+
+      const branchGroup1 = String(
+        evalActionsTemplate(parsed.concurrency!.group, {
+          'github.event_name': 'workflow_dispatch',
+          'github.ref': 'refs/heads/feature-branch',
+          'github.sha': mainShas[0],
+          'github.run_id': '5001',
+        })
+      );
+      const branchGroup2 = String(
+        evalActionsTemplate(parsed.concurrency!.group, {
+          'github.event_name': 'workflow_dispatch',
+          'github.ref': 'refs/heads/feature-branch',
+          'github.sha': mainShas[1],
+          'github.run_id': '5002',
+        })
+      );
+      const branchCancel = Boolean(
+        evalActionsTemplate(parsed.concurrency!['cancel-in-progress'], {
+          'github.event_name': 'workflow_dispatch',
+          'github.ref': 'refs/heads/feature-branch',
+          'github.sha': mainShas[1],
+          'github.run_id': '5002',
+        })
+      );
+      expect(branchGroup2, `${file} must keep non-main refs keyed on github.ref`).toBe(branchGroup1);
+      expect(branchCancel, `${file} must keep cancellation enabled on non-main refs`).toBe(true);
     }
   });
 
@@ -497,37 +698,37 @@ describe('push ci workflow policy', () => {
     expect(jobs['ci-gate'].steps.some((candidate) => candidate.uses?.startsWith('actions/checkout@'))).toBe(false);
   });
 
-  test('the gate needs every job and passes only when each reports success', () => {
+  test('the gate needs every job and passes only when each reports success', async () => {
     const names = sourceJobs.map(([name]) => name).sort();
     expect([...jobs['ci-gate'].needs!].sort()).toEqual(names);
 
     const allSuccess = Object.fromEntries(names.map((name) => [name, 'success']));
-    const pass = runGate(true, allSuccess);
+    const pass = await runGate(true, allSuccess);
     expect(pass.status, pass.detail).toBe(0);
     for (const outcome of ['skipped', 'failure', 'cancelled']) {
-      const result = runGate(true, { ...allSuccess, [names[0]]: outcome });
+      const result = await runGate(true, { ...allSuccess, [names[0]]: outcome });
       expect(result.status, `a trusted run with ${names[0]} ${outcome}: ${result.detail}`).toBe(1);
       expect(result.stdout).toContain(names[0]);
     }
     const allSkipped = Object.fromEntries(names.map((name) => [name, 'skipped']));
-    const fork = runGate(false, allSkipped);
+    const fork = await runGate(false, allSkipped);
     expect(fork.status, `a reviewed-fork pull request: ${fork.detail}`).toBe(0);
   });
 
-  test('a fast bucket over its ceiling fails the job and under it passes', () => {
-    const over = runFastBucket({ ceiling: '-1', bunExit: 0 });
+  test('a fast bucket over its ceiling fails the job and under it passes', async () => {
+    const over = await runFastBucket({ ceiling: '-1', bunExit: 0 });
     expect(over.status, over.detail).toBe(1);
     expect(over.timing.ceilingSeconds).toBe(-1);
 
-    const within = runFastBucket({ ceiling: '180', bunExit: 0 });
+    const within = await runFastBucket({ ceiling: '180', bunExit: 0 });
     expect(within.status, within.detail).toBe(0);
 
-    const failed = runFastBucket({ ceiling: '180', bunExit: 3 });
+    const failed = await runFastBucket({ ceiling: '180', bunExit: 3 });
     expect(failed.status, failed.detail).toBe(3);
     expect(failed.timing.testStatus).toBe(3);
   });
 
-  test('runs the slow bucket after a fast failure when preparation succeeded and keeps the job red', () => {
+  test('runs the slow bucket after a fast failure when preparation succeeded and keeps the job red', async () => {
     const prepare = step('test', 'Restore executable bits on native binaries');
     const fast = step('test', 'Test fast bucket with perf budget');
     const slow = step('test', 'Test slow bucket');
@@ -581,7 +782,7 @@ describe('push ci workflow policy', () => {
 
     const names = sourceJobs.map(([name]) => name);
     const failedTest = Object.fromEntries(names.map((name) => [name, name === 'test' ? 'failure' : 'success']));
-    const gate = runGate(true, failedTest);
+    const gate = await runGate(true, failedTest);
     expect(gate.status, gate.detail).toBe(1);
   });
 
@@ -627,17 +828,57 @@ describe('push ci workflow policy', () => {
     }
   });
 
-  test('bounded subprocess helper reports command, status, signal and stderr on failure and timeout', () => {
-    expect(() =>
+  test('bounded subprocess helper reports command, status, signal and stderr and reaps nested helpers on timeout', async () => {
+    await expect(
       runChecked('bash', ['-c', 'echo boom-stderr >&2; exit 7'], { label: 'failing-probe' })
-    ).toThrow(/command=failing-probe.*status=7.*signal=null.*stderr=boom-stderr/);
+    ).rejects.toThrow(/command=failing-probe.*status=7.*signal=null.*stderr=boom-stderr/);
 
-    expect(() =>
-      runChecked('bash', ['-c', 'echo slow-stderr >&2; sleep 5'], {
-        timeoutMs: 150,
-        label: 'timeout-probe',
-      })
-    ).toThrow(/command=timeout-probe.*status=.*signal=SIGKILL.*stderr=slow-stderr/);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-timeout-tree-'));
+    const parentPidFile = path.join(dir, 'parent.pid');
+    const nestedPidFile = path.join(dir, 'nested.pid');
+    let nestedPid = 0;
+    try {
+      await expect(
+        runChecked(
+          'bash',
+          [
+            '-c',
+            'echo $$ > "$PARENT_PID_FILE"; echo slow-stderr >&2; sh -c \'echo $$ > "$NESTED_PID_FILE"; exec sleep 30\'; echo after',
+          ],
+          {
+            env: {
+              PATH: process.env.PATH ?? '',
+              PARENT_PID_FILE: parentPidFile,
+              NESTED_PID_FILE: nestedPidFile,
+            },
+            timeoutMs: 350,
+            label: 'timeout-probe',
+          }
+        )
+      ).rejects.toThrow(/command=timeout-probe.*status=null.*signal=SIGKILL.*stderr=slow-stderr/);
+
+      const parentPid = Number(fs.readFileSync(parentPidFile, 'utf8').trim());
+      nestedPid = Number(fs.readFileSync(nestedPidFile, 'utf8').trim());
+      expect(parentPid).toBeGreaterThan(0);
+      expect(nestedPid).toBeGreaterThan(0);
+      expect(nestedPid).not.toBe(parentPid);
+
+      let nestedAlive = false;
+      try {
+        process.kill(nestedPid, 0);
+        nestedAlive = true;
+      } catch (err) {
+        expect((err as NodeJS.ErrnoException).code).toBe('ESRCH');
+      }
+      expect(nestedAlive, `nested sleeper pid ${nestedPid} must be gone when runChecked returns`).toBe(false);
+    } finally {
+      if (nestedPid > 0) {
+        try {
+          process.kill(nestedPid, 'SIGKILL');
+        } catch {}
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -649,19 +890,19 @@ describe('breaking-change guard compose fixtures', () => {
   const markerStep = guardSteps.find(
     (candidate) => candidate.name === 'Require breaking-change commit marker if contract changed'
   )!;
-  const { oldCompose, newCompose } = historicalComposeBlobs();
 
-  test('catches the real d5e287af5 Compose image rename on push and PR pinned base SHA, and accepts a breaking marker', () => {
+  test('catches the real d5e287af5 Compose image rename on push and PR pinned base SHA, and accepts a breaking marker', async () => {
+    const { oldCompose, newCompose } = await historicalComposeBlobs();
     expect(contractStep.env?.PR_BASE_SHA).toBe('${{ github.event.pull_request.base.sha }}');
     expect(contractStep.env?.PUSH_CREATED).toBe('${{ github.event.created }}');
 
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-compose-rename-'));
     try {
-      initGitRepo(root);
-      const baseSha = commitFile(root, 'docker/compose.yaml', oldCompose, 'chore: base compose');
-      commitFile(root, 'docker/compose.yaml', newCompose, 'feat: rename product and refine account dashboard');
+      await initGitRepo(root);
+      const baseSha = await commitFile(root, 'docker/compose.yaml', oldCompose, 'chore: base compose');
+      await commitFile(root, 'docker/compose.yaml', newCompose, 'feat: rename product and refine account dashboard');
 
-      const pushCheck = runGuardStep(
+      const pushCheck = await runGuardStep(
         contractStep.run!,
         root,
         { EVENT_NAME: 'push', PUSH_BEFORE: baseSha, PUSH_CREATED: 'false' },
@@ -672,7 +913,7 @@ describe('breaking-change guard compose fixtures', () => {
       expect(pushCheck.outputs.base).toBe(baseSha);
       expect(pushCheck.stdout).toContain("'ghcr.io/kaitranntt/ccs' -> 'ai-account-center'");
 
-      const pushMarker = runGuardStep(
+      const pushMarker = await runGuardStep(
         markerStep.run!,
         root,
         { BASE: pushCheck.outputs.base, EVENT_NAME: 'push', PUSH_BEFORE: baseSha },
@@ -680,7 +921,7 @@ describe('breaking-change guard compose fixtures', () => {
       );
       expect(pushMarker.status, pushMarker.detail).toBe(1);
 
-      const prCheck = runGuardStep(
+      const prCheck = await runGuardStep(
         contractStep.run!,
         root,
         { EVENT_NAME: 'pull_request', PR_BASE_SHA: baseSha, BASE_REF: 'main' },
@@ -690,7 +931,7 @@ describe('breaking-change guard compose fixtures', () => {
       expect(prCheck.outputs.breaking).toBe('1');
       expect(prCheck.outputs.base).toBe(baseSha);
 
-      const prMarker = runGuardStep(
+      const prMarker = await runGuardStep(
         markerStep.run!,
         root,
         { BASE: prCheck.outputs.base, EVENT_NAME: 'pull_request', PR_BASE_SHA: baseSha, BASE_REF: 'main' },
@@ -698,10 +939,10 @@ describe('breaking-change guard compose fixtures', () => {
       );
       expect(prMarker.status, prMarker.detail).toBe(1);
 
-      runChecked('git', ['commit', '--amend', '-m', 'feat!: rename product and refine account dashboard'], {
+      await runChecked('git', ['commit', '--amend', '-m', 'feat!: rename product and refine account dashboard'], {
         cwd: root,
       });
-      const marked = runGuardStep(
+      const marked = await runGuardStep(
         markerStep.run!,
         root,
         { BASE: pushCheck.outputs.base, EVENT_NAME: 'push', PUSH_BEFORE: baseSha },
@@ -713,19 +954,20 @@ describe('breaking-change guard compose fixtures', () => {
     }
   });
 
-  test('fails with the missing SHA when a non-zero base commit is unavailable locally and cannot be fetched', () => {
+  test('fails with the missing SHA when a non-zero base commit is unavailable locally and cannot be fetched', async () => {
+    const { newCompose } = await historicalComposeBlobs();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-compose-missing-'));
     try {
       const origin = path.join(root, 'origin.git');
       const work = path.join(root, 'work');
       fs.mkdirSync(origin);
       fs.mkdirSync(work);
-      runChecked('git', ['init', '--bare'], { cwd: origin });
-      initGitRepo(work);
-      commitFile(work, 'docker/compose.yaml', newCompose, 'feat: rename product and refine account dashboard');
-      runChecked('git', ['remote', 'add', 'origin', origin], { cwd: work });
+      await runChecked('git', ['init', '--bare'], { cwd: origin });
+      await initGitRepo(work);
+      await commitFile(work, 'docker/compose.yaml', newCompose, 'feat: rename product and refine account dashboard');
+      await runChecked('git', ['remote', 'add', 'origin', origin], { cwd: work });
 
-      const missing = runGuardStep(
+      const missing = await runGuardStep(
         contractStep.run!,
         work,
         { EVENT_NAME: 'push', PUSH_BEFORE: REAL_COMPOSE_PARENT_SHA, PUSH_CREATED: 'false' },
@@ -739,7 +981,44 @@ describe('breaking-change guard compose fixtures', () => {
     }
   });
 
-  test('recovers a missing non-zero base commit through read-only fetch and still flags the breaking rename', () => {
+  test('fails with the full base SHA when the base commit and root tree exist but its docker subtree object is unreadable', async () => {
+    const { oldCompose, newCompose } = await historicalComposeBlobs();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-compose-unreadable-subtree-'));
+    try {
+      await initGitRepo(root);
+      const baseSha = await commitFile(root, 'docker/compose.yaml', oldCompose, 'chore: base compose');
+      await commitFile(root, 'docker/compose.yaml', newCompose, 'feat: rename product and refine account dashboard');
+
+      const dockerTreeOid = (await runChecked('git', ['rev-parse', `${baseSha}:docker`], { cwd: root })).stdout.trim();
+      const looseObject = path.join(root, '.git', 'objects', dockerTreeOid.slice(0, 2), dockerTreeOid.slice(2));
+      fs.rmSync(looseObject, { force: true });
+
+      expect(
+        (await runChecked('git', ['cat-file', '-e', `${baseSha}^{commit}`], { cwd: root, allowFailure: true })).status
+      ).toBe(0);
+      expect(
+        (await runChecked('git', ['cat-file', '-e', `${baseSha}^{tree}`], { cwd: root, allowFailure: true })).status
+      ).toBe(0);
+      expect(
+        (await runChecked('git', ['cat-file', '-e', dockerTreeOid], { cwd: root, allowFailure: true })).status
+      ).not.toBe(0);
+
+      const unreadable = await runGuardStep(
+        contractStep.run!,
+        root,
+        { EVENT_NAME: 'push', PUSH_BEFORE: baseSha, PUSH_CREATED: 'false' },
+        'compose-guard:unreadable-subtree'
+      );
+      expect(unreadable.status, unreadable.detail).not.toBe(0);
+      expect(`${unreadable.stdout}\n${unreadable.stderr}`).toContain(baseSha);
+      expect(unreadable.outputs.breaking).not.toBe('0');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('recovers a missing non-zero base commit through read-only fetch and still flags the breaking rename', async () => {
+    const { oldCompose, newCompose } = await historicalComposeBlobs();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-compose-fetch-'));
     try {
       const origin = path.join(root, 'origin.git');
@@ -748,27 +1027,27 @@ describe('breaking-change guard compose fixtures', () => {
       fs.mkdirSync(origin);
       fs.mkdirSync(seed);
       fs.mkdirSync(work);
-      runChecked('git', ['init', '--bare'], { cwd: origin });
-      runChecked('git', ['config', 'uploadpack.allowAnySHA1InWant', 'true'], { cwd: origin });
+      await runChecked('git', ['init', '--bare'], { cwd: origin });
+      await runChecked('git', ['config', 'uploadpack.allowAnySHA1InWant', 'true'], { cwd: origin });
 
-      initGitRepo(seed);
-      const ancestor = commitFile(seed, 'README.md', 'seed\n', 'chore: root');
-      const oldSha = commitFile(seed, 'docker/compose.yaml', oldCompose, 'chore: old compose');
-      runChecked('git', ['remote', 'add', 'origin', origin], { cwd: seed });
-      runChecked('git', ['push', 'origin', `${oldSha}:refs/keep/rewritten`], { cwd: seed });
-      runChecked('git', ['reset', '--hard', ancestor], { cwd: seed });
-      commitFile(seed, 'docker/compose.yaml', newCompose, 'feat: rename product and refine account dashboard');
-      runChecked('git', ['push', 'origin', 'HEAD:refs/heads/main'], { cwd: seed });
+      await initGitRepo(seed);
+      const ancestor = await commitFile(seed, 'README.md', 'seed\n', 'chore: root');
+      const oldSha = await commitFile(seed, 'docker/compose.yaml', oldCompose, 'chore: old compose');
+      await runChecked('git', ['remote', 'add', 'origin', origin], { cwd: seed });
+      await runChecked('git', ['push', 'origin', `${oldSha}:refs/keep/rewritten`], { cwd: seed });
+      await runChecked('git', ['reset', '--hard', ancestor], { cwd: seed });
+      await commitFile(seed, 'docker/compose.yaml', newCompose, 'feat: rename product and refine account dashboard');
+      await runChecked('git', ['push', 'origin', 'HEAD:refs/heads/main'], { cwd: seed });
 
-      initGitRepo(work);
-      runChecked('git', ['remote', 'add', 'origin', origin], { cwd: work });
-      runChecked('git', ['fetch', '--no-tags', 'origin', 'refs/heads/main'], { cwd: work });
-      runChecked('git', ['checkout', '--detach', 'FETCH_HEAD'], { cwd: work });
+      await initGitRepo(work);
+      await runChecked('git', ['remote', 'add', 'origin', origin], { cwd: work });
+      await runChecked('git', ['fetch', '--no-tags', 'origin', 'refs/heads/main'], { cwd: work });
+      await runChecked('git', ['checkout', '--detach', 'FETCH_HEAD'], { cwd: work });
       expect(
-        runChecked('git', ['cat-file', '-e', `${oldSha}^{commit}`], { cwd: work, allowFailure: true }).status
+        (await runChecked('git', ['cat-file', '-e', `${oldSha}^{commit}`], { cwd: work, allowFailure: true })).status
       ).not.toBe(0);
 
-      const recovered = runGuardStep(
+      const recovered = await runGuardStep(
         contractStep.run!,
         work,
         { EVENT_NAME: 'push', PUSH_BEFORE: oldSha, PUSH_CREATED: 'false' },
@@ -778,7 +1057,7 @@ describe('breaking-change guard compose fixtures', () => {
       expect(recovered.outputs.breaking).toBe('1');
       expect(recovered.outputs.base).toBe(oldSha);
 
-      const marker = runGuardStep(
+      const marker = await runGuardStep(
         markerStep.run!,
         work,
         { BASE: recovered.outputs.base, EVENT_NAME: 'push', PUSH_BEFORE: oldSha },
@@ -790,14 +1069,15 @@ describe('breaking-change guard compose fixtures', () => {
     }
   });
 
-  test('treats Compose as newly added only when the base commit is proven to lack it or the push reports ref creation', () => {
+  test('treats Compose as newly added only when the base commit is proven to lack it or the push reports ref creation', async () => {
+    const { newCompose } = await historicalComposeBlobs();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-compose-new-'));
     try {
-      initGitRepo(root);
-      const withoutCompose = commitFile(root, 'README.md', 'initial\n', 'chore: init');
-      commitFile(root, 'docker/compose.yaml', newCompose, 'feat: add compose');
+      await initGitRepo(root);
+      const withoutCompose = await commitFile(root, 'README.md', 'initial\n', 'chore: init');
+      await commitFile(root, 'docker/compose.yaml', newCompose, 'feat: add compose');
 
-      const newlyAdded = runGuardStep(
+      const newlyAdded = await runGuardStep(
         contractStep.run!,
         root,
         { EVENT_NAME: 'push', PUSH_BEFORE: withoutCompose, PUSH_CREATED: 'false' },
@@ -806,7 +1086,7 @@ describe('breaking-change guard compose fixtures', () => {
       expect(newlyAdded.status, newlyAdded.detail).toBe(0);
       expect(newlyAdded.outputs.breaking).toBe('0');
 
-      const createdRef = runGuardStep(
+      const createdRef = await runGuardStep(
         contractStep.run!,
         root,
         { EVENT_NAME: 'push', PUSH_BEFORE: ZERO_SHA, PUSH_CREATED: 'true' },
