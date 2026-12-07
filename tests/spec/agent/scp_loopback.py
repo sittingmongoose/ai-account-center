@@ -1,6 +1,46 @@
 #!/usr/bin/env python3
-import json, os, shutil, signal, socket, subprocess, sys, time
+import io, json, os, shutil, signal, socket, subprocess, sys, tempfile, time
 from pathlib import Path
+
+def tail_text(stream, limit=4000):
+    end = stream.seek(0, os.SEEK_END)
+    stream.seek(max(0, end - limit))
+    return stream.read(limit).decode('utf-8', errors='replace')
+
+def sshd_tail(path, limit=4000):
+    try:
+        with open(path, 'rb') as stream:
+            return tail_text(stream, limit)
+    except OSError as error:
+        return f'unreadable sshd log: {error}'
+
+def unit_check():
+    class CountingReader(io.BytesIO):
+        def __init__(self, payload):
+            super().__init__(payload)
+            self.read_sizes = []
+        def read(self, size=-1):
+            self.read_sizes.append(size)
+            return super().read(size)
+    payload = b'a' * 4095 + b'end'
+    reader = CountingReader(payload)
+    assert tail_text(reader) == payload[-4000:].decode('ascii')
+    assert reader.read_sizes == [4000], reader.read_sizes
+    with tempfile.TemporaryDirectory() as directory:
+        original = ('original assertion detail', 'kept beside the log error')
+        try:
+            assert False, (*original, sshd_tail(Path(directory)/'missing'))
+        except AssertionError as failure:
+            detail = failure.args[0]
+            assert detail[:2] == original, detail
+            assert 'unreadable sshd log:' in detail[2], detail
+        else:
+            raise AssertionError('the fixture assertion did not fail')
+    print('PASS scp_loopback sshd log tail unit checks')
+
+if sys.argv[1:] == ['--unit']:
+    unit_check()
+    raise SystemExit(0)
 
 root, exe, old_ssh = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 def run(args, **kw):
@@ -50,7 +90,7 @@ server = subprocess.Popen(['/usr/sbin/sshd', '-D', '-E', str(root/'sshd.log'), '
 
 def sshd_log():
     log = root/'sshd.log'
-    return log.read_text(errors='replace')[-4000:] if log.exists() else ''
+    return sshd_tail(log) if log.exists() else ''
 
 def stop_masters():
     for sock in root.rglob('cm-*'):

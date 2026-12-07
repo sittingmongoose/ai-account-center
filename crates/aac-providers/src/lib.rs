@@ -9,6 +9,9 @@
 
 include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 
+#[cfg(test)]
+mod synthetic_order;
+
 /// The JSON the constants were generated from (tests compare the two).
 pub const PROVIDERS_JSON: &str = include_str!("../../../config/tables/providers.json");
 /// See [`PROVIDERS_JSON`].
@@ -287,6 +290,31 @@ pub fn builtin_root_tools() -> impl Iterator<Item = &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn owned_rows(rows: &[(&str, u64)]) -> Vec<(String, u64)> {
+        rows.iter()
+            .map(|(id, order)| ((*id).to_owned(), *order))
+            .collect()
+    }
+
+    #[test]
+    fn synthetic_bucket_orders_make_equal_declared_orders_distinct() {
+        let rows = synthetic_order::synthetic_bucket_orders(
+            &owned_rows(&[("zz-bucket", 10), ("aa-bucket", 10)]),
+            10,
+        );
+        assert_eq!(rows, owned_rows(&[("aa-bucket", 11), ("zz-bucket", 12)]));
+    }
+
+    #[test]
+    fn synthetic_bucket_orders_do_not_raise_a_maximum_declared_order() {
+        let rows = synthetic_order::synthetic_bucket_orders(
+            &owned_rows(&[("zz-max", u64::from(u32::MAX))]),
+            10,
+        );
+        assert_eq!(rows, owned_rows(&[("zz-max", 11)]));
+    }
+
     #[test]
     fn rows_are_indexed_and_parse_round_trips() {
         for (index, row) in PROVIDERS.iter().enumerate() {
@@ -451,7 +479,11 @@ mod tests {
                 ("grok", "grok")
             ]
         );
-        assert_eq!(TOOL_BUCKETS.to_vec(), [("grok", "Grok Build", 10)]);
+        let grok_bucket_order = if SYNTHETIC { 11 } else { 10 };
+        assert_eq!(
+            TOOL_BUCKETS.to_vec(),
+            [("grok", "Grok Build", grok_bucket_order)]
+        );
         assert_eq!(tool_bucket_label("grok"), Some("Grok Build"));
         assert_eq!(tool_bucket_label("cursor"), None);
         assert!(
@@ -460,7 +492,7 @@ mod tests {
         );
         assert_eq!(
             analytics_provider_table().last().copied(),
-            Some(("grok", "Grok Build", 10))
+            Some(("grok", "Grok Build", grok_bucket_order))
         );
         assert_eq!(tool_provider("omp"), None);
         assert_eq!(tool_provider("cursor"), Some("cursor"));
@@ -492,6 +524,10 @@ mod tests {
         assert_eq!(GENERIC_USAGE_LOG_TOOL, "jsonl");
         let mut roots: Vec<&str> = builtin_root_tools().collect();
         roots.sort_unstable();
-        assert_eq!(roots, ["claude-code", "codex", "muse", "omp", "zcode"]);
+        let mut expected_roots = vec!["claude-code", "codex", "muse", "omp", "zcode"];
+        if SYNTHETIC {
+            expected_roots.push("zz-log");
+        }
+        assert_eq!(roots, expected_roots);
     }
 }

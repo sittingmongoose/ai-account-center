@@ -4,6 +4,8 @@
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, env, fmt::Write as _, fs, path::PathBuf};
 
+include!("src/synthetic_order.rs");
+
 const PROVIDER_KEYS: [&str; 9] = [
     "label",
     "longLabel",
@@ -92,14 +94,23 @@ fn add_synthetic(providers: &mut Map<String, Value>, tools: &mut Map<String, Val
         .filter_map(|row| row["analytics"]["order"].as_u64())
         .max()
         .map_or(0, |max| max + 1);
-    for bucket in tools["toolBuckets"]
-        .as_object_mut()
+    let declared: Vec<(String, u64)> = tools["toolBuckets"]
+        .as_object()
         .expect("toolBuckets")
-        .values_mut()
-    {
-        if let Some(taken) = bucket["order"].as_u64().filter(|taken| *taken >= order) {
-            bucket["order"] = (taken + 1).into();
-        }
+        .iter()
+        .filter_map(|(id, bucket)| {
+            bucket["order"]
+                .as_u64()
+                .map(|declared| (id.clone(), declared))
+        })
+        .collect();
+    for (id, assigned) in synthetic_bucket_orders(&declared, order) {
+        let bucket = tools["toolBuckets"]
+            .as_object_mut()
+            .expect("toolBuckets")
+            .get_mut(&id)
+            .expect("synthetic tool bucket");
+        bucket["order"] = assigned.into();
     }
     rows.insert(
         "zz-synthetic".into(),

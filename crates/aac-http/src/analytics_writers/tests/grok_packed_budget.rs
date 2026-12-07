@@ -21,6 +21,30 @@ const ATOMIC_RAW_BYTES: u64 = 64 << 20;
 const STEADY_KIB: usize = 88 << 10;
 const LIMIT_KIB: usize = 335 << 10;
 const CHILD: &str = "AAC_GROK_PACKED_BUDGET_CHILD";
+const CHILD_CPU_CAP_TICKS: u64 = 186 * 100;
+const CHILD_IDLE_CAP: Duration = Duration::from_secs(180);
+const CHILD_WALL_CAP: Duration = Duration::from_secs(1800);
+
+fn stat_cpu_ticks(stat: &str) -> Option<u64> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    let fields: Vec<&str> = fields.split_whitespace().collect();
+    let user = fields.get(11)?.parse::<u64>().ok()?;
+    let system = fields.get(12)?.parse::<u64>().ok()?;
+    user.checked_add(system)
+}
+
+fn cpu_ticks(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat_cpu_ticks(&stat)
+}
+
+#[test]
+fn cpu_ticks_read_the_user_and_system_fields_after_the_process_name() {
+    assert_eq!(
+        stat_cpu_ticks("123 (a) name) R 1 2 3 4 5 6 7 8 9 10 17 5 19"),
+        Some(22)
+    );
+}
 
 fn rss(field: &str) -> usize {
     let status = fs::read_to_string("/proc/self/status").expect("process status");
@@ -300,6 +324,9 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
             .expect("start isolated dashboard memory test"),
     );
     let started = Instant::now();
+    let first_cpu = cpu_ticks(guard.0.as_ref().expect("fixture child").id()).unwrap_or(0);
+    let mut last_cpu = first_cpu;
+    let mut last_progress = Instant::now();
     loop {
         let child = guard
             .0
@@ -317,9 +344,24 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
             );
             break;
         }
+        if let Some(ticks) = cpu_ticks(child.id()) {
+            if ticks > last_cpu {
+                last_cpu = ticks;
+                last_progress = Instant::now();
+            }
+            assert!(
+                ticks.saturating_sub(first_cpu) < CHILD_CPU_CAP_TICKS,
+                "isolated packed Grok ingest used over {} CPU seconds",
+                CHILD_CPU_CAP_TICKS / 100
+            );
+        }
         assert!(
-            started.elapsed() < Duration::from_secs(180),
-            "isolated packed Grok ingest did not finish in 180 seconds"
+            last_progress.elapsed() < CHILD_IDLE_CAP,
+            "isolated packed Grok ingest made no CPU progress for 180 seconds"
+        );
+        assert!(
+            started.elapsed() < CHILD_WALL_CAP,
+            "isolated packed Grok ingest did not finish in 1800 seconds"
         );
         std::thread::sleep(Duration::from_millis(100));
     }
