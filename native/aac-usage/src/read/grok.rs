@@ -1472,6 +1472,7 @@ mod tests {
     }
 
     fn legacy_retirement_beside_unrelated_usage(cap: usize, files: usize, turns: usize) {
+        use serde_json::json;
         use std::io::Write as _;
 
         let home = tempfile::tempdir().unwrap();
@@ -1490,7 +1491,7 @@ mod tests {
         prior(&active);
         let active_key = fixture_key(&active);
         let times: Vec<_> = (0..120)
-            .map(|hour| aac_num::ecma::to_iso_string(at - hour * 3_600_000).unwrap())
+            .map(|hour| util::iso_from_ms(at - hour * 3_600_000))
             .collect();
         let suffix = "x".repeat(168);
         for file in 0..files {
