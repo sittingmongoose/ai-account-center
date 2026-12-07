@@ -757,23 +757,47 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
             _ => {}
         }
     }
+    let affected_groups: HashSet<_> = entries
+        .iter()
+        .filter_map(|entry| {
+            let Location::Present { group, .. } = entry.place else {
+                return None;
+            };
+            let family = &groups[group];
+            (entry.had_prior
+                && (!pass.inventory_complete || loose_folders.contains(family.folder.as_path()))
+                && entry
+                    .saved
+                    .as_ref()
+                    .is_none_or(|saved| saved.topology() != topology_stamp(sessions, family)))
+            .then_some(group)
+        })
+        .collect();
+    let affected_folders: HashSet<_> = affected_groups
+        .iter()
+        .map(|&group| groups[group].folder.as_path())
+        .collect();
     for entry in entries {
         let Location::Present { group, .. } = entry.place else {
+            if matches!(entry.place, Location::Retired { .. }) && !loose_folders.is_empty() {
+                entry.blocked = true;
+            }
             continue;
         };
-        let group = &groups[group];
-        let folder = group.folder.as_path();
-        let topology_could_omit_member = entry.had_prior
-            && (!pass.inventory_complete || loose_folders.contains(folder))
-            && entry
-                .saved
-                .as_ref()
-                .is_none_or(|saved| saved.topology() != topology_stamp(sessions, group));
-        let orphan_waits = group.orphan && blind_folders.contains(folder);
+        let family = &groups[group];
+        let folder = family.folder.as_path();
+        let orphan_waits = family.orphan && blind_folders.contains(folder);
         if orphan_waits && entry.saved.is_none() {
             entry.read = None;
         }
-        if topology_could_omit_member || orphan_waits || entry.dirty && legacy_fork_folders.contains(folder) {
+        let separated_unverified = !entry.had_prior
+            && affected_folders.contains(folder)
+            && entry.read.as_ref().is_none_or(ReadGroup::incomplete);
+        if affected_groups.contains(&group)
+            || separated_unverified
+            || orphan_waits
+            || entry.dirty && legacy_fork_folders.contains(folder)
+        {
             entry.blocked = true;
             entry.dirty = true;
         }
