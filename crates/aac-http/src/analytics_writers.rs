@@ -1193,7 +1193,8 @@ fn ingest_live_reports(
             continue;
         }
         let publish = || -> aac_store::error::Result<()> {
-            let messages = scan_state::pending_messages(engine, &report.computer, &report.tool)?;
+            let (messages, receipt) =
+                scan_state::pending_message_snapshot(engine, &report.computer, &report.tool)?;
             let mut published = Vec::new();
             let complete = report.complete && report.cover_from.is_some();
             let mut messages = messages.into_iter();
@@ -1221,7 +1222,14 @@ fn ingest_live_reports(
                         .map(|index| batch * MAX_MESSAGES + index),
                 );
             }
-            scan_state::acknowledge_messages(engine, &report.computer, &report.tool, &published)
+            drop(messages);
+            scan_state::acknowledge_messages(
+                engine,
+                &report.computer,
+                &report.tool,
+                &published,
+                receipt,
+            )
         };
         if let Err(error) = publish() {
             tracing::warn!(

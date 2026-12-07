@@ -281,16 +281,38 @@ impl Serialize for OrderedMessages<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MessageReceipt {
+    len: usize,
+    digest: [u8; 32],
+}
+
+#[cfg(test)]
 pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
+    pending_message_snapshot(store, host, tool).map(|(messages, _)| messages)
+}
+
+pub(super) fn pending_message_snapshot(
+    store: &Engine,
+    host: &str,
+    tool: &str,
+) -> Result<(Vec<Message>, Option<MessageReceipt>)> {
     let mut messages = Vec::new();
+    let mut receipt = None;
     analytics_cache::read_each(store, &[messages_key(host, tool)], |_, bytes| {
         messages = serde_json::from_slice::<Vec<StagedMessage>>(bytes)?
             .into_iter()
             .map(|staged| staged.message)
             .collect();
+        if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
+            receipt = Some(MessageReceipt {
+                len: messages.len(),
+                digest: digest(bytes),
+            });
+        }
         Ok(())
     })?;
-    Ok(messages)
+    Ok((messages, receipt))
 }
 
 pub(super) fn prune_claude_mirror_messages(
@@ -341,12 +363,24 @@ pub(super) fn acknowledge_messages(
     host: &str,
     tool: &str,
     published: &[usize],
+    receipt: Option<MessageReceipt>,
 ) -> Result<()> {
     if published.is_empty() {
         return Ok(());
     }
     let key = messages_key(host, tool);
     let (_, saved) = analytics_cache::rewrite(store, |txn| {
+        if let Some(receipt) = receipt {
+            if txn.read(&key, |bytes| digest(bytes) == receipt.digest)? != Some(true) {
+                return Ok(());
+            }
+            if published.iter().copied().eq(0..receipt.len) {
+                txn.remove(&key)?;
+                txn.remove(&messages_paused_key(host, tool))?;
+                txn.commit();
+                return Ok(());
+            }
+        }
         let Some(messages) = txn.read(&key, |bytes| {
             serde_json::from_slice::<Vec<StagedMessage>>(bytes)
         })?
@@ -2788,6 +2822,32 @@ mod oracle;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_complete_grok_acknowledgment_only_clears_the_observed_outbox() {
+        let home = tempfile::tempdir().unwrap();
+        let store = fixture_store(home.path());
+        let key = messages_key("ubuntu", "grok");
+        let previous = b"[]";
+        let replacement = br#"[{"key":"1111111111111111"}]"#;
+        analytics_cache::put(&store, &key, previous).unwrap();
+        let stale = MessageReceipt {
+            len: 1,
+            digest: digest(previous),
+        };
+        analytics_cache::put(&store, &key, replacement).unwrap();
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(stale)).unwrap();
+        assert_eq!(
+            analytics_cache::get(&store, &key).unwrap().as_deref(),
+            Some(replacement.as_slice())
+        );
+        let live = MessageReceipt {
+            len: 1,
+            digest: digest(replacement),
+        };
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(live)).unwrap();
+        assert!(analytics_cache::get(&store, &key).unwrap().is_none());
+    }
 
     #[test]
     fn ordered_message_merge_keeps_cache_bytes_and_primary_attribution() {

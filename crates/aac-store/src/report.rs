@@ -139,13 +139,13 @@ pub fn sessions_of(rows: &[Value], limit: i64) -> Vec<Value> {
     sessions.finish()
 }
 
-pub struct SessionsOf {
+pub struct SessionsOf<T = Value> {
     limit: i64,
     order: Vec<String>,
-    out: HashMap<String, Value>,
+    out: HashMap<String, (u64, T)>,
 }
 
-impl SessionsOf {
+impl<T> SessionsOf<T> {
     pub fn new(limit: i64) -> Self {
         SessionsOf {
             limit,
@@ -154,6 +154,28 @@ impl SessionsOf {
         }
     }
 
+    fn push_ranked(&mut self, key: String, session: T, tokens: u64) {
+        let replace = match self.out.get(&key) {
+            Some((prior, _)) => tokens > *prior,
+            None => {
+                self.order.push(key.clone());
+                true
+            }
+        };
+        if replace {
+            self.out.insert(key, (tokens, session));
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<T> {
+        self.order
+            .into_iter()
+            .filter_map(|k| self.out.remove(&k).map(|(_, session)| session))
+            .collect()
+    }
+}
+
+impl SessionsOf {
     pub fn push(&mut self, row: &Value) {
         if let Some((key, session)) = contract_session(row, self.limit) {
             self.push_session(key, session);
@@ -161,20 +183,18 @@ impl SessionsOf {
     }
 
     pub fn push_session(&mut self, key: String, session: Value) {
-        let replace = match self.out.get(&key) {
-            Some(prior) => session_tokens(&session) > session_tokens(prior),
-            None => {
-                self.order.push(key.clone());
-                true
-            }
-        };
-        if replace {
-            self.out.insert(key, session);
-        }
+        let tokens = session_tokens(&session);
+        self.push_ranked(key, session, tokens);
     }
+}
 
-    pub fn finish(mut self) -> Vec<Value> {
-        self.order.into_iter().filter_map(|k| self.out.remove(&k)).collect()
+impl SessionsOf<crate::contract::Session> {
+    pub fn push_typed(&mut self, row: &Value) -> Result<(), serde_json::Error> {
+        if let Some((key, session)) = contract_session(row, self.limit) {
+            let tokens = session_tokens(&session);
+            self.push_ranked(key, serde_json::from_value(session)?, tokens);
+        }
+        Ok(())
     }
 }
 
@@ -523,7 +543,7 @@ fn report_header(
 
 pub struct ScannerReportRows {
     pub(crate) cells: Vec<crate::contract::Cell>,
-    pub(crate) sessions: Vec<Value>,
+    pub(crate) sessions: Result<Vec<crate::contract::Session>, serde_json::Error>,
     pub(crate) future_dated: u64,
 }
 
@@ -543,14 +563,14 @@ pub fn build_scanner_report(
         .filter_map(|cell| parse_instant(&cell.hour))
         .max()
         .unwrap_or(0);
-    let (mut header, publishes) = report_header(
+    let (header, publishes) = report_header(
         source,
         (now, div_ceil(window_from_ms, HOUR) * HOUR),
         (!cells.is_empty(), newest_cell, future_dated),
         true,
     );
-    header.insert("sessions".to_owned(), Value::Array(sessions));
     let mut report: crate::contract::Report = serde_json::from_value(Value::Object(header))?;
+    report.sessions = sessions?;
     if publishes {
         report.cells = cells;
     }

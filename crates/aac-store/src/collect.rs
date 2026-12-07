@@ -341,11 +341,17 @@ pub fn scanner_rows_for_report(
                 ..Default::default()
             }
         });
-    let mut sessions = crate::report::SessionsOf::new(now + crate::report::FUTURE_SLACK_MS);
-    each_session(srows, pricing, |session| sessions.push(&session));
+    let mut sessions = Ok(crate::report::SessionsOf::new(now + crate::report::FUTURE_SLACK_MS));
+    each_session(srows, pricing, |session| {
+        if let Ok(held) = &mut sessions
+            && let Err(error) = held.push_typed(&session)
+        {
+            sessions = Err(error);
+        }
+    });
     crate::report::ScannerReportRows {
         cells,
-        sessions: sessions.finish(),
+        sessions: sessions.map(crate::report::SessionsOf::finish),
         future_dated,
     }
 }
