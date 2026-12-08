@@ -1244,34 +1244,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        Handler::StatusTrayCards => {
-            let Some(produce) = shared.status_produce.as_ref() else {
-                return decline(row.handler, Decline::Unsupported);
-            };
-            let now =
-                one_header(req.headers(), "x-aac-now").and_then(|text| text.parse::<u64>().ok());
-            let zone = one_header(req.headers(), "x-aac-zone")
-                .and_then(|text| serde_json::from_str::<ZoneHeader>(text).ok());
-            let query = req.uri().query().is_some();
-            let Ok(body) = to_bytes(req.into_body(), 0).await else {
-                return decline(row.handler, Decline::Shape);
-            };
-            let (Some(now), Some(zone), false, true) = (now, zone, query, body.is_empty()) else {
-                return decline(row.handler, Decline::Shape);
-            };
-            match crate::status_tray_cards::read(
-                produce,
-                Some(&shared.limits),
-                now,
-                &zone.time_zone,
-                &zone.facts(),
-            )
-            .await
-            {
-                Ok(cards) => axum::Json(cards).into_response(),
-                Err(reason) => decline(row.handler, reason),
-            }
-        }
         Handler::Status if req.headers().contains_key("x-aac-owned") => {
             let Some(produce) = shared.status_produce.clone() else {
                 return decline(row.handler, Decline::Unsupported);

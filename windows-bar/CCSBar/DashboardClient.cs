@@ -43,9 +43,6 @@ public sealed class DashboardClient : IDisposable
         return dashboard;
     }
 
-    internal Task<TrayCards> GetTrayCards(CancellationToken cancel) =>
-        Request<TrayCards>(HttpMethod.Get, "api/status/cards", cancel: cancel);
-
     internal static bool SupportedDashboard(AccountDashboard dashboard) =>
         dashboard.SchemaVersion == 1 && dashboard.Accounts is not null;
 

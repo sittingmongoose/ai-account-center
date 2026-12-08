@@ -29,7 +29,9 @@ public static partial class Checks
     {
         var report = new CheckReport();
         await ReviewR2Checks(report);
-        CheckTrayCards(report);
+        var windowFields = typeof(MainWindow).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        report.Checks["tray_window_has_no_cards_section"] = windowFields.All(field => !field.Name.Contains("TrayCards", StringComparison.Ordinal))
+            && !typeof(Checks).Assembly.GetTypes().Any(type => type.Name.Contains("TrayCard", StringComparison.Ordinal));
         AntigravityHomeParityChecks(report);
         AntigravityServiceChecks(report);
         report.Checks["cursor_plan_names_are_provider_scoped"] = Formatting.PlanLabel("plus", "cursor") == "X Plus" && Formatting.PlanLabel("plus", "codex") == "Plus";

@@ -1196,6 +1196,7 @@ async fn m0_public_route_role_contract_product_surface_and_store_off() {
         (Method::POST, "/api/health/repair"),
         (Method::POST, "/api/codex/activate"),
         (Method::PUT, "/api/codex/auto-switch"),
+        (Method::GET, "/api/status/cards"),
         (Method::POST, "/internal/dashboard-events"),
     ] {
         let r = client

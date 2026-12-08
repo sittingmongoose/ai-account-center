@@ -57,15 +57,7 @@ final class AccountsViewModel: ObservableObject {
   @Published private(set) var listEntrance: OpenContext?
   @Published private(set) var listGeneration = 0
   private var signInWatch: [AnyCancellable] = []
-  private var connectionGeneration = 0 {
-    didSet {
-      cardRead?.cancel()
-      cardRead = nil
-      cards = []
-    }
-  }
-  @Published private(set) var cards: [TrayCard] = []
-  private var cardRead: Task<Void, Never>?
+  private var connectionGeneration = 0
 
   private var retryingMigration = false
   private var pendingResets = Set<String>()
@@ -296,19 +288,7 @@ final class AccountsViewModel: ObservableObject {
     syncMenuBar()
   }
 
-  private func refreshCards() {
-    guard panelOpen, cardRead == nil, let client else { return }
-    let generation = connectionGeneration
-    cardRead = Task { [weak self] in
-      let value = (try? await client.trayCards()) ?? []
-      guard let self, !Task.isCancelled, generation == self.connectionGeneration else { return }
-      self.cardRead = nil
-      if value != self.cards { self.cards = value }
-    }
-  }
-
   func refresh(force: Bool = false) async {
-    if !isPreview { refreshCards() }
     guard !isPreview, !isRefreshing, busyAction == nil, let client else { return }
     let generation = connectionGeneration
     isRefreshing = true

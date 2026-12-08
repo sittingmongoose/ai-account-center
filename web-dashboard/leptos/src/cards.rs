@@ -607,20 +607,12 @@ fn CardBody(
         let id = c.id.clone();
         move || drafts.with(|d| d.get(&id).map(|x| x.note.clone()).unwrap_or_default())
     };
-    let place = [
-        Some(c.project.clone()).filter(|p| !p.is_empty()),
-        c.stream.clone().map(|s| {
-            if s.len() <= 5 {
-                format!("stream {s}")
-            } else {
-                s
-            }
-        }),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let place = [c.project_words(), c.stream_words()]
+        .into_iter()
+        .map(str::trim)
+        .filter(|words| !words.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let asker = c.agent_words().to_owned();
     let live = expect_context::<Live>();
     let reason = c.problem.clone();

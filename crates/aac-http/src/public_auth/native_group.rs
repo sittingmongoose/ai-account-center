@@ -1,5 +1,4 @@
 use super::{DashboardAccess, DashboardPrincipal, Reply, owner_host::ServiceReply, set_header};
-use crate::status_tray_cards;
 use aac_views::decline::Decline;
 use axum::{
     body::{Body, to_bytes},
@@ -114,8 +113,7 @@ fn owns_route(method: &Method, path: &str) -> bool {
     if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return false;
     }
-    path == status_tray_cards::PATH
-        || path == "/api/status"
+    path == "/api/status"
         || path == "/api/status/answers"
         || path == "/api/scoreboard"
         || store_path(path)
@@ -353,10 +351,6 @@ pub(super) async fn handle(routes: &Routes, access: &DashboardAccess, req: Reque
     let raw = raw.as_deref();
     let facts = Facts::of(access, &req);
     if req.method() == Method::OPTIONS && path != "/api/status/deliverable" {
-        if path == status_tray_cards::PATH {
-            return tray_cards_access(access)
-                .unwrap_or_else(|| no_store(super::lifecycle::options("GET, HEAD", "9")));
-        }
         if store_path(&path) {
             return super::lifecycle::options("GET, HEAD", "9");
         }
@@ -397,7 +391,6 @@ pub(super) async fn handle(routes: &Routes, access: &DashboardAccess, req: Reque
         }
         "/api/status/answers" => answers_read(routes, access, raw).await,
         "/api/status" => status(routes, access, raw, &facts).await,
-        status_tray_cards::PATH => tray_cards(routes, access, raw, &facts).await,
         "/api/scoreboard" => scoreboard(routes, access, raw, &facts).await,
         "/api/status/deliverable" => deliverable(access, req, &facts, raw).await,
         _ => match media(&path) {
@@ -621,82 +614,6 @@ async fn answers_post(
 fn status_zone(root: &Path) -> Option<(String, crate::zone_facts::ZoneOffsets)> {
     let now = i64::try_from(now_ms()).ok()?;
     crate::zone_facts::status_zone(root, now)
-}
-
-fn tray_cards_access(access: &DashboardAccess) -> Option<Reply> {
-    if matches!(access.principal, DashboardPrincipal::Device { .. }) {
-        return None;
-    }
-    browser_read(access)
-}
-
-async fn tray_cards(
-    routes: &Routes,
-    access: &DashboardAccess,
-    raw: Option<&str>,
-    facts: &Facts,
-) -> Reply {
-    if let Some(reply) = tray_cards_access(access) {
-        return reply;
-    }
-    if raw.is_some() {
-        return invalid_query();
-    }
-    let unavailable = || {
-        no_store(super::error(
-            503,
-            "cards_unavailable",
-            "Cards are temporarily unavailable.",
-        ))
-    };
-    let Some((time_zone, offsets)) = status_zone(routes.root()) else {
-        return unavailable();
-    };
-    let now = now_ms();
-    let answer = if let Some(owners) = routes.local().await {
-        let Some(produce) = owners.status_produce.as_ref() else {
-            return unavailable();
-        };
-        let zone = aac_status::produce::facts::ZoneFacts {
-            from: offsets.from,
-            to: offsets.to,
-            offsets: offsets.offsets,
-        };
-        status_tray_cards::read(produce, None, now, &time_zone, &zone)
-            .await
-            .ok()
-    } else {
-        let Some(principal) = access.read_principal() else {
-            return unavailable();
-        };
-        if !routes.hosted().await {
-            return unavailable();
-        }
-        let now = now.to_string();
-        let zone = json!({
-            "timeZone": time_zone,
-            "from": offsets.from,
-            "to": offsets.to,
-            "offsets": offsets.offsets,
-        })
-        .to_string();
-        routes
-            .request(
-                "GET",
-                status_tray_cards::PATH,
-                &principal,
-                &[("x-aac-now", &now), ("x-aac-zone", &zone)],
-                None,
-            )
-            .await
-            .filter(|reply| reply.status == 200)
-            .and_then(|reply| json_of(&reply))
-    };
-    match answer {
-        Some(_) if facts.head => no_store((StatusCode::OK, "").into_response()),
-        Some(answer) => no_store(json_reply(200, &answer)),
-        None => unavailable(),
-    }
 }
 
 async fn status(
@@ -1468,6 +1385,8 @@ mod tests {
     fn the_group_owns_exactly_its_routes() {
         assert!(owns_route(&Method::GET, "/api/status"));
         assert!(owns_route(&Method::HEAD, "/api/status"));
+        assert!(!owns_route(&Method::GET, "/api/status/cards"));
+        assert!(!owns_route(&Method::HEAD, "/api/status/cards"));
         assert!(owns_route(&Method::GET, "/api/status/answers"));
         assert!(owns_route(&Method::POST, "/api/status/answers"));
         let host = super::super::owner_host::OwnerHost::new(Default::default(), false);
