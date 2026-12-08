@@ -337,14 +337,16 @@ impl Analytics {
         ) else {
             return;
         };
-        let mut lead = chrome["statusLead"].clone();
-        if !online && !reading && lead == "Updated" {
-            lead = json!("Offline");
-        }
-        self.push(
-            "chrome",
-            json!({"statusLead": lead, "statusStrong": chrome["statusStrong"], "statusMore": chrome["statusMore"]}).to_string(),
+        let word = |key: &str| chrome[key].as_str().unwrap_or("").to_string();
+        let line = crate::dash::chrome_line(
+            &word("statusLead"),
+            &word("statusStrong"),
+            &word("statusMore"),
+            &word("statusMore"),
+            online,
+            reading,
         );
+        self.push("chrome", line.to_string());
     }
 
     fn loading(&self, is_loading: bool, error: &str) {

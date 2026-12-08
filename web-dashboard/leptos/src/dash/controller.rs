@@ -881,7 +881,7 @@ impl Dashboard {
             return;
         }
         let at = now() as i64;
-        let mut chrome = aac_views::home::chrome_view(
+        let chrome = aac_views::home::chrome_view(
             at,
             &self.0.username,
             &self.0.host,
@@ -896,14 +896,16 @@ impl Dashboard {
             &state.data,
             refreshing,
         );
-        if !state.online && !refreshing && chrome.status_lead == "Updated" {
-            chrome.status_lead = "Offline".into();
-        }
+        let line = super::chrome_line(
+            &chrome.status_lead,
+            &chrome.status_strong,
+            &chrome.status_more,
+            &every_row.status_more,
+            state.online,
+            refreshing,
+        );
         drop(state);
-        self.push("chrome", json!({
-            "statusLead": chrome.status_lead, "statusStrong": chrome.status_strong, "statusMore": chrome.status_more,
-            "statusMoreEveryRow": every_row.status_more
-        }).to_string());
+        self.push("chrome", line.to_string());
     }
 
     fn ask_details(&self, id: Option<&str>) {
