@@ -257,6 +257,7 @@ fn private_modes_and_symlink_refusal() {
 
 #[cfg(unix)]
 fn private_file(path: &Path, bytes: &[u8]) {
+    let _child_process = CHILD_PROCESS_LOCK.lock().unwrap();
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
