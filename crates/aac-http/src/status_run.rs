@@ -877,6 +877,7 @@ mod tests {
         poll_child_capped(&mut child, Duration::from_secs(1), message).success()
     }
 
+    #[cfg(windows)]
     fn command_stdout_capped(
         command: &mut std::process::Command,
         message: &str,
