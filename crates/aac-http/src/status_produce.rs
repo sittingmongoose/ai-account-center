@@ -8,7 +8,7 @@ use crate::status_compose::{OwnedReportsView, RegistrySource};
 use crate::status_fed::StatusCompose;
 #[cfg(test)]
 use crate::status_owned::Scan;
-use crate::status_run::{run, run_machine, run_sync, ssh_argv};
+use crate::status_run::{RunCancel, run, run_machine, run_machine_cancellable, run_sync, ssh_argv};
 use crate::status_tools;
 use aac_num::intl::Zone;
 use aac_status::answers_engine::closing_card_versions;
@@ -89,6 +89,7 @@ type MachineProbeOverride = Arc<
             Option<HostOs>,
             Option<String>,
             bool,
+            RunCancel,
         ) -> futures_util::future::BoxFuture<'static, Result<Sample, String>>
         + Send
         + Sync,
@@ -833,10 +834,11 @@ impl Produce {
         host: Option<HostOs>,
         alias: Option<String>,
         is_local: bool,
+        cancel: RunCancel,
     ) -> Result<Sample, String> {
         #[cfg(test)]
         if let Some(probe) = self.machine_probe() {
-            return probe(_machine, host, alias, is_local).await;
+            return probe(_machine, host, alias, is_local, cancel).await;
         }
         if is_local {
             return tokio::task::spawn_blocking(local_sample)
@@ -862,14 +864,16 @@ impl Produce {
         let deadline = tokio::time::sleep(Duration::from_millis(deadline_ms));
         tokio::pin!(deadline);
         let limit = concurrency.max(1);
+        let cancel = RunCancel::disabled();
         loop {
             while pending.len() < limit {
                 let Some((machine, host, alias, is_local)) = queued.next() else {
                     break;
                 };
+                let probe_cancel = cancel.clone();
                 pending.push(async move {
                     let sample = self
-                        .probe_machine(machine.clone(), host, alias, is_local)
+                        .probe_machine(machine.clone(), host, alias, is_local, probe_cancel)
                         .await;
                     (machine, sample)
                 });
@@ -3754,7 +3758,7 @@ mod machine_deadline_tests {
     }
 
     fn fast_probe() -> MachineProbeOverride {
-        Arc::new(|_, _, _, _| Box::pin(async { Ok::<Sample, String>(fixture_sample()) }))
+        Arc::new(|_, _, _, _, _| Box::pin(async { Ok::<Sample, String>(fixture_sample()) }))
     }
 
     fn set_probe(produce: &Arc<Produce>, probe: MachineProbeOverride) {
@@ -3770,6 +3774,119 @@ mod machine_deadline_tests {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    #[cfg(unix)]
+    fn shell_quoted(path: &Path) -> String {
+        let text = path.to_string_lossy();
+        assert!(!text.contains('\''), "test path contains a single quote");
+        format!("'{text}'")
+    }
+
+    #[cfg(unix)]
+    fn process_exists(pid: u32) -> bool {
+        std::process::Command::new("/bin/kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    fn kill_machine_child_fixture(pid: u32) {
+        let _ = std::process::Command::new("/bin/kill")
+            .arg("-9")
+            .arg(pid.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+
+    #[cfg(unix)]
+    struct MachineChildFixture(u32);
+
+    #[cfg(unix)]
+    impl Drop for MachineChildFixture {
+        fn drop(&mut self) {
+            kill_machine_child_fixture(self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    async fn read_machine_pid_capped(path: &Path) -> u32 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if let Ok(text) = tokio::fs::read_to_string(path).await
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the machine probe child did not write its pid within 1 second"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn machine_pass_reaps_a_probe_child_before_returning() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        let pid_file = _root.join("machine-child.pid");
+        let probe_pid_file = pid_file.clone();
+        let probe: MachineProbeOverride = Arc::new(move |_, _, _, _, cancel| {
+            let pid_file = probe_pid_file.clone();
+            Box::pin(async move {
+                let pid_path = shell_quoted(&pid_file);
+                let script = format!("printf '%s' \"$$\" > {pid_path}; exec sleep 5");
+                let args = vec!["-c".to_owned(), script];
+                let result =
+                    run_machine_cancellable(Path::new("/bin/sh"), &args, 5_000, 1024, cancel).await;
+                if result.timed_out {
+                    Err("The machine did not answer in time.".to_owned())
+                } else {
+                    Ok::<Sample, String>(fixture_sample())
+                }
+            })
+        });
+        set_probe(&produce, probe);
+        let pass_produce = Arc::clone(&produce);
+        let pass = tokio::spawn(async move {
+            pass_produce
+                .read_machine_results(
+                    vec![(
+                        "vm".to_owned(),
+                        Some(HostOs::Linux),
+                        Some("unused".to_owned()),
+                        false,
+                    )],
+                    300,
+                    1,
+                )
+                .await
+        });
+        let pid = read_machine_pid_capped(&pid_file).await;
+        let fixture = MachineChildFixture(pid);
+        let rows = tokio::time::timeout(Duration::from_secs(3), pass)
+            .await
+            .expect("the machine pass did not return within 3 seconds")
+            .expect("the machine pass task panicked");
+        assert!(
+            rows.is_empty(),
+            "a probe cut by the machine deadline returned a row: {rows:?}"
+        );
+        let child_alive = process_exists(pid);
+        drop(fixture);
+        assert!(
+            !child_alive,
+            "the machine probe child was still present when the pass returned"
+        );
     }
 
     fn produce_in_scratch() -> (tempfile::TempDir, PathBuf, Arc<Produce>) {
@@ -3794,7 +3911,7 @@ mod machine_deadline_tests {
         produce.collect_machines_running().await;
         let first_nas1 = produce.state().machines["nas1"].as_of.unwrap();
         tokio::time::sleep(Duration::from_millis(10)).await;
-        let probe: MachineProbeOverride = Arc::new(|machine, _, _, _| {
+        let probe: MachineProbeOverride = Arc::new(|machine, _, _, _, _| {
             let future: futures_util::future::BoxFuture<'static, Result<Sample, String>> =
                 if machine == "nas1" {
                     Box::pin(std::future::pending::<Result<Sample, String>>())
@@ -3904,7 +4021,7 @@ mod machine_deadline_tests {
         let probe_starts = Arc::clone(&starts);
         let probe_active = Arc::clone(&active);
         let probe_most = Arc::clone(&most_active);
-        let probe: MachineProbeOverride = Arc::new(move |_, _, _, _| {
+        let probe: MachineProbeOverride = Arc::new(move |_, _, _, _, _| {
             let starts = Arc::clone(&probe_starts);
             let active = Arc::clone(&probe_active);
             let most_active = Arc::clone(&probe_most);

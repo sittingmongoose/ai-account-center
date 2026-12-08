@@ -2,6 +2,28 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+#[derive(Clone)]
+pub(crate) struct RunCancel {
+    token: aac_transport::CancellationToken,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl RunCancel {
+    pub(crate) fn disabled() -> Self {
+        Self {
+            token: aac_transport::CancellationToken::new(),
+            deadline: None,
+        }
+    }
+
+    pub(crate) fn new(
+        token: aac_transport::CancellationToken,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Self {
+        Self { token, deadline }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Run {
     pub code: Option<i32>,
@@ -194,6 +216,17 @@ pub(crate) async fn run_machine(
     timeout_ms: u64,
     max_bytes: usize,
 ) -> Run {
+    run_unlocked(file, args, timeout_ms, max_bytes).await
+}
+
+pub(crate) async fn run_machine_cancellable(
+    file: &Path,
+    args: &[String],
+    timeout_ms: u64,
+    max_bytes: usize,
+    cancel: RunCancel,
+) -> Run {
+    let _ = cancel;
     run_unlocked(file, args, timeout_ms, max_bytes).await
 }
 
@@ -405,6 +438,134 @@ mod tests {
     #[test]
     fn run_sync_times_out_when_stdout_closes_but_the_child_stays_alive() {
         run_sync_timeout_case(true);
+    }
+
+    #[cfg(unix)]
+    fn kill_fixture_process(pid: u32) {
+        let _ = std::process::Command::new("/bin/kill")
+            .arg("-9")
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    #[cfg(windows)]
+    fn kill_fixture_process(pid: u32) {
+        let _ = std::process::Command::new("taskkill")
+            .arg("/PID")
+            .arg(pid.to_string())
+            .args(["/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    struct FixtureProcess(u32);
+
+    impl Drop for FixtureProcess {
+        fn drop(&mut self) {
+            kill_fixture_process(self.0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn stdout_pipe_inode(pid: u32) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let fd = Path::new("/proc").join(pid.to_string()).join("fd/1");
+        loop {
+            if let Ok(target) = std::fs::read_link(&fd) {
+                let text = target.to_string_lossy().into_owned();
+                if text.starts_with("pipe:[") {
+                    return text;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the descendant did not inherit a stdout pipe within 1 second"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn this_process_holds_pipe(pipe: &str) -> bool {
+        std::fs::read_dir("/proc/self/fd")
+            .map(|entries| {
+                entries.filter_map(Result::ok).any(|entry| {
+                    std::fs::read_link(entry.path())
+                        .map(|target| target.to_string_lossy() == pipe)
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_sync_kills_a_quiet_descendant_and_closes_its_pipe_reader() {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let pid_file = scratch.path().join("descendant.pid");
+        let pid_path = quoted(&pid_file);
+        let script = format!("sleep 30 & printf '%s' \"$!\" > {pid_path}; wait");
+        let args = vec!["-c".to_owned(), script];
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = run_sync(Path::new("/bin/sh"), &args, 180, 1024);
+            let _ = done_tx.send(result);
+        });
+        let pid = read_pid_capped(&pid_file);
+        let fixture = FixtureProcess(pid);
+        let pipe = stdout_pipe_inode(pid);
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("run_sync did not return within 3 seconds");
+        worker
+            .join()
+            .expect("the run_sync worker thread did not finish");
+        assert!(
+            result.timed_out,
+            "run_sync did not time out behind the quiet descendant: {result:?}"
+        );
+        let descendant_alive = process_exists(pid);
+        let pipe_still_open = this_process_holds_pipe(&pipe);
+        drop(fixture);
+        assert!(
+            !descendant_alive && !pipe_still_open,
+            "after run_sync returned, descendant_alive={descendant_alive} pipe_still_open={pipe_still_open}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_sync_kills_a_descendant_in_its_job() {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let pid_file = scratch.path().join("descendant.pid");
+        let path = pid_file.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{path}', $p.Id); Wait-Process -Id $p.Id"
+        );
+        let args = vec![
+            "-NoProfile".to_owned(),
+            "-NonInteractive".to_owned(),
+            "-Command".to_owned(),
+            script,
+        ];
+        let result = run_sync(Path::new("powershell.exe"), &args, 1_000, 1024);
+        assert!(
+            result.timed_out,
+            "run_sync did not time out behind the descendant: {result:?}"
+        );
+        let pid = read_pid_capped(&pid_file);
+        let fixture = FixtureProcess(pid);
+        let descendant_alive = process_exists(pid);
+        drop(fixture);
+        assert!(
+            !descendant_alive,
+            "the descendant was still alive when run_sync returned"
+        );
     }
 
     #[cfg(unix)]
