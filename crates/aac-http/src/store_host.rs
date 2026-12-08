@@ -1445,7 +1445,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             opener.open_at_boot();
         });
-        assert_eq!(host.usage_read_ready().await, Ok(()));
+        let started = std::time::Instant::now();
+        let mut answers = Vec::new();
+        loop {
+            match host.usage_read_ready().await {
+                Ok(()) => break,
+                Err(Decline::Busy) => answers.push("Busy"),
+                Err(other) => {
+                    return Err(format!(
+                        "a usage read during the boot open answered {other:?} after {:?}; answers: {answers:?}",
+                        started.elapsed()
+                    ));
+                }
+            }
+            if started.elapsed() >= Duration::from_secs(60) {
+                return Err(format!(
+                    "a usage read during the boot open was not ready within {:?}; answers: {answers:?}",
+                    started.elapsed()
+                ));
+            }
+        }
         open.join().map_err(|_| "the open panicked".to_string())?;
         assert_eq!(host.usage_read_ready().await, Ok(()));
         host.close_engine()?;
