@@ -125,8 +125,15 @@ export const tests = {
       await t.equal(`Status asker for ${local}`, find(read, local)?.agentName ?? null, expected);
     }
     await choose(t, 'ONLYLABEL');
+    const selected = t.page.locator(`${card}:has(.q-label[data-card-id="${id('ONLYLABEL')}"])`).filter({ visible: true });
+    const streamRow = selected.locator('.q-facts > div')
+      .filter({ has: t.page.locator('dt', { hasText: /^Stream$/ }) })
+      .filter({ visible: true });
+    const streamRows = await streamRow.count();
+    const streamText = streamRows === 1 ? (await streamRow.locator('dd').innerText()).trim() : '';
     await t.check('label-only stream is present in the 390 px deck',
-      (await t.page.locator(card).innerText()).includes('Editorial review'));
+      streamRows === 1 && streamText === 'Editorial review',
+      `${streamRows} visible Stream row(s), dd ${JSON.stringify(streamText)}`);
     await t.check('the plain name with punctuation is present in the 390 px deck',
       await t.page.locator(card).getByText('Dr. Rivera', { exact: true }).count() === 1);
   },
