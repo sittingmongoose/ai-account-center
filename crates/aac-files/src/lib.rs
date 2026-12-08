@@ -2099,7 +2099,7 @@ mod tests {
                 results.push(
                     receiver
                         .recv_timeout(std::time::Duration::from_secs(10))
-                        .expect(&format!("round {round} result timed out")),
+                        .unwrap_or_else(|_| panic!("round {round} result timed out")),
                 );
             }
             let mut joins = Vec::new();
