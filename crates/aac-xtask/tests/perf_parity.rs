@@ -2,12 +2,12 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use aac_xtask::perf::budget::{
-    PollRoute, RouteRecord, RunOptions, Stage, Upstream, apply_realistic_env, assert_no_symlinks,
-    assert_resolved_inside, build_isolated_env, check_built_artifacts, default_poll_plan,
-    evaluate_route_failures, evaluate_sample_failures, evaluate_thresholds, exit_status_info,
-    format_human_summary, load_threshold_config, prepare_realistic_models_dev, run_memory_budget,
-    stage_thresholds, summarize_routes, summarize_samples, validate_run_options,
-    validate_threshold_config,
+    AnalyticsReplyFailure, PollRoute, RouteRecord, RunOptions, Stage, Upstream,
+    apply_realistic_env, assert_no_symlinks, assert_resolved_inside, build_isolated_env,
+    check_built_artifacts, default_poll_plan, evaluate_route_failures, evaluate_sample_failures,
+    evaluate_thresholds, exit_status_info, format_human_summary, load_threshold_config,
+    prepare_realistic_models_dev, run_memory_budget, stage_thresholds, summarize_routes,
+    summarize_samples, validate_run_options, validate_threshold_config,
 };
 use aac_xtask::perf::fixture::{
     FixtureOptions, Rng, build_legacy_source_accounts, build_synthetic_accounts,
@@ -172,10 +172,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/api/accounts/analytics?'):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
             preset = qs.get('range', [''])[0]
+            history_message = 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.' if analytics_mode == 'unavailable' else 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.'
             payload = {{
-                'stale': analytics_mode == 'unavailable',
+                'stale': analytics_mode in ('unavailable', 'stale-ok'),
                 'range': {{'preset': preset}},
-                'history': {{'status': analytics_mode, 'sampleCount': 19 if analytics_mode == 'ok' else 0}},
+                'history': {{'status': 'ok' if analytics_mode == 'stale-ok' else analytics_mode, 'sampleCount': 19 if analytics_mode in ('ok', 'stale-ok') else 0, 'message': history_message}},
                 'activity': {{'status': 'ok', 'byDay': [{{'date': '2026-11-25'}}]}},
             }}
             body = gzip.compress(json.dumps(payload).encode('utf-8'))
@@ -898,6 +899,7 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                 encoding: String::new(),
                 ms: 5,
                 error: None,
+                analytics_failure: None,
             });
             idx += 1;
             t += route.period_sec;
@@ -920,6 +922,7 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                 encoding: String::new(),
                 ms: 5,
                 error: None,
+                analytics_failure: None,
             });
             t += route.period_sec;
         }
@@ -943,6 +946,7 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                     encoding: String::new(),
                     ms: 5,
                     error: None,
+                    analytics_failure: None,
                 });
                 t += route.period_sec;
             }
@@ -956,6 +960,80 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
         assert_eq!(failures.len(), 1);
         assert!(failures[0].contains(&format!("{}: only ", missing.name)));
     }
+}
+
+#[test]
+fn analytics_failure_shape_is_summarized_serialized_and_printed() {
+    let plan = vec![PollRoute {
+        name: "analytics7d".into(),
+        path: "/api/accounts/analytics?platform=mac&range=7d&provider=all&account=all".into(),
+        period_sec: 60.0,
+        offset_sec: 0.0,
+    }];
+    let shape = AnalyticsReplyFailure {
+        poll_index: 2,
+        server_elapsed_sec: 512.25,
+        status: 200,
+        stale: Some(true),
+        history_status: Some("unavailable".into()),
+        inventory_present: Some(false),
+        activity_status: Some("ok".into()),
+        body_bytes: 123_456,
+    };
+    let records = vec![RouteRecord {
+        t_sec: 120.0,
+        route: "analytics7d".into(),
+        status: 200,
+        bytes: 123_456,
+        encoding: "gzip".into(),
+        ms: 42,
+        error: Some("Analytics quota history is unavailable.".into()),
+        analytics_failure: Some(shape.clone()),
+    }];
+    let routes = summarize_routes(&records, &plan);
+    let row = routes.get("analytics7d").expect("route row");
+    assert_eq!(row.analytics_failures, vec![shape]);
+
+    let failures = evaluate_route_failures(&routes, 1.0, &plan, true);
+    assert_eq!(failures.len(), 1);
+    let line = &failures[0];
+    for needle in [
+        "pollIndex=2",
+        "serverElapsedSec=512.25",
+        "status=200",
+        "stale=true",
+        "history.status=unavailable",
+        "inventoryPresent=false",
+        "activity.status=ok",
+        "bodyBytes=123456",
+    ] {
+        assert!(line.contains(needle), "{needle} missing from {line}");
+    }
+
+    let serialized = serde_json::to_value(row).expect("serialize route row");
+    assert_eq!(serialized["analyticsFailures"][0]["pollIndex"], json!(2));
+    assert_eq!(
+        serialized["analyticsFailures"][0]["serverElapsedSec"],
+        json!(512.25)
+    );
+    assert_eq!(serialized["analyticsFailures"][0]["status"], json!(200));
+    assert_eq!(serialized["analyticsFailures"][0]["stale"], json!(true));
+    assert_eq!(
+        serialized["analyticsFailures"][0]["historyStatus"],
+        json!("unavailable")
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][0]["inventoryPresent"],
+        json!(false)
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][0]["activityStatus"],
+        json!("ok")
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][0]["bodyBytes"],
+        json!(123_456)
+    );
 }
 
 #[test]
@@ -1286,7 +1364,12 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         .into_iter()
         .find(|r| r.name == "analytics30d")
         .expect("a30");
-    for (mode, expected_ok) in [("ok", true), ("http-error", false), ("unavailable", false)] {
+    for (mode, expected_ok) in [
+        ("ok", true),
+        ("http-error", false),
+        ("unavailable", false),
+        ("stale-ok", false),
+    ] {
         let s = write_fake_dashboard_py(tmp.path(), &format!("an_{mode}.py"), false, "", 0, mode);
         let mut opts = RunOptions::default_for(&repo_root());
         opts.duration_sec = 0.3;
@@ -1309,6 +1392,56 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         assert_eq!(row.calls, 1);
         assert_eq!(row.ok, usize::from(expected_ok));
         assert_eq!(row.failed, usize::from(!expected_ok));
+        if expected_ok {
+            assert!(row.analytics_failures.is_empty());
+            continue;
+        }
+
+        let failure = row
+            .analytics_failures
+            .first()
+            .expect("analytics failure shape");
+        assert_eq!(failure.poll_index, 0);
+        assert!(failure.server_elapsed_sec >= 0.0);
+        assert_eq!(failure.status, if mode == "http-error" { 503 } else { 200 });
+        assert!(failure.body_bytes > 0);
+        assert_eq!(failure.activity_status.as_deref(), Some("ok"));
+        match mode {
+            "http-error" => {
+                assert_eq!(failure.stale, Some(false));
+                assert_eq!(failure.history_status.as_deref(), Some("http-error"));
+                assert_eq!(failure.inventory_present, None);
+            }
+            "unavailable" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("unavailable"));
+                assert_eq!(failure.inventory_present, Some(false));
+            }
+            "stale-ok" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("ok"));
+                assert_eq!(failure.inventory_present, Some(true));
+            }
+            other => panic!("unexpected failed analytics mode {other}"),
+        }
+        let line = sum
+            .route_failures
+            .iter()
+            .find(|line| line.contains("analytics30d"))
+            .expect("analytics route failure line");
+        for needle in [
+            "pollIndex=0",
+            "serverElapsedSec=",
+            "inventoryPresent=",
+            "bodyBytes=",
+        ] {
+            assert!(line.contains(needle), "{needle} missing from {line}");
+        }
+        let serialized = serde_json::to_value(&sum).expect("serialize summary");
+        assert_eq!(
+            serialized["routes"]["analytics30d"]["analyticsFailures"][0]["pollIndex"],
+            json!(0)
+        );
     }
 
     let generous_cfg = tmp.path().join("generous.json");

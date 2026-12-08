@@ -136,6 +136,28 @@ pub fn default_poll_plan() -> Vec<PollRoute> {
     ]
 }
 
+/// Shape details recorded for a failed analytics reply.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsReplyFailure {
+    /// Zero-based poll index inside the route's schedule.
+    pub poll_index: usize,
+    /// Elapsed seconds since the dashboard server process started.
+    pub server_elapsed_sec: f64,
+    /// HTTP status code (`-1` on transport failure with no status).
+    pub status: i32,
+    /// The reply's top-level `stale` value.
+    pub stale: Option<bool>,
+    /// The reply's `history.status` value.
+    pub history_status: Option<String>,
+    /// Whether the reply carries the shape produced when a dashboard inventory is present.
+    pub inventory_present: Option<bool>,
+    /// The reply's `activity.status` value.
+    pub activity_status: Option<String>,
+    /// Raw wire response body length in bytes.
+    pub body_bytes: usize,
+}
+
 /// One recorded HTTP poll attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +177,9 @@ pub struct RouteRecord {
     /// Optional failure message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Shape details when this is a failed analytics reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analytics_failure: Option<AnalyticsReplyFailure>,
 }
 
 /// Per-route summary metrics.
@@ -180,6 +205,9 @@ pub struct RouteSummary {
     pub p95_ms: f64,
     /// Maximum call latency in milliseconds.
     pub max_ms: u64,
+    /// Shape details for each failed analytics reply on this route.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analytics_failures: Vec<AnalyticsReplyFailure>,
 }
 
 /// Memory summary metrics computed from process-tree samples.
@@ -1306,6 +1334,10 @@ pub fn summarize_routes(
         };
         let ok_bytes: Vec<f64> = ok.iter().map(|r| r.bytes as f64).collect();
         let median_bytes = aac_num::ecma::math_round(median(&ok_bytes)).max(0.0) as u64;
+        let analytics_failures = list
+            .iter()
+            .filter_map(|r| r.analytics_failure.clone())
+            .collect();
         summary.insert(
             route.name.clone(),
             RouteSummary {
@@ -1318,10 +1350,31 @@ pub fn summarize_routes(
                 p50_ms: to_fixed_num(median(warm_ms), 1),
                 p95_ms: to_fixed_num(percentile(warm_ms, 0.95), 1),
                 max_ms: list.iter().map(|r| r.ms).max().unwrap_or(0),
+                analytics_failures,
             },
         );
     }
     summary
+}
+
+fn format_analytics_reply_failure(failure: &AnalyticsReplyFailure) -> String {
+    let bool_text = |value: Option<bool>| match value {
+        Some(true) => "true".to_string(),
+        Some(false) => "false".to_string(),
+        None => "null".to_string(),
+    };
+    let str_text = |value: Option<&str>| value.unwrap_or("null").to_string();
+    format!(
+        "pollIndex={} serverElapsedSec={} status={} stale={} history.status={} inventoryPresent={} activity.status={} bodyBytes={}",
+        failure.poll_index,
+        aac_num::ecma::to_string(failure.server_elapsed_sec),
+        failure.status,
+        bool_text(failure.stale),
+        str_text(failure.history_status.as_deref()),
+        bool_text(failure.inventory_present),
+        str_text(failure.activity_status.as_deref()),
+        failure.body_bytes,
+    )
 }
 
 /// Verify every route polled successfully across the full window.
@@ -1355,11 +1408,24 @@ pub fn evaluate_route_failures(
         }
         let failed_count = row.failed.max(row.calls.saturating_sub(row.ok));
         if failed_count > 0 || row.ok < row.calls {
-            let suffix = row
-                .first_error
-                .as_deref()
-                .map(|e| format!(": {e}"))
-                .unwrap_or_default();
+            let mut suffix_parts = Vec::new();
+            if let Some(first_error) = &row.first_error {
+                suffix_parts.push(first_error.clone());
+            }
+            if !row.analytics_failures.is_empty() {
+                let shapes = row
+                    .analytics_failures
+                    .iter()
+                    .map(format_analytics_reply_failure)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                suffix_parts.push(format!("analytics replies [{shapes}]"));
+            }
+            let suffix = if suffix_parts.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", suffix_parts.join("; "))
+            };
             failures.push(format!(
                 "{}: {failed_count}/{} polls failed ({}/{} successful){suffix}",
                 route.name, row.calls, row.ok, row.calls
@@ -1747,9 +1813,50 @@ fn sign_in_loopback(port: u16, abort: &AtomicBool) -> Result<String, Box<dyn Err
     Ok(cookie)
 }
 
-fn verify_analytics_reply(url: &Url, body: &[u8], encoding: &str) -> Result<(), Box<dyn Error>> {
+const ANALYTICS_INVENTORY_UNAVAILABLE_MESSAGE: &str = "Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.";
+
+#[derive(Default)]
+struct AnalyticsPayloadFacts {
+    stale: Option<bool>,
+    history_status: Option<String>,
+    inventory_present: Option<bool>,
+    activity_status: Option<String>,
+}
+
+fn analytics_payload_facts(payload: &Json) -> AnalyticsPayloadFacts {
+    let history = payload.get("history");
+    let history_status = history
+        .and_then(|h| h.get("status"))
+        .and_then(Json::as_str)
+        .map(ToString::to_string);
+    let history_message = history
+        .and_then(|h| h.get("message"))
+        .and_then(Json::as_str);
+    let inventory_present = if history_message == Some(ANALYTICS_INVENTORY_UNAVAILABLE_MESSAGE) {
+        Some(false)
+    } else if history_status.as_deref() == Some("ok") {
+        Some(true)
+    } else {
+        None
+    };
+    AnalyticsPayloadFacts {
+        stale: payload.get("stale").and_then(Json::as_bool),
+        history_status,
+        inventory_present,
+        activity_status: payload
+            .get("activity")
+            .and_then(|a| a.get("status"))
+            .and_then(Json::as_str)
+            .map(ToString::to_string),
+    }
+}
+
+fn decode_analytics_reply(body: &[u8], encoding: &str) -> Result<Json, Box<dyn Error>> {
     let decoded = decode_content_encoding(encoding, body)?;
-    let payload: Json = serde_json::from_slice(&decoded)?;
+    Ok(serde_json::from_slice(&decoded)?)
+}
+
+fn verify_analytics_payload(url: &Url, payload: &Json) -> Result<(), Box<dyn Error>> {
     if payload.get("stale").and_then(Json::as_bool) == Some(true)
         || payload
             .get("history")
@@ -1802,6 +1909,7 @@ fn run_poll_loop(
     route: &PollRoute,
     port: u16,
     cookie: &str,
+    server_start: Instant,
     poll_start: Instant,
     duration_sec: f64,
     abort: &AtomicBool,
@@ -1809,6 +1917,9 @@ fn run_poll_loop(
     let mut records = Vec::new();
     let mut client = HttpClient::new(port, true);
     let parsed_url = Url::parse(&format!("http://127.0.0.1{}", route.path)).ok();
+    let is_analytics = parsed_url
+        .as_ref()
+        .is_some_and(|url| url.path() == "/api/accounts/analytics");
     let scheduled = expected_route_calls(route, duration_sec);
     let dispatch_deadline = poll_start
         + Duration::from_secs_f64(duration_sec)
@@ -1831,6 +1942,7 @@ fn run_poll_loop(
         let mut bytes: usize = 0;
         let mut encoding = String::new();
         let mut error: Option<String> = None;
+        let mut analytics_facts = AnalyticsPayloadFacts::default();
 
         let res = client.request(
             "GET",
@@ -1855,12 +1967,23 @@ fn run_poll_loop(
                     .get("content-encoding")
                     .cloned()
                     .unwrap_or_default();
-                if status == 200
-                    && let Some(ref url) = parsed_url
-                    && url.path() == "/api/accounts/analytics"
-                    && let Err(err) = verify_analytics_reply(url, &resp.body, &encoding)
-                {
-                    error = Some(err.to_string());
+                if is_analytics {
+                    match decode_analytics_reply(&resp.body, &encoding) {
+                        Ok(payload) => {
+                            analytics_facts = analytics_payload_facts(&payload);
+                            if status == 200
+                                && let Some(ref url) = parsed_url
+                                && let Err(err) = verify_analytics_payload(url, &payload)
+                            {
+                                error = Some(err.to_string());
+                            }
+                        }
+                        Err(err) => {
+                            if status == 200 {
+                                error = Some(err.to_string());
+                            }
+                        }
+                    }
                 }
             }
             Err(err) => {
@@ -1873,7 +1996,26 @@ fn run_poll_loop(
                 error = Some(err.to_string());
             }
         }
-        let ms = call_start.elapsed().as_millis() as u64;
+        let reply_at = Instant::now();
+        let ms = reply_at.duration_since(call_start).as_millis() as u64;
+        let failed = status != 200 || error.is_some();
+        let analytics_failure = if is_analytics && failed {
+            Some(AnalyticsReplyFailure {
+                poll_index: slot,
+                server_elapsed_sec: to_fixed_num(
+                    reply_at.duration_since(server_start).as_secs_f64(),
+                    2,
+                ),
+                status,
+                stale: analytics_facts.stale,
+                history_status: analytics_facts.history_status,
+                inventory_present: analytics_facts.inventory_present,
+                activity_status: analytics_facts.activity_status,
+                body_bytes: bytes,
+            })
+        } else {
+            None
+        };
         records.push(RouteRecord {
             t_sec: to_fixed_num(call_start.duration_since(poll_start).as_secs_f64(), 2),
             route: route.name.clone(),
@@ -1882,6 +2024,7 @@ fn run_poll_loop(
             encoding,
             ms,
             error,
+            analytics_failure,
         });
     }
     records
@@ -2157,6 +2300,7 @@ pub fn run_memory_budget_with_abort(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
 
+    let server_start = Instant::now();
     let child = cmd
         .spawn()
         .map_err(|err| format!("Dashboard server failed during launch: {err}"))?;
@@ -2317,6 +2461,7 @@ pub fn run_memory_budget_with_abort(
                     &route_clone,
                     port,
                     &cookie_clone,
+                    server_start,
                     poll_start,
                     duration_sec,
                     &abort_clone,
