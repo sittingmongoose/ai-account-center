@@ -1814,7 +1814,27 @@ fn ensure_directory(path: &Path) -> Result<(), Failure> {
                     ));
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    private_builder().create(directory)?;
+                    match private_builder().create(directory) {
+                        Ok(()) => {}
+                        Err(create_error)
+                            if create_error.kind() == io::ErrorKind::AlreadyExists =>
+                        {
+                            match fs::symlink_metadata(directory) {
+                                Ok(meta)
+                                    if meta.is_dir()
+                                        && !meta.file_type().is_symlink()
+                                        && !windows_reparse_point(&meta) => {}
+                                Ok(_) => {
+                                    return Err(Failure::new(
+                                        Cause::Refused,
+                                        "non-directory ancestor refused",
+                                    ));
+                                }
+                                Err(error) => return Err(error.into()),
+                            }
+                        }
+                        Err(create_error) => return Err(create_error.into()),
+                    }
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -2030,6 +2050,39 @@ mod tests {
 
     fn store(root: &Path, parents: Parents, lease: Lease) -> OwnedStore {
         OwnedStore::open(root, Path::new("d/state.json"), 64, parents, lease).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_private_directory_creation_accepts_the_winner() {
+        for round in 0..100 {
+            let dir = tempfile::tempdir().unwrap();
+            let target = fs::canonicalize(dir.path()).unwrap().join("nested/deep");
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let mut threads = Vec::new();
+            for _ in 0..8 {
+                let barrier = barrier.clone();
+                let target = target.clone();
+                threads.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    ensure_directory(&target).map_err(|failure| failure.cause)
+                }));
+            }
+            for thread in threads {
+                assert_eq!(thread.join().unwrap(), Ok(()), "round {round}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_directory_creation_refuses_a_file_at_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+        let target = root.join("nested/deep");
+        fs::write(&target, b"not a directory").unwrap();
+        assert_eq!(ensure_directory(&target).unwrap_err().cause, Cause::Refused);
     }
 
     #[test]
