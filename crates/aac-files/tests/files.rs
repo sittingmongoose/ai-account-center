@@ -4,6 +4,8 @@ use aac_core::Cause;
 use aac_files::*;
 use std::path::{Path, PathBuf};
 
+static CHILD_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn temp_root() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -107,6 +109,7 @@ fn killed_writer_keeps_the_committed_file_and_releases_its_lock() {
         .unwrap();
     store.write(b"committed original").unwrap();
     drop(store);
+    let _child_process = CHILD_PROCESS_LOCK.lock().unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -288,6 +291,7 @@ fn age(path: &Path, seconds: u64) {
 
 #[cfg(unix)]
 fn dead_pid() -> u32 {
+    let _child_process = CHILD_PROCESS_LOCK.lock().unwrap();
     let mut child = std::process::Command::new("true").spawn().unwrap();
     let pid = child.id();
     child.wait().unwrap();
@@ -426,6 +430,7 @@ fn a_fresh_or_open_empty_config_marker_stays_busy() {
     private_file(&marker, b"");
     assert_eq!(ConfigLock::take(&root).unwrap_err().cause, Cause::Busy);
     age(&marker, 6);
+    let _child_process = CHILD_PROCESS_LOCK.lock().unwrap();
     let writer = std::fs::OpenOptions::new()
         .write(true)
         .open(&marker)
@@ -451,6 +456,7 @@ fn account_keys_folder_lease_exclusion_fsync_and_crash_recovery() {
     }
 
     let (_dir, root) = temp_root();
+    let _child_process = CHILD_PROCESS_LOCK.lock().unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
