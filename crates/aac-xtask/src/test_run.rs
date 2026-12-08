@@ -23,6 +23,7 @@ const SLOW_TESTS: &[&str] = &[
     "tests/unit/docker/dockerfile-lifecycle-scripts.test.ts",
     "tests/unit/docker/docker-hygiene.test.ts",
     "tests/unit/foundation/npm-rust-files.test.ts",
+    "tests/unit/scripts/github/push-ci-workflow.test.ts",
     "tests/unit/scripts/pre-commit.test.ts",
     "tests/unit/spec/inventory-needs-git.test.ts",
     "tests/unit/spec/m6-rust-fixture-home.test.ts",
