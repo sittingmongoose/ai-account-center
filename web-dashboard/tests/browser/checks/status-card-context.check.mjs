@@ -4,15 +4,18 @@ const consequence = 'The shorter chart stays out of the next release.';
 const longWord = 'oneLongLabel'.repeat(24);
 const option = 'Keep the label inside the plot';
 const gets = 'The label moves left when it would cover a point.';
+const fixtureCost = 'Can still feel crowded on a phone.';
 
 export const tests = {
   async 'status card context: phone deck uses the packed native view'(t) {
     await t.viewport(390, 844);
     await t.app.stub('/api/accounts/registry', { schemaVersion: 1, accounts: [] });
+    let servedCost;
     await t.page.route((url) => new URL(url).pathname === '/api/status', async (route) => {
       const packet = await route.fetch({ timeout: 12000 });
       const view = await packet.json();
       const card = view.cards?.open?.find((item) => item.id === id);
+      servedCost = card?.options?.[0]?.costs;
       if (card) {
         card.title = longWord.slice(0, 96) + ' chart label?';
         card.options[0].costs = longWord;
@@ -31,6 +34,7 @@ export const tests = {
     await t.check('Status consequences and undo are distinct', statusCard.neededBy?.ifNoAnswer === consequence &&
       statusCard.blocks === 'FO-33 landing (group 4)' && !!statusCard.neededBy?.at &&
       statusCard.reversible?.yes === true && statusCard.reversible?.how === 'Move the label back.');
+    await t.check('Status serves the fixture cost before the wrap case replaces it', servedCost === fixtureCost, String(servedCost));
     await t.check('Status includes gains, costs and the named recommendation',
       statusCard.options[0].gets === gets && statusCard.options[0].costs === longWord &&
       statusCard.recommendation?.key === 'A');
