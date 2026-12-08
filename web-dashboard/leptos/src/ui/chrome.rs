@@ -198,7 +198,11 @@ pub(crate) fn band_words(lead: &str, updated: &str, live: bool) -> String {
     }
     format!(
         "{} {updated}{}",
-        lead.to_lowercase(),
+        if lead == "Offline" {
+            "offline"
+        } else {
+            "updated"
+        },
         if live { " · live" } else { " · old reading" }
     )
 }
@@ -417,6 +421,10 @@ mod tests {
             "updated 2m ago · old reading"
         );
         assert_eq!(band_words("Updated", "", true), "reading");
+        assert_eq!(
+            band_words("Refreshing", "2 accounts", false),
+            "updated 2 accounts · old reading"
+        );
     }
 
     #[test]
