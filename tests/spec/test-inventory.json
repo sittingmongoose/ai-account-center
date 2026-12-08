@@ -1689,12 +1689,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/src/status_tray_cards.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-http/src/store_host.rs",
       "kind": "internal",
       "evidence": [],
@@ -4422,13 +4416,6 @@
       "evidence": [
         "HTTP",
         "table"
-      ]
-    },
-    {
-      "file": "web-dashboard/tests/browser/checks/status-tray-pairing.check.mjs",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP"
       ]
     },
     {

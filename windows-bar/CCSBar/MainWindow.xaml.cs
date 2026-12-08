@@ -67,7 +67,7 @@ public partial class MainWindow : Window
     private int connectionGeneration
     {
         get => activeConnectionGeneration;
-        set { activeConnectionGeneration = value; ClearTrayCards(); }
+        set => activeConnectionGeneration = value;
     }
     private string pendingResets = "";
     private bool renderDirty;
@@ -311,7 +311,6 @@ public partial class MainWindow : Window
 
     public async Task Refresh(bool force)
     {
-        _ = RefreshTrayCards();
         if (busy || client is null) return;
         if (!force && DateTimeOffset.UtcNow - lastFailure < TimeSpan.FromMinutes(1)) return;
         busy = true; SetRefreshing(true);
@@ -327,7 +326,6 @@ public partial class MainWindow : Window
             {
                 var first = dashboard is null;
                 ApplyDashboardSample(sample); sampled = true; lastGoodSample = DateTimeOffset.UtcNow;
-                if (first) _ = RefreshTrayCards();
             }
         }
         catch (Exception error) when (generation == connectionGeneration)

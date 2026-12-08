@@ -3452,37 +3452,26 @@ private func checkAntigravityCLIOnly() throws {
   if !failed.isEmpty { throw CheckFailure(description: failed.joined(separator: "; ")) }
 }
 
-private func checkTrayCards() async throws {
-  let payload = Data("""
-    {"cards":[{"id":"vm.fixture--CTX1","title":"Who should check this?","label":"CTX1",
-      "context":[{"label":"Project","text":"Example project"},{"label":"If unanswered","text":"Wait until tomorrow"}],
-      "options":[{"title":"Check it now","fields":[{"label":"Gets","text":"A result"},{"label":"Costs","text":"Five minutes"}]}],
-      "recommendation":{"title":"Check it now","fields":[{"label":"Why","text":"The result unblocks work"}]}}]}
-    """.utf8)
-  let token = "aacd_" + String(repeating: "A", count: 43)
-  let connection = BarConnection(baseURL: testConnection().baseURL, username: "fixture", deviceId: "dev_0000000000000001",
-    deviceToken: token, installId: UUID().uuidString, pairedAt: "2026-10-15T12:00:00Z")
-  let transport = MockTransport(replies: ["GET /api/status/cards": [MockReply(200, payload)]])
-  let cards = try await AccountsClient(connection: connection, transport: transport).trayCards()
-  guard let card = cards.first else { throw CheckFailure(description: "The tray card must decode") }
-  try expect(card.heading == "CTX1 · Who should check this?" &&
-    card.context.map(\.label) == ["Project", "If unanswered"] &&
-    card.options.first?.fields.map(\.text) == ["A result", "Five minutes"] &&
-    card.recommendation?.fields.first?.text == "The result unblocks work",
-    "The tray keeps context, benefits, costs and recommendation in order")
-  let calls = await transport.recorded()
-  try expect(calls.count == 1 && calls.first?.method == "GET" &&
-    calls.first?.url.path == "/api/status/cards" && calls.first?.body == nil &&
-    calls.first?.headers["authorization"] == "Bearer \(token)",
-    "The paired tray reads cards with one authenticated body-free GET")
-  print("PASS paired tray reads named cards with context, options and recommendation")
+private func checkNoTrayCards() throws {
+  let root = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let menu = try String(contentsOf: root.appendingPathComponent("Sources/CCSBarApp/AccountsMenuView.swift"), encoding: .utf8)
+  let model = try String(contentsOf: root.appendingPathComponent("Sources/CCSBarApp/AccountsViewModel.swift"), encoding: .utf8)
+  let client = try String(contentsOf: root.appendingPathComponent("Sources/CCSBarCore/AccountsClient.swift"), encoding: .utf8)
+  let appFiles = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Sources/CCSBarApp").path)
+  let coreFiles = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Sources/CCSBarCore").path)
+  try expect(!menu.contains("TrayCardsView") && !menu.contains("Needs you"), "The tray menu must not have a cards section")
+  try expect(!model.contains("TrayCard") && !model.contains("cardRead"), "The tray model must not load cards")
+  try expect(!client.contains("api/status/cards"), "The tray client must not read the status cards route")
+  try expect(!(appFiles + coreFiles).contains { $0.contains("TrayCards") }, "The tray targets must not carry card view files")
 }
 
 if CommandLine.arguments.contains("--check-live") {
   await checkLive()
 } else {
 do {
-  try await checkTrayCards()
+  try checkNoTrayCards()
+  print("PASS tray menu has no cards section or status cards read")
   try await checkReviewR2()
   print("PASS review R2 transport, sign-out and native views")
   try await checkSessionAndQueries()

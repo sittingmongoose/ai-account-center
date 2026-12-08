@@ -1,4 +1,3 @@
-const cardsPath = '/api/status/cards';
 const id = 'vm.pm-fo-lead--Q3';
 const about = 'Chart labels in the usage history';
 const consequence = 'The shorter chart stays out of the next release.';
@@ -7,7 +6,7 @@ const option = 'Keep the label inside the plot';
 const gets = 'The label moves left when it would cover a point.';
 
 export const tests = {
-  async 'status card context: phone deck and read-only tray use the packed native view'(t) {
+  async 'status card context: phone deck uses the packed native view'(t) {
     await t.viewport(390, 844);
     await t.app.stub('/api/accounts/registry', { schemaVersion: 1, accounts: [] });
     await t.page.route((url) => new URL(url).pathname === '/api/status', async (route) => {
@@ -21,20 +20,20 @@ export const tests = {
       await route.fulfill({ response: packet, json: view });
     });
     await t.app.open({ page: 'status' });
-    const read = await t.page.evaluate(async ({ cardsPath, id }) => {
-      const response = await fetch(cardsPath, { signal: AbortSignal.timeout(12000) });
-      return { status: response.status, card: (await response.json()).cards?.find((card) => card.id === id) };
-    }, { cardsPath, id });
-    await t.check('native read-only tray endpoint serves the seeded card', read.status === 200 && !!read.card, `HTTP ${read.status}`, { hard: true });
-    const context = Object.fromEntries(read.card.context.map((row) => [row.label, row.text]));
-    await t.check('tray includes project, stream, asker, computer and work', context.Project === 'Puppet Master' &&
-      context.Stream === 'PM7 follow-ups' && context['Asked by'] === 'pm-fo-lead' && !!context.Computer && context.About === about);
-    await t.check('tray consequences and undo are distinct', context['If unanswered'] === consequence &&
-      context['Waiting on this'] === 'FO-33 landing (group 4)' && !!context['Needed by'] &&
-      context['Can be undone'] === 'Yes — Move the label back.');
-    await t.check('tray includes gains, costs and named recommendation without signing fields',
-      read.card.options[0].fields[0].text === gets && read.card.options[0].fields[1].text === 'Can still feel crowded on a phone.' &&
-      read.card.recommendation.title === option && !('cardSha256' in read.card) && !('seq' in read.card));
+    const statusCard = await t.page.evaluate(async (id) => {
+      const response = await fetch('/api/status', { signal: AbortSignal.timeout(12000), cache: 'no-store' });
+      if (!response.ok) throw new Error(`/api/status answered HTTP ${response.status}`);
+      return (await response.json()).cards?.open?.find((card) => card.id === id);
+    }, id);
+    await t.check('native Status view serves the seeded card', !!statusCard, '', { hard: true });
+    await t.check('Status includes project, stream, asker, computer and work', statusCard.projectName === 'Puppet Master' &&
+      statusCard.streamName === 'PM7 follow-ups' && statusCard.agentName === 'pm-fo-lead' && !!statusCard.computerName && statusCard.about === about);
+    await t.check('Status consequences and undo are distinct', statusCard.neededBy?.ifNoAnswer === consequence &&
+      statusCard.blocks === 'FO-33 landing (group 4)' && !!statusCard.neededBy?.at &&
+      statusCard.reversible?.yes === true && statusCard.reversible?.how === 'Move the label back.');
+    await t.check('Status includes gains, costs and the named recommendation',
+      statusCard.options[0].gets === gets && statusCard.options[0].costs === longWord &&
+      statusCard.recommendation?.key === 'A');
 
     const list = t.page.locator('.q-list-phone');
     await t.page.getByRole('button', { name: 'All questions', exact: true }).click({ timeout: 15000 });
@@ -59,7 +58,7 @@ export const tests = {
       };
     });
     await t.check('phone deck shows plain identity and what happens before options',
-      ['Puppet Master', 'PM7 follow-ups', 'pm-fo-lead', context.Computer, about, consequence].every((part) =>
+      ['Puppet Master', 'PM7 follow-ups', 'pm-fo-lead', statusCard.computerName, about, consequence].every((part) =>
         layout.body.includes(part) && layout.body.indexOf(part) < layout.body.indexOf(option))
       && !layout.body.includes('vm.pm-fo-lead'));
     await t.check('phone deck kicker uses plain project and stream names',

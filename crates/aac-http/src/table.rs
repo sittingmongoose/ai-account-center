@@ -24,7 +24,6 @@ pub(crate) enum Handler {
     StoreStatus,
     StatusInputs,
     StatusAnswers,
-    StatusTrayCards,
     StatusAnswersRead,
     StatusAnswersPost,
     UsageHistory,
@@ -79,7 +78,6 @@ impl Handler {
             "store-status" => Handler::StoreStatus,
             "status-inputs" => Handler::StatusInputs,
             "status-answers" => Handler::StatusAnswers,
-            "status-tray-cards" => Handler::StatusTrayCards,
             "status-answers-read" => Handler::StatusAnswersRead,
             "status-answers-post" => Handler::StatusAnswersPost,
             "usage-history" => Handler::UsageHistory,
@@ -346,10 +344,6 @@ pub(crate) fn rows(table: &str) -> io::Result<Vec<Row>> {
                 && (method != axum::http::Method::PUT
                     || row.path != "/internal/status/answers"
                     || row.budget_ms != 0))
-            || (handler == Handler::StatusTrayCards
-                && (method != axum::http::Method::GET
-                    || row.path != crate::status_tray_cards::PATH
-                    || roles != [Role::Admin, Role::Device]))
             || (handler == Handler::StatusUsage
                 && (method != axum::http::Method::PUT || row.path != "/internal/status/usage"))
             || (handler == Handler::WriteSettings

@@ -282,7 +282,6 @@ struct AccountsMenuView: View {
         .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: TrayMetrics.groupRadius, style: .continuous))
         .transition(.opacity)
       }
-      if !model.cards.isEmpty { TrayCardsView(cards: model.cards) }
       if let dashboard = model.dashboard {
         let groups = dashboard.providerGroups
         let sectionIDs = ["claude", "codex", "antigravity"]

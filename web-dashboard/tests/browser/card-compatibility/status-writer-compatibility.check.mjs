@@ -18,7 +18,6 @@ const canonical = (value) => {
   return JSON.stringify(value);
 };
 const find = (cards, local) => cards.find((item) => item.id === id(local));
-const field = (tray, name) => tray?.context.find((row) => row.label === name)?.text ?? null;
 
 async function open(t) {
   await t.viewport(390, 844);
@@ -34,8 +33,8 @@ async function views(t) {
       if (!response.ok) throw new Error(`${url} answered HTTP ${response.status}`);
       return response.json();
     };
-    const [status, tray] = await Promise.all([get('/api/status'), get('/api/status/cards')]);
-    return { status: status.cards.open, tray: tray.cards };
+    const status = await get('/api/status');
+    return status.cards.open;
   });
 }
 
@@ -63,11 +62,9 @@ async function checkBoundaryAnswer(t, local, control, expectedLabel) {
   const hash = checksum(raw);
   await open(t);
   const read = await views(t);
-  const statusCard = find(read.status, local);
-  const trayCard = find(read.tray, local);
-  await t.check(`${control} still appears in both read routes`, !!find(read.status, control) && !!find(read.tray, control));
+  const statusCard = find(read, local);
+  await t.check(`${control} still appears in the Status read route`, !!find(read, control));
   await t.equal('Status carries the full title and original answer identity', statusCard && [statusCard.title, statusCard.label, statusCard.seq, statusCard.cardSha256], [doc.title, expectedLabel, doc.seq, hash]);
-  await t.equal('the tray carries the full title and the display label', trayCard && [trayCard.title, trayCard.label], [doc.title, expectedLabel]);
   await t.check('the writer card is available to answer', statusCard?.answerable === true, '', { hard: true });
   await choose(t, local);
   await t.equal('the 390 px deck shows the trimmed display label', await t.page.locator(`${card} .q-label`).innerText({ timeout: wait }), expectedLabel);
@@ -88,9 +85,9 @@ async function checkBoundaryAnswer(t, local, control, expectedLabel) {
   await t.page.locator('.sent .ok').filter({ hasText: /Sent 1 at/ }).waitFor({ timeout: wait });
   await t.page.waitForFunction(async (cardId) => {
     const read = async (url) => (await fetch(url, { signal: AbortSignal.timeout(10000), cache: 'no-store' })).json();
-    const [status, tray] = await Promise.all([read('/api/status'), read('/api/status/cards')]);
+    const status = await read('/api/status');
     return status.cards.answered.some((row) => row.card.id === cardId) &&
-      !tray.cards.some((row) => row.id === cardId);
+      !status.cards.open.some((row) => row.id === cardId);
   }, id(local), { timeout: 30000, polling: 300 });
 
   const dir = path.join(t.state.reports, 'v1');
@@ -116,18 +113,16 @@ export const tests = {
     await checkBoundaryAnswer(t, 'title-301', 'title-300', 'title-301');
   },
 
-  async 'writer stream label without an id and plain or legacy asker names survive the read routes'(t) {
+  async 'writer stream label without an id and plain or legacy asker names survive the Status read route'(t) {
     await open(t);
     const read = await views(t);
-    await t.equal('Status and tray both carry a stream name without a stream id',
-      [find(read.status, 'ONLYLABEL')?.stream, find(read.status, 'ONLYLABEL')?.streamName,
-        field(find(read.tray, 'ONLYLABEL'), 'Stream')], [null, 'Editorial review', 'Editorial review']);
+    await t.equal('Status carries a stream name without a stream id',
+      [find(read, 'ONLYLABEL')?.stream, find(read, 'ONLYLABEL')?.streamName], [null, 'Editorial review']);
     for (const [local, expected] of [
       ['ONLYLABEL', 'Dr. Rivera'], ['stream-search', 'Release 2.1 reviewer'],
       ['legacy-canonical', 'Chart review'], ['legacy-alias', 'Chart review'], ['legacy-unknown', null],
     ]) {
-      await t.equal(`Status and tray asker for ${local}`,
-        [find(read.status, local)?.agentName ?? null, field(find(read.tray, local), 'Asked by')], [expected, expected]);
+      await t.equal(`Status asker for ${local}`, find(read, local)?.agentName ?? null, expected);
     }
     await choose(t, 'ONLYLABEL');
     await t.check('label-only stream is present in the 390 px deck',

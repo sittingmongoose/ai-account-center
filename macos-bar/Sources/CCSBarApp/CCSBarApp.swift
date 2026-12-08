@@ -6,16 +6,6 @@ enum CCSBarMain {
   @MainActor static func main() {
     let arguments = CommandLine.arguments
     if arguments.count == 2, arguments[1] == "--check-review-r2" { ReviewR2Check.run() }
-    if arguments.count == 2, arguments[1] == "--check-tray-cards" {
-      do {
-        try TrayCardsLayoutCheck.run()
-        print("PASS card context and options wrap in a 280 point panel")
-      } catch {
-        fputs("FAIL tray card layout: \(error)\n", stderr)
-        exit(1)
-      }
-      return
-    }
     if arguments.count == 3, arguments[1] == "--check-native-tooltips" {
       PreviewRenderer.checkNativeTooltips(input: arguments[2])
     }

@@ -6,7 +6,6 @@
   { "method": "PUT", "path": "/api/accounts/settings", "owner": "rust", "group": "writes", "roles": ["admin"], "budgetMs": 400, "handler": "write-settings" },
   { "method": "PUT", "path": "/api/accounts/analytics/capture", "owner": "rust", "group": "writes", "roles": ["admin"], "budgetMs": 400, "handler": "write-settings" },
   { "method": "GET", "path": "/api/diag", "owner": "rust", "group": "core", "roles": ["admin"], "budgetMs": 400, "handler": "diag" },
-  { "method": "GET", "path": "/api/status/cards", "owner": "rust", "group": "status", "roles": ["admin", "device"], "budgetMs": 8000, "handler": "status-tray-cards" },
   { "method": "GET", "path": "/api/status/answers", "owner": "rust", "group": "status", "roles": ["admin"], "budgetMs": 400, "handler": "status-answers-read" },
   { "method": "POST", "path": "/api/status/answers", "owner": "rust", "group": "status", "roles": ["admin"], "budgetMs": 0, "handler": "status-answers-post" },
   { "method": "GET", "path": "/api/usage/history", "owner": "rust", "group": "store", "roles": ["admin", "device"], "budgetMs": 0, "handler": "usage-history" },
