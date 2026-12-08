@@ -2058,18 +2058,59 @@ mod tests {
         for round in 0..100 {
             let dir = tempfile::tempdir().unwrap();
             let target = fs::canonicalize(dir.path()).unwrap().join("nested/deep");
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let ready = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (sender, receiver) = std::sync::mpsc::channel();
             let mut threads = Vec::new();
             for _ in 0..8 {
-                let barrier = barrier.clone();
+                let ready = ready.clone();
+                let open = open.clone();
+                let sender = sender.clone();
                 let target = target.clone();
                 threads.push(std::thread::spawn(move || {
-                    barrier.wait();
-                    ensure_directory(&target).map_err(|failure| failure.cause)
+                    ready.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !open.load(std::sync::atomic::Ordering::SeqCst) {
+                        if std::time::Instant::now() >= deadline {
+                            sender
+                                .send(Err(format!("round {round} start gate timed out")))
+                                .unwrap();
+                            return;
+                        }
+                        std::thread::yield_now();
+                    }
+                    let result =
+                        ensure_directory(&target).map_err(|failure| format!("{:?}", failure.cause));
+                    sender.send(result).unwrap();
                 }));
             }
+            drop(sender);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while ready.load(std::sync::atomic::Ordering::SeqCst) < 8 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "round {round} start gate timed out"
+                );
+                std::thread::yield_now();
+            }
+            open.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut results = Vec::new();
+            for _ in 0..8 {
+                results.push(
+                    receiver
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .expect(&format!("round {round} result timed out")),
+                );
+            }
+            let mut joins = Vec::new();
             for thread in threads {
-                assert_eq!(thread.join().unwrap(), Ok(()), "round {round}");
+                joins.push(thread.join());
+            }
+            for joined in joins {
+                assert!(joined.is_ok(), "round {round} thread panicked");
+            }
+            for result in results {
+                assert_eq!(result, Ok(()), "round {round}");
             }
         }
     }
