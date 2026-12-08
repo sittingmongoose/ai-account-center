@@ -192,6 +192,17 @@ fn rail_freshness(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
+pub(crate) fn band_words(lead: &str, updated: &str, live: bool) -> String {
+    if updated.is_empty() {
+        return "reading".to_string();
+    }
+    format!(
+        "{} {updated}{}",
+        lead.to_lowercase(),
+        if live { " · live" } else { " · old reading" }
+    )
+}
+
 pub(crate) fn rail_fresh_words(lead: &str, live: bool) -> (&'static str, String) {
     match (lead, live) {
         ("Updated", true) => ("live", "live".into()),
@@ -342,8 +353,8 @@ pub fn FrameShell(ctx: FrameCtx, children: Children) -> impl IntoView {
                 <div class="band-info">
                     <div class="bi1"><b>{move || ctx.route.get().title()}</b>" · "{move || {
                         let Some(info) = ctx.info() else { return "reading".to_string() };
-                        let updated = info.updated.get();
-                        if updated.is_empty() { "reading".to_string() } else { format!("updated {updated}{}", if info.live.get() { " · live" } else { " · old reading" }) }
+                        let lead = info.lead.map(|l| l.get()).unwrap_or_else(|| "Updated".into());
+                        band_words(&lead, &info.updated.get(), info.live.get())
                     }}</div>
                     {move || {
                         let info = ctx.info()?;
@@ -390,6 +401,23 @@ pub fn PageShell(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_band_names_the_offline_state_beside_the_retained_age() {
+        assert_eq!(
+            band_words("Offline", "just now", false),
+            "offline just now · old reading"
+        );
+        assert_eq!(
+            band_words("Updated", "just now", true),
+            "updated just now · live"
+        );
+        assert_eq!(
+            band_words("Updated", "2m ago", false),
+            "updated 2m ago · old reading"
+        );
+        assert_eq!(band_words("Updated", "", true), "reading");
+    }
 
     #[test]
     fn the_rail_says_what_the_header_says() {
