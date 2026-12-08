@@ -53,6 +53,7 @@ export const tests = {
       });
       return {
         body,
+        kicker: card.querySelector('.q-kicker .cap')?.textContent.trim() || '',
         fits: fragments.length > 0 && fragments.every((rect) => rect.right <= right + 1 && rect.left >= left - 1),
         pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
       };
@@ -61,7 +62,10 @@ export const tests = {
       ['Puppet Master', 'PM7 follow-ups', 'pm-fo-lead', context.Computer, about, consequence].every((part) =>
         layout.body.includes(part) && layout.body.indexOf(part) < layout.body.indexOf(option))
       && !layout.body.includes('vm.pm-fo-lead'));
-    await t.check('phone wraps long headings and option text without sideways scrolling', layout.fits && layout.pageFits);
+    await t.check('phone deck kicker uses plain project and stream names',
+      layout.kicker === 'Puppet Master · PM7 follow-ups', layout.kicker);
+    await t.check('phone wraps long headings and option text without sideways scrolling', layout.fits && layout.pageFits,
+      JSON.stringify({ fits: layout.fits, pageFits: layout.pageFits }));
     await t.check('phone deck retains the decision facts and recommendation',
       ['FO-33 landing (group 4)', 'Needed by', 'Yes — Move the label back.', `Recommended — ${option}.`, gets, longWord]
         .every((part) => layout.body.includes(part)));
