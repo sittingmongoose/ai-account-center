@@ -4332,7 +4332,29 @@ mod machine_deadline_tests {
                 hook_count.fetch_add(1, Ordering::SeqCst);
             }),
         );
-        let publisher_hold = produce.publisher.lock().unwrap_or_else(|p| p.into_inner());
+        let (publisher_ready_tx, publisher_ready_rx) = std::sync::mpsc::channel();
+        let (publisher_release_tx, publisher_release_rx) = std::sync::mpsc::channel();
+        let release_publisher = SendUnitOnDrop(Some(publisher_release_tx));
+        let publisher_produce = Arc::clone(&produce);
+        let publisher_hold = tokio::task::spawn_blocking(move || {
+            let _publisher = publisher_produce
+                .publisher
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let _ = publisher_ready_tx.send(());
+            assert!(
+                publisher_release_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .is_ok(),
+                "the held Status publisher was not released within 3 seconds"
+            );
+        });
+        tokio::task::spawn_blocking(move || {
+            publisher_ready_rx.recv_timeout(Duration::from_secs(3))
+        })
+        .await
+        .expect("the publisher-hold wait task ended early")
+        .expect("the Status publisher did not enter its test hold");
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
         wait_for_message(
@@ -4358,7 +4380,11 @@ mod machine_deadline_tests {
             produce.machine_collects.load(Ordering::SeqCst) >= 2,
             "the held Status publisher suppressed the next machine pass"
         );
-        drop(publisher_hold);
+        drop(release_publisher);
+        tokio::time::timeout(Duration::from_secs(3), publisher_hold)
+            .await
+            .expect("the held Status publisher task did not finish within 3 seconds")
+            .expect("the Status publisher test task panicked");
         stop.store(true, Ordering::Release);
         tokio::time::timeout(Duration::from_secs(3), jobs)
             .await
