@@ -694,6 +694,56 @@ struct Sequence<'a> {
     last_complete: bool,
 }
 
+const GROK_WRITE_TIME_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn newest_grok_write(home: &Path) -> Option<std::time::SystemTime> {
+    let sessions = home.join(".grok").join("agent-host").join("sessions");
+    let mut newest: Option<std::time::SystemTime> = None;
+    for entry in fs::read_dir(sessions).ok()?.flatten() {
+        let dir = entry.path();
+        for name in ["usage.json", "grok-fork"] {
+            let Ok(meta) = fs::metadata(dir.join(name)) else {
+                continue;
+            };
+            let mut stamps = Vec::new();
+            if let Ok(modified) = meta.modified() {
+                stamps.push(modified);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let seconds = u64::try_from(meta.ctime()).unwrap_or(0);
+                let nanos = u32::try_from(meta.ctime_nsec())
+                    .unwrap_or(0)
+                    .min(999_999_999);
+                stamps.push(
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(seconds, nanos),
+                );
+            }
+            for stamp in stamps {
+                newest = Some(newest.map_or(stamp, |old| old.max(stamp)));
+            }
+        }
+    }
+    newest
+}
+
+fn wait_for_settled_grok_writes(home: &Path) {
+    let Some(newest) = newest_grok_write(home) else {
+        return;
+    };
+    let Some(until) = newest
+        .checked_add(GROK_WRITE_TIME_MARGIN)
+        .and_then(|time| time.checked_add(std::time::Duration::from_millis(100)))
+    else {
+        return;
+    };
+    let Ok(wait) = until.duration_since(std::time::SystemTime::now()) else {
+        return;
+    };
+    std::thread::sleep(wait.min(GROK_WRITE_TIME_MARGIN + std::time::Duration::from_millis(100)));
+}
+
 impl Sequence<'_> {
     fn sample(&mut self, history: &mut History, event: &str) -> Reading {
         self.sample_with_messages(history, event, true)
@@ -760,6 +810,7 @@ impl Sequence<'_> {
         if self.last_complete {
             return;
         }
+        wait_for_settled_grok_writes(self.home);
         let mut passes = Vec::new();
         for _ in 0..12 {
             let pass = self.sample(history, event);
