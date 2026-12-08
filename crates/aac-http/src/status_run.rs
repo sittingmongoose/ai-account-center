@@ -46,8 +46,36 @@ pub(crate) fn child_env() -> Vec<(String, String)> {
 
 static HELPER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+fn reap_child(child: &mut std::process::Child, grace: Duration) -> bool {
+    let until = std::time::Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Ok(None) => return false,
+            Err(_) => return true,
+        }
+    }
+}
+
+fn finish_child(mut child: std::process::Child) {
+    let _ = child.kill();
+    if !reap_child(&mut child, Duration::from_millis(250)) {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+enum PipeEvent {
+    Bytes(Vec<u8>),
+    End,
+    Error,
+}
+
 pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
-    let _guard = HELPER_LOCK.blocking_lock();
     let mut command = std::process::Command::new(file);
     command
         .args(args)
@@ -67,52 +95,109 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
         Err(_) => return Run::default(),
     };
     let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
-    let mut stdout = Vec::new();
     let Some(child_stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        finish_child(child);
         return Run::default();
     };
-    let mut reader = std::io::BufReader::new(child_stdout);
-    let mut buffer = [0_u8; 8192];
+    let (events, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut reader = std::io::BufReader::new(child_stdout);
+        let mut buffer = [0_u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => {
+                    let _ = events.send(PipeEvent::End);
+                    return;
+                }
+                Ok(count) => {
+                    if events
+                        .send(PipeEvent::Bytes(buffer[..count].to_vec()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    let _ = events.send(PipeEvent::Error);
+                    return;
+                }
+            }
+        }
+    });
+    let mut stdout = Vec::new();
+    let mut pipe_open = true;
+    let mut exited = false;
+    let mut code = None;
     loop {
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+        if !exited {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    exited = true;
+                    code = status.code();
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    finish_child(child);
+                    return Run::default();
+                }
+            }
+        }
+        if exited && !pipe_open {
+            return Run {
+                code,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                timed_out: false,
+                missing: false,
+            };
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            finish_child(child);
             return Run {
                 timed_out: true,
                 ..Run::default()
             };
         }
-        match std::io::Read::read(&mut reader, &mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                stdout.extend_from_slice(&buffer[..count]);
+        let wait = (deadline - now).min(Duration::from_millis(5));
+        if !pipe_open {
+            std::thread::sleep(wait);
+            continue;
+        }
+        match rx.recv_timeout(wait) {
+            Ok(PipeEvent::Bytes(bytes)) => {
+                stdout.extend_from_slice(&bytes);
                 if stdout.len() > max_bytes {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    finish_child(child);
                     return Run::default();
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+            Ok(PipeEvent::End) => pipe_open = false,
+            Ok(PipeEvent::Error) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                finish_child(child);
                 return Run::default();
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
-    }
-    let code = child.wait().ok().and_then(|status| status.code());
-    Run {
-        code,
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        timed_out: false,
-        missing: false,
     }
 }
 
 pub(crate) async fn run(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
     let _guard = HELPER_LOCK.lock().await;
+    run_unlocked(file, args, timeout_ms, max_bytes).await
+}
+
+pub(crate) async fn run_machine(
+    file: &Path,
+    args: &[String],
+    timeout_ms: u64,
+    max_bytes: usize,
+) -> Run {
+    run_unlocked(file, args, timeout_ms, max_bytes).await
+}
+
+async fn run_unlocked(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
     let mut command = tokio::process::Command::new(file);
     command
         .args(args)
@@ -200,6 +285,126 @@ mod tests {
         assert!(args.contains(&"BatchMode=yes".to_owned()));
         assert!(args.contains(&"ServerAliveInterval=5".to_owned()));
         assert_eq!(&args[args.len() - 3..], ["--", "nas1-agent", "true"]);
+    }
+
+    fn quoted(path: &Path) -> String {
+        let text = path.to_string_lossy();
+        assert!(!text.contains('\''), "test path contains a single quote");
+        format!("'{text}'")
+    }
+
+    fn read_pid_capped(path: &Path) -> u32 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the helper child did not write its pid within 1 second"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    fn process_exists(pid: u32) -> bool {
+        std::process::Command::new("/bin/kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(windows)]
+    fn process_exists(pid: u32) -> bool {
+        let wanted = format!("\"{pid}\"");
+        std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/FI"])
+            .arg(format!("PID eq {pid}"))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).contains(&wanted))
+            .unwrap_or(false)
+    }
+
+    fn assert_process_gone(pid: u32) {
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while process_exists(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the helper child was still alive 500 ms after the timeout"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn run_sync_timeout_case(close_stdout: bool) {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let pid_file = scratch.path().join("child.pid");
+        #[cfg(unix)]
+        let (program, args) = {
+            let pid_path = quoted(&pid_file);
+            let script = if close_stdout {
+                format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2 1>&-")
+            } else {
+                format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2")
+            };
+            (PathBuf::from("/bin/sh"), vec!["-c".to_owned(), script])
+        };
+        #[cfg(windows)]
+        let (program, args) = {
+            let path = pid_file.to_string_lossy().replace('\'', "''");
+            let script = if close_stdout {
+                format!(
+                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds 2"
+                )
+            } else {
+                format!("[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds 2")
+            };
+            (
+                PathBuf::from("powershell.exe"),
+                vec![
+                    "-NoProfile".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-Command".to_owned(),
+                    script,
+                ],
+            )
+        };
+        let started = std::time::Instant::now();
+        let timeout_ms = if cfg!(windows) { 1_000 } else { 100 };
+        let result = run_sync(&program, &args, timeout_ms, 1024);
+        let elapsed = started.elapsed();
+        assert!(
+            result.timed_out,
+            "run_sync did not time out: {result:?} after {elapsed:?}"
+        );
+        assert!(!result.missing);
+        assert!(result.stdout.is_empty());
+        assert!(
+            elapsed < Duration::from_millis(if cfg!(windows) { 2_500 } else { 1_000 }),
+            "run_sync returned after {elapsed:?} with a {timeout_ms} ms deadline"
+        );
+        let pid = read_pid_capped(&pid_file);
+        assert_process_gone(pid);
+    }
+
+    #[test]
+    fn run_sync_times_out_when_stdout_stays_open_without_writes() {
+        run_sync_timeout_case(false);
+    }
+
+    #[test]
+    fn run_sync_times_out_when_stdout_closes_but_the_child_stays_alive() {
+        run_sync_timeout_case(true);
     }
 
     #[cfg(unix)]
