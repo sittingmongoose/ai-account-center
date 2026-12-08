@@ -3835,7 +3835,7 @@ mod machine_deadline_tests {
         *produce
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(|| Pins::default()));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
         set_probe(&produce, fast_probe());
         produce.hold_side_reads.store(true, Ordering::Release);
         produce.maybe_collect();
