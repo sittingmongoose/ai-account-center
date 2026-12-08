@@ -811,12 +811,11 @@ describe('push ci workflow policy', () => {
     const escapedPidFile = path.join(dir, 'escaped.pid');
     let escapedPid = 0;
     try {
-      const started = Date.now();
       const run = runChecked(
         'bash',
         [
           '-c',
-          'perl -MPOSIX -e \'$| = 1; POSIX::setsid(); open(my $f, ">", $ENV{ESCAPED_PID_FILE}) or die; print $f $$; close $f; print "held\\n"; exec "sleep", "30"\' & echo started',
+          'perl -MPOSIX -e \'$| = 1; POSIX::setsid(); open(my $f, ">", $ENV{ESCAPED_PID_FILE}) or die; print $f $$; close $f; print "held\\n"; exec "sleep", "30"\' & for i in $(seq 500); do [ -s "$ESCAPED_PID_FILE" ] && break; sleep 0.01; done; [ -s "$ESCAPED_PID_FILE" ] || { echo "helper never escaped its group" >&2; exit 1; }; echo started',
         ],
         {
           env: { PATH: process.env.PATH ?? '', ESCAPED_PID_FILE: escapedPidFile },
@@ -834,11 +833,12 @@ describe('push ci workflow policy', () => {
         }
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
+      const escapedAt = Date.now();
       escapedPid = Number(fs.readFileSync(escapedPidFile, 'utf8').trim());
       expect(escapedPid).toBeGreaterThan(0);
 
       const { result, error } = await outcome;
-      const elapsed = Date.now() - started;
+      const elapsed = Date.now() - escapedAt;
       expect(error).toBeUndefined();
       expect(result?.stdout).toContain('started');
       expect(result?.stdout).toContain('held');
