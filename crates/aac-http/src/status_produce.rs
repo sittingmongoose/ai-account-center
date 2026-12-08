@@ -409,6 +409,8 @@ pub(crate) struct Produce {
     #[cfg(test)]
     collect_attempts: AtomicU64,
     #[cfg(test)]
+    collect_queue_ticks: Mutex<Vec<u64>>,
+    #[cfg(test)]
     jobs_clock_hook: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     #[cfg(test)]
     zone_walk_gate: ZoneWalkGate,
@@ -489,6 +491,8 @@ impl Produce {
             collect_test_gate: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             collect_attempts: AtomicU64::new(0),
+            #[cfg(test)]
+            collect_queue_ticks: Mutex::new(Vec::new()),
             #[cfg(test)]
             jobs_clock_hook: Mutex::new(None),
             #[cfg(test)]
@@ -641,6 +645,11 @@ impl Produce {
             let wanted = now.saturating_sub(collected) >= COLLECT_EVERY_MS
                 && !self.collecting.load(Ordering::Acquire);
             if wanted {
+                #[cfg(test)]
+                self.collect_queue_ticks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(self.jobs_ticks.load(Ordering::SeqCst));
                 let owner = Arc::clone(&self);
                 tokio::spawn(async move { owner.collect().await });
             } else {
@@ -3976,11 +3985,33 @@ mod machine_deadline_tests {
             .await
             .expect("the zone-walk wait task ended early")
             .expect("the daily zone walk never reached its test gate");
+        let zone_walk_tick = produce.jobs_ticks.load(Ordering::SeqCst);
         clock.store(start + COLLECT_EVERY_MS, Ordering::SeqCst);
         resume_tx.send(()).unwrap();
         wait_for_message(
-            || produce.collect_attempts.load(Ordering::SeqCst) > 0,
+            || {
+                !produce
+                    .collect_queue_ticks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty()
+            },
             "no collect was queued after the zone walk; the post-walk clock refresh is missing",
+        )
+        .await;
+        let queued_ticks = produce
+            .collect_queue_ticks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        assert_eq!(
+            queued_ticks.first(),
+            Some(&zone_walk_tick),
+            "the collect was queued outside the zone-walk iteration: {queued_ticks:?}"
+        );
+        wait_for_message(
+            || produce.collect_attempts.load(Ordering::SeqCst) > 0,
+            "the queued collect never reached its test gate",
         )
         .await;
         assert_eq!(produce.background_collects.load(Ordering::SeqCst), 0);
