@@ -21,7 +21,11 @@ const ATOMIC_RAW_BYTES: u64 = 64 << 20;
 const STEADY_KIB: usize = 88 << 10;
 const LIMIT_KIB: usize = 335 << 10;
 const CHILD: &str = "AAC_GROK_PACKED_BUDGET_CHILD";
-const CHILD_CPU_CAP_TICKS: u64 = 186 * 100;
+const CLOCK_TICKS_PER_SECOND: u64 = 100;
+const MEASURED_SOLO_CPU_SECONDS: u64 = 124;
+const SHARED_SMT_CORE_FACTOR: u64 = 2;
+const CHILD_CPU_CAP_TICKS: u64 =
+    MEASURED_SOLO_CPU_SECONDS * SHARED_SMT_CORE_FACTOR * CLOCK_TICKS_PER_SECOND;
 const CHILD_IDLE_CAP: Duration = Duration::from_secs(180);
 const CHILD_WALL_CAP: Duration = Duration::from_secs(1800);
 
@@ -293,6 +297,12 @@ fn packed_reply_check() {
 fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
     if let Some(evidence) = std::env::var_os(CHILD) {
         packed_reply_check();
+        if let Some(ticks) = cpu_ticks(std::process::id()) {
+            println!(
+                "packed Grok child CPU: {:.1} seconds",
+                ticks as f64 / (CLOCK_TICKS_PER_SECOND as f64)
+            );
+        }
         fs::write(evidence, b"passed").expect("record completed packed Grok child");
         return;
     }
@@ -353,8 +363,8 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
             assert!(
                 used < CHILD_CPU_CAP_TICKS,
                 "isolated packed Grok ingest used {:.1} CPU seconds over the {} CPU-second cap",
-                used as f64 / 100.0,
-                CHILD_CPU_CAP_TICKS / 100
+                used as f64 / (CLOCK_TICKS_PER_SECOND as f64),
+                CHILD_CPU_CAP_TICKS / CLOCK_TICKS_PER_SECOND
             );
         }
         assert!(
