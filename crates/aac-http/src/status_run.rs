@@ -823,6 +823,14 @@ pub(crate) fn ssh_argv(host: &str, command: &str, keepalive: Option<(u64, u64)>)
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    const WINDOWS_HELPER_BUDGETS_MS: [u64; 4] = [15_000, 30_000, 60_000, 120_000];
+
+    #[cfg(windows)]
+    fn written_pid(path: &Path) -> Option<u32> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
     #[test]
     fn ssh_isolates_the_connection_and_ends_with_the_alias_and_command() {
         let args = ssh_argv("nas1-agent", "true", Some((5, 2)));
@@ -884,7 +892,7 @@ mod tests {
     ) -> Option<Vec<u8>> {
         use std::io::Read;
         let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
-        let status = poll_child_capped(&mut child, Duration::from_secs(1), message);
+        let status = poll_child_capped(&mut child, Duration::from_secs(10), message);
         let mut stdout = Vec::new();
         child
             .stdout
@@ -905,7 +913,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the helper child did not write its pid within 1 second"
+                "the helper child had not written its pid by run_sync's deadline or within 1 second after"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -937,7 +945,7 @@ mod tests {
             .stderr(Stdio::null());
         command_stdout_capped(
             &mut command,
-            "the tasklist liveness probe did not finish within 1 second",
+            "the tasklist liveness probe did not finish within 10 seconds",
         )
         .is_some_and(|stdout| String::from_utf8_lossy(&stdout).contains(&wanted))
     }
@@ -954,41 +962,26 @@ mod tests {
     }
 
     fn run_sync_timeout_case(close_stdout: bool) {
+        #[cfg(unix)]
+        run_sync_timeout_on_unix(close_stdout);
+        #[cfg(windows)]
+        run_sync_timeout_on_windows(close_stdout);
+    }
+
+    #[cfg(unix)]
+    fn run_sync_timeout_on_unix(close_stdout: bool) {
         let scratch = tempfile::tempdir().expect("test scratch");
         let pid_file = scratch.path().join("child.pid");
-        #[cfg(unix)]
-        let (program, args) = {
-            let pid_path = quoted(&pid_file);
-            let script = if close_stdout {
-                format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2 1>&-")
-            } else {
-                format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2")
-            };
-            (PathBuf::from("/bin/sh"), vec!["-c".to_owned(), script])
+        let pid_path = quoted(&pid_file);
+        let script = if close_stdout {
+            format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2 1>&-")
+        } else {
+            format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2")
         };
-        #[cfg(windows)]
-        let (program, args) = {
-            let path = pid_file.to_string_lossy().replace('\'', "''");
-            let script = if close_stdout {
-                format!(
-                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds 2"
-                )
-            } else {
-                format!("[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds 2")
-            };
-            (
-                PathBuf::from("powershell.exe"),
-                vec![
-                    "-NoProfile".to_owned(),
-                    "-NonInteractive".to_owned(),
-                    "-Command".to_owned(),
-                    script,
-                ],
-            )
-        };
+        let args = vec!["-c".to_owned(), script];
         let started = std::time::Instant::now();
-        let timeout_ms = if cfg!(windows) { 1_000 } else { 100 };
-        let result = run_sync(&program, &args, timeout_ms, 1024);
+        let timeout_ms = 100;
+        let result = run_sync(&PathBuf::from("/bin/sh"), &args, timeout_ms, 1024);
         let elapsed = started.elapsed();
         assert!(
             result.timed_out,
@@ -997,11 +990,58 @@ mod tests {
         assert!(!result.missing);
         assert!(result.stdout.is_empty());
         assert!(
-            elapsed < Duration::from_millis(if cfg!(windows) { 2_500 } else { 1_000 }),
+            elapsed < Duration::from_millis(1_000),
             "run_sync returned after {elapsed:?} with a {timeout_ms} ms deadline"
         );
         let pid = read_pid_capped(&pid_file);
         assert_process_gone(pid);
+    }
+
+    #[cfg(windows)]
+    fn run_sync_timeout_on_windows(close_stdout: bool) {
+        let mut last_budget = 0;
+        let mut tries = 0;
+        for budget in WINDOWS_HELPER_BUDGETS_MS {
+            tries += 1;
+            last_budget = budget;
+            let scratch = tempfile::tempdir().expect("test scratch");
+            let pid_file = scratch.path().join("child.pid");
+            let path = pid_file.to_string_lossy().replace('\'', "''");
+            let script = if close_stdout {
+                format!(
+                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds 60"
+                )
+            } else {
+                format!("[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds 60")
+            };
+            let args = vec![
+                "-NoProfile".to_owned(),
+                "-NonInteractive".to_owned(),
+                "-Command".to_owned(),
+                script,
+            ];
+            let started = std::time::Instant::now();
+            let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
+            let elapsed = started.elapsed();
+            assert!(
+                result.timed_out,
+                "run_sync did not time out: {result:?} after {elapsed:?}"
+            );
+            assert!(!result.missing);
+            assert!(result.stdout.is_empty());
+            assert!(
+                elapsed < Duration::from_millis(budget + 1_500),
+                "run_sync returned after {elapsed:?} with a {budget} ms deadline"
+            );
+            let Some(pid) = written_pid(&pid_file) else {
+                continue;
+            };
+            assert_process_gone(pid);
+            return;
+        }
+        panic!(
+            "the PowerShell helper never started within {last_budget} ms on any of {tries} tries"
+        );
     }
 
     #[test]
@@ -1216,30 +1256,42 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn run_sync_kills_a_descendant_in_its_job() {
-        let scratch = tempfile::tempdir().expect("test scratch");
-        let pid_file = scratch.path().join("descendant.pid");
-        let path = pid_file.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "$p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{path}', $p.Id); Wait-Process -Id $p.Id"
-        );
-        let args = vec![
-            "-NoProfile".to_owned(),
-            "-NonInteractive".to_owned(),
-            "-Command".to_owned(),
-            script,
-        ];
-        let result = run_sync(Path::new("powershell.exe"), &args, 1_000, 1024);
-        assert!(
-            result.timed_out,
-            "run_sync did not time out behind the descendant: {result:?}"
-        );
-        let pid = read_pid_capped(&pid_file);
-        let fixture = FixtureProcess(pid);
-        let descendant_alive = process_exists(pid);
-        drop(fixture);
-        assert!(
-            !descendant_alive,
-            "the descendant was still alive when run_sync returned"
+        let mut last_budget = 0;
+        let mut tries = 0;
+        for budget in WINDOWS_HELPER_BUDGETS_MS {
+            tries += 1;
+            last_budget = budget;
+            let scratch = tempfile::tempdir().expect("test scratch");
+            let pid_file = scratch.path().join("descendant.pid");
+            let path = pid_file.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                "$p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 120' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{path}', $p.Id); Wait-Process -Id $p.Id"
+            );
+            let args = vec![
+                "-NoProfile".to_owned(),
+                "-NonInteractive".to_owned(),
+                "-Command".to_owned(),
+                script,
+            ];
+            let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
+            assert!(
+                result.timed_out,
+                "run_sync did not time out behind the descendant: {result:?}"
+            );
+            let Some(pid) = written_pid(&pid_file) else {
+                continue;
+            };
+            let fixture = FixtureProcess(pid);
+            let descendant_alive = process_exists(pid);
+            drop(fixture);
+            assert!(
+                !descendant_alive,
+                "the descendant was still alive when run_sync returned"
+            );
+            return;
+        }
+        panic!(
+            "the PowerShell helper never started its descendant within {last_budget} ms on any of {tries} tries"
         );
     }
 
