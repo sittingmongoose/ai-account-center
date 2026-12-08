@@ -460,7 +460,7 @@ fn served_status_more_with_a_cached_row(hidden: bool) -> Result<String, String> 
 }
 
 #[test]
-fn only_a_shown_rows_cached_reading_turns_the_served_header_cached() -> Result<(), String> {
+fn the_served_header_counts_only_the_cached_rows_home_shows() -> Result<(), String> {
     assert_eq!(served_status_more_with_a_cached_row(true)?, "live");
     assert_eq!(
         served_status_more_with_a_cached_row(false)?,

@@ -1177,15 +1177,25 @@ fn shown_on_home(settings: Option<&Value>, account: &Value) -> bool {
             .any(|hidden| strict_eq(Some(hidden), provider))
 }
 
-fn any_shown_row_cached(data: &Value, accounts: &[Value]) -> bool {
+/// Which account rows decide whether the header calls the reading live or cached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderRows {
+    /// The rows Home and Analytics show: no hidden account and no account of a hidden provider.
+    Shown,
+    /// Every row, for the Accounts page, which lists hidden accounts too.
+    Every,
+}
+
+fn any_row_cached(rows: HeaderRows, data: &Value, accounts: &[Value]) -> bool {
     let settings = data.get("settings");
-    accounts
-        .iter()
-        .any(|a| shown_on_home(settings, a) && is_str(get(Some(a), "status"), "cached"))
+    accounts.iter().any(|a| {
+        (rows == HeaderRows::Every || shown_on_home(settings, a))
+            && is_str(get(Some(a), "status"), "cached")
+    })
 }
 
 fn chrome(cx: &Ctx, data: &Value, every: &[Value], ctx: &HomeContext) -> R<ChromeView> {
-    let cached = any_shown_row_cached(data, every);
+    let cached = any_row_cached(HeaderRows::Shown, data, every);
     let updated = match &cx.updated_at {
         Some(at) => parse_date(at)?,
         None => valid_date(data.get("updatedAt"))?,
@@ -1230,6 +1240,18 @@ pub fn chrome_view(
     data: &Value,
     refreshing: bool,
 ) -> ChromeView {
+    chrome_view_of(HeaderRows::Shown, now, username, host, data, refreshing)
+}
+
+/// [`chrome_view`] with the rows that decide "live" or "cached readings" chosen by the page the line sits over.
+pub fn chrome_view_of(
+    rows: HeaderRows,
+    now: i64,
+    username: &str,
+    host: &str,
+    data: &Value,
+    refreshing: bool,
+) -> ChromeView {
     let accounts = data.get("accounts").and_then(Value::as_array);
     let base = ChromeView {
         username: username.into(),
@@ -1260,7 +1282,7 @@ pub fn chrome_view(
     } else {
         format!("{} ago", duration(delta))
     };
-    let cached = accounts.is_some_and(|accounts| any_shown_row_cached(data, accounts));
+    let cached = accounts.is_some_and(|accounts| any_row_cached(rows, data, accounts));
     let more = if cached { "cached readings" } else { "live" };
     ChromeView {
         status_lead: "Updated".into(),
@@ -1333,7 +1355,7 @@ mod page_words_tests {
     }
 
     #[test]
-    fn only_a_shown_rows_cached_reading_turns_the_header_cached() {
+    fn the_header_counts_the_cached_rows_its_page_shows() {
         let at = 1_767_225_600_000;
         let updated = "2026-01-01T00:00:00.000Z";
         let shown = serde_json::json!({ "id": "codex:a", "provider": "codex", "status": "ok" });
@@ -1357,6 +1379,11 @@ mod page_words_tests {
             assert_eq!(
                 chrome_view(at, "", "", &data, false).status_more,
                 "live",
+                "{data}"
+            );
+            assert_eq!(
+                chrome_view_of(HeaderRows::Every, at, "", "", &data, false).status_more,
+                "cached readings",
                 "{data}"
             );
         }

@@ -880,8 +880,17 @@ impl Dashboard {
         if state.stopped || (state.data.is_null() && !refreshing) {
             return;
         }
+        let at = now() as i64;
         let mut chrome = aac_views::home::chrome_view(
-            now() as i64,
+            at,
+            &self.0.username,
+            &self.0.host,
+            &state.data,
+            refreshing,
+        );
+        let every_row = aac_views::home::chrome_view_of(
+            aac_views::home::HeaderRows::Every,
+            at,
             &self.0.username,
             &self.0.host,
             &state.data,
@@ -892,7 +901,8 @@ impl Dashboard {
         }
         drop(state);
         self.push("chrome", json!({
-            "statusLead": chrome.status_lead, "statusStrong": chrome.status_strong, "statusMore": chrome.status_more
+            "statusLead": chrome.status_lead, "statusStrong": chrome.status_strong, "statusMore": chrome.status_more,
+            "statusMoreEveryRow": every_row.status_more
         }).to_string());
     }
 

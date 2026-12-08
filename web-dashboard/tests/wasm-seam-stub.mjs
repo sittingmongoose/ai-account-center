@@ -40,7 +40,10 @@ export function installWasmSeam(extra = {}) {
           statusMore: '', statusTip: 'Asking every provider for fresh readings', refreshing: true,
           username: ctx.username ?? '', host: ctx.host ?? '' });
       }
-      const cached = (accounts ?? []).some((a) => a?.status === 'cached');
+      const settings = data?.settings ?? {};
+      const listed = (list, value) => Array.isArray(list) && list.includes(value);
+      const shown = (a) => a?.hidden !== true && !listed(settings.hiddenAccountIds, a?.id) && !listed(settings.hiddenProviders, a?.provider);
+      const cached = (accounts ?? []).some((a) => shown(a) && a?.status === 'cached');
       const updated = typeof data?.updatedAt === 'string' && Number.isFinite(Date.parse(data.updatedAt)) ? Date.parse(data.updatedAt) : null;
       const base = { refreshing: false, username: ctx.username ?? '', host: ctx.host ?? '' };
       if (updated === null) return JSON.stringify({ statusLead: 'Account data unavailable', statusStrong: '', statusMore: '', statusTip: '', ...base });
