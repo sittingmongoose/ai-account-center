@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
 
 #[derive(Clone)]
 pub(crate) struct RunCancel {
@@ -22,6 +26,10 @@ impl RunCancel {
     ) -> Self {
         Self { token, deadline }
     }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -30,6 +38,14 @@ pub(crate) struct Run {
     pub stdout: String,
     pub timed_out: bool,
     pub missing: bool,
+}
+
+pub(crate) fn deadline_budget(timeout_ms: u64) -> (Duration, Duration) {
+    let reserve = (timeout_ms / 5).clamp(1, 250).min(timeout_ms);
+    (
+        Duration::from_millis(timeout_ms.saturating_sub(reserve)),
+        Duration::from_millis(reserve),
+    )
 }
 
 pub(crate) fn child_env() -> Vec<(String, String)> {
@@ -66,30 +82,166 @@ pub(crate) fn child_env() -> Vec<(String, String)> {
     env
 }
 
-static HELPER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod unix_process_group {
+    use std::os::unix::io::AsRawFd;
+    use std::time::Duration;
 
-fn reap_child(child: &mut std::process::Child, grace: Duration) -> bool {
-    let until = std::time::Instant::now() + grace;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) if std::time::Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(2));
+    pub(super) fn make_pipe_nonblocking(pipe: &std::process::ChildStdout) -> bool {
+        let fd = pipe.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0
+    }
+
+    pub(super) fn kill_process_group(pid: u32) -> bool {
+        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) == 0 }
+    }
+
+    pub(super) fn process_group_exists(pid: u32) -> bool {
+        if unsafe { libc::kill(-(pid as i32), 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    pub(super) fn wait_group_empty_until(pid: u32, deadline: std::time::Instant) -> bool {
+        while process_group_exists(pid) {
+            if std::time::Instant::now() >= deadline {
+                return false;
             }
-            Ok(None) => return false,
-            Err(_) => return true,
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    pub(super) fn wait_group_empty_for(pid: u32, duration: Duration) -> bool {
+        wait_group_empty_until(pid, std::time::Instant::now() + duration)
+    }
+
+    pub(super) async fn wait_group_empty_until_async(
+        pid: u32,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        while process_group_exists(pid) {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        true
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows_job {
+    use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    };
+
+    pub(super) struct ProcessJob {
+        handle: usize,
+    }
+
+    impl ProcessJob {
+        pub(super) fn create() -> Option<Self> {
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return None;
+            }
+            let job = Self {
+                handle: handle as usize,
+            };
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job.handle(),
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            Some(job)
+        }
+
+        fn handle(&self) -> HANDLE {
+            self.handle as HANDLE
+        }
+
+        pub(super) fn assign(&self, process: usize) -> bool {
+            unsafe { AssignProcessToJobObject(self.handle(), process as HANDLE) != 0 }
+        }
+
+        pub(super) fn terminate(&self) {
+            let _ = unsafe { TerminateJobObject(self.handle(), 1) };
+        }
+
+        fn active_processes(&self) -> Option<u32> {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            let mut used = 0_u32;
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.handle(),
+                    JobObjectBasicAccountingInformation,
+                    &mut info as *mut _ as *mut core::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    &mut used,
+                )
+            };
+            (ok != 0).then_some(info.ActiveProcesses)
+        }
+
+        pub(super) fn wait_empty_until(&self, deadline: std::time::Instant) -> bool {
+            loop {
+                match self.active_processes() {
+                    Some(0) | None => return true,
+                    Some(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Some(_) => return false,
+                }
+            }
+        }
+
+        pub(super) fn wait_empty_for(&self, duration: Duration) -> bool {
+            self.wait_empty_until(std::time::Instant::now() + duration)
+        }
+
+        pub(super) async fn wait_empty_until_async(&self, deadline: tokio::time::Instant) -> bool {
+            loop {
+                match self.active_processes() {
+                    Some(0) | None => return true,
+                    Some(_) if tokio::time::Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    Some(_) => return false,
+                }
+            }
+        }
+    }
+
+    impl Drop for ProcessJob {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.handle()) };
         }
     }
 }
 
-fn finish_child(mut child: std::process::Child) {
-    let _ = child.kill();
-    if !reap_child(&mut child, Duration::from_millis(250)) {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
-}
+#[cfg(windows)]
+use windows_job::ProcessJob;
+
+static HELPER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 enum PipeEvent {
     Bytes(Vec<u8>),
@@ -97,7 +249,203 @@ enum PipeEvent {
     Error,
 }
 
+struct PipeReader {
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PipeReader {
+    fn start(
+        pipe: std::process::ChildStdout,
+    ) -> Option<(std::sync::mpsc::Receiver<PipeEvent>, Self)> {
+        #[cfg(unix)]
+        if !unix_process_group::make_pipe_nonblocking(&pipe) {
+            return None;
+        }
+        let (events, rx) = std::sync::mpsc::sync_channel(2);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let thread = std::thread::spawn(move || read_pipe(pipe, events, thread_cancel));
+        Some((
+            rx,
+            Self {
+                cancel,
+                thread: Some(thread),
+            },
+        ))
+    }
+}
+
+impl Drop for PipeReader {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn send_pipe_event(
+    events: &std::sync::mpsc::SyncSender<PipeEvent>,
+    event: PipeEvent,
+    cancel: &AtomicBool,
+) -> bool {
+    let mut event = Some(event);
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(value) = event.take() else {
+            return false;
+        };
+        match events.try_send(value) {
+            Ok(()) => return true,
+            Err(std::sync::mpsc::TrySendError::Full(value)) => {
+                event = Some(value);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
+        }
+    }
+}
+
+fn read_pipe(
+    mut pipe: std::process::ChildStdout,
+    events: std::sync::mpsc::SyncSender<PipeEvent>,
+    cancel: Arc<AtomicBool>,
+) {
+    use std::io::Read;
+    let mut buffer = [0_u8; 8192];
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        match pipe.read(&mut buffer) {
+            Ok(0) => {
+                let _ = send_pipe_event(&events, PipeEvent::End, &cancel);
+                return;
+            }
+            Ok(count) => {
+                if !send_pipe_event(&events, PipeEvent::Bytes(buffer[..count].to_vec()), &cancel) {
+                    return;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => {
+                let _ = send_pipe_event(&events, PipeEvent::Error, &cancel);
+                return;
+            }
+        }
+    }
+}
+
+struct SyncTreeChild {
+    child: std::process::Child,
+    pid: u32,
+    #[cfg(windows)]
+    job: Option<ProcessJob>,
+    cleaned: bool,
+}
+
+#[cfg(unix)]
+fn sync_tree_child(child: std::process::Child) -> Option<SyncTreeChild> {
+    Some(SyncTreeChild {
+        pid: child.id(),
+        child,
+        cleaned: false,
+    })
+}
+
+#[cfg(windows)]
+fn sync_tree_child(mut child: std::process::Child) -> Option<SyncTreeChild> {
+    use std::os::windows::io::AsRawHandle;
+    let process = child.as_raw_handle() as usize;
+    let job = ProcessJob::create().filter(|job| job.assign(process));
+    if job.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    Some(SyncTreeChild {
+        pid: child.id(),
+        child,
+        job,
+        cleaned: false,
+    })
+}
+
+impl SyncTreeChild {
+    fn start_kill(&mut self) {
+        #[cfg(unix)]
+        if !unix_process_group::kill_process_group(self.pid) {
+            let _ = self.child.kill();
+        }
+        #[cfg(windows)]
+        {
+            if let Some(job) = &self.job {
+                job.terminate();
+            } else {
+                let _ = self.child.kill();
+            }
+        }
+    }
+
+    fn reap_until(&mut self, deadline: std::time::Instant) -> bool {
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => return true,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(None) => return false,
+            }
+        }
+    }
+
+    fn cleanup(&mut self, deadline: std::time::Instant) -> bool {
+        if self.cleaned {
+            return true;
+        }
+        self.start_kill();
+        let reaped = self.reap_until(deadline);
+        #[cfg(unix)]
+        let empty = unix_process_group::wait_group_empty_until(self.pid, deadline);
+        #[cfg(windows)]
+        let empty = self
+            .job
+            .as_ref()
+            .map(|job| job.wait_empty_until(deadline))
+            .unwrap_or(true);
+        self.cleaned = reaped && empty;
+        self.cleaned
+    }
+}
+
+impl Drop for SyncTreeChild {
+    fn drop(&mut self) {
+        if self.cleaned {
+            return;
+        }
+        self.start_kill();
+        let deadline = std::time::Instant::now() + Duration::from_millis(50);
+        let _ = self.reap_until(deadline);
+        #[cfg(unix)]
+        let _ = unix_process_group::wait_group_empty_for(self.pid, Duration::from_millis(20));
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            let _ = job.wait_empty_for(Duration::from_millis(20));
+        }
+    }
+}
+
 pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
+    let started = std::time::Instant::now();
+    let (active_budget, _cleanup_budget) = deadline_budget(timeout_ms);
+    let active_deadline = started + active_budget;
+    let hard_deadline = started + Duration::from_millis(timeout_ms);
     let mut command = std::process::Command::new(file);
     command
         .args(args)
@@ -106,7 +454,12 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = match command.spawn() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Run {
@@ -116,73 +469,46 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
         }
         Err(_) => return Run::default(),
     };
-    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
-    let Some(child_stdout) = child.stdout.take() else {
-        finish_child(child);
+    let Some(mut tree) = sync_tree_child(child) else {
         return Run::default();
     };
-    let (events, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut reader = std::io::BufReader::new(child_stdout);
-        let mut buffer = [0_u8; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => {
-                    let _ = events.send(PipeEvent::End);
-                    return;
-                }
-                Ok(count) => {
-                    if events
-                        .send(PipeEvent::Bytes(buffer[..count].to_vec()))
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    let _ = events.send(PipeEvent::Error);
-                    return;
-                }
-            }
-        }
-    });
+    let Some(child_stdout) = tree.child.stdout.take() else {
+        tree.cleanup(hard_deadline);
+        return Run::default();
+    };
+    let Some((rx, reader)) = PipeReader::start(child_stdout) else {
+        tree.cleanup(hard_deadline);
+        return Run::default();
+    };
     let mut stdout = Vec::new();
     let mut pipe_open = true;
     let mut exited = false;
     let mut code = None;
-    loop {
+    let mut timed_out = false;
+    let mut failed = false;
+    'run: loop {
         if !exited {
-            match child.try_wait() {
+            match tree.child.try_wait() {
                 Ok(Some(status)) => {
                     exited = true;
                     code = status.code();
                 }
                 Ok(None) => {}
                 Err(_) => {
-                    finish_child(child);
-                    return Run::default();
+                    failed = true;
+                    break 'run;
                 }
             }
         }
         if exited && !pipe_open {
-            return Run {
-                code,
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                timed_out: false,
-                missing: false,
-            };
+            break 'run;
         }
         let now = std::time::Instant::now();
-        if now >= deadline {
-            finish_child(child);
-            return Run {
-                timed_out: true,
-                ..Run::default()
-            };
+        if now >= active_deadline {
+            timed_out = true;
+            break 'run;
         }
-        let wait = (deadline - now).min(Duration::from_millis(5));
+        let wait = (active_deadline - now).min(Duration::from_millis(5));
         if !pipe_open {
             std::thread::sleep(wait);
             continue;
@@ -191,32 +517,40 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
             Ok(PipeEvent::Bytes(bytes)) => {
                 stdout.extend_from_slice(&bytes);
                 if stdout.len() > max_bytes {
-                    finish_child(child);
-                    return Run::default();
+                    failed = true;
+                    break 'run;
                 }
             }
             Ok(PipeEvent::End) => pipe_open = false,
             Ok(PipeEvent::Error) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                finish_child(child);
-                return Run::default();
+                failed = true;
+                break 'run;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
+    }
+    let cleanup_ok = tree.cleanup(hard_deadline);
+    drop(reader);
+    if timed_out {
+        return Run {
+            timed_out: true,
+            ..Run::default()
+        };
+    }
+    if failed || !cleanup_ok || !exited || pipe_open {
+        return Run::default();
+    }
+    Run {
+        code,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        timed_out: false,
+        missing: false,
     }
 }
 
 pub(crate) async fn run(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
     let _guard = HELPER_LOCK.lock().await;
-    run_unlocked(file, args, timeout_ms, max_bytes).await
-}
-
-pub(crate) async fn run_machine(
-    file: &Path,
-    args: &[String],
-    timeout_ms: u64,
-    max_bytes: usize,
-) -> Run {
-    run_unlocked(file, args, timeout_ms, max_bytes).await
+    run_unlocked(file, args, timeout_ms, max_bytes, RunCancel::disabled()).await
 }
 
 pub(crate) async fn run_machine_cancellable(
@@ -226,11 +560,125 @@ pub(crate) async fn run_machine_cancellable(
     max_bytes: usize,
     cancel: RunCancel,
 ) -> Run {
-    let _ = cancel;
-    run_unlocked(file, args, timeout_ms, max_bytes).await
+    run_unlocked(file, args, timeout_ms, max_bytes, cancel).await
 }
 
-async fn run_unlocked(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
+struct AsyncTreeChild {
+    child: tokio::process::Child,
+    pid: u32,
+    #[cfg(windows)]
+    job: Option<ProcessJob>,
+    cleaned: bool,
+}
+
+#[cfg(unix)]
+fn async_tree_child(
+    child: tokio::process::Child,
+) -> Result<AsyncTreeChild, Box<tokio::process::Child>> {
+    let Some(pid) = child.id() else {
+        return Err(Box::new(child));
+    };
+    Ok(AsyncTreeChild {
+        child,
+        pid,
+        cleaned: false,
+    })
+}
+
+#[cfg(windows)]
+fn async_tree_child(
+    child: tokio::process::Child,
+) -> Result<AsyncTreeChild, Box<tokio::process::Child>> {
+    let Some(pid) = child.id() else {
+        return Err(Box::new(child));
+    };
+    let Some(process) = child.raw_handle().map(|handle| handle as usize) else {
+        return Err(Box::new(child));
+    };
+    let job = ProcessJob::create().filter(|job| job.assign(process));
+    if job.is_none() {
+        return Err(Box::new(child));
+    }
+    Ok(AsyncTreeChild {
+        child,
+        pid,
+        job,
+        cleaned: false,
+    })
+}
+
+impl AsyncTreeChild {
+    fn start_kill(&mut self) {
+        #[cfg(unix)]
+        if !unix_process_group::kill_process_group(self.pid) {
+            let _ = self.child.start_kill();
+        }
+        #[cfg(windows)]
+        {
+            if let Some(job) = &self.job {
+                job.terminate();
+            } else {
+                let _ = self.child.start_kill();
+            }
+        }
+    }
+
+    async fn cleanup(&mut self, deadline: tokio::time::Instant) -> bool {
+        if self.cleaned {
+            return true;
+        }
+        self.start_kill();
+        let reaped = match tokio::time::timeout_at(deadline, self.child.wait()).await {
+            Ok(Ok(_)) | Ok(Err(_)) => true,
+            Err(_) => false,
+        };
+        #[cfg(unix)]
+        let empty = unix_process_group::wait_group_empty_until_async(self.pid, deadline).await;
+        #[cfg(windows)]
+        let empty = match &self.job {
+            Some(job) => job.wait_empty_until_async(deadline).await,
+            None => true,
+        };
+        self.cleaned = reaped && empty;
+        self.cleaned
+    }
+}
+
+impl Drop for AsyncTreeChild {
+    fn drop(&mut self) {
+        if self.cleaned {
+            return;
+        }
+        self.start_kill();
+        let deadline = std::time::Instant::now() + Duration::from_millis(50);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(None) => break,
+            }
+        }
+        #[cfg(unix)]
+        let _ = unix_process_group::wait_group_empty_for(self.pid, Duration::from_millis(20));
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            let _ = job.wait_empty_for(Duration::from_millis(20));
+        }
+    }
+}
+
+async fn run_unlocked(
+    file: &Path,
+    args: &[String],
+    timeout_ms: u64,
+    max_bytes: usize,
+    cancel: RunCancel,
+) -> Run {
+    let started = tokio::time::Instant::now();
+    let (active_budget, cleanup_budget) = deadline_budget(timeout_ms);
+    let active_deadline = started + active_budget;
     let mut command = tokio::process::Command::new(file);
     command
         .args(args)
@@ -240,6 +688,8 @@ async fn run_unlocked(file: &Path, args: &[String], timeout_ms: u64, max_bytes: 
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -255,23 +705,80 @@ async fn run_unlocked(file: &Path, args: &[String], timeout_ms: u64, max_bytes: 
             };
         }
     };
-    match tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait_with_output()).await {
-        Ok(Ok(output)) => {
-            if output.stdout.len() > max_bytes {
-                return Run::default();
+    let mut tree = match async_tree_child(child) {
+        Ok(tree) => tree,
+        Err(mut child) => {
+            let _ = child.kill().await;
+            return Run::default();
+        }
+    };
+    let Some(mut child_stdout) = tree.child.stdout.take() else {
+        let deadline = tokio::time::Instant::now() + cleanup_budget;
+        tree.cleanup(deadline).await;
+        return Run::default();
+    };
+    let mut stdout = Vec::new();
+    let mut pipe_open = true;
+    let mut exited = false;
+    let mut code = None;
+    let mut timed_out = false;
+    let mut failed = false;
+    let mut buffer = [0_u8; 8192];
+    'run: loop {
+        if exited && !pipe_open {
+            break 'run;
+        }
+        tokio::select! {
+            _ = cancel.token.cancelled() => {
+                timed_out = true;
+                break 'run;
             }
-            Run {
-                code: output.status.code(),
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                timed_out: false,
-                missing: false,
+            _ = tokio::time::sleep_until(active_deadline) => {
+                timed_out = true;
+                break 'run;
+            }
+            waited = tree.child.wait(), if !exited => {
+                exited = true;
+                match waited {
+                    Ok(status) => code = status.code(),
+                    Err(_) => {
+                        failed = true;
+                        break 'run;
+                    }
+                }
+            }
+            read = child_stdout.read(&mut buffer), if pipe_open => {
+                match read {
+                    Ok(0) => pipe_open = false,
+                    Ok(count) => stdout.extend_from_slice(&buffer[..count]),
+                    Err(_) => {
+                        failed = true;
+                        break 'run;
+                    }
+                }
             }
         }
-        Ok(Err(_)) => Run::default(),
-        Err(_) => Run {
+    }
+    let now = tokio::time::Instant::now();
+    let mut cleanup_deadline = now + cleanup_budget;
+    if let Some(deadline) = cancel.deadline {
+        cleanup_deadline = cleanup_deadline.min(deadline);
+    }
+    let cleanup_ok = tree.cleanup(cleanup_deadline).await;
+    if timed_out {
+        return Run {
             timed_out: true,
             ..Run::default()
-        },
+        };
+    }
+    if failed || !cleanup_ok || !exited || pipe_open || stdout.len() > max_bytes {
+        return Run::default();
+    }
+    Run {
+        code,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        timed_out: false,
+        missing: false,
     }
 }
 

@@ -8,7 +8,9 @@ use crate::status_compose::{OwnedReportsView, RegistrySource};
 use crate::status_fed::StatusCompose;
 #[cfg(test)]
 use crate::status_owned::Scan;
-use crate::status_run::{RunCancel, run, run_machine, run_machine_cancellable, run_sync, ssh_argv};
+use crate::status_run::{
+    RunCancel, deadline_budget, run, run_machine_cancellable, run_sync, ssh_argv,
+};
 use crate::status_tools;
 use aac_num::intl::Zone;
 use aac_status::answers_engine::closing_card_versions;
@@ -81,6 +83,25 @@ const FACTS: &str = "status-facts";
 const OWNED_PINS: &str = "owned-pins";
 
 type MachineRead = (String, Option<HostOs>, Option<String>, bool);
+
+static LOCAL_SAMPLE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct LocalSamplePermit;
+
+impl LocalSamplePermit {
+    fn take() -> Option<Self> {
+        LOCAL_SAMPLE_RUNNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for LocalSamplePermit {
+    fn drop(&mut self) {
+        LOCAL_SAMPLE_RUNNING.store(false, Ordering::Release);
+    }
+}
 
 #[cfg(test)]
 type MachineProbeOverride = Arc<
@@ -841,12 +862,21 @@ impl Produce {
             return probe(_machine, host, alias, is_local, cancel).await;
         }
         if is_local {
-            return tokio::task::spawn_blocking(local_sample)
-                .await
-                .unwrap_or_else(|_| Err("The machine did not answer.".to_owned()));
+            if cancel.is_cancelled() {
+                return Err("The machine did not answer in time.".to_owned());
+            }
+            let Some(permit) = LocalSamplePermit::take() else {
+                return Err("The machine did not answer in time.".to_owned());
+            };
+            return tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                local_sample()
+            })
+            .await
+            .unwrap_or_else(|_| Err("The machine did not answer.".to_owned()));
         }
         match (host, alias) {
-            (Some(host), Some(alias)) => read_remote(host, &alias).await,
+            (Some(host), Some(alias)) => read_remote(host, &alias, cancel).await,
             _ => Err("No ssh host is configured for this machine.".to_owned()),
         }
     }
@@ -861,16 +891,18 @@ impl Produce {
         let mut queued = reads.into_iter();
         let mut pending = FuturesUnordered::new();
         let mut finished = Vec::new();
-        let deadline = tokio::time::sleep(Duration::from_millis(deadline_ms));
-        tokio::pin!(deadline);
+        let started = tokio::time::Instant::now();
+        let (active_budget, _cleanup_budget) = deadline_budget(deadline_ms);
+        let active_deadline = started + active_budget;
+        let hard_deadline = started + Duration::from_millis(deadline_ms);
         let limit = concurrency.max(1);
-        let cancel = RunCancel::disabled();
-        loop {
+        let cancel_token = aac_transport::CancellationToken::new();
+        'collect: loop {
             while pending.len() < limit {
                 let Some((machine, host, alias, is_local)) = queued.next() else {
                     break;
                 };
-                let probe_cancel = cancel.clone();
+                let probe_cancel = RunCancel::new(cancel_token.clone(), Some(hard_deadline));
                 pending.push(async move {
                     let sample = self
                         .probe_machine(machine.clone(), host, alias, is_local, probe_cancel)
@@ -879,19 +911,25 @@ impl Produce {
                 });
             }
             if pending.is_empty() {
-                break;
+                break 'collect;
             }
             tokio::select! {
-                _ = &mut deadline => {
-                    break;
+                _ = tokio::time::sleep_until(active_deadline) => {
+                    cancel_token.cancel();
+                    break 'collect;
                 }
                 result = pending.next() => {
                     match result {
                         Some(row) => finished.push(row),
-                        None => break,
+                        None => break 'collect,
                     }
                 }
             }
+        }
+        if !pending.is_empty() {
+            cancel_token.cancel();
+            let drain = async { while pending.next().await.is_some() {} };
+            let _ = tokio::time::timeout_at(hard_deadline, drain).await;
         }
         drop(pending);
         finished
@@ -2134,9 +2172,9 @@ fn command_failure(tool: &str, result: &crate::status_run::Run) -> String {
     format!("{tool} failed.")
 }
 
-async fn read_remote(host: HostOs, alias: &str) -> Result<Sample, String> {
+async fn read_remote(host: HostOs, alias: &str, cancel: RunCancel) -> Result<Sample, String> {
     let args = ssh_argv(alias, &machines_produce::probe_command(host), Some((5, 2)));
-    let result = run_machine(Path::new("ssh"), &args, 20_000, 64 * 1024).await;
+    let result = run_machine_cancellable(Path::new("ssh"), &args, 20_000, 64 * 1024, cancel).await;
     if result.code != Some(0) {
         return Err(command_failure("ssh", &result));
     }
