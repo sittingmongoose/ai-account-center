@@ -349,9 +349,11 @@ fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
                 last_cpu = ticks;
                 last_progress = Instant::now();
             }
+            let used = ticks.saturating_sub(first_cpu);
             assert!(
-                ticks.saturating_sub(first_cpu) < CHILD_CPU_CAP_TICKS,
-                "isolated packed Grok ingest used over {} CPU seconds",
+                used < CHILD_CPU_CAP_TICKS,
+                "isolated packed Grok ingest used {:.1} CPU seconds over the {} CPU-second cap",
+                used as f64 / 100.0,
                 CHILD_CPU_CAP_TICKS / 100
             );
         }
