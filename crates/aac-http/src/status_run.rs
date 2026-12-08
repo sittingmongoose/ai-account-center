@@ -515,11 +515,11 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
         }
         match rx.recv_timeout(wait) {
             Ok(PipeEvent::Bytes(bytes)) => {
-                stdout.extend_from_slice(&bytes);
-                if stdout.len() > max_bytes {
+                if stdout.len() + bytes.len() > max_bytes {
                     failed = true;
                     break 'run;
                 }
+                stdout.extend_from_slice(&bytes);
             }
             Ok(PipeEvent::End) => pipe_open = false,
             Ok(PipeEvent::Error) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -750,6 +750,10 @@ async fn run_unlocked(
             read = child_stdout.read(&mut buffer), if pipe_open => {
                 match read {
                     Ok(0) => pipe_open = false,
+                    Ok(count) if stdout.len() + count > max_bytes => {
+                        failed = true;
+                        break 'run;
+                    }
                     Ok(count) => stdout.extend_from_slice(&buffer[..count]),
                     Err(_) => {
                         failed = true;
@@ -833,6 +837,63 @@ mod tests {
         format!("'{text}'")
     }
 
+    fn poll_child_for(
+        child: &mut std::process::Child,
+        timeout: Duration,
+    ) -> Option<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) => {}
+                Err(error) => panic!("the test child could not be waited: {error}"),
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn poll_child_capped(
+        child: &mut std::process::Child,
+        timeout: Duration,
+        message: &str,
+    ) -> std::process::ExitStatus {
+        if let Some(status) = poll_child_for(child, timeout) {
+            return status;
+        }
+        let _ = child.kill();
+        if poll_child_for(child, Duration::from_millis(500)).is_none() {
+            panic!("a killed test child did not exit within 500 ms");
+        }
+        panic!("{message}");
+    }
+
+    fn command_status_capped(command: &mut std::process::Command, message: &str) -> bool {
+        let Ok(mut child) = command.spawn() else {
+            return false;
+        };
+        poll_child_capped(&mut child, Duration::from_secs(1), message).success()
+    }
+
+    fn command_stdout_capped(
+        command: &mut std::process::Command,
+        message: &str,
+    ) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
+        let status = poll_child_capped(&mut child, Duration::from_secs(1), message);
+        let mut stdout = Vec::new();
+        child
+            .stdout
+            .take()
+            .expect("the capped test command lost its stdout pipe")
+            .read_to_end(&mut stdout)
+            .expect("the capped test command stdout could not be read");
+        status.success().then_some(stdout)
+    }
+
     fn read_pid_capped(path: &Path) -> u32 {
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
         loop {
@@ -851,28 +912,33 @@ mod tests {
 
     #[cfg(unix)]
     fn process_exists(pid: u32) -> bool {
-        std::process::Command::new("/bin/kill")
+        let mut command = std::process::Command::new("/bin/kill");
+        command
             .arg("-0")
             .arg(pid.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+            .stderr(Stdio::null());
+        command_status_capped(
+            &mut command,
+            "the kill -0 liveness probe did not finish within 1 second",
+        )
     }
 
     #[cfg(windows)]
     fn process_exists(pid: u32) -> bool {
         let wanted = format!("\"{pid}\"");
-        std::process::Command::new("tasklist")
+        let mut command = std::process::Command::new("tasklist");
+        command
             .args(["/FO", "CSV", "/FI"])
             .arg(format!("PID eq {pid}"))
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).contains(&wanted))
-            .unwrap_or(false)
+            .stderr(Stdio::null());
+        command_stdout_capped(
+            &mut command,
+            "the tasklist liveness probe did not finish within 1 second",
+        )
+        .is_some_and(|stdout| String::from_utf8_lossy(&stdout).contains(&wanted))
     }
 
     fn assert_process_gone(pid: u32) {
@@ -947,27 +1013,122 @@ mod tests {
         run_sync_timeout_case(true);
     }
 
+    fn large_stream_command(root: &Path) -> (PathBuf, Vec<String>, PathBuf, PathBuf) {
+        let pid_file = root.join("stream-child.pid");
+        let marker_file = root.join("stream-finished");
+        #[cfg(unix)]
+        {
+            let pid_path = quoted(&pid_file);
+            let marker_path = quoted(&marker_file);
+            let chunk = "x".repeat(8192);
+            let script = format!(
+                "printf '%s' \"$$\" > {pid_path}; i=0; while [ \"$i\" -lt 1024 ]; do printf '%s' '{chunk}'; i=$((i + 1)); done; printf done > {marker_path}; exec sleep 5"
+            );
+            (
+                PathBuf::from("/bin/sh"),
+                vec!["-c".to_owned(), script],
+                pid_file,
+                marker_file,
+            )
+        }
+        #[cfg(windows)]
+        {
+            let pid_path = pid_file.to_string_lossy().replace('\'', "''");
+            let marker_path = marker_file.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                "[System.IO.File]::WriteAllText('{pid_path}',$PID); $chunk = 'x' * 8192; for ($i = 0; $i -lt 1024; $i++) {{ [System.Console]::Out.Write($chunk) }}; [System.IO.File]::WriteAllText('{marker_path}','done'); Start-Sleep -Seconds 5"
+            );
+            (
+                PathBuf::from("powershell.exe"),
+                vec![
+                    "-NoProfile".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-Command".to_owned(),
+                    script,
+                ],
+                pid_file,
+                marker_file,
+            )
+        }
+    }
+
+    fn assert_large_stream_cut(result: Run, pid_file: &Path, marker_file: &Path, caller: &str) {
+        let pid = read_pid_capped(pid_file);
+        let fixture = FixtureProcess(pid);
+        let child_alive = process_exists(pid);
+        let stream_finished = marker_file.is_file();
+        drop(fixture);
+        assert!(
+            !child_alive,
+            "{caller} left the over-cap stream child alive"
+        );
+        assert!(
+            !stream_finished,
+            "{caller} read the whole 8 MiB stream before enforcing the cap"
+        );
+        assert!(
+            !result.timed_out,
+            "{caller} reported the over-cap stream as a timeout: {result:?}"
+        );
+        assert!(
+            !result.missing,
+            "{caller} reported the stream child missing"
+        );
+        assert_eq!(
+            result.code, None,
+            "{caller} gave the over-cap stream an exit code: {result:?}"
+        );
+        assert!(
+            result.stdout.is_empty(),
+            "{caller} returned bytes from the over-cap stream"
+        );
+    }
+
+    #[test]
+    fn run_sync_stops_an_open_stream_at_the_output_cap() {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
+        let result = run_sync(&program, &args, 5_000, 64 * 1024);
+        assert_large_stream_cut(result, &pid_file, &marker_file, "run_sync");
+    }
+
+    #[tokio::test]
+    async fn run_stops_an_open_stream_at_the_output_cap() {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
+        let result = run(&program, &args, 5_000, 64 * 1024).await;
+        assert_large_stream_cut(result, &pid_file, &marker_file, "run");
+    }
+
     #[cfg(unix)]
     fn kill_fixture_process(pid: u32) {
-        let _ = std::process::Command::new("/bin/kill")
+        let mut command = std::process::Command::new("/bin/kill");
+        command
             .arg("-9")
             .arg(pid.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        let _ = command_status_capped(
+            &mut command,
+            "the fixture kill did not finish within 1 second",
+        );
     }
 
     #[cfg(windows)]
     fn kill_fixture_process(pid: u32) {
-        let _ = std::process::Command::new("taskkill")
+        let mut command = std::process::Command::new("taskkill");
+        command
             .arg("/PID")
             .arg(pid.to_string())
             .args(["/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        let _ = command_status_capped(
+            &mut command,
+            "the fixture taskkill did not finish within 1 second",
+        );
     }
 
     struct FixtureProcess(u32);
@@ -1029,9 +1190,15 @@ mod tests {
         let result = done_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("run_sync did not return within 3 seconds");
-        worker
-            .join()
-            .expect("the run_sync worker thread did not finish");
+        let worker_deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while !worker.is_finished() {
+            assert!(
+                std::time::Instant::now() < worker_deadline,
+                "the run_sync worker thread did not finish within 1 second"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        worker.join().expect("the run_sync worker thread panicked");
         assert!(
             result.timed_out,
             "run_sync did not time out behind the quiet descendant: {result:?}"
