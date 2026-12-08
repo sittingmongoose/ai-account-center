@@ -8,7 +8,9 @@ use crate::status_compose::{OwnedReportsView, RegistrySource};
 use crate::status_fed::StatusCompose;
 #[cfg(test)]
 use crate::status_owned::Scan;
-use crate::status_run::{run, run_sync, ssh_argv};
+use crate::status_run::{
+    RunCancel, deadline_budget, run, run_machine_cancellable, run_sync, ssh_argv,
+};
 use crate::status_tools;
 use aac_num::intl::Zone;
 use aac_status::answers_engine::closing_card_versions;
@@ -67,6 +69,8 @@ const COLLECT_EVERY_MS: u64 = 60_000;
 const MACHINES_JSON: &str = "machines.json";
 const MACHINES_MARKDOWN: &str = "machines.md";
 const MACHINES_STALE_AFTER_MS: i64 = 5 * 60_000;
+const MACHINE_PASS_DEADLINE_MS: u64 = 45_000;
+const MACHINE_PROBE_CONCURRENCY: usize = 3;
 const GIB: f64 = 1_073_741_824.0;
 const HINT_GAP_MS: u64 = 5_000;
 
@@ -77,6 +81,72 @@ const COLLECTED: &str = "status-collected";
 const ANSWERS: &str = "status-answers";
 const FACTS: &str = "status-facts";
 const OWNED_PINS: &str = "owned-pins";
+
+type MachineRead = (String, Option<HostOs>, Option<String>, bool);
+
+static LOCAL_SAMPLE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct LocalSamplePermit;
+
+impl LocalSamplePermit {
+    fn take() -> Option<Self> {
+        LOCAL_SAMPLE_RUNNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for LocalSamplePermit {
+    fn drop(&mut self) {
+        LOCAL_SAMPLE_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+type MachineProbeOverride = Arc<
+    dyn Fn(
+            String,
+            Option<HostOs>,
+            Option<String>,
+            bool,
+            RunCancel,
+        ) -> futures_util::future::BoxFuture<'static, Result<Sample, String>>
+        + Send
+        + Sync,
+>;
+
+#[cfg(test)]
+type MachineShareWriteHook = Arc<dyn Fn() + Send + Sync>;
+
+struct MachineShareWrite {
+    machines: BTreeMap<String, Collected<Sample>>,
+    now: i64,
+}
+
+struct MachineShareQueue {
+    running: bool,
+    generation: u64,
+    pending: Option<MachineShareWrite>,
+}
+
+struct MachineShareWriterGuard<'a> {
+    queue: &'a Mutex<MachineShareQueue>,
+    generation: u64,
+}
+
+impl Drop for MachineShareWriterGuard<'_> {
+    fn drop(&mut self) {
+        let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if queue.running && queue.generation == self.generation {
+            queue.running = false;
+        }
+    }
+}
+
+#[cfg(test)]
+type ZoneWalkGate =
+    Arc<Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>>;
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -285,7 +355,7 @@ fn empty_reports() -> CompactAgentReportsState {
 
 fn default_request_zone(ccs_dir: &Path, now: u64) -> Option<RequestZone> {
     #[cfg(test)]
-    return default_request_zone_inner(ccs_dir, now, None);
+    return default_request_zone_inner(ccs_dir, now, None, None);
     #[cfg(not(test))]
     return default_request_zone_inner(ccs_dir, now);
 }
@@ -295,11 +365,21 @@ fn default_request_zone_inner(
     ccs_dir: &Path,
     now: u64,
     record: Option<&Arc<Mutex<Vec<std::thread::ThreadId>>>>,
+    walk_gate: Option<&ZoneWalkGate>,
 ) -> Option<RequestZone> {
     if let Some(record) = record
         && let Ok(mut threads) = record.lock()
     {
         threads.push(std::thread::current().id());
+    }
+    if let Some(gate) = walk_gate {
+        let held = gate.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some((ready, resume)) = held {
+            let _ = ready.send(());
+            resume
+                .recv_timeout(Duration::from_secs(3))
+                .expect("the zone-walk test gate was not released within 3 seconds");
+        }
     }
     zone_request(ccs_dir, now)
 }
@@ -333,10 +413,13 @@ pub(crate) struct Produce {
     clock: AtomicU64,
     last_collect: AtomicU64,
     last_pins_collect: AtomicU64,
+    last_machines_collect: AtomicU64,
     collecting: AtomicBool,
     collecting_pins: AtomicBool,
+    collecting_machines: AtomicBool,
     pins_read_lock: tokio::sync::Mutex<()>,
     last_owned_pins_hash: Mutex<Option<[u8; 32]>>,
+    machine_share_queue: Mutex<MachineShareQueue>,
     publish_requested: AtomicBool,
     publish_running: AtomicBool,
     zone_checked_day: AtomicU64,
@@ -364,6 +447,28 @@ pub(crate) struct Produce {
     skip_background_pins: AtomicBool,
     #[cfg(test)]
     background_collects: AtomicU64,
+    #[cfg(test)]
+    machine_probe_override: Mutex<Option<MachineProbeOverride>>,
+    #[cfg(test)]
+    machine_share_write_hook: Mutex<Option<MachineShareWriteHook>>,
+    #[cfg(test)]
+    machine_pass_deadline_ms: AtomicU64,
+    #[cfg(test)]
+    machine_probe_concurrency: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    machine_collects: AtomicU64,
+    #[cfg(test)]
+    hold_side_reads: AtomicBool,
+    #[cfg(test)]
+    collect_test_gate: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    collect_attempts: AtomicU64,
+    #[cfg(test)]
+    collect_queue_ticks: Mutex<Vec<u64>>,
+    #[cfg(test)]
+    jobs_clock_hook: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
+    #[cfg(test)]
+    zone_walk_gate: ZoneWalkGate,
 }
 
 impl Produce {
@@ -394,10 +499,17 @@ impl Produce {
             clock: AtomicU64::new(0),
             last_collect: AtomicU64::new(0),
             last_pins_collect: AtomicU64::new(0),
+            last_machines_collect: AtomicU64::new(0),
             collecting: AtomicBool::new(false),
             collecting_pins: AtomicBool::new(false),
+            collecting_machines: AtomicBool::new(false),
             pins_read_lock: tokio::sync::Mutex::new(()),
             last_owned_pins_hash: Mutex::new(None),
+            machine_share_queue: Mutex::new(MachineShareQueue {
+                running: false,
+                generation: 0,
+                pending: None,
+            }),
             publish_requested: AtomicBool::new(false),
             publish_running: AtomicBool::new(false),
             #[cfg(test)]
@@ -425,6 +537,28 @@ impl Produce {
             skip_background_pins: AtomicBool::new(false),
             #[cfg(test)]
             background_collects: AtomicU64::new(0),
+            #[cfg(test)]
+            machine_probe_override: Mutex::new(None),
+            #[cfg(test)]
+            machine_share_write_hook: Mutex::new(None),
+            #[cfg(test)]
+            machine_pass_deadline_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            machine_probe_concurrency: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            machine_collects: AtomicU64::new(0),
+            #[cfg(test)]
+            hold_side_reads: AtomicBool::new(false),
+            #[cfg(test)]
+            collect_test_gate: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            collect_attempts: AtomicU64::new(0),
+            #[cfg(test)]
+            collect_queue_ticks: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            jobs_clock_hook: Mutex::new(None),
+            #[cfg(test)]
+            zone_walk_gate: Arc::new(Mutex::new(None)),
         });
         produce.state().answers_dirty = false;
         produce.publish(None, true);
@@ -481,6 +615,71 @@ impl Produce {
         self.trigger_publish();
     }
 
+    fn request_machines_share_write(
+        self: &Arc<Self>,
+        machines: BTreeMap<String, Collected<Sample>>,
+        now: i64,
+    ) {
+        let generation = {
+            let mut queue = self
+                .machine_share_queue
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            queue.pending = Some(MachineShareWrite { machines, now });
+            if queue.running {
+                None
+            } else {
+                queue.running = true;
+                queue.generation = queue.generation.wrapping_add(1);
+                Some(queue.generation)
+            }
+        };
+        let Some(generation) = generation else {
+            return;
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let owner = Arc::clone(self);
+            handle.spawn_blocking(move || owner.run_machine_share_writer(generation));
+        } else {
+            let owner = Arc::clone(self);
+            std::thread::spawn(move || owner.run_machine_share_writer(generation));
+        }
+    }
+
+    fn run_machine_share_writer(self: &Arc<Self>, generation: u64) {
+        let _guard = MachineShareWriterGuard {
+            queue: &self.machine_share_queue,
+            generation,
+        };
+        loop {
+            let write = {
+                let mut queue = self
+                    .machine_share_queue
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                match queue.pending.take() {
+                    Some(write) => write,
+                    None => {
+                        queue.running = false;
+                        break;
+                    }
+                }
+            };
+            #[cfg(test)]
+            {
+                let hook = self
+                    .machine_share_write_hook
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
+            publish_machines(&self.ccs_dir, &write.machines, write.now);
+        }
+    }
+
     fn trigger_publish(self: &Arc<Self>) {
         self.publish_requested.store(true, Ordering::SeqCst);
         if self
@@ -524,10 +723,12 @@ impl Produce {
                 let ccs_dir = self.ccs_dir.clone();
                 #[cfg(test)]
                 let record = Arc::clone(&self.zone_walk_threads);
+                #[cfg(test)]
+                let walk_gate = Arc::clone(&self.zone_walk_gate);
                 let zone_walk = tokio::task::spawn_blocking(move || {
                     #[cfg(test)]
                     {
-                        default_request_zone_inner(&ccs_dir, now, Some(&record))
+                        default_request_zone_inner(&ccs_dir, now, Some(&record), Some(&walk_gate))
                     }
                     #[cfg(not(test))]
                     {
@@ -560,10 +761,24 @@ impl Produce {
                 }
             }
             let now = self.jobs_clock();
+            let machines_collected = self.last_machines_collect.load(Ordering::Relaxed);
+            let machines_wanted = now.saturating_sub(machines_collected) >= COLLECT_EVERY_MS
+                && !self.collecting_machines.load(Ordering::Acquire);
+            if machines_wanted {
+                let owner = Arc::clone(&self);
+                if owner.try_reserve_machines_pass(now) {
+                    tokio::spawn(async move { owner.collect_machines_reserved().await });
+                }
+            }
             let collected = self.last_collect.load(Ordering::Relaxed);
             let wanted = now.saturating_sub(collected) >= COLLECT_EVERY_MS
                 && !self.collecting.load(Ordering::Acquire);
             if wanted {
+                #[cfg(test)]
+                self.collect_queue_ticks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(self.jobs_ticks.load(Ordering::SeqCst));
                 let owner = Arc::clone(&self);
                 tokio::spawn(async move { owner.collect().await });
             } else {
@@ -595,6 +810,14 @@ impl Produce {
     fn jobs_clock(&self) -> u64 {
         #[cfg(test)]
         {
+            let hook = self
+                .jobs_clock_hook
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(hook) = hook {
+                return hook();
+            }
             let override_now = self.jobs_now_override.load(Ordering::SeqCst);
             if override_now > 0 {
                 return override_now;
@@ -604,7 +827,17 @@ impl Produce {
     }
 
     fn maybe_collect(self: &Arc<Self>) {
-        let now = now_ms();
+        let now = self.jobs_clock();
+        let machines_collected = self.last_machines_collect.load(Ordering::Relaxed);
+        if now.saturating_sub(machines_collected) >= COLLECT_EVERY_MS
+            && !self.collecting_machines.load(Ordering::Acquire)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let owner = Arc::clone(self);
+            if owner.try_reserve_machines_pass(now) {
+                handle.spawn(async move { owner.collect_machines_reserved().await });
+            }
+        }
         let collected = self.last_collect.load(Ordering::Relaxed);
         if now.saturating_sub(collected) < COLLECT_EVERY_MS {
             return;
@@ -629,6 +862,10 @@ impl Produce {
     }
 
     pub(crate) async fn collect(self: &Arc<Self>) {
+        #[cfg(test)]
+        self.collect_attempts.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
+        let _collect_gate = self.collect_test_gate.lock().await;
         if self
             .collecting
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -713,8 +950,125 @@ impl Produce {
         read_pins(rows, local, previous_pins, self.agents.as_ref()).await
     }
 
-    async fn collect_running(self: &Arc<Self>) {
-        let _guard = CollectingGuard(&self.collecting);
+    #[cfg(test)]
+    fn machine_probe(&self) -> Option<MachineProbeOverride> {
+        self.machine_probe_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    async fn probe_machine(
+        &self,
+        _machine: String,
+        host: Option<HostOs>,
+        alias: Option<String>,
+        is_local: bool,
+        cancel: RunCancel,
+    ) -> Result<Sample, String> {
+        #[cfg(test)]
+        if let Some(probe) = self.machine_probe() {
+            return probe(_machine, host, alias, is_local, cancel).await;
+        }
+        if is_local {
+            if cancel.is_cancelled() {
+                return Err("The machine did not answer in time.".to_owned());
+            }
+            let Some(permit) = LocalSamplePermit::take() else {
+                return Err("The machine did not answer in time.".to_owned());
+            };
+            return tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                local_sample()
+            })
+            .await
+            .unwrap_or_else(|_| Err("The machine did not answer.".to_owned()));
+        }
+        match (host, alias) {
+            (Some(host), Some(alias)) => read_remote(host, &alias, cancel).await,
+            _ => Err("No ssh host is configured for this machine.".to_owned()),
+        }
+    }
+
+    async fn read_machine_results(
+        &self,
+        reads: Vec<MachineRead>,
+        deadline_ms: u64,
+        concurrency: usize,
+    ) -> Vec<(String, Result<Sample, String>)> {
+        use futures_util::stream::{FuturesUnordered, StreamExt};
+        let mut queued = reads.into_iter();
+        let mut pending = FuturesUnordered::new();
+        let mut finished = Vec::new();
+        let started = tokio::time::Instant::now();
+        let (active_budget, _cleanup_budget) = deadline_budget(deadline_ms);
+        let active_deadline = started + active_budget;
+        let hard_deadline = started + Duration::from_millis(deadline_ms);
+        let limit = concurrency.max(1);
+        let cancel_token = aac_transport::CancellationToken::new();
+        'collect: loop {
+            while pending.len() < limit {
+                let Some((machine, host, alias, is_local)) = queued.next() else {
+                    break;
+                };
+                let probe_cancel = RunCancel::new(cancel_token.clone(), Some(hard_deadline));
+                pending.push(async move {
+                    let sample = self
+                        .probe_machine(machine.clone(), host, alias, is_local, probe_cancel)
+                        .await;
+                    (machine, sample)
+                });
+            }
+            if pending.is_empty() {
+                break 'collect;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep_until(active_deadline) => {
+                    cancel_token.cancel();
+                    break 'collect;
+                }
+                result = pending.next() => {
+                    match result {
+                        Some(row) => finished.push(row),
+                        None => break 'collect,
+                    }
+                }
+            }
+        }
+        if !pending.is_empty() {
+            cancel_token.cancel();
+            let drain = async { while pending.next().await.is_some() {} };
+            let _ = tokio::time::timeout_at(hard_deadline, drain).await;
+        }
+        drop(pending);
+        finished
+    }
+
+    fn try_reserve_machines_pass(&self, now: u64) -> bool {
+        if self
+            .collecting_machines
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if now.saturating_sub(self.last_machines_collect.load(Ordering::Relaxed)) < COLLECT_EVERY_MS
+        {
+            self.collecting_machines.store(false, Ordering::Release);
+            return false;
+        }
+        self.last_machines_collect.store(now, Ordering::Relaxed);
+        true
+    }
+
+    async fn collect_machines_reserved(self: &Arc<Self>) {
+        let guard = CollectingGuard(&self.collecting_machines);
+        #[cfg(test)]
+        if self.machine_probe().is_none() && !self.ccs_dir.join("machine-probes.test").is_file() {
+            return;
+        }
+        #[cfg(test)]
+        self.machine_collects.fetch_add(1, Ordering::SeqCst);
         let rows = computers_rows();
         let local = local_machine();
         let now = now_ms();
@@ -727,26 +1081,96 @@ impl Produce {
                 *machine == local,
             ));
         }
-        let mut pending = Vec::with_capacity(reads.len());
-        for (machine, host, alias, is_local) in reads {
-            pending.push(async move {
-                let sample = if is_local {
-                    tokio::task::spawn_blocking(local_sample)
-                        .await
-                        .unwrap_or_else(|_| Err("The machine did not answer.".to_owned()))
-                } else {
-                    match (host, alias.clone()) {
-                        (Some(host), Some(alias)) => read_remote(host, &alias).await,
-                        _ => Err("No ssh host is configured for this machine.".to_owned()),
-                    }
-                };
-                (machine, sample)
-            });
+        let machine_ids: Vec<String> = reads
+            .iter()
+            .map(|(machine, _, _, _)| machine.clone())
+            .collect();
+        #[cfg(test)]
+        let deadline_ms = match self.machine_pass_deadline_ms.load(Ordering::SeqCst) {
+            0 => MACHINE_PASS_DEADLINE_MS,
+            ms => ms,
+        };
+        #[cfg(not(test))]
+        let deadline_ms = MACHINE_PASS_DEADLINE_MS;
+        #[cfg(test)]
+        let concurrency = match self.machine_probe_concurrency.load(Ordering::SeqCst) {
+            0 => MACHINE_PROBE_CONCURRENCY,
+            value => value,
+        };
+        #[cfg(not(test))]
+        let concurrency = MACHINE_PROBE_CONCURRENCY;
+        let finished = self
+            .read_machine_results(reads, deadline_ms, concurrency)
+            .await;
+        let mut outcomes: HashMap<String, Result<Sample, String>> = finished.into_iter().collect();
+        let now_i64 = clamp_i64(now);
+        let machines = {
+            let mut state = self.state();
+            for machine in machine_ids {
+                let result = outcomes
+                    .remove(&machine)
+                    .unwrap_or_else(|| Err("The machine did not answer in time.".to_owned()));
+                let before = state
+                    .machines
+                    .get(&machine)
+                    .cloned()
+                    .unwrap_or_else(Collected::empty);
+                state
+                    .machines
+                    .insert(machine, apply_machine(before, result, now_i64));
+            }
+            state.sources_dirty = true;
+            state.sources_gen = state.sources_gen.wrapping_add(1);
+            state.machines.clone()
+        };
+        drop(guard);
+        self.request_machines_share_write(machines, now_i64);
+        self.trigger_publish();
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn collect_machines(self: &Arc<Self>) {
+        let now = self.jobs_clock();
+        if !self.try_reserve_machines_pass(now) {
+            return;
         }
+        self.collect_machines_reserved().await;
+    }
+
+    #[cfg(test)]
+    async fn collect_machines_running(self: &Arc<Self>) {
+        if self
+            .collecting_machines
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.collect_machines_reserved().await;
+    }
+
+    async fn collect_running(self: &Arc<Self>) {
+        let _guard = CollectingGuard(&self.collecting);
+        let rows = computers_rows();
+        let local = local_machine();
+        let now = now_ms();
         let cached_workers = self.state().simlock_workers.clone();
-        let machines_fut = futures_util::future::join_all(pending);
         let browser_local = local.clone();
         let simlock_and_browsers_fut = async move {
+            #[cfg(test)]
+            let mut held = false;
+            #[cfg(test)]
+            while self.hold_side_reads.load(Ordering::Acquire) {
+                held = true;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            #[cfg(test)]
+            if held {
+                return (
+                    Err(("The Simlock route is held by the test.".to_owned(), false)),
+                    Err(("The browser route is held by the test.".to_owned(), false)),
+                );
+            }
             let simlock_result = read_simlock().await;
             let fresh_workers = simlock_result
                 .as_ref()
@@ -762,21 +1186,11 @@ impl Produce {
             (simlock_result, browsers_result)
         };
         let pins_fut = self.collect_pins_locked(&rows, &local, now);
-        let (results, (simlock_result, browsers_result), ()) =
-            tokio::join!(machines_fut, simlock_and_browsers_fut, pins_fut);
+        let ((simlock_result, browsers_result), ()) =
+            tokio::join!(simlock_and_browsers_fut, pins_fut);
         let now_i64 = clamp_i64(now);
         {
             let mut state = self.state();
-            for (machine, result) in results {
-                let before = state
-                    .machines
-                    .get(&machine)
-                    .cloned()
-                    .unwrap_or_else(Collected::empty);
-                state
-                    .machines
-                    .insert(machine, apply_machine(before, result, now_i64));
-            }
             match browsers_result {
                 Ok(rows) => {
                     let merged =
@@ -811,10 +1225,6 @@ impl Produce {
             state.sources_dirty = true;
             state.sources_gen = state.sources_gen.wrapping_add(1);
         }
-        let machines = self.state().machines.clone();
-        let ccs_dir = self.ccs_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || publish_machines(&ccs_dir, &machines, now_i64))
-            .await;
         let owner = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || owner.publish_once_and_hint(true)).await;
     }
@@ -1238,7 +1648,9 @@ impl Produce {
                 let mut hook = self.before_commit.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some((ready, resume)) = hook.take() {
                     let _ = ready.send(());
-                    let _ = resume.recv();
+                    resume
+                        .recv_timeout(Duration::from_secs(3))
+                        .expect("the before-commit test gate was not released within 3 seconds");
                 }
             }
             let committed = match self.feeds.commit_generations(&commit_input) {
@@ -1890,9 +2302,9 @@ fn command_failure(tool: &str, result: &crate::status_run::Run) -> String {
     format!("{tool} failed.")
 }
 
-async fn read_remote(host: HostOs, alias: &str) -> Result<Sample, String> {
+async fn read_remote(host: HostOs, alias: &str, cancel: RunCancel) -> Result<Sample, String> {
     let args = ssh_argv(alias, &machines_produce::probe_command(host), Some((5, 2)));
-    let result = run(Path::new("ssh"), &args, 20_000, 64 * 1024).await;
+    let result = run_machine_cancellable(Path::new("ssh"), &args, 20_000, 64 * 1024, cancel).await;
     if result.code != Some(0) {
         return Err(command_failure("ssh", &result));
     }
@@ -3493,6 +3905,708 @@ mod low_tests {
 }
 
 #[cfg(test)]
+mod machine_deadline_tests {
+    use super::*;
+
+    fn fixture_sample() -> Sample {
+        Sample {
+            cores: Some(4),
+            load1: Some(0.25),
+            busy_pct: Some(20),
+            mem_available_bytes: Some(4.0 * GIB),
+            mem_total_bytes: Some(8.0 * GIB),
+            disk: Some(machines_produce::Disk {
+                mount: "/".to_owned(),
+                free_bytes: 50.0 * GIB,
+                total_bytes: 100.0 * GIB,
+            }),
+            ..Sample::default()
+        }
+    }
+
+    fn fast_probe() -> MachineProbeOverride {
+        Arc::new(|_, _, _, _, _| Box::pin(async { Ok::<Sample, String>(fixture_sample()) }))
+    }
+
+    fn set_probe(produce: &Arc<Produce>, probe: MachineProbeOverride) {
+        *produce
+            .machine_probe_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(probe);
+    }
+
+    fn configure_share(produce: &Arc<Produce>, root: &Path) -> PathBuf {
+        let share = root.join("share");
+        std::fs::create_dir_all(&share).expect("create the machine share fixture");
+        let settings = json!({"version": 1, "directory": share.to_string_lossy()});
+        std::fs::write(
+            produce.ccs_dir.join("agent-usage-snapshot.json"),
+            serde_json::to_vec_pretty(&settings).expect("serialize share settings"),
+        )
+        .expect("write share settings");
+        share
+    }
+
+    fn set_share_write_hook(produce: &Arc<Produce>, hook: MachineShareWriteHook) {
+        *produce
+            .machine_share_write_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(hook);
+    }
+
+    struct SideReadsRelease<'a>(&'a AtomicBool);
+
+    impl Drop for SideReadsRelease<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    struct SendUnitOnDrop(Option<std::sync::mpsc::Sender<()>>);
+
+    impl Drop for SendUnitOnDrop {
+        fn drop(&mut self) {
+            if let Some(sender) = self.0.take() {
+                let _ = sender.send(());
+            }
+        }
+    }
+
+    async fn wait_for_message(mut cond: impl FnMut() -> bool, message: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !cond() {
+            assert!(tokio::time::Instant::now() < deadline, "{message}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    fn shell_quoted(path: &Path) -> String {
+        let text = path.to_string_lossy();
+        assert!(!text.contains('\''), "test path contains a single quote");
+        format!("'{text}'")
+    }
+
+    #[cfg(unix)]
+    fn poll_child_for(
+        child: &mut std::process::Child,
+        timeout: Duration,
+    ) -> Option<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) => {}
+                Err(error) => panic!("the machine test child could not be waited: {error}"),
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[cfg(unix)]
+    fn command_status_capped(command: &mut std::process::Command, message: &str) -> bool {
+        let Ok(mut child) = command.spawn() else {
+            return false;
+        };
+        if let Some(status) = poll_child_for(&mut child, Duration::from_secs(1)) {
+            return status.success();
+        }
+        let _ = child.kill();
+        if poll_child_for(&mut child, Duration::from_millis(500)).is_none() {
+            panic!("a killed machine test child did not exit within 500 ms");
+        }
+        panic!("{message}");
+    }
+
+    #[cfg(unix)]
+    fn process_exists(pid: u32) -> bool {
+        let mut command = std::process::Command::new("/bin/kill");
+        command
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command_status_capped(
+            &mut command,
+            "the kill -0 liveness probe did not finish within 1 second",
+        )
+    }
+
+    #[cfg(unix)]
+    fn kill_machine_child_fixture(pid: u32) {
+        let mut command = std::process::Command::new("/bin/kill");
+        command
+            .arg("-9")
+            .arg(pid.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = command_status_capped(
+            &mut command,
+            "the machine child fixture kill did not finish within 1 second",
+        );
+    }
+
+    #[cfg(unix)]
+    struct MachineChildFixture(u32);
+
+    #[cfg(unix)]
+    impl Drop for MachineChildFixture {
+        fn drop(&mut self) {
+            kill_machine_child_fixture(self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    async fn read_machine_pid_capped(path: &Path) -> u32 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if let Ok(text) = tokio::fs::read_to_string(path).await
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the machine probe child did not write its pid within 1 second"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn machine_pass_reaps_a_probe_child_before_returning() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        let pid_file = _root.join("machine-child.pid");
+        let probe_pid_file = pid_file.clone();
+        let probe: MachineProbeOverride = Arc::new(move |_, _, _, _, cancel| {
+            let pid_file = probe_pid_file.clone();
+            Box::pin(async move {
+                let pid_path = shell_quoted(&pid_file);
+                let script = format!("printf '%s' \"$$\" > {pid_path}; exec sleep 5");
+                let args = vec!["-c".to_owned(), script];
+                let result =
+                    run_machine_cancellable(Path::new("/bin/sh"), &args, 5_000, 1024, cancel).await;
+                if result.timed_out {
+                    Err("The machine did not answer in time.".to_owned())
+                } else {
+                    Ok::<Sample, String>(fixture_sample())
+                }
+            })
+        });
+        set_probe(&produce, probe);
+        let pass_produce = Arc::clone(&produce);
+        let pass = tokio::spawn(async move {
+            pass_produce
+                .read_machine_results(
+                    vec![(
+                        "vm".to_owned(),
+                        Some(HostOs::Linux),
+                        Some("unused".to_owned()),
+                        false,
+                    )],
+                    300,
+                    1,
+                )
+                .await
+        });
+        let pid = read_machine_pid_capped(&pid_file).await;
+        let fixture = MachineChildFixture(pid);
+        let rows = tokio::time::timeout(Duration::from_secs(3), pass)
+            .await
+            .expect("the machine pass did not return within 3 seconds")
+            .expect("the machine pass task panicked");
+        assert!(
+            rows.is_empty(),
+            "a probe cut by the machine deadline returned a row: {rows:?}"
+        );
+        let child_alive = process_exists(pid);
+        drop(fixture);
+        assert!(
+            !child_alive,
+            "the machine probe child was still present when the pass returned"
+        );
+    }
+
+    fn produce_in_scratch() -> (tempfile::TempDir, PathBuf, Arc<Produce>) {
+        let scratch = tempfile::tempdir().expect("machine test scratch");
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).expect("create the machine test ccs directory");
+        std::fs::create_dir_all(&reports).expect("create the machine test reports directory");
+        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        let root = scratch.path().to_path_buf();
+        (scratch, root, produce)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn machine_pass_ends_inside_its_deadline_with_one_probe_hung() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        produce
+            .machine_pass_deadline_ms
+            .store(120, Ordering::SeqCst);
+        produce.machine_probe_concurrency.store(3, Ordering::SeqCst);
+        set_probe(&produce, fast_probe());
+        produce.collect_machines_running().await;
+        let first_nas1 = produce.state().machines["nas1"]
+            .as_of
+            .expect("the first nas1 machine read time");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let probe: MachineProbeOverride = Arc::new(|machine, _, _, _, _| {
+            let future: futures_util::future::BoxFuture<'static, Result<Sample, String>> =
+                if machine == "nas1" {
+                    Box::pin(std::future::pending::<Result<Sample, String>>())
+                } else {
+                    Box::pin(async { Ok::<Sample, String>(fixture_sample()) })
+                };
+            future
+        });
+        set_probe(&produce, probe);
+        let before = now_ms();
+        let started = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), produce.collect_machines_running())
+            .await
+            .expect("the machine pass did not return within its own test timeout");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "the machine pass took {elapsed:?} with a 120 ms deadline"
+        );
+        let state = produce.state();
+        let nas1 = &state.machines["nas1"];
+        assert_eq!(nas1.as_of, Some(first_nas1));
+        assert!(
+            nas1.error
+                .as_ref()
+                .is_some_and(|error| { error.reason == "The machine did not answer in time." }),
+            "the hung machine did not publish a timeout: {nas1:?}"
+        );
+        let mac = &state.machines["mac"];
+        assert!(mac.error.is_none(), "a fresh machine has an error: {mac:?}");
+        assert!(
+            mac.as_of.is_some_and(|at| at >= clamp_i64(before)),
+            "a fresh machine kept its old read time: {mac:?}"
+        );
+        assert_ne!(mac.as_of, nas1.as_of);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hung_simlock_or_browser_route_does_not_delay_the_machines_publish() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        let share = configure_share(&produce, &root);
+        *produce
+            .pins_reader_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+        set_probe(&produce, fast_probe());
+        let release_side_reads = SideReadsRelease(&produce.hold_side_reads);
+        produce.hold_side_reads.store(true, Ordering::Release);
+        produce.maybe_collect();
+        assert!(
+            produce.collecting.load(Ordering::Acquire),
+            "the Status collect did not start"
+        );
+        let machines_file = share.join("machines.json");
+        wait_for_message(
+            || machines_file.is_file(),
+            "machines.json was not published while the Simlock and browser routes were held",
+        )
+        .await;
+        assert!(
+            produce.collecting.load(Ordering::Acquire),
+            "the held Status collect finished early"
+        );
+        let text = std::fs::read_to_string(&machines_file).expect("read machines.json");
+        let doc: Json = serde_json::from_str(&text).expect("parse machines.json");
+        assert_eq!(doc["version"], 1);
+        assert_eq!(doc["readEverySeconds"], 60);
+        assert!(doc["staleAfterSeconds"].is_number());
+        assert!(
+            doc["machines"]
+                .as_array()
+                .expect("machines.json machine rows")
+                .iter()
+                .any(|row| {
+                    row["cpu"]["busyPercent"].is_number()
+                        && row["memory"]["usedPercent"].is_number()
+                        && row["disk"]["usedPercent"].is_number()
+                }),
+            "machines.json has no fresh machine row: {text}"
+        );
+        assert!(
+            !text.contains("\"mount\""),
+            "machines.json exposes a mount: {text}"
+        );
+        assert!(
+            !text.contains("\"path\""),
+            "machines.json exposes a path: {text}"
+        );
+        drop(release_side_reads);
+        wait_for_message(
+            || !produce.collecting.load(Ordering::Acquire),
+            "the held Status collect did not finish after its release",
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slow_machine_probes_respect_the_bound_and_passes_do_not_overlap() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        produce
+            .machine_pass_deadline_ms
+            .store(1_000, Ordering::SeqCst);
+        produce.machine_probe_concurrency.store(2, Ordering::SeqCst);
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probe_starts = Arc::clone(&starts);
+        let probe_active = Arc::clone(&active);
+        let probe_most = Arc::clone(&most_active);
+        let probe: MachineProbeOverride = Arc::new(move |_, _, _, _, _| {
+            let starts = Arc::clone(&probe_starts);
+            let active = Arc::clone(&probe_active);
+            let most_active = Arc::clone(&probe_most);
+            Box::pin(async move {
+                starts.fetch_add(1, Ordering::SeqCst);
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                most_active.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(35)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok::<Sample, String>(fixture_sample())
+            })
+        });
+        set_probe(&produce, probe);
+        produce.collect_machines_running().await;
+        let machine_count = aac_status::computers::machine_ids().len();
+        assert_eq!(starts.load(Ordering::SeqCst), machine_count);
+        assert!(
+            most_active.load(Ordering::SeqCst) <= 2,
+            "machine probes exceeded the bound: {}",
+            most_active.load(Ordering::SeqCst)
+        );
+        assert!(
+            most_active.load(Ordering::SeqCst) > 1,
+            "the machine probes did not overlap at all"
+        );
+        starts.store(0, Ordering::SeqCst);
+        let first = {
+            let produce = Arc::clone(&produce);
+            tokio::spawn(async move { produce.collect_machines_running().await })
+        };
+        wait_for_message(
+            || starts.load(Ordering::SeqCst) > 0,
+            "the first machine pass never started a probe",
+        )
+        .await;
+        produce.collect_machines_running().await;
+        assert_eq!(
+            produce.machine_collects.load(Ordering::SeqCst),
+            2,
+            "a second machine pass entered while the first was running"
+        );
+        tokio::time::timeout(Duration::from_secs(3), first)
+            .await
+            .expect("the first machine pass did not finish within 3 seconds")
+            .expect("the first machine pass task panicked");
+        assert_eq!(starts.load(Ordering::SeqCst), machine_count);
+        assert_eq!(produce.machine_collects.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_blocked_status_publisher_does_not_stop_the_next_machine_pass() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        produce.skip_background_pins.store(true, Ordering::Release);
+        produce.jobs_tick_ms.store(20, Ordering::SeqCst);
+        let write_count = Arc::new(AtomicU64::new(0));
+        let hook_count = Arc::clone(&write_count);
+        set_share_write_hook(
+            &produce,
+            Arc::new(move || {
+                hook_count.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let (publisher_ready_tx, publisher_ready_rx) = std::sync::mpsc::channel();
+        let (publisher_release_tx, publisher_release_rx) = std::sync::mpsc::channel();
+        let release_publisher = SendUnitOnDrop(Some(publisher_release_tx));
+        let publisher_produce = Arc::clone(&produce);
+        let publisher_hold = tokio::task::spawn_blocking(move || {
+            let _publisher = publisher_produce
+                .publisher
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let _ = publisher_ready_tx.send(());
+            assert!(
+                publisher_release_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .is_ok(),
+                "the held Status publisher was not released within 3 seconds"
+            );
+        });
+        tokio::task::spawn_blocking(move || {
+            publisher_ready_rx.recv_timeout(Duration::from_secs(3))
+        })
+        .await
+        .expect("the publisher-hold wait task ended early")
+        .expect("the Status publisher did not enter its test hold");
+        let stop = Arc::new(AtomicBool::new(false));
+        let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
+        wait_for_message(
+            || write_count.load(Ordering::SeqCst) == 1,
+            "the first machine share write did not finish behind the held Status publisher",
+        )
+        .await;
+        wait_for_message(
+            || !produce.collecting_machines.load(Ordering::Acquire),
+            "the first machine pass kept its guard after committing the machine state",
+        )
+        .await;
+        let first_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
+        produce
+            .jobs_now_override
+            .store(first_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
+        wait_for_message(
+            || write_count.load(Ordering::SeqCst) == 2,
+            "the next machine share write did not finish while the Status publisher was held",
+        )
+        .await;
+        assert!(
+            produce.machine_collects.load(Ordering::SeqCst) >= 2,
+            "the held Status publisher suppressed the next machine pass"
+        );
+        drop(release_publisher);
+        tokio::time::timeout(Duration::from_secs(3), publisher_hold)
+            .await
+            .expect("the held Status publisher task did not finish within 3 seconds")
+            .expect("the Status publisher test task panicked");
+        stop.store(true, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(3), jobs)
+            .await
+            .expect("the jobs loop did not stop within 3 seconds")
+            .expect("the jobs task panicked");
+        wait_for_message(
+            || !produce.publish_running.load(Ordering::SeqCst),
+            "the Status publisher did not finish after its test lock released",
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stuck_machine_share_write_does_not_stop_sampling_or_pile_up() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        produce.skip_background_pins.store(true, Ordering::Release);
+        produce.jobs_tick_ms.store(20, Ordering::SeqCst);
+        let write_starts = Arc::new(AtomicU64::new(0));
+        let writer_entered = Arc::new(AtomicBool::new(false));
+        let block_next = Arc::new(AtomicBool::new(true));
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_writer = SendUnitOnDrop(Some(release_tx));
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let hook_starts = Arc::clone(&write_starts);
+        let hook_entered = Arc::clone(&writer_entered);
+        let hook_block = Arc::clone(&block_next);
+        let hook_release = Arc::clone(&release_rx);
+        set_share_write_hook(
+            &produce,
+            Arc::new(move || {
+                hook_starts.fetch_add(1, Ordering::SeqCst);
+                if hook_block.swap(false, Ordering::SeqCst) {
+                    hook_entered.store(true, Ordering::Release);
+                    let released = hook_release
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .recv_timeout(Duration::from_secs(2));
+                    assert!(
+                        released.is_ok(),
+                        "the stuck share writer was not released within 2 seconds"
+                    );
+                }
+            }),
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
+        wait_for_message(
+            || writer_entered.load(Ordering::Acquire),
+            "the first machine share writer never entered its test hold",
+        )
+        .await;
+        wait_for_message(
+            || !produce.collecting_machines.load(Ordering::Acquire),
+            "the machine pass guard stayed held behind the stuck share writer",
+        )
+        .await;
+        let first_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
+        produce
+            .jobs_now_override
+            .store(first_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
+        wait_for_message(
+            || produce.machine_collects.load(Ordering::SeqCst) >= 2,
+            "the stuck share writer stopped the second machine sample",
+        )
+        .await;
+        let second_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
+        produce
+            .jobs_now_override
+            .store(second_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
+        wait_for_message(
+            || produce.machine_collects.load(Ordering::SeqCst) >= 3,
+            "the stuck share writer stopped the third machine sample",
+        )
+        .await;
+        assert_eq!(
+            write_starts.load(Ordering::SeqCst),
+            1,
+            "blocked machine share writes piled up behind the writer"
+        );
+        drop(release_writer);
+        wait_for_message(
+            || write_starts.load(Ordering::SeqCst) == 2,
+            "the newest queued machine share write did not run after the writer released",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            write_starts.load(Ordering::SeqCst),
+            2,
+            "superseded machine share writes were not coalesced"
+        );
+        stop.store(true, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(3), jobs)
+            .await
+            .expect("the jobs loop did not stop within 3 seconds")
+            .expect("the jobs task panicked");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_losing_machine_pass_cannot_stamp_the_due_time() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        set_probe(&produce, fast_probe());
+        let start = 1_795_000_000_000_u64;
+        produce
+            .jobs_now_override
+            .store(start + COLLECT_EVERY_MS, Ordering::SeqCst);
+        produce
+            .last_machines_collect
+            .store(start, Ordering::Relaxed);
+        let losing_reservation = CollectingGuard(&produce.collecting_machines);
+        produce.collecting_machines.store(true, Ordering::Release);
+        produce.collect_machines().await;
+        assert_eq!(
+            produce.last_machines_collect.load(Ordering::Relaxed),
+            start,
+            "a losing machine pass stamped the machine collection time"
+        );
+        drop(losing_reservation);
+        produce.collect_machines().await;
+        assert_eq!(
+            produce.last_machines_collect.load(Ordering::Relaxed),
+            start + COLLECT_EVERY_MS,
+            "the machine pass winner did not stamp its admission time"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn jobs_refresh_the_clock_after_the_zone_walk_before_admitting_a_collect() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        produce.skip_background_pins.store(true, Ordering::Release);
+        produce.jobs_tick_ms.store(20, Ordering::SeqCst);
+        let start = 1_795_000_000_000_u64;
+        let clock = Arc::new(AtomicU64::new(start));
+        let hook_clock = Arc::clone(&clock);
+        *produce
+            .jobs_clock_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) =
+            Some(Arc::new(move || hook_clock.load(Ordering::SeqCst)));
+        produce.last_collect.store(start, Ordering::Relaxed);
+        produce.last_pins_collect.store(start, Ordering::Relaxed);
+        produce
+            .last_machines_collect
+            .store(start, Ordering::Relaxed);
+        let collect_gate = produce.collect_test_gate.lock().await;
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        *produce
+            .zone_walk_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((ready_tx, resume_rx));
+        let stop = Arc::new(AtomicBool::new(false));
+        let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
+        tokio::task::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(3)))
+            .await
+            .expect("the zone-walk wait task ended early")
+            .expect("the daily zone walk never reached its test gate");
+        let zone_walk_tick = produce.jobs_ticks.load(Ordering::SeqCst);
+        clock.store(start + COLLECT_EVERY_MS, Ordering::SeqCst);
+        resume_tx.send(()).expect("release the zone-walk test gate");
+        wait_for_message(
+            || {
+                !produce
+                    .collect_queue_ticks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty()
+            },
+            "no collect was queued after the zone walk; the post-walk clock refresh is missing",
+        )
+        .await;
+        let queued_ticks = produce
+            .collect_queue_ticks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        assert_eq!(
+            queued_ticks.first(),
+            Some(&zone_walk_tick),
+            "the collect was queued outside the zone-walk iteration: {queued_ticks:?}"
+        );
+        wait_for_message(
+            || produce.collect_attempts.load(Ordering::SeqCst) > 0,
+            "the queued collect never reached its test gate",
+        )
+        .await;
+        assert_eq!(produce.background_collects.load(Ordering::SeqCst), 0);
+        assert!(!produce.collecting.load(Ordering::Acquire));
+        let admitted_wanted = start + COLLECT_EVERY_MS + 7_000;
+        clock.store(admitted_wanted, Ordering::SeqCst);
+        drop(collect_gate);
+        wait_for_message(
+            || produce.background_collects.load(Ordering::SeqCst) == 1,
+            "the queued collect was not admitted after the gate opened",
+        )
+        .await;
+        let admitted_at = produce.last_collect.load(Ordering::Relaxed);
+        assert_eq!(admitted_at, admitted_wanted);
+        clock.store(admitted_at + COLLECT_EVERY_MS - 1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert_eq!(
+            produce.background_collects.load(Ordering::SeqCst),
+            1,
+            "the next collect started before a minute had passed from the admitted read"
+        );
+        clock.store(admitted_at + COLLECT_EVERY_MS, Ordering::SeqCst);
+        wait_for_message(
+            || produce.background_collects.load(Ordering::SeqCst) == 2,
+            "the next collect did not start a minute after the admitted read",
+        )
+        .await;
+        stop.store(true, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(3), jobs)
+            .await
+            .expect("the jobs loop did not stop within 3 seconds")
+            .expect("the jobs task panicked");
+    }
+}
+
+#[cfg(test)]
 mod dashboard_host_tests {
     #[test]
     fn status_reads_the_vm_in_place_only_on_the_vm() {
@@ -4076,29 +5190,73 @@ mod pins_tests {
         std::fs::create_dir_all(&ccs).unwrap();
         std::fs::create_dir_all(&reports).unwrap();
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        let share = scratch.path().join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        let settings = json!({"version": 1, "directory": share.to_string_lossy()});
+        std::fs::write(
+            produce.ccs_dir.join("agent-usage-snapshot.json"),
+            serde_json::to_vec_pretty(&settings).unwrap(),
+        )
+        .unwrap();
         produce.skip_background_pins.store(true, Ordering::Release);
         produce.jobs_tick_ms.store(20, Ordering::SeqCst);
+        *produce
+            .machine_probe_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(|_, _, _, _, _| {
+            Box::pin(async {
+                Ok::<Sample, String>(Sample {
+                    cores: Some(2),
+                    busy_pct: Some(10),
+                    mem_available_bytes: Some(2.0 * GIB),
+                    mem_total_bytes: Some(4.0 * GIB),
+                    disk: Some(machines_produce::Disk {
+                        mount: "/".to_owned(),
+                        free_bytes: 10.0 * GIB,
+                        total_bytes: 20.0 * GIB,
+                    }),
+                    ..Sample::default()
+                })
+            })
+        }));
+        let write_count = Arc::new(AtomicU64::new(0));
+        let hook_count = Arc::clone(&write_count);
+        *produce
+            .machine_share_write_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move || {
+            hook_count.fetch_add(1, Ordering::SeqCst);
+        }));
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while produce.background_collects.load(Ordering::SeqCst) == 0 {
+        while write_count.load(Ordering::SeqCst) == 0 {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "the jobs loop never read the machines while nobody viewed Status"
+                "the jobs loop never published the machines while nobody viewed Status"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let first = produce.background_collects.load(Ordering::SeqCst);
+        assert!(
+            share.join("machines.json").is_file(),
+            "the first machine publication did not write machines.json"
+        );
+        let first_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
         produce
             .jobs_now_override
-            .store(now_ms() + COLLECT_EVERY_MS, Ordering::SeqCst);
-        while produce.background_collects.load(Ordering::SeqCst) == first {
+            .store(first_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
+        while write_count.load(Ordering::SeqCst) < 2 {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "the jobs loop did not read the machines again a minute later without a Status view"
+                "the jobs loop did not publish the machines again a minute later without a Status view"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        assert_eq!(
+            write_count.load(Ordering::SeqCst),
+            2,
+            "the real jobs scheduler did not publish exactly the two due machine passes"
+        );
         stop.store(true, Ordering::Release);
         tokio::time::timeout(Duration::from_secs(5), jobs)
             .await
