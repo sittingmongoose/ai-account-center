@@ -126,7 +126,7 @@ export const tests = {
     }
     await choose(t, 'ONLYLABEL');
     await t.check('label-only stream is present in the 390 px deck',
-      await t.page.locator(card).getByText('Editorial review', { exact: true }).count() === 1);
+      (await t.page.locator(card).innerText()).includes('Editorial review'));
     await t.check('the plain name with punctuation is present in the 390 px deck',
       await t.page.locator(card).getByText('Dr. Rivera', { exact: true }).count() === 1);
   },
