@@ -59,6 +59,7 @@ pub struct Producer {
     failover: Arc<FailoverCoordinator>,
     sign_in_state: signin_state::SignInCache,
     web_sessions: Arc<web_sessions::WebSessionState>,
+    api_credits: super::api_credits::Loader,
     #[cfg(test)]
     mac_session_fixture: Option<signin_state::SessionFixture>,
     #[cfg(test)]
@@ -103,6 +104,7 @@ impl Producer {
         cursor: Arc<super::cursor::Reader>,
     ) -> Self {
         let failover = failover::coordinator(agents.clone(), collection.clone(), owners.clone());
+        let api_credits = super::api_credits::Loader::new(root.clone());
         Self {
             root,
             home: std::env::var_os("HOME").map(PathBuf::from),
@@ -117,6 +119,7 @@ impl Producer {
             failover,
             sign_in_state: Arc::default(),
             web_sessions: Arc::default(),
+            api_credits,
             #[cfg(test)]
             mac_session_fixture: None,
             #[cfg(test)]
@@ -231,12 +234,9 @@ impl Producer {
         let logins_mode = disk.logins_mode.clone();
         let logins_step3 = logins_mode != codex_instances::Mode::Saved;
         let codex = self.codex_rows(disk.codex, &entries, now, logins_mode);
-        let credits_root = self.root.clone();
-        let credits_task =
-            tokio::task::spawn_blocking(move || super::api_credits::load(&credits_root, now));
-        let (additional, codex, claude, credits_res) =
-            tokio::join!(additional, codex, claude, credits_task);
-        let api_credits = credits_res.unwrap_or_default();
+        let credits_fut = self.api_credits.load_bounded(now, Duration::from_secs(2));
+        let (additional, codex, claude, api_credits) =
+            tokio::join!(additional, codex, claude, credits_fut);
         let mut samples = Vec::with_capacity(4);
         for (selected, desktop) in [Desktop::Mac, Desktop::Windows].into_iter().enumerate() {
             let mut rows = codex.clone();

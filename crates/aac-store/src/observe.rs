@@ -113,6 +113,9 @@ fn opt_number(value: Option<f64>) -> Value {
 pub fn analytics_window(value: &Value) -> Option<Map<String, Value>> {
     let window = object(value)?;
     let key = text(window.get("key"), 64)?;
+    if key == "api_credits" {
+        return None;
+    }
     let label = text(window.get("label"), 80)?;
     let cached = window.get("status").and_then(Value::as_str) == Some("cached");
     let cached_sampled_at = if cached {

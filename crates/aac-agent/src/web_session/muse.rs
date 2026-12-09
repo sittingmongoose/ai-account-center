@@ -493,7 +493,12 @@ pub async fn collect(
         }
     }
     let windows = normalize_portal_quota(quota);
-    if windows.is_empty() {
+    if !windows.iter().any(|w| {
+        w.get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("rate_limit")
+            == "rate_limit"
+    }) {
         return Err(MuseError::InvalidResponse);
     }
     let fetched_at = iso_seconds(now_ms);

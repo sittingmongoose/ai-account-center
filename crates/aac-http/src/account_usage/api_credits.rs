@@ -6,14 +6,17 @@
 //! `api_credits` windows always take precedence; unconfigured accounts or degraded
 //! ledgers emit nothing.
 
+use aac_files::read::{Read as FileRead, ReadPolicy};
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const SUPPORTED_PROVIDERS: [&str; 4] = ["claude", "codex", "antigravity", "muse"];
-const MAX_JSON_BYTES: u64 = 256 * 1024;
+const MAX_JSON_BYTES: u64 = 1024 * 1024;
+const CACHE_MAX_AGE: Duration = Duration::from_secs(300);
 const MAX_LEDGER_FILES: usize = 64;
 
 #[derive(Clone, Debug)]
@@ -79,7 +82,7 @@ impl ApiCredits {
     ///   both config and row have an email, those emails must agree (case-insensitively).
     /// - Only entries without `accountId` match by `(provider, email)`.
     pub(crate) fn attach_row(&self, row: &mut Value) {
-        self.attach_row_inner(row, true);
+        self.attach_row_inner(row, false);
     }
 
     fn attach_row_inner(&self, row: &mut Value, allow_email_fallback: bool) {
@@ -157,6 +160,96 @@ impl ApiCredits {
     }
 }
 
+#[derive(Default)]
+struct LoaderState {
+    in_flight: bool,
+    generation: u64,
+    last: Option<(ApiCredits, Instant)>,
+}
+
+/// Single-flight, timeout-bounded background loader for tracked API credits so a stalled
+/// network share (e.g., hard-mounted NFS) never blocks account usage collection or rechecks.
+#[derive(Clone)]
+pub(crate) struct Loader {
+    root: PathBuf,
+    state: Arc<Mutex<LoaderState>>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Loader {
+    /// Create a loader bound to `root`.
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            state: Arc::new(Mutex::new(LoaderState::default())),
+            notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    /// Trigger at most one background refresh and wait up to `max_wait`. If the share stalls,
+    /// returns the last fresh cached result (if within `CACHE_MAX_AGE`) or empty credits so
+    /// dashboard collection continues unhindered.
+    pub(crate) async fn load_bounded(&self, now_ms: i64, max_wait: Duration) -> ApiCredits {
+        let (target_gen, should_spawn) = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let spawn = !guard.in_flight;
+            if spawn {
+                guard.in_flight = true;
+            }
+            (guard.generation.saturating_add(1), spawn)
+        };
+        if should_spawn {
+            let root = self.root.clone();
+            let state = Arc::clone(&self.state);
+            let notify = Arc::clone(&self.notify);
+            tokio::task::spawn_blocking(move || {
+                let loaded = load(&root, now_ms);
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.last = Some((loaded, Instant::now()));
+                guard.generation = guard.generation.saturating_add(1);
+                guard.in_flight = false;
+                drop(guard);
+                notify.notify_waiters();
+            });
+        }
+
+        let deadline = tokio::time::Instant::now() + max_wait;
+        loop {
+            let notified = self.notify.notified();
+            {
+                let guard = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.generation >= target_gen && !guard.in_flight {
+                    return guard
+                        .last
+                        .as_ref()
+                        .map(|(credits, _)| credits.clone())
+                        .unwrap_or_default();
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                let guard = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                return guard
+                    .last
+                    .as_ref()
+                    .filter(|(_, at)| at.elapsed() <= CACHE_MAX_AGE)
+                    .map(|(credits, _)| credits.clone())
+                    .unwrap_or_default();
+            }
+        }
+    }
+}
+
 /// Load tracked API credit balances for `now_ms` from the active snapshot/credits folder.
 pub(crate) fn load(root: &Path, now_ms: i64) -> ApiCredits {
     let Some(dir) = resolve_dir(root) else {
@@ -180,19 +273,10 @@ fn resolve_dir(root: &Path) -> Option<PathBuf> {
 }
 
 fn read_bounded_json(path: &Path) -> Option<Value> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_JSON_BYTES {
+    let policy = ReadPolicy::capped(MAX_JSON_BYTES);
+    let FileRead::Bytes(bytes, _) = aac_files::read::read(path, &policy) else {
         return None;
-    }
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.file_type().is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_JSON_BYTES {
-        return None;
-    }
+    };
     serde_json::from_slice(&bytes).ok()
 }
 

@@ -909,10 +909,14 @@ async fn collect_muse(
                         native_sample["email"] = json!(address);
                         native_sample["plan"] = json!(plan);
                         native_sample["windows"] = Value::Array(windows);
-                        if native_sample["windows"]
-                            .as_array()
-                            .is_none_or(Vec::is_empty)
-                        {
+                        if !native_sample["windows"].as_array().is_some_and(|ws| {
+                            ws.iter().any(|w| {
+                                w.get("kind")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("rate_limit")
+                                    == "rate_limit"
+                            })
+                        }) {
                             let mut fail = failure_value("no_browser_cookie", None);
                             fail["_verifiedPlan"] = json!(plan);
                             return fail;

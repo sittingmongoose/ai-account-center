@@ -394,7 +394,12 @@ pub async fn fetch_muse(
     {
         Ok(sample) => {
             let windows = normalize_muse(&json!({ "subscription_quota": sample["quota"] }));
-            if !windows.is_empty() {
+            if windows.iter().any(|w| {
+                w.get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("rate_limit")
+                    == "rate_limit"
+            }) {
                 result["windows"] = Value::Array(windows);
                 result["status"] = json!(if sample["cached"].as_bool() == Some(true) {
                     "cached"
