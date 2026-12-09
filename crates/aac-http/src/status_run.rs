@@ -827,7 +827,7 @@ mod tests {
     const WINDOWS_HELPER_BUDGETS_MS: [u64; 4] = [15_000, 30_000, 60_000, 120_000];
 
     #[cfg(windows)]
-    const STREAM_BUDGETS_MS: [u64; 4] = [5_000, 10_000, 20_000, 40_000];
+    const STREAM_BUDGET_MS: u64 = 120_000;
 
     fn written_pid(path: &Path) -> Option<u32> {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
@@ -1137,47 +1137,31 @@ mod tests {
     #[test]
     fn run_sync_stops_an_open_stream_at_the_output_cap() {
         #[cfg(unix)]
-        let budgets = [5_000u64];
+        let budget = 5_000u64;
         #[cfg(windows)]
-        let budgets = STREAM_BUDGETS_MS;
-        let mut last_budget = 0;
-        let mut tries = 0;
-        for budget in budgets {
-            tries += 1;
-            last_budget = budget;
-            let scratch = tempfile::tempdir().expect("test scratch");
-            let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
-            let result = run_sync(&program, &args, budget, 64 * 1024);
-            let Some(pid) = written_pid(&pid_file) else {
-                continue;
-            };
-            assert_large_stream_cut(result, pid, &marker_file, "run_sync");
-            return;
-        }
-        panic!("the stream helper never started within {last_budget} ms on any of {tries} tries");
+        let budget = STREAM_BUDGET_MS;
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
+        let result = run_sync(&program, &args, budget, 64 * 1024);
+        let Some(pid) = written_pid(&pid_file) else {
+            panic!("the stream helper never started within {budget} ms");
+        };
+        assert_large_stream_cut(result, pid, &marker_file, "run_sync");
     }
 
     #[tokio::test]
     async fn run_stops_an_open_stream_at_the_output_cap() {
         #[cfg(unix)]
-        let budgets = [5_000u64];
+        let budget = 5_000u64;
         #[cfg(windows)]
-        let budgets = STREAM_BUDGETS_MS;
-        let mut last_budget = 0;
-        let mut tries = 0;
-        for budget in budgets {
-            tries += 1;
-            last_budget = budget;
-            let scratch = tempfile::tempdir().expect("test scratch");
-            let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
-            let result = run(&program, &args, budget, 64 * 1024).await;
-            let Some(pid) = written_pid(&pid_file) else {
-                continue;
-            };
-            assert_large_stream_cut(result, pid, &marker_file, "run");
-            return;
-        }
-        panic!("the stream helper never started within {last_budget} ms on any of {tries} tries");
+        let budget = STREAM_BUDGET_MS;
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
+        let result = run(&program, &args, budget, 64 * 1024).await;
+        let Some(pid) = written_pid(&pid_file) else {
+            panic!("the stream helper never started within {budget} ms");
+        };
+        assert_large_stream_cut(result, pid, &marker_file, "run");
     }
 
     #[cfg(unix)]
