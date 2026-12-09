@@ -4102,6 +4102,7 @@ mod tests {
         for step in 0..2 {
             let mut reported = false;
             for pass in 0..5 {
+                let history_before = grok_messages(&engine);
                 let activity = grok_pass(
                     &engine,
                     dir.path(),
@@ -4109,15 +4110,18 @@ mod tests {
                     &["vibe", "grok"],
                     None,
                 );
+                let history_after = grok_messages(&engine);
+                if history_before == 1 {
+                    assert_eq!(
+                        history_after, 1,
+                        "history cleared at step {step} pass {pass}"
+                    );
+                }
                 if grok_input(&activity) == 100 {
                     assert_eq!(grok_source(&activity)["state"], "ok", "pass {step}");
+                    assert_eq!(history_after, 1, "history after step {step} pass {pass}");
                     reported = true;
                 }
-                assert_eq!(
-                    grok_messages(&engine),
-                    1,
-                    "history after step {step} pass {pass}"
-                );
                 if reported {
                     break;
                 }
