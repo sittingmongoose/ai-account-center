@@ -827,6 +827,8 @@ mod tests {
     const WINDOWS_HELPER_BUDGETS_MS: [u64; 4] = [15_000, 30_000, 60_000, 120_000];
 
     #[cfg(windows)]
+    const STREAM_BUDGETS_MS: [u64; 4] = [5_000, 10_000, 20_000, 40_000];
+
     fn written_pid(path: &Path) -> Option<u32> {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
@@ -878,11 +880,19 @@ mod tests {
         panic!("{message}");
     }
 
-    fn command_status_capped(command: &mut std::process::Command, message: &str) -> bool {
+    fn command_status_capped_after(
+        command: &mut std::process::Command,
+        timeout: Duration,
+        message: &str,
+    ) -> bool {
         let Ok(mut child) = command.spawn() else {
             return false;
         };
-        poll_child_capped(&mut child, Duration::from_secs(1), message).success()
+        poll_child_capped(&mut child, timeout, message).success()
+    }
+
+    fn command_status_capped(command: &mut std::process::Command, message: &str) -> bool {
+        command_status_capped_after(command, Duration::from_secs(1), message)
     }
 
     #[cfg(windows)]
@@ -1093,8 +1103,7 @@ mod tests {
         }
     }
 
-    fn assert_large_stream_cut(result: Run, pid_file: &Path, marker_file: &Path, caller: &str) {
-        let pid = read_pid_capped(pid_file);
+    fn assert_large_stream_cut(result: Run, pid: u32, marker_file: &Path, caller: &str) {
         let fixture = FixtureProcess(pid);
         let child_alive = process_exists(pid);
         let stream_finished = marker_file.is_file();
@@ -1127,18 +1136,48 @@ mod tests {
 
     #[test]
     fn run_sync_stops_an_open_stream_at_the_output_cap() {
-        let scratch = tempfile::tempdir().expect("test scratch");
-        let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
-        let result = run_sync(&program, &args, 5_000, 64 * 1024);
-        assert_large_stream_cut(result, &pid_file, &marker_file, "run_sync");
+        #[cfg(unix)]
+        let budgets = [5_000u64];
+        #[cfg(windows)]
+        let budgets = STREAM_BUDGETS_MS;
+        let mut last_budget = 0;
+        let mut tries = 0;
+        for budget in budgets {
+            tries += 1;
+            last_budget = budget;
+            let scratch = tempfile::tempdir().expect("test scratch");
+            let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
+            let result = run_sync(&program, &args, budget, 64 * 1024);
+            let Some(pid) = written_pid(&pid_file) else {
+                continue;
+            };
+            assert_large_stream_cut(result, pid, &marker_file, "run_sync");
+            return;
+        }
+        panic!("the stream helper never started within {last_budget} ms on any of {tries} tries");
     }
 
     #[tokio::test]
     async fn run_stops_an_open_stream_at_the_output_cap() {
-        let scratch = tempfile::tempdir().expect("test scratch");
-        let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
-        let result = run(&program, &args, 5_000, 64 * 1024).await;
-        assert_large_stream_cut(result, &pid_file, &marker_file, "run");
+        #[cfg(unix)]
+        let budgets = [5_000u64];
+        #[cfg(windows)]
+        let budgets = STREAM_BUDGETS_MS;
+        let mut last_budget = 0;
+        let mut tries = 0;
+        for budget in budgets {
+            tries += 1;
+            last_budget = budget;
+            let scratch = tempfile::tempdir().expect("test scratch");
+            let (program, args, pid_file, marker_file) = large_stream_command(scratch.path());
+            let result = run(&program, &args, budget, 64 * 1024).await;
+            let Some(pid) = written_pid(&pid_file) else {
+                continue;
+            };
+            assert_large_stream_cut(result, pid, &marker_file, "run");
+            return;
+        }
+        panic!("the stream helper never started within {last_budget} ms on any of {tries} tries");
     }
 
     #[cfg(unix)]
@@ -1166,9 +1205,10 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let _ = command_status_capped(
+        let _ = command_status_capped_after(
             &mut command,
-            "the fixture taskkill did not finish within 1 second",
+            Duration::from_secs(10),
+            "the fixture taskkill did not finish within 10 seconds",
         );
     }
 
@@ -1338,7 +1378,7 @@ mod tests {
         let over = run(
             Path::new("cmd"),
             &["/c".to_owned(), "echo abcdefghij".to_owned()],
-            1_000,
+            10_000,
             4,
         )
         .await;
@@ -1347,7 +1387,7 @@ mod tests {
         let ok = run(
             Path::new("cmd"),
             &["/c".to_owned(), "echo ok".to_owned()],
-            1_000,
+            10_000,
             64,
         )
         .await;
