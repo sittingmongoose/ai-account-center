@@ -1063,12 +1063,15 @@ mod tests {
             let scratch = tempfile::tempdir().expect("test scratch");
             let pid_file = scratch.path().join("child.pid");
             let path = pid_file.to_string_lossy().replace('\'', "''");
+            let sleep_seconds = budget / 1_000 + 60;
             let script = if close_stdout {
                 format!(
-                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds 60"
+                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds {sleep_seconds}"
                 )
             } else {
-                format!("[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds 60")
+                format!(
+                    "[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds {sleep_seconds}"
+                )
             };
             let args = vec![
                 "-NoProfile".to_owned(),
