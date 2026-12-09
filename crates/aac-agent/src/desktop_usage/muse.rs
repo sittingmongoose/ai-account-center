@@ -312,7 +312,14 @@ pub async fn fetch_muse(
         );
         return;
     }
-    if result["windows"].as_array().is_some_and(|w| !w.is_empty()) {
+    if result["windows"].as_array().is_some_and(|w| {
+        w.iter().any(|win| {
+            win.get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("rate_limit")
+                == "rate_limit"
+        })
+    }) {
         return;
     }
 

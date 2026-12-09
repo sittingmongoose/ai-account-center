@@ -74,13 +74,12 @@ impl ApiCredits {
         }
     }
 
-    /// Attach a matching `api_credits` balance window to a single account row unless it
-    /// already carries a provider-reported `api_credits` window.
+    /// Attach a matching `api_credits` balance window to a single account row (recheck
+    /// path) unless it already carries a provider-reported `api_credits` window.
     ///
-    /// Matching rules:
-    /// - If a config entry pins `accountId`, it matches ONLY that exact row ID, and if
-    ///   both config and row have an email, those emails must agree (case-insensitively).
-    /// - Only entries without `accountId` match by `(provider, email)`.
+    /// Single-row rechecks match strictly by pinned `accountId` (with email agreement
+    /// when both sides have one) and never use email-only fallback; unique email-only
+    /// matching runs only on full multi-row `attach_rows` passes.
     pub(crate) fn attach_row(&self, row: &mut Value) {
         self.attach_row_inner(row, false);
     }
@@ -205,7 +204,29 @@ impl Loader {
             let root = self.root.clone();
             let state = Arc::clone(&self.state);
             let notify = Arc::clone(&self.notify);
+            struct InFlightGuard {
+                state: Arc<Mutex<LoaderState>>,
+                notify: Arc<tokio::sync::Notify>,
+            }
+            impl Drop for InFlightGuard {
+                fn drop(&mut self) {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.in_flight {
+                        guard.in_flight = false;
+                        guard.generation = guard.generation.saturating_add(1);
+                        drop(guard);
+                        self.notify.notify_waiters();
+                    }
+                }
+            }
             tokio::task::spawn_blocking(move || {
+                let _panic_guard = InFlightGuard {
+                    state: Arc::clone(&state),
+                    notify: Arc::clone(&notify),
+                };
                 let loaded = load(&root, now_ms);
                 let mut guard = state
                     .lock()
