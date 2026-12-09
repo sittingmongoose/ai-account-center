@@ -4099,35 +4099,51 @@ mod tests {
         for index in 0..=aac_usage::collector::MAX_FILES {
             std::fs::write(vibe.join(format!("journal/{index:05}.jsonl")), b"").expect("journal");
         }
-        for step in 0..2 {
-            let mut reported = false;
-            for pass in 0..5 {
-                let history_before = grok_messages(&engine);
-                let activity = grok_pass(
-                    &engine,
-                    dir.path(),
-                    now + step * 60_000,
-                    &["vibe", "grok"],
-                    None,
+        let mut baseline = false;
+        for pass in 0..5 {
+            let activity = grok_pass(&engine, dir.path(), now, &["grok"], None);
+            let input = grok_input(&activity);
+            let messages = grok_messages(&engine);
+            if input == 100 {
+                assert_eq!(messages, 1, "the Grok baseline history at pass {pass}");
+                assert_eq!(
+                    grok_source(&activity)["state"],
+                    "ok",
+                    "the Grok baseline at pass {pass}"
                 );
-                let history_after = grok_messages(&engine);
-                if history_before == 1 {
-                    assert_eq!(
-                        history_after, 1,
-                        "history cleared at step {step} pass {pass}"
-                    );
-                }
-                if grok_input(&activity) == 100 {
-                    assert_eq!(grok_source(&activity)["state"], "ok", "pass {step}");
-                    assert_eq!(history_after, 1, "history after step {step} pass {pass}");
-                    reported = true;
-                }
-                if reported {
-                    break;
-                }
-                assert!(pass < 4, "no Grok input after 5 passes at step {step}");
+                baseline = true;
+                break;
             }
-            assert!(reported);
+            assert_eq!(
+                input, 0,
+                "the Grok baseline returned a wrong total at pass {pass}"
+            );
+            assert_eq!(
+                messages, 0,
+                "the empty Grok baseline stored a message at pass {pass}"
+            );
+            assert!(pass < 4, "no Grok baseline input after 5 passes");
+        }
+        assert!(baseline);
+        for step in 0..2 {
+            let activity = grok_pass(
+                &engine,
+                dir.path(),
+                now + step * 60_000,
+                &["vibe", "grok"],
+                None,
+            );
+            assert_eq!(
+                grok_input(&activity),
+                100,
+                "the Vibe pass {step} lost the Grok total"
+            );
+            assert_eq!(
+                grok_messages(&engine),
+                1,
+                "the Vibe pass {step} lost the Grok history"
+            );
+            assert_eq!(grok_source(&activity)["state"], "ok", "pass {step}");
         }
     }
 
