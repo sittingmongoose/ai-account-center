@@ -1361,6 +1361,11 @@ mod tests {
                         "run_sync returned while a child of its helper was still alive: {children:?}"
                     );
                 }
+                assert!(
+                    result.timed_out,
+                    "run_sync did not time out on an attempt without a published descendant pid: {result:?}"
+                );
+                assert!(!result.missing);
                 continue;
             };
             let fixture = FixtureProcess(pid);
