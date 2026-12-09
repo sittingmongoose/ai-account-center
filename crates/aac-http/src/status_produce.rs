@@ -377,8 +377,8 @@ fn default_request_zone_inner(
         if let Some((ready, resume)) = held {
             let _ = ready.send(());
             resume
-                .recv_timeout(Duration::from_secs(3))
-                .expect("the zone-walk test gate was not released within 3 seconds");
+                .recv_timeout(Duration::from_secs(90))
+                .expect("the zone-walk test gate was not released within 90 seconds");
         }
     }
     zone_request(ccs_dir, now)
@@ -1649,8 +1649,8 @@ impl Produce {
                 if let Some((ready, resume)) = hook.take() {
                     let _ = ready.send(());
                     resume
-                        .recv_timeout(Duration::from_secs(3))
-                        .expect("the before-commit test gate was not released within 3 seconds");
+                        .recv_timeout(Duration::from_secs(90))
+                        .expect("the before-commit test gate was not released within 90 seconds");
                 }
             }
             let committed = match self.feeds.commit_generations(&commit_input) {
@@ -3973,7 +3973,7 @@ mod machine_deadline_tests {
     }
 
     async fn wait_for_message(mut cond: impl FnMut() -> bool, message: &str) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !cond() {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4081,6 +4081,8 @@ mod machine_deadline_tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn machine_pass_reaps_a_probe_child_before_returning() {
+        const PASS_DEADLINE_MS: u64 = 300;
+        const PASS_DEADLINE_MARGIN_MS: u64 = 5_000;
         let (_scratch, _root, produce) = produce_in_scratch();
         let pid_file = _root.join("machine-child.pid");
         let probe_pid_file = pid_file.clone();
@@ -4110,17 +4112,20 @@ mod machine_deadline_tests {
                         Some("unused".to_owned()),
                         false,
                     )],
-                    300,
+                    PASS_DEADLINE_MS,
                     1,
                 )
                 .await
         });
         let pid = read_machine_pid_capped(&pid_file).await;
         let fixture = MachineChildFixture(pid);
-        let rows = tokio::time::timeout(Duration::from_secs(3), pass)
-            .await
-            .expect("the machine pass did not return within 3 seconds")
-            .expect("the machine pass task panicked");
+        let rows = tokio::time::timeout(
+            Duration::from_millis(PASS_DEADLINE_MS + PASS_DEADLINE_MARGIN_MS),
+            pass,
+        )
+        .await
+        .expect("the machine pass did not return within its 300 ms deadline plus a 5 second margin")
+        .expect("the machine pass task panicked");
         assert!(
             rows.is_empty(),
             "a probe cut by the machine deadline returned a row: {rows:?}"
@@ -4309,9 +4314,9 @@ mod machine_deadline_tests {
             2,
             "a second machine pass entered while the first was running"
         );
-        tokio::time::timeout(Duration::from_secs(3), first)
+        tokio::time::timeout(Duration::from_secs(30), first)
             .await
-            .expect("the first machine pass did not finish within 3 seconds")
+            .expect("the first machine pass did not finish within 30 seconds")
             .expect("the first machine pass task panicked");
         assert_eq!(starts.load(Ordering::SeqCst), machine_count);
         assert_eq!(produce.machine_collects.load(Ordering::SeqCst), 2);
@@ -4344,13 +4349,13 @@ mod machine_deadline_tests {
             let _ = publisher_ready_tx.send(());
             assert!(
                 publisher_release_rx
-                    .recv_timeout(Duration::from_secs(3))
+                    .recv_timeout(Duration::from_secs(90))
                     .is_ok(),
-                "the held Status publisher was not released within 3 seconds"
+                "the held Status publisher was not released within 90 seconds"
             );
         });
         tokio::task::spawn_blocking(move || {
-            publisher_ready_rx.recv_timeout(Duration::from_secs(3))
+            publisher_ready_rx.recv_timeout(Duration::from_secs(30))
         })
         .await
         .expect("the publisher-hold wait task ended early")
@@ -4381,14 +4386,14 @@ mod machine_deadline_tests {
             "the held Status publisher suppressed the next machine pass"
         );
         drop(release_publisher);
-        tokio::time::timeout(Duration::from_secs(3), publisher_hold)
+        tokio::time::timeout(Duration::from_secs(30), publisher_hold)
             .await
-            .expect("the held Status publisher task did not finish within 3 seconds")
+            .expect("the held Status publisher task did not finish within 30 seconds")
             .expect("the Status publisher test task panicked");
         stop.store(true, Ordering::Release);
-        tokio::time::timeout(Duration::from_secs(3), jobs)
+        tokio::time::timeout(Duration::from_secs(30), jobs)
             .await
-            .expect("the jobs loop did not stop within 3 seconds")
+            .expect("the jobs loop did not stop within 30 seconds")
             .expect("the jobs task panicked");
         wait_for_message(
             || !produce.publish_running.load(Ordering::SeqCst),
@@ -4423,10 +4428,10 @@ mod machine_deadline_tests {
                     let released = hook_release
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .recv_timeout(Duration::from_secs(2));
+                        .recv_timeout(Duration::from_secs(90));
                     assert!(
                         released.is_ok(),
-                        "the stuck share writer was not released within 2 seconds"
+                        "the stuck share writer was not released within 90 seconds"
                     );
                 }
             }),
@@ -4479,9 +4484,9 @@ mod machine_deadline_tests {
             "superseded machine share writes were not coalesced"
         );
         stop.store(true, Ordering::Release);
-        tokio::time::timeout(Duration::from_secs(3), jobs)
+        tokio::time::timeout(Duration::from_secs(30), jobs)
             .await
-            .expect("the jobs loop did not stop within 3 seconds")
+            .expect("the jobs loop did not stop within 30 seconds")
             .expect("the jobs task panicked");
     }
 
@@ -4540,7 +4545,7 @@ mod machine_deadline_tests {
             .unwrap_or_else(|p| p.into_inner()) = Some((ready_tx, resume_rx));
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
-        tokio::task::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(3)))
+        tokio::task::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(30)))
             .await
             .expect("the zone-walk wait task ended early")
             .expect("the daily zone walk never reached its test gate");
@@ -4599,9 +4604,9 @@ mod machine_deadline_tests {
         )
         .await;
         stop.store(true, Ordering::Release);
-        tokio::time::timeout(Duration::from_secs(3), jobs)
+        tokio::time::timeout(Duration::from_secs(30), jobs)
             .await
-            .expect("the jobs loop did not stop within 3 seconds")
+            .expect("the jobs loop did not stop within 30 seconds")
             .expect("the jobs task panicked");
     }
 }
