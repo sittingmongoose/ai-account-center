@@ -940,9 +940,10 @@ mod tests {
     #[cfg(windows)]
     fn kill_abandoned_descendants(parent: u32) {
         for child in child_pids(parent) {
+            let pid_text = child.to_string();
             let mut command = std::process::Command::new("taskkill");
             command
-                .args(["/PID", &child.to_string(), "/T", "/F"])
+                .args(["/PID", pid_text.as_str(), "/T", "/F"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
