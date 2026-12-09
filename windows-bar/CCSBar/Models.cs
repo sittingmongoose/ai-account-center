@@ -328,6 +328,52 @@ public static class Formatting
         return string.Join(" · ", parts);
     }
 
+    public static bool IsApiCredits(QuotaWindow window) => window.Key == "api_credits";
+
+    public static string UsdAmount(double amount)
+    {
+        var formatted = amount.ToString("N2", CultureInfo.CurrentCulture);
+        var dec = CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
+        if (formatted.EndsWith(dec + "00", StringComparison.Ordinal))
+            formatted = formatted[..^(dec.Length + 2)];
+        return "$" + formatted;
+    }
+
+    private static string CreditQuantity(double amount, string? unit) =>
+        string.Equals(unit, "USD", StringComparison.OrdinalIgnoreCase) ? UsdAmount(amount) : Amount(amount, unit);
+
+    public static string? ApiCreditsValue(QuotaWindow window)
+    {
+        if (window.Enabled == false) return "Disabled";
+        if (window.Unlimited) return "Unlimited";
+        if (window.Remaining is double left && double.IsFinite(left) && left >= 0)
+        {
+            var leftText = CreditQuantity(left, window.Unit);
+            if (window.Limit is double total && double.IsFinite(total) && total > 0)
+                return leftText + " of " + CreditQuantity(total, window.Unit) + " left";
+            return leftText + " left";
+        }
+        return null;
+    }
+
+    public static string ApiCreditsDetail(QuotaWindow window, DateTimeOffset? now = null)
+    {
+        var parts = new List<string>();
+        if (window.Used is double used && double.IsFinite(used) && used > 0)
+            parts.Add(CreditQuantity(used, window.Unit) + " used");
+        if (!string.IsNullOrWhiteSpace(window.ResetAt))
+            parts.Add(Reset(window.ResetAt, now));
+        if (!string.IsNullOrWhiteSpace(window.ExpiresAt)
+            && !SameTimestamp(window.ExpiresAt, window.ResetAt))
+            parts.Add(Expiration(window.ExpiresAt));
+        return string.Join(" · ", parts);
+    }
+
+    private static bool SameTimestamp(string? a, string? b) =>
+        DateTimeOffset.TryParse(a, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var da)
+        && DateTimeOffset.TryParse(b, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var db)
+        && da.ToUniversalTime() == db.ToUniversalTime();
+
     public static string Amount(double amount, string? unit)
     {
         return amount.ToString("N2", CultureInfo.CurrentCulture).TrimEnd('0').TrimEnd(CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator.ToCharArray()) +
@@ -349,6 +395,7 @@ public static class Formatting
     public static QuotaWindow[] VisibleWindows(DashboardAccount account) => account.Windows.Where(window =>
     {
         if (account.Provider == "antigravity" && window.Key == "google-ai-credits") return false;
+        if (account.Provider == "antigravity" && window.Key == "api_credits") return true;
         if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal))
         {
             bool antigravityPool = window.Key != "session_reset_allowance" && window.Kind is not ("balance" or "extra_usage" or "spend");

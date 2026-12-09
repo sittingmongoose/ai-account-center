@@ -26,6 +26,41 @@ extension AccountQuotaWindow {
 
   public var isFable: Bool { key == "seven_day_fable" }
 
+  public var isApiCredits: Bool { key == "api_credits" }
+
+  private func creditQuantity(_ value: Double) -> String {
+    if unit == "USD" {
+      let whole = abs(value - value.rounded()) < 0.000_001
+      let style = FloatingPointFormatStyle<Double>.Currency(code: "USD", locale: Locale(identifier: "en_US"))
+        .precision(.fractionLength(whole ? 0 : 2))
+      return value.formatted(style)
+    }
+    let u = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
+    return TrayFormat.number(value) + (u.map { " \($0)" } ?? "")
+  }
+
+  public var apiCreditsValue: String? {
+    if enabled == false { return "Disabled" }
+    if unlimited == true { return "Unlimited" }
+    guard let remaining, remaining.isFinite, remaining >= 0 else { return nil }
+    if let limit, limit.isFinite, limit > 0 {
+      return "\(creditQuantity(remaining)) of \(creditQuantity(limit)) left"
+    }
+    return "\(creditQuantity(remaining)) left"
+  }
+
+  public func apiCreditsSub(now: Date = TrayFormat.now) -> String? {
+    var parts: [String] = []
+    if let cached = AccountFormatting.cachedSample(status: status, sampledAt: sampledAt) { parts.append(cached) }
+    if let used, used.isFinite, used > 0 { parts.append("\(creditQuantity(used)) used") }
+    if resetAt != nil { parts.append(TrayFormat.longReset(resetAt, now: now)) }
+    if let expiresAt,
+       AccountFormatting.date(expiresAt) != AccountFormatting.date(resetAt) {
+      parts.append(AccountFormatting.expiration(expiresAt))
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
   public var weeklyScopedKey: String? {
     guard key.hasPrefix("seven_day_") else { return nil }
     let slug = String(key.dropFirst("seven_day_".count))

@@ -221,7 +221,9 @@ impl Producer {
         lifecycle_recheck::account(
             guard,
             |_source| async move {
-                let reading = self.collect_recheck_row(&resolved, now.get() as i64).await;
+                let now_ms = now.get() as i64;
+                let mut reading = self.collect_recheck_row(&resolved, now_ms).await;
+                super::super::api_credits::load(&self.root, now_ms).attach_row(&mut reading);
                 Ok::<_, Decline>(Some(reading))
             },
             |_source, row| async move {

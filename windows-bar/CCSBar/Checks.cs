@@ -34,6 +34,7 @@ public static partial class Checks
             && !typeof(Checks).Assembly.GetTypes().Any(type => type.Name.Contains("TrayCard", StringComparison.Ordinal));
         AntigravityHomeParityChecks(report);
         AntigravityServiceChecks(report);
+        ApiCreditsChecks(report);
         report.Checks["cursor_plan_names_are_provider_scoped"] = Formatting.PlanLabel("plus", "cursor") == "X Plus" && Formatting.PlanLabel("plus", "codex") == "Plus";
         report.Checks["new_and_legacy_cursor_ultra_remain_distinct"] = Formatting.PlanLabel("unified_ultra", "cursor") == "X Ultra" && Formatting.PlanLabel("ultra", "cursor") == "Cursor Ultra";
         report.Checks["antigravity_rows_show_no_plan_other_providers_keep_theirs"] = Formatting.PlanLabel("Google AI Pro", "antigravity") == "" && Formatting.PlanLabel("ultra", "antigravity") == "" && Formatting.PlanLabel("max", "claude") == "Max" && Formatting.PlanLabel("plus", "codex") == "Plus";
@@ -1046,6 +1047,67 @@ public static partial class Checks
         var socket = new TcpListener(IPAddress.Loopback, 0); socket.Start();
         var port = ((IPEndPoint)socket.LocalEndpoint).Port; socket.Stop();
         return $"http://127.0.0.1:{port}";
+    }
+
+    internal static void ApiCreditsChecks(CheckReport report)
+    {
+        var now = DateTimeOffset.Parse("2026-12-09T18:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        var providers = new[] { "claude", "codex", "antigravity", "muse" };
+        bool visibleAll = true;
+        bool excludedFromMetersAll = true;
+        foreach (var provider in providers)
+        {
+            var meterKey = provider == "antigravity" ? "cli-gemini-5h" : provider == "muse" ? "weekly" : "seven_day";
+            var account = new DashboardAccount
+            {
+                Id = provider + ":one",
+                Provider = provider,
+                Status = "ok",
+                Windows = new List<QuotaWindow>
+                {
+                    new() { Key = meterKey, Label = "Quota", Kind = "rate_limit", UsedPercent = 12 },
+                    new()
+                    {
+                        Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+                        Used = 12.5, Limit = 200, Remaining = 187.5,
+                        ResetAt = "2027-01-01T00:00:00Z", ExpiresAt = "2027-01-01T00:00:00Z"
+                    }
+                }
+            };
+            if (provider == "antigravity")
+                account.Windows.Add(new QuotaWindow { Key = "google-ai-credits", Label = "Google AI credits", Kind = "balance", Remaining = 250, Unit = "credits" });
+
+            var visible = Formatting.VisibleWindows(account);
+            if (!visible.Any(w => w.Key == "api_credits")) visibleAll = false;
+            if (provider == "antigravity" && visible.Any(w => w.Key == "google-ai-credits")) visibleAll = false;
+            if (MainWindow.Meters(account).Any(w => w.Key == "api_credits")) excludedFromMetersAll = false;
+        }
+        report.Checks["api_credits_visible_for_claude_codex_antigravity_muse"] = visibleAll;
+        report.Checks["api_credits_excluded_from_compact_meters"] = excludedFromMetersAll;
+
+        var expiring = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = 12.5, Limit = 200, Remaining = 187.5,
+            ResetAt = "2027-01-01T00:00:00Z", ExpiresAt = "2027-01-01T00:00:00Z"
+        };
+        var rolling = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = 0, Limit = 100, Remaining = 100,
+            ResetAt = "2027-01-01T00:00:00Z"
+        };
+        var expiringDetail = Formatting.ApiCreditsDetail(expiring, now);
+        var rollingDetail = Formatting.ApiCreditsDetail(rolling, now);
+        report.Checks["api_credits_value_and_detail_format"] =
+            Formatting.ApiCreditsValue(expiring) == "$187.50 of $200 left"
+            && Formatting.ApiCreditsValue(rolling) == "$100 of $100 left"
+            && expiringDetail.Contains("$12.50 used", StringComparison.Ordinal)
+            && expiringDetail.Contains("Resets ", StringComparison.Ordinal)
+            && !expiringDetail.Contains("Expires ", StringComparison.Ordinal)
+            && !rollingDetail.Contains("used", StringComparison.Ordinal)
+            && rollingDetail.Contains("Resets ", StringComparison.Ordinal)
+            && !rollingDetail.Contains("Expiration", StringComparison.Ordinal);
     }
 
     internal static void AntigravityHomeParityChecks(CheckReport report)

@@ -3008,6 +3008,86 @@ private func checkPlanClassGate() throws {
     "A Max display name on another provider's row never counts as Max either")
 }
 
+private func checkApiCreditsDetails() throws {
+  let original = try JSONSerialization.jsonObject(with: dashboardJSON) as! [String: Any]
+  let prototype = (original["accounts"] as! [[String: Any]])[0]
+  func decode(_ provider: String, _ windows: [[String: Any]]) throws -> DashboardAccount {
+    var obj = prototype
+    obj["id"] = "\(provider):credits"
+    obj["provider"] = provider
+    obj["windows"] = windows
+    return try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: obj))
+  }
+  let expiringWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": 12.5, "limit": 200.0, "remaining": 187.5,
+    "resetAt": "2027-01-01T00:00:00Z", "expiresAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let rollingWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": 0.0, "limit": 100.0, "remaining": 100.0,
+    "resetAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  for provider in ["claude", "codex", "antigravity", "muse"] {
+    let meterKey = provider == "antigravity" ? "cli-gemini-5h" : provider == "muse" ? "weekly" : "seven_day"
+    var wins: [[String: Any]] = [
+      ["key": meterKey, "label": "Quota", "kind": "rate_limit", "usedPercent": 15.0,
+       "remainingPercent": 85.0, "resetAt": NSNull(), "windowMinutes": NSNull(),
+       "used": NSNull(), "limit": NSNull(), "unit": NSNull()],
+      provider == "antigravity" ? rollingWin : expiringWin,
+    ]
+    if provider == "antigravity" {
+      wins.append(["key": "google-ai-credits", "label": "Google AI credits", "kind": "balance",
+                   "remaining": 250.0, "unit": "credits", "usedPercent": NSNull(),
+                   "remainingPercent": NSNull(), "resetAt": NSNull(), "windowMinutes": NSNull(),
+                   "used": NSNull(), "limit": NSNull()])
+    }
+    let account = try decode(provider, wins)
+    try expect(account.visibleWindows.contains { $0.key == "api_credits" },
+      "\(provider): api_credits must stay visible in details")
+    try expect(!account.compactWindows.contains { $0.key == "api_credits" },
+      "\(provider): api_credits must never appear in compact rows")
+    try expect(!account.glanceMeters.contains { $0.key == "api_credits" },
+      "\(provider): api_credits must never appear in glance meters")
+    if provider == "antigravity" {
+      try expect(!account.visibleWindows.contains { $0.key == "google-ai-credits" },
+        "antigravity: google-ai-credits must remain hidden")
+    }
+    guard let cred = account.visibleWindows.first(where: { $0.key == "api_credits" }) else {
+      try expect(false, "\(provider) api_credits missing")
+      return
+    }
+    try expect(!cred.isMeter, "\(provider): api_credits must render as an amount row in details")
+
+    // Also verify compactWindows stays empty of api_credits even when meters are absent.
+    let onlyCredits = try decode(provider, [expiringWin])
+    try expect(!onlyCredits.compactWindows.contains { $0.key == "api_credits" },
+      "\(provider): api_credits must not leak into compactWindows when meters are empty")
+  }
+
+  guard let now = AccountFormatting.date("2026-12-09T18:00:00Z") else {
+    try expect(false, "fixed test clock")
+    return
+  }
+  let claude = try decode("claude", [expiringWin])
+  let agy = try decode("antigravity", [rollingWin])
+  guard let cWin = claude.visibleWindows.first(where: { $0.key == "api_credits" }),
+        let aWin = agy.visibleWindows.first(where: { $0.key == "api_credits" }) else {
+    try expect(false, "missing decoded api_credits windows")
+    return
+  }
+  try expect(cWin.apiCreditsValue == "$187.50 of $200 left", "expiring value: \(cWin.apiCreditsValue ?? "nil")")
+  let cSub = cWin.apiCreditsSub(now: now) ?? ""
+  try expect(cSub.contains("$12.50 used") && cSub.contains("Resets ") && !cSub.contains("Expires "),
+    "expiring sub must show used + reset without duplicate expiry: \(cSub)")
+  try expect(aWin.apiCreditsValue == "$100 of $100 left", "rolling value: \(aWin.apiCreditsValue ?? "nil")")
+  let aSub = aWin.apiCreditsSub(now: now) ?? "" 
+  try expect(!aSub.contains("used") && aSub.contains("Resets ") && !aSub.contains("No expiration"),
+    "rolling sub must omit 0 used and No expiration: \(aSub)")
+}
+
 private func checkDynamicClaudeWindows() throws {
   func window(_ key: String, _ label: String, _ values: [String: Any] = [:]) throws -> AccountQuotaWindow {
     var object: [String: Any] = ["key": key, "label": label]
@@ -3550,6 +3630,8 @@ do {
   print("PASS plan class gate: Max-class Ultra shows Fable, Pro class beats a Max name, absent class falls back to the name, malformed class degrades")
   try checkDynamicClaudeWindows()
   print("PASS dynamic Claude windows: exact Fable vs surface, no scoped substitution, clears refill text, session allowance amount")
+  try checkApiCreditsDetails()
+  print("PASS API credits detail rows: visible for Claude/Codex/Antigravity/Muse, hidden from compact rows, clean USD formatting")
   print("AI Account Center core checks passed (offline; no real credentials or network)")
 } catch {
   fputs("AI Account Center core check failed: \(error)\n", stderr)

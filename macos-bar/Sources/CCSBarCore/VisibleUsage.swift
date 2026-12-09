@@ -8,7 +8,7 @@ extension DashboardAccount {
       }
     }
     let primary = visibleWindows.filter { $0.kind != "balance" && $0.kind != "extra_usage" }
-    let candidates = primary.isEmpty ? visibleWindows : primary
+    let candidates = primary.isEmpty ? visibleWindows.filter { $0.key != "api_credits" } : primary
     if provider == "claude" {
       let core = ["five_hour", "seven_day"].compactMap { key in candidates.first { $0.key == key } }
       if let fable = candidates.first(where: \.isFable) {

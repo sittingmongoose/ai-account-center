@@ -770,6 +770,9 @@ pub(crate) fn normalize_muse(payload: &Value) -> Vec<Value> {
                 ..Default::default()
             }));
         }
+        if let Some(credits) = muse_api_credits_window(payload) {
+            windows.push(credits);
+        }
         return windows;
     }
     if let Some(usage) = payload.get("subs_usage").and_then(Value::as_object) {
@@ -797,7 +800,110 @@ pub(crate) fn normalize_muse(payload: &Value) -> Vec<Value> {
             }
         }
     }
+    if let Some(credits) = muse_api_credits_window(payload) {
+        windows.push(credits);
+    }
     windows
+}
+
+fn muse_api_credits_window(payload: &Value) -> Option<Value> {
+    fn pick_num(obj: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
+        keys.iter()
+            .find_map(|k| obj.get(*k).and_then(counter))
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    }
+    fn pick_val<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+        keys.iter().find_map(|k| obj.get(*k))
+    }
+
+    let nested = payload
+        .get("subscription_quota")
+        .and_then(|q| q.get("api_credits").or_else(|| q.get("apiCredits")))
+        .or_else(|| {
+            payload
+                .get("subs_usage")
+                .and_then(|q| q.get("api_credits").or_else(|| q.get("apiCredits")))
+        })
+        .or_else(|| {
+            payload
+                .get("api_credits")
+                .or_else(|| payload.get("apiCredits"))
+        })
+        .and_then(Value::as_object);
+
+    if let Some(obj) = nested {
+        let limit = pick_num(obj, &["limit_usd", "limitUsd", "limit"]);
+        let used = pick_num(obj, &["used_usd", "usedUsd", "used"]);
+        let remaining = pick_num(
+            obj,
+            &[
+                "remaining_usd",
+                "remainingUsd",
+                "remaining",
+                "balance_usd",
+                "balanceUsd",
+                "balance",
+            ],
+        )
+        .or_else(|| match (limit, used) {
+            (Some(l), Some(u)) => Some((l - u).max(0.0)),
+            _ => None,
+        });
+        if remaining.is_none() && limit.is_none() && used.is_none() {
+            return None;
+        }
+        let reset = pick_val(obj, &["resets_at", "resetAt", "reset_at"]);
+        let expires = pick_val(obj, &["expires_at", "expiresAt"]);
+        let unit = obj
+            .get("unit")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("USD")
+            .to_owned();
+        return Some(quota_window(WindowSpec {
+            key: "api_credits",
+            label: "API credits",
+            reset,
+            used,
+            limit,
+            remaining,
+            expires,
+            unit: Some(unit),
+            kind: "balance",
+            enabled: obj.get("enabled").and_then(Value::as_bool),
+            unlimited: obj.get("unlimited").and_then(Value::as_bool),
+            ..Default::default()
+        }));
+    }
+
+    let portal = payload
+        .get("subscription_quota")
+        .and_then(Value::as_object)?;
+    let limit = pick_num(portal, &["api_credits_limit_usd"]);
+    let used = pick_num(portal, &["api_credits_used_usd"]);
+    let remaining =
+        pick_num(portal, &["api_credits_remaining_usd"]).or_else(|| match (limit, used) {
+            (Some(l), Some(u)) => Some((l - u).max(0.0)),
+            _ => None,
+        });
+    if remaining.is_none() && limit.is_none() && used.is_none() {
+        return None;
+    }
+    let reset = portal.get("api_credits_resets_at");
+    let expires = portal.get("api_credits_expires_at");
+    Some(quota_window(WindowSpec {
+        key: "api_credits",
+        label: "API credits",
+        reset,
+        used,
+        limit,
+        remaining,
+        expires,
+        unit: Some("USD".to_owned()),
+        kind: "balance",
+        ..Default::default()
+    }))
 }
 
 pub(crate) fn agy_groups(payload: &Value) -> Vec<Value> {
@@ -1113,4 +1219,69 @@ fn write_ascii_json_string(out: &mut String, s: &str) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod muse_api_credits_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_muse_parses_optional_provider_reported_api_credits() {
+        let flat_payload = json!({
+            "subscription_quota": {
+                "window_weighted_used": 100.0,
+                "window_weighted_limit": 1000.0,
+                "window_duration_secs": 18000.0,
+                "window_resets_at": "2026-12-09T23:00:00Z",
+                "api_credits_remaining_usd": 85.25,
+                "api_credits_used_usd": 14.75,
+                "api_credits_limit_usd": 100.0,
+                "api_credits_resets_at": "2027-01-01T00:00:00Z"
+            }
+        });
+        let wins = normalize_muse(&flat_payload);
+        let cred = wins.iter().find(|w| w["key"] == "api_credits");
+        let Some(cred) = cred else {
+            panic!("expected flat muse api_credits window");
+        };
+        assert_eq!(cred["kind"], "balance");
+        assert_eq!(cred["unit"], "USD");
+        assert_eq!(cred["remaining"], 85.25);
+        assert_eq!(cred["used"], 14.75);
+        assert_eq!(cred["limit"], 100.0);
+        assert_eq!(cred["resetAt"], "2027-01-01T00:00:00Z");
+
+        let nested_payload = json!({
+            "subs_usage": {
+                "weekly": {"used_percent": 20.0, "resets_at": "2026-12-16T00:00:00Z"}
+            },
+            "apiCredits": {
+                "remainingUsd": 42.5,
+                "limitUsd": 50.0,
+                "usedUsd": 7.5,
+                "resetAt": "2027-01-01T00:00:00Z"
+            }
+        });
+        let wins = normalize_muse(&nested_payload);
+        let cred = wins.iter().find(|w| w["key"] == "api_credits");
+        let Some(cred) = cred else {
+            panic!("expected nested muse api_credits window");
+        };
+        assert_eq!(cred["remaining"], 42.5);
+        assert_eq!(cred["limit"], 50.0);
+
+        let absent_payload = json!({
+            "subscription_quota": {
+                "window_weighted_used": 100.0,
+                "window_weighted_limit": 1000.0,
+                "window_duration_secs": 18000.0,
+                "window_resets_at": "2026-12-09T23:00:00Z"
+            }
+        });
+        assert!(
+            !normalize_muse(&absent_payload)
+                .iter()
+                .any(|w| w["key"] == "api_credits")
+        );
+    }
 }

@@ -50,7 +50,7 @@ const USAGE_FIELDS: [&str; 9] = [
     "nextRequestAt",
     "lastError",
 ];
-const QUOTA_FIELDS: [&str; 9] = [
+const QUOTA_FIELDS: [&str; 14] = [
     "tier",
     "window_weighted_used",
     "window_weighted_limit",
@@ -60,6 +60,11 @@ const QUOTA_FIELDS: [&str; 9] = [
     "weekly_weighted_limit",
     "weekly_resets_at",
     "as_of",
+    "api_credits_remaining_usd",
+    "api_credits_used_usd",
+    "api_credits_limit_usd",
+    "api_credits_resets_at",
+    "api_credits_expires_at",
 ];
 
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {

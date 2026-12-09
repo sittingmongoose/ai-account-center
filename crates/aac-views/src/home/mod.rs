@@ -1042,6 +1042,10 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
             .find(|(p, _)| p.id.as_str() == provider)
             .map_or("", |(p, _)| p.label);
         let (all_meters, amount_windows) = meters_and_amounts(cx, account)?;
+        let amount_windows: Vec<Win> = amount_windows
+            .into_iter()
+            .filter(|w| w.key() != Some("api_credits"))
+            .collect();
         let meters = all_meters
             .iter()
             .take(3)

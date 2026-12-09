@@ -1100,6 +1100,26 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
     } else if unit == "packs" {
         icon = "pack";
         value = or_unavailable(unit_amount(num("remaining"), Some("packs"))?);
+    } else if w.key() == Some("api_credits") {
+        icon = "wallet";
+        value = or_unavailable(unit_amount(num("remaining"), unit_opt)?);
+        if let Some(limit) = num("limit") {
+            suffix = format!("of {} left", unit_amount(Some(limit), unit_opt)?);
+        } else if num("remaining").is_some() {
+            suffix = "left".into();
+        }
+        spent = remaining_zero;
+        let reset = exact(cx, w.get("resetAt"), "Resets ")?;
+        let same_exp = valid_date(w.get("expiresAt"))?.is_some()
+            && valid_date(w.get("expiresAt"))? == valid_date(w.get("resetAt"))?;
+        sub = joined(&[
+            match num("used") {
+                Some(u) if u > 0.0 => format!("{} used", unit_amount(Some(u), unit_opt)?),
+                _ => String::new(),
+            },
+            reset,
+            if same_exp { String::new() } else { expires },
+        ]);
     } else {
         value = match (num("remaining"), num("used")) {
             (Some(r), _) => unit_amount(Some(r), unit_opt)?,
@@ -1370,5 +1390,81 @@ mod tests {
             };
             assert_eq!(subscription(&win), want, "{label}");
         }
+    }
+
+    #[test]
+    fn api_credits_amount_view_formats_remaining_limit_and_reset() {
+        let zone =
+            crate::js::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
+        let cx = super::super::Ctx {
+            fmt: crate::js::Fmt::fed(
+                std::sync::Arc::new(crate::js::Ranks::new()),
+                crate::js::STYLES[0],
+                zone,
+                1_796_840_000_000,
+            ),
+            computers: vec![],
+            updated_at: None,
+            memo: None,
+            partial_quota_numbers: false,
+        };
+        let account = serde_json::json!({
+            "id": "claude:party",
+            "provider": "claude",
+            "windows": [
+                {
+                    "key": "api_credits",
+                    "label": "API credits",
+                    "kind": "balance",
+                    "unit": "USD",
+                    "used": 12.5,
+                    "limit": 200.0,
+                    "remaining": 187.5,
+                    "resetAt": "2027-01-01T00:00:00Z",
+                    "expiresAt": "2027-01-01T00:00:00Z"
+                },
+                {
+                    "key": "api_credits",
+                    "label": "API credits",
+                    "kind": "balance",
+                    "unit": "USD",
+                    "used": 0.0,
+                    "limit": 100.0,
+                    "remaining": 100.0,
+                    "resetAt": "2027-01-01T00:00:00Z"
+                }
+            ]
+        });
+        let Some(acc) = account.as_object() else {
+            panic!("account object");
+        };
+        let Ok(vis) = visible(Some("claude"), acc) else {
+            panic!("visible");
+        };
+        assert_eq!(vis.len(), 2);
+
+        let Ok(expiring) = amount_view(&cx, acc, &vis[0], false) else {
+            panic!("amount_view expiring");
+        };
+        assert_eq!(expiring.label, "API credits");
+        assert_eq!(expiring.value, "$187.50");
+        assert_eq!(expiring.unit, "of $200.00 left");
+        assert!(expiring.sub.contains("$12.50 used"), "{}", expiring.sub);
+        assert!(expiring.sub.contains("Resets "), "{}", expiring.sub);
+        assert!(
+            !expiring.sub.contains("Expires "),
+            "duplicate expiry suppressed: {}",
+            expiring.sub
+        );
+        assert!(!expiring.spent);
+
+        let Ok(rolling) = amount_view(&cx, acc, &vis[1], false) else {
+            panic!("amount_view rolling");
+        };
+        assert_eq!(rolling.value, "$100.00");
+        assert_eq!(rolling.unit, "of $100.00 left");
+        assert!(!rolling.sub.contains("used"), "{}", rolling.sub);
+        assert!(rolling.sub.contains("Resets "), "{}", rolling.sub);
+        assert!(!rolling.sub.contains("Expires "), "{}", rolling.sub);
     }
 }

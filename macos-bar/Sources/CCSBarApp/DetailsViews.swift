@@ -141,6 +141,9 @@ struct AmountRow: View {
     if rolledUpPacks, let remaining = window.remaining, let limit = window.limit {
       return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
     }
+    if window.isApiCredits, let formatted = window.apiCreditsValue {
+      return formatted
+    }
     if let remaining = window.remaining { return "\(quantity(remaining)) left" }
     if let used = window.used, let limit = window.limit { return "\(quantity(used)) of \(quantity(limit))" }
     if let used = window.used { return "\(quantity(used)) used" }
@@ -157,6 +160,9 @@ struct AmountRow: View {
         parts.append(AccountFormatting.expiration(window.expiresAt, prefix: (window.remaining ?? 0) > 1 ? "Next expires" : "Expires"))
       }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    if window.isApiCredits {
+      return window.apiCreditsSub()
     }
     if window.key == "session_reset_allowance" {
       if !TrayFormat.nextAvailable(window.resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(window.resetAt)) }

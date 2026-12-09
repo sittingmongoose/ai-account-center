@@ -605,4 +605,84 @@ mod tests {
         );
         assert!(details(&cx(), &context(), &data, &json!([]), &Value::Null, "").is_err());
     }
+
+    #[test]
+    fn details_balances_include_api_credits_for_claude_codex_antigravity_and_muse() {
+        let data = json!({
+            "accounts": [
+                {
+                    "id": "claude:party",
+                    "provider": "claude",
+                    "providerLabel": "Claude",
+                    "label": "party",
+                    "email": "jared@example.com",
+                    "status": "ok",
+                    "windows": [
+                        {"key": "five_hour", "label": "5-hour", "usedPercent": 10.0, "kind": "rate_limit"},
+                        {"key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD", "used": 2.5, "limit": 200.0, "remaining": 197.5, "resetAt": "2027-01-01T00:00:00Z", "expiresAt": "2027-01-01T00:00:00Z"}
+                    ]
+                },
+                {
+                    "id": "codex:gmail",
+                    "provider": "codex",
+                    "providerLabel": "Codex",
+                    "label": "gmail",
+                    "email": "jared@example.com",
+                    "status": "ok",
+                    "windows": [
+                        {"key": "seven_day", "label": "Weekly", "usedPercent": 15.0, "kind": "rate_limit"},
+                        {"key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD", "used": 1.0, "limit": 200.0, "remaining": 199.0, "resetAt": "2027-01-01T00:00:00Z"}
+                    ]
+                },
+                {
+                    "id": "antigravity:profile:gmail",
+                    "provider": "antigravity",
+                    "providerLabel": "Antigravity",
+                    "label": "jared@example.com",
+                    "email": "jared@example.com",
+                    "status": "ok",
+                    "windows": [
+                        {"key": "cli-gemini-5h", "label": "Gemini 5h", "usedPercent": 20.0, "kind": "rate_limit"},
+                        {"key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD", "used": 0.0, "limit": 100.0, "remaining": 100.0, "resetAt": "2027-01-01T00:00:00Z"}
+                    ]
+                },
+                {
+                    "id": "muse:usage",
+                    "provider": "muse",
+                    "providerLabel": "Muse Code",
+                    "label": "jared@example.com",
+                    "email": "jared@example.com",
+                    "status": "ok",
+                    "windows": [
+                        {"key": "weekly", "label": "Weekly", "usedPercent": 5.0, "kind": "rate_limit"},
+                        {"key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD", "used": 10.0, "limit": 50.0, "remaining": 40.0, "resetAt": "2027-01-01T00:00:00Z"}
+                    ]
+                }
+            ]
+        });
+        for (id, want_val) in [
+            ("claude:party", "$197.50"),
+            ("codex:gmail", "$199.00"),
+            ("antigravity:profile:gmail", "$100.00"),
+            ("muse:usage", "$40.00"),
+        ] {
+            let Ok(view) = details(&cx(), &context(), &data, &json!([]), &Value::Null, id) else {
+                panic!("details failed for {id}");
+            };
+            assert!(
+                !view.meters.iter().any(|m| m.key.ends_with("|api_credits")),
+                "{id}: api_credits must not appear as a meter"
+            );
+            let bal = view
+                .balances
+                .iter()
+                .find(|b| b.key.ends_with("|api_credits"));
+            let Some(bal) = bal else {
+                panic!("{id}: expected api_credits in details balances");
+            };
+            assert_eq!(bal.label, "API credits", "{id}");
+            assert_eq!(bal.value, want_val, "{id}");
+            assert!(bal.unit.contains("left"), "{id}: {}", bal.unit);
+        }
+    }
 }

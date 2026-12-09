@@ -558,7 +558,7 @@ public partial class MainWindow : Window
     }
 
 
-    private static QuotaWindow[] Meters(DashboardAccount account) => Formatting.VisibleWindows(account)
+    internal static QuotaWindow[] Meters(DashboardAccount account) => Formatting.VisibleWindows(account)
         .Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance")
         .Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window) && !window.Key.StartsWith("addon-", StringComparison.Ordinal))
         .ToArray();
@@ -1323,11 +1323,13 @@ public partial class MainWindow : Window
                 row.Children.Add(icon);
                 var label = Ui.Text(Formatting.WindowLabel(account, window), 12.5, "Ink2", trim: true); Grid.SetColumn(label, 2); row.Children.Add(label);
                 var rollup = Formatting.IsResetPackRollup(account, window);
-                var value = Ui.Text((rollup ? Formatting.ResetPackRollupValue(window) : null) ?? AmountValue(window), 12.5, "Ink", FontWeights.SemiBold); Grid.SetColumn(value, 3); row.Children.Add(value);
+                var apiCredits = Formatting.IsApiCredits(window);
+                var value = Ui.Text((rollup ? Formatting.ResetPackRollupValue(window) : apiCredits ? Formatting.ApiCreditsValue(window) : null) ?? AmountValue(window), 12.5, "Ink", FontWeights.SemiBold); Grid.SetColumn(value, 3); row.Children.Add(value);
                 var subParts = new List<string>();
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
                 if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }
+                else if (apiCredits) { var credits = Formatting.ApiCreditsDetail(window); if (credits.Length > 0) subParts.Add(credits); }
                 else if (window.ExpiresAt is not null || (window.Kind is "balance" && !allowance)) subParts.Add(Formatting.Expiration(window.ExpiresAt));
                 if (refill.Length > 0) subParts.Add(refill);
                 if (allowance && Formatting.NextAvailable(window.ResetAt) is { Length: > 0 } next) subParts.Add(next);

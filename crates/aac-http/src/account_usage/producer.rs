@@ -233,6 +233,7 @@ impl Producer {
         let codex = self.codex_rows(disk.codex, &entries, now, logins_mode);
         let (additional, codex, claude) = tokio::join!(additional, codex, claude);
 
+        let api_credits = super::api_credits::load(&self.root, now);
         let mut samples = Vec::with_capacity(4);
         for (selected, desktop) in [Desktop::Mac, Desktop::Windows].into_iter().enumerate() {
             let mut rows = codex.clone();
@@ -247,6 +248,7 @@ impl Producer {
             if let Some(antigravity) = &companions.antigravity {
                 rows.extend(antigravity.iter().cloned());
             }
+            api_credits.attach_rows(&mut rows);
             for secure in [false, true] {
                 samples.push(dashboard::build(
                     desktop,
