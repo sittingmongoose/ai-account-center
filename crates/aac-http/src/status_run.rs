@@ -914,7 +914,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn child_pids(parent: u32) -> Vec<u32> {
+    fn child_pids(parent: u32) -> Result<Vec<u32>, String> {
         let script = format!(
             "Get-CimInstance Win32_Process -Filter \"ParentProcessId = {parent}\" | Select-Object -ExpandProperty ProcessId"
         );
@@ -924,22 +924,22 @@ mod tests {
             .arg(script)
             .stdin(Stdio::null())
             .stderr(Stdio::null());
-        command_stdout_capped(
+        let out = command_stdout_capped(
             &mut command,
             "the abandoned-descendant probe did not finish within 10 seconds",
         )
-        .map(|out| {
-            String::from_utf8_lossy(&out)
-                .lines()
-                .filter_map(|line| line.trim().parse().ok())
-                .collect()
-        })
-        .unwrap_or_default()
+        .ok_or_else(|| {
+            "the abandoned-descendant probe could not be spawned or exited non-zero".to_owned()
+        })?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect())
     }
 
     #[cfg(windows)]
-    fn kill_abandoned_descendants(parent: u32) {
-        for child in child_pids(parent) {
+    fn kill_abandoned_descendants(parent: u32, children: &[u32]) {
+        for child in children {
             let pid_text = child.to_string();
             let mut command = std::process::Command::new("taskkill");
             command
@@ -953,7 +953,7 @@ mod tests {
                 "the abandoned-descendant kill did not finish within 10 seconds",
             );
         }
-        let left = child_pids(parent);
+        let left = child_pids(parent).unwrap_or_else(|error| panic!("{error}"));
         assert!(
             left.is_empty(),
             "abandoned descendant(s) still alive after cleanup: {left:?}"
@@ -1354,7 +1354,12 @@ mod tests {
             let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
             let Some(pid) = written_pid(&pid_file) else {
                 if let Some(parent) = written_pid(&parent_file) {
-                    kill_abandoned_descendants(parent);
+                    let children = child_pids(parent).unwrap_or_else(|error| panic!("{error}"));
+                    kill_abandoned_descendants(parent, &children);
+                    assert!(
+                        children.is_empty(),
+                        "run_sync returned while a child of its helper was still alive: {children:?}"
+                    );
                 }
                 continue;
             };
