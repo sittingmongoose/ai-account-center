@@ -221,24 +221,44 @@ mod tests {
         let waiting = Arc::new(std::sync::Mutex::new(waiting));
         let mut tasks = Vec::new();
         for _ in 0..n {
-            let (limits, running, waiting) = (limits.clone(), running.clone(), waiting.clone());
+            let failure = Arc::new(std::sync::Mutex::new(None::<String>));
+            let (limits, running, waiting, failure) = (
+                limits.clone(),
+                running.clone(),
+                waiting.clone(),
+                failure.clone(),
+            );
             tasks.push(tokio::spawn(async move {
-                let _ = limits
+                let failure_inner = failure.clone();
+                let result = limits
                     .blocking(pool, move || {
                         running.fetch_add(1, Ordering::SeqCst);
                         let waiting = waiting.lock().unwrap_or_else(|p| p.into_inner());
                         match waiting.recv_timeout(Duration::from_secs(60)) {
                             Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                panic!(
+                                let message = format!(
                                     "the held {pool:?} permit was not released within 60 seconds"
                                 );
+                                *failure_inner.lock().unwrap_or_else(|p| p.into_inner()) =
+                                    Some(message.clone());
+                                panic!("{message}");
                             }
                         }
                         running.fetch_sub(1, Ordering::SeqCst);
                         Ok(())
                     })
                     .await;
+                if let Err(decline) = result {
+                    let message = failure
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                        .unwrap_or_else(|| {
+                            format!("the held {pool:?} fixture failed while holding its permit")
+                        });
+                    panic!("{message} (blocking returned {decline:?})");
+                }
             }));
         }
         let until = std::time::Instant::now() + Duration::from_secs(30);
