@@ -3547,6 +3547,17 @@ mod tests {
         grok_pass_counted(engine, home, at, tools, cap, messages).0
     }
 
+    fn grok_pass_with_deadline(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        at: i64,
+        tools: &[&str],
+        cap: Option<usize>,
+        deadline_ms: u64,
+    ) -> Value {
+        grok_pass_counted_with_deadline(engine, home, at, tools, cap, true, deadline_ms).0
+    }
+
     fn grok_pass_counted(
         engine: &Arc<aac_store::engine::Engine>,
         home: &Path,
@@ -3554,6 +3565,18 @@ mod tests {
         tools: &[&str],
         cap: Option<usize>,
         messages: bool,
+    ) -> (Value, usize) {
+        grok_pass_counted_with_deadline(engine, home, at, tools, cap, messages, SCANNER_BUDGET_MS)
+    }
+
+    fn grok_pass_counted_with_deadline(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        at: i64,
+        tools: &[&str],
+        cap: Option<usize>,
+        messages: bool,
+        deadline_ms: u64,
     ) -> (Value, usize) {
         let mut sent = 0;
         let env = aac_usage::discover::Env::from([
@@ -3565,7 +3588,8 @@ mod tests {
         let owned: HashSet<String> = kinds.iter().cloned().collect();
         let mut checkpoint =
             scan_state::Checkpoint::load(engine, "ubuntu").expect("load checkpoint");
-        let args = scan_request(&kinds, cutoff, json!({}), false, None, messages);
+        let mut args = scan_request(&kinds, cutoff, json!({}), false, None, messages);
+        args["deadlineMs"] = json!(deadline_ms);
         let settled = activity::settled_before(engine, "ubuntu").unwrap_or_default();
         let requests = checkpoint
             .requests(engine, "ubuntu", args, &kinds, &settled, at)
@@ -4100,12 +4124,13 @@ mod tests {
             std::fs::write(vibe.join(format!("journal/{index:05}.jsonl")), b"").expect("journal");
         }
         for step in 0..2 {
-            let activity = grok_pass(
+            let activity = grok_pass_with_deadline(
                 &engine,
                 dir.path(),
                 now + step * 60_000,
                 &["vibe", "grok"],
                 None,
+                120_000,
             );
             assert_eq!(grok_input(&activity), 100, "pass {step}");
             assert_eq!(grok_messages(&engine), 1, "pass {step}");
