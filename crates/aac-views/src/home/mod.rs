@@ -1164,10 +1164,38 @@ fn interval_label(seconds: u32) -> String {
     }
 }
 
+fn shown_on_home(settings: Option<&Value>, account: &Value) -> bool {
+    let id = get(Some(account), "id");
+    let provider = get(Some(account), "provider");
+    account.is_object()
+        && !is_true(get(Some(account), "hidden"))
+        && !array(get(settings, "hiddenAccountIds"))
+            .iter()
+            .any(|hidden| strict_eq(Some(hidden), id))
+        && !array(get(settings, "hiddenProviders"))
+            .iter()
+            .any(|hidden| strict_eq(Some(hidden), provider))
+}
+
+/// Which account rows decide whether the header calls the reading live or cached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderRows {
+    /// The rows Home and Analytics show: no hidden account and no account of a hidden provider.
+    Shown,
+    /// Every row, for the Accounts page, which lists hidden accounts too.
+    Every,
+}
+
+fn any_row_cached(rows: HeaderRows, data: &Value, accounts: &[Value]) -> bool {
+    let settings = data.get("settings");
+    accounts.iter().any(|a| {
+        (rows == HeaderRows::Every || shown_on_home(settings, a))
+            && is_str(get(Some(a), "status"), "cached")
+    })
+}
+
 fn chrome(cx: &Ctx, data: &Value, every: &[Value], ctx: &HomeContext) -> R<ChromeView> {
-    let cached = every
-        .iter()
-        .any(|a| is_str(get(Some(a), "status"), "cached"));
+    let cached = any_row_cached(HeaderRows::Shown, data, every);
     let updated = match &cx.updated_at {
         Some(at) => parse_date(at)?,
         None => valid_date(data.get("updatedAt"))?,
@@ -1212,6 +1240,18 @@ pub fn chrome_view(
     data: &Value,
     refreshing: bool,
 ) -> ChromeView {
+    chrome_view_of(HeaderRows::Shown, now, username, host, data, refreshing)
+}
+
+/// [`chrome_view`] with the rows that decide "live" or "cached readings" chosen by the page the line sits over.
+pub fn chrome_view_of(
+    rows: HeaderRows,
+    now: i64,
+    username: &str,
+    host: &str,
+    data: &Value,
+    refreshing: bool,
+) -> ChromeView {
     let accounts = data.get("accounts").and_then(Value::as_array);
     let base = ChromeView {
         username: username.into(),
@@ -1242,11 +1282,7 @@ pub fn chrome_view(
     } else {
         format!("{} ago", duration(delta))
     };
-    let cached = accounts.is_some_and(|accounts| {
-        accounts
-            .iter()
-            .any(|a| is_str(get(Some(a), "status"), "cached"))
-    });
+    let cached = accounts.is_some_and(|accounts| any_row_cached(rows, data, accounts));
     let more = if cached { "cached readings" } else { "live" };
     ChromeView {
         status_lead: "Updated".into(),
@@ -1316,6 +1352,50 @@ mod page_words_tests {
         let missing = chrome_view(at, "", "", &serde_json::json!({}), false);
         assert_eq!(missing.status_lead, "Account data unavailable");
         assert_eq!(missing.status_strong, "");
+    }
+
+    #[test]
+    fn the_header_counts_the_cached_rows_its_page_shows() {
+        let at = 1_767_225_600_000;
+        let updated = "2026-01-01T00:00:00.000Z";
+        let shown = serde_json::json!({ "id": "codex:a", "provider": "codex", "status": "ok" });
+        let cached = serde_json::json!({ "id": "zai:a", "provider": "zai", "status": "cached" });
+        let mut flagged = cached.clone();
+        flagged["hidden"] = true.into();
+        for (row, settings) in [
+            (flagged, serde_json::json!({})),
+            (
+                cached.clone(),
+                serde_json::json!({ "hiddenAccountIds": ["zai:a"] }),
+            ),
+            (
+                cached.clone(),
+                serde_json::json!({ "hiddenProviders": ["zai"] }),
+            ),
+        ] {
+            let data = serde_json::json!({
+                "schemaVersion": 1, "updatedAt": updated, "settings": settings, "accounts": [shown, row],
+            });
+            assert_eq!(
+                chrome_view(at, "", "", &data, false).status_more,
+                "live",
+                "{data}"
+            );
+            assert_eq!(
+                chrome_view_of(HeaderRows::Every, at, "", "", &data, false).status_more,
+                "cached readings",
+                "{data}"
+            );
+        }
+        let data = serde_json::json!({
+            "schemaVersion": 1, "updatedAt": updated,
+            "settings": { "hiddenAccountIds": ["zai:b"], "hiddenProviders": ["claude"] },
+            "accounts": [shown, cached],
+        });
+        assert_eq!(
+            chrome_view(at, "", "", &data, false).status_more,
+            "cached readings"
+        );
     }
 
     #[test]

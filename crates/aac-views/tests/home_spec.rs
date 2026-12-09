@@ -434,6 +434,41 @@ fn synthetic_provider_reaches_the_registry_and_cards() -> Result<(), String> {
     Ok(())
 }
 
+fn served_status_more_with_a_cached_row(hidden: bool) -> Result<String, String> {
+    let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
+    let table: Table = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut case = table
+        .cases
+        .into_iter()
+        .find(|c| c.name == "cursor-plans#1")
+        .ok_or("cursor-plans#1 is missing")?;
+    let accounts = case.dashboard["accounts"]
+        .as_array_mut()
+        .ok_or("accounts")?;
+    let mut cached = accounts[0].clone();
+    cached["id"] = "cursor:two".into();
+    cached["status"] = "cached".into();
+    cached["hidden"] = hidden.into();
+    accounts.push(cached);
+    case.presentation["order"]["cursor:two"] = 1.into();
+    let view = serde_json::to_value(build(envelope_of(&case)?).map_err(|d| format!("{d:?}"))?)
+        .map_err(|e| e.to_string())?;
+    view["chrome"]["statusMore"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("no statusMore in {}", view["chrome"]))
+}
+
+#[test]
+fn the_served_header_counts_only_the_cached_rows_home_shows() -> Result<(), String> {
+    assert_eq!(served_status_more_with_a_cached_row(true)?, "live");
+    assert_eq!(
+        served_status_more_with_a_cached_row(false)?,
+        "cached readings"
+    );
+    Ok(())
+}
+
 #[test]
 fn every_opencode_go_account_is_its_own_card() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;

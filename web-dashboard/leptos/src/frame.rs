@@ -586,6 +586,15 @@ fn watch_build(ctx: FrameCtx) {
     }
 }
 
+pub(crate) fn dash_line_live(line: &analytics::feed::ChromeLine, page: Page) -> bool {
+    let more = if page == Page::Accounts {
+        &line.status_more_every_row
+    } else {
+        &line.status_more
+    };
+    more == "live"
+}
+
 #[component]
 pub fn Frame(initial: Page) -> impl IntoView {
     let _ = js_sys::Reflect::set(&window(), &"__aacFrame".into(), &true.into());
@@ -605,9 +614,9 @@ pub fn Frame(initial: Page) -> impl IntoView {
             .chrome
             .with(|j| serde_json::from_str::<analytics::feed::ChromeLine>(j).unwrap_or_default())
     });
-    let dash_info = ChromeInfo {
+    let dash_info = |page: Page| ChromeInfo {
         updated: Signal::derive(move || line.with(|l| l.status_strong.clone())),
-        live: Signal::derive(move || line.with(|l| l.status_more == "live")),
+        live: Signal::derive(move || line.with(|l| dash_line_live(l, page))),
         summary: Signal::derive(Vec::new),
         strip: None,
         refresh: Callback::new(move |done| ctx.dash.command_then("refresh", Some(done))),
@@ -621,7 +630,7 @@ pub fn Frame(initial: Page) -> impl IntoView {
         })),
     };
     for page in [Page::Home, Page::Accounts] {
-        ctx.register(page, dash_info);
+        ctx.register(page, dash_info(page));
     }
     reopen_last_page(ctx, view_signal);
     follow_boot(ctx, view_signal);
@@ -805,6 +814,21 @@ fn Toasts(ctx: FrameCtx) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accounts_reads_every_rows_freshness_and_home_reads_its_shown_rows() {
+        let line: analytics::feed::ChromeLine = serde_json::from_str(
+            r#"{"statusLead":"Updated","statusStrong":"just now","statusMore":"live","statusMoreEveryRow":"cached readings"}"#,
+        )
+        .expect("the controller's chrome line");
+        assert!(dash_line_live(&line, Page::Home));
+        assert!(!dash_line_live(&line, Page::Accounts));
+        let all_live: analytics::feed::ChromeLine = serde_json::from_str(
+            r#"{"statusLead":"Updated","statusStrong":"just now","statusMore":"live","statusMoreEveryRow":"live"}"#,
+        )
+        .expect("the controller's chrome line");
+        assert!(dash_line_live(&all_live, Page::Accounts));
+    }
 
     fn info() -> ChromeInfo {
         ChromeInfo {

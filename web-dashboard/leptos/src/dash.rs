@@ -229,6 +229,30 @@ pub fn chrome_view(data_json: &str, ctx_json: &str, refreshing: bool) -> String 
     serde_json::to_string(&line).unwrap_or_default()
 }
 
+pub(crate) fn chrome_line(
+    lead: &str,
+    strong: &str,
+    more: &str,
+    every_row_more: &str,
+    online: bool,
+    refreshing: bool,
+) -> serde_json::Value {
+    let offline = !online && !refreshing && lead == "Updated";
+    let freshness = |word: &str| {
+        if offline {
+            "cached readings".to_string()
+        } else {
+            word.to_string()
+        }
+    };
+    serde_json::json!({
+        "statusLead": if offline { "Offline" } else { lead },
+        "statusStrong": strong,
+        "statusMore": freshness(more),
+        "statusMoreEveryRow": freshness(every_row_more),
+    })
+}
+
 pub(crate) fn home_context(json: &str) -> String {
     #[derive(Default, serde::Deserialize)]
     #[serde(rename_all = "camelCase", default)]
@@ -453,6 +477,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offline_line_never_calls_its_retained_reading_live() {
+        let offline = chrome_line("Updated", "just now", "live", "live", false, false);
+        assert_eq!(offline["statusLead"], "Offline");
+        assert_eq!(offline["statusMore"], "cached readings");
+        assert_eq!(offline["statusMoreEveryRow"], "cached readings");
+        let online = chrome_line(
+            "Updated",
+            "just now",
+            "live",
+            "cached readings",
+            true,
+            false,
+        );
+        assert_eq!(online["statusLead"], "Updated");
+        assert_eq!(online["statusMore"], "live");
+        assert_eq!(online["statusMoreEveryRow"], "cached readings");
+        let refreshing = chrome_line("Refreshing", "3 accounts", "", "", false, true);
+        assert_eq!(refreshing["statusLead"], "Refreshing");
+        assert_eq!(refreshing["statusMore"], "");
+        let unavailable = chrome_line("Account data unavailable", "", "", "", false, false);
+        assert_eq!(unavailable["statusLead"], "Account data unavailable");
+        assert_eq!(unavailable["statusMore"], "");
+    }
 
     #[test]
     fn the_kit_hooks_are_only_for_an_e2e_address() {

@@ -28,6 +28,8 @@ pub struct ChromeLine {
     pub status_strong: String,
     #[serde(deserialize_with = "crate::dash::nullable")]
     pub status_more: String,
+    #[serde(deserialize_with = "crate::dash::nullable")]
+    pub status_more_every_row: String,
 }
 
 impl Feed {
