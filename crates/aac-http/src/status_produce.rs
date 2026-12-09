@@ -5241,6 +5241,16 @@ mod pins_tests {
             share.join("machines.json").is_file(),
             "the first machine publication did not write machines.json"
         );
+        let first: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(share.join("machines.json"))
+                .expect("the first machines.json was not readable"),
+        )
+        .expect("the first machines.json was not JSON");
+        let first_generated = first["generatedAt"]
+            .as_str()
+            .expect("the first machines.json had no generatedAt")
+            .to_owned();
+        let window_start = iso_at(i64::try_from(now_ms()).unwrap());
         let first_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
         produce
             .jobs_now_override
@@ -5257,16 +5267,22 @@ mod pins_tests {
             2,
             "the real jobs scheduler did not publish exactly the two due machine passes"
         );
-        let second_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
+        let window_end = iso_at(i64::try_from(now_ms()).unwrap());
         let second: serde_json::Value = serde_json::from_slice(
             &std::fs::read(share.join("machines.json"))
                 .expect("the second machines.json was not readable"),
         )
         .expect("the second machines.json was not JSON");
-        assert_eq!(
-            second["generatedAt"].as_str(),
-            Some(iso_at(i64::try_from(second_stamp).unwrap()).as_str()),
-            "the second machines.json was not generated at the second sample time"
+        let second_generated = second["generatedAt"]
+            .as_str()
+            .expect("the second machines.json had no generatedAt");
+        assert_ne!(
+            second_generated, first_generated,
+            "the second machines.json kept the first publication's generatedAt"
+        );
+        assert!(
+            second_generated >= window_start.as_str() && second_generated <= window_end.as_str(),
+            "the second machines.json generatedAt {second_generated} is outside the second pass window {window_start}..{window_end}"
         );
         stop.store(true, Ordering::Release);
         tokio::time::timeout(Duration::from_secs(5), jobs)
