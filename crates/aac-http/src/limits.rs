@@ -207,7 +207,11 @@ mod tests {
                 let _ = self.release.send(());
             }
             for task in self.tasks {
-                let _ = task.await;
+                match tokio::time::timeout(Duration::from_secs(10), task).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => panic!("a held-pool task failed: {error}"),
+                    Err(_) => panic!("a held-pool task did not finish within 10 seconds"),
+                }
             }
         }
     }
@@ -223,7 +227,14 @@ mod tests {
                     .blocking(pool, move || {
                         running.fetch_add(1, Ordering::SeqCst);
                         let waiting = waiting.lock().unwrap_or_else(|p| p.into_inner());
-                        let _ = waiting.recv();
+                        match waiting.recv_timeout(Duration::from_secs(60)) {
+                            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                panic!(
+                                    "the held {pool:?} permit was not released within 60 seconds"
+                                );
+                            }
+                        }
                         running.fetch_sub(1, Ordering::SeqCst);
                         Ok(())
                     })
@@ -249,9 +260,13 @@ mod tests {
         let mut fastest = Duration::MAX;
         let mut timings = Vec::new();
         for _ in 0..8 {
-            let started = std::time::Instant::now();
-            assert_eq!(limits.blocking_status(|| Ok(1)).await, Ok(1));
-            let elapsed = started.elapsed();
+            let elapsed = tokio::time::timeout(Duration::from_secs(10), async {
+                let started = std::time::Instant::now();
+                assert_eq!(limits.blocking_status(|| Ok(1)).await, Ok(1));
+                started.elapsed()
+            })
+            .await
+            .expect("the status read did not return within 10 seconds");
             timings.push(elapsed);
             fastest = fastest.min(elapsed);
         }
@@ -259,10 +274,13 @@ mod tests {
             fastest < Duration::from_millis(200),
             "the fastest status read took {fastest:?}; timings {timings:?}"
         );
-        assert!(matches!(
-            limits.blocking(Pool::Reads, || Ok(())).await,
-            Err(Decline::Busy)
-        ));
+        let busy = tokio::time::timeout(
+            Duration::from_secs(10),
+            limits.blocking(Pool::Reads, || Ok(())),
+        )
+        .await
+        .expect("the Reads busy probe did not return within 10 seconds");
+        assert!(matches!(busy, Err(Decline::Busy)));
         hold.release().await;
     }
 
@@ -271,19 +289,24 @@ mod tests {
         let limits = Limits::new();
         let running = Arc::new(AtomicUsize::new(0));
         let hold = held(&limits, Pool::Status, STATUS_PERMITS, &running).await;
-        let started = std::time::Instant::now();
-        assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
-        let elapsed = started.elapsed();
+        let elapsed = tokio::time::timeout(Duration::from_secs(10), async {
+            let started = std::time::Instant::now();
+            assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
+            started.elapsed()
+        })
+        .await
+        .expect("the status busy probe did not return within 10 seconds");
         assert!(
             elapsed < Duration::from_millis(150),
             "the wait is a few ms, not the hold: {elapsed:?}"
         );
         hold.release().await;
-        assert_eq!(
-            limits
-                .blocking_for(Pool::Status, Duration::from_millis(500), || Ok(7))
-                .await,
-            Ok(7)
-        );
+        let waited = tokio::time::timeout(
+            Duration::from_secs(10),
+            limits.blocking_for(Pool::Status, Duration::from_millis(500), || Ok(7)),
+        )
+        .await
+        .expect("the held-pool wait probe did not return within 10 seconds");
+        assert_eq!(waited, Ok(7));
     }
 }
