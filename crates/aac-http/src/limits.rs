@@ -247,14 +247,17 @@ mod tests {
         let running = Arc::new(AtomicUsize::new(0));
         let hold = held(&limits, Pool::Reads, READ_PERMITS, &running).await;
         let mut fastest = Duration::MAX;
+        let mut timings = Vec::new();
         for _ in 0..8 {
             let started = std::time::Instant::now();
             assert_eq!(limits.blocking_status(|| Ok(1)).await, Ok(1));
-            fastest = fastest.min(started.elapsed());
+            let elapsed = started.elapsed();
+            timings.push(elapsed);
+            fastest = fastest.min(elapsed);
         }
         assert!(
             fastest < Duration::from_millis(200),
-            "the fastest status read took {fastest:?}"
+            "the fastest status read took {fastest:?}; timings {timings:?}"
         );
         assert!(matches!(
             limits.blocking(Pool::Reads, || Ok(())).await,
