@@ -186,6 +186,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/failover_additional/desktop.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/files.rs",
       "kind": "internal",
       "evidence": [],
@@ -767,6 +773,12 @@
     },
     {
       "file": "crates/aac-http/src/account_usage.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/account_usage/api_credits.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
