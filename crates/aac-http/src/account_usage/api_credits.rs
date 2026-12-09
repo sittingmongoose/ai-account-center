@@ -1,11 +1,3 @@
-//! Tracked monthly API credit balances attached to account detail windows.
-//!
-//! Reads the non-secret `api-credits-config.json` grant list and per-host spend ledgers
-//! under `api-credits-ledger/*.json` from the configured usage-snapshot directory (or
-//! `AAC_API_CREDITS_DIR` in tests, or `<root>/api-credits`). Provider-reported
-//! `api_credits` windows always take precedence; unconfigured accounts or degraded
-//! ledgers emit nothing.
-
 use aac_files::read::{Read as FileRead, ReadPolicy};
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
@@ -27,14 +19,12 @@ struct CreditEntry {
     window: Value,
 }
 
-/// Resolved API credit windows ready to attach to matching dashboard account rows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ApiCredits {
     entries: Vec<CreditEntry>,
 }
 
 impl ApiCredits {
-    /// Attach matching `api_credits` balance windows to every supported account row.
     pub(crate) fn attach_rows(&self, rows: &mut [Value]) {
         if self.entries.is_empty() {
             return;
@@ -74,12 +64,6 @@ impl ApiCredits {
         }
     }
 
-    /// Attach a matching `api_credits` balance window to a single account row (recheck
-    /// path) unless it already carries a provider-reported `api_credits` window.
-    ///
-    /// Single-row rechecks match strictly by pinned `accountId` (with email agreement
-    /// when both sides have one) and never use email-only fallback; unique email-only
-    /// matching runs only on full multi-row `attach_rows` passes.
     pub(crate) fn attach_row(&self, row: &mut Value) {
         self.attach_row_inner(row, false);
     }
@@ -166,8 +150,6 @@ struct LoaderState {
     last: Option<(ApiCredits, Instant)>,
 }
 
-/// Single-flight, timeout-bounded background loader for tracked API credits so a stalled
-/// network share (e.g., hard-mounted NFS) never blocks account usage collection or rechecks.
 #[derive(Clone)]
 pub(crate) struct Loader {
     root: PathBuf,
@@ -176,7 +158,6 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    /// Create a loader bound to `root`.
     pub(crate) fn new(root: PathBuf) -> Self {
         Self {
             root,
@@ -185,9 +166,6 @@ impl Loader {
         }
     }
 
-    /// Trigger at most one background refresh and wait up to `max_wait`. If the share stalls,
-    /// returns the last fresh cached result (if within `CACHE_MAX_AGE`) or empty credits so
-    /// dashboard collection continues unhindered.
     pub(crate) async fn load_bounded(&self, now_ms: i64, max_wait: Duration) -> ApiCredits {
         let (target_gen, should_spawn) = {
             let mut guard = self
@@ -271,7 +249,6 @@ impl Loader {
     }
 }
 
-/// Load tracked API credit balances for `now_ms` from the active snapshot/credits folder.
 pub(crate) fn load(root: &Path, now_ms: i64) -> ApiCredits {
     let Some(dir) = resolve_dir(root) else {
         return ApiCredits::default();
@@ -354,8 +331,6 @@ fn cycle_bounds(now: DateTime<Utc>, reset_day: u32) -> Option<(DateTime<Utc>, Da
     }
 }
 
-/// Parse `"YYYY-MM"` and return the number of active monthly cycles from that month
-/// through `cycle_start` inclusive. Returns `None` if malformed or after `cycle_start`.
 fn active_grant_cycles(start_ym: &str, cycle_start: DateTime<Utc>) -> Option<u32> {
     let mut parts = start_ym.split('-');
     let sy = parts.next()?.parse::<i32>().ok()?;
@@ -391,9 +366,6 @@ struct LedgerAggregate {
     exhausted_until: Option<DateTime<Utc>>,
 }
 
-/// Load all per-host spend ledgers. Returns `Some(empty)` when the ledger folder does
-/// not exist yet, and `None` when the folder or any ledger file is unreadable, oversized,
-/// symlinked, or malformed (so callers never invent confident balances from partial data).
 fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> Option<HashMap<String, LedgerAggregate>> {
     let mut out: HashMap<String, LedgerAggregate> = HashMap::new();
     let ledger_dir = dir.join("api-credits-ledger");
@@ -452,8 +424,6 @@ fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> Option<HashMap<String, Ledger
     Some(out)
 }
 
-/// Load tracked API credit windows directly from a folder containing
-/// `api-credits-config.json` and optional `api-credits-ledger/*.json`.
 pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
     let Some(now) = DateTime::from_timestamp_millis(now_ms) else {
         return ApiCredits::default();
@@ -507,8 +477,6 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         let prorated_limit = finite_non_neg(obj.get("proratedLimitUsd"));
         let prorated_until = parse_rfc3339_utc(obj.get("proratedUntil"));
 
-        // Proration requires an explicit valid cutoff; missing/malformed cutoffs never
-        // make a reduced grant permanent.
         let prorated_active =
             prorated_limit.is_some() && prorated_until.is_some_and(|until| now < until);
 
@@ -539,10 +507,6 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
             (monthly_limit, cycle_start.date_naive())
         };
 
-        // Manual balance snapshots must fall within [window_start, now]. Because ledger
-        // spend is bucketed by UTC calendar day, only days strictly after `manualAsOf`
-        // are subtracted so same-day spend already reflected in `manualRemainingUsd` is
-        // never double-counted.
         let manual_rem = finite_non_neg(obj.get("manualRemainingUsd"));
         let manual_as_of = parse_rfc3339_utc(obj.get("manualAsOf"));
         let (spend_since_date, base_remaining) = if let (Some(rem), Some(as_of)) =
@@ -774,7 +738,6 @@ mod tests {
         ];
         credits.attach_rows(&mut rows);
 
-        // Claude party: $12.34 + $0.66 = $13.00 used in Dec (Nov/future/malformed ignored).
         let claude_win = rows[0]["windows"]
             .as_array()
             .and_then(|w| w.iter().find(|x| x["key"] == "api_credits"));
@@ -789,14 +752,12 @@ mod tests {
         assert_eq!(claude_win["resetAt"], "2027-01-01T00:00:00Z");
         assert_eq!(claude_win["expiresAt"], "2027-01-01T00:00:00Z");
 
-        // Unconfigured Claude account gets NO invented api_credits window.
         assert!(
             rows[1]["windows"]
                 .as_array()
                 .is_some_and(|w| !w.iter().any(|x| x["key"] == "api_credits"))
         );
 
-        // Codex prorated limit ($145 - $5 = $140 left).
         let codex_win = rows[2]["windows"]
             .as_array()
             .and_then(|w| w.iter().find(|x| x["key"] == "api_credits"));
@@ -807,8 +768,6 @@ mod tests {
         assert_eq!(codex_win["used"], 5.0);
         assert_eq!(codex_win["remaining"], 140.0);
 
-        // Antigravity 12m rollover started 2026-11: exact 2 cycles (Nov + Dec = $200),
-        // pre-grant Oct $40 ignored -> $12.50 used, $187.50 left, no expiresAt.
         let agy_win = rows[3]["windows"]
             .as_array()
             .and_then(|w| w.iter().find(|x| x["key"] == "api_credits"));
@@ -821,7 +780,6 @@ mod tests {
         assert_eq!(agy_win["resetAt"], "2027-01-01T00:00:00Z");
         assert!(agy_win.get("expiresAt").is_none());
 
-        // Muse configured entry attaches cleanly.
         let muse_win = rows[4]["windows"]
             .as_array()
             .and_then(|w| w.iter().find(|x| x["key"] == "api_credits"));
@@ -931,8 +889,6 @@ mod tests {
         let now = utc_ms("2026-12-09T18:00:00Z");
         let credits = load_from_dir(dir.path(), now);
 
-        // 1. Pinned accountId does NOT attach to a different account with the same email,
-        //    nor to the same accountId with a conflicting email.
         let mut other_id = row("claude:other", "claude", "jared@sittingmongoose.party");
         let mut wrong_email = row("claude:party", "claude", "someone@else.com");
         let mut exact_claude = row("claude:party", "claude", "jared@sittingmongoose.party");
@@ -949,14 +905,11 @@ mod tests {
                 .as_array()
                 .is_some_and(|ws| !ws.iter().any(|w| w["key"] == "api_credits"))
         );
-        // Missing proratedUntil falls back to ordinary $200 limit (not permanent $80).
         let c_win = exact_claude["windows"]
             .as_array()
             .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
         assert_eq!(c_win.map(|w| &w["limit"]), Some(&json!(200.0)));
 
-        // 2. Manual balance at 2026-12-08 only subtracts strictly later days (2026-12-09 = $4),
-        //    never double-counting 2026-12-08 ($20).
         let mut codex_manual = row("codex:gmail", "codex", "sittingmongoose@gmail.com");
         credits.attach_row(&mut codex_manual);
         let cm = codex_manual["windows"]
@@ -964,7 +917,6 @@ mod tests {
             .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
         assert_eq!(cm.map(|w| &w["remaining"]), Some(&json!(146.0)));
 
-        // 3. Future manualAsOf is ignored; uses normal $200 - $3 = $197.
         let mut codex_future = row("codex:party", "codex", "jared@sittingmongoose.party");
         credits.attach_row(&mut codex_future);
         let cf = codex_future["windows"]
@@ -972,7 +924,6 @@ mod tests {
             .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
         assert_eq!(cf.map(|w| &w["remaining"]), Some(&json!(197.0)));
 
-        // 4. Rollover capped at 2 cycles (Nov + Dec = $200) excludes Oct ($50), charges Nov+Dec ($15).
         let mut agy = row(
             "antigravity:profile:gmail",
             "antigravity",
@@ -986,7 +937,6 @@ mod tests {
         assert_eq!(aw.map(|w| &w["used"]), Some(&json!(15.0)));
         assert_eq!(aw.map(|w| &w["remaining"]), Some(&json!(185.0)));
 
-        // 5. Corrupt ledger file suppresses tracked balances instead of emitting inflated figures.
         assert!(std::fs::write(ledger_dir.join("broken.json"), b"{not json").is_ok());
         let degraded = load_from_dir(dir.path(), now);
         let mut fresh = row("claude:party", "claude", "jared@sittingmongoose.party");

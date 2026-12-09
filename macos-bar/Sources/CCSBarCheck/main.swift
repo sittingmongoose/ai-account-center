@@ -3061,7 +3061,6 @@ private func checkApiCreditsDetails() throws {
     }
     try expect(!cred.isMeter, "\(provider): api_credits must render as an amount row in details")
 
-    // Also verify compactWindows stays empty of api_credits even when meters are absent.
     let onlyCredits = try decode(provider, [expiringWin])
     try expect(!onlyCredits.compactWindows.contains { $0.key == "api_credits" },
       "\(provider): api_credits must not leak into compactWindows when meters are empty")
