@@ -196,35 +196,56 @@ mod tests {
         Ok(())
     }
 
-    async fn held(limits: &Limits, pool: Pool, n: usize, running: &Arc<AtomicUsize>) {
+    struct Held {
+        release: std::sync::mpsc::Sender<()>,
+        tasks: Vec<tokio::task::JoinHandle<()>>,
+    }
+
+    impl Held {
+        async fn release(self) {
+            for _ in 0..self.tasks.len() {
+                let _ = self.release.send(());
+            }
+            for task in self.tasks {
+                let _ = task.await;
+            }
+        }
+    }
+
+    async fn held(limits: &Limits, pool: Pool, n: usize, running: &Arc<AtomicUsize>) -> Held {
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let waiting = Arc::new(std::sync::Mutex::new(waiting));
+        let mut tasks = Vec::new();
         for _ in 0..n {
-            let (limits, running) = (limits.clone(), running.clone());
-            let _join = tokio::spawn(async move {
+            let (limits, running, waiting) = (limits.clone(), running.clone(), waiting.clone());
+            tasks.push(tokio::spawn(async move {
                 let _ = limits
                     .blocking(pool, move || {
                         running.fetch_add(1, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(300));
+                        let waiting = waiting.lock().unwrap_or_else(|p| p.into_inner());
+                        let _ = waiting.recv();
                         running.fetch_sub(1, Ordering::SeqCst);
                         Ok(())
                     })
                     .await;
-            });
+            }));
         }
-        let until = std::time::Instant::now() + Duration::from_secs(2);
+        let until = std::time::Instant::now() + Duration::from_secs(30);
         while running.load(Ordering::SeqCst) < n {
             assert!(
                 std::time::Instant::now() < until,
                 "the permits were not taken"
             );
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        Held { release, tasks }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_full_read_pool_does_not_make_a_status_read_busy() {
         let limits = Limits::new();
         let running = Arc::new(AtomicUsize::new(0));
-        held(&limits, Pool::Reads, READ_PERMITS, &running).await;
+        let hold = held(&limits, Pool::Reads, READ_PERMITS, &running).await;
         let started = std::time::Instant::now();
         assert_eq!(limits.blocking_status(|| Ok(1)).await, Ok(1));
         assert!(started.elapsed() < Duration::from_millis(200));
@@ -232,13 +253,14 @@ mod tests {
             limits.blocking(Pool::Reads, || Ok(())).await,
             Err(Decline::Busy)
         ));
+        hold.release().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_status_read_waits_a_few_milliseconds_then_declines_busy() {
         let limits = Limits::new();
         let running = Arc::new(AtomicUsize::new(0));
-        held(&limits, Pool::Status, STATUS_PERMITS, &running).await;
+        let hold = held(&limits, Pool::Status, STATUS_PERMITS, &running).await;
         let started = std::time::Instant::now();
         assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
         let elapsed = started.elapsed();
@@ -246,6 +268,7 @@ mod tests {
             elapsed < Duration::from_millis(150),
             "the wait is a few ms, not the hold: {elapsed:?}"
         );
+        hold.release().await;
         assert_eq!(
             limits
                 .blocking_for(Pool::Status, Duration::from_millis(500), || Ok(7))
