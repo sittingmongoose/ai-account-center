@@ -632,7 +632,7 @@ mod tests {
                     "keyName": "claude_party",
                     "accountId": "claude:party",
                     "provider": "claude",
-                    "email": "jared@sittingmongoose.party",
+                    "email": "party@example.test",
                     "monthlyLimitUsd": 200.0,
                     "rolloverMonths": 0,
                     "resetDayOfMonth": 1
@@ -641,7 +641,7 @@ mod tests {
                     "keyName": "openai_gmail",
                     "accountId": "codex:gmail",
                     "provider": "codex",
-                    "email": "sittingmongoose@gmail.com",
+                    "email": "owner@gmail.example.test",
                     "monthlyLimitUsd": 200.0,
                     "proratedLimitUsd": 145.0,
                     "proratedUntil": "2027-01-01T00:00:00Z",
@@ -652,7 +652,7 @@ mod tests {
                     "keyName": "gemini_gmail",
                     "accountId": "antigravity:profile:gmail",
                     "provider": "antigravity",
-                    "email": "sittingmongoose@gmail.com",
+                    "email": "owner@gmail.example.test",
                     "monthlyLimitUsd": 100.0,
                     "rolloverMonths": 12,
                     "grantStartMonth": "2026-11",
@@ -662,7 +662,7 @@ mod tests {
                     "keyName": "muse_main",
                     "accountId": "muse:usage",
                     "provider": "muse",
-                    "email": "sittingmongoose@gmail.com",
+                    "email": "owner@gmail.example.test",
                     "monthlyLimitUsd": 50.0,
                     "rolloverMonths": 0,
                     "resetDayOfMonth": 1
@@ -726,15 +726,15 @@ mod tests {
         let now = utc_ms("2026-12-09T18:00:00Z");
         let credits = load_from_dir(dir.path(), now);
         let mut rows = vec![
-            row("claude:party", "claude", "jared@sittingmongoose.party"),
-            row("claude:gmail", "claude", "sittingmongoose@gmail.com"),
-            row("codex:gmail", "codex", "sittingmongoose@gmail.com"),
+            row("claude:party", "claude", "party@example.test"),
+            row("claude:gmail", "claude", "owner@gmail.example.test"),
+            row("codex:gmail", "codex", "owner@gmail.example.test"),
             row(
                 "antigravity:profile:gmail",
                 "antigravity",
-                "sittingmongoose@gmail.com",
+                "owner@gmail.example.test",
             ),
-            row("muse:usage", "muse", "sittingmongoose@gmail.com"),
+            row("muse:usage", "muse", "owner@gmail.example.test"),
         ];
         credits.attach_rows(&mut rows);
 
@@ -807,7 +807,7 @@ mod tests {
                     "keyName": "claude_pinned",
                     "accountId": "claude:party",
                     "provider": "claude",
-                    "email": "jared@sittingmongoose.party",
+                    "email": "party@example.test",
                     "monthlyLimitUsd": 200.0,
                     "proratedLimitUsd": 80.0,
                     "proratedUntil": null,
@@ -818,7 +818,7 @@ mod tests {
                     "keyName": "codex_manual",
                     "accountId": "codex:gmail",
                     "provider": "codex",
-                    "email": "sittingmongoose@gmail.com",
+                    "email": "owner@gmail.example.test",
                     "monthlyLimitUsd": 200.0,
                     "manualRemainingUsd": 150.0,
                     "manualAsOf": "2026-12-08T15:00:00Z",
@@ -829,7 +829,7 @@ mod tests {
                     "keyName": "codex_future_manual",
                     "accountId": "codex:party",
                     "provider": "codex",
-                    "email": "jared@sittingmongoose.party",
+                    "email": "party@example.test",
                     "monthlyLimitUsd": 200.0,
                     "manualRemainingUsd": 10.0,
                     "manualAsOf": "2026-12-20T00:00:00Z",
@@ -840,7 +840,7 @@ mod tests {
                     "keyName": "agy_capped_rollover",
                     "accountId": "antigravity:profile:gmail",
                     "provider": "antigravity",
-                    "email": "sittingmongoose@gmail.com",
+                    "email": "owner@gmail.example.test",
                     "monthlyLimitUsd": 100.0,
                     "rolloverMonths": 2,
                     "grantStartMonth": "2026-01",
@@ -889,9 +889,9 @@ mod tests {
         let now = utc_ms("2026-12-09T18:00:00Z");
         let credits = load_from_dir(dir.path(), now);
 
-        let mut other_id = row("claude:other", "claude", "jared@sittingmongoose.party");
+        let mut other_id = row("claude:other", "claude", "party@example.test");
         let mut wrong_email = row("claude:party", "claude", "someone@else.com");
-        let mut exact_claude = row("claude:party", "claude", "jared@sittingmongoose.party");
+        let mut exact_claude = row("claude:party", "claude", "party@example.test");
         credits.attach_row(&mut other_id);
         credits.attach_row(&mut wrong_email);
         credits.attach_row(&mut exact_claude);
@@ -910,14 +910,14 @@ mod tests {
             .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
         assert_eq!(c_win.map(|w| &w["limit"]), Some(&json!(200.0)));
 
-        let mut codex_manual = row("codex:gmail", "codex", "sittingmongoose@gmail.com");
+        let mut codex_manual = row("codex:gmail", "codex", "owner@gmail.example.test");
         credits.attach_row(&mut codex_manual);
         let cm = codex_manual["windows"]
             .as_array()
             .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
         assert_eq!(cm.map(|w| &w["remaining"]), Some(&json!(146.0)));
 
-        let mut codex_future = row("codex:party", "codex", "jared@sittingmongoose.party");
+        let mut codex_future = row("codex:party", "codex", "party@example.test");
         credits.attach_row(&mut codex_future);
         let cf = codex_future["windows"]
             .as_array()
@@ -927,7 +927,7 @@ mod tests {
         let mut agy = row(
             "antigravity:profile:gmail",
             "antigravity",
-            "sittingmongoose@gmail.com",
+            "owner@gmail.example.test",
         );
         credits.attach_row(&mut agy);
         let aw = agy["windows"]
@@ -939,7 +939,7 @@ mod tests {
 
         assert!(std::fs::write(ledger_dir.join("broken.json"), b"{not json").is_ok());
         let degraded = load_from_dir(dir.path(), now);
-        let mut fresh = row("claude:party", "claude", "jared@sittingmongoose.party");
+        let mut fresh = row("claude:party", "claude", "party@example.test");
         degraded.attach_row(&mut fresh);
         assert!(
             fresh["windows"]
@@ -964,7 +964,7 @@ mod tests {
                     "keyName": "muse_main",
                     "accountId": "muse:usage",
                     "provider": "muse",
-                    "email": "sittingmongoose@gmail.com",
+                    "email": "owner@gmail.example.test",
                     "monthlyLimitUsd": 50.0,
                     "rolloverMonths": 0,
                     "resetDayOfMonth": 1
@@ -973,7 +973,7 @@ mod tests {
                     "keyName": "claude_me",
                     "accountId": "claude:me",
                     "provider": "claude",
-                    "email": "sittingmongoose@me.com",
+                    "email": "owner@me.example.test",
                     "monthlyLimitUsd": 200.0,
                     "rolloverMonths": 0,
                     "resetDayOfMonth": 1
@@ -1007,12 +1007,12 @@ mod tests {
         let mut muse_row = json!({
             "id": "muse:usage",
             "provider": "muse",
-            "email": "sittingmongoose@gmail.com",
+            "email": "owner@gmail.example.test",
             "windows": [
                 {"key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD", "remaining": 77.5}
             ]
         });
-        let mut claude_row = row("claude:me", "claude", "sittingmongoose@me.com");
+        let mut claude_row = row("claude:me", "claude", "owner@me.example.test");
         credits.attach_row(&mut muse_row);
         credits.attach_row(&mut claude_row);
 

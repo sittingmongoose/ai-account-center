@@ -615,7 +615,7 @@ mod tests {
                     "provider": "claude",
                     "providerLabel": "Claude",
                     "label": "party",
-                    "email": "jared@example.com",
+                    "email": "owner@example.test",
                     "status": "ok",
                     "windows": [
                         {"key": "five_hour", "label": "5-hour", "usedPercent": 10.0, "kind": "rate_limit"},
@@ -627,7 +627,7 @@ mod tests {
                     "provider": "codex",
                     "providerLabel": "Codex",
                     "label": "gmail",
-                    "email": "jared@example.com",
+                    "email": "owner@example.test",
                     "status": "ok",
                     "windows": [
                         {"key": "seven_day", "label": "Weekly", "usedPercent": 15.0, "kind": "rate_limit"},
@@ -638,8 +638,8 @@ mod tests {
                     "id": "antigravity:profile:gmail",
                     "provider": "antigravity",
                     "providerLabel": "Antigravity",
-                    "label": "jared@example.com",
-                    "email": "jared@example.com",
+                    "label": "owner@example.test",
+                    "email": "owner@example.test",
                     "status": "ok",
                     "windows": [
                         {"key": "cli-gemini-5h", "label": "Gemini 5h", "usedPercent": 20.0, "kind": "rate_limit"},
@@ -650,8 +650,8 @@ mod tests {
                     "id": "muse:usage",
                     "provider": "muse",
                     "providerLabel": "Muse Code",
-                    "label": "jared@example.com",
-                    "email": "jared@example.com",
+                    "label": "owner@example.test",
+                    "email": "owner@example.test",
                     "status": "ok",
                     "windows": [
                         {"key": "weekly", "label": "Weekly", "usedPercent": 5.0, "kind": "rate_limit"},
