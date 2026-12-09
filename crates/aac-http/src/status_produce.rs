@@ -5265,7 +5265,7 @@ mod pins_tests {
         .expect("the second machines.json was not JSON");
         assert_eq!(
             second["generatedAt"].as_str(),
-            Some(iso_at(second_stamp).as_str()),
+            Some(iso_at(i64::try_from(second_stamp).unwrap()).as_str()),
             "the second machines.json was not generated at the second sample time"
         );
         stop.store(true, Ordering::Release);
