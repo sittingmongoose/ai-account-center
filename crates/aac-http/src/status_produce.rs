@@ -665,6 +665,7 @@ impl Produce {
                     }
                 }
             };
+            publish_machines(&self.ccs_dir, &write.machines, write.now);
             #[cfg(test)]
             {
                 let hook = self
@@ -676,7 +677,6 @@ impl Produce {
                     hook();
                 }
             }
-            publish_machines(&self.ccs_dir, &write.machines, write.now);
         }
     }
 
