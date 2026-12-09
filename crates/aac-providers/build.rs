@@ -377,6 +377,11 @@ fn write_provider_views(out: &mut String, table: &Map<String, Value>) {
             "SIGN_IN_SESSIONS",
             "The providers the interactive sign-in session verb admits (`signInSessions`).",
         ),
+        (
+            "apiCreditProviders",
+            "API_CREDIT_PROVIDERS",
+            "The providers whose account details may carry remaining API credits (`apiCreditProviders`).",
+        ),
     ] {
         let ids = id_list(table, key, rows);
         let items: Vec<String> = ids

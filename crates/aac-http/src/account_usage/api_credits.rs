@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const SUPPORTED_PROVIDERS: [&str; 4] = ["claude", "codex", "antigravity", "muse"];
+fn api_credit_provider(provider: &str) -> bool {
+    aac_providers::api_credit_providers().any(|p| p.id.as_str() == provider)
+}
 const MAX_JSON_BYTES: u64 = 1024 * 1024;
 const CACHE_MAX_AGE: Duration = Duration::from_secs(300);
 const MAX_LEDGER_FILES: usize = 64;
@@ -78,7 +80,7 @@ impl ApiCredits {
         let Some(provider) = obj.get("provider").and_then(Value::as_str) else {
             return;
         };
-        if !SUPPORTED_PROVIDERS.contains(&provider) {
+        if !api_credit_provider(provider) {
             return;
         }
         let has_existing = obj
@@ -447,7 +449,7 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
             .get("provider")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|p| SUPPORTED_PROVIDERS.contains(p))
+            .filter(|p| api_credit_provider(p))
         else {
             continue;
         };

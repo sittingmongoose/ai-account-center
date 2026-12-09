@@ -213,6 +213,11 @@ pub fn sign_in_session_providers() -> impl Iterator<Item = &'static Provider> {
     SIGN_IN_SESSIONS.iter().map(|id| id.row())
 }
 
+/// The providers whose account details may carry remaining API credits (`apiCreditProviders`).
+pub fn api_credit_providers() -> impl Iterator<Item = &'static Provider> {
+    API_CREDIT_PROVIDERS.iter().map(|id| id.row())
+}
+
 /// The dashboard provider a usage route word names (`usageRoutes`).
 pub fn usage_route_provider(route: &str) -> Option<&'static str> {
     USAGE_ROUTES
@@ -371,6 +376,10 @@ mod tests {
         assert_eq!(
             providers(sign_in_session_providers().collect()),
             ["codex", "muse", "antigravity", "claude"]
+        );
+        assert_eq!(
+            providers(api_credit_providers().collect()),
+            ["claude", "codex", "antigravity", "muse"]
         );
         assert_eq!(
             USAGE_ROUTES.to_vec(),

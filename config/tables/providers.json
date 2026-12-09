@@ -15,6 +15,7 @@
     "mistral"
   ],
   "signInSessions": ["codex", "muse", "antigravity", "claude"],
+  "apiCreditProviders": ["claude", "codex", "antigravity", "muse"],
   "usageRoutes": {
     "anthropic": "claude",
     "claude": "claude",
