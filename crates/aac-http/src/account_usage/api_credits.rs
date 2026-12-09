@@ -3,11 +3,13 @@
 //! Reads the non-secret `api-credits-config.json` grant list and per-host spend ledgers
 //! under `api-credits-ledger/*.json` from the configured usage-snapshot directory (or
 //! `AAC_API_CREDITS_DIR` in tests, or `<root>/api-credits`). Provider-reported
-//! `api_credits` windows always take precedence; unconfigured accounts emit nothing.
+//! `api_credits` windows always take precedence; unconfigured accounts or degraded
+//! ledgers emit nothing.
 
-use chrono::{DateTime, Datelike, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SUPPORTED_PROVIDERS: [&str; 4] = ["claude", "codex", "antigravity", "muse"];
@@ -34,14 +36,53 @@ impl ApiCredits {
         if self.entries.is_empty() {
             return;
         }
+        let mut email_counts: HashMap<(String, String), usize> = HashMap::new();
+        for row in rows.iter() {
+            if let Some(provider) = row.get("provider").and_then(Value::as_str)
+                && let Some(email) = row
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .or_else(|| row.get("ownerEmail").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                *email_counts
+                    .entry((provider.to_owned(), email.to_ascii_lowercase()))
+                    .or_insert(0) += 1;
+            }
+        }
         for row in rows {
-            self.attach_row(row);
+            let allow_email_fallback = row
+                .get("provider")
+                .and_then(Value::as_str)
+                .and_then(|provider| {
+                    let email = row
+                        .get("email")
+                        .and_then(Value::as_str)
+                        .or_else(|| row.get("ownerEmail").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?;
+                    email_counts
+                        .get(&(provider.to_owned(), email.to_ascii_lowercase()))
+                        .map(|&count| count == 1)
+                })
+                .unwrap_or(false);
+            self.attach_row_inner(row, allow_email_fallback);
         }
     }
 
     /// Attach a matching `api_credits` balance window to a single account row unless it
     /// already carries a provider-reported `api_credits` window.
+    ///
+    /// Matching rules:
+    /// - If a config entry pins `accountId`, it matches ONLY that exact row ID, and if
+    ///   both config and row have an email, those emails must agree (case-insensitively).
+    /// - Only entries without `accountId` match by `(provider, email)`.
     pub(crate) fn attach_row(&self, row: &mut Value) {
+        self.attach_row_inner(row, true);
+    }
+
+    fn attach_row_inner(&self, row: &mut Value, allow_email_fallback: bool) {
         if self.entries.is_empty() {
             return;
         }
@@ -75,23 +116,35 @@ impl ApiCredits {
             .or_else(|| obj.get("ownerEmail").and_then(Value::as_str))
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let emails_compatible = |entry_email: Option<&str>| match (entry_email, row_email) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        };
         let matched = self
             .entries
             .iter()
             .find(|entry| {
                 entry.provider == provider
+                    && entry.account_id.is_some()
                     && row_id.is_some()
                     && entry.account_id.as_deref() == row_id
+                    && emails_compatible(entry.email.as_deref())
             })
             .or_else(|| {
+                if !allow_email_fallback {
+                    return None;
+                }
                 let email = row_email?;
-                self.entries.iter().find(|entry| {
+                let mut matches = self.entries.iter().filter(|entry| {
                     entry.provider == provider
+                        && entry.account_id.is_none()
                         && entry
                             .email
                             .as_deref()
                             .is_some_and(|e| e.eq_ignore_ascii_case(email))
-                })
+                });
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
             });
         let Some(entry) = matched else {
             return;
@@ -131,7 +184,12 @@ fn read_bounded_json(path: &Path) -> Option<Value> {
     if !meta.file_type().is_file() || meta.len() > MAX_JSON_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_JSON_BYTES {
         return None;
     }
@@ -156,81 +214,107 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn utc_midnight(year: i32, month: u32, day: u32) -> Option<DateTime<Utc>> {
+fn last_day_of_month(year: i32, month: u32) -> u32 {
+    let (ny, nm) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(ny, nm, 1)
+        .and_then(|d| d.pred_opt())
+        .map_or(28, |d| d.day())
+}
+
+fn utc_midnight(year: i32, month: u32, reset_day: u32) -> Option<DateTime<Utc>> {
+    let day = reset_day.clamp(1, last_day_of_month(year, month));
     Utc.with_ymd_and_hms(year, month, day, 0, 0, 0).single()
 }
 
 fn cycle_bounds(now: DateTime<Utc>, reset_day: u32) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let day = reset_day.clamp(1, 28);
-    let this_month = utc_midnight(now.year(), now.month(), day)?;
+    let this_month = utc_midnight(now.year(), now.month(), reset_day)?;
     if now >= this_month {
         let (ny, nm) = if now.month() == 12 {
             (now.year() + 1, 1)
         } else {
             (now.year(), now.month() + 1)
         };
-        Some((this_month, utc_midnight(ny, nm, day)?))
+        Some((this_month, utc_midnight(ny, nm, reset_day)?))
     } else {
         let (py, pm) = if now.month() == 1 {
             (now.year() - 1, 12)
         } else {
             (now.year(), now.month() - 1)
         };
-        Some((utc_midnight(py, pm, day)?, this_month))
+        Some((utc_midnight(py, pm, reset_day)?, this_month))
     }
 }
 
-fn months_between(start_ym: &str, cycle_start: DateTime<Utc>) -> u32 {
+/// Parse `"YYYY-MM"` and return the number of active monthly cycles from that month
+/// through `cycle_start` inclusive. Returns `None` if malformed or after `cycle_start`.
+fn active_grant_cycles(start_ym: &str, cycle_start: DateTime<Utc>) -> Option<u32> {
     let mut parts = start_ym.split('-');
-    let sy = parts.next().and_then(|s| s.parse::<i32>().ok());
-    let sm = parts.next().and_then(|s| s.parse::<i32>().ok());
-    match (sy, sm) {
-        (Some(sy), Some(sm)) if (1..=12).contains(&sm) => {
-            let diff = (cycle_start.year() - sy) * 12 + (cycle_start.month() as i32 - sm) + 1;
-            u32::try_from(diff.max(1)).unwrap_or(1)
-        }
-        _ => 1,
+    let sy = parts.next()?.parse::<i32>().ok()?;
+    let sm = parts.next()?.parse::<i32>().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&sm) || !(2000..=3000).contains(&sy) {
+        return None;
     }
+    let diff = (cycle_start.year() - sy) * 12 + (cycle_start.month() as i32 - sm) + 1;
+    if diff < 1 {
+        return None;
+    }
+    u32::try_from(diff).ok()
 }
 
-fn rolling_window_start_day(
+fn subtract_months_date(
     cycle_start: DateTime<Utc>,
-    rollover_months: u32,
+    months_back: u32,
     reset_day: u32,
-) -> String {
-    let mut back_m = cycle_start.month() as i32 - rollover_months as i32;
-    let mut back_y = cycle_start.year();
-    while back_m <= 0 {
-        back_m += 12;
-        back_y -= 1;
-    }
-    let day = reset_day.clamp(1, 28);
-    format!("{back_y:04}-{back_m:02}-{day:02}")
+) -> Option<NaiveDate> {
+    let total = cycle_start.year() * 12 + (cycle_start.month() as i32 - 1) - months_back as i32;
+    let year = total.div_euclid(12);
+    let month = u32::try_from(total.rem_euclid(12) + 1).ok()?;
+    NaiveDate::from_ymd_opt(
+        year,
+        month,
+        reset_day.clamp(1, last_day_of_month(year, month)),
+    )
 }
 
 #[derive(Default)]
 struct LedgerAggregate {
-    daily_cost: HashMap<String, f64>,
+    daily_cost: HashMap<NaiveDate, f64>,
     exhausted_until: Option<DateTime<Utc>>,
 }
 
-fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> HashMap<String, LedgerAggregate> {
+/// Load all per-host spend ledgers. Returns `Some(empty)` when the ledger folder does
+/// not exist yet, and `None` when the folder or any ledger file is unreadable, oversized,
+/// symlinked, or malformed (so callers never invent confident balances from partial data).
+fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> Option<HashMap<String, LedgerAggregate>> {
     let mut out: HashMap<String, LedgerAggregate> = HashMap::new();
     let ledger_dir = dir.join("api-credits-ledger");
-    let Ok(read_dir) = std::fs::read_dir(&ledger_dir) else {
-        return out;
-    };
-    let mut files: Vec<PathBuf> = read_dir
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
-        .collect();
+    match std::fs::symlink_metadata(&ledger_dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(out),
+        Err(_) => return None,
+        Ok(meta) if !meta.file_type().is_dir() => return None,
+        Ok(_) => {}
+    }
+    let read_dir = std::fs::read_dir(&ledger_dir).ok()?;
+    let mut files = Vec::new();
+    for entry in read_dir {
+        let entry = entry.ok()?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            files.push(path);
+        }
+    }
+    if files.len() > MAX_LEDGER_FILES {
+        return None;
+    }
     files.sort();
-    for path in files.into_iter().take(MAX_LEDGER_FILES) {
-        let Some(doc) = read_bounded_json(&path) else {
-            continue;
-        };
-        if let Some(ex_map) = doc.get("exhaustedUntil").and_then(Value::as_object) {
+    for path in files {
+        let doc = read_bounded_json(&path)?;
+        let obj = doc.as_object()?;
+        if let Some(ex_map) = obj.get("exhaustedUntil").and_then(Value::as_object) {
             for (key_name, val) in ex_map {
                 if let Some(until) = parse_rfc3339_utc(Some(val))
                     && until > now
@@ -242,21 +326,25 @@ fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> HashMap<String, LedgerAggrega
                 }
             }
         }
-        if let Some(accts) = doc.get("accounts").and_then(Value::as_object) {
+        if let Some(accts) = obj.get("accounts").and_then(Value::as_object) {
             for (key_name, adata) in accts {
                 let Some(daily) = adata.get("daily").and_then(Value::as_object) else {
                     continue;
                 };
                 let agg = out.entry(key_name.clone()).or_default();
-                for (day, bucket) in daily {
+                for (day_str, bucket) in daily {
+                    let Some(parsed_day) = NaiveDate::parse_from_str(day_str, "%Y-%m-%d").ok()
+                    else {
+                        continue;
+                    };
                     if let Some(cost) = finite_non_neg(bucket.get("costUsd")) {
-                        *agg.daily_cost.entry(day.clone()).or_insert(0.0) += cost;
+                        *agg.daily_cost.entry(parsed_day).or_insert(0.0) += cost;
                     }
                 }
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// Load tracked API credit windows directly from a folder containing
@@ -265,13 +353,16 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
     let Some(now) = DateTime::from_timestamp_millis(now_ms) else {
         return ApiCredits::default();
     };
+    let today_utc = now.date_naive();
     let Some(cfg) = read_bounded_json(&dir.join("api-credits-config.json")) else {
         return ApiCredits::default();
     };
     let Some(accounts) = cfg.get("accounts").and_then(Value::as_array) else {
         return ApiCredits::default();
     };
-    let ledgers = load_ledgers(dir, now);
+    let Some(ledgers) = load_ledgers(dir, now) else {
+        return ApiCredits::default();
+    };
     let mut entries = Vec::new();
     for acct in accounts {
         let Some(obj) = acct.as_object() else {
@@ -293,12 +384,12 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         else {
             continue;
         };
-        let reset_day = obj
+        let configured_reset_day = obj
             .get("resetDayOfMonth")
             .and_then(Value::as_u64)
             .and_then(|d| u32::try_from(d).ok())
-            .unwrap_or(1)
-            .clamp(1, 28);
+            .filter(|d| (1..=31).contains(d));
+        let reset_day = configured_reset_day.unwrap_or(1);
         let rollover_months = obj
             .get("rolloverMonths")
             .and_then(Value::as_u64)
@@ -310,40 +401,54 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         let monthly_limit = finite_non_neg(obj.get("monthlyLimitUsd"));
         let prorated_limit = finite_non_neg(obj.get("proratedLimitUsd"));
         let prorated_until = parse_rfc3339_utc(obj.get("proratedUntil"));
-        let effective_limit = if let Some(pro) = prorated_limit
-            && prorated_until.is_none_or(|until| now < until)
-        {
-            Some(pro)
-        } else if rollover_months > 0 {
-            monthly_limit.map(|m| {
-                let default_ym = cycle_start.format("%Y-%m").to_string();
-                let start_ym = obj
-                    .get("grantStartMonth")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&default_ym);
-                let months = rollover_months.min(months_between(start_ym, cycle_start));
-                m * f64::from(months)
-            })
-        } else {
-            monthly_limit
-        };
 
-        let manual_rem = finite_non_neg(obj.get("manualRemainingUsd"));
-        let manual_as_of = parse_rfc3339_utc(obj.get("manualAsOf"));
-        let (spend_since, base_remaining) = if let (Some(rem), Some(as_of)) =
-            (manual_rem, manual_as_of)
-            && as_of >= cycle_start
-        {
-            (as_of.format("%Y-%m-%d").to_string(), Some(rem))
+        // Proration requires an explicit valid cutoff; missing/malformed cutoffs never
+        // make a reduced grant permanent.
+        let prorated_active =
+            prorated_limit.is_some() && prorated_until.is_some_and(|until| now < until);
+
+        let (effective_limit, window_start_date) = if prorated_active {
+            (prorated_limit, cycle_start.date_naive())
         } else if rollover_months > 0 {
+            let default_ym = cycle_start.format("%Y-%m").to_string();
+            let start_ym = obj
+                .get("grantStartMonth")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_ym);
+            let Some(grant_cycles) = active_grant_cycles(start_ym, cycle_start) else {
+                continue;
+            };
+            let active_cycles = rollover_months.min(grant_cycles);
+            let Some(win_start) =
+                subtract_months_date(cycle_start, active_cycles.saturating_sub(1), reset_day)
+            else {
+                continue;
+            };
             (
-                rolling_window_start_day(cycle_start, rollover_months, reset_day),
-                None,
+                monthly_limit.map(|m| m * f64::from(active_cycles)),
+                win_start,
             )
         } else {
-            (cycle_start.format("%Y-%m-%d").to_string(), None)
+            (monthly_limit, cycle_start.date_naive())
+        };
+
+        // Manual balance snapshots must fall within [window_start, now]. Because ledger
+        // spend is bucketed by UTC calendar day, only days strictly after `manualAsOf`
+        // are subtracted so same-day spend already reflected in `manualRemainingUsd` is
+        // never double-counted.
+        let manual_rem = finite_non_neg(obj.get("manualRemainingUsd"));
+        let manual_as_of = parse_rfc3339_utc(obj.get("manualAsOf"));
+        let (spend_since_date, base_remaining) = if let (Some(rem), Some(as_of)) =
+            (manual_rem, manual_as_of)
+            && as_of <= now
+            && as_of.date_naive() >= window_start_date
+        {
+            let next_day = as_of.date_naive().succ_opt();
+            (next_day, Some(rem))
+        } else {
+            (Some(window_start_date), None)
         };
 
         if effective_limit.is_none() && base_remaining.is_none() {
@@ -351,15 +456,15 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         }
 
         let agg = ledgers.get(key_name);
-        let used_usd: f64 = agg
-            .map(|a| {
-                a.daily_cost
-                    .iter()
-                    .filter(|(day, _)| day.as_str() >= spend_since.as_str())
-                    .map(|(_, cost)| *cost)
-                    .sum()
-            })
-            .unwrap_or(0.0);
+        let used_usd: f64 = match (agg, spend_since_date) {
+            (Some(a), Some(since)) => a
+                .daily_cost
+                .iter()
+                .filter(|(day, _)| **day >= since && **day <= today_utc)
+                .map(|(_, cost)| *cost)
+                .sum(),
+            _ => 0.0,
+        };
         let exhausted = agg.is_some_and(|a| a.exhausted_until.is_some());
         let remaining_usd = if exhausted {
             0.0
@@ -369,15 +474,18 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
             (effective_limit.unwrap_or(0.0) - used_usd).max(0.0)
         };
         let limit_out = effective_limit.map(round2);
-        let used_out = if base_remaining.is_some()
+        let used_out: Option<f64> = if exhausted {
+            None
+        } else if base_remaining.is_some()
             && let Some(lim) = effective_limit
         {
-            round2((lim - remaining_usd).max(used_usd))
+            Some(round2((lim - remaining_usd).max(used_usd)))
         } else {
-            round2(used_usd)
+            Some(round2(used_usd))
         };
         let remaining_out = round2(remaining_usd);
-        let reset_at = cycle_end.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let emit_reset = configured_reset_day.is_some() && effective_limit.is_some();
+        let reset_at = emit_reset.then(|| cycle_end.format("%Y-%m-%dT%H:%M:%SZ").to_string());
 
         let mut window = Map::new();
         window.insert("key".into(), json!("api_credits"));
@@ -391,8 +499,10 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         window.insert("unit".into(), json!("USD"));
         window.insert("kind".into(), json!("balance"));
         window.insert("remaining".into(), json!(remaining_out));
-        if rollover_months == 0 {
-            window.insert("expiresAt".into(), json!(reset_at));
+        if rollover_months == 0
+            && let Some(ref exp) = reset_at
+        {
+            window.insert("expiresAt".into(), json!(exp));
         }
 
         entries.push(CreditEntry {
@@ -501,9 +611,22 @@ mod tests {
             "version": 1,
             "host": "odroid",
             "accounts": {
-                "claude_party": {"daily": {"2026-12-09": {"costUsd": 12.34}, "2026-11-28": {"costUsd": 99.0}}},
+                "claude_party": {
+                    "daily": {
+                        "2026-12-09": {"costUsd": 12.34},
+                        "2026-11-28": {"costUsd": 99.0},
+                        "2026-12-20": {"costUsd": 50.0},
+                        "not-a-date": {"costUsd": 25.0}
+                    }
+                },
                 "openai_gmail": {"daily": {"2026-12-09": {"costUsd": 5.0}}},
-                "gemini_gmail": {"daily": {"2026-11-20": {"costUsd": 10.0}, "2026-12-09": {"costUsd": 2.5}}},
+                "gemini_gmail": {
+                    "daily": {
+                        "2026-10-25": {"costUsd": 40.0},
+                        "2026-11-20": {"costUsd": 10.0},
+                        "2026-12-09": {"costUsd": 2.5}
+                    }
+                },
                 "muse_main": {"daily": {"2026-12-09": {"costUsd": 1.25}}}
             },
             "exhaustedUntil": {}
@@ -546,7 +669,7 @@ mod tests {
         ];
         credits.attach_rows(&mut rows);
 
-        // Claude party: $12.34 + $0.66 = $13.00 used in Dec (Nov $99 ignored), $187 left, expires Jan 1.
+        // Claude party: $12.34 + $0.66 = $13.00 used in Dec (Nov/future/malformed ignored).
         let claude_win = rows[0]["windows"]
             .as_array()
             .and_then(|w| w.iter().find(|x| x["key"] == "api_credits"));
@@ -579,7 +702,8 @@ mod tests {
         assert_eq!(codex_win["used"], 5.0);
         assert_eq!(codex_win["remaining"], 140.0);
 
-        // Antigravity 12m rollover: Nov + Dec = $200 limit, $12.50 used across Nov+Dec, $187.50 left, no expiresAt.
+        // Antigravity 12m rollover started 2026-11: exact 2 cycles (Nov + Dec = $200),
+        // pre-grant Oct $40 ignored -> $12.50 used, $187.50 left, no expiresAt.
         let agy_win = rows[3]["windows"]
             .as_array()
             .and_then(|w| w.iter().find(|x| x["key"] == "api_credits"));
@@ -602,6 +726,171 @@ mod tests {
         assert_eq!(muse_win["limit"], 50.0);
         assert_eq!(muse_win["used"], 1.25);
         assert_eq!(muse_win["remaining"], 48.75);
+    }
+
+    #[test]
+    fn strict_matching_proration_manual_boundaries_and_degraded_ledger_safety() {
+        let dir = tempdir().ok();
+        let Some(dir) = dir else {
+            panic!("tempdir failed");
+        };
+        let ledger_dir = dir.path().join("api-credits-ledger");
+        assert!(std::fs::create_dir_all(&ledger_dir).is_ok());
+
+        let config = json!({
+            "version": 1,
+            "accounts": [
+                {
+                    "keyName": "claude_pinned",
+                    "accountId": "claude:party",
+                    "provider": "claude",
+                    "email": "jared@sittingmongoose.party",
+                    "monthlyLimitUsd": 200.0,
+                    "proratedLimitUsd": 80.0,
+                    "proratedUntil": null,
+                    "rolloverMonths": 0,
+                    "resetDayOfMonth": 1
+                },
+                {
+                    "keyName": "codex_manual",
+                    "accountId": "codex:gmail",
+                    "provider": "codex",
+                    "email": "sittingmongoose@gmail.com",
+                    "monthlyLimitUsd": 200.0,
+                    "manualRemainingUsd": 150.0,
+                    "manualAsOf": "2026-12-08T15:00:00Z",
+                    "rolloverMonths": 0,
+                    "resetDayOfMonth": 1
+                },
+                {
+                    "keyName": "codex_future_manual",
+                    "accountId": "codex:party",
+                    "provider": "codex",
+                    "email": "jared@sittingmongoose.party",
+                    "monthlyLimitUsd": 200.0,
+                    "manualRemainingUsd": 10.0,
+                    "manualAsOf": "2026-12-20T00:00:00Z",
+                    "rolloverMonths": 0,
+                    "resetDayOfMonth": 1
+                },
+                {
+                    "keyName": "agy_capped_rollover",
+                    "accountId": "antigravity:profile:gmail",
+                    "provider": "antigravity",
+                    "email": "sittingmongoose@gmail.com",
+                    "monthlyLimitUsd": 100.0,
+                    "rolloverMonths": 2,
+                    "grantStartMonth": "2026-01",
+                    "resetDayOfMonth": 1
+                }
+            ]
+        });
+        assert!(
+            std::fs::write(
+                dir.path().join("api-credits-config.json"),
+                serde_json::to_vec(&config).unwrap_or_default()
+            )
+            .is_ok()
+        );
+        let ledger = json!({
+            "version": 1,
+            "host": "odroid",
+            "accounts": {
+                "codex_manual": {
+                    "daily": {
+                        "2026-12-08": {"costUsd": 20.0},
+                        "2026-12-09": {"costUsd": 4.0}
+                    }
+                },
+                "codex_future_manual": {
+                    "daily": {"2026-12-09": {"costUsd": 3.0}}
+                },
+                "agy_capped_rollover": {
+                    "daily": {
+                        "2026-10-15": {"costUsd": 50.0},
+                        "2026-11-15": {"costUsd": 10.0},
+                        "2026-12-09": {"costUsd": 5.0}
+                    }
+                }
+            },
+            "exhaustedUntil": {}
+        });
+        assert!(
+            std::fs::write(
+                ledger_dir.join("odroid.json"),
+                serde_json::to_vec(&ledger).unwrap_or_default()
+            )
+            .is_ok()
+        );
+
+        let now = utc_ms("2026-12-09T18:00:00Z");
+        let credits = load_from_dir(dir.path(), now);
+
+        // 1. Pinned accountId does NOT attach to a different account with the same email,
+        //    nor to the same accountId with a conflicting email.
+        let mut other_id = row("claude:other", "claude", "jared@sittingmongoose.party");
+        let mut wrong_email = row("claude:party", "claude", "someone@else.com");
+        let mut exact_claude = row("claude:party", "claude", "jared@sittingmongoose.party");
+        credits.attach_row(&mut other_id);
+        credits.attach_row(&mut wrong_email);
+        credits.attach_row(&mut exact_claude);
+        assert!(
+            other_id["windows"]
+                .as_array()
+                .is_some_and(|ws| !ws.iter().any(|w| w["key"] == "api_credits"))
+        );
+        assert!(
+            wrong_email["windows"]
+                .as_array()
+                .is_some_and(|ws| !ws.iter().any(|w| w["key"] == "api_credits"))
+        );
+        // Missing proratedUntil falls back to ordinary $200 limit (not permanent $80).
+        let c_win = exact_claude["windows"]
+            .as_array()
+            .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
+        assert_eq!(c_win.map(|w| &w["limit"]), Some(&json!(200.0)));
+
+        // 2. Manual balance at 2026-12-08 only subtracts strictly later days (2026-12-09 = $4),
+        //    never double-counting 2026-12-08 ($20).
+        let mut codex_manual = row("codex:gmail", "codex", "sittingmongoose@gmail.com");
+        credits.attach_row(&mut codex_manual);
+        let cm = codex_manual["windows"]
+            .as_array()
+            .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
+        assert_eq!(cm.map(|w| &w["remaining"]), Some(&json!(146.0)));
+
+        // 3. Future manualAsOf is ignored; uses normal $200 - $3 = $197.
+        let mut codex_future = row("codex:party", "codex", "jared@sittingmongoose.party");
+        credits.attach_row(&mut codex_future);
+        let cf = codex_future["windows"]
+            .as_array()
+            .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
+        assert_eq!(cf.map(|w| &w["remaining"]), Some(&json!(197.0)));
+
+        // 4. Rollover capped at 2 cycles (Nov + Dec = $200) excludes Oct ($50), charges Nov+Dec ($15).
+        let mut agy = row(
+            "antigravity:profile:gmail",
+            "antigravity",
+            "sittingmongoose@gmail.com",
+        );
+        credits.attach_row(&mut agy);
+        let aw = agy["windows"]
+            .as_array()
+            .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
+        assert_eq!(aw.map(|w| &w["limit"]), Some(&json!(200.0)));
+        assert_eq!(aw.map(|w| &w["used"]), Some(&json!(15.0)));
+        assert_eq!(aw.map(|w| &w["remaining"]), Some(&json!(185.0)));
+
+        // 5. Corrupt ledger file suppresses tracked balances instead of emitting inflated figures.
+        assert!(std::fs::write(ledger_dir.join("broken.json"), b"{not json").is_ok());
+        let degraded = load_from_dir(dir.path(), now);
+        let mut fresh = row("claude:party", "claude", "jared@sittingmongoose.party");
+        degraded.attach_row(&mut fresh);
+        assert!(
+            fresh["windows"]
+                .as_array()
+                .is_some_and(|ws| !ws.iter().any(|w| w["key"] == "api_credits"))
+        );
     }
 
     #[test]
@@ -672,7 +961,6 @@ mod tests {
         credits.attach_row(&mut muse_row);
         credits.attach_row(&mut claude_row);
 
-        // Provider-reported Muse api_credits is kept untouched and not duplicated.
         let muse_wins: Vec<&Value> = muse_row["windows"]
             .as_array()
             .map(|ws| ws.iter().filter(|w| w["key"] == "api_credits").collect())
@@ -680,7 +968,6 @@ mod tests {
         assert_eq!(muse_wins.len(), 1);
         assert_eq!(muse_wins[0]["remaining"], 77.5);
 
-        // Exhausted Claude key reports $0 remaining.
         let claude_win = claude_row["windows"]
             .as_array()
             .and_then(|ws| ws.iter().find(|w| w["key"] == "api_credits"));
@@ -688,5 +975,6 @@ mod tests {
             panic!("missing exhausted claude api_credits");
         };
         assert_eq!(claude_win["remaining"], 0.0);
+        assert!(claude_win["used"].is_null());
     }
 }

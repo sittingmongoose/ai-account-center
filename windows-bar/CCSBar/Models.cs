@@ -342,7 +342,7 @@ public static class Formatting
     private static string CreditQuantity(double amount, string? unit) =>
         string.Equals(unit, "USD", StringComparison.OrdinalIgnoreCase) ? UsdAmount(amount) : Amount(amount, unit);
 
-    public static string? ApiCreditsValue(QuotaWindow window)
+    public static string ApiCreditsValue(QuotaWindow window)
     {
         if (window.Enabled == false) return "Disabled";
         if (window.Unlimited) return "Unlimited";
@@ -353,13 +353,23 @@ public static class Formatting
                 return leftText + " of " + CreditQuantity(total, window.Unit) + " left";
             return leftText + " left";
         }
-        return null;
+        if (window.Used is double used && double.IsFinite(used) && used >= 0)
+        {
+            var usedText = CreditQuantity(used, window.Unit);
+            if (window.Limit is double total && double.IsFinite(total) && total > 0)
+                return usedText + " of " + CreditQuantity(total, window.Unit) + " used";
+            return usedText + " used";
+        }
+        if (window.Limit is double limitOnly && double.IsFinite(limitOnly) && limitOnly >= 0)
+            return "Limit " + CreditQuantity(limitOnly, window.Unit);
+        return "Unavailable";
     }
 
     public static string ApiCreditsDetail(QuotaWindow window, DateTimeOffset? now = null)
     {
         var parts = new List<string>();
-        if (window.Used is double used && double.IsFinite(used) && used > 0)
+        bool hasRemaining = window.Remaining is double left && double.IsFinite(left) && left >= 0;
+        if (hasRemaining && window.Used is double used && double.IsFinite(used) && used > 0)
             parts.Add(CreditQuantity(used, window.Unit) + " used");
         if (!string.IsNullOrWhiteSpace(window.ResetAt))
             parts.Add(Reset(window.ResetAt, now));

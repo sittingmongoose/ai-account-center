@@ -430,6 +430,9 @@ fn window_of(
     account_sampled_at: Option<&str>,
 ) -> Option<ProjectedWindow> {
     let key = text(member(window, "key"), 64)?;
+    if key == "api_credits" {
+        return None;
+    }
     let label = text(member(window, "label"), 80)?;
     let kind = member(window, "kind")
         .as_str()
@@ -821,5 +824,18 @@ mod tests {
         assert_eq!(clears_of(&json!(["Bad"])), None);
         assert_eq!(clears_of(&Value::Null), None);
         assert_eq!(clears_of(&json!([])), Some(vec![]));
+    }
+
+    #[test]
+    fn api_credits_excluded_from_snapshot_projection() {
+        let win = json!({
+            "key": "api_credits",
+            "label": "API credits",
+            "kind": "balance",
+            "unit": "USD",
+            "remaining": 199.0,
+            "limit": 200.0
+        });
+        assert!(window_of(&win, 1_796_840_000_000, None).is_none());
     }
 }

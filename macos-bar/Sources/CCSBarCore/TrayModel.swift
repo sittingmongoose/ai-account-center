@@ -39,20 +39,32 @@ extension AccountQuotaWindow {
     return TrayFormat.number(value) + (u.map { " \($0)" } ?? "")
   }
 
-  public var apiCreditsValue: String? {
+  public var apiCreditsValue: String {
     if enabled == false { return "Disabled" }
     if unlimited == true { return "Unlimited" }
-    guard let remaining, remaining.isFinite, remaining >= 0 else { return nil }
-    if let limit, limit.isFinite, limit > 0 {
-      return "\(creditQuantity(remaining)) of \(creditQuantity(limit)) left"
+    if let remaining, remaining.isFinite, remaining >= 0 {
+      if let limit, limit.isFinite, limit > 0 {
+        return "\(creditQuantity(remaining)) of \(creditQuantity(limit)) left"
+      }
+      return "\(creditQuantity(remaining)) left"
     }
-    return "\(creditQuantity(remaining)) left"
+    if let used, used.isFinite, used >= 0 {
+      if let limit, limit.isFinite, limit > 0 {
+        return "\(creditQuantity(used)) of \(creditQuantity(limit)) used"
+      }
+      return "\(creditQuantity(used)) used"
+    }
+    if let limit, limit.isFinite, limit >= 0 {
+      return "Limit \(creditQuantity(limit))"
+    }
+    return "Unavailable"
   }
 
   public func apiCreditsSub(now: Date = TrayFormat.now) -> String? {
     var parts: [String] = []
     if let cached = AccountFormatting.cachedSample(status: status, sampledAt: sampledAt) { parts.append(cached) }
-    if let used, used.isFinite, used > 0 { parts.append("\(creditQuantity(used)) used") }
+    let hasRemaining = remaining.map { $0.isFinite && $0 >= 0 } == true
+    if hasRemaining, let used, used.isFinite, used > 0 { parts.append("\(creditQuantity(used)) used") }
     if resetAt != nil { parts.append(TrayFormat.longReset(resetAt, now: now)) }
     if let expiresAt,
        AccountFormatting.date(expiresAt) != AccountFormatting.date(resetAt) {

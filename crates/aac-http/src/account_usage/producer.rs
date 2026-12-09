@@ -231,9 +231,12 @@ impl Producer {
         let logins_mode = disk.logins_mode.clone();
         let logins_step3 = logins_mode != codex_instances::Mode::Saved;
         let codex = self.codex_rows(disk.codex, &entries, now, logins_mode);
-        let (additional, codex, claude) = tokio::join!(additional, codex, claude);
-
-        let api_credits = super::api_credits::load(&self.root, now);
+        let credits_root = self.root.clone();
+        let credits_task =
+            tokio::task::spawn_blocking(move || super::api_credits::load(&credits_root, now));
+        let (additional, codex, claude, credits_res) =
+            tokio::join!(additional, codex, claude, credits_task);
+        let api_credits = credits_res.unwrap_or_default();
         let mut samples = Vec::with_capacity(4);
         for (selected, desktop) in [Desktop::Mac, Desktop::Windows].into_iter().enumerate() {
             let mut rows = codex.clone();

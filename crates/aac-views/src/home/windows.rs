@@ -1102,20 +1102,50 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
         value = or_unavailable(unit_amount(num("remaining"), Some("packs"))?);
     } else if w.key() == Some("api_credits") {
         icon = "wallet";
-        value = or_unavailable(unit_amount(num("remaining"), unit_opt)?);
-        if let Some(limit) = num("limit") {
-            suffix = format!("of {} left", unit_amount(Some(limit), unit_opt)?);
-        } else if num("remaining").is_some() {
-            suffix = "left".into();
+        let show_used_in_sub: bool;
+        if is_false(w.get("enabled")) {
+            value = "Disabled".into();
+            show_used_in_sub = false;
+        } else if is_true(w.get("unlimited")) {
+            value = "Unlimited".into();
+            show_used_in_sub = false;
+        } else if let Some(rem) = num("remaining") {
+            value = unit_amount(Some(rem), unit_opt)?;
+            suffix = match num("limit") {
+                Some(limit) if limit > 0.0 => {
+                    format!("of {} left", unit_amount(Some(limit), unit_opt)?)
+                }
+                _ => "left".into(),
+            };
+            spent = remaining_zero;
+            show_used_in_sub = true;
+        } else if let Some(used) = num("used") {
+            value = unit_amount(Some(used), unit_opt)?;
+            suffix = match num("limit") {
+                Some(limit) if limit > 0.0 => {
+                    format!("of {} used", unit_amount(Some(limit), unit_opt)?)
+                }
+                _ => "used".into(),
+            };
+            show_used_in_sub = false;
+        } else if let Some(limit) = num("limit") {
+            value = format!("Limit {}", unit_amount(Some(limit), unit_opt)?);
+            show_used_in_sub = false;
+        } else {
+            value = "Unavailable".into();
+            show_used_in_sub = false;
         }
-        spent = remaining_zero;
         let reset = exact(cx, w.get("resetAt"), "Resets ")?;
         let same_exp = valid_date(w.get("expiresAt"))?.is_some()
             && valid_date(w.get("expiresAt"))? == valid_date(w.get("resetAt"))?;
         sub = joined(&[
-            match num("used") {
-                Some(u) if u > 0.0 => format!("{} used", unit_amount(Some(u), unit_opt)?),
-                _ => String::new(),
+            if show_used_in_sub {
+                match num("used") {
+                    Some(u) if u > 0.0 => format!("{} used", unit_amount(Some(u), unit_opt)?),
+                    _ => String::new(),
+                }
+            } else {
+                String::new()
             },
             reset,
             if same_exp { String::new() } else { expires },

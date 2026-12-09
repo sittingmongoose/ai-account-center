@@ -141,8 +141,8 @@ struct AmountRow: View {
     if rolledUpPacks, let remaining = window.remaining, let limit = window.limit {
       return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
     }
-    if window.isApiCredits, let formatted = window.apiCreditsValue {
-      return formatted
+    if window.isApiCredits {
+      return window.apiCreditsValue
     }
     if let remaining = window.remaining { return "\(quantity(remaining)) left" }
     if let used = window.used, let limit = window.limit { return "\(quantity(used)) of \(quantity(limit))" }

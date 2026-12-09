@@ -50,7 +50,7 @@ const USAGE_FIELDS: [&str; 9] = [
     "nextRequestAt",
     "lastError",
 ];
-const QUOTA_FIELDS: [&str; 14] = [
+const QUOTA_FIELDS: [&str; 9] = [
     "tier",
     "window_weighted_used",
     "window_weighted_limit",
@@ -60,11 +60,6 @@ const QUOTA_FIELDS: [&str; 14] = [
     "weekly_weighted_limit",
     "weekly_resets_at",
     "as_of",
-    "api_credits_remaining_usd",
-    "api_credits_used_usd",
-    "api_credits_limit_usd",
-    "api_credits_resets_at",
-    "api_credits_expires_at",
 ];
 
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -569,7 +564,9 @@ fn read_usage_state(root: &Path, now: f64) -> Result<Option<UsageState>, MuseErr
             || !obj
                 .get("sampledAt")
                 .is_some_and(|v| v.is_string() && reset_at(v).is_some())
-            || normalize_muse(&json!({"subscription_quota": quota})).is_empty()
+            || !normalize_muse(&json!({"subscription_quota": quota}))
+                .iter()
+                .any(|w| w["kind"] == "rate_limit")
         {
             return Err(MuseError::new("local_storage_error"));
         }

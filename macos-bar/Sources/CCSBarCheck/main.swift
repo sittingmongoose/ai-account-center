@@ -3078,11 +3078,11 @@ private func checkApiCreditsDetails() throws {
     try expect(false, "missing decoded api_credits windows")
     return
   }
-  try expect(cWin.apiCreditsValue == "$187.50 of $200 left", "expiring value: \(cWin.apiCreditsValue ?? "nil")")
+  try expect(cWin.apiCreditsValue == "$187.50 of $200 left", "expiring value: \(cWin.apiCreditsValue)")
   let cSub = cWin.apiCreditsSub(now: now) ?? ""
   try expect(cSub.contains("$12.50 used") && cSub.contains("Resets ") && !cSub.contains("Expires "),
     "expiring sub must show used + reset without duplicate expiry: \(cSub)")
-  try expect(aWin.apiCreditsValue == "$100 of $100 left", "rolling value: \(aWin.apiCreditsValue ?? "nil")")
+  try expect(aWin.apiCreditsValue == "$100 of $100 left", "rolling value: \(aWin.apiCreditsValue)")
   let aSub = aWin.apiCreditsSub(now: now) ?? "" 
   try expect(!aSub.contains("used") && aSub.contains("Resets ") && !aSub.contains("No expiration"),
     "rolling sub must omit 0 used and No expiration: \(aSub)")

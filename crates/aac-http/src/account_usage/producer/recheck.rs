@@ -222,8 +222,15 @@ impl Producer {
             guard,
             |_source| async move {
                 let now_ms = now.get() as i64;
-                let mut reading = self.collect_recheck_row(&resolved, now_ms).await;
-                super::super::api_credits::load(&self.root, now_ms).attach_row(&mut reading);
+                let credits_root = self.root.clone();
+                let credits_task = tokio::task::spawn_blocking(move || {
+                    super::super::api_credits::load(&credits_root, now_ms)
+                });
+                let (mut reading, credits_res) =
+                    tokio::join!(self.collect_recheck_row(&resolved, now_ms), credits_task);
+                if let Ok(credits) = credits_res {
+                    credits.attach_row(&mut reading);
+                }
                 Ok::<_, Decline>(Some(reading))
             },
             |_source, row| async move {

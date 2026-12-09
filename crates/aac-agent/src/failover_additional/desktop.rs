@@ -806,87 +806,19 @@ pub(crate) fn normalize_muse(payload: &Value) -> Vec<Value> {
     windows
 }
 
-fn muse_api_credits_window(payload: &Value) -> Option<Value> {
-    fn pick_num(obj: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
-        keys.iter()
-            .find_map(|k| obj.get(*k).and_then(counter))
+pub(crate) fn muse_portal_api_credits(portal: &Map<String, Value>) -> Option<Value> {
+    let pick_num = |key: &str| {
+        portal
+            .get(key)
+            .and_then(counter)
             .filter(|n| n.is_finite() && *n >= 0.0)
-    }
-    fn pick_val<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
-        keys.iter().find_map(|k| obj.get(*k))
-    }
-
-    let nested = payload
-        .get("subscription_quota")
-        .and_then(|q| q.get("api_credits").or_else(|| q.get("apiCredits")))
-        .or_else(|| {
-            payload
-                .get("subs_usage")
-                .and_then(|q| q.get("api_credits").or_else(|| q.get("apiCredits")))
-        })
-        .or_else(|| {
-            payload
-                .get("api_credits")
-                .or_else(|| payload.get("apiCredits"))
-        })
-        .and_then(Value::as_object);
-
-    if let Some(obj) = nested {
-        let limit = pick_num(obj, &["limit_usd", "limitUsd", "limit"]);
-        let used = pick_num(obj, &["used_usd", "usedUsd", "used"]);
-        let remaining = pick_num(
-            obj,
-            &[
-                "remaining_usd",
-                "remainingUsd",
-                "remaining",
-                "balance_usd",
-                "balanceUsd",
-                "balance",
-            ],
-        )
-        .or_else(|| match (limit, used) {
-            (Some(l), Some(u)) => Some((l - u).max(0.0)),
-            _ => None,
-        });
-        if remaining.is_none() && limit.is_none() && used.is_none() {
-            return None;
-        }
-        let reset = pick_val(obj, &["resets_at", "resetAt", "reset_at"]);
-        let expires = pick_val(obj, &["expires_at", "expiresAt"]);
-        let unit = obj
-            .get("unit")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("USD")
-            .to_owned();
-        return Some(quota_window(WindowSpec {
-            key: "api_credits",
-            label: "API credits",
-            reset,
-            used,
-            limit,
-            remaining,
-            expires,
-            unit: Some(unit),
-            kind: "balance",
-            enabled: obj.get("enabled").and_then(Value::as_bool),
-            unlimited: obj.get("unlimited").and_then(Value::as_bool),
-            ..Default::default()
-        }));
-    }
-
-    let portal = payload
-        .get("subscription_quota")
-        .and_then(Value::as_object)?;
-    let limit = pick_num(portal, &["api_credits_limit_usd"]);
-    let used = pick_num(portal, &["api_credits_used_usd"]);
-    let remaining =
-        pick_num(portal, &["api_credits_remaining_usd"]).or_else(|| match (limit, used) {
-            (Some(l), Some(u)) => Some((l - u).max(0.0)),
-            _ => None,
-        });
+    };
+    let limit = pick_num("api_credits_limit_usd");
+    let used = pick_num("api_credits_used_usd");
+    let remaining = pick_num("api_credits_remaining_usd").or_else(|| match (limit, used) {
+        (Some(l), Some(u)) => Some((l - u).max(0.0)),
+        _ => None,
+    });
     if remaining.is_none() && limit.is_none() && used.is_none() {
         return None;
     }
@@ -902,6 +834,82 @@ fn muse_api_credits_window(payload: &Value) -> Option<Value> {
         expires,
         unit: Some("USD".to_owned()),
         kind: "balance",
+        ..Default::default()
+    }))
+}
+
+fn muse_api_credits_window(payload: &Value) -> Option<Value> {
+    fn pick_num(obj: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
+        keys.iter()
+            .find_map(|k| obj.get(*k).and_then(counter))
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    }
+    fn pick_val<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+        keys.iter().find_map(|k| obj.get(*k))
+    }
+
+    if let Some(portal) = payload.get("subscription_quota").and_then(Value::as_object)
+        && let Some(flat) = muse_portal_api_credits(portal)
+    {
+        return Some(flat);
+    }
+
+    let nested = payload
+        .get("subscription_quota")
+        .and_then(|q| q.get("api_credits").or_else(|| q.get("apiCredits")))
+        .or_else(|| {
+            payload
+                .get("subs_usage")
+                .and_then(|q| q.get("api_credits").or_else(|| q.get("apiCredits")))
+        })
+        .or_else(|| {
+            payload
+                .get("api_credits")
+                .or_else(|| payload.get("apiCredits"))
+        })
+        .and_then(Value::as_object)?;
+
+    if let Some(raw_unit) = nested.get("unit").and_then(Value::as_str)
+        && !raw_unit.trim().is_empty()
+        && !raw_unit.trim().eq_ignore_ascii_case("USD")
+    {
+        return None;
+    }
+
+    let limit = pick_num(nested, &["limit_usd", "limitUsd", "limit"]);
+    let used = pick_num(nested, &["used_usd", "usedUsd", "used"]);
+    let remaining = pick_num(
+        nested,
+        &[
+            "remaining_usd",
+            "remainingUsd",
+            "remaining",
+            "balance_usd",
+            "balanceUsd",
+            "balance",
+        ],
+    )
+    .or_else(|| match (limit, used) {
+        (Some(l), Some(u)) => Some((l - u).max(0.0)),
+        _ => None,
+    });
+    if remaining.is_none() && limit.is_none() && used.is_none() {
+        return None;
+    }
+    let reset = pick_val(nested, &["resets_at", "resetAt", "reset_at"]);
+    let expires = pick_val(nested, &["expires_at", "expiresAt"]);
+    Some(quota_window(WindowSpec {
+        key: "api_credits",
+        label: "API credits",
+        reset,
+        used,
+        limit,
+        remaining,
+        expires,
+        unit: Some("USD".to_owned()),
+        kind: "balance",
+        enabled: nested.get("enabled").and_then(Value::as_bool),
+        unlimited: nested.get("unlimited").and_then(Value::as_bool),
         ..Default::default()
     }))
 }
@@ -1280,6 +1288,15 @@ mod muse_api_credits_tests {
         });
         assert!(
             !normalize_muse(&absent_payload)
+                .iter()
+                .any(|w| w["key"] == "api_credits")
+        );
+
+        let bad_unit = json!({
+            "apiCredits": {"remainingUsd": 10.0, "unit": "secret-token-leak"}
+        });
+        assert!(
+            !normalize_muse(&bad_unit)
                 .iter()
                 .any(|w| w["key"] == "api_credits")
         );

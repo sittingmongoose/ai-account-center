@@ -362,6 +362,9 @@ pub fn normalize_portal_quota(quota: &Value) -> Vec<Value> {
             "unit": "weighted tokens"
         }));
     }
+    if let Some(credits) = crate::failover_additional::desktop::muse_portal_api_credits(obj) {
+        windows.push(credits);
+    }
     windows
 }
 
@@ -795,5 +798,23 @@ mod tests {
                 retry_after_seconds: 900.0
             }
         );
+    }
+
+    #[test]
+    fn normalize_portal_quota_includes_validated_api_credits() {
+        let quota = json!({
+            "window_weighted_used": 100.0,
+            "window_weighted_limit": 1000.0,
+            "window_duration_secs": 18000.0,
+            "window_resets_at": "2026-12-09T23:00:00Z",
+            "api_credits_remaining_usd": 64.25,
+            "api_credits_used_usd": 35.75,
+            "api_credits_limit_usd": 100.0,
+            "api_credits_resets_at": "2027-01-01T00:00:00Z"
+        });
+        let wins = normalize_portal_quota(&quota);
+        let cred = wins.iter().find(|w| w["key"] == "api_credits");
+        assert_eq!(cred.map(|w| &w["remaining"]), Some(&json!(64.25)));
+        assert_eq!(cred.map(|w| &w["unit"]), Some(&json!("USD")));
     }
 }

@@ -2530,7 +2530,8 @@ fn usage(i: &Inputs, source: &V) -> Option<V> {
             continue;
         }
         for w in account["windows"].as_array()? {
-            if !["rate_limit", "balance"].contains(&s(&w["kind"])) {
+            if !["rate_limit", "balance"].contains(&s(&w["kind"])) || s(&w["key"]) == "api_credits"
+            {
                 continue;
             }
             let reset = i.at(&w["resetAt"]);
