@@ -913,6 +913,52 @@ mod tests {
         status.success().then_some(stdout)
     }
 
+    #[cfg(windows)]
+    fn child_pids(parent: u32) -> Vec<u32> {
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"ParentProcessId = {parent}\" | Select-Object -ExpandProperty ProcessId"
+        );
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(script)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        command_stdout_capped(
+            &mut command,
+            "the abandoned-descendant probe did not finish within 10 seconds",
+        )
+        .map(|out| {
+            String::from_utf8_lossy(&out)
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    #[cfg(windows)]
+    fn kill_abandoned_descendants(parent: u32) {
+        for child in child_pids(parent) {
+            let mut command = std::process::Command::new("taskkill");
+            command
+                .args(["/PID", &child.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let _ = command_status_capped_after(
+                &mut command,
+                Duration::from_secs(10),
+                "the abandoned-descendant kill did not finish within 10 seconds",
+            );
+        }
+        let left = child_pids(parent);
+        assert!(
+            left.is_empty(),
+            "abandoned descendant(s) still alive after cleanup: {left:?}"
+        );
+    }
+
     fn read_pid_capped(path: &Path) -> u32 {
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
         loop {
@@ -1286,10 +1332,14 @@ mod tests {
             tries += 1;
             last_budget = budget;
             let scratch = tempfile::tempdir().expect("test scratch");
+            let parent_file = scratch.path().join("parent.pid");
             let pid_file = scratch.path().join("descendant.pid");
+            let staged = scratch.path().join("descendant.pid.tmp");
+            let parent_path = parent_file.to_string_lossy().replace('\'', "''");
             let path = pid_file.to_string_lossy().replace('\'', "''");
+            let staged_path = staged.to_string_lossy().replace('\'', "''");
             let script = format!(
-                "$p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 120' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{path}', $p.Id); Wait-Process -Id $p.Id"
+                "[System.IO.File]::WriteAllText('{parent_path}', $PID); $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 120' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{staged_path}', $p.Id); Move-Item -Force '{staged_path}' '{path}'; Wait-Process -Id $p.Id"
             );
             let args = vec![
                 "-NoProfile".to_owned(),
@@ -1298,14 +1348,17 @@ mod tests {
                 script,
             ];
             let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
+            let Some(pid) = written_pid(&pid_file) else {
+                if let Some(parent) = written_pid(&parent_file) {
+                    kill_abandoned_descendants(parent);
+                }
+                continue;
+            };
+            let fixture = FixtureProcess(pid);
             assert!(
                 result.timed_out,
                 "run_sync did not time out behind the descendant: {result:?}"
             );
-            let Some(pid) = written_pid(&pid_file) else {
-                continue;
-            };
-            let fixture = FixtureProcess(pid);
             let descendant_alive = process_exists(pid);
             drop(fixture);
             assert!(
