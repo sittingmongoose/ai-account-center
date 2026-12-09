@@ -5257,6 +5257,17 @@ mod pins_tests {
             2,
             "the real jobs scheduler did not publish exactly the two due machine passes"
         );
+        let second_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
+        let second: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(share.join("machines.json"))
+                .expect("the second machines.json was not readable"),
+        )
+        .expect("the second machines.json was not JSON");
+        assert_eq!(
+            second["generatedAt"].as_str(),
+            Some(iso_at(second_stamp).as_str()),
+            "the second machines.json was not generated at the second sample time"
+        );
         stop.store(true, Ordering::Release);
         tokio::time::timeout(Duration::from_secs(5), jobs)
             .await
