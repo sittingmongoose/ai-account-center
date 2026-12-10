@@ -6,8 +6,9 @@ use aac_xtask::perf::budget::{
     Upstream, apply_realistic_env, assert_no_symlinks, assert_resolved_inside, build_isolated_env,
     check_built_artifacts, default_poll_plan, evaluate_route_failures, evaluate_sample_failures,
     evaluate_thresholds, exit_status_info, format_human_summary, load_threshold_config,
-    prepare_realistic_models_dev, run_memory_budget, stage_thresholds, summarize_routes,
-    summarize_samples, validate_run_options, validate_threshold_config, verify_analytics_payload,
+    parse_analytics_route, prepare_realistic_models_dev, run_memory_budget, stage_thresholds,
+    summarize_routes, summarize_samples, validate_run_options, validate_threshold_config,
+    verify_analytics_payload,
 };
 use aac_xtask::perf::fixture::{
     FixtureOptions, Rng, build_legacy_source_accounts, build_synthetic_accounts,
@@ -177,8 +178,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if path.startswith('/api/accounts/analytics?'):
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+        parsed = urllib.parse.urlparse(path)
+        if parsed.path in ('/api/accounts/analytics', '/api/accounts/analytics/'):
+            qs = urllib.parse.parse_qs(parsed.query)
             preset = qs.get('range', [''])[0]
             if qs.get('account', [''])[0] == 'aac-gate-inventory-check':
                 payload = {{
@@ -1018,7 +1020,8 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
         body_bytes: 123_456,
         refresh_error: None,
     };
-    let stopped_error = "AAC's history store can't be written, so Analytics collection has stopped.";
+    let stopped_error =
+        "AAC's history store can't be written, so Analytics collection has stopped.";
     let refresh_err_shape = AnalyticsReplyFailure {
         poll_index: 3,
         server_elapsed_sec: 572.25,
@@ -1834,7 +1837,9 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
                 assert_eq!(failure.inventory_present, Some(true));
                 assert_eq!(
                     failure.refresh_error.as_deref(),
-                    Some("AAC's history store can't be written, so Analytics collection has stopped.")
+                    Some(
+                        "AAC's history store can't be written, so Analytics collection has stopped."
+                    )
                 );
                 assert_eq!(poll.refreshing, Some(true));
                 assert_eq!(poll.refresh_error, failure.refresh_error);
@@ -1845,7 +1850,9 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
                 assert_eq!(failure.inventory_present, Some(true));
                 assert_eq!(
                     failure.refresh_error.as_deref(),
-                    Some("AAC's history store can't be written, so Analytics collection has stopped.")
+                    Some(
+                        "AAC's history store can't be written, so Analytics collection has stopped."
+                    )
                 );
                 assert_eq!(poll.refreshing, Some(false));
                 assert_eq!(poll.refresh_error, failure.refresh_error);
@@ -2499,7 +2506,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         parsed = urllib.parse.urlparse(path)
-        if parsed.path.rstrip('/') == '/api/accounts/analytics':
+        if parsed.path in ('/api/accounts/analytics', '/api/accounts/analytics/'):
             qs = urllib.parse.parse_qs(parsed.query)
             preset = qs.get('range', [''])[0]
             account = qs.get('account', [''])[0]
@@ -2721,7 +2728,10 @@ fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
     assert!(!post_row.analytics_polls[0].ok);
     assert_eq!(post_row.analytics_polls[0].inventory_present, Some(false));
     assert_eq!(post_row.analytics_failures.len(), 1);
-    assert_eq!(post_row.analytics_failures[0].inventory_present, Some(false));
+    assert_eq!(
+        post_row.analytics_failures[0].inventory_present,
+        Some(false)
+    );
     let post_events: Vec<String> = fs::read_to_string(&trace_post_barrier)
         .expect("read post-barrier trace")
         .lines()
@@ -2759,7 +2769,9 @@ fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
         .expect_err("never-published analytics inventory must time out even when dashboard is 200")
         .to_string();
     assert!(
-        err.contains("Analytics owner") && err.contains("account inventory") && err.contains("350 ms"),
+        err.contains("Analytics owner")
+            && err.contains("account inventory")
+            && err.contains("350 ms"),
         "unexpected timeout error: {err}"
     );
     let timeout_events = fs::read_to_string(&trace_timeout).unwrap_or_default();
@@ -2775,4 +2787,150 @@ fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
         !timeout_events.contains("scheduled:"),
         "no scheduled analytics poll may fire when inventory never published: {timeout_events}"
     );
+}
+
+#[test]
+fn analytics_route_matcher_admits_canonical_and_trailing_slash_only() {
+    for admitted in [
+        "/api/accounts/analytics",
+        "/api/accounts/analytics/",
+        "/api/accounts/analytics?platform=mac&range=7d&provider=all&account=all",
+        "/api/accounts/analytics/?platform=windows&range=30d&provider=all&account=all",
+    ] {
+        assert!(
+            parse_analytics_route(admitted).is_some(),
+            "expected {admitted} to match analytics route"
+        );
+    }
+    for rejected in [
+        "/api/accounts/analytics//?platform=mac&range=7d",
+        "/api/accounts/analytics/export?platform=mac&range=7d",
+        "/api/accounts/dashboard?platform=mac",
+        "/api/status",
+        "api/accounts/analytics?platform=mac&range=7d",
+    ] {
+        assert!(
+            parse_analytics_route(rejected).is_none(),
+            "expected {rejected} not to match analytics route"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn trailing_slash_analytics_alias_runs_readiness_validation_and_recording() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let alias_route = PollRoute {
+        name: "analyticsAlias".into(),
+        path: "/api/accounts/analytics/?platform=mac&range=7d&provider=all&account=all".into(),
+        period_sec: 60.0,
+        offset_sec: 0.0,
+    };
+
+    let trace_ready = tmp.path().join("alias-ready.log");
+    let gated_script =
+        write_inventory_gated_dashboard_py(tmp.path(), "alias_gated.py", &trace_ready, 2, false);
+    let mut gated_opts = RunOptions::default_for(&repo_root());
+    gated_opts.duration_sec = 0.3;
+    gated_opts.steady_after_sec = 0.0;
+    gated_opts.sample_interval_sec = 0.2;
+    gated_opts.check = false;
+    gated_opts.inventory_wait_timeout_ms = 5_000;
+    gated_opts.poll_plan = Some(vec![alias_route.clone()]);
+    gated_opts.launcher_path = Some(PathBuf::from("python3"));
+    gated_opts.launcher_args = Some(vec![
+        gated_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let gated_sum = run_memory_budget(&repo_root(), &gated_opts).expect("alias readiness succeeds");
+    assert!(
+        gated_sum.ok,
+        "route failures: {:?}",
+        gated_sum.route_failures
+    );
+    let gated_row = gated_sum
+        .routes
+        .get("analyticsAlias")
+        .expect("analyticsAlias row");
+    assert_eq!(gated_row.calls, 1);
+    assert_eq!(gated_row.ok, 1);
+    assert_eq!(gated_row.analytics_polls.len(), 1);
+    assert!(gated_row.analytics_polls[0].ok);
+    let ready_events: Vec<String> = fs::read_to_string(&trace_ready)
+        .expect("read alias ready trace")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        ready_events
+            .iter()
+            .filter(|e| e.as_str() == "probe:unavailable:refresh=false")
+            .count(),
+        2,
+        "trailing-slash alias must trigger readiness wait: {ready_events:?}"
+    );
+    assert!(
+        ready_events
+            .iter()
+            .any(|e| e == "probe:ready:refresh=false"),
+        "expected ready probe for alias: {ready_events:?}"
+    );
+    assert!(
+        !ready_events.iter().any(|e| e == "scheduled:early"),
+        "alias must not poll before readiness completes: {ready_events:?}"
+    );
+
+    let swr_script = write_fake_dashboard_py(tmp.path(), "alias_swr.py", false, "", 0, "swr-ok");
+    let mut swr_opts = RunOptions::default_for(&repo_root());
+    swr_opts.duration_sec = 0.3;
+    swr_opts.steady_after_sec = 0.0;
+    swr_opts.sample_interval_sec = 0.2;
+    swr_opts.check = false;
+    swr_opts.poll_plan = Some(vec![alias_route.clone()]);
+    swr_opts.launcher_path = Some(PathBuf::from("python3"));
+    swr_opts.launcher_args = Some(vec![
+        swr_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let swr_sum = run_memory_budget(&repo_root(), &swr_opts).expect("alias swr succeeds");
+    assert!(swr_sum.ok, "route failures: {:?}", swr_sum.route_failures);
+    let swr_row = swr_sum
+        .routes
+        .get("analyticsAlias")
+        .expect("analyticsAlias swr row");
+    assert_eq!(swr_row.analytics_polls.len(), 1);
+    assert!(swr_row.analytics_polls[0].ok);
+    assert_eq!(swr_row.analytics_polls[0].stale, Some(true));
+    assert_eq!(swr_row.analytics_polls[0].refreshing, Some(true));
+
+    let bad_script =
+        write_fake_dashboard_py(tmp.path(), "alias_unavail.py", false, "", 0, "unavailable");
+    let mut bad_opts = RunOptions::default_for(&repo_root());
+    bad_opts.duration_sec = 0.3;
+    bad_opts.steady_after_sec = 0.0;
+    bad_opts.sample_interval_sec = 0.2;
+    bad_opts.check = false;
+    bad_opts.poll_plan = Some(vec![alias_route]);
+    bad_opts.launcher_path = Some(PathBuf::from("python3"));
+    bad_opts.launcher_args = Some(vec![
+        bad_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let bad_sum = run_memory_budget(&repo_root(), &bad_opts).expect("alias unavailable summary");
+    assert!(!bad_sum.ok, "alias HTTP-200 unavailable must fail run");
+    let bad_row = bad_sum
+        .routes
+        .get("analyticsAlias")
+        .expect("analyticsAlias bad row");
+    assert_eq!(bad_row.calls, 1);
+    assert_eq!(bad_row.ok, 0);
+    assert_eq!(bad_row.failed, 1);
+    assert_eq!(bad_row.analytics_polls.len(), 1);
+    assert!(!bad_row.analytics_polls[0].ok);
+    assert_eq!(bad_row.analytics_polls[0].inventory_present, Some(false));
+    assert_eq!(bad_row.analytics_failures.len(), 1);
+    assert_eq!(bad_row.analytics_failures[0].inventory_present, Some(false));
 }

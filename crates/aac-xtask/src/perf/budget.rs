@@ -1981,15 +1981,22 @@ pub fn verify_analytics_payload(url: &Url, payload: &Json) -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Parse a relative route path targeting the public Analytics endpoint, including its trailing-slash alias.
+pub fn parse_analytics_route(path: &str) -> Option<Url> {
+    if !path.starts_with('/') {
+        return None;
+    }
+    let url = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
+    let normalized = url.path().strip_suffix('/').unwrap_or(url.path());
+    (normalized == "/api/accounts/analytics").then_some(url)
+}
+
 fn analytics_inventory_platforms(poll_plan: &[PollRoute]) -> Vec<String> {
     let mut platforms = Vec::new();
     for route in poll_plan {
-        let Ok(url) = Url::parse(&format!("http://127.0.0.1{}", route.path)) else {
+        let Some(url) = parse_analytics_route(&route.path) else {
             continue;
         };
-        if url.path() != "/api/accounts/analytics" {
-            continue;
-        }
         let platform = url
             .query_pairs()
             .find(|(k, _)| k == "platform")
@@ -2002,6 +2009,7 @@ fn analytics_inventory_platforms(poll_plan: &[PollRoute]) -> Vec<String> {
     }
     platforms
 }
+
 const ANALYTICS_INVENTORY_PROBE_ACCOUNT: &str = "aac-gate-inventory-check";
 
 fn wait_for_inventory_publish(
@@ -2070,10 +2078,8 @@ fn run_poll_loop(
 ) -> Vec<RouteRecord> {
     let mut records = Vec::new();
     let mut client = HttpClient::new(port, true);
-    let parsed_url = Url::parse(&format!("http://127.0.0.1{}", route.path)).ok();
-    let is_analytics = parsed_url
-        .as_ref()
-        .is_some_and(|url| url.path() == "/api/accounts/analytics");
+    let analytics_url = parse_analytics_route(&route.path);
+    let is_analytics = analytics_url.is_some();
     let scheduled = expected_route_calls(route, duration_sec);
     let dispatch_deadline = poll_start
         + Duration::from_secs_f64(duration_sec)
@@ -2121,12 +2127,11 @@ fn run_poll_loop(
                     .get("content-encoding")
                     .cloned()
                     .unwrap_or_default();
-                if is_analytics {
+                if let Some(url) = &analytics_url {
                     match decode_analytics_reply(&resp.body, &encoding) {
                         Ok(payload) => {
                             analytics_facts = analytics_payload_facts(&payload);
                             if status == 200
-                                && let Some(ref url) = parsed_url
                                 && let Err(err) = verify_analytics_payload(url, &payload)
                             {
                                 error = Some(err.to_string());
