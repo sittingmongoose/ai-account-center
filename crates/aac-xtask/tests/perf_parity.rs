@@ -2,12 +2,12 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use aac_xtask::perf::budget::{
-    AnalyticsReplyFailure, PollRoute, RouteRecord, RunOptions, Stage, Upstream,
-    apply_realistic_env, assert_no_symlinks, assert_resolved_inside, build_isolated_env,
+    AnalyticsPollRecord, AnalyticsReplyFailure, PollRoute, RouteRecord, RunOptions, Stage,
+    Upstream, apply_realistic_env, assert_no_symlinks, assert_resolved_inside, build_isolated_env,
     check_built_artifacts, default_poll_plan, evaluate_route_failures, evaluate_sample_failures,
     evaluate_thresholds, exit_status_info, format_human_summary, load_threshold_config,
     prepare_realistic_models_dev, run_memory_budget, stage_thresholds, summarize_routes,
-    summarize_samples, validate_run_options, validate_threshold_config,
+    summarize_samples, validate_run_options, validate_threshold_config, verify_analytics_payload,
 };
 use aac_xtask::perf::fixture::{
     FixtureOptions, Rng, build_legacy_source_accounts, build_synthetic_accounts,
@@ -169,14 +169,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path.startswith('/api/accounts/dashboard'):
+            body = json.dumps({{'schemaVersion': 1, 'accounts': [{{'id': 'claude:synth-01', 'provider': 'claude'}}], 'hit': count}}).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path.startswith('/api/accounts/analytics?'):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
             preset = qs.get('range', [''])[0]
             history_message = 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.' if analytics_mode == 'unavailable' else 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.'
+            stale_val = analytics_mode in ('unavailable', 'swr-ok', 'stale-not-refreshing', 'history-unavailable')
+            refreshing_val = analytics_mode in ('swr-ok', 'history-unavailable')
+            history_status = 'ok' if analytics_mode in ('ok', 'swr-ok', 'stale-not-refreshing') else ('unavailable' if analytics_mode in ('unavailable', 'history-unavailable') else analytics_mode)
             payload = {{
-                'stale': analytics_mode in ('unavailable', 'stale-ok'),
+                'stale': stale_val,
+                'refreshing': refreshing_val,
                 'range': {{'preset': preset}},
-                'history': {{'status': 'ok' if analytics_mode == 'stale-ok' else analytics_mode, 'sampleCount': 19 if analytics_mode in ('ok', 'stale-ok') else 0, 'message': history_message}},
+                'history': {{'status': history_status, 'sampleCount': 19 if history_status == 'ok' else 0, 'message': history_message}},
                 'activity': {{'status': 'ok', 'byDay': [{{'date': '2026-11-25'}}]}},
             }}
             body = gzip.compress(json.dumps(payload).encode('utf-8'))
@@ -900,6 +912,7 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                 ms: 5,
                 error: None,
                 analytics_failure: None,
+                analytics_poll: None,
             });
             idx += 1;
             t += route.period_sec;
@@ -923,6 +936,7 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                 ms: 5,
                 error: None,
                 analytics_failure: None,
+                analytics_poll: None,
             });
             t += route.period_sec;
         }
@@ -947,6 +961,7 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                     ms: 5,
                     error: None,
                     analytics_failure: None,
+                    analytics_poll: None,
                 });
                 t += route.period_sec;
             }
@@ -980,6 +995,20 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
         activity_status: Some("ok".into()),
         body_bytes: 123_456,
     };
+    let poll = AnalyticsPollRecord {
+        poll_index: 2,
+        server_elapsed_sec: 512.25,
+        status: 200,
+        ok: false,
+        stale: Some(true),
+        refreshing: Some(false),
+        history_status: Some("unavailable".into()),
+        inventory_present: Some(false),
+        activity_status: Some("ok".into()),
+        body_bytes: 123_456,
+        ms: 42,
+        error: Some("Analytics account inventory is unavailable.".into()),
+    };
     let records = vec![RouteRecord {
         t_sec: 120.0,
         route: "analytics7d".into(),
@@ -987,12 +1016,14 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
         bytes: 123_456,
         encoding: "gzip".into(),
         ms: 42,
-        error: Some("Analytics quota history is unavailable.".into()),
+        error: Some("Analytics account inventory is unavailable.".into()),
         analytics_failure: Some(shape.clone()),
+        analytics_poll: Some(poll.clone()),
     }];
     let routes = summarize_routes(&records, &plan);
     let row = routes.get("analytics7d").expect("route row");
     assert_eq!(row.analytics_failures, vec![shape]);
+    assert_eq!(row.analytics_polls, vec![poll]);
 
     let failures = evaluate_route_failures(&routes, 1.0, &plan, true);
     assert_eq!(failures.len(), 1);
@@ -1034,6 +1065,212 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
         serialized["analyticsFailures"][0]["bodyBytes"],
         json!(123_456)
     );
+    assert_eq!(serialized["analyticsPolls"][0]["pollIndex"], json!(2));
+    assert_eq!(
+        serialized["analyticsPolls"][0]["serverElapsedSec"],
+        json!(512.25)
+    );
+    assert_eq!(serialized["analyticsPolls"][0]["ok"], json!(false));
+    assert_eq!(serialized["analyticsPolls"][0]["stale"], json!(true));
+    assert_eq!(serialized["analyticsPolls"][0]["refreshing"], json!(false));
+    assert_eq!(
+        serialized["analyticsPolls"][0]["historyStatus"],
+        json!("unavailable")
+    );
+    assert_eq!(
+        serialized["analyticsPolls"][0]["activityStatus"],
+        json!("ok")
+    );
+}
+
+#[test]
+fn verify_analytics_payload_accepts_fresh_and_swr_and_rejects_invalid_shapes() {
+    let url = url::Url::parse(
+        "http://127.0.0.1/api/accounts/analytics?platform=mac&range=7d&provider=all&account=all",
+    )
+    .expect("analytics url");
+    let ok_msg = "Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.";
+    let no_inv_msg = "Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.";
+
+    let accept_cases = [
+        (
+            "fresh-ok",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "fresh-cached-activity",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "cached", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-ok",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "refreshing": true, "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-cached-activity",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "cached", "refreshing": true, "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+    ];
+    for (name, payload) in accept_cases {
+        assert!(
+            verify_analytics_payload(&url, &payload).is_ok(),
+            "{name} should be accepted"
+        );
+    }
+
+    let reject_cases = [
+        (
+            "no-inventory-unavailable",
+            json!({
+                "stale": true,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "unavailable", "sampleCount": 19, "message": no_inv_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "inventory is unavailable",
+        ),
+        (
+            "no-inventory-message-with-ok-status",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": no_inv_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "inventory is unavailable",
+        ),
+        (
+            "history-unavailable-fresh",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "unavailable", "sampleCount": 0, "message": "Quota history could not be saved or read."},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "quota history is unavailable",
+        ),
+        (
+            "history-unavailable-swr",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "unavailable", "sampleCount": 19, "message": "Quota history could not be saved or read."},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "quota history is unavailable",
+        ),
+        (
+            "stale-not-refreshing",
+            json!({
+                "stale": true,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "stale without revalidation",
+        ),
+        (
+            "stale-missing-refreshing",
+            json!({
+                "stale": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "stale without revalidation",
+        ),
+        (
+            "activity-unavailable",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "unavailable", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "activity is unavailable",
+        ),
+        (
+            "range-mismatch",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "30d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "missing quota or activity data",
+        ),
+        (
+            "zero-samples",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 0, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "missing quota or activity data",
+        ),
+        (
+            "empty-by-day",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": []}
+            }),
+            "missing quota or activity data",
+        ),
+        (
+            "missing-stale-flag",
+            json!({
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "missing boolean stale flag",
+        ),
+    ];
+    for (name, payload, needle) in reject_cases {
+        let err = verify_analytics_payload(&url, &payload)
+            .expect_err(&format!("{name} should be rejected"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "{name}: expected {needle:?} in {err:?}"
+        );
+    }
 }
 
 #[test]
@@ -1366,9 +1603,11 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         .expect("a30");
     for (mode, expected_ok) in [
         ("ok", true),
+        ("swr-ok", true),
         ("http-error", false),
         ("unavailable", false),
-        ("stale-ok", false),
+        ("history-unavailable", false),
+        ("stale-not-refreshing", false),
     ] {
         let s = write_fake_dashboard_py(tmp.path(), &format!("an_{mode}.py"), false, "", 0, mode);
         let mut opts = RunOptions::default_for(&repo_root());
@@ -1392,8 +1631,27 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         assert_eq!(row.calls, 1);
         assert_eq!(row.ok, usize::from(expected_ok));
         assert_eq!(row.failed, usize::from(!expected_ok));
+        assert_eq!(row.analytics_polls.len(), 1, "mode={mode}");
+        let poll = &row.analytics_polls[0];
+        assert_eq!(poll.poll_index, 0);
+        assert!(poll.server_elapsed_sec >= 0.0);
+        assert_eq!(poll.ok, expected_ok, "mode={mode}");
+        assert_eq!(poll.status, if mode == "http-error" { 503 } else { 200 });
+        assert_eq!(poll.activity_status.as_deref(), Some("ok"));
+        let serialized = serde_json::to_value(&sum).expect("serialize summary");
+        assert_eq!(
+            serialized["routes"]["analytics30d"]["analyticsPolls"][0]["pollIndex"],
+            json!(0)
+        );
+        assert_eq!(
+            serialized["routes"]["analytics30d"]["analyticsPolls"][0]["ok"],
+            json!(expected_ok)
+        );
         if expected_ok {
             assert!(row.analytics_failures.is_empty());
+            assert_eq!(poll.stale, Some(mode == "swr-ok"));
+            assert_eq!(poll.refreshing, Some(mode == "swr-ok"));
+            assert_eq!(poll.history_status.as_deref(), Some("ok"));
             continue;
         }
 
@@ -1417,7 +1675,12 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
                 assert_eq!(failure.history_status.as_deref(), Some("unavailable"));
                 assert_eq!(failure.inventory_present, Some(false));
             }
-            "stale-ok" => {
+            "history-unavailable" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("unavailable"));
+                assert_eq!(failure.inventory_present, None);
+            }
+            "stale-not-refreshing" => {
                 assert_eq!(failure.stale, Some(true));
                 assert_eq!(failure.history_status.as_deref(), Some("ok"));
                 assert_eq!(failure.inventory_present, Some(true));
@@ -1437,7 +1700,6 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         ] {
             assert!(line.contains(needle), "{needle} missing from {line}");
         }
-        let serialized = serde_json::to_value(&sum).expect("serialize summary");
         assert_eq!(
             serialized["routes"]["analytics30d"]["analyticsFailures"][0]["pollIndex"],
             json!(0)
@@ -1997,5 +2259,229 @@ fn a_short_lived_helper_between_two_second_samples_is_counted() {
             .is_some_and(|mib| mib >= 48.0),
         "the helper's own VmHWM stays a separate reading: {}",
         serialized["memory"]["largestHelperHwmMiB"]
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn write_inventory_gated_dashboard_py(
+    dir: &Path,
+    filename: &str,
+    trace_path: &Path,
+    unavailable_dashboard_calls: usize,
+) -> PathBuf {
+    let script_path = dir.join(filename);
+    let trace_str = trace_path.to_string_lossy().into_owned();
+    let source = format!(
+        r#"import gzip
+import http.server
+import json
+import os
+import signal
+import sys
+import urllib.parse
+
+args = sys.argv[1:]
+port = int(args[args.index('--port') + 1]) if '--port' in args else 0
+trace_path = {trace_str:?}
+threshold = {unavailable_dashboard_calls}
+state = {{'dash_calls': 0, 'published': False}}
+
+def record(event):
+    with open(trace_path, 'a', encoding='utf-8') as fh:
+        fh.write(event + '\n')
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, fmt, *a):
+        pass
+    def do_GET(self):
+        path = self.path
+        if path == '/api/health':
+            body = b'{{"ok":true}}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == '/api/auth/setup':
+            body = b'{{"configured":false}}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.startswith('/api/accounts/dashboard'):
+            state['dash_calls'] += 1
+            if threshold == 0 or state['dash_calls'] <= threshold:
+                record('dashboard:503')
+                body = b'{{"error":"collection_unavailable"}}'
+                self.send_response(503)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            state['published'] = True
+            record('dashboard:200')
+            body = json.dumps({{'schemaVersion': 1, 'accounts': [{{'id': 'claude:synth-01', 'provider': 'claude'}}]}}).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.startswith('/api/accounts/analytics?'):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+            preset = qs.get('range', [''])[0]
+            published = state['published']
+            record('analytics:published' if published else 'analytics:early')
+            payload = {{
+                'stale': not published,
+                'refreshing': False,
+                'range': {{'preset': preset}},
+                'history': {{
+                    'status': 'ok' if published else 'unavailable',
+                    'sampleCount': 19 if published else 0,
+                    'message': 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.' if published else 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.',
+                }},
+                'activity': {{'status': 'ok', 'byDay': [{{'date': '2026-11-25'}}]}},
+            }}
+            body = gzip.compress(json.dumps(payload).encode('utf-8'))
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = b'{{"ok":true}}'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        length = int(self.headers.get('Content-Length', '0'))
+        if length > 0:
+            self.rfile.read(length)
+        if self.path == '/api/auth/setup':
+            body = b'{{"ok":true}}'
+            self.send_response(201)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Set-Cookie', 'aac_session=fake-token; HttpOnly; Path=/')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
+def handle_term(_sig, _frame):
+    os._exit(0)
+signal.signal(signal.SIGTERM, handle_term)
+server.serve_forever()
+"#,
+        trace_str = trace_str,
+        unavailable_dashboard_calls = unavailable_dashboard_calls,
+    );
+    fs::write(&script_path, source).expect("write inventory-gated dashboard");
+    script_path
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let analytics_route = default_poll_plan()
+        .into_iter()
+        .find(|r| r.name == "analytics7d")
+        .expect("a7d");
+
+    let trace_ok = tmp.path().join("trace-ok.log");
+    let delayed_script = write_inventory_gated_dashboard_py(tmp.path(), "delayed.py", &trace_ok, 3);
+    let mut opts = RunOptions::default_for(&repo_root());
+    opts.duration_sec = 0.3;
+    opts.steady_after_sec = 0.0;
+    opts.sample_interval_sec = 0.2;
+    opts.check = false;
+    opts.inventory_wait_timeout_ms = 5_000;
+    opts.poll_plan = Some(vec![PollRoute {
+        offset_sec: 0.0,
+        ..analytics_route.clone()
+    }]);
+    opts.launcher_path = Some(PathBuf::from("python3"));
+    opts.launcher_args = Some(vec![
+        delayed_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let sum = run_memory_budget(&repo_root(), &opts).expect("delayed publish succeeds");
+    assert!(sum.ok, "route failures: {:?}", sum.route_failures);
+    let row = sum.routes.get("analytics7d").expect("analytics7d row");
+    assert_eq!(row.calls, 1);
+    assert_eq!(row.ok, 1);
+    assert_eq!(row.analytics_polls.len(), 1);
+    assert!(row.analytics_polls[0].ok);
+    let events: Vec<String> = fs::read_to_string(&trace_ok)
+        .expect("read ok trace")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let first_publish = events
+        .iter()
+        .position(|e| e == "dashboard:200")
+        .expect("dashboard:200 recorded");
+    let first_analytics = events
+        .iter()
+        .position(|e| e.starts_with("analytics:"))
+        .expect("analytics call recorded");
+    assert!(
+        first_publish >= 3,
+        "expected 3 unavailable dashboard polls before publish: {events:?}"
+    );
+    assert!(
+        first_analytics > first_publish,
+        "analytics must start only after first inventory publish: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e == "analytics:early"),
+        "no early analytics poll allowed: {events:?}"
+    );
+
+    let trace_timeout = tmp.path().join("trace-timeout.log");
+    let never_script =
+        write_inventory_gated_dashboard_py(tmp.path(), "never.py", &trace_timeout, 0);
+    let mut timeout_opts = RunOptions::default_for(&repo_root());
+    timeout_opts.duration_sec = 0.3;
+    timeout_opts.steady_after_sec = 0.0;
+    timeout_opts.sample_interval_sec = 0.2;
+    timeout_opts.check = false;
+    timeout_opts.inventory_wait_timeout_ms = 350;
+    timeout_opts.poll_plan = Some(vec![PollRoute {
+        offset_sec: 0.0,
+        ..analytics_route
+    }]);
+    timeout_opts.launcher_path = Some(PathBuf::from("python3"));
+    timeout_opts.launcher_args = Some(vec![
+        never_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let err = run_memory_budget(&repo_root(), &timeout_opts)
+        .expect_err("never-published inventory must time out")
+        .to_string();
+    assert!(
+        err.contains("account inventory") && err.contains("350 ms"),
+        "unexpected timeout error: {err}"
+    );
+    let timeout_events = fs::read_to_string(&trace_timeout).unwrap_or_default();
+    assert!(
+        !timeout_events.contains("analytics:"),
+        "no analytics poll may fire when inventory never published: {timeout_events}"
     );
 }
