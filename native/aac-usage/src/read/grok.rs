@@ -339,6 +339,14 @@ impl Pass {
         self.doubt();
     }
 
+    fn file_limit(&self) -> usize {
+        #[cfg(feature = "test-seams")]
+        if let Some(deadline) = self.fixture_deadline {
+            return self.max_files.min(deadline);
+        }
+        self.max_files
+    }
+
     fn halt(&mut self, collector: &Collector) -> bool {
         #[cfg(feature = "test-seams")]
         if self.fixture_deadline.is_some_and(|deadline| self.files >= deadline) {
@@ -2138,5 +2146,89 @@ mod tests {
         assert_eq!((page.len(), finished), (1, true));
         let (page, finished) = page_of(&rows, Some(&rows[3].key), (0, 0));
         assert_eq!((page.len(), finished), (0, true));
+    }
+
+    #[test]
+    fn grok_gaps_settled_deadline_cuts_converge_across_all_three_classes() {
+        let at = now() - 3_600_000;
+        let settled_scan = |home: &Path, prior: Map<String, Value>, max_files: usize| {
+            let mut collector = Collector::new(0, 60.0, prior);
+            let mut pass = Pass::new(max_files, MAX_PASS_BYTES);
+            pass.observed += util::WRITE_TIME_MARGIN * 2;
+            collect_within(&mut collector, home, &env(home), pass);
+            collector
+        };
+        let merge_prints = |prior: &mut Map<String, Value>, collector: &Collector| {
+            let grok = prior
+                .entry(KIND.to_owned())
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .unwrap();
+            for key in &collector.grok_replaced_files {
+                grok.remove(key);
+            }
+            for (key, print) in collector.fresh.get(KIND).into_iter().flatten() {
+                let mut value = print.to_json();
+                value["newestUsageMs"] = Value::from(at);
+                grok.insert(key.clone(), value);
+            }
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let orphan = session(home.path(), "a-orphan", &[("t-orphan", at, 20)]);
+        std::fs::write(orphan.parent().unwrap().join(FORK_MARK), "gone-root").unwrap();
+        session(home.path(), "z-donor", &[("t-donor", at, 100)]);
+        let mut prior = Map::new();
+        let p1 = settled_scan(home.path(), prior.clone(), 1);
+        assert_eq!(input(&p1), 100);
+        assert!(p1.usage_partial.contains(KIND));
+        merge_prints(&mut prior, &p1);
+        let p2 = settled_scan(home.path(), prior.clone(), 1);
+        assert_eq!(input(&p2), 20);
+        assert!(!p2.usage_partial.contains(KIND));
+        merge_prints(&mut prior, &p2);
+        let p3 = settled_scan(home.path(), prior, 1);
+        assert_eq!(input(&p3), 0);
+        assert!(!p3.usage_partial.contains(KIND));
+
+        let home = tempfile::tempdir().unwrap();
+        let deleted = session(home.path(), "a-deleted", &[("t-del", at, 100)]);
+        let keep1 = session(home.path(), "b-keep", &[("t-k1", at, 150)]);
+        let keep2 = session(home.path(), "c-keep", &[("t-k2", at, 80)]);
+        let hour = util::hour_label(at, now()).unwrap();
+        let mut legacy = Map::new();
+        for (path, tokens) in [(&deleted, 100u64), (&keep1, 150), (&keep2, 80)] {
+            let mut print = util::fingerprint(path).unwrap();
+            print.usage_clock = true;
+            print.newest_usage_ms = Some(at);
+            let mut value = print.to_json();
+            let mut hours = LegacyHours::default();
+            hours.push(&hour, "grok-4.6", [tokens, 0, 0, 0], 1, 0.0, false);
+            value[LEGACY_HOURS_PROOF] = Value::String(hours.digest());
+            legacy.insert(fixture_key(path), value);
+        }
+        std::fs::remove_dir_all(deleted.parent().unwrap()).unwrap();
+        let mut prior = Map::from_iter([(KIND.to_owned(), Value::Object(legacy))]);
+        let mut complete = false;
+        for _ in 0..5 {
+            let collector = settled_scan(home.path(), prior.clone(), 1);
+            merge_prints(&mut prior, &collector);
+            if !collector.usage_partial.contains(KIND) {
+                complete = true;
+                break;
+            }
+        }
+        assert!(
+            complete,
+            "settled deleted-opaque legacy home must converge under max_files=1"
+        );
+        assert_eq!(prior[KIND].as_object().unwrap().len(), 2);
+        assert!(
+            prior[KIND]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|print| print.get("grokTurns").is_some())
+        );
     }
 }

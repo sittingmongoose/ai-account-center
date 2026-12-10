@@ -97,6 +97,7 @@ fn content_phase(proof: &util::WriteTimeProof) -> Option<(bool, &str)> {
     }
 }
 
+#[cfg(test)]
 fn group_print(
     collector: &mut Collector,
     pass: &mut Pass,
@@ -104,10 +105,21 @@ fn group_print(
     group: &Group,
     key: &str,
 ) -> (Option<util::Print>, Option<ReadGroup>) {
+    let deps = group_deps(collector, sessions, &group.members);
+    group_print_with_deps(collector, pass, sessions, group, key, deps)
+}
+fn group_print_with_deps(
+    collector: &mut Collector,
+    pass: &mut Pass,
+    sessions: &[Session],
+    group: &Group,
+    key: &str,
+    deps: Option<String>,
+) -> (Option<util::Print>, Option<ReadGroup>) {
     let Some(revision) = sessions[group.members[0]].revision else {
         return (None, None);
     };
-    let Some(deps) = group_deps(collector, sessions, &group.members) else {
+    let Some(deps) = deps else {
         return (None, None);
     };
     let prior = collector.prior_print(KIND, key).filter(|print| print.head_eq(&deps));
@@ -152,6 +164,7 @@ struct ReadGroup {
     members: Vec<ReadMember>,
     signatures: Vec<Signature>,
     missing: bool,
+    failed: bool,
     content: Option<String>,
 }
 
@@ -167,6 +180,7 @@ impl ReadGroup {
             members: Vec::with_capacity(group.members.len()),
             signatures: Vec::new(),
             missing: false,
+            failed: false,
             content: None,
         };
         let mut hash = prove_contents.then(Sha256::new);
@@ -193,6 +207,7 @@ impl ReadGroup {
                             Err(()) => {
                                 pass.doubt();
                                 read.missing = true;
+                                read.failed = true;
                                 None
                             }
                         }
@@ -207,8 +222,11 @@ impl ReadGroup {
                     });
                 }
                 Loaded::Failed | Loaded::Unread => {
-                    if session.listed && !pass.cut {
-                        collector.read_failure(KIND, filekey(&session.usage));
+                    if !pass.cut {
+                        if session.listed {
+                            collector.read_failure(KIND, filekey(&session.usage));
+                        }
+                        read.failed = true;
                     }
                     pass.doubt();
                     read.missing = true;
@@ -223,8 +241,12 @@ impl ReadGroup {
         read
     }
 
+    fn has_unread(&self) -> bool {
+        self.members.iter().any(|member| member.unread)
+    }
+
     fn incomplete(&self) -> bool {
-        self.missing || self.members.iter().any(|member| member.unread)
+        self.missing || self.has_unread()
     }
 
     fn turn_ids(&self) -> impl Iterator<Item = &str> {
@@ -251,8 +273,14 @@ impl ReadGroup {
 }
 
 enum Location {
-    Present { group: usize, tail: Option<String> },
-    Retired { legacy_peer: Option<usize> },
+    Present {
+        group: usize,
+        tail: Option<String>,
+        deps: Option<String>,
+    },
+    Retired {
+        legacy_peer: Option<usize>,
+    },
     Loose(usize),
 }
 
@@ -261,22 +289,52 @@ struct Entry {
     place: Location,
     saved: Option<Saved>,
     had_prior: bool,
+    prior_unread: bool,
+    unchanged_saved: bool,
     dirty: bool,
     blocked: bool,
+    read_failed: bool,
     read: Option<ReadGroup>,
 }
 
 impl Entry {
     fn read(&mut self, collector: &mut Collector, pass: &mut Pass, sessions: &[Session], groups: &[Group]) {
-        if let Location::Present { group, tail: Some(_) } = self.place
-            && !self.blocked
-            && self.read.is_none()
-            && !pass.cut
-        {
-            self.read = Some(ReadGroup::read(collector, pass, sessions, &groups[group], false));
+        if self.blocked || self.read.is_some() || pass.cut {
+            return;
+        }
+        match &mut self.place {
+            Location::Present {
+                group, tail: Some(_), ..
+            } => {
+                self.read = Some(ReadGroup::read(collector, pass, sessions, &groups[*group], false));
+            }
+            Location::Present { group, tail, deps } => {
+                let group = *group;
+                let deps = deps.take();
+                let (print, read) = group_print_with_deps(collector, pass, sessions, &groups[group], &self.key, deps);
+                let next_tail = print.and_then(|mut print| {
+                    let raw_tail = std::mem::take(&mut print.tail);
+                    print.tail = effective_tail(&raw_tail, self.saved.as_ref().map_or("-", Saved::stamp));
+                    let first = &sessions[groups[group].members[0]];
+                    self.dirty = collector
+                        .note_grok_file(&first.usage, self.key.clone(), print)
+                        .is_some()
+                        || self.saved.is_none();
+                    collector.is_pending(KIND, &self.key).then_some(raw_tail)
+                });
+                if next_tail.is_none() {
+                    self.blocked = true;
+                    if !pass.cut {
+                        self.read_failed = true;
+                        collector.read_failure(KIND, self.key.clone());
+                    }
+                }
+                *tail = next_tail;
+                self.read = read;
+            }
+            _ => {}
         }
     }
-
     fn signatures(&self, scratch: &mut Vec<u8>, mut visit: impl FnMut(Signature)) -> bool {
         if let Some(saved) = &self.saved {
             if saved.signatures(scratch).is_none() {
@@ -355,30 +413,16 @@ fn roots(entries: &[Entry]) -> Vec<usize> {
     (0..parent.len()).map(|index| root(&mut parent, index)).collect()
 }
 
-fn legacy_hours_unchanged(entry: &Entry, groups: &[Group], collector: &Collector) -> bool {
-    let Location::Present { group, .. } = entry.place else {
-        return false;
-    };
-    let family = &groups[group];
-    if family.orphan || family.members.len() != 1 || entry.saved.is_some() || entry.unsound() {
-        return false;
-    }
-    let Some(prior) = collector.prior_print(KIND, &entry.key) else {
-        return false;
-    };
-    let Some(expected) = prior.grok_legacy_hours() else {
-        return false;
-    };
-    if !prior.has_newest_usage_key() || prior.read_through().is_some() || prior.unread_usage() || prior.grok_recheck() {
-        return false;
-    }
-    let Some(read) = &entry.read else { return false };
-    if read.incomplete() {
-        return false;
-    }
+fn legacy_prior_hours(prior: &crate::prior::PriorPrint) -> Option<&CompactHash> {
+    let expected = prior.grok_legacy_hours()?;
+    (prior.has_newest_usage_key() && prior.read_through().is_none() && !prior.unread_usage() && !prior.grok_recheck())
+        .then_some(expected)
+}
+
+fn turns_legacy_hours<'a>(turns: &'a [Turn], seen: &mut HashSet<&'a str>, collector: &Collector) -> LegacyHours {
     let mut hours = LegacyHours::default();
-    for turn in read.members.iter().flat_map(|member| &member.turns) {
-        if turn.at < collector.min_date_ms {
+    for turn in turns {
+        if !seen.insert(turn.id.as_str()) || turn.at < collector.min_date_ms {
             continue;
         }
         if let Some(hour) = util::hour_label(turn.at, collector.now_ms) {
@@ -394,20 +438,108 @@ fn legacy_hours_unchanged(entry: &Entry, groups: &[Group], collector: &Collector
             }
         }
     }
-    expected.eq_str(&hours.digest())
+    hours
+}
+
+fn legacy_group_hours_unchanged(
+    entry_index: usize,
+    entries: &[Entry],
+    sessions: &[Session],
+    groups: &[Group],
+    collector: &Collector,
+) -> bool {
+    let entry = &entries[entry_index];
+    let Location::Present { group, .. } = entry.place else {
+        return false;
+    };
+    let family = &groups[group];
+    if family.orphan || entry.saved.is_some() || entry.unsound() {
+        return false;
+    }
+    let Some(read) = &entry.read else { return false };
+    if read.incomplete() || read.members.len() != family.members.len() {
+        return false;
+    }
+    let legacy_peers: Vec<&str> = entries
+        .iter()
+        .filter_map(|other| match other.place {
+            Location::Retired {
+                legacy_peer: Some(peer),
+            } if peer == entry_index => Some(other.key.as_str()),
+            _ => None,
+        })
+        .collect();
+    if legacy_peers.is_empty() {
+        let Some(prior) = collector.prior_print(KIND, &entry.key) else {
+            return false;
+        };
+        let Some(expected) = legacy_prior_hours(prior) else {
+            return false;
+        };
+        let mut seen = HashSet::new();
+        let mut hours = LegacyHours::default();
+        for member in &read.members {
+            for turn in &member.turns {
+                if !seen.insert(turn.id.as_str()) || turn.at < collector.min_date_ms {
+                    continue;
+                }
+                if let Some(hour) = util::hour_label(turn.at, collector.now_ms) {
+                    for part in &turn.parts {
+                        hours.push(
+                            &hour,
+                            &part.model,
+                            part.tokens,
+                            1,
+                            part.cost,
+                            part.stamped || part.cost > 0.0,
+                        );
+                    }
+                }
+            }
+        }
+        return expected.eq_str(&hours.digest());
+    }
+    if family.members.len() <= 1 || legacy_peers.len() + 1 != family.members.len() {
+        return false;
+    }
+    let peer_keys: HashSet<&str> = legacy_peers.into_iter().collect();
+    let mut seen = HashSet::new();
+    for (position, member) in read.members.iter().enumerate() {
+        let key = if position == 0 {
+            entry.key.clone()
+        } else {
+            let key = filekey(&sessions[member.index].usage);
+            if !peer_keys.contains(key.as_str()) {
+                return false;
+            }
+            key
+        };
+        let Some(prior) = collector.prior_print(KIND, &key) else {
+            return false;
+        };
+        let Some(expected) = legacy_prior_hours(prior) else {
+            return false;
+        };
+        let hours = turns_legacy_hours(&member.turns, &mut seen, collector);
+        if !expected.eq_str(&hours.digest()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn scope_opaque_retirement(
     roots: &mut [usize],
     entries: &[Entry],
+    sessions: &[Session],
     groups: &[Group],
     collector: &Collector,
-) -> HashSet<usize> {
+) -> (HashSet<usize>, Option<usize>) {
     let Some(offset) = entries[groups.len()..]
         .iter()
         .position(|entry| matches!(entry.place, Location::Retired { legacy_peer: None }) && entry.saved.is_none())
     else {
-        return HashSet::new();
+        return (HashSet::new(), None);
     };
     let retired = roots[groups.len() + offset];
     let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -419,10 +551,13 @@ fn scope_opaque_retirement(
         if indices.iter().all(|&index| !entries[index].dirty) {
             continue;
         }
-        if indices
-            .iter()
-            .all(|&index| legacy_hours_unchanged(&entries[index], groups, collector))
-            && distinct_file_turns(entries, &indices)
+        let index_set: HashSet<usize> = indices.iter().copied().collect();
+        if indices.iter().all(|&index| match entries[index].place {
+            Location::Retired {
+                legacy_peer: Some(peer),
+            } => index_set.contains(&peer),
+            _ => legacy_group_hours_unchanged(index, entries, sessions, groups, collector),
+        }) && distinct_file_turns(entries, &indices)
         {
             preserved.extend(indices);
             continue;
@@ -431,22 +566,26 @@ fn scope_opaque_retirement(
             roots[index] = retired;
         }
     }
-    preserved
+    (preserved, Some(retired))
 }
 
 fn distinct_file_turns(entries: &[Entry], indices: &[usize]) -> bool {
-    if indices.len() <= 1 {
+    let present: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&index| matches!(entries[index].place, Location::Present { .. }))
+        .collect();
+    if present.len() <= 1 {
         return true;
     }
     let mut seen = HashSet::new();
-    indices.iter().all(|&index| {
+    present.iter().all(|&index| {
         entries[index]
             .read
             .as_ref()
             .is_some_and(|read| read.turn_ids().all(|id| seen.insert(id)))
     })
 }
-
 fn root(parent: &mut [usize], mut index: usize) -> usize {
     while parent[index] != index {
         parent[index] = parent[parent[index]];
@@ -469,56 +608,139 @@ fn join(parent: &mut [usize], ranks: &mut [u8], left: usize, right: usize) {
     }
 }
 
+fn read_tier(group: &Group, had_prior: bool, has_saved: bool, unchanged_saved: bool, file_limit: usize) -> u8 {
+    if group.members.len() > file_limit {
+        return 6;
+    }
+    if unchanged_saved {
+        return 5;
+    }
+    let legacy = had_prior && !has_saved;
+    if !group.orphan {
+        if legacy && group.members.len() > 1 {
+            0
+        } else if legacy {
+            1
+        } else {
+            2
+        }
+    } else if legacy {
+        3
+    } else {
+        4
+    }
+}
+
 fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], groups: &[Group]) -> Vec<Entry> {
-    let mut ordered: Vec<_> = groups
+    groups
         .iter()
         .enumerate()
         .map(|(index, group)| {
             let key = filekey(&group.usage);
-            let had_prior = collector.prior_print(KIND, &key).is_some();
-            (had_prior, index, group, key)
-        })
-        .collect();
-    ordered.sort_unstable_by_key(|&(had_prior, index, _, _)| (had_prior, index));
-    let mut entries: Vec<_> = ordered
-        .into_iter()
-        .map(|(had_prior, index, group, key)| {
             let prior = collector.prior_print(KIND, &key);
+            let had_prior = prior.is_some();
             let saved = prior.and_then(|prior| Saved::read(prior.grok_turns()?));
-            let mut dirty = true;
-            let (print, mut read) = group_print(collector, pass, sessions, group, &key);
-            let tail = print.and_then(|mut print| {
-                let tail = std::mem::take(&mut print.tail);
-                print.tail = effective_tail(&tail, saved.as_ref().map_or("-", Saved::stamp));
-                let first = &sessions[group.members[0]];
-                dirty = collector.note_grok_file(&first.usage, key.clone(), print).is_some() || saved.is_none();
-                collector.is_pending(KIND, &key).then_some(tail)
-            });
-            if tail.is_none() {
-                if !pass.cut {
-                    collector.read_failure(KIND, key.clone());
-                }
-            } else if !had_prior && read.is_none() && !pass.cut {
-                read = Some(ReadGroup::read(collector, pass, sessions, group, false));
-            }
-            (
-                index,
-                Entry {
+            let prior_unread = prior.is_some_and(crate::prior::PriorPrint::unread_usage);
+            let deps = group_deps(collector, sessions, &group.members);
+            let Some(revision) = sessions[group.members[0]].revision else {
+                collector.read_failure(KIND, key.clone());
+                return Entry {
                     key,
-                    blocked: tail.is_none(),
-                    place: Location::Present { group: index, tail },
+                    place: Location::Present {
+                        group: index,
+                        tail: None,
+                        deps: None,
+                    },
                     saved,
                     had_prior,
-                    dirty,
-                    read,
+                    prior_unread,
+                    unchanged_saved: false,
+                    dirty: true,
+                    blocked: true,
+                    read_failed: true,
+                    read: None,
+                };
+            };
+            let Some(deps) = deps else {
+                collector.read_failure(KIND, key.clone());
+                return Entry {
+                    key,
+                    place: Location::Present {
+                        group: index,
+                        tail: None,
+                        deps: None,
+                    },
+                    saved,
+                    had_prior,
+                    prior_unread,
+                    unchanged_saved: false,
+                    dirty: true,
+                    blocked: true,
+                    read_failed: true,
+                    read: None,
+                };
+            };
+            let matching_prior = prior.filter(|prior| prior.head_eq(&deps));
+            let clock = util::WriteTimeProof::from_grok_prior(matching_prior, pass.observed);
+            let settled = proved_by_revision(sessions, &group.members, pass.observed);
+            let phase = clock.as_ref().and_then(content_phase);
+            let check_content = !settled || phase.is_some_and(|(settled, _)| !settled);
+            if check_content {
+                let unchanged_saved = saved.is_some()
+                    && matching_prior.is_some_and(|prior| {
+                        prior.has_newest_usage_key() && !prior.grok_recheck() && prior.read_through().is_none()
+                    });
+                return Entry {
+                    key,
+                    place: Location::Present {
+                        group: index,
+                        tail: None,
+                        deps: Some(deps),
+                    },
+                    saved,
+                    had_prior,
+                    prior_unread,
+                    unchanged_saved,
+                    dirty: true,
+                    blocked: false,
+                    read_failed: false,
+                    read: None,
+                };
+            }
+            let raw_tail = phase.map_or_else(|| deps.clone(), |(_, digest)| digest.to_owned());
+            let mut print = util::Print::plain(
+                revision.size,
+                revision.mtime_ms(),
+                deps,
+                effective_tail(&raw_tail, saved.as_ref().map_or("-", Saved::stamp)),
+            );
+            print.write_time_proof = clock;
+            let first = &sessions[group.members[0]];
+            let dirty = collector.note_grok_file(&first.usage, key.clone(), print).is_some() || saved.is_none();
+            let tail = collector.is_pending(KIND, &key).then_some(raw_tail);
+            let read_failed = tail.is_none();
+            if read_failed {
+                collector.read_failure(KIND, key.clone());
+            }
+            Entry {
+                key,
+                place: Location::Present {
+                    group: index,
+                    tail,
+                    deps: None,
                 },
-            )
+                saved,
+                had_prior,
+                prior_unread,
+                unchanged_saved: false,
+                dirty,
+                blocked: read_failed,
+                read_failed,
+                read: None,
+            }
         })
-        .collect();
-    entries.sort_unstable_by_key(|(index, _)| *index);
-    entries.into_iter().map(|(_, entry)| entry).collect()
+        .collect()
 }
-
 fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: bool) {
     let Some(prior) = collector.prior_kind(KIND) else {
         return;
@@ -536,8 +758,11 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
                 place: Location::Retired { legacy_peer: None },
                 saved: prior.grok_turns().and_then(Saved::read),
                 had_prior: true,
+                prior_unread: prior.unread_usage(),
+                unchanged_saved: false,
                 dirty: true,
                 blocked,
+                read_failed: false,
                 read: None,
             })
         })
@@ -609,6 +834,7 @@ fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<E
                 signatures: turns.iter().map(|turn| signature(&turn.id)).collect(),
                 members: Vec::new(),
                 missing: unread,
+                failed: unread,
                 content: None,
             })
         } else {
@@ -620,8 +846,11 @@ fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<E
             place: Location::Loose(index),
             saved: prior.and_then(|prior| Saved::read(prior.grok_turns()?)),
             had_prior: prior.is_some(),
+            prior_unread: prior.is_some_and(crate::prior::PriorPrint::unread_usage),
+            unchanged_saved: false,
             dirty: true,
             blocked: true,
+            read_failed: true,
             read,
         });
     }
@@ -763,10 +992,10 @@ impl Snapshot<'_> {
         } in replacements
         {
             let read = entry.read.as_ref().expect("group read");
-            let saved = Saved::new(&read.signatures, &stamp, &topology);
+            let saved = (!read.incomplete()).then(|| Saved::new(&read.signatures, &stamp, &topology).record);
             collector.set_pending(KIND, &entry.key, |print| {
                 print.tail = tail;
-                print.grok_turns = Some(saved.record);
+                print.grok_turns = saved;
             });
             deliver(
                 collector,
@@ -807,36 +1036,63 @@ impl Entry {
     }
 }
 
-fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], groups: &[Group], pass: &Pass) -> bool {
-    let mut blind_folders = HashSet::new();
+fn protect_unverified_topology(
+    entries: &mut [Entry],
+    sessions: &[Session],
+    groups: &[Group],
+    pass: &Pass,
+    collector: &Collector,
+) -> bool {
+    let mut blind_non_orphan_folders = HashSet::new();
+    let mut blind_legacy_orphan_folders = HashSet::new();
+    let mut first_blind_orphan: HashMap<&Path, usize> = HashMap::new();
     let mut loose_folders = HashSet::new();
+    let mut loose_failure_folders = HashSet::new();
     let mut legacy_fork_folders = HashSet::new();
     for entry in entries.iter() {
         match entry.place {
             Location::Loose(index) => {
                 if let Some(folder) = sessions[index].dir.parent() {
                     loose_folders.insert(folder);
+                    loose_failure_folders.insert(folder);
                     if entry.saved.is_none() && entry.read.as_ref().is_none_or(ReadGroup::incomplete) {
-                        blind_folders.insert(folder);
+                        blind_non_orphan_folders.insert(folder);
                     }
                 }
             }
             Location::Present { group, .. }
                 if entry.blocked || entry.read.as_ref().map_or(entry.dirty, ReadGroup::incomplete) =>
             {
-                let group = &groups[group];
-                let folder = group.folder.as_path();
-                if !entry.had_prior
+                let family = &groups[group];
+                let folder = family.folder.as_path();
+                let failed =
+                    entry.read_failed || entry.read.as_ref().is_some_and(|read| read.failed || read.has_unread());
+                let loose = !entry.had_prior
+                    || entry.prior_unread
                     || entry
                         .saved
                         .as_ref()
-                        .is_some_and(|saved| saved.topology() != topology_stamp(sessions, group))
-                {
+                        .is_some_and(|saved| saved.topology() != topology_stamp(sessions, family))
+                    || (entry.saved.is_none() && (family.orphan || family.members.len() > 1));
+                if loose {
                     loose_folders.insert(folder);
+                    if failed {
+                        loose_failure_folders.insert(folder);
+                    }
                 }
                 if entry.saved.is_none() {
-                    blind_folders.insert(folder);
-                    if entry.had_prior && (group.orphan || group.members.len() > 1) {
+                    if family.orphan {
+                        first_blind_orphan
+                            .entry(folder)
+                            .and_modify(|first| *first = (*first).min(group))
+                            .or_insert(group);
+                        if entry.had_prior {
+                            blind_legacy_orphan_folders.insert(folder);
+                        }
+                    } else {
+                        blind_non_orphan_folders.insert(folder);
+                    }
+                    if entry.had_prior && (family.orphan || family.members.len() > 1) {
                         legacy_fork_folders.insert(folder);
                     }
                 }
@@ -844,30 +1100,57 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
             _ => {}
         }
     }
-    if pass.inventory_complete && blind_folders.is_empty() && loose_folders.is_empty() {
+    if pass.inventory_complete
+        && blind_non_orphan_folders.is_empty()
+        && first_blind_orphan.is_empty()
+        && loose_folders.is_empty()
+    {
         return false;
     }
+    let has_retired = entries
+        .iter()
+        .any(|entry| matches!(entry.place, Location::Retired { .. }));
+    let unchanged_legacy: HashSet<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            (entry.dirty
+                && entry.saved.is_none()
+                && legacy_group_hours_unchanged(index, entries, sessions, groups, collector))
+            .then_some(index)
+        })
+        .collect();
     let affected_groups: HashSet<_> = entries
         .iter()
-        .filter_map(|entry| {
+        .enumerate()
+        .filter_map(|(index, entry)| {
             let Location::Present { group, .. } = entry.place else {
                 return None;
             };
             let family = &groups[group];
-            (entry.had_prior
-                && (!pass.inventory_complete || loose_folders.contains(family.folder.as_path()))
-                && entry
-                    .saved
-                    .as_ref()
-                    .is_none_or(|saved| saved.topology() != topology_stamp(sessions, family)))
-            .then_some(group)
+            let folder = family.folder.as_path();
+            if !entry.had_prior {
+                return None;
+            }
+            let affected = match &entry.saved {
+                Some(saved) => {
+                    (!pass.inventory_complete || loose_folders.contains(folder))
+                        && saved.topology() != topology_stamp(sessions, family)
+                }
+                None => {
+                    entry.prior_unread && (!pass.inventory_complete || loose_folders.contains(folder))
+                        || (!unchanged_legacy.contains(&index)
+                            && (!pass.inventory_complete || loose_failure_folders.contains(folder)))
+                }
+            };
+            affected.then_some(group)
         })
         .collect();
     let affected_folders: HashSet<_> = affected_groups
         .iter()
         .map(|&group| groups[group].folder.as_path())
         .collect();
-    for entry in entries {
+    for (index, entry) in entries.iter_mut().enumerate() {
         let Location::Present { group, .. } = entry.place else {
             if matches!(entry.place, Location::Retired { .. }) && !loose_folders.is_empty() {
                 entry.blocked = true;
@@ -876,18 +1159,19 @@ fn protect_unverified_topology(entries: &mut [Entry], sessions: &[Session], grou
         };
         let family = &groups[group];
         let folder = family.folder.as_path();
-        let orphan_waits = family.orphan && blind_folders.contains(folder);
+        let orphan_waits = family.orphan
+            && (blind_non_orphan_folders.contains(folder)
+                || blind_legacy_orphan_folders.contains(folder)
+                || first_blind_orphan.get(folder).is_some_and(|&first| first < group));
         if orphan_waits && entry.saved.is_none() {
             entry.read = None;
         }
         let separated_unverified = !entry.had_prior
-            && affected_folders.contains(folder)
+            && (has_retired || affected_folders.contains(folder))
             && entry.read.as_ref().is_none_or(ReadGroup::incomplete);
-        if affected_groups.contains(&group)
-            || separated_unverified
-            || orphan_waits
-            || entry.dirty && legacy_fork_folders.contains(folder)
-        {
+        let legacy_fork_waits =
+            entry.dirty && legacy_fork_folders.contains(folder) && !unchanged_legacy.contains(&index);
+        if affected_groups.contains(&group) || separated_unverified || orphan_waits || legacy_fork_waits {
             entry.blocked = true;
             entry.dirty = true;
         }
@@ -922,18 +1206,61 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         }
         return "ok";
     }
-    for entry in entries.iter_mut().filter(|entry| entry.dirty) {
-        entry.read(collector, pass, &sessions, &groups);
+    let limit = pass.file_limit();
+    let mut dirty_order: Vec<(u8, usize, usize)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let Location::Present { group, .. } = entry.place else {
+                return None;
+            };
+            (entry.dirty && !entry.blocked && entry.read.is_none()).then(|| {
+                (
+                    read_tier(
+                        &groups[group],
+                        entry.had_prior,
+                        entry.saved.is_some(),
+                        entry.unchanged_saved,
+                        limit,
+                    ),
+                    group,
+                    index,
+                )
+            })
+        })
+        .collect();
+    dirty_order.sort_unstable_by_key(|&(tier, group, _)| (tier, group));
+    for (_, _, index) in dirty_order {
+        entries[index].read(collector, pass, &sessions, &groups);
         if pass.cut {
             break;
         }
     }
-    collector.grok_uncertain_inventory = protect_unverified_topology(&mut entries, &sessions, &groups, pass);
+    for entry in &mut entries {
+        if matches!(entry.place, Location::Present { tail: None, .. }) && !entry.blocked {
+            entry.blocked = true;
+            pass.doubt();
+        }
+    }
+    collector.grok_uncertain_inventory = protect_unverified_topology(&mut entries, &sessions, &groups, pass, collector);
     let mut parent = roots(&entries);
-    let preserved = scope_opaque_retirement(&mut parent, &entries, &groups, collector);
+    let (preserved, opaque_retired) = scope_opaque_retirement(&mut parent, &entries, &sessions, &groups, collector);
+    let retired_ready = opaque_retired.is_some_and(|retired_root| {
+        parent
+            .iter()
+            .enumerate()
+            .filter(|&(index, &root)| root == retired_root && !preserved.contains(&index))
+            .all(|(index, _)| {
+                let entry = &entries[index];
+                !entry.unsound()
+                    && (!matches!(entry.place, Location::Present { .. })
+                        || entry.read.is_some()
+                        || (!entry.dirty && !pass.cut))
+            })
+    });
     let mut units: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (entry, root) in parent.into_iter().enumerate() {
-        if preserved.contains(&entry) {
+        if retired_ready && preserved.contains(&entry) {
             pass.doubt();
             collector.reopen_file(KIND, &entries[entry].key);
             entries[entry].read = None;

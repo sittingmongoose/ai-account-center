@@ -1818,6 +1818,574 @@ fn diag_d1_unsettled_cut_convergence() {
     read(home.path(), at + MINUTE, None, false).assert_exact(175);
 }
 
+fn migrated_grok_prints(home: &Path) -> usize {
+    let engine = grok_store(home);
+    grok_parts(&engine)
+        .iter()
+        .filter_map(|(_, part)| part["fingerprints"].as_object())
+        .flat_map(|prints| prints.values())
+        .filter(|print| {
+            print["grokTurns"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+        })
+        .count()
+}
+
+fn partly_parsed_usage(session: &str) -> String {
+    json!({"sessionId": session, "turns": [{"turnId": "broken-missing-ended-at"}]}).to_string()
+}
+
+#[test]
+fn grok_gaps_h1a_deleted_parent_and_detached_partly_parsed_fork_keeps_verified_turns() {
+    for cap in [None, Some(2_300)] {
+        let (home, child, at, turns) = a_verified_live_fork();
+        let parent = home
+            .path()
+            .join(".grok/agent-host/sessions")
+            .join(GROK_PARENT);
+        fs::remove_dir_all(parent).expect("delete live parent");
+        fs::remove_file(child.join("grok-fork")).expect("detach fork");
+        fs::write(child.join("usage.json"), partly_parsed_usage(GROK_FORK))
+            .expect("write partly parsed fork");
+        for step in 1..=4 {
+            let state = read(home.path(), at + step * MINUTE, cap, true);
+            assert!(!state.complete(), "cap {cap:?} pass {step}: {state:?}");
+            assert_eq!(
+                state.recorded(),
+                (120, 120),
+                "cap {cap:?} pass {step} dropped verified turns: {state:?}"
+            );
+            assert_eq!(
+                migrated_grok_prints(home.path()),
+                1,
+                "cap {cap:?} pass {step} forged grokTurns on detached partly parsed fork"
+            );
+        }
+        grok_session(home.path(), GROK_FORK, turns);
+        read(home.path(), at + 5 * MINUTE, cap, true).assert_exact(120);
+    }
+}
+
+#[test]
+fn grok_gaps_h1b_deleted_parent_and_reparented_partly_parsed_fork_to_new_parent_keeps_verified_turns()
+ {
+    for cap in [None, Some(2_300)] {
+        let (home, child, at, turns) = a_verified_live_fork();
+        let parent = home
+            .path()
+            .join(".grok/agent-host/sessions")
+            .join(GROK_PARENT);
+        fs::remove_dir_all(parent).expect("delete live parent");
+        grok_session(
+            home.path(),
+            GROK_OTHER,
+            vec![grok_turn("new-parent-turn", at - HOUR, 50, 0, 0)],
+        );
+        fs::write(child.join("grok-fork"), GROK_OTHER).expect("reparent fork");
+        fs::write(child.join("usage.json"), partly_parsed_usage(GROK_FORK))
+            .expect("write partly parsed fork");
+        for step in 1..=4 {
+            let state = read(home.path(), at + step * MINUTE, cap, true);
+            assert!(!state.complete(), "cap {cap:?} pass {step}: {state:?}");
+            state.assert_bounded(170);
+            assert!(
+                state.input >= 120 && state.checkpoint >= 120,
+                "cap {cap:?} pass {step} dropped verified turns: {state:?}"
+            );
+        }
+        fork(home.path(), GROK_FORK, GROK_OTHER, turns);
+        read(home.path(), at + 5 * MINUTE, cap, true).assert_exact(170);
+    }
+}
+
+#[test]
+fn grok_gaps_h1c_deleted_parent_and_detached_partly_parsed_fork_past_72h_settlement() {
+    let (home, child, at, turns) = a_verified_live_fork();
+    let parent = home
+        .path()
+        .join(".grok/agent-host/sessions")
+        .join(GROK_PARENT);
+    fs::remove_dir_all(parent).expect("delete live parent");
+    fs::remove_file(child.join("grok-fork")).expect("detach fork");
+    fs::write(child.join("usage.json"), partly_parsed_usage(GROK_FORK))
+        .expect("write partly parsed fork");
+    let settled_at = at + 75 * HOUR;
+    for step in 0..4 {
+        let state = read(home.path(), settled_at + step * MINUTE, None, true);
+        assert!(!state.complete(), "settled pass {step}: {state:?}");
+        assert_eq!(
+            state.recorded(),
+            (120, 120),
+            "settled pass {step} dropped verified turns: {state:?}"
+        );
+    }
+    grok_session(home.path(), GROK_FORK, turns);
+    read(home.path(), settled_at + 5 * MINUTE, None, true).assert_exact(120);
+}
+
+#[test]
+fn grok_gaps_h1d_deleted_parent_and_reparented_partly_parsed_fork_to_legacy_parent_keeps_verified_turns()
+ {
+    let (home, child, at, turns) = a_verified_live_fork();
+    let legacy_dir = grok_session(
+        home.path(),
+        GROK_OTHER,
+        vec![grok_turn("legacy-parent-turn", at - HOUR, 50, 0, 0)],
+    );
+    read(home.path(), at + MINUTE, None, true).assert_exact(170);
+    let legacy_key = aac_usage::util::filekey(
+        "grok",
+        &fs::canonicalize(legacy_dir.join("usage.json")).expect("legacy usage path"),
+    );
+    assert_eq!(
+        legacy_grok_prints_matching(home.path(), |key| key == legacy_key),
+        1
+    );
+    let parent = home
+        .path()
+        .join(".grok/agent-host/sessions")
+        .join(GROK_PARENT);
+    fs::remove_dir_all(parent).expect("delete live parent");
+    fs::write(child.join("grok-fork"), GROK_OTHER).expect("reparent fork to legacy parent");
+    fs::write(child.join("usage.json"), partly_parsed_usage(GROK_FORK))
+        .expect("write partly parsed fork");
+    for step in 2..=5 {
+        let state = read(home.path(), at + step * MINUTE, None, true);
+        assert!(!state.complete(), "pass {step}: {state:?}");
+        state.assert_bounded(170);
+        assert!(
+            state.input >= 120 && state.checkpoint >= 120,
+            "pass {step} dropped verified turns: {state:?}"
+        );
+    }
+    fork(home.path(), GROK_FORK, GROK_OTHER, turns);
+    read(home.path(), at + 6 * MINUTE, None, true).assert_exact(170);
+}
+
+#[test]
+fn grok_gaps_h1e_previously_partly_parsed_standalone_does_not_forge_grok_turns_before_parent_deletion()
+ {
+    let (home, child, at, _) = a_verified_live_fork();
+    let partial_dir = home
+        .path()
+        .join(".grok/agent-host/sessions")
+        .join(GROK_OTHER);
+    fs::create_dir_all(&partial_dir).expect("create partly parsed standalone dir");
+    let valid_turn = grok_turn("standalone-ok", at - HOUR, 10, 0, 0);
+    fs::write(
+        partial_dir.join("usage.json"),
+        json!({
+            "sessionId": GROK_OTHER,
+            "turns": [valid_turn.clone(), {"turnId": "broken-missing-ended-at"}]
+        })
+        .to_string(),
+    )
+    .expect("write partly parsed standalone");
+    let seeded = read(home.path(), at + MINUTE, None, true);
+    assert!(!seeded.complete(), "{seeded:?}");
+    assert_eq!(seeded.recorded(), (130, 130), "{seeded:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        1,
+        "partly parsed standalone must not write grokTurns"
+    );
+    let parent = home
+        .path()
+        .join(".grok/agent-host/sessions")
+        .join(GROK_PARENT);
+    fs::remove_dir_all(parent).expect("delete live parent");
+    fs::remove_dir_all(child).expect("delete fork");
+    for step in 2..=4 {
+        let state = read(home.path(), at + step * MINUTE, None, true);
+        assert!(!state.complete(), "pass {step}: {state:?}");
+        assert_eq!(
+            state.recorded(),
+            (130, 130),
+            "pass {step} retired parent while standalone was still partly parsed: {state:?}"
+        );
+    }
+    grok_session(home.path(), GROK_OTHER, vec![valid_turn]);
+    read(home.path(), at + 5 * MINUTE, None, true).assert_exact(10);
+}
+
+#[test]
+fn grok_gaps_h2a_legacy_standalone_migrates_beside_unread_legacy_orphan_and_live_fork() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("orphan layout home");
+    grok_session(
+        home.path(),
+        "a-plain",
+        vec![grok_turn("plain-turn", at - HOUR, 100, 0, 0)],
+    );
+    fork(
+        home.path(),
+        "z-orphan",
+        "gone-root",
+        vec![grok_turn("orphan-turn", at - HOUR, 25, 0, 0)],
+    );
+    read(home.path(), at, None, false).assert_exact(125);
+    assert_eq!(legacy_grok_prints(home.path()), 2);
+    let first = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    assert_eq!(first.recorded(), (125, 125), "{first:?}");
+    assert!(!first.complete(), "{first:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        1,
+        "a-plain must migrate even with unread legacy orphan past max_files=1"
+    );
+    let second = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    assert_eq!(second.recorded(), (125, 125), "{second:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 2);
+    read(home.path(), at + 3 * MINUTE, None, false).assert_exact(125);
+
+    let home = tempfile::tempdir().expect("live fork layout home");
+    let shared = grok_turn("fork-shared", at - HOUR, 40, 0, 0);
+    grok_session(
+        home.path(),
+        "a-plain",
+        vec![grok_turn("plain-turn", at - HOUR, 100, 0, 0)],
+    );
+    grok_session(home.path(), "z-parent", vec![shared.clone()]);
+    fork(
+        home.path(),
+        "z-child",
+        "z-parent",
+        vec![shared, grok_turn("child-own", at - HOUR, 15, 0, 0)],
+    );
+    read(home.path(), at, None, false).assert_exact(155);
+    assert_eq!(legacy_grok_prints(home.path()), 2);
+    let first = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    assert_eq!(first.recorded(), (155, 155), "{first:?}");
+    assert!(!first.complete(), "{first:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        1,
+        "a-plain must migrate even with unread legacy live fork past max_files=1"
+    );
+    let second = with_scan_fixture(Some(2), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    assert_eq!(second.recorded(), (155, 155), "{second:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 2);
+    read(home.path(), at + 3 * MINUTE, None, false).assert_exact(155);
+}
+
+#[test]
+fn grok_gaps_h2b_cold_and_legacy_upgrade_orphans_make_progress_under_budget_cut() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("cold orphan+donor home");
+    fork(
+        home.path(),
+        "a-orphan",
+        "gone-root",
+        vec![grok_turn("orphan-own", at - HOUR, 20, 0, 0)],
+    );
+    grok_session(
+        home.path(),
+        "z-donor",
+        vec![grok_turn("donor-own", at - HOUR, 100, 0, 0)],
+    );
+    let p1 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    assert_eq!(p1.recorded(), (100, 100), "donor must commit first: {p1:?}");
+    assert!(!p1.complete(), "{p1:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 1);
+    let p2 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    assert_eq!(p2.recorded(), (120, 120), "{p2:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 2);
+    read(home.path(), at + 3 * MINUTE, None, false).assert_exact(120);
+
+    for (orphan_name, donor_name) in [("a-orphan", "z-donor"), ("z-orphan", "a-donor")] {
+        let home = tempfile::tempdir().expect("upgrade donor+orphan home");
+        let copy = grok_turn("shared-turn", at - HOUR, 100, 0, 0);
+        grok_session(home.path(), donor_name, vec![copy.clone()]);
+        read(home.path(), at, None, false).assert_exact(100);
+        assert_eq!(legacy_grok_prints(home.path()), 1);
+        fork(
+            home.path(),
+            orphan_name,
+            "gone-root",
+            vec![copy, grok_turn("orphan-own", at - HOUR, 7, 0, 0)],
+        );
+        let p1 = with_scan_fixture(Some(1), None, || {
+            read(home.path(), at + MINUTE, None, false)
+        });
+        assert_eq!(
+            p1.recorded(),
+            (100, 100),
+            "{orphan_name}/{donor_name} must not overcount: {p1:?}"
+        );
+        assert!(!p1.complete(), "{p1:?}");
+        assert_eq!(
+            migrated_grok_prints(home.path()),
+            1,
+            "{orphan_name}/{donor_name} must migrate legacy donor on pass 1"
+        );
+        let p2 = with_scan_fixture(Some(2), None, || {
+            read(home.path(), at + 2 * MINUTE, None, false)
+        });
+        assert_eq!(p2.recorded(), (107, 107), "{p2:?}");
+        assert_eq!(migrated_grok_prints(home.path()), 2);
+        read(home.path(), at + 3 * MINUTE, None, false).assert_exact(107);
+    }
+
+    let home = tempfile::tempdir().expect("cold multi-orphan home");
+    for index in 0..4 {
+        fork(
+            home.path(),
+            &format!("orphan-{index:02}"),
+            &format!("gone-{index:02}"),
+            vec![grok_turn(&format!("o-turn-{index}"), at - HOUR, 10, 0, 0)],
+        );
+    }
+    for pass in 1..=4 {
+        let state = with_scan_fixture(Some(1), None, || {
+            read(home.path(), at + pass * MINUTE, None, false)
+        });
+        assert_eq!(
+            migrated_grok_prints(home.path()),
+            pass as usize,
+            "cold orphan pass {pass} made no progress: {state:?}"
+        );
+        assert_eq!(state.recorded(), (pass as u64 * 10, pass as u64 * 10));
+    }
+    read(home.path(), at + 5 * MINUTE, None, false).assert_exact(40);
+}
+
+#[test]
+fn grok_gaps_h2c_deleted_opaque_legacy_and_unchanged_legacy_standalones_converge_under_cut() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("opaque retirement cut home");
+    let deleted = grok_session(
+        home.path(),
+        "a-deleted",
+        vec![grok_turn("deleted-turn", at - HOUR, 100, 0, 0)],
+    );
+    grok_session(
+        home.path(),
+        "b-keep",
+        vec![grok_turn("keep-1", at - HOUR, 150, 0, 0)],
+    );
+    grok_session(
+        home.path(),
+        "c-keep",
+        vec![grok_turn("keep-2", at - HOUR, 100, 0, 0)],
+    );
+    read(home.path(), at, None, false).assert_exact(350);
+    assert_eq!(legacy_grok_prints(home.path()), 3);
+    fs::remove_dir_all(deleted).expect("delete opaque legacy session");
+    let mut converged = false;
+    let mut last_migrated = 0;
+    for pass in 1..=6 {
+        let state = with_scan_fixture(Some(1), None, || {
+            read(home.path(), at + pass * MINUTE, None, false)
+        });
+        state.assert_bounded(350);
+        assert!(
+            state.input >= 250 && state.checkpoint >= 250,
+            "pass {pass} dropped kept turns: {state:?}"
+        );
+        let migrated = migrated_grok_prints(home.path());
+        if pass == 1 {
+            assert!(
+                migrated > 0,
+                "pass 1 under max_files=1 must migrate preserved legacy standalone: {state:?}"
+            );
+        }
+        assert!(
+            migrated >= last_migrated,
+            "migrated count regressed {last_migrated} -> {migrated}"
+        );
+        last_migrated = migrated;
+        if migrated == 2 {
+            converged = true;
+            break;
+        }
+    }
+    assert!(
+        converged,
+        "deleted opaque legacy home did not migrate kept files in 6 max_files=1 passes"
+    );
+    read(home.path(), at + 7 * MINUTE, None, false).assert_exact(250);
+    assert_eq!(migrated_grok_prints(home.path()), 2);
+}
+
+#[test]
+fn grok_gaps_h2d_multi_legacy_live_forks_and_large_orphan_upgrade_converge_under_cut() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("multi-fork upgrade home");
+    for index in 0..4 {
+        let shared = grok_turn(&format!("mf-shared-{index}"), at - HOUR, 20, 0, 0);
+        let parent_id = format!("p-{index:02}");
+        grok_session(home.path(), &parent_id, vec![shared.clone()]);
+        fork(
+            home.path(),
+            &format!("f-{index:02}"),
+            &parent_id,
+            vec![
+                shared,
+                grok_turn(&format!("mf-own-{index}"), at - HOUR, 5, 0, 0),
+            ],
+        );
+    }
+    for index in 0..4 {
+        grok_session(
+            home.path(),
+            &format!("s-{index:02}"),
+            vec![grok_turn(&format!("ms-own-{index}"), at - HOUR, 10, 0, 0)],
+        );
+    }
+    read(home.path(), at, None, false).assert_exact(140);
+    assert_eq!(legacy_grok_prints(home.path()), 8);
+    let mut converged = false;
+    for pass in 1..=12 {
+        let state = with_scan_fixture(Some(2), None, || {
+            read(home.path(), at + pass * MINUTE, None, false)
+        });
+        assert_eq!(state.recorded(), (140, 140), "pass {pass}: {state:?}");
+        let migrated = migrated_grok_prints(home.path());
+        if pass == 1 {
+            assert!(
+                migrated > 0,
+                "pass 1 with max_files=2 over multiple legacy live forks made zero progress"
+            );
+        }
+        if migrated == 8 {
+            converged = true;
+            break;
+        }
+    }
+    assert!(
+        converged,
+        "multi-fork legacy upgrade did not converge under max_files=2"
+    );
+    read(home.path(), at + 13 * MINUTE, None, false).assert_exact(140);
+    let home = tempfile::tempdir().expect("legacy+orphans upgrade home");
+    for index in 0..5 {
+        grok_session(
+            home.path(),
+            &format!("z-legacy-{index:02}"),
+            vec![grok_turn(&format!("leg-{index}"), at - HOUR, 10, 0, 0)],
+        );
+    }
+    read(home.path(), at, None, false).assert_exact(50);
+    assert_eq!(legacy_grok_prints(home.path()), 5);
+    for index in 0..12 {
+        fork(
+            home.path(),
+            &format!("a-orphan-{index:02}"),
+            &format!("gone-root-{index:02}"),
+            vec![grok_turn(&format!("orp-{index}"), at - HOUR, 5, 0, 0)],
+        );
+    }
+    let mut converged = false;
+    let mut prev = 0;
+    for pass in 1..=12 {
+        let state = with_scan_fixture(Some(3), None, || {
+            read(home.path(), at + pass * MINUTE, None, false)
+        });
+        state.assert_bounded(110);
+        assert!(
+            state.input >= 50 && state.checkpoint >= 50,
+            "pass {pass}: {state:?}"
+        );
+        let migrated = migrated_grok_prints(home.path());
+        assert!(
+            migrated > prev,
+            "pass {pass} made zero progress ({prev} -> {migrated}): {state:?}"
+        );
+        prev = migrated;
+        if migrated == 17 {
+            assert_eq!(state.recorded(), (110, 110), "{state:?}");
+            converged = true;
+            break;
+        }
+    }
+    assert!(
+        converged,
+        "5 legacy + 12 orphans did not converge under max_files=3"
+    );
+    read(home.path(), at + 13 * MINUTE, None, false).assert_exact(110);
+}
+
+#[test]
+fn grok_gaps_h2e_changed_legacy_standalone_and_failing_earlier_orphan_never_overcount() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("changed legacy standalone home");
+    let copied = grok_turn("orphan-owned-turn", at - HOUR, 100, 0, 0);
+    grok_session(
+        home.path(),
+        "a-plain",
+        vec![grok_turn("plain-initial", at - HOUR, 10, 0, 0)],
+    );
+    fork(
+        home.path(),
+        "z-orphan",
+        "gone-root",
+        vec![
+            copied.clone(),
+            grok_turn("orphan-extra", at - HOUR, 5, 0, 0),
+        ],
+    );
+    read(home.path(), at, None, false).assert_exact(115);
+    assert_eq!(legacy_grok_prints(home.path()), 2);
+    grok_session(
+        home.path(),
+        "a-plain",
+        vec![grok_turn("plain-initial", at - HOUR, 10, 0, 0), copied],
+    );
+    let cut = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    cut.assert_bounded(115);
+    assert_eq!(
+        cut.recorded(),
+        (115, 115),
+        "changed legacy standalone must wait for unread legacy orphan: {cut:?}"
+    );
+    assert!(!cut.complete(), "{cut:?}");
+    read(home.path(), at + 2 * MINUTE, None, false).assert_exact(115);
+
+    let home = tempfile::tempdir().expect("failing earlier orphan home");
+    let shared = grok_turn("shared-between-orphans", at - HOUR, 80, 0, 0);
+    let first = fork(home.path(), "a-first", "gone-a", vec![shared.clone()]);
+    fork(
+        home.path(),
+        "b-second",
+        "gone-b",
+        vec![shared.clone(), grok_turn("second-own", at - HOUR, 12, 0, 0)],
+    );
+    read(home.path(), at, None, false).assert_exact(92);
+    assert_eq!(legacy_grok_prints(home.path()), 2);
+    fs::write(first.join("usage.json"), "{").expect("break earlier orphan");
+    let held = read(home.path(), at + MINUTE, None, false);
+    held.assert_bounded(92);
+    assert_eq!(held.recorded(), (92, 92), "{held:?}");
+    assert!(!held.complete(), "{held:?}");
+    fork(home.path(), "a-first", "gone-a", vec![shared]);
+    read(home.path(), at + 2 * MINUTE, None, false).assert_exact(92);
+}
+
 #[cfg(all(
     target_os = "linux",
     feature = "linux-jemalloc",
