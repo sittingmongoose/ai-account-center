@@ -2002,6 +2002,7 @@ fn analytics_inventory_platforms(poll_plan: &[PollRoute]) -> Vec<String> {
     }
     platforms
 }
+const ANALYTICS_INVENTORY_PROBE_ACCOUNT: &str = "aac-gate-inventory-check";
 
 fn wait_for_inventory_publish(
     port: u16,
@@ -2014,7 +2015,9 @@ fn wait_for_inventory_publish(
     let mut client = HttpClient::new(port, false);
     let origin = format!("http://127.0.0.1:{port}");
     let host = format!("127.0.0.1:{port}");
-    let path = format!("/api/accounts/dashboard?platform={platform}&refresh=false");
+    let path = format!(
+        "/api/accounts/analytics?platform={platform}&range=24h&provider=all&account={ANALYTICS_INVENTORY_PROBE_ACCOUNT}&refresh=false"
+    );
     while !abort.load(Ordering::Acquire) && Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if let Ok(resp) = client.request(
@@ -2038,7 +2041,7 @@ fn wait_for_inventory_publish(
                 .map(String::as_str)
                 .unwrap_or("");
             if let Ok(payload) = decode_analytics_reply(&resp.body, encoding)
-                && payload.get("accounts").and_then(Json::as_array).is_some()
+                && analytics_payload_facts(&payload).inventory_present == Some(true)
             {
                 return Ok(());
             }
@@ -2050,7 +2053,7 @@ fn wait_for_inventory_publish(
         return Err("First inventory publish wait aborted.".into());
     }
     Err(format!(
-        "Dashboard did not publish {platform} account inventory within {} ms.",
+        "Analytics owner did not publish {platform} account inventory within {} ms.",
         timeout.as_millis()
     )
     .into())

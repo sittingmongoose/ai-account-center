@@ -180,6 +180,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/api/accounts/analytics?'):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
             preset = qs.get('range', [''])[0]
+            if qs.get('account', [''])[0] == 'aac-gate-inventory-check':
+                payload = {{
+                    'stale': False,
+                    'refreshing': False,
+                    'range': {{'preset': preset}},
+                    'history': {{
+                        'status': 'ok',
+                        'sampleCount': 0,
+                        'message': 'No measured quota history is available for this selection yet.',
+                    }},
+                    'activity': {{'status': 'ok', 'byDay': []}},
+                }}
+                body = gzip.compress(json.dumps(payload).encode('utf-8'))
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             history_message = 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.' if analytics_mode == 'unavailable' else 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.'
             stale_val = analytics_mode in ('unavailable', 'swr-ok', 'stale-not-refreshing', 'history-unavailable', 'refresh-error-swr')
             refreshing_val = analytics_mode in ('swr-ok', 'history-unavailable', 'refresh-error-swr')
@@ -2422,7 +2442,8 @@ fn write_inventory_gated_dashboard_py(
     dir: &Path,
     filename: &str,
     trace_path: &Path,
-    unavailable_dashboard_calls: usize,
+    unavailable_analytics_probes: usize,
+    post_barrier_no_inventory: bool,
 ) -> PathBuf {
     let script_path = dir.join(filename);
     let trace_str = trace_path.to_string_lossy().into_owned();
@@ -2438,8 +2459,9 @@ import urllib.parse
 args = sys.argv[1:]
 port = int(args[args.index('--port') + 1]) if '--port' in args else 0
 trace_path = {trace_str:?}
-threshold = {unavailable_dashboard_calls}
-state = {{'dash_calls': 0, 'published': False}}
+threshold = {unavailable_analytics_probes}
+post_barrier_no_inventory = {post_barrier_no_inventory}
+state = {{'probe_calls': 0, 'analytics_published': False}}
 
 def record(event):
     with open(trace_path, 'a', encoding='utf-8') as fh:
@@ -2468,17 +2490,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if path.startswith('/api/accounts/dashboard'):
-            state['dash_calls'] += 1
-            if threshold == 0 or state['dash_calls'] <= threshold:
-                record('dashboard:503')
-                body = b'{{"error":"collection_unavailable"}}'
-                self.send_response(503)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            state['published'] = True
             record('dashboard:200')
             body = json.dumps({{'schemaVersion': 1, 'accounts': [{{'id': 'claude:synth-01', 'provider': 'claude'}}]}}).encode('utf-8')
             self.send_response(200)
@@ -2487,19 +2498,68 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if path.startswith('/api/accounts/analytics?'):
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+        parsed = urllib.parse.urlparse(path)
+        if parsed.path.rstrip('/') == '/api/accounts/analytics':
+            qs = urllib.parse.parse_qs(parsed.query)
             preset = qs.get('range', [''])[0]
-            published = state['published']
-            record('analytics:published' if published else 'analytics:early')
+            account = qs.get('account', [''])[0]
+            refresh = qs.get('refresh', [''])[0]
+            no_inv_msg = 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.'
+            if account == 'aac-gate-inventory-check':
+                state['probe_calls'] += 1
+                if threshold == 0 or state['probe_calls'] <= threshold:
+                    record(f'probe:unavailable:refresh={{refresh}}')
+                    payload = {{
+                        'stale': True,
+                        'refreshing': False,
+                        'range': {{'preset': preset}},
+                        'history': {{
+                            'status': 'unavailable',
+                            'sampleCount': 0,
+                            'message': no_inv_msg,
+                        }},
+                        'activity': {{'status': 'ok', 'byDay': []}},
+                    }}
+                else:
+                    state['analytics_published'] = True
+                    record(f'probe:ready:refresh={{refresh}}')
+                    payload = {{
+                        'stale': False,
+                        'refreshing': False,
+                        'range': {{'preset': preset}},
+                        'history': {{
+                            'status': 'ok',
+                            'sampleCount': 0,
+                            'message': 'No measured quota history is available for this selection yet.',
+                        }},
+                        'activity': {{'status': 'ok', 'byDay': []}},
+                    }}
+                body = gzip.compress(json.dumps(payload).encode('utf-8'))
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            published = state['analytics_published']
+            if not published:
+                record('scheduled:early')
+                ok_reply = False
+            elif post_barrier_no_inventory:
+                record('scheduled:post-barrier-unavailable')
+                ok_reply = False
+            else:
+                record('scheduled:ok')
+                ok_reply = True
             payload = {{
-                'stale': not published,
+                'stale': not ok_reply,
                 'refreshing': False,
                 'range': {{'preset': preset}},
                 'history': {{
-                    'status': 'ok' if published else 'unavailable',
-                    'sampleCount': 19 if published else 0,
-                    'message': 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.' if published else 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.',
+                    'status': 'ok' if ok_reply else 'unavailable',
+                    'sampleCount': 19 if ok_reply else 0,
+                    'message': 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.' if ok_reply else no_inv_msg,
                 }},
                 'activity': {{'status': 'ok', 'byDay': [{{'date': '2026-11-25'}}]}},
             }}
@@ -2542,7 +2602,12 @@ signal.signal(signal.SIGTERM, handle_term)
 server.serve_forever()
 "#,
         trace_str = trace_str,
-        unavailable_dashboard_calls = unavailable_dashboard_calls,
+        unavailable_analytics_probes = unavailable_analytics_probes,
+        post_barrier_no_inventory = if post_barrier_no_inventory {
+            "True"
+        } else {
+            "False"
+        },
     );
     fs::write(&script_path, source).expect("write inventory-gated dashboard");
     script_path
@@ -2558,7 +2623,8 @@ fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
         .expect("a7d");
 
     let trace_ok = tmp.path().join("trace-ok.log");
-    let delayed_script = write_inventory_gated_dashboard_py(tmp.path(), "delayed.py", &trace_ok, 3);
+    let delayed_script =
+        write_inventory_gated_dashboard_py(tmp.path(), "delayed.py", &trace_ok, 3, false);
     let mut opts = RunOptions::default_for(&repo_root());
     opts.duration_sec = 0.3;
     opts.steady_after_sec = 0.0;
@@ -2587,30 +2653,92 @@ fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
         .lines()
         .map(str::to_owned)
         .collect();
-    let first_publish = events
-        .iter()
-        .position(|e| e == "dashboard:200")
-        .expect("dashboard:200 recorded");
-    let first_analytics = events
-        .iter()
-        .position(|e| e.starts_with("analytics:"))
-        .expect("analytics call recorded");
     assert!(
-        first_publish >= 3,
-        "expected 3 unavailable dashboard polls before publish: {events:?}"
+        !events.iter().any(|e| e.starts_with("dashboard:")),
+        "readiness wait must observe Analytics owner directly without polling /api/accounts/dashboard: {events:?}"
     );
     assert!(
-        first_analytics > first_publish,
-        "analytics must start only after first inventory publish: {events:?}"
+        !events.iter().any(|e| e.contains("refresh=true")),
+        "readiness wait must be passive (never refresh=true): {events:?}"
+    );
+    let unavailable_probes = events
+        .iter()
+        .filter(|e| e.as_str() == "probe:unavailable:refresh=false")
+        .count();
+    assert_eq!(
+        unavailable_probes, 3,
+        "expected 3 unavailable Analytics probes before publish: {events:?}"
+    );
+    let first_ready = events
+        .iter()
+        .position(|e| e == "probe:ready:refresh=false")
+        .expect("Analytics probe ready recorded");
+    let first_scheduled = events
+        .iter()
+        .position(|e| e.starts_with("scheduled:"))
+        .expect("scheduled analytics poll recorded");
+    assert!(
+        first_scheduled > first_ready,
+        "scheduled analytics must start only after Analytics owner publishes inventory: {events:?}"
     );
     assert!(
-        !events.iter().any(|e| e == "analytics:early"),
-        "no early analytics poll allowed: {events:?}"
+        !events.iter().any(|e| e == "scheduled:early"),
+        "no early scheduled analytics poll allowed: {events:?}"
+    );
+
+    let trace_post_barrier = tmp.path().join("trace-post-barrier.log");
+    let post_barrier_script = write_inventory_gated_dashboard_py(
+        tmp.path(),
+        "post_barrier.py",
+        &trace_post_barrier,
+        1,
+        true,
+    );
+    let mut post_opts = RunOptions::default_for(&repo_root());
+    post_opts.duration_sec = 0.3;
+    post_opts.steady_after_sec = 0.0;
+    post_opts.sample_interval_sec = 0.2;
+    post_opts.check = false;
+    post_opts.inventory_wait_timeout_ms = 5_000;
+    post_opts.poll_plan = Some(vec![PollRoute {
+        offset_sec: 0.0,
+        ..analytics_route.clone()
+    }]);
+    post_opts.launcher_path = Some(PathBuf::from("python3"));
+    post_opts.launcher_args = Some(vec![
+        post_barrier_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let post_sum =
+        run_memory_budget(&repo_root(), &post_opts).expect("post-barrier run returns summary");
+    assert!(!post_sum.ok, "post-barrier no-inventory poll must fail run");
+    let post_row = post_sum.routes.get("analytics7d").expect("analytics7d row");
+    assert_eq!(post_row.calls, 1);
+    assert_eq!(post_row.ok, 0);
+    assert_eq!(post_row.failed, 1);
+    assert_eq!(post_row.analytics_polls.len(), 1);
+    assert!(!post_row.analytics_polls[0].ok);
+    assert_eq!(post_row.analytics_polls[0].inventory_present, Some(false));
+    assert_eq!(post_row.analytics_failures.len(), 1);
+    assert_eq!(post_row.analytics_failures[0].inventory_present, Some(false));
+    let post_events: Vec<String> = fs::read_to_string(&trace_post_barrier)
+        .expect("read post-barrier trace")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        post_events
+            .iter()
+            .filter(|e| e.as_str() == "scheduled:post-barrier-unavailable")
+            .count(),
+        1,
+        "post-barrier no-inventory reply must not be retried or suppressed: {post_events:?}"
     );
 
     let trace_timeout = tmp.path().join("trace-timeout.log");
     let never_script =
-        write_inventory_gated_dashboard_py(tmp.path(), "never.py", &trace_timeout, 0);
+        write_inventory_gated_dashboard_py(tmp.path(), "never.py", &trace_timeout, 0, false);
     let mut timeout_opts = RunOptions::default_for(&repo_root());
     timeout_opts.duration_sec = 0.3;
     timeout_opts.steady_after_sec = 0.0;
@@ -2628,15 +2756,23 @@ fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
         "{port}".into(),
     ]);
     let err = run_memory_budget(&repo_root(), &timeout_opts)
-        .expect_err("never-published inventory must time out")
+        .expect_err("never-published analytics inventory must time out even when dashboard is 200")
         .to_string();
     assert!(
-        err.contains("account inventory") && err.contains("350 ms"),
+        err.contains("Analytics owner") && err.contains("account inventory") && err.contains("350 ms"),
         "unexpected timeout error: {err}"
     );
     let timeout_events = fs::read_to_string(&trace_timeout).unwrap_or_default();
     assert!(
-        !timeout_events.contains("analytics:"),
-        "no analytics poll may fire when inventory never published: {timeout_events}"
+        timeout_events.contains("probe:unavailable:refresh=false"),
+        "expected passive Analytics readiness probes before timeout: {timeout_events}"
+    );
+    assert!(
+        !timeout_events.contains("dashboard:"),
+        "timeout path must not poll /api/accounts/dashboard: {timeout_events}"
+    );
+    assert!(
+        !timeout_events.contains("scheduled:"),
+        "no scheduled analytics poll may fire when inventory never published: {timeout_events}"
     );
 }
