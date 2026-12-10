@@ -1964,8 +1964,7 @@ fn grok_gaps_h1d_deleted_parent_and_reparented_partly_parsed_fork_to_legacy_pare
 }
 
 #[test]
-fn grok_gaps_h1e_previously_partly_parsed_standalone_does_not_forge_grok_turns_before_parent_deletion()
- {
+fn grok_gaps_h1e_previously_partly_parsed_standalone_keeps_claims_and_blocks_parent_deletion() {
     let (home, child, at, _) = a_verified_live_fork();
     let partial_dir = home
         .path()
@@ -1987,8 +1986,8 @@ fn grok_gaps_h1e_previously_partly_parsed_standalone_does_not_forge_grok_turns_b
     assert_eq!(seeded.recorded(), (130, 130), "{seeded:?}");
     assert_eq!(
         migrated_grok_prints(home.path()),
-        1,
-        "partly parsed standalone must not write grokTurns"
+        2,
+        "partly parsed standalone must retain accepted turn claims in grokTurns"
     );
     let parent = home
         .path()
@@ -2005,8 +2004,18 @@ fn grok_gaps_h1e_previously_partly_parsed_standalone_does_not_forge_grok_turns_b
             "pass {step} retired parent while standalone was still partly parsed: {state:?}"
         );
     }
+    fs::write(partial_dir.join("usage.json"), "{").expect("corrupt partly parsed standalone");
+    let copy = grok_session(home.path(), "standalone-copy", vec![valid_turn.clone()]);
+    let copied = read(home.path(), at + 5 * MINUTE, None, true);
+    assert!(!copied.complete(), "{copied:?}");
+    assert_eq!(
+        copied.recorded(),
+        (130, 130),
+        "standalone copy must not double count corrupted partial-read turn: {copied:?}"
+    );
+    fs::remove_dir_all(copy).expect("remove standalone copy");
     grok_session(home.path(), GROK_OTHER, vec![valid_turn]);
-    read(home.path(), at + 5 * MINUTE, None, true).assert_exact(10);
+    read(home.path(), at + 6 * MINUTE, None, true).assert_exact(10);
 }
 
 #[test]
@@ -2384,6 +2393,58 @@ fn grok_gaps_h2e_changed_legacy_standalone_and_failing_earlier_orphan_never_over
     assert!(!held.complete(), "{held:?}");
     fork(home.path(), "a-first", "gone-a", vec![shared]);
     read(home.path(), at + 2 * MINUTE, None, false).assert_exact(92);
+}
+
+#[test]
+fn grok_gaps_sol_h1_partial_read_and_opaque_failure_never_double_count_copy() {
+    let at = now();
+
+    let home = tempfile::tempdir().expect("partial read copy home");
+    let shared = grok_turn("partial-shared-turn", at - HOUR, 100, 0, 0);
+    let first = home.path().join(".grok/agent-host/sessions/a-partial");
+    fs::create_dir_all(&first).expect("create partial dir");
+    fs::write(
+        first.join("usage.json"),
+        json!({
+            "sessionId": "a-partial",
+            "turns": [shared.clone(), {"turnId": "broken-missing-ended-at"}]
+        })
+        .to_string(),
+    )
+    .expect("write partial usage");
+    let seeded = read(home.path(), at, None, false);
+    assert_eq!(seeded.recorded(), (100, 100), "{seeded:?}");
+    assert!(!seeded.complete(), "{seeded:?}");
+    fs::write(first.join("usage.json"), "{").expect("corrupt partial file");
+    grok_session(home.path(), "b-copy", vec![shared.clone()]);
+    let held = read(home.path(), at + MINUTE, None, false);
+    held.assert_bounded(100);
+    assert_eq!(
+        held.recorded(),
+        (100, 100),
+        "corrupted partial-read session plus standalone copy must not double count: {held:?}"
+    );
+    assert!(!held.complete(), "{held:?}");
+    grok_session(home.path(), "a-partial", vec![shared]);
+    read(home.path(), at + 2 * MINUTE, None, false).assert_exact(100);
+
+    let home = tempfile::tempdir().expect("opaque legacy failure copy home");
+    let shared = grok_turn("opaque-shared-turn", at - HOUR, 100, 0, 0);
+    let legacy = grok_session(home.path(), "a-legacy", vec![shared.clone()]);
+    read(home.path(), at, None, false).assert_exact(100);
+    assert_eq!(legacy_grok_prints(home.path()), 1);
+    fs::write(legacy.join("usage.json"), "{").expect("corrupt opaque legacy file");
+    grok_session(home.path(), "b-copy", vec![shared.clone()]);
+    let held = read(home.path(), at + MINUTE, None, false);
+    held.assert_bounded(100);
+    assert_eq!(
+        held.recorded(),
+        (100, 100),
+        "corrupted opaque legacy file plus standalone copy must not double count: {held:?}"
+    );
+    assert!(!held.complete(), "{held:?}");
+    grok_session(home.path(), "a-legacy", vec![shared]);
+    read(home.path(), at + 2 * MINUTE, None, false).assert_exact(100);
 }
 
 #[cfg(all(

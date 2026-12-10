@@ -298,10 +298,15 @@ struct Entry {
 }
 
 impl Entry {
+    fn has_complete_saved(&self) -> bool {
+        self.saved.is_some() && !self.prior_unread
+    }
+
     fn read(&mut self, collector: &mut Collector, pass: &mut Pass, sessions: &[Session], groups: &[Group]) {
         if self.blocked || self.read.is_some() || pass.cut {
             return;
         }
+        let complete_saved = self.has_complete_saved();
         match &mut self.place {
             Location::Present {
                 group, tail: Some(_), ..
@@ -319,7 +324,7 @@ impl Entry {
                     self.dirty = collector
                         .note_grok_file(&first.usage, self.key.clone(), print)
                         .is_some()
-                        || self.saved.is_none();
+                        || !complete_saved;
                     collector.is_pending(KIND, &self.key).then_some(raw_tail)
                 });
                 if next_tail.is_none() {
@@ -687,6 +692,7 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
             let check_content = !settled || phase.is_some_and(|(settled, _)| !settled);
             if check_content {
                 let unchanged_saved = saved.is_some()
+                    && !prior_unread
                     && matching_prior.is_some_and(|prior| {
                         prior.has_newest_usage_key() && !prior.grok_recheck() && prior.read_through().is_none()
                     });
@@ -716,7 +722,9 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
             );
             print.write_time_proof = clock;
             let first = &sessions[group.members[0]];
-            let dirty = collector.note_grok_file(&first.usage, key.clone(), print).is_some() || saved.is_none();
+            let dirty = collector.note_grok_file(&first.usage, key.clone(), print).is_some()
+                || saved.is_none()
+                || prior_unread;
             let tail = collector.is_pending(KIND, &key).then_some(raw_tail);
             let read_failed = tail.is_none();
             if read_failed {
@@ -921,7 +929,7 @@ impl Snapshot<'_> {
             let excluded = read.turn_ids().filter(|id| owned.contains(id)).collect();
             owned.extend(read.turn_ids());
             let stamp = exclusion_stamp(&excluded);
-            if entry.dirty || entry.saved.as_ref().is_none_or(|saved| saved.stamp() != stamp) {
+            if entry.dirty || entry.prior_unread || entry.saved.as_ref().is_none_or(|saved| saved.stamp() != stamp) {
                 let Location::Present { tail: Some(base), .. } = &entry.place else {
                     unreachable!()
                 };
@@ -992,10 +1000,10 @@ impl Snapshot<'_> {
         } in replacements
         {
             let read = entry.read.as_ref().expect("group read");
-            let saved = (!read.incomplete()).then(|| Saved::new(&read.signatures, &stamp, &topology).record);
+            let saved = Saved::new(&read.signatures, &stamp, &topology);
             collector.set_pending(KIND, &entry.key, |print| {
                 print.tail = tail;
-                print.grok_turns = saved;
+                print.grok_turns = Some(saved.record);
             });
             deliver(
                 collector,
@@ -1048,6 +1056,7 @@ fn protect_unverified_topology(
     let mut first_blind_orphan: HashMap<&Path, usize> = HashMap::new();
     let mut loose_folders = HashSet::new();
     let mut loose_failure_folders = HashSet::new();
+    let mut failed_opaque_folders = HashSet::new();
     let mut legacy_fork_folders = HashSet::new();
     for entry in entries.iter() {
         match entry.place {
@@ -1055,7 +1064,7 @@ fn protect_unverified_topology(
                 if let Some(folder) = sessions[index].dir.parent() {
                     loose_folders.insert(folder);
                     loose_failure_folders.insert(folder);
-                    if entry.saved.is_none() && entry.read.as_ref().is_none_or(ReadGroup::incomplete) {
+                    if !entry.has_complete_saved() && entry.read.as_ref().is_none_or(ReadGroup::incomplete) {
                         blind_non_orphan_folders.insert(folder);
                     }
                 }
@@ -1065,22 +1074,26 @@ fn protect_unverified_topology(
             {
                 let family = &groups[group];
                 let folder = family.folder.as_path();
+                let complete_saved = entry.has_complete_saved();
                 let failed =
                     entry.read_failed || entry.read.as_ref().is_some_and(|read| read.failed || read.has_unread());
+                if entry.had_prior && entry.saved.is_none() && failed {
+                    failed_opaque_folders.insert(folder);
+                }
                 let loose = !entry.had_prior
                     || entry.prior_unread
                     || entry
                         .saved
                         .as_ref()
                         .is_some_and(|saved| saved.topology() != topology_stamp(sessions, family))
-                    || (entry.saved.is_none() && (family.orphan || family.members.len() > 1));
+                    || (!complete_saved && (family.orphan || family.members.len() > 1));
                 if loose {
                     loose_folders.insert(folder);
                     if failed {
                         loose_failure_folders.insert(folder);
                     }
                 }
-                if entry.saved.is_none() {
+                if !complete_saved {
                     if family.orphan {
                         first_blind_orphan
                             .entry(folder)
@@ -1104,6 +1117,7 @@ fn protect_unverified_topology(
         && blind_non_orphan_folders.is_empty()
         && first_blind_orphan.is_empty()
         && loose_folders.is_empty()
+        && failed_opaque_folders.is_empty()
     {
         return false;
     }
@@ -1132,15 +1146,18 @@ fn protect_unverified_topology(
             if !entry.had_prior {
                 return None;
             }
-            let affected = match &entry.saved {
-                Some(saved) => {
-                    (!pass.inventory_complete || loose_folders.contains(folder))
-                        && saved.topology() != topology_stamp(sessions, family)
-                }
-                None => {
-                    entry.prior_unread && (!pass.inventory_complete || loose_folders.contains(folder))
-                        || (!unchanged_legacy.contains(&index)
-                            && (!pass.inventory_complete || loose_failure_folders.contains(folder)))
+            let affected = if entry.prior_unread {
+                !pass.inventory_complete || loose_folders.contains(folder)
+            } else {
+                match &entry.saved {
+                    Some(saved) => {
+                        (!pass.inventory_complete || loose_folders.contains(folder))
+                            && saved.topology() != topology_stamp(sessions, family)
+                    }
+                    None => {
+                        !unchanged_legacy.contains(&index)
+                            && (!pass.inventory_complete || loose_failure_folders.contains(folder))
+                    }
                 }
             };
             affected.then_some(group)
@@ -1163,12 +1180,13 @@ fn protect_unverified_topology(
             && (blind_non_orphan_folders.contains(folder)
                 || blind_legacy_orphan_folders.contains(folder)
                 || first_blind_orphan.get(folder).is_some_and(|&first| first < group));
-        if orphan_waits && entry.saved.is_none() {
+        if orphan_waits && !entry.has_complete_saved() {
             entry.read = None;
         }
         let separated_unverified = !entry.had_prior
-            && (has_retired || affected_folders.contains(folder))
-            && entry.read.as_ref().is_none_or(ReadGroup::incomplete);
+            && (failed_opaque_folders.contains(folder)
+                || (has_retired || affected_folders.contains(folder))
+                    && entry.read.as_ref().is_none_or(ReadGroup::incomplete));
         let legacy_fork_waits =
             entry.dirty && legacy_fork_folders.contains(folder) && !unchanged_legacy.contains(&index);
         if affected_groups.contains(&group) || separated_unverified || orphan_waits || legacy_fork_waits {
@@ -1219,7 +1237,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
                     read_tier(
                         &groups[group],
                         entry.had_prior,
-                        entry.saved.is_some(),
+                        entry.has_complete_saved(),
                         entry.unchanged_saved,
                         limit,
                     ),
