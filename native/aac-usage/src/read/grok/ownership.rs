@@ -106,7 +106,7 @@ fn group_print(
     key: &str,
 ) -> (Option<util::Print>, Option<ReadGroup>) {
     let deps = group_deps(collector, sessions, &group.members);
-    group_print_with_deps(collector, pass, sessions, group, key, deps)
+    group_print_with_deps(collector, pass, sessions, group, key, deps, false)
 }
 fn group_print_with_deps(
     collector: &mut Collector,
@@ -115,6 +115,7 @@ fn group_print_with_deps(
     group: &Group,
     key: &str,
     deps: Option<String>,
+    capture_raw_edges: bool,
 ) -> (Option<util::Print>, Option<ReadGroup>) {
     let Some(revision) = sessions[group.members[0]].revision else {
         return (None, None);
@@ -132,7 +133,7 @@ fn group_print_with_deps(
         if pass.cut {
             return (None, None);
         }
-        let unit = ReadGroup::read(collector, pass, sessions, group, true);
+        let unit = ReadGroup::read(collector, pass, sessions, group, true, capture_raw_edges);
         let Some(content) = &unit.content else {
             return (None, Some(unit));
         };
@@ -158,6 +159,7 @@ struct ReadMember {
     turns: Vec<Turn>,
     unread: bool,
     workspace: Option<Option<String>>,
+    raw_edges: Option<([u8; 32], [u8; 32])>,
 }
 
 struct ReadGroup {
@@ -175,6 +177,7 @@ impl ReadGroup {
         sessions: &[Session],
         group: &Group,
         prove_contents: bool,
+        capture_raw_edges: bool,
     ) -> Self {
         let mut read = Self {
             members: Vec::with_capacity(group.members.len()),
@@ -190,7 +193,13 @@ impl ReadGroup {
                 read.missing = true;
                 break;
             }
-            match load(pass, session, hash.as_mut()) {
+            let mut raw_edges = None;
+            match load(
+                pass,
+                session,
+                hash.as_mut(),
+                capture_raw_edges.then_some(&mut raw_edges),
+            ) {
                 Loaded::Turns(turns, unread) => {
                     if unread {
                         pass.doubt();
@@ -219,6 +228,7 @@ impl ReadGroup {
                         turns,
                         unread,
                         workspace,
+                        raw_edges,
                     });
                 }
                 Loaded::Failed | Loaded::Unread => {
@@ -291,6 +301,7 @@ struct Entry {
     had_prior: bool,
     prior_unread: bool,
     unchanged_saved: bool,
+    likely_unchanged_legacy: bool,
     dirty: bool,
     blocked: bool,
     read_failed: bool,
@@ -306,17 +317,26 @@ impl Entry {
         if self.blocked || self.read.is_some() || pass.cut {
             return;
         }
+        let capture_raw_edges = self.saved.is_none();
         let complete_saved = self.has_complete_saved();
         match &mut self.place {
             Location::Present {
                 group, tail: Some(_), ..
             } => {
-                self.read = Some(ReadGroup::read(collector, pass, sessions, &groups[*group], false));
+                self.read = Some(ReadGroup::read(
+                    collector,
+                    pass,
+                    sessions,
+                    &groups[*group],
+                    false,
+                    capture_raw_edges,
+                ));
             }
             Location::Present { group, tail, deps } => {
                 let group = *group;
                 let deps = deps.take();
-                let (print, read) = group_print_with_deps(collector, pass, sessions, &groups[group], &self.key, deps);
+                let (print, read) =
+                    group_print_with_deps(collector, pass, sessions, &groups[group], &self.key, deps, capture_raw_edges);
                 let next_tail = print.and_then(|mut print| {
                     let raw_tail = std::mem::take(&mut print.tail);
                     print.tail = effective_tail(&raw_tail, self.saved.as_ref().map_or("-", Saved::stamp));
@@ -418,10 +438,38 @@ fn roots(entries: &[Entry]) -> Vec<usize> {
     (0..parent.len()).map(|index| root(&mut parent, index)).collect()
 }
 
+fn legacy_prior_eligible(prior: &crate::prior::PriorPrint) -> bool {
+    prior.has_newest_usage_key()
+        && prior.read_through().is_none()
+        && !prior.unread_usage()
+        && !prior.grok_recheck()
+}
+
 fn legacy_prior_hours(prior: &crate::prior::PriorPrint) -> Option<&CompactHash> {
-    let expected = prior.grok_legacy_hours()?;
-    (prior.has_newest_usage_key() && prior.read_through().is_none() && !prior.unread_usage() && !prior.grok_recheck())
-        .then_some(expected)
+    legacy_prior_eligible(prior).then(|| prior.grok_legacy_hours()).flatten()
+}
+
+fn legacy_mtime_matches(prior: &crate::prior::PriorPrint, revision: FileRevision) -> bool {
+    let legacy_ms = (((revision.modified_ns / 1_000_000_000) as f64
+        + (revision.modified_ns % 1_000_000_000) as f64 * 1e-9)
+        * 1000.0) as i64;
+    prior.mtime_ms() == Some(revision.mtime_ms()) || prior.mtime_ms() == Some(legacy_ms)
+}
+
+fn raw_r78_member_unchanged(prior: &crate::prior::PriorPrint, session: &Session, member: &ReadMember) -> bool {
+    if !legacy_prior_eligible(prior) || prior.grok_legacy_hours().is_some() || prior.extra("writeTimeProof").is_some() {
+        return false;
+    }
+    let Some(revision) = session.revision else {
+        return false;
+    };
+    let Some((head, tail)) = member.raw_edges else {
+        return false;
+    };
+    prior.size() == Some(revision.size)
+        && legacy_mtime_matches(prior, revision)
+        && prior.head_eq_hash(&CompactHash::Sha256(head))
+        && prior.tail_eq_hash(&CompactHash::Sha256(tail))
 }
 
 fn turns_legacy_hours<'a>(turns: &'a [Turn], seen: &mut HashSet<&'a str>, collector: &Collector) -> LegacyHours {
@@ -458,7 +506,7 @@ fn legacy_group_hours_unchanged(
         return false;
     };
     let family = &groups[group];
-    if family.orphan || entry.saved.is_some() || entry.unsound() {
+    if entry.saved.is_some() || entry.unsound() {
         return false;
     }
     let Some(read) = &entry.read else { return false };
@@ -478,39 +526,46 @@ fn legacy_group_hours_unchanged(
         let Some(prior) = collector.prior_print(KIND, &entry.key) else {
             return false;
         };
-        let Some(expected) = legacy_prior_hours(prior) else {
-            return false;
-        };
-        let mut seen = HashSet::new();
-        let mut hours = LegacyHours::default();
-        for member in &read.members {
-            for turn in &member.turns {
-                if !seen.insert(turn.id.as_str()) || turn.at < collector.min_date_ms {
-                    continue;
-                }
-                if let Some(hour) = util::hour_label(turn.at, collector.now_ms) {
-                    for part in &turn.parts {
-                        hours.push(
-                            &hour,
-                            &part.model,
-                            part.tokens,
-                            1,
-                            part.cost,
-                            part.stamped || part.cost > 0.0,
-                        );
+        if let Some(expected) = legacy_prior_hours(prior) {
+            let mut seen = HashSet::new();
+            let mut hours = LegacyHours::default();
+            for member in &read.members {
+                for turn in &member.turns {
+                    if !seen.insert(turn.id.as_str()) || turn.at < collector.min_date_ms {
+                        continue;
+                    }
+                    if let Some(hour) = util::hour_label(turn.at, collector.now_ms) {
+                        for part in &turn.parts {
+                            hours.push(
+                                &hour,
+                                &part.model,
+                                part.tokens,
+                                1,
+                                part.cost,
+                                part.stamped || part.cost > 0.0,
+                            );
+                        }
                     }
                 }
             }
+            return expected.eq_str(&hours.digest());
         }
-        return expected.eq_str(&hours.digest());
+        return family.members.len() == 1
+            && raw_r78_member_unchanged(prior, &sessions[read.members[0].index], &read.members[0]);
     }
-    if family.members.len() <= 1 || legacy_peers.len() + 1 != family.members.len() {
+    let orphan_peers = family.orphan && collector.prior_print(KIND, &entry.key).is_none();
+    let expected_peers = if orphan_peers {
+        family.members.len()
+    } else {
+        family.members.len().saturating_sub(1)
+    };
+    if expected_peers == 0 || legacy_peers.len() != expected_peers {
         return false;
     }
     let peer_keys: HashSet<&str> = legacy_peers.into_iter().collect();
     let mut seen = HashSet::new();
     for (position, member) in read.members.iter().enumerate() {
-        let key = if position == 0 {
+        let key = if position == 0 && !orphan_peers {
             entry.key.clone()
         } else {
             let key = filekey(&sessions[member.index].usage);
@@ -522,11 +577,21 @@ fn legacy_group_hours_unchanged(
         let Some(prior) = collector.prior_print(KIND, &key) else {
             return false;
         };
-        let Some(expected) = legacy_prior_hours(prior) else {
+        if let Some(expected) = legacy_prior_hours(prior) {
+            let hours = turns_legacy_hours(&member.turns, &mut seen, collector);
+            if expected.eq_str(&hours.digest()) {
+                continue;
+            }
+            if position > 0 {
+                let mut own_seen = HashSet::new();
+                let own_hours = turns_legacy_hours(&member.turns, &mut own_seen, collector);
+                if expected.eq_str(&own_hours.digest()) {
+                    continue;
+                }
+            }
             return false;
-        };
-        let hours = turns_legacy_hours(&member.turns, &mut seen, collector);
-        if !expected.eq_str(&hours.digest()) {
+        }
+        if !raw_r78_member_unchanged(prior, &sessions[member.index], member) {
             return false;
         }
     }
@@ -613,26 +678,35 @@ fn join(parent: &mut [usize], ranks: &mut [u8], left: usize, right: usize) {
     }
 }
 
-fn read_tier(group: &Group, had_prior: bool, has_saved: bool, unchanged_saved: bool, file_limit: usize) -> u8 {
+fn read_tier(
+    group: &Group,
+    had_prior: bool,
+    complete_saved: bool,
+    likely_unchanged_legacy: bool,
+    unchanged_saved: bool,
+    file_limit: usize,
+) -> u8 {
     if group.members.len() > file_limit {
-        return 6;
+        return 7;
     }
     if unchanged_saved {
-        return 5;
+        return 6;
     }
-    let legacy = had_prior && !has_saved;
+    let legacy = had_prior && !complete_saved;
     if !group.orphan {
         if legacy && group.members.len() > 1 {
             0
-        } else if legacy {
+        } else if likely_unchanged_legacy {
             1
         } else {
-            2
+            3
         }
+    } else if likely_unchanged_legacy {
+        2
     } else if legacy {
-        3
-    } else {
         4
+    } else {
+        5
     }
 }
 
@@ -660,6 +734,7 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
                     had_prior,
                     prior_unread,
                     unchanged_saved: false,
+                    likely_unchanged_legacy: false,
                     dirty: true,
                     blocked: true,
                     read_failed: true,
@@ -679,6 +754,7 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
                     had_prior,
                     prior_unread,
                     unchanged_saved: false,
+                    likely_unchanged_legacy: false,
                     dirty: true,
                     blocked: true,
                     read_failed: true,
@@ -686,6 +762,14 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
                 };
             };
             let matching_prior = prior.filter(|prior| prior.head_eq(&deps));
+            let likely_unchanged_legacy = saved.is_none()
+                && prior.is_some_and(|prior| {
+                    legacy_prior_eligible(prior)
+                        && (prior.head_eq(&deps)
+                            || (prior.extra("writeTimeProof").is_none()
+                                && prior.size() == Some(revision.size)
+                                && legacy_mtime_matches(prior, revision)))
+                });
             let clock = util::WriteTimeProof::from_grok_prior(matching_prior, pass.observed);
             let settled = proved_by_revision(sessions, &group.members, pass.observed);
             let phase = clock.as_ref().and_then(content_phase);
@@ -707,6 +791,7 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
                     had_prior,
                     prior_unread,
                     unchanged_saved,
+                    likely_unchanged_legacy,
                     dirty: true,
                     blocked: false,
                     read_failed: false,
@@ -741,6 +826,7 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
                 had_prior,
                 prior_unread,
                 unchanged_saved: false,
+                likely_unchanged_legacy,
                 dirty,
                 blocked: read_failed,
                 read_failed,
@@ -768,6 +854,7 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
                 had_prior: true,
                 prior_unread: prior.unread_usage(),
                 unchanged_saved: false,
+                likely_unchanged_legacy: false,
                 dirty: true,
                 blocked,
                 read_failed: false,
@@ -778,7 +865,7 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
     entries.extend(retired);
 }
 
-fn scope_legacy_retirements(entries: &mut [Entry], sessions: &[Session], groups: &[Group]) {
+fn scope_legacy_retirements(collector: &Collector, entries: &mut [Entry], sessions: &[Session], groups: &[Group]) {
     let needs_scope = |entry: &Entry| matches!(entry.place, Location::Retired { .. }) && entry.saved.is_none();
     if !entries[groups.len()..].iter().any(needs_scope) {
         return;
@@ -797,6 +884,7 @@ fn scope_legacy_retirements(entries: &mut [Entry], sessions: &[Session], groups:
             peers.insert(filekey(&sessions[session].usage), (index, false));
         }
     }
+    let mut touched_peers = Vec::new();
     for index in 0..entries.len() {
         if needs_scope(&entries[index])
             && let Some(&(peer, member)) = peers.get(&entries[index].key)
@@ -808,8 +896,30 @@ fn scope_legacy_retirements(entries: &mut [Entry], sessions: &[Session], groups:
             if member {
                 entries[peer].had_prior = true;
                 entries[peer].dirty = true;
+                touched_peers.push(peer);
             }
         }
+    }
+    for peer in touched_peers {
+        if entries[peer].saved.is_some()
+            || !groups[peer].orphan
+            || collector.prior_print(KIND, &entries[peer].key).is_some()
+        {
+            continue;
+        }
+        entries[peer].likely_unchanged_legacy = groups[peer].members.iter().all(|&member| {
+            let session = &sessions[member];
+            let Some(revision) = session.revision else {
+                return false;
+            };
+            let key = filekey(&session.usage);
+            collector.prior_print(KIND, &key).is_some_and(|prior| {
+                legacy_prior_eligible(prior)
+                    && prior.extra("writeTimeProof").is_none()
+                    && prior.size() == Some(revision.size)
+                    && legacy_mtime_matches(prior, revision)
+            })
+        });
     }
 }
 
@@ -837,7 +947,7 @@ fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<E
         collector.read_failure(KIND, key.clone());
         let read = if pass.halt(collector) {
             None
-        } else if let Loaded::Turns(turns, unread) = load(pass, session, None) {
+        } else if let Loaded::Turns(turns, unread) = load(pass, session, None, None) {
             Some(ReadGroup {
                 signatures: turns.iter().map(|turn| signature(&turn.id)).collect(),
                 members: Vec::new(),
@@ -856,6 +966,7 @@ fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<E
             had_prior: prior.is_some(),
             prior_unread: prior.is_some_and(crate::prior::PriorPrint::unread_usage),
             unchanged_saved: false,
+            likely_unchanged_legacy: false,
             dirty: true,
             blocked: true,
             read_failed: true,
@@ -1169,7 +1280,14 @@ fn protect_unverified_topology(
         .collect();
     for (index, entry) in entries.iter_mut().enumerate() {
         let Location::Present { group, .. } = entry.place else {
-            if matches!(entry.place, Location::Retired { .. }) && !loose_folders.is_empty() {
+            let block_retired = match entry.place {
+                Location::Retired {
+                    legacy_peer: Some(peer),
+                } => !unchanged_legacy.contains(&peer),
+                Location::Retired { legacy_peer: None } => true,
+                _ => false,
+            };
+            if block_retired && !loose_folders.is_empty() {
                 entry.blocked = true;
             }
             continue;
@@ -1177,6 +1295,7 @@ fn protect_unverified_topology(
         let family = &groups[group];
         let folder = family.folder.as_path();
         let orphan_waits = family.orphan
+            && !unchanged_legacy.contains(&index)
             && (blind_non_orphan_folders.contains(folder)
                 || blind_legacy_orphan_folders.contains(folder)
                 || first_blind_orphan.get(folder).is_some_and(|&first| first < group));
@@ -1216,7 +1335,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         !pass.inventory_complete || sessions.iter().any(|session| !session.mark_known),
     );
     include_loose(collector, pass, &mut entries, &sessions);
-    scope_legacy_retirements(&mut entries, &sessions, &groups);
+    scope_legacy_retirements(collector, &mut entries, &sessions, &groups);
     let dirty = entries.iter().any(|entry| entry.dirty);
     if !dirty {
         for entry in &entries {
@@ -1238,6 +1357,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
                         &groups[group],
                         entry.had_prior,
                         entry.has_complete_saved(),
+                        entry.likely_unchanged_legacy,
                         entry.unchanged_saved,
                         limit,
                     ),

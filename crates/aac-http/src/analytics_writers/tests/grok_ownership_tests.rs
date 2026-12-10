@@ -2363,17 +2363,33 @@ fn grok_gaps_h2e_changed_legacy_standalone_and_failing_earlier_orphan_never_over
         "a-plain",
         vec![grok_turn("plain-initial", at - HOUR, 10, 0, 0), copied],
     );
-    let cut = with_scan_fixture(Some(1), None, || {
+    let cut1 = with_scan_fixture(Some(1), None, || {
         read(home.path(), at + MINUTE, None, false)
     });
-    cut.assert_bounded(115);
+    cut1.assert_bounded(115);
     assert_eq!(
-        cut.recorded(),
+        cut1.recorded(),
         (115, 115),
-        "changed legacy standalone must wait for unread legacy orphan: {cut:?}"
+        "changed legacy standalone must wait for unread legacy orphan: {cut1:?}"
     );
-    assert!(!cut.complete(), "{cut:?}");
-    read(home.path(), at + 2 * MINUTE, None, false).assert_exact(115);
+    assert!(!cut1.complete(), "{cut1:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        1,
+        "unchanged legacy orphan must migrate under repeated max_files=1 cut"
+    );
+    let cut2 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    cut2.assert_bounded(115);
+    assert_eq!(cut2.recorded(), (115, 115), "{cut2:?}");
+    assert!(!cut2.complete(), "{cut2:?}");
+    let cut3 = with_scan_fixture(Some(2), None, || {
+        read(home.path(), at + 3 * MINUTE, None, false)
+    });
+    assert_eq!(cut3.recorded(), (115, 115), "{cut3:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 2);
+    read(home.path(), at + 4 * MINUTE, None, false).assert_exact(115);
 
     let home = tempfile::tempdir().expect("failing earlier orphan home");
     let shared = grok_turn("shared-between-orphans", at - HOUR, 80, 0, 0);
@@ -2445,6 +2461,90 @@ fn grok_gaps_sol_h1_partial_read_and_opaque_failure_never_double_count_copy() {
     assert!(!held.complete(), "{held:?}");
     grok_session(home.path(), "a-legacy", vec![shared]);
     read(home.path(), at + 2 * MINUTE, None, false).assert_exact(100);
+}
+
+#[test]
+fn grok_gaps_sol_h2_disjoint_legacy_orphans_and_changed_donor_progress_under_cut() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("two legacy orphans home");
+    fork(
+        home.path(),
+        "a-orphan",
+        "gone-a",
+        vec![grok_turn("orphan-a-turn", at - HOUR, 100, 0, 0)],
+    );
+    fork(
+        home.path(),
+        "z-orphan",
+        "gone-z",
+        vec![grok_turn("orphan-z-turn", at - HOUR, 25, 0, 0)],
+    );
+    read(home.path(), at, None, false).assert_exact(125);
+    assert_eq!(legacy_grok_prints(home.path()), 2);
+    let p1 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    assert_eq!(p1.recorded(), (125, 125), "{p1:?}");
+    assert!(!p1.complete(), "{p1:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        1,
+        "first legacy orphan must migrate under max_files=1"
+    );
+    let p2 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    assert_eq!(p2.recorded(), (125, 125), "{p2:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        2,
+        "second legacy orphan must migrate under max_files=1"
+    );
+    read(home.path(), at + 3 * MINUTE, None, false).assert_exact(125);
+
+    let home = tempfile::tempdir().expect("changed legacy donor disjoint home");
+    grok_session(
+        home.path(),
+        "a-plain",
+        vec![grok_turn("plain-initial", at - HOUR, 10, 0, 0)],
+    );
+    fork(
+        home.path(),
+        "z-orphan",
+        "gone-root",
+        vec![
+            grok_turn("orphan-turn-1", at - HOUR, 100, 0, 0),
+            grok_turn("orphan-turn-2", at - HOUR, 5, 0, 0),
+        ],
+    );
+    read(home.path(), at, None, false).assert_exact(115);
+    assert_eq!(legacy_grok_prints(home.path()), 2);
+    grok_session(
+        home.path(),
+        "a-plain",
+        vec![
+            grok_turn("plain-initial", at - HOUR, 10, 0, 0),
+            grok_turn("plain-disjoint-new", at - HOUR, 40, 0, 0),
+        ],
+    );
+    let p1 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    p1.assert_bounded(155);
+    assert_eq!(p1.recorded(), (115, 115), "{p1:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        1,
+        "unchanged legacy orphan must migrate ahead of changed legacy standalone under max_files=1"
+    );
+    let p2 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    assert_eq!(p2.recorded(), (155, 155), "{p2:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 2);
+    read(home.path(), at + 3 * MINUTE, None, false).assert_exact(155);
 }
 
 #[cfg(all(

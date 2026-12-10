@@ -1053,7 +1053,7 @@ impl PriorPrint {
         }
     }
 
-    fn head_eq_hash(&self, other: &CompactHash) -> bool {
+    pub(crate) fn head_eq_hash(&self, other: &CompactHash) -> bool {
         if self.flags & FLAG_HEAD_SHA != 0 {
             matches!(other, CompactHash::Sha256(b) if *b == self.head_sha)
         } else {
@@ -1064,7 +1064,7 @@ impl PriorPrint {
         }
     }
 
-    fn tail_eq_hash(&self, other: &CompactHash) -> bool {
+    pub(crate) fn tail_eq_hash(&self, other: &CompactHash) -> bool {
         if self.flags & FLAG_TAIL_SHA != 0 {
             matches!(other, CompactHash::Sha256(b) if *b == self.tail_sha)
         } else {

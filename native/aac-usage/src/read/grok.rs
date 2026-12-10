@@ -794,7 +794,12 @@ fn read_at_revision(path: &Path, revision: Option<FileRevision>, limit: u64) -> 
     Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
-fn load(pass: &mut Pass, session: &Session, stamp: Option<&mut Sha256>) -> Loaded {
+fn load(
+    pass: &mut Pass,
+    session: &Session,
+    stamp: Option<&mut Sha256>,
+    raw_edges: Option<&mut Option<([u8; 32], [u8; 32])>>,
+) -> Loaded {
     if !session.listed {
         return Loaded::Failed;
     }
@@ -805,6 +810,15 @@ fn load(pass: &mut Pass, session: &Session, stamp: Option<&mut Sha256>) -> Loade
             pass.bytes = pass.bytes.saturating_add(bytes.len() as u64);
             if let Some(stamp) = stamp {
                 hash_contents(stamp, &bytes);
+            }
+            if let Some(edges) = raw_edges {
+                let head: [u8; 32] = Sha256::digest(&bytes[..bytes.len().min(256)]).into();
+                let tail: [u8; 32] = if bytes.len() > 256 {
+                    Sha256::digest(&bytes[bytes.len() - 256..]).into()
+                } else {
+                    head
+                };
+                *edges = Some((head, tail));
             }
             match parse(&bytes) {
                 Parsed::Turns(turns, unread) => Loaded::Turns(turns, unread),
@@ -2221,6 +2235,90 @@ mod tests {
         assert!(
             complete,
             "settled deleted-opaque legacy home must converge under max_files=1"
+        );
+        assert_eq!(prior[KIND].as_object().unwrap().len(), 2);
+        assert!(
+            prior[KIND]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|print| print.get("grokTurns").is_some())
+        );
+
+        let home = tempfile::tempdir().unwrap();
+        let parent = session(home.path(), "a-parent", &[("lf-shared", at, 40)]);
+        let child = session(home.path(), "b-child", &[("lf-shared", at, 40), ("lf-own", at, 15)]);
+        std::fs::write(child.parent().unwrap().join(FORK_MARK), "a-parent").unwrap();
+        let orphan1 = session(home.path(), "c-orphan", &[("lo-1", at, 100)]);
+        std::fs::write(orphan1.parent().unwrap().join(FORK_MARK), "gone-1").unwrap();
+        let orphan2 = session(home.path(), "d-orphan", &[("lo-2", at, 25)]);
+        std::fs::write(orphan2.parent().unwrap().join(FORK_MARK), "gone-2").unwrap();
+        let mut legacy = Map::new();
+        for (path, turns) in [
+            (&parent, &[("lf-shared", 40u64)][..]),
+            (&child, &[("lf-shared", 40), ("lf-own", 15)][..]),
+            (&orphan1, &[("lo-1", 100)][..]),
+            (&orphan2, &[("lo-2", 25)][..]),
+        ] {
+            let mut print = util::fingerprint(path).unwrap();
+            print.usage_clock = true;
+            print.newest_usage_ms = Some(at);
+            let mut value = print.to_json();
+            let mut hours = LegacyHours::default();
+            for &(_, tokens) in turns {
+                hours.push(&hour, "grok-4.6", [tokens, 0, 0, 0], 1, 0.0, false);
+            }
+            value[LEGACY_HOURS_PROOF] = Value::String(hours.digest());
+            legacy.insert(fixture_key(path), value);
+        }
+        let mut prior = Map::from_iter([(KIND.to_owned(), Value::Object(legacy))]);
+        let mut complete = false;
+        for _ in 0..6 {
+            let collector = settled_scan(home.path(), prior.clone(), 2);
+            merge_prints(&mut prior, &collector);
+            if !collector.usage_partial.contains(KIND) {
+                complete = true;
+                break;
+            }
+        }
+        assert!(
+            complete,
+            "settled legacy live-fork and legacy orphans must converge under max_files=2"
+        );
+        assert_eq!(prior[KIND].as_object().unwrap().len(), 3);
+        assert!(
+            prior[KIND]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|print| print.get("grokTurns").is_some())
+        );
+
+        let home = tempfile::tempdir().unwrap();
+        let o1 = session(home.path(), "r78-orphan-1", &[("r78-1", at, 100)]);
+        let o2 = session(home.path(), "r78-orphan-2", &[("r78-2", at, 25)]);
+        let mut raw_legacy = Map::new();
+        for path in [&o1, &o2] {
+            let mut print = util::fingerprint(path).unwrap();
+            print.usage_clock = true;
+            print.newest_usage_ms = Some(at);
+            raw_legacy.insert(fixture_key(path), print.to_json());
+        }
+        std::fs::write(o1.parent().unwrap().join(FORK_MARK), "gone-r78-1").unwrap();
+        std::fs::write(o2.parent().unwrap().join(FORK_MARK), "gone-r78-2").unwrap();
+        let mut prior = Map::from_iter([(KIND.to_owned(), Value::Object(raw_legacy))]);
+        let mut complete = false;
+        for _ in 0..4 {
+            let collector = settled_scan(home.path(), prior.clone(), 1);
+            merge_prints(&mut prior, &collector);
+            if !collector.usage_partial.contains(KIND) {
+                complete = true;
+                break;
+            }
+        }
+        assert!(
+            complete,
+            "settled raw r78 legacy orphans without grokLegacyHours must converge under max_files=1"
         );
         assert_eq!(prior[KIND].as_object().unwrap().len(), 2);
         assert!(
