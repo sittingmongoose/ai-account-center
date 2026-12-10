@@ -181,9 +181,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
             preset = qs.get('range', [''])[0]
             history_message = 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.' if analytics_mode == 'unavailable' else 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.'
-            stale_val = analytics_mode in ('unavailable', 'swr-ok', 'stale-not-refreshing', 'history-unavailable')
-            refreshing_val = analytics_mode in ('swr-ok', 'history-unavailable')
-            history_status = 'ok' if analytics_mode in ('ok', 'swr-ok', 'stale-not-refreshing') else ('unavailable' if analytics_mode in ('unavailable', 'history-unavailable') else analytics_mode)
+            stale_val = analytics_mode in ('unavailable', 'swr-ok', 'stale-not-refreshing', 'history-unavailable', 'refresh-error-swr')
+            refreshing_val = analytics_mode in ('swr-ok', 'history-unavailable', 'refresh-error-swr')
+            history_status = 'ok' if analytics_mode in ('ok', 'swr-ok', 'stale-not-refreshing', 'refresh-error-swr', 'refresh-error-fresh') else ('unavailable' if analytics_mode in ('unavailable', 'history-unavailable') else analytics_mode)
             payload = {{
                 'stale': stale_val,
                 'refreshing': refreshing_val,
@@ -191,6 +191,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 'history': {{'status': history_status, 'sampleCount': 19 if history_status == 'ok' else 0, 'message': history_message}},
                 'activity': {{'status': 'ok', 'byDay': [{{'date': '2026-11-25'}}]}},
             }}
+            if analytics_mode in ('refresh-error-swr', 'refresh-error-fresh'):
+                payload['refreshError'] = "AAC's history store can't be written, so Analytics collection has stopped."
             body = gzip.compress(json.dumps(payload).encode('utf-8'))
             self.send_response(503 if analytics_mode == 'http-error' else 200)
             self.send_header('Content-Type', 'application/json')
@@ -994,6 +996,19 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
         inventory_present: Some(false),
         activity_status: Some("ok".into()),
         body_bytes: 123_456,
+        refresh_error: None,
+    };
+    let stopped_error = "AAC's history store can't be written, so Analytics collection has stopped.";
+    let refresh_err_shape = AnalyticsReplyFailure {
+        poll_index: 3,
+        server_elapsed_sec: 572.25,
+        status: 200,
+        stale: Some(true),
+        history_status: Some("ok".into()),
+        inventory_present: Some(true),
+        activity_status: Some("ok".into()),
+        body_bytes: 98_765,
+        refresh_error: Some(stopped_error.into()),
     };
     let poll = AnalyticsPollRecord {
         poll_index: 2,
@@ -1005,26 +1020,54 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
         history_status: Some("unavailable".into()),
         inventory_present: Some(false),
         activity_status: Some("ok".into()),
+        refresh_error: None,
         body_bytes: 123_456,
         ms: 42,
         error: Some("Analytics account inventory is unavailable.".into()),
     };
-    let records = vec![RouteRecord {
-        t_sec: 120.0,
-        route: "analytics7d".into(),
+    let refresh_err_poll = AnalyticsPollRecord {
+        poll_index: 3,
+        server_elapsed_sec: 572.25,
         status: 200,
-        bytes: 123_456,
-        encoding: "gzip".into(),
-        ms: 42,
-        error: Some("Analytics account inventory is unavailable.".into()),
-        analytics_failure: Some(shape.clone()),
-        analytics_poll: Some(poll.clone()),
-    }];
+        ok: false,
+        stale: Some(true),
+        refreshing: Some(true),
+        history_status: Some("ok".into()),
+        inventory_present: Some(true),
+        activity_status: Some("ok".into()),
+        refresh_error: Some(stopped_error.into()),
+        body_bytes: 98_765,
+        ms: 19,
+        error: Some(format!("Analytics refresh failed: {stopped_error}")),
+    };
+    let records = vec![
+        RouteRecord {
+            t_sec: 120.0,
+            route: "analytics7d".into(),
+            status: 200,
+            bytes: 123_456,
+            encoding: "gzip".into(),
+            ms: 42,
+            error: Some("Analytics account inventory is unavailable.".into()),
+            analytics_failure: Some(shape.clone()),
+            analytics_poll: Some(poll.clone()),
+        },
+        RouteRecord {
+            t_sec: 180.0,
+            route: "analytics7d".into(),
+            status: 200,
+            bytes: 98_765,
+            encoding: "gzip".into(),
+            ms: 19,
+            error: Some(format!("Analytics refresh failed: {stopped_error}")),
+            analytics_failure: Some(refresh_err_shape.clone()),
+            analytics_poll: Some(refresh_err_poll.clone()),
+        },
+    ];
     let routes = summarize_routes(&records, &plan);
     let row = routes.get("analytics7d").expect("route row");
-    assert_eq!(row.analytics_failures, vec![shape]);
-    assert_eq!(row.analytics_polls, vec![poll]);
-
+    assert_eq!(row.analytics_failures, vec![shape, refresh_err_shape]);
+    assert_eq!(row.analytics_polls, vec![poll, refresh_err_poll]);
     let failures = evaluate_route_failures(&routes, 1.0, &plan, true);
     assert_eq!(failures.len(), 1);
     let line = &failures[0];
@@ -1037,6 +1080,7 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
         "inventoryPresent=false",
         "activity.status=ok",
         "bodyBytes=123456",
+        "refreshError=AAC's history store can't be written, so Analytics collection has stopped.",
     ] {
         assert!(line.contains(needle), "{needle} missing from {line}");
     }
@@ -1080,6 +1124,14 @@ fn analytics_failure_shape_is_summarized_serialized_and_printed() {
     assert_eq!(
         serialized["analyticsPolls"][0]["activityStatus"],
         json!("ok")
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][1]["refreshError"],
+        json!(stopped_error)
+    );
+    assert_eq!(
+        serialized["analyticsPolls"][1]["refreshError"],
+        json!(stopped_error)
     );
 }
 
@@ -1131,6 +1183,39 @@ fn verify_analytics_payload_accepts_fresh_and_swr_and_rejects_invalid_shapes() {
                 "range": {"preset": "7d"},
                 "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
                 "activity": {"status": "cached", "refreshing": true, "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "fresh-null-refresh-error",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "refreshError": null,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-empty-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": "",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-whitespace-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": "   ",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
             }),
         ),
     ];
@@ -1260,6 +1345,42 @@ fn verify_analytics_payload_accepts_fresh_and_swr_and_rejects_invalid_shapes() {
                 "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
             }),
             "missing boolean stale flag",
+        ),
+        (
+            "swr-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": "AAC's history store can't be written, so Analytics collection has stopped.",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "Analytics refresh failed: AAC's history store can't be written",
+        ),
+        (
+            "fresh-refresh-error",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "refreshError": "AAC's history store can't be written, so Analytics collection has stopped.",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "Analytics refresh failed: AAC's history store can't be written",
+        ),
+        (
+            "non-string-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": {"code": "disk_full"},
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "Analytics refresh failed:",
         ),
     ];
     for (name, payload, needle) in reject_cases {
@@ -1608,6 +1729,8 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         ("unavailable", false),
         ("history-unavailable", false),
         ("stale-not-refreshing", false),
+        ("refresh-error-swr", false),
+        ("refresh-error-fresh", false),
     ] {
         let s = write_fake_dashboard_py(tmp.path(), &format!("an_{mode}.py"), false, "", 0, mode);
         let mut opts = RunOptions::default_for(&repo_root());
@@ -1685,6 +1808,28 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
                 assert_eq!(failure.history_status.as_deref(), Some("ok"));
                 assert_eq!(failure.inventory_present, Some(true));
             }
+            "refresh-error-swr" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("ok"));
+                assert_eq!(failure.inventory_present, Some(true));
+                assert_eq!(
+                    failure.refresh_error.as_deref(),
+                    Some("AAC's history store can't be written, so Analytics collection has stopped.")
+                );
+                assert_eq!(poll.refreshing, Some(true));
+                assert_eq!(poll.refresh_error, failure.refresh_error);
+            }
+            "refresh-error-fresh" => {
+                assert_eq!(failure.stale, Some(false));
+                assert_eq!(failure.history_status.as_deref(), Some("ok"));
+                assert_eq!(failure.inventory_present, Some(true));
+                assert_eq!(
+                    failure.refresh_error.as_deref(),
+                    Some("AAC's history store can't be written, so Analytics collection has stopped.")
+                );
+                assert_eq!(poll.refreshing, Some(false));
+                assert_eq!(poll.refresh_error, failure.refresh_error);
+            }
             other => panic!("unexpected failed analytics mode {other}"),
         }
         let line = sum
@@ -1704,6 +1849,16 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
             serialized["routes"]["analytics30d"]["analyticsFailures"][0]["pollIndex"],
             json!(0)
         );
+        if matches!(mode, "refresh-error-swr" | "refresh-error-fresh") {
+            assert!(
+                line.contains("refreshError=AAC's history store can't be written"),
+                "refreshError missing from {line}"
+            );
+            assert_eq!(
+                serialized["routes"]["analytics30d"]["analyticsPolls"][0]["refreshError"],
+                json!("AAC's history store can't be written, so Analytics collection has stopped.")
+            );
+        }
     }
 
     let generous_cfg = tmp.path().join("generous.json");

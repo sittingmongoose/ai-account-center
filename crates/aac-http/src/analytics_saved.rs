@@ -771,4 +771,196 @@ mod tests {
         assert_eq!(stale["refreshing"], true);
         gate.notify_one();
     }
+    #[tokio::test]
+    async fn stopped_collection_swr_reply_is_rejected_by_memory_gate() {
+        let root = tempfile::tempdir().expect("fixture root");
+        let engine = engine(root.path());
+        let now: i64 = 1_795_046_400_000;
+        let hour: i64 = 3_600_000;
+        let day: i64 = 24 * hour;
+        let accounts = vec![serde_json::json!({
+            "id": "claude:synth-01",
+            "provider": "claude",
+            "providerLabel": "Claude",
+            "email": "synth-01@example.test",
+            "label": "synth-01",
+            "status": "ok",
+            "source": "cli",
+            "host": "ubuntu",
+            "platform": "mac",
+            "isActive": true,
+            "sampledAt": aac_store::usage::iso(now - hour),
+            "fetchedAt": aac_store::usage::iso(now - hour),
+            "windows": [{
+                "key": "five_hour",
+                "label": "5-hour limit",
+                "kind": "rate_limit",
+                "usedPercent": 24.5,
+                "windowMinutes": 300,
+                "resetAt": aac_store::usage::iso(now + 4 * hour),
+            }],
+        })];
+        aac_store::sampler::record_sample(&engine, &accounts, now - hour)
+            .expect("record quota sample");
+        let ingested = aac_store::ops::call(
+            &engine,
+            "activityIngest",
+            &serde_json::json!({"reports": [{
+                "schema": "aac.usage-report.v1",
+                "computer": "ubuntu",
+                "tool": "claude",
+                "readAt": aac_store::usage::iso(now),
+                "state": "ok",
+                "complete": true,
+                "coverFrom": aac_store::usage::iso(now - 30 * day),
+                "cells": [{
+                    "hour": aac_store::usage::iso(now - day),
+                    "sessionKey": serde_json::Value::Null,
+                    "route": "",
+                    "modelRaw": "claude-sonnet-4-5",
+                    "inputTokens": 120_000,
+                    "outputTokens": 4_000,
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 0,
+                    "costUsd": 0.42,
+                    "fallbackCostUsd": 0.42,
+                    "events": 2,
+                }],
+            }]})
+            .to_string(),
+        )
+        .expect("ingest activity cell");
+        assert_eq!(ingested["put"], 1, "{ingested}");
+
+        let dashboard = serde_json::json!({
+            "dashboards": [{"platform": "mac", "dashboard": {"accounts": accounts}}]
+        });
+        let live = Arc::new(crate::analytics_live::Live::default());
+        live.set_collection_stopped(true);
+
+        let query = "platform=mac&range=7d&provider=all&account=all&tz=UTC";
+        let url = url::Url::parse(&format!("http://127.0.0.1/api/accounts/analytics?{query}"))
+            .expect("analytics url");
+        let saved = Arc::new(Saved::default());
+
+        let cold_engine = Arc::clone(&engine);
+        let cold_root = root.path().to_path_buf();
+        let cold_dashboard = dashboard.clone();
+        let cold_live = Arc::clone(&live);
+        let (cold_status, cold_body) = saved
+            .answer(
+                Arc::clone(&engine),
+                "witness-filter".into(),
+                "v1".into(),
+                now,
+                false,
+                move || async move {
+                    crate::analytics_route::encode(
+                        crate::analytics_route::compose(
+                            cold_engine,
+                            &cold_root,
+                            Some(&cold_dashboard),
+                            &cold_live,
+                            Some(query),
+                            now,
+                        ),
+                        Some(query),
+                    )
+                },
+            )
+            .await
+            .expect("cold product answer");
+        assert_eq!(cold_status, 200);
+        let cold_payload: serde_json::Value =
+            serde_json::from_slice(&cold_body.serve(false).expect("cold bytes").0)
+                .expect("cold json");
+        assert_eq!(cold_payload["stale"], false);
+        assert_eq!(cold_payload["history"]["status"], "ok");
+        assert!(
+            cold_payload["history"]["sampleCount"]
+                .as_u64()
+                .is_some_and(|count| count >= 1),
+            "{cold_payload}"
+        );
+        assert_eq!(cold_payload["activity"]["status"], "ok");
+        assert!(
+            cold_payload["activity"]["byDay"]
+                .as_array()
+                .is_some_and(|days| !days.is_empty()),
+            "{cold_payload}"
+        );
+        let expected_err = cold_payload["refreshError"]
+            .as_str()
+            .expect("stopped collection sets refreshError");
+        assert!(!expected_err.trim().is_empty());
+        let cold_err = aac_xtask::perf::budget::verify_analytics_payload(&url, &cold_payload)
+            .expect_err("fresh reply with refreshError must be rejected")
+            .to_string();
+        assert!(
+            cold_err.contains(expected_err),
+            "expected {expected_err:?} in {cold_err:?}"
+        );
+
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let wait = Arc::clone(&gate);
+        let rebuild_engine = Arc::clone(&engine);
+        let rebuild_root = root.path().to_path_buf();
+        let rebuild_dashboard = dashboard;
+        let rebuild_live = live;
+        let (swr_status, swr_body) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            saved.answer(
+                engine,
+                "witness-filter".into(),
+                "v2".into(),
+                now + 60_000,
+                false,
+                move || async move {
+                    wait.notified().await;
+                    crate::analytics_route::encode(
+                        crate::analytics_route::compose(
+                            rebuild_engine,
+                            &rebuild_root,
+                            Some(&rebuild_dashboard),
+                            &rebuild_live,
+                            Some(query),
+                            now + 60_000,
+                        ),
+                        Some(query),
+                    )
+                },
+            ),
+        )
+        .await
+        .expect("swr reply must return while background rebuild waits")
+        .expect("swr product answer");
+        assert_eq!(swr_status, 200);
+        let swr_payload: serde_json::Value =
+            serde_json::from_slice(&swr_body.serve(false).expect("swr bytes").0).expect("swr json");
+        assert_eq!(swr_payload["stale"], true);
+        assert_eq!(swr_payload["refreshing"], true);
+        assert_eq!(swr_payload["history"]["status"], "ok");
+        assert!(
+            swr_payload["history"]["sampleCount"]
+                .as_u64()
+                .is_some_and(|count| count >= 1),
+            "{swr_payload}"
+        );
+        assert_eq!(swr_payload["activity"]["status"], "ok");
+        assert!(
+            swr_payload["activity"]["byDay"]
+                .as_array()
+                .is_some_and(|days| !days.is_empty()),
+            "{swr_payload}"
+        );
+        assert_eq!(swr_payload["refreshError"], expected_err);
+        let swr_err = aac_xtask::perf::budget::verify_analytics_payload(&url, &swr_payload)
+            .expect_err("swr reply with refreshError must be rejected")
+            .to_string();
+        assert!(
+            swr_err.contains(expected_err),
+            "expected {expected_err:?} in {swr_err:?}"
+        );
+        gate.notify_one();
+    }
 }

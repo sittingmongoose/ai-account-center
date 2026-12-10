@@ -156,6 +156,9 @@ pub struct AnalyticsReplyFailure {
     pub activity_status: Option<String>,
     /// Raw wire response body length in bytes.
     pub body_bytes: usize,
+    /// The reply's top-level `refreshError` value, when present and non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
 }
 
 /// Shape details recorded for one analytics poll attempt.
@@ -180,6 +183,9 @@ pub struct AnalyticsPollRecord {
     pub inventory_present: Option<bool>,
     /// The reply's `activity.status` value.
     pub activity_status: Option<String>,
+    /// The reply's top-level `refreshError` value, when present and non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
     /// Raw wire response body length in bytes.
     pub body_bytes: usize,
     /// Round-trip latency in milliseconds.
@@ -1409,7 +1415,7 @@ fn format_analytics_reply_failure(failure: &AnalyticsReplyFailure) -> String {
         None => "null".to_string(),
     };
     let str_text = |value: Option<&str>| value.unwrap_or("null").to_string();
-    format!(
+    let mut text = format!(
         "pollIndex={} serverElapsedSec={} status={} stale={} history.status={} inventoryPresent={} activity.status={} bodyBytes={}",
         failure.poll_index,
         aac_num::ecma::to_string(failure.server_elapsed_sec),
@@ -1419,7 +1425,11 @@ fn format_analytics_reply_failure(failure: &AnalyticsReplyFailure) -> String {
         bool_text(failure.inventory_present),
         str_text(failure.activity_status.as_deref()),
         failure.body_bytes,
-    )
+    );
+    if let Some(refresh_error) = failure.refresh_error.as_deref() {
+        text.push_str(&format!(" refreshError={refresh_error}"));
+    }
+    text
 }
 
 /// Verify every route polled successfully across the full window.
@@ -1867,6 +1877,7 @@ struct AnalyticsPayloadFacts {
     history_status: Option<String>,
     inventory_present: Option<bool>,
     activity_status: Option<String>,
+    refresh_error: Option<String>,
 }
 
 fn analytics_payload_facts(payload: &Json) -> AnalyticsPayloadFacts {
@@ -1885,6 +1896,14 @@ fn analytics_payload_facts(payload: &Json) -> AnalyticsPayloadFacts {
     } else {
         None
     };
+    let refresh_error = match payload.get("refreshError") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Some(other) => Some(other.to_string()),
+    };
     AnalyticsPayloadFacts {
         stale: payload.get("stale").and_then(Json::as_bool),
         refreshing: payload.get("refreshing").and_then(Json::as_bool),
@@ -1895,6 +1914,7 @@ fn analytics_payload_facts(payload: &Json) -> AnalyticsPayloadFacts {
             .and_then(|a| a.get("status"))
             .and_then(Json::as_str)
             .map(ToString::to_string),
+        refresh_error,
     }
 }
 
@@ -1906,10 +1926,14 @@ fn decode_analytics_reply(body: &[u8], encoding: &str) -> Result<Json, Box<dyn E
 /// Validate an analytics route JSON reply against the memory gate's contract.
 ///
 /// Accepts fresh replies and stale-while-revalidate copies (`stale: true`, `refreshing: true`)
-/// whose `history.status` is `"ok"` with inventory present; rejects no-inventory,
-/// history-unavailable, non-revalidating stale, activity-unavailable, and missing-data replies.
+/// whose `history.status` is `"ok"` with inventory present and no `refreshError`; rejects
+/// non-empty `refreshError`, no-inventory, history-unavailable, non-revalidating stale,
+/// activity-unavailable, and missing-data replies.
 pub fn verify_analytics_payload(url: &Url, payload: &Json) -> Result<(), Box<dyn Error>> {
     let facts = analytics_payload_facts(payload);
+    if let Some(refresh_error) = &facts.refresh_error {
+        return Err(format!("Analytics refresh failed: {refresh_error}").into());
+    }
     if facts.inventory_present == Some(false) {
         return Err("Analytics account inventory is unavailable.".into());
     }
@@ -2139,6 +2163,7 @@ fn run_poll_loop(
                 history_status: analytics_facts.history_status.clone(),
                 inventory_present: analytics_facts.inventory_present,
                 activity_status: analytics_facts.activity_status.clone(),
+                refresh_error: analytics_facts.refresh_error.clone(),
                 body_bytes: bytes,
                 ms,
                 error: error.clone(),
@@ -2156,6 +2181,7 @@ fn run_poll_loop(
                 inventory_present: analytics_facts.inventory_present,
                 activity_status: analytics_facts.activity_status,
                 body_bytes: bytes,
+                refresh_error: analytics_facts.refresh_error,
             })
         } else {
             None

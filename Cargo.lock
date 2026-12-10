@@ -132,6 +132,7 @@ dependencies = [
  "aac-transport",
  "aac-usage",
  "aac-views",
+ "aac-xtask",
  "axum",
  "axum-server",
  "base64 0.22.1",
