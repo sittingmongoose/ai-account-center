@@ -234,7 +234,7 @@ impl Producer {
         let logins_mode = disk.logins_mode.clone();
         let logins_step3 = logins_mode != codex_instances::Mode::Saved;
         let codex = self.codex_rows(disk.codex, &entries, now, logins_mode);
-        let credits_fut = self.api_credits.load_bounded(now, Duration::from_secs(2));
+        let credits_fut = self.api_credits.load_bounded(now, Duration::ZERO);
         let (additional, codex, claude, api_credits) =
             tokio::join!(additional, codex, claude, credits_fut);
         let mut samples = Vec::with_capacity(4);

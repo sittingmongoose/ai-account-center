@@ -225,7 +225,7 @@ impl Producer {
                 let (mut reading, credits) = tokio::join!(
                     self.collect_recheck_row(&resolved, now_ms),
                     self.api_credits
-                        .load_bounded(now_ms, std::time::Duration::from_millis(750))
+                        .load_bounded(now_ms, std::time::Duration::ZERO)
                 );
                 credits.attach_row(&mut reading);
                 Ok::<_, Decline>(Some(reading))

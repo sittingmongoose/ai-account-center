@@ -618,6 +618,73 @@ mod tests {
         })
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn zero_wait_returns_cached_credits_at_once_and_empty_without_cache() {
+        let dir = tempdir().ok();
+        let Some(dir) = dir else {
+            panic!("tempdir failed");
+        };
+        let credits_dir = dir.path().join("api-credits");
+        assert!(std::fs::create_dir_all(credits_dir.join("api-credits-ledger")).is_ok());
+        let config = json!({
+            "version": 1,
+            "accounts": [
+                {
+                    "keyName": "claude_party",
+                    "accountId": "claude:party",
+                    "provider": "claude",
+                    "email": "party@example.test",
+                    "monthlyLimitUsd": 200.0,
+                    "rolloverMonths": 0,
+                    "resetDayOfMonth": 1
+                }
+            ]
+        });
+        assert!(
+            std::fs::write(
+                credits_dir.join("api-credits-config.json"),
+                serde_json::to_vec(&config).unwrap_or_default()
+            )
+            .is_ok()
+        );
+        let now_ms = utc_ms("2026-12-09T12:00:00Z");
+        let cold_dir = tempdir().ok();
+        let Some(cold_dir) = cold_dir else {
+            panic!("tempdir failed");
+        };
+        let cold = Loader::new(cold_dir.path().to_path_buf());
+        let started = std::time::Instant::now();
+        let empty = cold.load_bounded(now_ms, Duration::ZERO).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "zero wait with no cache took {:?}",
+            started.elapsed()
+        );
+        assert!(empty.entries.is_empty());
+        let warm = Loader::new(dir.path().to_path_buf());
+        let loaded = warm.load_bounded(now_ms, Duration::from_secs(30)).await;
+        assert_eq!(loaded.entries.len(), 1);
+        {
+            let mut guard = warm
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.in_flight = true;
+        }
+        let started = std::time::Instant::now();
+        let cached = warm.load_bounded(now_ms, Duration::ZERO).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "zero wait with a read in flight took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(cached.entries.len(), 1);
+        assert_eq!(
+            cached.entries[0].account_id.as_deref(),
+            Some("claude:party")
+        );
+    }
+
     #[test]
     fn attaches_tracked_api_credits_for_claude_codex_antigravity_and_muse() {
         let dir = tempdir().ok();
