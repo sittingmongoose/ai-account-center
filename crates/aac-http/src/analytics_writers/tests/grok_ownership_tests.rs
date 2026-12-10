@@ -2599,6 +2599,42 @@ fn grok_gaps_sol_h3_opaque_retirement_exact_cut_with_clean_saved_peer_makes_prog
     read(home.path(), at + 3 * MINUTE, None, false).assert_exact(250);
 }
 
+#[test]
+fn grok_gaps_sol_h4_untouched_legacy_and_new_standalone_matches_ar40_order() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("untouched ar40 parity home");
+    grok_session(
+        home.path(),
+        "a-legacy",
+        vec![grok_turn("legacy-turn", at - HOUR, 100, 0, 0)],
+    );
+    read(home.path(), at, None, false).assert_exact(100);
+    assert_eq!(legacy_grok_prints(home.path()), 1);
+    grok_session(
+        home.path(),
+        "b-new",
+        vec![grok_turn("new-turn", at - HOUR, 20, 0, 0)],
+    );
+    let p1 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    assert_eq!(
+        p1.recorded(),
+        (120, 120),
+        "untouched home must publish new standalone first under max_files=1 like AR40: {p1:?}"
+    );
+    assert!(!p1.complete(), "{p1:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 1);
+    let p2 = with_scan_fixture(Some(1), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    assert_eq!(p2.recorded(), (120, 120), "{p2:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 2);
+    read(home.path(), at + 3 * MINUTE, None, false).assert_exact(120);
+}
+
 #[cfg(all(
     target_os = "linux",
     feature = "linux-jemalloc",

@@ -335,8 +335,15 @@ impl Entry {
             Location::Present { group, tail, deps } => {
                 let group = *group;
                 let deps = deps.take();
-                let (print, read) =
-                    group_print_with_deps(collector, pass, sessions, &groups[group], &self.key, deps, capture_raw_edges);
+                let (print, read) = group_print_with_deps(
+                    collector,
+                    pass,
+                    sessions,
+                    &groups[group],
+                    &self.key,
+                    deps,
+                    capture_raw_edges,
+                );
                 let next_tail = print.and_then(|mut print| {
                     let raw_tail = std::mem::take(&mut print.tail);
                     print.tail = effective_tail(&raw_tail, self.saved.as_ref().map_or("-", Saved::stamp));
@@ -439,14 +446,13 @@ fn roots(entries: &[Entry]) -> Vec<usize> {
 }
 
 fn legacy_prior_eligible(prior: &crate::prior::PriorPrint) -> bool {
-    prior.has_newest_usage_key()
-        && prior.read_through().is_none()
-        && !prior.unread_usage()
-        && !prior.grok_recheck()
+    prior.has_newest_usage_key() && prior.read_through().is_none() && !prior.unread_usage() && !prior.grok_recheck()
 }
 
 fn legacy_prior_hours(prior: &crate::prior::PriorPrint) -> Option<&CompactHash> {
-    legacy_prior_eligible(prior).then(|| prior.grok_legacy_hours()).flatten()
+    legacy_prior_eligible(prior)
+        .then(|| prior.grok_legacy_hours())
+        .flatten()
 }
 
 fn legacy_mtime_matches(prior: &crate::prior::PriorPrint, revision: FileRevision) -> bool {
@@ -678,7 +684,17 @@ fn join(parent: &mut [usize], ranks: &mut [u8], left: usize, right: usize) {
     }
 }
 
-fn read_tier(
+fn ar40_read_tier(had_prior: bool, settled: bool) -> u8 {
+    if !had_prior {
+        0
+    } else if !settled {
+        1
+    } else {
+        2
+    }
+}
+
+fn gap_read_tier(
     group: &Group,
     had_prior: bool,
     complete_saved: bool,
@@ -803,9 +819,8 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
             );
             print.write_time_proof = clock;
             let first = &sessions[group.members[0]];
-            let dirty = collector.note_grok_file(&first.usage, key.clone(), print).is_some()
-                || saved.is_none()
-                || prior_unread;
+            let dirty =
+                collector.note_grok_file(&first.usage, key.clone(), print).is_some() || saved.is_none() || prior_unread;
             let tail = collector.is_pending(KIND, &key).then_some(raw_tail);
             let read_failed = tail.is_none();
             if read_failed {
@@ -1339,27 +1354,48 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         }
         return "ok";
     }
+    let has_opaque_retired = entries[groups.len()..]
+        .iter()
+        .any(|entry| matches!(entry.place, Location::Retired { legacy_peer: None }) && entry.saved.is_none());
+    let gap_folders: HashSet<&Path> = entries
+        .iter()
+        .filter_map(|entry| {
+            let Location::Present { group, .. } = entry.place else {
+                return None;
+            };
+            let family = &groups[group];
+            let gap_group = family.orphan && (entry.dirty || !entry.has_complete_saved())
+                || entry.had_prior && !entry.has_complete_saved() && family.members.len() > 1;
+            gap_group.then_some(family.folder.as_path())
+        })
+        .collect();
     let limit = pass.file_limit();
     let mut deferred_unchanged_saved = Vec::new();
     let mut dirty_order: Vec<(u8, usize, usize)> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        let Location::Present { group, .. } = entry.place else {
+        let Location::Present { group, ref tail, .. } = entry.place else {
             continue;
         };
         if !entry.dirty || entry.blocked || entry.read.is_some() {
             continue;
         }
-        if entry.unchanged_saved {
+        let family = &groups[group];
+        let gap_mode = has_opaque_retired || gap_folders.contains(family.folder.as_path());
+        if gap_mode && entry.unchanged_saved {
             deferred_unchanged_saved.push((group, index));
             continue;
         }
-        let tier = read_tier(
-            &groups[group],
-            entry.had_prior,
-            entry.has_complete_saved(),
-            entry.likely_unchanged_legacy,
-            limit,
-        );
+        let tier = if gap_mode {
+            gap_read_tier(
+                family,
+                entry.had_prior,
+                entry.has_complete_saved(),
+                entry.likely_unchanged_legacy,
+                limit,
+            )
+        } else {
+            ar40_read_tier(entry.had_prior, tail.is_some())
+        };
         dirty_order.push((tier, group, index));
     }
     dirty_order.sort_unstable_by_key(|&(tier, group, _)| (tier, group));

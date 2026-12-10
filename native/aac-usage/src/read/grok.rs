@@ -2331,6 +2331,54 @@ mod tests {
     }
 
     #[test]
+    fn grok_gaps_sol_h4_untouched_home_matches_ar40_rows_fingerprints_and_open_counts() {
+        let at = now() - 3_600_000;
+        let home = tempfile::tempdir().unwrap();
+        let legacy_path = session(home.path(), "a-legacy", &[("t-leg", at, 100)]);
+        let mut print = util::fingerprint(&legacy_path).unwrap();
+        print.usage_clock = true;
+        print.newest_usage_ms = Some(at);
+        let mut legacy = Map::new();
+        legacy.insert(fixture_key(&legacy_path), print.to_json());
+        let new_path = session(home.path(), "b-new", &[("t-new", at, 20)]);
+        let new_key = fixture_key(&new_path);
+        let legacy_key = fixture_key(&legacy_path);
+        let mut prior = Map::from_iter([(KIND.to_owned(), Value::Object(legacy))]);
+        let scan = |prior: Map<String, Value>, max_files: usize| {
+            let mut collector = Collector::new(0, 60.0, prior);
+            let mut pass = Pass::new(max_files, MAX_PASS_BYTES);
+            pass.observed += util::WRITE_TIME_MARGIN * 2;
+            ownership::read_all(&mut collector, &mut pass, home.path(), &env(home.path()));
+            (collector, pass)
+        };
+        let (p1, pass1) = scan(prior.clone(), 1);
+        assert_eq!(input(&p1), 20);
+        assert_eq!(pass1.files, 1);
+        assert!(!pass1.whole);
+        assert!(p1.fresh[KIND].contains_key(&new_key));
+        assert!(!p1.fresh[KIND].contains_key(&legacy_key));
+        for (key, print) in p1.fresh.get(KIND).into_iter().flatten() {
+            let mut value = print.to_json();
+            value["newestUsageMs"] = Value::from(at);
+            prior[KIND].as_object_mut().unwrap().insert(key.clone(), value);
+        }
+        let (p2, pass2) = scan(prior.clone(), 1);
+        assert_eq!(input(&p2), 100);
+        assert_eq!(pass2.files, 1);
+        assert!(pass2.whole);
+        assert!(p2.fresh[KIND].contains_key(&legacy_key));
+        for (key, print) in p2.fresh.get(KIND).into_iter().flatten() {
+            let mut value = print.to_json();
+            value["newestUsageMs"] = Value::from(at);
+            prior[KIND].as_object_mut().unwrap().insert(key.clone(), value);
+        }
+        let (p3, pass3) = scan(prior, 1);
+        assert_eq!(input(&p3), 0);
+        assert_eq!(pass3.files, 0);
+        assert!(pass3.whole);
+    }
+
+    #[test]
     fn grok_gaps_sol_h3_settled_exact_cut_does_not_discard_preserved_legacy() {
         let at = now() - 3_600_000;
         let home = tempfile::tempdir().unwrap();
