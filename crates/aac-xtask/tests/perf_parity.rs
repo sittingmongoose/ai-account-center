@@ -2,12 +2,13 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use aac_xtask::perf::budget::{
-    PollRoute, RouteRecord, RunOptions, Stage, Upstream, apply_realistic_env, assert_no_symlinks,
-    assert_resolved_inside, build_isolated_env, check_built_artifacts, default_poll_plan,
-    evaluate_route_failures, evaluate_sample_failures, evaluate_thresholds, exit_status_info,
-    format_human_summary, load_threshold_config, prepare_realistic_models_dev, run_memory_budget,
-    stage_thresholds, summarize_routes, summarize_samples, validate_run_options,
-    validate_threshold_config,
+    AnalyticsPollRecord, AnalyticsReplyFailure, PollRoute, RouteRecord, RunOptions, Stage,
+    Upstream, apply_realistic_env, assert_no_symlinks, assert_resolved_inside, build_isolated_env,
+    check_built_artifacts, default_poll_plan, evaluate_route_failures, evaluate_sample_failures,
+    evaluate_thresholds, exit_status_info, format_human_summary, load_threshold_config,
+    parse_analytics_route, prepare_realistic_models_dev, run_memory_budget, stage_thresholds,
+    summarize_routes, summarize_samples, validate_run_options, validate_threshold_config,
+    verify_analytics_payload,
 };
 use aac_xtask::perf::fixture::{
     FixtureOptions, Rng, build_legacy_source_accounts, build_synthetic_accounts,
@@ -169,15 +170,51 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if path.startswith('/api/accounts/analytics?'):
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+        if path.startswith('/api/accounts/dashboard'):
+            body = json.dumps({{'schemaVersion': 1, 'accounts': [{{'id': 'claude:synth-01', 'provider': 'claude'}}], 'hit': count}}).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        parsed = urllib.parse.urlparse(path)
+        if parsed.path in ('/api/accounts/analytics', '/api/accounts/analytics/'):
+            qs = urllib.parse.parse_qs(parsed.query)
             preset = qs.get('range', [''])[0]
+            if qs.get('account', [''])[0] == 'aac-gate-inventory-check':
+                payload = {{
+                    'stale': False,
+                    'refreshing': False,
+                    'range': {{'preset': preset}},
+                    'history': {{
+                        'status': 'ok',
+                        'sampleCount': 0,
+                        'message': 'No measured quota history is available for this selection yet.',
+                    }},
+                    'activity': {{'status': 'ok', 'byDay': []}},
+                }}
+                body = gzip.compress(json.dumps(payload).encode('utf-8'))
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            history_message = 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.' if analytics_mode == 'unavailable' else 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.'
+            stale_val = analytics_mode in ('unavailable', 'swr-ok', 'stale-not-refreshing', 'history-unavailable', 'refresh-error-swr')
+            refreshing_val = analytics_mode in ('swr-ok', 'history-unavailable', 'refresh-error-swr')
+            history_status = 'ok' if analytics_mode in ('ok', 'swr-ok', 'stale-not-refreshing', 'refresh-error-swr', 'refresh-error-fresh') else ('unavailable' if analytics_mode in ('unavailable', 'history-unavailable') else analytics_mode)
             payload = {{
-                'stale': analytics_mode == 'unavailable',
+                'stale': stale_val,
+                'refreshing': refreshing_val,
                 'range': {{'preset': preset}},
-                'history': {{'status': analytics_mode, 'sampleCount': 19 if analytics_mode == 'ok' else 0}},
+                'history': {{'status': history_status, 'sampleCount': 19 if history_status == 'ok' else 0, 'message': history_message}},
                 'activity': {{'status': 'ok', 'byDay': [{{'date': '2026-11-25'}}]}},
             }}
+            if analytics_mode in ('refresh-error-swr', 'refresh-error-fresh'):
+                payload['refreshError'] = "AAC's history store can't be written, so Analytics collection has stopped."
             body = gzip.compress(json.dumps(payload).encode('utf-8'))
             self.send_response(503 if analytics_mode == 'http-error' else 200)
             self.send_header('Content-Type', 'application/json')
@@ -898,6 +935,8 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                 encoding: String::new(),
                 ms: 5,
                 error: None,
+                analytics_failure: None,
+                analytics_poll: None,
             });
             idx += 1;
             t += route.period_sec;
@@ -920,6 +959,8 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                 encoding: String::new(),
                 ms: 5,
                 error: None,
+                analytics_failure: None,
+                analytics_poll: None,
             });
             t += route.period_sec;
         }
@@ -943,6 +984,8 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
                     encoding: String::new(),
                     ms: 5,
                     error: None,
+                    analytics_failure: None,
+                    analytics_poll: None,
                 });
                 t += route.period_sec;
             }
@@ -955,6 +998,422 @@ fn validates_run_options_cli_zero_duration_and_route_failures_including_last_pol
             evaluate_route_failures(&summarize_routes(&recs, &plan), duration, &plan, true);
         assert_eq!(failures.len(), 1);
         assert!(failures[0].contains(&format!("{}: only ", missing.name)));
+    }
+}
+
+#[test]
+fn analytics_failure_shape_is_summarized_serialized_and_printed() {
+    let plan = vec![PollRoute {
+        name: "analytics7d".into(),
+        path: "/api/accounts/analytics?platform=mac&range=7d&provider=all&account=all".into(),
+        period_sec: 60.0,
+        offset_sec: 0.0,
+    }];
+    let shape = AnalyticsReplyFailure {
+        poll_index: 2,
+        server_elapsed_sec: 512.25,
+        status: 200,
+        stale: Some(true),
+        history_status: Some("unavailable".into()),
+        inventory_present: Some(false),
+        activity_status: Some("ok".into()),
+        body_bytes: 123_456,
+        refresh_error: None,
+    };
+    let stopped_error =
+        "AAC's history store can't be written, so Analytics collection has stopped.";
+    let refresh_err_shape = AnalyticsReplyFailure {
+        poll_index: 3,
+        server_elapsed_sec: 572.25,
+        status: 200,
+        stale: Some(true),
+        history_status: Some("ok".into()),
+        inventory_present: Some(true),
+        activity_status: Some("ok".into()),
+        body_bytes: 98_765,
+        refresh_error: Some(stopped_error.into()),
+    };
+    let poll = AnalyticsPollRecord {
+        poll_index: 2,
+        server_elapsed_sec: 512.25,
+        status: 200,
+        ok: false,
+        stale: Some(true),
+        refreshing: Some(false),
+        history_status: Some("unavailable".into()),
+        inventory_present: Some(false),
+        activity_status: Some("ok".into()),
+        refresh_error: None,
+        body_bytes: 123_456,
+        ms: 42,
+        error: Some("Analytics account inventory is unavailable.".into()),
+    };
+    let refresh_err_poll = AnalyticsPollRecord {
+        poll_index: 3,
+        server_elapsed_sec: 572.25,
+        status: 200,
+        ok: false,
+        stale: Some(true),
+        refreshing: Some(true),
+        history_status: Some("ok".into()),
+        inventory_present: Some(true),
+        activity_status: Some("ok".into()),
+        refresh_error: Some(stopped_error.into()),
+        body_bytes: 98_765,
+        ms: 19,
+        error: Some(format!("Analytics refresh failed: {stopped_error}")),
+    };
+    let records = vec![
+        RouteRecord {
+            t_sec: 120.0,
+            route: "analytics7d".into(),
+            status: 200,
+            bytes: 123_456,
+            encoding: "gzip".into(),
+            ms: 42,
+            error: Some("Analytics account inventory is unavailable.".into()),
+            analytics_failure: Some(shape.clone()),
+            analytics_poll: Some(poll.clone()),
+        },
+        RouteRecord {
+            t_sec: 180.0,
+            route: "analytics7d".into(),
+            status: 200,
+            bytes: 98_765,
+            encoding: "gzip".into(),
+            ms: 19,
+            error: Some(format!("Analytics refresh failed: {stopped_error}")),
+            analytics_failure: Some(refresh_err_shape.clone()),
+            analytics_poll: Some(refresh_err_poll.clone()),
+        },
+    ];
+    let routes = summarize_routes(&records, &plan);
+    let row = routes.get("analytics7d").expect("route row");
+    assert_eq!(row.analytics_failures, vec![shape, refresh_err_shape]);
+    assert_eq!(row.analytics_polls, vec![poll, refresh_err_poll]);
+    let failures = evaluate_route_failures(&routes, 1.0, &plan, true);
+    assert_eq!(failures.len(), 1);
+    let line = &failures[0];
+    for needle in [
+        "pollIndex=2",
+        "serverElapsedSec=512.25",
+        "status=200",
+        "stale=true",
+        "history.status=unavailable",
+        "inventoryPresent=false",
+        "activity.status=ok",
+        "bodyBytes=123456",
+        "refreshError=AAC's history store can't be written, so Analytics collection has stopped.",
+    ] {
+        assert!(line.contains(needle), "{needle} missing from {line}");
+    }
+
+    let serialized = serde_json::to_value(row).expect("serialize route row");
+    assert_eq!(serialized["analyticsFailures"][0]["pollIndex"], json!(2));
+    assert_eq!(
+        serialized["analyticsFailures"][0]["serverElapsedSec"],
+        json!(512.25)
+    );
+    assert_eq!(serialized["analyticsFailures"][0]["status"], json!(200));
+    assert_eq!(serialized["analyticsFailures"][0]["stale"], json!(true));
+    assert_eq!(
+        serialized["analyticsFailures"][0]["historyStatus"],
+        json!("unavailable")
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][0]["inventoryPresent"],
+        json!(false)
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][0]["activityStatus"],
+        json!("ok")
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][0]["bodyBytes"],
+        json!(123_456)
+    );
+    assert_eq!(serialized["analyticsPolls"][0]["pollIndex"], json!(2));
+    assert_eq!(
+        serialized["analyticsPolls"][0]["serverElapsedSec"],
+        json!(512.25)
+    );
+    assert_eq!(serialized["analyticsPolls"][0]["ok"], json!(false));
+    assert_eq!(serialized["analyticsPolls"][0]["stale"], json!(true));
+    assert_eq!(serialized["analyticsPolls"][0]["refreshing"], json!(false));
+    assert_eq!(
+        serialized["analyticsPolls"][0]["historyStatus"],
+        json!("unavailable")
+    );
+    assert_eq!(
+        serialized["analyticsPolls"][0]["activityStatus"],
+        json!("ok")
+    );
+    assert_eq!(
+        serialized["analyticsFailures"][1]["refreshError"],
+        json!(stopped_error)
+    );
+    assert_eq!(
+        serialized["analyticsPolls"][1]["refreshError"],
+        json!(stopped_error)
+    );
+}
+
+#[test]
+fn verify_analytics_payload_accepts_fresh_and_swr_and_rejects_invalid_shapes() {
+    let url = url::Url::parse(
+        "http://127.0.0.1/api/accounts/analytics?platform=mac&range=7d&provider=all&account=all",
+    )
+    .expect("analytics url");
+    let ok_msg = "Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.";
+    let no_inv_msg = "Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.";
+
+    let accept_cases = [
+        (
+            "fresh-ok",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "fresh-cached-activity",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "cached", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-ok",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "refreshing": true, "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-cached-activity",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "cached", "refreshing": true, "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "fresh-null-refresh-error",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "refreshError": null,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-empty-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": "",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+        (
+            "swr-whitespace-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": "   ",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+        ),
+    ];
+    for (name, payload) in accept_cases {
+        assert!(
+            verify_analytics_payload(&url, &payload).is_ok(),
+            "{name} should be accepted"
+        );
+    }
+
+    let reject_cases = [
+        (
+            "no-inventory-unavailable",
+            json!({
+                "stale": true,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "unavailable", "sampleCount": 19, "message": no_inv_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "inventory is unavailable",
+        ),
+        (
+            "no-inventory-message-with-ok-status",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": no_inv_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "inventory is unavailable",
+        ),
+        (
+            "history-unavailable-fresh",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "unavailable", "sampleCount": 0, "message": "Quota history could not be saved or read."},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "quota history is unavailable",
+        ),
+        (
+            "history-unavailable-swr",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "unavailable", "sampleCount": 19, "message": "Quota history could not be saved or read."},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "quota history is unavailable",
+        ),
+        (
+            "stale-not-refreshing",
+            json!({
+                "stale": true,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "stale without revalidation",
+        ),
+        (
+            "stale-missing-refreshing",
+            json!({
+                "stale": true,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "stale without revalidation",
+        ),
+        (
+            "activity-unavailable",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "unavailable", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "activity is unavailable",
+        ),
+        (
+            "range-mismatch",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "30d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "missing quota or activity data",
+        ),
+        (
+            "zero-samples",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 0, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "missing quota or activity data",
+        ),
+        (
+            "empty-by-day",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": []}
+            }),
+            "missing quota or activity data",
+        ),
+        (
+            "missing-stale-flag",
+            json!({
+                "refreshing": false,
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "missing boolean stale flag",
+        ),
+        (
+            "swr-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": "AAC's history store can't be written, so Analytics collection has stopped.",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "Analytics refresh failed: AAC's history store can't be written",
+        ),
+        (
+            "fresh-refresh-error",
+            json!({
+                "stale": false,
+                "refreshing": false,
+                "refreshError": "AAC's history store can't be written, so Analytics collection has stopped.",
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "Analytics refresh failed: AAC's history store can't be written",
+        ),
+        (
+            "non-string-refresh-error",
+            json!({
+                "stale": true,
+                "refreshing": true,
+                "refreshError": {"code": "disk_full"},
+                "range": {"preset": "7d"},
+                "history": {"status": "ok", "sampleCount": 19, "message": ok_msg},
+                "activity": {"status": "ok", "byDay": [{"date": "2026-11-25"}]}
+            }),
+            "Analytics refresh failed:",
+        ),
+    ];
+    for (name, payload, needle) in reject_cases {
+        let err = verify_analytics_payload(&url, &payload)
+            .expect_err(&format!("{name} should be rejected"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "{name}: expected {needle:?} in {err:?}"
+        );
     }
 }
 
@@ -1286,7 +1745,16 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         .into_iter()
         .find(|r| r.name == "analytics30d")
         .expect("a30");
-    for (mode, expected_ok) in [("ok", true), ("http-error", false), ("unavailable", false)] {
+    for (mode, expected_ok) in [
+        ("ok", true),
+        ("swr-ok", true),
+        ("http-error", false),
+        ("unavailable", false),
+        ("history-unavailable", false),
+        ("stale-not-refreshing", false),
+        ("refresh-error-swr", false),
+        ("refresh-error-fresh", false),
+    ] {
         let s = write_fake_dashboard_py(tmp.path(), &format!("an_{mode}.py"), false, "", 0, mode);
         let mut opts = RunOptions::default_for(&repo_root());
         opts.duration_sec = 0.3;
@@ -1309,6 +1777,115 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         assert_eq!(row.calls, 1);
         assert_eq!(row.ok, usize::from(expected_ok));
         assert_eq!(row.failed, usize::from(!expected_ok));
+        assert_eq!(row.analytics_polls.len(), 1, "mode={mode}");
+        let poll = &row.analytics_polls[0];
+        assert_eq!(poll.poll_index, 0);
+        assert!(poll.server_elapsed_sec >= 0.0);
+        assert_eq!(poll.ok, expected_ok, "mode={mode}");
+        assert_eq!(poll.status, if mode == "http-error" { 503 } else { 200 });
+        assert_eq!(poll.activity_status.as_deref(), Some("ok"));
+        let serialized = serde_json::to_value(&sum).expect("serialize summary");
+        assert_eq!(
+            serialized["routes"]["analytics30d"]["analyticsPolls"][0]["pollIndex"],
+            json!(0)
+        );
+        assert_eq!(
+            serialized["routes"]["analytics30d"]["analyticsPolls"][0]["ok"],
+            json!(expected_ok)
+        );
+        if expected_ok {
+            assert!(row.analytics_failures.is_empty());
+            assert_eq!(poll.stale, Some(mode == "swr-ok"));
+            assert_eq!(poll.refreshing, Some(mode == "swr-ok"));
+            assert_eq!(poll.history_status.as_deref(), Some("ok"));
+            continue;
+        }
+
+        let failure = row
+            .analytics_failures
+            .first()
+            .expect("analytics failure shape");
+        assert_eq!(failure.poll_index, 0);
+        assert!(failure.server_elapsed_sec >= 0.0);
+        assert_eq!(failure.status, if mode == "http-error" { 503 } else { 200 });
+        assert!(failure.body_bytes > 0);
+        assert_eq!(failure.activity_status.as_deref(), Some("ok"));
+        match mode {
+            "http-error" => {
+                assert_eq!(failure.stale, Some(false));
+                assert_eq!(failure.history_status.as_deref(), Some("http-error"));
+                assert_eq!(failure.inventory_present, None);
+            }
+            "unavailable" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("unavailable"));
+                assert_eq!(failure.inventory_present, Some(false));
+            }
+            "history-unavailable" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("unavailable"));
+                assert_eq!(failure.inventory_present, None);
+            }
+            "stale-not-refreshing" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("ok"));
+                assert_eq!(failure.inventory_present, Some(true));
+            }
+            "refresh-error-swr" => {
+                assert_eq!(failure.stale, Some(true));
+                assert_eq!(failure.history_status.as_deref(), Some("ok"));
+                assert_eq!(failure.inventory_present, Some(true));
+                assert_eq!(
+                    failure.refresh_error.as_deref(),
+                    Some(
+                        "AAC's history store can't be written, so Analytics collection has stopped."
+                    )
+                );
+                assert_eq!(poll.refreshing, Some(true));
+                assert_eq!(poll.refresh_error, failure.refresh_error);
+            }
+            "refresh-error-fresh" => {
+                assert_eq!(failure.stale, Some(false));
+                assert_eq!(failure.history_status.as_deref(), Some("ok"));
+                assert_eq!(failure.inventory_present, Some(true));
+                assert_eq!(
+                    failure.refresh_error.as_deref(),
+                    Some(
+                        "AAC's history store can't be written, so Analytics collection has stopped."
+                    )
+                );
+                assert_eq!(poll.refreshing, Some(false));
+                assert_eq!(poll.refresh_error, failure.refresh_error);
+            }
+            other => panic!("unexpected failed analytics mode {other}"),
+        }
+        let line = sum
+            .route_failures
+            .iter()
+            .find(|line| line.contains("analytics30d"))
+            .expect("analytics route failure line");
+        for needle in [
+            "pollIndex=0",
+            "serverElapsedSec=",
+            "inventoryPresent=",
+            "bodyBytes=",
+        ] {
+            assert!(line.contains(needle), "{needle} missing from {line}");
+        }
+        assert_eq!(
+            serialized["routes"]["analytics30d"]["analyticsFailures"][0]["pollIndex"],
+            json!(0)
+        );
+        if matches!(mode, "refresh-error-swr" | "refresh-error-fresh") {
+            assert!(
+                line.contains("refreshError=AAC's history store can't be written"),
+                "refreshError missing from {line}"
+            );
+            assert_eq!(
+                serialized["routes"]["analytics30d"]["analyticsPolls"][0]["refreshError"],
+                json!("AAC's history store can't be written, so Analytics collection has stopped.")
+            );
+        }
     }
 
     let generous_cfg = tmp.path().join("generous.json");
@@ -1865,4 +2442,495 @@ fn a_short_lived_helper_between_two_second_samples_is_counted() {
         "the helper's own VmHWM stays a separate reading: {}",
         serialized["memory"]["largestHelperHwmMiB"]
     );
+}
+
+#[cfg(target_os = "linux")]
+fn write_inventory_gated_dashboard_py(
+    dir: &Path,
+    filename: &str,
+    trace_path: &Path,
+    unavailable_analytics_probes: usize,
+    post_barrier_no_inventory: bool,
+) -> PathBuf {
+    let script_path = dir.join(filename);
+    let trace_str = trace_path.to_string_lossy().into_owned();
+    let source = format!(
+        r#"import gzip
+import http.server
+import json
+import os
+import signal
+import sys
+import urllib.parse
+
+args = sys.argv[1:]
+port = int(args[args.index('--port') + 1]) if '--port' in args else 0
+trace_path = {trace_str:?}
+threshold = {unavailable_analytics_probes}
+post_barrier_no_inventory = {post_barrier_no_inventory}
+state = {{'probe_calls': 0, 'analytics_published': False}}
+
+def record(event):
+    with open(trace_path, 'a', encoding='utf-8') as fh:
+        fh.write(event + '\n')
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, fmt, *a):
+        pass
+    def do_GET(self):
+        path = self.path
+        if path == '/api/health':
+            body = b'{{"ok":true}}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == '/api/auth/setup':
+            body = b'{{"configured":false}}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.startswith('/api/accounts/dashboard'):
+            record('dashboard:200')
+            body = json.dumps({{'schemaVersion': 1, 'accounts': [{{'id': 'claude:synth-01', 'provider': 'claude'}}]}}).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        parsed = urllib.parse.urlparse(path)
+        if parsed.path in ('/api/accounts/analytics', '/api/accounts/analytics/'):
+            qs = urllib.parse.parse_qs(parsed.query)
+            preset = qs.get('range', [''])[0]
+            account = qs.get('account', [''])[0]
+            refresh = qs.get('refresh', [''])[0]
+            no_inv_msg = 'Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.'
+            if account == 'aac-gate-inventory-check':
+                state['probe_calls'] += 1
+                if threshold == 0 or state['probe_calls'] <= threshold:
+                    record(f'probe:unavailable:refresh={{refresh}}')
+                    payload = {{
+                        'stale': True,
+                        'refreshing': False,
+                        'range': {{'preset': preset}},
+                        'history': {{
+                            'status': 'unavailable',
+                            'sampleCount': 0,
+                            'message': no_inv_msg,
+                        }},
+                        'activity': {{'status': 'ok', 'byDay': []}},
+                    }}
+                else:
+                    state['analytics_published'] = True
+                    record(f'probe:ready:refresh={{refresh}}')
+                    payload = {{
+                        'stale': False,
+                        'refreshing': False,
+                        'range': {{'preset': preset}},
+                        'history': {{
+                            'status': 'ok',
+                            'sampleCount': 0,
+                            'message': 'No measured quota history is available for this selection yet.',
+                        }},
+                        'activity': {{'status': 'ok', 'byDay': []}},
+                    }}
+                body = gzip.compress(json.dumps(payload).encode('utf-8'))
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            published = state['analytics_published']
+            if not published:
+                record('scheduled:early')
+                ok_reply = False
+            elif post_barrier_no_inventory:
+                record('scheduled:post-barrier-unavailable')
+                ok_reply = False
+            else:
+                record('scheduled:ok')
+                ok_reply = True
+            payload = {{
+                'stale': not ok_reply,
+                'refreshing': False,
+                'range': {{'preset': preset}},
+                'history': {{
+                    'status': 'ok' if ok_reply else 'unavailable',
+                    'sampleCount': 19 if ok_reply else 0,
+                    'message': 'Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged.' if ok_reply else no_inv_msg,
+                }},
+                'activity': {{'status': 'ok', 'byDay': [{{'date': '2026-11-25'}}]}},
+            }}
+            body = gzip.compress(json.dumps(payload).encode('utf-8'))
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = b'{{"ok":true}}'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        length = int(self.headers.get('Content-Length', '0'))
+        if length > 0:
+            self.rfile.read(length)
+        if self.path == '/api/auth/setup':
+            body = b'{{"ok":true}}'
+            self.send_response(201)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Set-Cookie', 'aac_session=fake-token; HttpOnly; Path=/')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
+def handle_term(_sig, _frame):
+    os._exit(0)
+signal.signal(signal.SIGTERM, handle_term)
+server.serve_forever()
+"#,
+        trace_str = trace_str,
+        unavailable_analytics_probes = unavailable_analytics_probes,
+        post_barrier_no_inventory = if post_barrier_no_inventory {
+            "True"
+        } else {
+            "False"
+        },
+    );
+    fs::write(&script_path, source).expect("write inventory-gated dashboard");
+    script_path
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn analytics_polls_wait_for_first_inventory_publish_and_fail_on_timeout() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let analytics_route = default_poll_plan()
+        .into_iter()
+        .find(|r| r.name == "analytics7d")
+        .expect("a7d");
+
+    let trace_ok = tmp.path().join("trace-ok.log");
+    let delayed_script =
+        write_inventory_gated_dashboard_py(tmp.path(), "delayed.py", &trace_ok, 3, false);
+    let mut opts = RunOptions::default_for(&repo_root());
+    opts.duration_sec = 0.3;
+    opts.steady_after_sec = 0.0;
+    opts.sample_interval_sec = 0.2;
+    opts.check = false;
+    opts.inventory_wait_timeout_ms = 5_000;
+    opts.poll_plan = Some(vec![PollRoute {
+        offset_sec: 0.0,
+        ..analytics_route.clone()
+    }]);
+    opts.launcher_path = Some(PathBuf::from("python3"));
+    opts.launcher_args = Some(vec![
+        delayed_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let sum = run_memory_budget(&repo_root(), &opts).expect("delayed publish succeeds");
+    assert!(sum.ok, "route failures: {:?}", sum.route_failures);
+    let row = sum.routes.get("analytics7d").expect("analytics7d row");
+    assert_eq!(row.calls, 1);
+    assert_eq!(row.ok, 1);
+    assert_eq!(row.analytics_polls.len(), 1);
+    assert!(row.analytics_polls[0].ok);
+    let events: Vec<String> = fs::read_to_string(&trace_ok)
+        .expect("read ok trace")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        !events.iter().any(|e| e.starts_with("dashboard:")),
+        "readiness wait must observe Analytics owner directly without polling /api/accounts/dashboard: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e.contains("refresh=true")),
+        "readiness wait must be passive (never refresh=true): {events:?}"
+    );
+    let unavailable_probes = events
+        .iter()
+        .filter(|e| e.as_str() == "probe:unavailable:refresh=false")
+        .count();
+    assert_eq!(
+        unavailable_probes, 3,
+        "expected 3 unavailable Analytics probes before publish: {events:?}"
+    );
+    let first_ready = events
+        .iter()
+        .position(|e| e == "probe:ready:refresh=false")
+        .expect("Analytics probe ready recorded");
+    let first_scheduled = events
+        .iter()
+        .position(|e| e.starts_with("scheduled:"))
+        .expect("scheduled analytics poll recorded");
+    assert!(
+        first_scheduled > first_ready,
+        "scheduled analytics must start only after Analytics owner publishes inventory: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e == "scheduled:early"),
+        "no early scheduled analytics poll allowed: {events:?}"
+    );
+
+    let trace_post_barrier = tmp.path().join("trace-post-barrier.log");
+    let post_barrier_script = write_inventory_gated_dashboard_py(
+        tmp.path(),
+        "post_barrier.py",
+        &trace_post_barrier,
+        1,
+        true,
+    );
+    let mut post_opts = RunOptions::default_for(&repo_root());
+    post_opts.duration_sec = 0.3;
+    post_opts.steady_after_sec = 0.0;
+    post_opts.sample_interval_sec = 0.2;
+    post_opts.check = false;
+    post_opts.inventory_wait_timeout_ms = 5_000;
+    post_opts.poll_plan = Some(vec![PollRoute {
+        offset_sec: 0.0,
+        ..analytics_route.clone()
+    }]);
+    post_opts.launcher_path = Some(PathBuf::from("python3"));
+    post_opts.launcher_args = Some(vec![
+        post_barrier_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let post_sum =
+        run_memory_budget(&repo_root(), &post_opts).expect("post-barrier run returns summary");
+    assert!(!post_sum.ok, "post-barrier no-inventory poll must fail run");
+    let post_row = post_sum.routes.get("analytics7d").expect("analytics7d row");
+    assert_eq!(post_row.calls, 1);
+    assert_eq!(post_row.ok, 0);
+    assert_eq!(post_row.failed, 1);
+    assert_eq!(post_row.analytics_polls.len(), 1);
+    assert!(!post_row.analytics_polls[0].ok);
+    assert_eq!(post_row.analytics_polls[0].inventory_present, Some(false));
+    assert_eq!(post_row.analytics_failures.len(), 1);
+    assert_eq!(
+        post_row.analytics_failures[0].inventory_present,
+        Some(false)
+    );
+    let post_events: Vec<String> = fs::read_to_string(&trace_post_barrier)
+        .expect("read post-barrier trace")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        post_events
+            .iter()
+            .filter(|e| e.as_str() == "scheduled:post-barrier-unavailable")
+            .count(),
+        1,
+        "post-barrier no-inventory reply must not be retried or suppressed: {post_events:?}"
+    );
+
+    let trace_timeout = tmp.path().join("trace-timeout.log");
+    let never_script =
+        write_inventory_gated_dashboard_py(tmp.path(), "never.py", &trace_timeout, 0, false);
+    let mut timeout_opts = RunOptions::default_for(&repo_root());
+    timeout_opts.duration_sec = 0.3;
+    timeout_opts.steady_after_sec = 0.0;
+    timeout_opts.sample_interval_sec = 0.2;
+    timeout_opts.check = false;
+    timeout_opts.inventory_wait_timeout_ms = 350;
+    timeout_opts.poll_plan = Some(vec![PollRoute {
+        offset_sec: 0.0,
+        ..analytics_route
+    }]);
+    timeout_opts.launcher_path = Some(PathBuf::from("python3"));
+    timeout_opts.launcher_args = Some(vec![
+        never_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let err = run_memory_budget(&repo_root(), &timeout_opts)
+        .expect_err("never-published analytics inventory must time out even when dashboard is 200")
+        .to_string();
+    assert!(
+        err.contains("Analytics owner")
+            && err.contains("account inventory")
+            && err.contains("350 ms"),
+        "unexpected timeout error: {err}"
+    );
+    let timeout_events = fs::read_to_string(&trace_timeout).unwrap_or_default();
+    assert!(
+        timeout_events.contains("probe:unavailable:refresh=false"),
+        "expected passive Analytics readiness probes before timeout: {timeout_events}"
+    );
+    assert!(
+        !timeout_events.contains("dashboard:"),
+        "timeout path must not poll /api/accounts/dashboard: {timeout_events}"
+    );
+    assert!(
+        !timeout_events.contains("scheduled:"),
+        "no scheduled analytics poll may fire when inventory never published: {timeout_events}"
+    );
+}
+
+#[test]
+fn analytics_route_matcher_admits_canonical_and_trailing_slash_only() {
+    for admitted in [
+        "/api/accounts/analytics",
+        "/api/accounts/analytics/",
+        "/api/accounts/analytics?platform=mac&range=7d&provider=all&account=all",
+        "/api/accounts/analytics/?platform=windows&range=30d&provider=all&account=all",
+    ] {
+        assert!(
+            parse_analytics_route(admitted).is_some(),
+            "expected {admitted} to match analytics route"
+        );
+    }
+    for rejected in [
+        "/api/accounts/analytics//?platform=mac&range=7d",
+        "/api/accounts/analytics/export?platform=mac&range=7d",
+        "/api/accounts/dashboard?platform=mac",
+        "/api/status",
+        "api/accounts/analytics?platform=mac&range=7d",
+    ] {
+        assert!(
+            parse_analytics_route(rejected).is_none(),
+            "expected {rejected} not to match analytics route"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn trailing_slash_analytics_alias_runs_readiness_validation_and_recording() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let alias_route = PollRoute {
+        name: "analyticsAlias".into(),
+        path: "/api/accounts/analytics/?platform=mac&range=7d&provider=all&account=all".into(),
+        period_sec: 60.0,
+        offset_sec: 0.0,
+    };
+
+    let trace_ready = tmp.path().join("alias-ready.log");
+    let gated_script =
+        write_inventory_gated_dashboard_py(tmp.path(), "alias_gated.py", &trace_ready, 2, false);
+    let mut gated_opts = RunOptions::default_for(&repo_root());
+    gated_opts.duration_sec = 0.3;
+    gated_opts.steady_after_sec = 0.0;
+    gated_opts.sample_interval_sec = 0.2;
+    gated_opts.check = false;
+    gated_opts.inventory_wait_timeout_ms = 5_000;
+    gated_opts.poll_plan = Some(vec![alias_route.clone()]);
+    gated_opts.launcher_path = Some(PathBuf::from("python3"));
+    gated_opts.launcher_args = Some(vec![
+        gated_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let gated_sum = run_memory_budget(&repo_root(), &gated_opts).expect("alias readiness succeeds");
+    assert!(
+        gated_sum.ok,
+        "route failures: {:?}",
+        gated_sum.route_failures
+    );
+    let gated_row = gated_sum
+        .routes
+        .get("analyticsAlias")
+        .expect("analyticsAlias row");
+    assert_eq!(gated_row.calls, 1);
+    assert_eq!(gated_row.ok, 1);
+    assert_eq!(gated_row.analytics_polls.len(), 1);
+    assert!(gated_row.analytics_polls[0].ok);
+    let ready_events: Vec<String> = fs::read_to_string(&trace_ready)
+        .expect("read alias ready trace")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        ready_events
+            .iter()
+            .filter(|e| e.as_str() == "probe:unavailable:refresh=false")
+            .count(),
+        2,
+        "trailing-slash alias must trigger readiness wait: {ready_events:?}"
+    );
+    assert!(
+        ready_events
+            .iter()
+            .any(|e| e == "probe:ready:refresh=false"),
+        "expected ready probe for alias: {ready_events:?}"
+    );
+    assert!(
+        !ready_events.iter().any(|e| e == "scheduled:early"),
+        "alias must not poll before readiness completes: {ready_events:?}"
+    );
+
+    let swr_script = write_fake_dashboard_py(tmp.path(), "alias_swr.py", false, "", 0, "swr-ok");
+    let mut swr_opts = RunOptions::default_for(&repo_root());
+    swr_opts.duration_sec = 0.3;
+    swr_opts.steady_after_sec = 0.0;
+    swr_opts.sample_interval_sec = 0.2;
+    swr_opts.check = false;
+    swr_opts.poll_plan = Some(vec![alias_route.clone()]);
+    swr_opts.launcher_path = Some(PathBuf::from("python3"));
+    swr_opts.launcher_args = Some(vec![
+        swr_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let swr_sum = run_memory_budget(&repo_root(), &swr_opts).expect("alias swr succeeds");
+    assert!(swr_sum.ok, "route failures: {:?}", swr_sum.route_failures);
+    let swr_row = swr_sum
+        .routes
+        .get("analyticsAlias")
+        .expect("analyticsAlias swr row");
+    assert_eq!(swr_row.analytics_polls.len(), 1);
+    assert!(swr_row.analytics_polls[0].ok);
+    assert_eq!(swr_row.analytics_polls[0].stale, Some(true));
+    assert_eq!(swr_row.analytics_polls[0].refreshing, Some(true));
+
+    let bad_script =
+        write_fake_dashboard_py(tmp.path(), "alias_unavail.py", false, "", 0, "unavailable");
+    let mut bad_opts = RunOptions::default_for(&repo_root());
+    bad_opts.duration_sec = 0.3;
+    bad_opts.steady_after_sec = 0.0;
+    bad_opts.sample_interval_sec = 0.2;
+    bad_opts.check = false;
+    bad_opts.poll_plan = Some(vec![alias_route]);
+    bad_opts.launcher_path = Some(PathBuf::from("python3"));
+    bad_opts.launcher_args = Some(vec![
+        bad_script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    let bad_sum = run_memory_budget(&repo_root(), &bad_opts).expect("alias unavailable summary");
+    assert!(!bad_sum.ok, "alias HTTP-200 unavailable must fail run");
+    let bad_row = bad_sum
+        .routes
+        .get("analyticsAlias")
+        .expect("analyticsAlias bad row");
+    assert_eq!(bad_row.calls, 1);
+    assert_eq!(bad_row.ok, 0);
+    assert_eq!(bad_row.failed, 1);
+    assert_eq!(bad_row.analytics_polls.len(), 1);
+    assert!(!bad_row.analytics_polls[0].ok);
+    assert_eq!(bad_row.analytics_polls[0].inventory_present, Some(false));
+    assert_eq!(bad_row.analytics_failures.len(), 1);
+    assert_eq!(bad_row.analytics_failures[0].inventory_present, Some(false));
 }

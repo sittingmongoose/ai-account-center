@@ -136,6 +136,65 @@ pub fn default_poll_plan() -> Vec<PollRoute> {
     ]
 }
 
+/// Shape details recorded for a failed analytics reply.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsReplyFailure {
+    /// Zero-based poll index inside the route's schedule.
+    pub poll_index: usize,
+    /// Elapsed seconds since the dashboard server process started.
+    pub server_elapsed_sec: f64,
+    /// HTTP status code (`-1` on transport failure with no status).
+    pub status: i32,
+    /// The reply's top-level `stale` value.
+    pub stale: Option<bool>,
+    /// The reply's `history.status` value.
+    pub history_status: Option<String>,
+    /// Whether the reply carries the shape produced when a dashboard inventory is present.
+    pub inventory_present: Option<bool>,
+    /// The reply's `activity.status` value.
+    pub activity_status: Option<String>,
+    /// Raw wire response body length in bytes.
+    pub body_bytes: usize,
+    /// The reply's top-level `refreshError` value, when present and non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
+}
+
+/// Shape details recorded for one analytics poll attempt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsPollRecord {
+    /// Zero-based poll index inside the route's schedule.
+    pub poll_index: usize,
+    /// Elapsed seconds since the dashboard server process started.
+    pub server_elapsed_sec: f64,
+    /// HTTP status code (`-1` on transport failure with no status).
+    pub status: i32,
+    /// Whether this poll passed validation.
+    pub ok: bool,
+    /// The reply's top-level `stale` value.
+    pub stale: Option<bool>,
+    /// The reply's top-level `refreshing` value.
+    pub refreshing: Option<bool>,
+    /// The reply's `history.status` value.
+    pub history_status: Option<String>,
+    /// Whether the reply carries the shape produced when a dashboard inventory is present.
+    pub inventory_present: Option<bool>,
+    /// The reply's `activity.status` value.
+    pub activity_status: Option<String>,
+    /// The reply's top-level `refreshError` value, when present and non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
+    /// Raw wire response body length in bytes.
+    pub body_bytes: usize,
+    /// Round-trip latency in milliseconds.
+    pub ms: u64,
+    /// Optional failure reason when this poll failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One recorded HTTP poll attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +214,12 @@ pub struct RouteRecord {
     /// Optional failure message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Shape details when this is a failed analytics reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analytics_failure: Option<AnalyticsReplyFailure>,
+    /// Shape details recorded for every analytics poll attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analytics_poll: Option<AnalyticsPollRecord>,
 }
 
 /// Per-route summary metrics.
@@ -180,6 +245,12 @@ pub struct RouteSummary {
     pub p95_ms: f64,
     /// Maximum call latency in milliseconds.
     pub max_ms: u64,
+    /// Shape details for each failed analytics reply on this route.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analytics_failures: Vec<AnalyticsReplyFailure>,
+    /// Per-poll shape details for each analytics poll on this route.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analytics_polls: Vec<AnalyticsPollRecord>,
 }
 
 /// Memory summary metrics computed from process-tree samples.
@@ -403,6 +474,8 @@ pub struct RunOptions {
     pub kill_after_ms: Option<u64>,
     /// Which workload runs: the quiet baseline or the live-like realistic stage.
     pub stage: Stage,
+    /// Maximum wait in milliseconds for the first account inventory publish before analytics polls start.
+    pub inventory_wait_timeout_ms: u64,
 }
 
 /// The workload a memory budget run measures.
@@ -457,6 +530,7 @@ impl RunOptions {
             poll_plan: None,
             kill_after_ms: None,
             stage: Stage::Baseline,
+            inventory_wait_timeout_ms: 60_000,
         }
     }
 }
@@ -1306,6 +1380,14 @@ pub fn summarize_routes(
         };
         let ok_bytes: Vec<f64> = ok.iter().map(|r| r.bytes as f64).collect();
         let median_bytes = aac_num::ecma::math_round(median(&ok_bytes)).max(0.0) as u64;
+        let analytics_failures = list
+            .iter()
+            .filter_map(|r| r.analytics_failure.clone())
+            .collect();
+        let analytics_polls = list
+            .iter()
+            .filter_map(|r| r.analytics_poll.clone())
+            .collect();
         summary.insert(
             route.name.clone(),
             RouteSummary {
@@ -1318,10 +1400,36 @@ pub fn summarize_routes(
                 p50_ms: to_fixed_num(median(warm_ms), 1),
                 p95_ms: to_fixed_num(percentile(warm_ms, 0.95), 1),
                 max_ms: list.iter().map(|r| r.ms).max().unwrap_or(0),
+                analytics_failures,
+                analytics_polls,
             },
         );
     }
     summary
+}
+
+fn format_analytics_reply_failure(failure: &AnalyticsReplyFailure) -> String {
+    let bool_text = |value: Option<bool>| match value {
+        Some(true) => "true".to_string(),
+        Some(false) => "false".to_string(),
+        None => "null".to_string(),
+    };
+    let str_text = |value: Option<&str>| value.unwrap_or("null").to_string();
+    let mut text = format!(
+        "pollIndex={} serverElapsedSec={} status={} stale={} history.status={} inventoryPresent={} activity.status={} bodyBytes={}",
+        failure.poll_index,
+        aac_num::ecma::to_string(failure.server_elapsed_sec),
+        failure.status,
+        bool_text(failure.stale),
+        str_text(failure.history_status.as_deref()),
+        bool_text(failure.inventory_present),
+        str_text(failure.activity_status.as_deref()),
+        failure.body_bytes,
+    );
+    if let Some(refresh_error) = failure.refresh_error.as_deref() {
+        text.push_str(&format!(" refreshError={refresh_error}"));
+    }
+    text
 }
 
 /// Verify every route polled successfully across the full window.
@@ -1355,11 +1463,24 @@ pub fn evaluate_route_failures(
         }
         let failed_count = row.failed.max(row.calls.saturating_sub(row.ok));
         if failed_count > 0 || row.ok < row.calls {
-            let suffix = row
-                .first_error
-                .as_deref()
-                .map(|e| format!(": {e}"))
-                .unwrap_or_default();
+            let mut suffix_parts = Vec::new();
+            if let Some(first_error) = &row.first_error {
+                suffix_parts.push(first_error.clone());
+            }
+            if !row.analytics_failures.is_empty() {
+                let shapes = row
+                    .analytics_failures
+                    .iter()
+                    .map(format_analytics_reply_failure)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                suffix_parts.push(format!("analytics replies [{shapes}]"));
+            }
+            let suffix = if suffix_parts.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", suffix_parts.join("; "))
+            };
             failures.push(format!(
                 "{}: {failed_count}/{} polls failed ({}/{} successful){suffix}",
                 route.name, row.calls, row.ok, row.calls
@@ -1747,23 +1868,85 @@ fn sign_in_loopback(port: u16, abort: &AtomicBool) -> Result<String, Box<dyn Err
     Ok(cookie)
 }
 
-fn verify_analytics_reply(url: &Url, body: &[u8], encoding: &str) -> Result<(), Box<dyn Error>> {
-    let decoded = decode_content_encoding(encoding, body)?;
-    let payload: Json = serde_json::from_slice(&decoded)?;
-    if payload.get("stale").and_then(Json::as_bool) == Some(true)
-        || payload
-            .get("history")
-            .and_then(|h| h.get("status"))
+const ANALYTICS_INVENTORY_UNAVAILABLE_MESSAGE: &str = "Current account inventory is unavailable. Stored quota readings are shown where the account can be identified.";
+
+#[derive(Default)]
+struct AnalyticsPayloadFacts {
+    stale: Option<bool>,
+    refreshing: Option<bool>,
+    history_status: Option<String>,
+    inventory_present: Option<bool>,
+    activity_status: Option<String>,
+    refresh_error: Option<String>,
+}
+
+fn analytics_payload_facts(payload: &Json) -> AnalyticsPayloadFacts {
+    let history = payload.get("history");
+    let history_status = history
+        .and_then(|h| h.get("status"))
+        .and_then(Json::as_str)
+        .map(ToString::to_string);
+    let history_message = history
+        .and_then(|h| h.get("message"))
+        .and_then(Json::as_str);
+    let inventory_present = if history_message == Some(ANALYTICS_INVENTORY_UNAVAILABLE_MESSAGE) {
+        Some(false)
+    } else if history_status.as_deref() == Some("ok") {
+        Some(true)
+    } else {
+        None
+    };
+    let refresh_error = match payload.get("refreshError") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Some(other) => Some(other.to_string()),
+    };
+    AnalyticsPayloadFacts {
+        stale: payload.get("stale").and_then(Json::as_bool),
+        refreshing: payload.get("refreshing").and_then(Json::as_bool),
+        history_status,
+        inventory_present,
+        activity_status: payload
+            .get("activity")
+            .and_then(|a| a.get("status"))
             .and_then(Json::as_str)
-            != Some("ok")
-    {
+            .map(ToString::to_string),
+        refresh_error,
+    }
+}
+
+fn decode_analytics_reply(body: &[u8], encoding: &str) -> Result<Json, Box<dyn Error>> {
+    let decoded = decode_content_encoding(encoding, body)?;
+    Ok(serde_json::from_slice(&decoded)?)
+}
+
+/// Validate an analytics route JSON reply against the memory gate's contract.
+///
+/// Accepts fresh replies and stale-while-revalidate copies (`stale: true`, `refreshing: true`)
+/// whose `history.status` is `"ok"` with inventory present and no `refreshError`; rejects
+/// non-empty `refreshError`, no-inventory, history-unavailable, non-revalidating stale,
+/// activity-unavailable, and missing-data replies.
+pub fn verify_analytics_payload(url: &Url, payload: &Json) -> Result<(), Box<dyn Error>> {
+    let facts = analytics_payload_facts(payload);
+    if let Some(refresh_error) = &facts.refresh_error {
+        return Err(format!("Analytics refresh failed: {refresh_error}").into());
+    }
+    if facts.inventory_present == Some(false) {
+        return Err("Analytics account inventory is unavailable.".into());
+    }
+    if facts.history_status.as_deref() != Some("ok") {
         return Err("Analytics quota history is unavailable.".into());
     }
-    let act_status = payload
-        .get("activity")
-        .and_then(|a| a.get("status"))
-        .and_then(Json::as_str);
-    if !matches!(act_status, Some("ok" | "cached")) {
+    let Some(stale) = facts.stale else {
+        return Err("Analytics reply is missing boolean stale flag.".into());
+    };
+    if stale && facts.refreshing != Some(true) {
+        return Err("Analytics reply is stale without revalidation.".into());
+    }
+    if !matches!(facts.activity_status.as_deref(), Some("ok" | "cached")) {
         return Err("Analytics activity is unavailable.".into());
     }
     let expected_range = url
@@ -1798,17 +1981,105 @@ fn verify_analytics_reply(url: &Url, body: &[u8], encoding: &str) -> Result<(), 
     Ok(())
 }
 
+/// Parse a relative route path targeting the public Analytics endpoint, including its trailing-slash alias.
+pub fn parse_analytics_route(path: &str) -> Option<Url> {
+    if !path.starts_with('/') {
+        return None;
+    }
+    let url = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
+    let normalized = url.path().strip_suffix('/').unwrap_or(url.path());
+    (normalized == "/api/accounts/analytics").then_some(url)
+}
+
+fn analytics_inventory_platforms(poll_plan: &[PollRoute]) -> Vec<String> {
+    let mut platforms = Vec::new();
+    for route in poll_plan {
+        let Some(url) = parse_analytics_route(&route.path) else {
+            continue;
+        };
+        let platform = url
+            .query_pairs()
+            .find(|(k, _)| k == "platform")
+            .map(|(_, v)| v.into_owned())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "mac".to_string());
+        if !platforms.iter().any(|existing| existing == &platform) {
+            platforms.push(platform);
+        }
+    }
+    platforms
+}
+
+const ANALYTICS_INVENTORY_PROBE_ACCOUNT: &str = "aac-gate-inventory-check";
+
+fn wait_for_inventory_publish(
+    port: u16,
+    cookie: &str,
+    platform: &str,
+    abort: &AtomicBool,
+    timeout: Duration,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + timeout;
+    let mut client = HttpClient::new(port, false);
+    let origin = format!("http://127.0.0.1:{port}");
+    let host = format!("127.0.0.1:{port}");
+    let path = format!(
+        "/api/accounts/analytics?platform={platform}&range=24h&provider=all&account={ANALYTICS_INVENTORY_PROBE_ACCOUNT}&refresh=false"
+    );
+    while !abort.load(Ordering::Acquire) && Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if let Ok(resp) = client.request(
+            "GET",
+            &path,
+            &[
+                ("Accept", "application/json"),
+                ("Accept-Encoding", "gzip, deflate, br"),
+                ("Origin", &origin),
+                ("Host", &host),
+                ("Cookie", cookie),
+            ],
+            None,
+            remaining.min(Duration::from_secs(15)),
+            abort,
+        ) && resp.status == 200
+        {
+            let encoding = resp
+                .headers
+                .get("content-encoding")
+                .map(String::as_str)
+                .unwrap_or("");
+            if let Ok(payload) = decode_analytics_reply(&resp.body, encoding)
+                && analytics_payload_facts(&payload).inventory_present == Some(true)
+            {
+                return Ok(());
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        sleep_interruptible(remaining.min(Duration::from_millis(100)), abort);
+    }
+    if abort.load(Ordering::Acquire) {
+        return Err("First inventory publish wait aborted.".into());
+    }
+    Err(format!(
+        "Analytics owner did not publish {platform} account inventory within {} ms.",
+        timeout.as_millis()
+    )
+    .into())
+}
+
 fn run_poll_loop(
     route: &PollRoute,
     port: u16,
     cookie: &str,
+    server_start: Instant,
     poll_start: Instant,
     duration_sec: f64,
     abort: &AtomicBool,
 ) -> Vec<RouteRecord> {
     let mut records = Vec::new();
     let mut client = HttpClient::new(port, true);
-    let parsed_url = Url::parse(&format!("http://127.0.0.1{}", route.path)).ok();
+    let analytics_url = parse_analytics_route(&route.path);
+    let is_analytics = analytics_url.is_some();
     let scheduled = expected_route_calls(route, duration_sec);
     let dispatch_deadline = poll_start
         + Duration::from_secs_f64(duration_sec)
@@ -1831,6 +2102,7 @@ fn run_poll_loop(
         let mut bytes: usize = 0;
         let mut encoding = String::new();
         let mut error: Option<String> = None;
+        let mut analytics_facts = AnalyticsPayloadFacts::default();
 
         let res = client.request(
             "GET",
@@ -1855,12 +2127,22 @@ fn run_poll_loop(
                     .get("content-encoding")
                     .cloned()
                     .unwrap_or_default();
-                if status == 200
-                    && let Some(ref url) = parsed_url
-                    && url.path() == "/api/accounts/analytics"
-                    && let Err(err) = verify_analytics_reply(url, &resp.body, &encoding)
-                {
-                    error = Some(err.to_string());
+                if let Some(url) = &analytics_url {
+                    match decode_analytics_reply(&resp.body, &encoding) {
+                        Ok(payload) => {
+                            analytics_facts = analytics_payload_facts(&payload);
+                            if status == 200
+                                && let Err(err) = verify_analytics_payload(url, &payload)
+                            {
+                                error = Some(err.to_string());
+                            }
+                        }
+                        Err(err) => {
+                            if status == 200 {
+                                error = Some(err.to_string());
+                            }
+                        }
+                    }
                 }
             }
             Err(err) => {
@@ -1873,7 +2155,45 @@ fn run_poll_loop(
                 error = Some(err.to_string());
             }
         }
-        let ms = call_start.elapsed().as_millis() as u64;
+        let reply_at = Instant::now();
+        let ms = reply_at.duration_since(call_start).as_millis() as u64;
+        let failed = status != 200 || error.is_some();
+        let server_elapsed_sec =
+            to_fixed_num(reply_at.duration_since(server_start).as_secs_f64(), 2);
+        let analytics_poll = if is_analytics {
+            Some(AnalyticsPollRecord {
+                poll_index: slot,
+                server_elapsed_sec,
+                status,
+                ok: !failed,
+                stale: analytics_facts.stale,
+                refreshing: analytics_facts.refreshing,
+                history_status: analytics_facts.history_status.clone(),
+                inventory_present: analytics_facts.inventory_present,
+                activity_status: analytics_facts.activity_status.clone(),
+                refresh_error: analytics_facts.refresh_error.clone(),
+                body_bytes: bytes,
+                ms,
+                error: error.clone(),
+            })
+        } else {
+            None
+        };
+        let analytics_failure = if is_analytics && failed {
+            Some(AnalyticsReplyFailure {
+                poll_index: slot,
+                server_elapsed_sec,
+                status,
+                stale: analytics_facts.stale,
+                history_status: analytics_facts.history_status,
+                inventory_present: analytics_facts.inventory_present,
+                activity_status: analytics_facts.activity_status,
+                body_bytes: bytes,
+                refresh_error: analytics_facts.refresh_error,
+            })
+        } else {
+            None
+        };
         records.push(RouteRecord {
             t_sec: to_fixed_num(call_start.duration_since(poll_start).as_secs_f64(), 2),
             route: route.name.clone(),
@@ -1882,6 +2202,8 @@ fn run_poll_loop(
             encoding,
             ms,
             error,
+            analytics_failure,
+            analytics_poll,
         });
     }
     records
@@ -2157,6 +2479,7 @@ pub fn run_memory_budget_with_abort(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
 
+    let server_start = Instant::now();
     let child = cmd
         .spawn()
         .map_err(|err| format!("Dashboard server failed during launch: {err}"))?;
@@ -2286,6 +2609,17 @@ pub fn run_memory_budget_with_abort(
         };
         assert_child_running("during loopback sign-in")?;
 
+        let inventory_timeout = Duration::from_millis(opts.inventory_wait_timeout_ms);
+        for platform in analytics_inventory_platforms(&poll_plan) {
+            if let Err(err) =
+                wait_for_inventory_publish(port, &cookie, &platform, &abort, inventory_timeout)
+            {
+                assert_child_running("while waiting for first inventory publish")?;
+                return Err(err);
+            }
+            assert_child_running("while waiting for first inventory publish")?;
+        }
+
         let killer_handle = opts.kill_after_ms.map(|delay_ms| {
             let kill_abort = Arc::clone(&abort);
             thread::spawn(move || {
@@ -2317,6 +2651,7 @@ pub fn run_memory_budget_with_abort(
                     &route_clone,
                     port,
                     &cookie_clone,
+                    server_start,
                     poll_start,
                     duration_sec,
                     &abort_clone,

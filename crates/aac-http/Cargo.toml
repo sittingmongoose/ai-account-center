@@ -86,6 +86,7 @@ rusqlite = { version = "0.37", features = ["serialize"] }
 aac-test-support = { path = "../aac-test-support" }
 aac-usage = { path = "../../native/aac-usage", features = ["test-seams"] }
 aac-renewal = { workspace = true, features = ["parity-fixtures"] }
+aac-xtask = { path = "../aac-xtask" }
 tokio-tungstenite = "0.29"
 
 # Linux global allocator (MEM7 lane 1): mimalloc v3 kept ~220-245 MiB of freed pages on
