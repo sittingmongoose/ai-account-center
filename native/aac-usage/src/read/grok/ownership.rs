@@ -684,9 +684,11 @@ fn join(parent: &mut [usize], ranks: &mut [u8], left: usize, right: usize) {
     }
 }
 
-fn ar40_read_tier(had_prior: bool, settled: bool) -> u8 {
+fn ar40_read_tier(had_prior: bool, settled: bool, unchanged_saved: bool) -> u8 {
     if !had_prior {
         0
+    } else if unchanged_saved {
+        3
     } else if !settled {
         1
     } else {
@@ -1394,7 +1396,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
                 limit,
             )
         } else {
-            ar40_read_tier(entry.had_prior, tail.is_some())
+            ar40_read_tier(entry.had_prior, tail.is_some(), entry.unchanged_saved)
         };
         dirty_order.push((tier, group, index));
     }

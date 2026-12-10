@@ -2567,8 +2567,14 @@ fn grok_gaps_sol_h3_opaque_retirement_exact_cut_with_clean_saved_peer_makes_prog
     grok_session(home.path(), "c-saved", vec![shared.clone()]);
     wait_for_settled_grok_writes(home.path());
     read(home.path(), at, None, false).assert_exact(330);
-    let del_key = aac_usage::util::filekey("grok", &deleted.join("usage.json"));
-    let leg_key = aac_usage::util::filekey("grok", &legacy.join("usage.json"));
+    let del_key = aac_usage::util::filekey(
+        "grok",
+        &fs::canonicalize(deleted.join("usage.json")).expect("deleted usage path"),
+    );
+    let leg_key = aac_usage::util::filekey(
+        "grok",
+        &fs::canonicalize(legacy.join("usage.json")).expect("legacy usage path"),
+    );
     assert_eq!(
         legacy_grok_prints_matching(home.path(), |key| key == del_key || key == leg_key),
         2
