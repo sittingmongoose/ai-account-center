@@ -2547,6 +2547,58 @@ fn grok_gaps_sol_h2_disjoint_legacy_orphans_and_changed_donor_progress_under_cut
     read(home.path(), at + 3 * MINUTE, None, false).assert_exact(155);
 }
 
+#[test]
+fn grok_gaps_sol_h3_opaque_retirement_exact_cut_with_clean_saved_peer_makes_progress() {
+    use aac_usage::read::grok::with_scan_fixture;
+
+    let at = now();
+    let home = tempfile::tempdir().expect("exact cut opaque retirement home");
+    let deleted = grok_session(
+        home.path(),
+        "a-deleted",
+        vec![grok_turn("del-turn", at - HOUR, 100, 0, 0)],
+    );
+    let legacy = grok_session(
+        home.path(),
+        "b-legacy",
+        vec![grok_turn("leg-turn", at - HOUR, 150, 0, 0)],
+    );
+    let shared = grok_turn("saved-shared-turn", at - HOUR, 80, 0, 0);
+    grok_session(home.path(), "c-saved", vec![shared.clone()]);
+    wait_for_settled_grok_writes(home.path());
+    read(home.path(), at, None, false).assert_exact(330);
+    let del_key = aac_usage::util::filekey("grok", &deleted.join("usage.json"));
+    let leg_key = aac_usage::util::filekey("grok", &legacy.join("usage.json"));
+    assert_eq!(
+        legacy_grok_prints_matching(home.path(), |key| key == del_key || key == leg_key),
+        2
+    );
+    assert_eq!(migrated_grok_prints(home.path()), 1);
+    fs::remove_dir_all(&deleted).expect("delete opaque legacy session");
+    grok_session(
+        home.path(),
+        "d-new",
+        vec![shared, grok_turn("new-own-turn", at - HOUR, 20, 0, 0)],
+    );
+    let p1 = with_scan_fixture(Some(2), None, || {
+        read(home.path(), at + MINUTE, None, false)
+    });
+    p1.assert_bounded(350);
+    assert!(p1.input >= 230 && p1.checkpoint >= 230, "{p1:?}");
+    assert!(!p1.complete(), "{p1:?}");
+    assert_eq!(
+        migrated_grok_prints(home.path()),
+        2,
+        "b-legacy must not be discarded when c-saved cannot fit in max_files=2: {p1:?}"
+    );
+    let p2 = with_scan_fixture(Some(2), None, || {
+        read(home.path(), at + 2 * MINUTE, None, false)
+    });
+    assert_eq!(p2.recorded(), (250, 250), "{p2:?}");
+    assert_eq!(migrated_grok_prints(home.path()), 3);
+    read(home.path(), at + 3 * MINUTE, None, false).assert_exact(250);
+}
+
 #[cfg(all(
     target_os = "linux",
     feature = "linux-jemalloc",

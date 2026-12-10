@@ -683,13 +683,9 @@ fn read_tier(
     had_prior: bool,
     complete_saved: bool,
     likely_unchanged_legacy: bool,
-    unchanged_saved: bool,
     file_limit: usize,
 ) -> u8 {
     if group.members.len() > file_limit {
-        return 7;
-    }
-    if unchanged_saved {
         return 6;
     }
     let legacy = had_prior && !complete_saved;
@@ -1344,34 +1340,57 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
         return "ok";
     }
     let limit = pass.file_limit();
-    let mut dirty_order: Vec<(u8, usize, usize)> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let Location::Present { group, .. } = entry.place else {
-                return None;
-            };
-            (entry.dirty && !entry.blocked && entry.read.is_none()).then(|| {
-                (
-                    read_tier(
-                        &groups[group],
-                        entry.had_prior,
-                        entry.has_complete_saved(),
-                        entry.likely_unchanged_legacy,
-                        entry.unchanged_saved,
-                        limit,
-                    ),
-                    group,
-                    index,
-                )
-            })
-        })
-        .collect();
+    let mut deferred_unchanged_saved = Vec::new();
+    let mut dirty_order: Vec<(u8, usize, usize)> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let Location::Present { group, .. } = entry.place else {
+            continue;
+        };
+        if !entry.dirty || entry.blocked || entry.read.is_some() {
+            continue;
+        }
+        if entry.unchanged_saved {
+            deferred_unchanged_saved.push((group, index));
+            continue;
+        }
+        let tier = read_tier(
+            &groups[group],
+            entry.had_prior,
+            entry.has_complete_saved(),
+            entry.likely_unchanged_legacy,
+            limit,
+        );
+        dirty_order.push((tier, group, index));
+    }
     dirty_order.sort_unstable_by_key(|&(tier, group, _)| (tier, group));
     for (_, _, index) in dirty_order {
         entries[index].read(collector, pass, &sessions, &groups);
         if pass.cut {
             break;
+        }
+    }
+    if !deferred_unchanged_saved.is_empty() && !pass.cut {
+        let mut active_sigs = HashSet::new();
+        for entry in &entries {
+            if let Some(read) = &entry.read {
+                active_sigs.extend(read.signatures.iter().copied());
+            }
+        }
+        let mut scratch = Vec::new();
+        deferred_unchanged_saved.sort_unstable_by_key(|&(group, index)| {
+            let mut matches = false;
+            if !active_sigs.is_empty() {
+                let _ = entries[index].signatures(&mut scratch, |sig| {
+                    matches |= active_sigs.contains(&sig);
+                });
+            }
+            (!matches, groups[group].members.len() > limit, group)
+        });
+        for (_, index) in deferred_unchanged_saved {
+            entries[index].read(collector, pass, &sessions, &groups);
+            if pass.cut {
+                break;
+            }
         }
     }
     for entry in &mut entries {
@@ -1383,6 +1402,36 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
     collector.grok_uncertain_inventory = protect_unverified_topology(&mut entries, &sessions, &groups, pass, collector);
     let mut parent = roots(&entries);
     let (preserved, opaque_retired) = scope_opaque_retirement(&mut parent, &entries, &sessions, &groups, collector);
+    if let Some(retired_root) = opaque_retired {
+        let can_prepare = parent
+            .iter()
+            .enumerate()
+            .filter(|&(index, &root)| root == retired_root && !preserved.contains(&index))
+            .all(|(index, _)| {
+                let entry = &entries[index];
+                !entry.unsound()
+                    && (!matches!(entry.place, Location::Present { .. }) || entry.read.is_some() || !entry.dirty)
+            });
+        if can_prepare {
+            let to_read: Vec<usize> = parent
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &root)| {
+                    (root == retired_root
+                        && !preserved.contains(&index)
+                        && matches!(entries[index].place, Location::Present { .. })
+                        && entries[index].read.is_none())
+                    .then_some(index)
+                })
+                .collect();
+            for index in to_read {
+                entries[index].read(collector, pass, &sessions, &groups);
+                if pass.cut {
+                    break;
+                }
+            }
+        }
+    }
     let retired_ready = opaque_retired.is_some_and(|retired_root| {
         parent
             .iter()
@@ -1390,10 +1439,7 @@ pub(super) fn read_all(collector: &mut Collector, pass: &mut Pass, home: &Path, 
             .filter(|&(index, &root)| root == retired_root && !preserved.contains(&index))
             .all(|(index, _)| {
                 let entry = &entries[index];
-                !entry.unsound()
-                    && (!matches!(entry.place, Location::Present { .. })
-                        || entry.read.is_some()
-                        || (!entry.dirty && !pass.cut))
+                !entry.unsound() && (!matches!(entry.place, Location::Present { .. }) || entry.read.is_some())
             })
     });
     let mut units: BTreeMap<usize, Vec<usize>> = BTreeMap::new();

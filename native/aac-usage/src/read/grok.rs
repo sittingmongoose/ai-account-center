@@ -2329,4 +2329,60 @@ mod tests {
                 .all(|print| print.get("grokTurns").is_some())
         );
     }
+
+    #[test]
+    fn grok_gaps_sol_h3_settled_exact_cut_does_not_discard_preserved_legacy() {
+        let at = now() - 3_600_000;
+        let home = tempfile::tempdir().unwrap();
+        let deleted = session(home.path(), "a-deleted", &[("del-t", at, 100)]);
+        let legacy = session(home.path(), "b-legacy", &[("leg-t", at, 150)]);
+        let saved = session(home.path(), "c-saved", &[("shared-t", at, 80)]);
+        let hour = util::hour_label(at, now()).unwrap();
+        let settled_scan = |prior: Map<String, Value>, max_files: usize| {
+            let mut collector = Collector::new(0, 60.0, prior);
+            let mut pass = Pass::new(max_files, MAX_PASS_BYTES);
+            pass.observed += util::WRITE_TIME_MARGIN * 2;
+            collect_within(&mut collector, home.path(), &env(home.path()), pass);
+            collector
+        };
+        let seed = settled_scan(Map::new(), MAX_PASS_FILES);
+        let mut prints = Map::new();
+        for (key, print) in &seed.fresh[KIND] {
+            let mut value = print.to_json();
+            value["newestUsageMs"] = Value::from(at);
+            prints.insert(key.clone(), value);
+        }
+        let deleted_key = fixture_key(&deleted);
+        let legacy_key = fixture_key(&legacy);
+        let saved_key = fixture_key(&saved);
+        for (key, tokens) in [(&deleted_key, 100u64), (&legacy_key, 150)] {
+            let obj = prints[key].as_object_mut().unwrap();
+            obj.remove("grokTurns");
+            let mut hours = LegacyHours::default();
+            hours.push(&hour, "grok-4.6", [tokens, 0, 0, 0], 1, 0.0, false);
+            obj.insert(LEGACY_HOURS_PROOF.into(), Value::String(hours.digest()));
+        }
+        std::fs::remove_dir_all(deleted.parent().unwrap()).unwrap();
+        let added = session(home.path(), "d-new", &[("shared-t", at, 80), ("own-t", at, 20)]);
+        let mut prior = Map::from_iter([(KIND.to_owned(), Value::Object(prints))]);
+        let p1 = settled_scan(prior.clone(), 2);
+        assert!(
+            p1.fresh.get(KIND).is_some_and(|fresh| fresh.contains_key(&legacy_key)),
+            "b-legacy must migrate on pass 1 when c-saved cannot fit in max_files=2"
+        );
+        assert!(p1.usage_partial.contains(KIND));
+        for key in &p1.grok_replaced_files {
+            prior[KIND].as_object_mut().unwrap().remove(key);
+        }
+        for (key, print) in p1.fresh.get(KIND).into_iter().flatten() {
+            let mut value = print.to_json();
+            value["newestUsageMs"] = Value::from(at);
+            prior[KIND].as_object_mut().unwrap().insert(key.clone(), value);
+        }
+        let p2 = settled_scan(prior.clone(), 2);
+        assert!(!p2.usage_partial.contains(KIND));
+        assert!(p2.grok_replaced_files.contains(&deleted_key));
+        assert!(p2.fresh[KIND].contains_key(&fixture_key(&added)));
+        assert!(prior[KIND].as_object().unwrap().contains_key(&saved_key));
+    }
 }
