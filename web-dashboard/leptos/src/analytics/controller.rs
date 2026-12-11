@@ -9,6 +9,105 @@ use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::task::Poll;
 
+fn analytics_dashboard(mut dashboard: Value) -> Value {
+    if let Some(accounts) = dashboard.get_mut("accounts").and_then(Value::as_array_mut) {
+        for account in accounts {
+            if let Some(windows) = account.get_mut("windows").and_then(Value::as_array_mut) {
+                windows.retain(|window| window["key"] != aac_views::home::API_CREDITS_KEY);
+            }
+        }
+    }
+    dashboard
+}
+
+fn legacy_credit_expiry(row: &Value, dashboard: &Value) -> bool {
+    if row["kind"] != "line" {
+        return false;
+    }
+    if let Some(key) = row["window"].as_str().or_else(|| row["key"].as_str()) {
+        return key == aac_views::home::API_CREDITS_KEY;
+    }
+    let Some(label) = row["what"]
+        .as_str()
+        .and_then(|what| what.strip_suffix(" expires"))
+    else {
+        return false;
+    };
+    let amount = row["now"][0]["text"].as_str().unwrap_or_default();
+    for account in dashboard["accounts"].as_array().into_iter().flatten() {
+        if account["provider"] != row["provider"] {
+            continue;
+        }
+        let Some(fields) = account.as_object() else {
+            continue;
+        };
+        if row["who"].is_string()
+            && row["who"] != aac_views::home::account_name(fields, "Identity unavailable").0
+        {
+            continue;
+        }
+        for window in account["windows"].as_array().into_iter().flatten() {
+            if window["label"] != label {
+                continue;
+            }
+            let formatted = aac_views::home::windows::unit_amount(
+                window["remaining"].as_f64(),
+                window["unit"].as_str(),
+            );
+            if formatted.as_deref() == Ok(amount) {
+                return window["key"] == aac_views::home::API_CREDITS_KEY;
+            }
+        }
+    }
+    label == aac_views::home::API_CREDITS_LABEL
+}
+
+fn restored_answer(candidate: &Value, dashboard: &Value) -> Value {
+    let mut answer = candidate.clone();
+    let Some(agenda) = answer["view"]
+        .get_mut("agenda")
+        .filter(|value| value.is_object())
+    else {
+        return answer;
+    };
+    let mut index = 0;
+    for column in ["a", "b"] {
+        let Some(rows) = agenda[column].as_array_mut() else {
+            continue;
+        };
+        let mut heading = None;
+        for mut row in std::mem::take(rows) {
+            if !row.is_object() {
+                rows.push(row);
+                continue;
+            }
+            if row["kind"] == "day" {
+                heading = Some(row);
+                continue;
+            }
+            if legacy_credit_expiry(&row, dashboard) {
+                continue;
+            }
+            if let Some(mut day) = heading.take() {
+                day["i"] = json!(index);
+                rows.push(day);
+                index += 1;
+            }
+            row["i"] = json!(index);
+            rows.push(row);
+            index += 1;
+        }
+    }
+    if agenda["a"].as_array().is_some_and(Vec::is_empty)
+        && agenda["b"].as_array().is_some_and(|rows| !rows.is_empty())
+    {
+        agenda["a"] = agenda["b"].take();
+        agenda["b"] = json!([]);
+    }
+    agenda["empty"] = json!(index == 0);
+    answer
+}
+
 pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
 #[derive(Clone, Debug, Default)]
@@ -312,7 +411,7 @@ impl Analytics {
             {
                 s.interval_seconds = seconds as u32;
             }
-            s.dashboard = Some(next);
+            s.dashboard = Some(analytics_dashboard(next));
         }
         if let Ok(prefs) = prefs
             && let Some(zone) = prefs["timeZone"].as_str()
@@ -414,13 +513,13 @@ impl Analytics {
             return false;
         }
         let mut s = self.0.st.borrow_mut();
-        s.answer = Some(candidate.clone());
+        s.answer = Some(restored_answer(candidate, &kept["dashboard"]));
         s.restored = true;
         if s.dashboard.is_none()
             && kept["dashboard"]["schemaVersion"].as_u64() == Some(1)
             && kept["dashboard"]["accounts"].is_array()
         {
-            s.dashboard = Some(kept["dashboard"].clone());
+            s.dashboard = Some(analytics_dashboard(kept["dashboard"].clone()));
         }
         true
     }
@@ -469,7 +568,7 @@ impl Analytics {
                 .iter()
                 .find(|(key, value)| **key != preset && valid_kept(value))
         {
-            views.insert(key.clone(), value.clone());
+            views.insert(key.clone(), restored_answer(value, &kept["dashboard"]));
         }
         views.insert(preset.clone(), answer.clone());
         let with = |views: Map<String, Value>| {

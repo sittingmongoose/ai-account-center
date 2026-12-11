@@ -166,6 +166,7 @@ fn reported_windows<'a>(
     stands: &'a mut Vec<Map<String, Value>>,
 ) -> R<Vec<Win<'a>>> {
     let mut reported = windows::visible(Some(provider), account)?;
+    reported.retain(|window| window.key() != Some(aac_providers::API_CREDITS_KEY));
     if provider == "antigravity" {
         let history = array(get(analytics, "windows"));
         for key in ["cli-gemini-weekly", "gemini-weekly"] {
@@ -206,9 +207,13 @@ pub fn accounts(
         if id.is_empty() {
             continue;
         }
+        let mut account = a.clone();
+        if let Some(windows) = account.get_mut("windows").and_then(Value::as_array_mut) {
+            windows.retain(|window| window["key"] != aac_providers::API_CREDITS_KEY);
+        }
         match history.iter_mut().find(|(known, _)| known == id) {
-            Some((_, kept)) => *kept = Value::Object(object.clone()),
-            None => history.push((id.to_owned(), Value::Object(object.clone()))),
+            Some((_, kept)) => *kept = account,
+            None => history.push((id.to_owned(), account)),
         }
     }
     let owned_hidden;
@@ -806,6 +811,29 @@ mod tests {
             "a reset that passed is no current reading"
         );
         assert_eq!(row.windows[1].used, Some(70.0));
+    }
+
+    #[test]
+    fn api_credits_never_join_the_composed_expiry_agenda() {
+        let now = 1_795_003_200_000_i64;
+        let dashboard = json!({"accounts":[{"id":"fixture","label":"Fixture","provider":"claude","windows":[
+            {"key":"api_credits","label":"API credits","kind":"balance","unit":"USD","remaining":42,"expiresAt":"2026-11-20T12:00:00Z"},
+            {"key":"balance","label":"Balance","kind":"balance","unit":"USD","remaining":9,"expiresAt":"2026-11-20T12:00:00Z"},
+            {"key":"credits","label":"Credits","kind":"balance","unit":"credits","remaining":3,"expiresAt":"2026-11-21T12:00:00Z"}
+        ]}]});
+        let rows = accounts(&json!({}), Some(&dashboard), None, now).expect("accounts");
+        let agenda = agenda_view(&rows, now, &zone(), style()).expect("agenda");
+        let lines = agenda
+            .a
+            .iter()
+            .chain(&agenda.b)
+            .filter(|r| r["kind"] == "line")
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["what"], "Balance expires");
+        assert_eq!(lines[0]["now"][0]["text"], "$9.00");
+        assert_eq!(lines[1]["what"], "Credits expires");
+        assert_eq!(lines[1]["now"][0]["text"], "3 credits");
     }
 
     #[test]

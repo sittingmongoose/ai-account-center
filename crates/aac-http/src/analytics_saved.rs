@@ -61,7 +61,7 @@ fn entry(version: String, at: i64, raw: Vec<u8>) -> Result<Entry, Decline> {
 fn disk_key(filter: &str) -> String {
     let hash = aac_core::sha256_hex(filter.as_bytes());
     let slot = u8::from_str_radix(&hash[..2], 16).unwrap_or(0) % 4;
-    format!("answer/analytics/v1/{slot}")
+    format!("answer/analytics/v2/{slot}")
 }
 fn load(engine: &Engine, filter: &str) -> Option<Entry> {
     let packed = analytics_cache::get(engine, &disk_key(filter)).ok()??;
@@ -403,6 +403,53 @@ mod tests {
         eprintln!("cold save peak {save_peak} bytes, restart load peak {load_peak} bytes");
         assert!(save_peak < 16 * MIB && load_peak < 32 * MIB);
     }
+    #[tokio::test]
+    async fn api_credits_in_a_legacy_saved_answer_are_recomposed_before_first_use() {
+        let root = tempfile::tempdir().expect("fixture");
+        let store = engine(root.path());
+        let filter = "same-query";
+        let slot = u8::from_str_radix(&aac_core::sha256_hex(filter.as_bytes())[..2], 16)
+            .expect("slot")
+            % 4;
+        let old_key = format!("answer/analytics/v1/{slot}");
+        let old = serde_json::json!({"accounts":[{"windows":[{"key":"api_credits","remaining":42},{"key":"balance","remaining":9}]}],
+            "history":{"sampleCount":2},"activity":{"totals":{"requests":7}}});
+        let packed = disk::compress(
+            filter,
+            "old",
+            100,
+            &serde_json::to_vec(&old).expect("old answer"),
+        )
+        .expect("old entry");
+        analytics_cache::put(&store, &old_key, &packed).expect("seed cache");
+        store.close().expect("close");
+        drop(store);
+        let store = engine(root.path());
+        let fresh = serde_json::json!({"accounts":[{"windows":[{"key":"balance","remaining":9}]}],
+            "history":{"sampleCount":1},"activity":{"totals":{"requests":7}}});
+        let bytes = serde_json::to_vec(&fresh).expect("fresh answer");
+        let (_, answer) = Arc::new(Saved::default())
+            .answer(
+                store.clone(),
+                filter.into(),
+                "current".into(),
+                60_100,
+                false,
+                || async move { Ok((200, bytes)) },
+            )
+            .await
+            .expect("first read");
+        let result: serde_json::Value =
+            serde_json::from_slice(&answer.serve(false).expect("body").0).expect("result");
+        assert_eq!(result, fresh);
+        assert_eq!(
+            analytics_cache::get(&store, &old_key)
+                .expect("cache")
+                .expect("saved bytes"),
+            packed
+        );
+    }
+
     #[tokio::test]
     async fn saved_reuses_exact_bytes_and_survives_memory_eviction() {
         let root = tempfile::tempdir().expect("fixture");
