@@ -551,16 +551,15 @@ fn dashboard_aliases_and_package_metadata_are_staged() {
     }
     let rust = package.join("dist/native");
     build::stage_dashboard(&rust, &artifacts).expect("stage");
-    let mut files = fs::read_dir(&rust)
+    let mut rows = fs::read_dir(&rust)
         .expect("files")
-        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            let entry = entry.expect("entry");
+            let name = entry.file_name().into_string().expect("alias name");
+            (name, fs::read_to_string(entry.path()).expect("bytes"))
+        })
         .collect::<Vec<_>>();
-    files.sort();
-    let rows = files
-        .iter()
-        .map(|n| json!([n, fs::read_to_string(rust.join(n)).expect("bytes")]))
-        .collect::<Vec<_>>();
-    let expected_files = [
+    let mut expected_files = [
         "aac-http",
         "ai-account-center",
         "ccs",
@@ -572,17 +571,17 @@ fn dashboard_aliases_and_package_metadata_are_staged() {
     ]
     .into_iter()
     .map(|name| {
-        json!([
-            format!("{name}{ext}"),
-            if name == "aac-http" {
-                "aac-http"
-            } else {
-                "ccs"
-            },
-        ])
+        let binary = if name == "aac-http" {
+            "aac-http"
+        } else {
+            "ccs"
+        };
+        (format!("{name}{ext}"), binary.to_owned())
     })
     .collect::<Vec<_>>();
-    assert_eq!(json!(rows), json!(expected_files));
+    rows.sort_unstable();
+    expected_files.sort_unstable();
+    assert_eq!(rows, expected_files);
     build::write_json(
         &package.join("package.json"),
         &json!({"name":"fixture","bin":{}}),
