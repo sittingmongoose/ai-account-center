@@ -16,6 +16,7 @@ pub mod memo;
 #[cfg(feature = "server")]
 mod server;
 mod signins;
+pub use aac_providers::{API_CREDITS_KEY, API_CREDITS_LABEL};
 pub mod windows;
 
 #[cfg(feature = "server")]
@@ -310,7 +311,8 @@ fn claude_sign_in_needed(account: Acc) -> String {
         .join(" and ")
 }
 
-pub(crate) fn account_name(account: Acc, fallback: &str) -> (String, String) {
+/// Return the heading and secondary text used to identify a dashboard account in rendered rows.
+pub fn account_name(account: Acc, fallback: &str) -> (String, String) {
     let email = match text(account.get("email")) {
         "" => text(account.get("ownerEmail")),
         email => email,
@@ -1044,7 +1046,7 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
         let (all_meters, amount_windows) = meters_and_amounts(cx, account)?;
         let amount_windows: Vec<Win> = amount_windows
             .into_iter()
-            .filter(|w| w.key() != Some("api_credits"))
+            .filter(|w| w.key() != Some(aac_providers::API_CREDITS_KEY))
             .collect();
         let meters = all_meters
             .iter()

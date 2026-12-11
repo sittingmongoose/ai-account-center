@@ -825,8 +825,8 @@ pub(crate) fn muse_portal_api_credits(portal: &Map<String, Value>) -> Option<Val
     let reset = portal.get("api_credits_resets_at");
     let expires = portal.get("api_credits_expires_at");
     Some(quota_window(WindowSpec {
-        key: "api_credits",
-        label: "API credits",
+        key: aac_providers::API_CREDITS_KEY,
+        label: aac_providers::API_CREDITS_LABEL,
         reset,
         used,
         limit,
@@ -899,8 +899,8 @@ fn muse_api_credits_window(payload: &Value) -> Option<Value> {
     let reset = pick_val(nested, &["resets_at", "resetAt", "reset_at"]);
     let expires = pick_val(nested, &["expires_at", "expiresAt"]);
     Some(quota_window(WindowSpec {
-        key: "api_credits",
-        label: "API credits",
+        key: aac_providers::API_CREDITS_KEY,
+        label: aac_providers::API_CREDITS_LABEL,
         reset,
         used,
         limit,

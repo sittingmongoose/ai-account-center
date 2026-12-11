@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub const HOUR_MS: u64 = 3_600_000;
-pub const API_CREDITS_KEY: &str = "api_credits";
+pub use aac_providers::API_CREDITS_KEY;
 const BUCKET_MS: u64 = 5 * 60_000;
 const COVER_GAP_MS: u64 = 10 * 60_000;
 const RESET_SHIFT_MS: u64 = 10 * 60_000;
@@ -2216,10 +2216,11 @@ pub struct RecordResult {
 pub fn record(engine: &Engine, observations: Vec<Sampled>) -> Result<RecordResult> {
     let mut result = RecordResult::default();
     let mut pending: Vec<Sampled> = Vec::new();
-    for obs in observations {
+    for mut obs in observations {
         if obs.validate().is_err() {
             result.rejected += 1;
         } else {
+            obs.windows.retain(|window| window.key != API_CREDITS_KEY);
             pending.push(obs);
         }
     }
@@ -2349,7 +2350,7 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                 None => {
                     let readings = txn.open_table(db::READING_DAY)?;
                     let latest = txn.open_table(db::LATEST)?;
-                    match oldest_reading(&readings, &latest)? {
+                    match oldest_reading(&readings, &latest, |_| Ok(true))? {
                         Some(t) => day_of(t),
                         None => return Ok(None),
                     }
@@ -2409,7 +2410,9 @@ fn series_close(txn: &WriteTransaction, (a, w): (u32, u32), day: u32) -> Result<
     };
     let series: SeriesMeta = db::unpack(&value)?;
     let account: AccountMeta = db::unpack(&get(txn, db::ACCOUNT, Key::new().u32(a).as_slice())?.unwrap_or_default())?;
-    let window: WindowMeta = db::unpack(&get(txn, db::WINDOW, Key::new().u32(w).as_slice())?.unwrap_or_default())?;
+    let Some(window) = history_window(&txn.open_table(db::WINDOW)?, w)? else {
+        return Ok(None);
+    };
     let mut hours = Vec::new();
     if let Some(b) = get(txn, db::ROLLUP_HOURS, Key::new().u32(a).u32(w).u32(day).as_slice())? {
         for (hour, rollup) in pack::decode_hours(&b)? {
@@ -2831,7 +2834,7 @@ fn span_at<T: ReadableTable<&'static [u8], &'static [u8]>>(
     Ok(None)
 }
 
-fn oldest_reading<R, L>(readings: &R, latest: &L) -> Result<Option<u64>>
+fn oldest_reading<R, L>(readings: &R, latest: &L, eligible: impl Fn(u32) -> Result<bool>) -> Result<Option<u64>>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>,
     L: ReadableTable<&'static [u8], &'static [u8]>,
@@ -2839,6 +2842,9 @@ where
     let mut oldest: Option<u64> = None;
     for item in latest.iter()? {
         let (k, v) = item?;
+        if !eligible(db::be_u32(k.value(), 4))? {
+            continue;
+        }
         let end = db::prefix_end(k.value());
         let first = match readings.range(k.value()..end.as_slice())?.next() {
             Some(item) => {
@@ -2945,6 +2951,12 @@ fn read_history_records(engine: &Engine, query: &HistoryQuery, include_provider:
 
 pub type HistoryWindowRows = (u32, WindowMeta, SeriesMeta, Vec<(u64, Row)>);
 
+fn active_reading(rows: &[(u64, Row)], at: u64) -> Option<&Row> {
+    let end = rows.partition_point(|(t, _)| *t <= at);
+    let (_, row) = rows.get(end.checked_sub(1)?)?;
+    (at <= row.last_seen).then_some(row)
+}
+
 pub struct HistoryVisit<'a> {
     pub account_index: usize,
     pub account: &'a AccountMeta,
@@ -3036,12 +3048,14 @@ pub fn visit_history_records(
                 series_meta.push((w, db::unpack::<SeriesMeta>(v.value())?));
             }
             let open = open_spans_for(&latest_rows, series_meta.iter().map(|(w, _)| (a, *w)))?;
+            let mut hidden_windows = Vec::new();
             let mut window_rows: Vec<HistoryWindowRows> = Vec::new();
             for w in order {
                 let Some((_, smeta)) = series_meta.iter().find(|(id, _)| *id == w) else {
                     continue;
                 };
                 let Some(wmeta) = history_window(&windows, w)? else {
+                    hidden_windows.push(w);
                     continue;
                 };
                 let mut rows = Vec::new();
@@ -3096,7 +3110,7 @@ pub fn visit_history_records(
             times.dedup();
             let mut buckets = std::collections::BTreeMap::new();
             let mut i = 0;
-            for tau in times {
+            'sample: for tau in times {
                 let end = spans.partition_point(|(t, _)| *t <= tau);
                 let Some(state_index) = end
                     .checked_sub(1)
@@ -3104,6 +3118,21 @@ pub fn visit_history_records(
                 else {
                     continue;
                 };
+                let (start, state) = &spans[state_index];
+                let transition = *start == tau && state_index > 0 && spans[state_index - 1].1.status != state.status;
+                if !hidden_windows.is_empty()
+                    && !transition
+                    && matches!(state.status.as_str(), "ok" | "cached")
+                    && !window_rows
+                        .iter()
+                        .any(|(_, _, _, rows)| active_reading(rows, tau).is_some())
+                {
+                    for &w in &hidden_windows {
+                        if span_at(&readings, &open, (a, w), tau)?.is_some_and(|(_, row)| tau <= row.last_seen) {
+                            continue 'sample;
+                        }
+                    }
+                }
                 let key = match query.thinning {
                     Thinning::None => (0, i as i64),
                     Thinning::Bucket { bucket_ms } => (bucket_ms, (tau as i64).div_euclid(bucket_ms.max(1) as i64)),
@@ -3142,12 +3171,7 @@ pub fn visit_history_records(
                 };
                 let mut wins: Vec<(usize, &Row)> = Vec::new();
                 for (index, (_, _, _, rows)) in window_rows.iter().enumerate() {
-                    let end = rows.partition_point(|(t, _)| *t <= tau);
-                    if let Some((_, row)) = end
-                        .checked_sub(1)
-                        .and_then(|i| rows.get(i))
-                        .filter(|(_, r)| tau <= r.last_seen)
-                    {
+                    if let Some(row) = active_reading(rows, tau) {
                         wins.push((index, row));
                     }
                 }
@@ -3171,10 +3195,13 @@ pub fn oldest(engine: &Engine) -> Result<Json> {
         let read = db.begin_read()?;
         let readings = read.open_table(db::READING_DAY)?;
         let latest = read.open_table(db::LATEST)?;
-        Ok(match oldest_reading(&readings, &latest)? {
-            Some(t) => json!(t),
-            None => Json::Null,
-        })
+        let windows = read.open_table(db::WINDOW)?;
+        Ok(
+            match oldest_reading(&readings, &latest, |w| Ok(history_window(&windows, w)?.is_some()))? {
+                Some(t) => json!(t),
+                None => Json::Null,
+            },
+        )
     })
 }
 
@@ -3185,6 +3212,20 @@ pub struct SeriesRef {
     pub window: String,
 }
 
+fn history_series(
+    rev: &impl ReadableTable<&'static [u8], u32>,
+    windows: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    series: &SeriesRef,
+) -> Result<Option<(u32, u32)>> {
+    let Some(a) = db::lookup_id(rev, db::KIND_ACCOUNT, &series.identity)? else {
+        return Ok(None);
+    };
+    let Some(w) = db::lookup_id(rev, db::KIND_WINDOW, &series.window)? else {
+        return Ok(None);
+    };
+    Ok(history_window(windows, w)?.map(|_| (a, w)))
+}
+
 pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u64) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3193,15 +3234,13 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
         let readings = read.open_table(db::READING_DAY)?;
         let latest = read.open_table(db::LATEST)?;
         let series_table = read.open_table(db::SERIES)?;
+        let windows = read.open_table(db::WINDOW)?;
         let mut out = Vec::new();
         for s in series {
-            let ids = (
-                db::lookup_id(&rev, db::KIND_ACCOUNT, &s.identity)?,
-                db::lookup_id(&rev, db::KIND_WINDOW, &s.window)?,
-            );
+            let ids = history_series(&rev, &windows, s)?;
             let mut spans = Vec::new();
             for &span in spans_ms {
-                let (Some(a), Some(w)) = ids else {
+                let Some((a, w)) = ids else {
                     spans.push(
                         json!({ "spanMs": span, "consumed": null, "rate": null, "coverage": 0.0, "state": "unknown" }),
                     );
@@ -3516,9 +3555,10 @@ pub fn periods(engine: &Engine, series: &[SeriesRef], from: u64, to: u64) -> Res
         let read = db.begin_read()?;
         let rev = read.open_table(db::DICT_REV)?;
         let table = read.open_table(db::PERIOD)?;
+        let windows = read.open_table(db::WINDOW)?;
         let mut out = Vec::new();
         for s in series {
-            let (Some(a), Some(w)) = (db::lookup_id(&rev, db::KIND_ACCOUNT, &s.identity)?, db::lookup_id(&rev, db::KIND_WINDOW, &s.window)?) else {
+            let Some((a, w)) = history_series(&rev, &windows, s)? else {
                 out.push(json!({ "identity": s.identity, "window": s.window, "periods": [] }));
                 continue;
             };

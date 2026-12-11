@@ -28,3 +28,4 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 regex.workspace = true
 aac-core.workspace = true
 aac-num.workspace = true
+aac-providers.workspace = true

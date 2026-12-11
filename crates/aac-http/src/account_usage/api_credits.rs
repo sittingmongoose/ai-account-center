@@ -87,8 +87,9 @@ impl ApiCredits {
             .get("windows")
             .and_then(Value::as_array)
             .is_some_and(|ws| {
-                ws.iter()
-                    .any(|w| w.get("key").and_then(Value::as_str) == Some("api_credits"))
+                ws.iter().any(|w| {
+                    w.get("key").and_then(Value::as_str) == Some(aac_providers::API_CREDITS_KEY)
+                })
             });
         if has_existing {
             return;
@@ -559,8 +560,8 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         let reset_at = emit_reset.then(|| cycle_end.format("%Y-%m-%dT%H:%M:%SZ").to_string());
 
         let mut window = Map::new();
-        window.insert("key".into(), json!("api_credits"));
-        window.insert("label".into(), json!("API credits"));
+        window.insert("key".into(), json!(aac_providers::API_CREDITS_KEY));
+        window.insert("label".into(), json!(aac_providers::API_CREDITS_LABEL));
         window.insert("usedPercent".into(), Value::Null);
         window.insert("remainingPercent".into(), Value::Null);
         window.insert("resetAt".into(), json!(reset_at));

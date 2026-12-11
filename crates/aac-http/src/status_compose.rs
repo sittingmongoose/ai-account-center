@@ -2530,7 +2530,8 @@ fn usage(i: &Inputs, source: &V) -> Option<V> {
             continue;
         }
         for w in account["windows"].as_array()? {
-            if !["rate_limit", "balance"].contains(&s(&w["kind"])) || s(&w["key"]) == "api_credits"
+            if !["rate_limit", "balance"].contains(&s(&w["kind"]))
+                || s(&w["key"]) == aac_providers::API_CREDITS_KEY
             {
                 continue;
             }

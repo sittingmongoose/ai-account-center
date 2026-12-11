@@ -1100,7 +1100,7 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
     } else if unit == "packs" {
         icon = "pack";
         value = or_unavailable(unit_amount(num("remaining"), Some("packs"))?);
-    } else if w.key() == Some("api_credits") {
+    } else if w.key() == Some(aac_providers::API_CREDITS_KEY) {
         icon = "wallet";
         let show_used_in_sub: bool;
         if is_false(w.get("enabled")) {
