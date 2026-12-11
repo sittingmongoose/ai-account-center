@@ -56,8 +56,11 @@ type Step = {
   env?: Record<string, string>;
 };
 type Job = {
+  name?: string;
   if?: string;
   needs?: string[];
+  permissions?: string | Record<string, string>;
+  'continue-on-error'?: boolean;
   'runs-on': string;
   'timeout-minutes'?: number;
   env?: Record<string, string>;
@@ -93,7 +96,7 @@ function tokenizeExpr(expr: string): string[] {
       index += 2;
       continue;
     }
-    if (ch === '(' || ch === ')' || ch === '!') {
+    if (ch === '(' || ch === ')' || ch === '!' || ch === ',') {
       tokens.push(ch);
       index += 1;
       continue;
@@ -167,6 +170,30 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
       const inner = parseOr();
       if (tokens[cursor++] !== ')') throw new Error(`Missing closing parenthesis in: ${expr}`);
       return inner;
+    }
+    if (token === 'contains' || token === 'contains(' || token === 'fromJSON' || token === 'fromJSON(') {
+      if (peek() === '(') cursor += 1;
+      const args: (string | boolean)[] = [];
+      if (peek() !== ')') {
+        args.push(parseOr());
+        while (peek() === ',') {
+          cursor += 1;
+          args.push(parseOr());
+        }
+      }
+      if (tokens[cursor++] !== ')') throw new Error(`Missing closing parenthesis in: ${expr}`);
+      if (token.startsWith('fromJSON')) {
+        return args[0];
+      }
+      const haystack = String(args[0]);
+      const needle = String(args[1]);
+      try {
+        return JSON.parse(haystack).some(
+          (entry: unknown) => String(entry) === needle
+        );
+      } catch {
+        return haystack.includes(needle);
+      }
     }
     if (token.startsWith("'") && token.endsWith("'")) {
       return token.slice(1, -1);
@@ -1151,5 +1178,86 @@ describe('ci request workflow policy', () => {
       ) as Workflow;
       expect(Object.keys(parsed.on), `${file} must keep workflow_dispatch`).toContain('workflow_dispatch');
     }
+  });
+
+  test('the request job carries no extra permissions gate or error tolerance and the workflow never cancels', () => {
+    const job = requestJobs[0][1] as Job & { permissions?: unknown; 'continue-on-error'?: unknown };
+    expect(job.permissions).toBeUndefined();
+    expect(job.if).toBeUndefined();
+    expect(job['continue-on-error']).toBeUndefined();
+    expect(requestWorkflow.concurrency!['cancel-in-progress']).toBe(false);
+  });
+});
+
+describe('required check names', () => {
+  const docsParitySource = fs.readFileSync(path.join(workflowDirectory, 'docs-parity.yml'), 'utf8');
+  const docsParityWorkflow = Bun.YAML.parse(docsParitySource) as Workflow;
+  const docsParityJob = docsParityWorkflow.jobs['docs-parity'];
+
+  function nameContext(eventName: string, authorAssociation: string): ExprContext {
+    return {
+      'github.event_name': eventName,
+      'github.event.pull_request.author_association': authorAssociation,
+    };
+  }
+
+  function jobName(job: Job, eventName: string, authorAssociation: string): string {
+    expect(job.name, 'job must carry an expression name').toBeDefined();
+    return String(evalActionsTemplate(job.name as string, nameContext(eventName, authorAssociation)));
+  }
+
+  test('the gate job is named exactly CI Gate in every trusted case', () => {
+    for (const [eventName, author] of [
+      ['push', ''],
+      ['workflow_dispatch', ''],
+      ['pull_request', 'OWNER'],
+      ['pull_request', 'MEMBER'],
+      ['pull_request', 'COLLABORATOR'],
+    ] as [string, string][]) {
+      expect(jobName(jobs['ci-gate'], eventName, author), `${eventName}/${author}`).toBe('CI Gate');
+    }
+  });
+
+  test('an untrusted fork pull request never produces the CI Gate check name', () => {
+    expect(jobName(jobs['ci-gate'], 'pull_request', 'NONE')).toBe('CI Gate (untrusted fork, not run)');
+    expect(jobName(jobs['ci-gate'], 'pull_request', 'CONTRIBUTOR')).toBe('CI Gate (untrusted fork, not run)');
+  });
+
+  test('the docs parity job is named exactly Assert documentation parity and freshness in every trusted case', () => {
+    for (const [eventName, author] of [
+      ['push', ''],
+      ['workflow_dispatch', ''],
+      ['pull_request', 'OWNER'],
+      ['pull_request', 'MEMBER'],
+      ['pull_request', 'COLLABORATOR'],
+    ] as [string, string][]) {
+      expect(
+        jobName(docsParityJob, eventName, author),
+        `${eventName}/${author}`
+      ).toBe('Assert documentation parity and freshness');
+    }
+  });
+
+  test('an untrusted fork pull request never produces the docs parity check name', () => {
+    expect(jobName(docsParityJob, 'pull_request', 'NONE')).toBe(
+      'Assert documentation parity and freshness (untrusted fork, not run)'
+    );
+  });
+
+  test('the docs parity job condition stays true on manual dispatch', () => {
+    expect(docsParityJob.if).toBeDefined();
+    expect(
+      Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('workflow_dispatch', '')))
+    ).toBe(true);
+  });
+
+  test('the docs parity job condition stays false only for untrusted pull requests', () => {
+    expect(
+      Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('pull_request', 'NONE')))
+    ).toBe(false);
+    expect(
+      Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('pull_request', 'OWNER')))
+    ).toBe(true);
+    expect(Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('push', '')))).toBe(true);
   });
 });

@@ -50,7 +50,12 @@ demand through `workflow_dispatch` for any branch. To check a branch before
 landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/ci-request.yml)
 runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
 with the workflow token, so the pre-land checks are triggered by the bot rather
-than by a personal token. Trusted-PR checks and read-only token restrictions remain;
+than by a personal token. Main requires the checks named `CI Gate` and
+`Assert documentation parity and freshness` on the exact commit being landed, and
+a lander waits on runs whose head SHA equals the land head, so a re-check is a new
+push to the `ci/` branch, never `gh run rerun`, because a rerun makes the person
+rerunning the triggering actor; delete a `ci/` branch only after both runs finish.
+Trusted-PR checks and read-only token restrictions remain;
 build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
 `windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
 no workflow needs a self-hosted machine.

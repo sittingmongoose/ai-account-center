@@ -595,7 +595,7 @@ jobs:
     needs: [validate, build, test, rust-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    name: CI Gate
+    name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'CI Gate (untrusted fork, not run)' || 'CI Gate' }}
     steps:
       - name: Verify every applicable job succeeded
         env:

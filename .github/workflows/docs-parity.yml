@@ -51,7 +51,7 @@ concurrency:
 
 jobs:
   docs-parity:
-    name: Assert documentation parity and freshness
+    name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'Assert documentation parity and freshness (untrusted fork, not run)' || 'Assert documentation parity and freshness' }}
     if: >-
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
       || github.event_name != 'pull_request'
