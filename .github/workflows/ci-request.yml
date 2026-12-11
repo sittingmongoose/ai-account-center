@@ -43,6 +43,7 @@ jobs:
           done
           if [ "$dispatched" -eq 1 ]; then
             printf 'Push CI dispatch: dispatched\n' >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Push CI dispatch succeeded on attempt $attempt"
           else
             printf 'Push CI dispatch: failed after 3 attempts\n' >> "$GITHUB_STEP_SUMMARY"
             echo "::warning::Push CI dispatch failed after 3 attempts"
@@ -73,6 +74,7 @@ jobs:
           done
           if [ "$dispatched" -eq 1 ]; then
             printf 'Docs parity dispatch: dispatched\n' >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Docs parity dispatch succeeded on attempt $attempt"
           else
             printf 'Docs parity dispatch: failed after 3 attempts\n' >> "$GITHUB_STEP_SUMMARY"
             echo "::warning::Docs parity dispatch failed after 3 attempts"

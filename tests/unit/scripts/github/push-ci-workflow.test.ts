@@ -1156,6 +1156,134 @@ describe('ci request workflow policy', () => {
   const requestSource = fs.readFileSync(path.join(workflowDirectory, 'ci-request.yml'), 'utf8');
   const requestWorkflow = Bun.YAML.parse(requestSource) as Workflow;
   const requestJobs = Object.entries(requestWorkflow.jobs);
+  const pushDispatchCommand =
+    'gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"';
+  const docsDispatchCommand =
+    'gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"';
+  const stubRefName = 'ci/example';
+  const stubRepository = 'sittingmongoose/ai-account-center';
+  const pushDispatchArgs = ['workflow', 'run', 'push-ci.yml', '--ref', stubRefName, '--repo', stubRepository];
+  const docsDispatchArgs = ['workflow', 'run', 'docs-parity.yml', '--ref', stubRefName, '--repo', stubRepository];
+
+  const ghCommandLinesOf = (run: string) =>
+    run
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => /(^|[\s;&|(!])gh(\s|$)/.test(line));
+
+  const withExtraHelpArgument = (run: string) =>
+    run.replace('--repo "$GITHUB_REPOSITORY"; then', '--repo "$GITHUB_REPOSITORY" --help; then');
+
+  const parsedWorkflows = (): [string, Workflow][] =>
+    fs
+      .readdirSync(workflowDirectory)
+      .filter((file) => /\.ya?ml$/.test(file))
+      .sort()
+      .map((file) => [
+        file,
+        Bun.YAML.parse(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')) as Workflow,
+      ]);
+
+  const continueOnErrorCarriers = (workflows: [string, Workflow][]) => {
+    const carriers: string[] = [];
+    for (const [file, parsed] of workflows) {
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        if ('continue-on-error' in job) carriers.push(`${file}:${name}`);
+        (job.steps ?? []).forEach((candidate, index) => {
+          if ('continue-on-error' in candidate) carriers.push(`${file}:${name}:steps[${index}]`);
+        });
+      }
+    }
+    return carriers;
+  };
+
+  type DispatchScenario = { name: string; pushCi: number[]; docs: number[] };
+  type DispatchRun = {
+    statuses: number[];
+    details: string[];
+    invocations: string[][];
+    summary: string[];
+    annotations: string[][];
+  };
+
+  const runDispatchSteps = async (
+    runs: [string, string],
+    scenario: DispatchScenario
+  ): Promise<DispatchRun> => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-ci-request-stub-'));
+    try {
+      const binDirectory = path.join(directory, 'bin');
+      fs.mkdirSync(binDirectory);
+      fs.writeFileSync(path.join(binDirectory, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const callLog = path.join(directory, 'calls.txt');
+      fs.writeFileSync(
+        path.join(binDirectory, 'gh'),
+        [
+          '#!/bin/sh',
+          `{ printf 'gh\\037'; for argument in "$@"; do printf '%s\\037' "$argument"; done; printf '\\n'; } >> ${JSON.stringify(callLog)}`,
+          'case "$3" in',
+          `  push-ci.yml) outcomes='${scenario.pushCi.join(' ')}' ;;`,
+          `  docs-parity.yml) outcomes='${scenario.docs.join(' ')}' ;;`,
+          '  *) echo "unexpected workflow: $*" >&2; exit 9 ;;',
+          'esac',
+          'count_file="$GH_STUB_DIR/$3.count"',
+          'count=0',
+          '[ -f "$count_file" ] && count=$(cat "$count_file")',
+          'count=$((count + 1))',
+          'printf %s "$count" > "$count_file"',
+          'rest=$outcomes',
+          'i=1',
+          'while [ "$i" -lt "$count" ]; do',
+          '  rest=${rest#* }',
+          '  i=$((i + 1))',
+          'done',
+          'code=${rest%% *}',
+          '[ -n "$code" ] || code=0',
+          'exit "$code"',
+          '',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+
+      const summaryPath = path.join(directory, 'summary.md');
+      const env = {
+        PATH: `${binDirectory}:${process.env.PATH ?? ''}`,
+        GH_TOKEN: 'test-token',
+        GITHUB_REF_NAME: stubRefName,
+        GITHUB_REPOSITORY: stubRepository,
+        GITHUB_STEP_SUMMARY: summaryPath,
+        GH_STUB_DIR: directory,
+      };
+      const statuses: number[] = [];
+      const details: string[] = [];
+      const annotations: string[][] = [];
+      for (const [index, run] of runs.entries()) {
+        const result = await runChecked('bash', ['-c', run], {
+          cwd: directory,
+          env,
+          allowFailure: true,
+          timeoutMs: 20_000,
+          label: `ci-request stub ${scenario.name} dispatch ${index + 1}`,
+        });
+        statuses.push(result.status);
+        details.push(result.detail);
+        annotations.push(result.stdout.split('\n').filter((line) => line.startsWith('::')));
+      }
+      const invocations = fs.existsSync(callLog)
+        ? fs
+            .readFileSync(callLog, 'utf8')
+            .split('\n')
+            .filter((line) => line.length > 0)
+            .map((line) => line.split('\x1f').slice(1, -1))
+        : [];
+      const summary = fs.existsSync(summaryPath)
+        ? fs.readFileSync(summaryPath, 'utf8').split('\n').filter((line) => line.length > 0)
+        : [];
+      return { statuses, details, invocations, summary, annotations };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
 
   test('dispatches exactly the Push CI and docs parity workflows on the pushed ref', () => {
     expect(Object.keys(requestWorkflow.on).sort()).toEqual(['push']);
@@ -1173,8 +1301,8 @@ describe('ci request workflow policy', () => {
 
     const runs = requestJobs[0][1].steps.map((candidate) => candidate.run ?? '');
     expect(runs).toHaveLength(2);
-    expect(runs[0]).toContain('gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"');
-    expect(runs[1]).toContain('gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"');
+    expect(ghCommandLinesOf(runs[0])).toEqual([`if ${pushDispatchCommand}; then`]);
+    expect(ghCommandLinesOf(runs[1])).toEqual([`if ${docsDispatchCommand}; then`]);
     expect(runs.flatMap((run) => run.match(/gh workflow run \S+/g) ?? [])).toEqual([
       'gh workflow run push-ci.yml',
       'gh workflow run docs-parity.yml',
@@ -1183,6 +1311,28 @@ describe('ci request workflow policy', () => {
       expect(dispatchStep.env?.GH_TOKEN).toBe('${{ github.token }}');
     }
     expect(requestSource).not.toContain('secrets.');
+  });
+
+  test('an extra argument on either dispatch fails the command check and the recorded invocations', async () => {
+    const runs = requestJobs[0][1].steps.map((candidate) => candidate.run ?? '') as [string, string];
+    const intended = [`if ${pushDispatchCommand}; then`, `if ${docsDispatchCommand}; then`];
+    const intendedArgs = [pushDispatchArgs, docsDispatchArgs];
+    for (const index of [0, 1]) {
+      const mutated = withExtraHelpArgument(runs[index]);
+      expect(mutated).not.toBe(runs[index]);
+      expect(ghCommandLinesOf(mutated)).not.toEqual([intended[index]]);
+      const mutatedRuns: [string, string] = index === 0 ? [mutated, runs[1]] : [runs[0], mutated];
+      const recorded = await runDispatchSteps(mutatedRuns, {
+        name: `extra argument on dispatch ${index + 1}`,
+        pushCi: [0],
+        docs: [0],
+      });
+      const expectedMutated = intendedArgs.map((args, position) =>
+        position === index ? [...args, '--help'] : args
+      );
+      expect(recorded.invocations).toEqual(expectedMutated);
+      expect(recorded.invocations).not.toEqual(intendedArgs);
+    }
   });
 
   test('a failed dispatch cannot fail the personal request run, and the second dispatch still runs', () => {
@@ -1200,51 +1350,65 @@ describe('ci request workflow policy', () => {
       expect(run).toContain('sleep 15');
       expect(run).toContain('$GITHUB_STEP_SUMMARY');
       expect(run).toContain('::warning::');
+      expect(run).toContain('::notice::');
       expect(run).not.toContain('sleep 45');
     }
     expect(requestWorkflow.concurrency!['cancel-in-progress']).toBe(false);
   });
 
-  test('no other workflow job carries continue-on-error', () => {
-    const workflowFiles = fs
-      .readdirSync(workflowDirectory)
-      .filter((file) => /\.ya?ml$/.test(file))
-      .sort();
-    const carriers: string[] = [];
-    for (const file of workflowFiles) {
-      const parsed = Bun.YAML.parse(
-        fs.readFileSync(path.join(workflowDirectory, file), 'utf8')
-      ) as Workflow;
+  test('no other workflow job or step carries continue-on-error', () => {
+    const workflows = parsedWorkflows();
+    for (const [file, parsed] of workflows) {
       for (const [name, job] of Object.entries(parsed.jobs)) {
         expect(job['continue-on-error'], `${file}:${name} must be true only on the request job`).not.toBe(
           false
         );
-        if (job['continue-on-error'] !== undefined) carriers.push(`${file}:${name}`);
       }
     }
-    expect(carriers).toEqual(['ci-request.yml:request']);
+    expect(continueOnErrorCarriers(workflows)).toEqual(['ci-request.yml:request']);
   });
 
-  test('the dispatch steps retry a stubbed gh failure and report instead of failing', async () => {
+  test('a step-level continue-on-error is caught on the required checks and on the request job', () => {
+    const targets: [string, string, 'first' | 'last'][] = [
+      ['push-ci.yml', 'ci-gate', 'last'],
+      ['docs-parity.yml', 'docs-parity', 'last'],
+      ['ci-request.yml', 'request', 'first'],
+    ];
+    for (const [file, jobKey, which] of targets) {
+      const workflows = parsedWorkflows();
+      const job = workflows.find(([candidate]) => candidate === file)![1].jobs[jobKey];
+      expect(job, `${file}:${jobKey} must exist`).toBeDefined();
+      const index = which === 'first' ? 0 : job.steps.length - 1;
+      job.steps[index]['continue-on-error'] = true;
+      const added = `${file}:${jobKey}:steps[${index}]`;
+      expect(continueOnErrorCarriers(workflows)).toEqual(['ci-request.yml:request', added]);
+    }
+  });
+
+  test('the dispatch steps retry a stubbed gh failure and report every outcome in both channels', async () => {
     const job = requestJobs[0][1];
-    const scenarios: { name: string; pushCi: number[]; docs: number[]; expectedCalls: number; expectedSummary: string[] }[] = [
+    const runs = job.steps.map((candidate) => candidate.run ?? '') as [string, string];
+    const repeat = (args: string[], times: number) => Array.from({ length: times }, () => args);
+    const scenarios: (DispatchScenario & { expectedSummary: string[]; expectedAnnotations: string[][] })[] = [
       {
         name: 'success',
         pushCi: [0],
         docs: [0],
-        expectedCalls: 2,
         expectedSummary: [
           'Push CI dispatch: attempt 1 succeeded',
           'Push CI dispatch: dispatched',
           'Docs parity dispatch: attempt 1 succeeded',
           'Docs parity dispatch: dispatched',
         ],
+        expectedAnnotations: [
+          ['::notice::Push CI dispatch succeeded on attempt 1'],
+          ['::notice::Docs parity dispatch succeeded on attempt 1'],
+        ],
       },
       {
         name: 'first call fails then succeeds',
         pushCi: [1, 0],
         docs: [1, 0],
-        expectedCalls: 4,
         expectedSummary: [
           'Push CI dispatch: attempt 1 failed',
           'Push CI dispatch: attempt 2 succeeded',
@@ -1253,12 +1417,18 @@ describe('ci request workflow policy', () => {
           'Docs parity dispatch: attempt 2 succeeded',
           'Docs parity dispatch: dispatched',
         ],
+        expectedAnnotations: [
+          ['::warning::Push CI dispatch attempt 1 failed', '::notice::Push CI dispatch succeeded on attempt 2'],
+          [
+            '::warning::Docs parity dispatch attempt 1 failed',
+            '::notice::Docs parity dispatch succeeded on attempt 2',
+          ],
+        ],
       },
       {
         name: 'all attempts fail',
         pushCi: [1, 1, 1],
         docs: [1, 1, 1],
-        expectedCalls: 6,
         expectedSummary: [
           'Push CI dispatch: attempt 1 failed',
           'Push CI dispatch: attempt 2 failed',
@@ -1269,87 +1439,60 @@ describe('ci request workflow policy', () => {
           'Docs parity dispatch: attempt 3 failed',
           'Docs parity dispatch: failed after 3 attempts',
         ],
+        expectedAnnotations: [
+          [
+            '::warning::Push CI dispatch attempt 1 failed',
+            '::warning::Push CI dispatch attempt 2 failed',
+            '::warning::Push CI dispatch attempt 3 failed',
+            '::warning::Push CI dispatch failed after 3 attempts',
+          ],
+          [
+            '::warning::Docs parity dispatch attempt 1 failed',
+            '::warning::Docs parity dispatch attempt 2 failed',
+            '::warning::Docs parity dispatch attempt 3 failed',
+            '::warning::Docs parity dispatch failed after 3 attempts',
+          ],
+        ],
+      },
+      {
+        name: 'push exhausts and docs recovers on the third attempt',
+        pushCi: [1, 1, 1],
+        docs: [1, 1, 0],
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 failed',
+          'Push CI dispatch: attempt 2 failed',
+          'Push CI dispatch: attempt 3 failed',
+          'Push CI dispatch: failed after 3 attempts',
+          'Docs parity dispatch: attempt 1 failed',
+          'Docs parity dispatch: attempt 2 failed',
+          'Docs parity dispatch: attempt 3 succeeded',
+          'Docs parity dispatch: dispatched',
+        ],
+        expectedAnnotations: [
+          [
+            '::warning::Push CI dispatch attempt 1 failed',
+            '::warning::Push CI dispatch attempt 2 failed',
+            '::warning::Push CI dispatch attempt 3 failed',
+            '::warning::Push CI dispatch failed after 3 attempts',
+          ],
+          [
+            '::warning::Docs parity dispatch attempt 1 failed',
+            '::warning::Docs parity dispatch attempt 2 failed',
+            '::notice::Docs parity dispatch succeeded on attempt 3',
+          ],
+        ],
       },
     ];
 
     for (const scenario of scenarios) {
-      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-ci-request-stub-'));
-      try {
-        const binDirectory = path.join(directory, 'bin');
-        fs.mkdirSync(binDirectory);
-        fs.writeFileSync(path.join(binDirectory, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-        const callLog = path.join(directory, 'calls.txt');
-        const stub = path.join(binDirectory, 'gh');
-        fs.writeFileSync(
-          stub,
-          [
-            '#!/bin/sh',
-            `printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}`,
-            'case "$3" in',
-            `  push-ci.yml) outcomes='${scenario.pushCi.join(' ')}' ;;`,
-            `  docs-parity.yml) outcomes='${scenario.docs.join(' ')}' ;;`,
-            '  *) echo "unexpected workflow: $*" >&2; exit 9 ;;',
-            'esac',
-            'for code in $outcomes; do :; done',
-            'count_file="$GH_STUB_DIR/$3.count"',
-            'count=0',
-            '[ -f "$count_file" ] && count=$(cat "$count_file")',
-            'count=$((count + 1))',
-            'printf %s "$count" > "$count_file"',
-            'rest=$outcomes',
-            'i=1',
-            'while [ "$i" -lt "$count" ]; do',
-            '  rest=${rest#* }',
-            '  i=$((i + 1))',
-            'done',
-            'code=${rest%% *}',
-            '[ -n "$code" ] || code=0',
-            'exit "$code"',
-            '',
-          ].join('\n'),
-          { mode: 0o755 }
-        );
-
-        const summaryPath = path.join(directory, 'summary.md');
-        const env = {
-          PATH: `${binDirectory}:${process.env.PATH ?? ''}`,
-          GH_TOKEN: 'test-token',
-          GITHUB_REF_NAME: 'ci/example',
-          GITHUB_REPOSITORY: 'sittingmongoose/ai-account-center',
-          GITHUB_STEP_SUMMARY: summaryPath,
-          GH_STUB_DIR: directory,
-        };
-        const first = await runChecked('bash', ['-c', job.steps[0].run!], {
-          cwd: directory,
-          env,
-          allowFailure: true,
-          timeoutMs: 20_000,
-          label: `ci-request stub ${scenario.name} first dispatch`,
-        });
-        expect(first.status, `${scenario.name} first dispatch: ${first.detail}`).toBe(0);
-        const second = await runChecked('bash', ['-c', job.steps[1].run!], {
-          cwd: directory,
-          env,
-          allowFailure: true,
-          timeoutMs: 20_000,
-          label: `ci-request stub ${scenario.name} second dispatch`,
-        });
-        expect(second.status, `${scenario.name} second dispatch: ${second.detail}`).toBe(0);
-
-        const calls = fs.readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean);
-        expect(calls.length, `${scenario.name} gh call count`).toBe(scenario.expectedCalls);
-        const summary = fs.readFileSync(summaryPath, 'utf8');
-        for (const line of scenario.expectedSummary) {
-          expect(summary, `${scenario.name} summary must contain ${line}`).toContain(line);
-        }
-        const combined = `${first.stdout}\n${first.stderr}\n${second.stdout}\n${second.stderr}`;
-        if (scenario.name === 'all attempts fail') {
-          expect(combined).toContain('::warning::Push CI dispatch attempt 1 failed');
-          expect(combined).toContain('::warning::Docs parity dispatch failed after 3 attempts');
-        }
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
+      const recorded = await runDispatchSteps(runs, scenario);
+      expect(recorded.statuses, `${scenario.name} step exits: ${recorded.details.join(' | ')}`).toEqual([0, 0]);
+      expect(recorded.invocations, `${scenario.name} gh invocations`).toEqual([
+        ...repeat(pushDispatchArgs, scenario.pushCi.length),
+        ...repeat(docsDispatchArgs, scenario.docs.length),
+      ]);
+      expect(recorded.summary, `${scenario.name} step summary`).toEqual(scenario.expectedSummary);
+      expect(recorded.annotations, `${scenario.name} annotations`).toEqual(scenario.expectedAnnotations);
     }
   });
 
