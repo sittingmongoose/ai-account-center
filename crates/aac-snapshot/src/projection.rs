@@ -430,7 +430,7 @@ fn window_of(
     account_sampled_at: Option<&str>,
 ) -> Option<ProjectedWindow> {
     let key = text(member(window, "key"), 64)?;
-    if key == "api_credits" {
+    if key == aac_store::usage::API_CREDITS_KEY {
         return None;
     }
     let label = text(member(window, "label"), 80)?;

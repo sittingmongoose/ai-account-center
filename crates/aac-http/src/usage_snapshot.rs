@@ -282,7 +282,16 @@ fn parse_rollups(value: &Value) -> Result<Option<(Value, Value)>, ()> {
     if value["failed"].as_bool() == Some(true) {
         return Err(());
     }
-    Ok(Some((value["hourly"].clone(), value["daily"].clone())))
+    let filtered = |mut rollup: Value| {
+        if let Some(series) = rollup.get_mut("series").and_then(Value::as_array_mut) {
+            series.retain(|entry| entry["window"] != aac_store::usage::API_CREDITS_KEY);
+        }
+        rollup
+    };
+    Ok(Some((
+        filtered(value["hourly"].clone()),
+        filtered(value["daily"].clone()),
+    )))
 }
 
 pub(crate) fn sample_active(root: &Path, accounts: usize) -> bool {
@@ -317,4 +326,20 @@ fn enrich(store: Option<&crate::store_host::StoreHost>, event: &mut SampleEvent)
 
 fn read_refresh_seconds(root: &Path) -> f64 {
     crate::public_auth::native_settings::refresh_interval_seconds(root) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_credits_are_removed_from_pushed_history_rollups() {
+        let rollup = json!({"series": [{"window": "api_credits"}, {"window": "balance"}]});
+        let (hourly, daily) = parse_rollups(&json!({"hourly": rollup, "daily": rollup}))
+            .expect("valid")
+            .expect("rollups");
+        for export in [hourly, daily] {
+            assert_eq!(export["series"], json!([{"window": "balance"}]));
+        }
+    }
 }

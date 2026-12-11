@@ -1,7 +1,7 @@
 //! The dashboard sampler's observation projection, shared by the native collector and store route.
 use aac_core::{AccountKey, ProviderId};
 use aac_store::observe::stored_status;
-use aac_store::usage::{AccountObs, Sampled, WindowObs};
+use aac_store::usage::{API_CREDITS_KEY, AccountObs, Sampled, WindowObs};
 use aac_views::decline::Decline;
 use serde_json::{Value, json};
 
@@ -53,7 +53,7 @@ fn public_key(value: &Value, limit: usize) -> Option<String> {
 }
 
 fn window(value: &Value, now: i64, cutoff: i64) -> Result<Option<WindowObs>, Decline> {
-    if value["status"] == "unavailable" {
+    if value["status"] == "unavailable" || value["key"] == API_CREDITS_KEY {
         return Ok(None);
     }
     let (Some(key), Some(label)) = (string(&value["key"], 64), string(&value["label"], 80)) else {
@@ -230,6 +230,166 @@ mod tests {
     use super::*;
     use crate::account_usage::contract::analytics_window;
     use aac_views::antigravity::pool_window_value;
+
+    const NOW: i64 = 1_795_046_400_000;
+
+    fn dashboard_row() -> Value {
+        json!({
+            "id": "claude:fixture", "provider": "claude", "providerLabel": "Claude",
+            "label": "Fixture", "platform": "windows", "source": "fixture", "status": "ok",
+            "sampledAt": aac_store::usage::iso(NOW), "isActive": true,
+            "windows": [
+                {"key": "balance", "label": "Balance", "kind": "balance", "unit": "USD", "remaining": 9},
+                {"key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD", "remaining": 42}
+            ]
+        })
+    }
+
+    #[test]
+    fn api_credits_stay_in_details_but_out_of_store_observations() {
+        let rows = [dashboard_row()];
+        let samples = observations(&rows, NOW, 0).expect("dashboard sample");
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].windows.len(), 1);
+        assert_eq!(samples[0].windows[0].key, "balance");
+        assert_eq!(samples[0].windows[0].remaining, Some(9.0));
+        assert_eq!(rows[0]["windows"][1]["remaining"], 42);
+    }
+
+    #[test]
+    fn api_credits_never_publish_from_live_or_pushed_history() {
+        let row = dashboard_row();
+        let mut recent = aac_snapshot::history::RecentReadings::new();
+        recent.add(std::slice::from_ref(&row), NOW);
+        let mut prior = row.clone();
+        prior["identity"] = json!(aac_snapshot::js::account_identity(&row));
+        prior["sampledAt"] = json!(aac_store::usage::iso(NOW - 60_000));
+        prior["windows"][0]["remaining"] = json!(10);
+        prior["windows"][1]["unit"] = json!("credits");
+        let event = aac_snapshot::SampleEvent {
+            accounts: vec![row],
+            history: Some(aac_snapshot::history::QuotaHistory::from_value(
+                &json!({"records": [prior]}),
+            )),
+            sampled_at: NOW,
+            long_burn: None,
+        };
+        let (_, history) =
+            aac_snapshot::build_snapshot_files(&event, 60.0, Some(&recent), &[], None);
+        assert_eq!(history.series.len(), 1);
+        assert_eq!(history.series[0].window, "balance");
+        assert_eq!(history.series[0].points.len(), 2);
+        assert!(
+            recent
+                .get(&event.accounts[0], &event.accounts[0]["windows"][1])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn api_credits_in_an_existing_store_are_hidden_without_deleting_points() {
+        use aac_store::usage::{self, HistoryQuery, Thinning};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().expect("fixture");
+        let path = root.path().join("store");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(path.to_str().expect("path"), None, None).expect("store"),
+        );
+        let mut row = dashboard_row();
+        let credits = row["windows"].as_array_mut().expect("windows").remove(1);
+        let mut legacy = observations(std::slice::from_ref(&row), NOW, 0).expect("sample");
+        legacy[0].windows.push(WindowObs {
+            identity: aac_snapshot::js::window_identity(&credits),
+            key: "api_credits".into(),
+            label: "API credits".into(),
+            kind: Some("balance".into()),
+            unit: Some("USD".into()),
+            remaining: Some(42.0),
+            ..Default::default()
+        });
+        assert_eq!(
+            usage::record(&engine, legacy)
+                .expect("legacy write")
+                .sampled,
+            1
+        );
+        let before = usage::counts(&engine).expect("counts");
+        assert_eq!(before["reading"], 2);
+        for (method, args) in [
+            ("seriesList", json!({"fromMs": 0, "toMs": NOW})),
+            (
+                "seriesPoints",
+                json!({"fromMs": 0, "toMs": NOW, "resolution": "raw"}),
+            ),
+            ("usageAt", json!({"t": NOW})),
+        ] {
+            let reply = aac_store::ops::call(&engine, method, &args.to_string()).expect("usage");
+            let series = reply
+                .get("series")
+                .unwrap_or(&reply)
+                .as_array()
+                .expect("series");
+            assert_eq!(series.len(), 1, "{method}");
+            assert_eq!(series[0]["window"]["key"], "balance", "{method}");
+        }
+        let query = HistoryQuery {
+            from_ms: 0,
+            to_ms: NOW as u64,
+            now_ms: NOW as u64,
+            thinning: Thinning::History,
+            identities: None,
+        };
+        let history =
+            aac_snapshot::history::QuotaHistory::from_store(&engine, &query).expect("read");
+        row["windows"] = json!([]);
+        let event = aac_snapshot::SampleEvent {
+            accounts: vec![row.clone()],
+            history: Some(history),
+            sampled_at: NOW,
+            long_burn: None,
+        };
+        let (_, file) = aac_snapshot::build_snapshot_files(&event, 60.0, None, &[], None);
+        assert_eq!(file.series.len(), 1);
+        assert_eq!(file.series[0].window, "balance");
+        assert_eq!(file.series[0].points[0].2, Some(9.0));
+        aac_snapshot::exports::write_rollup_exports(
+            &engine,
+            &event.accounts,
+            &[],
+            NOW,
+            |_, text| {
+                assert!(!text.contains("api_credits"));
+                assert!(text.contains("\"window\":\"balance\""));
+                Ok(())
+            },
+        )
+        .expect("hourly and daily history");
+        for account in [row, dashboard_row()] {
+            let snapshot = json!({"dashboards": [{"platform": "windows", "dashboard": {"accounts": [account]}}]});
+            for compose in [
+                crate::analytics_route::compose,
+                crate::analytics_route::compose_json,
+            ] {
+                let analytics = compose(
+                    Arc::clone(&engine),
+                    root.path(),
+                    Some(&snapshot),
+                    &crate::analytics_live::Live::default(),
+                    Some("platform=windows&range=7d&tz=UTC"),
+                    NOW,
+                )
+                .expect("Analytics");
+                assert_eq!(analytics["history"]["status"], "ok");
+                let windows = analytics["accounts"][0]["windows"]
+                    .as_array()
+                    .expect("history windows");
+                assert_eq!(windows.len(), 1);
+                assert_eq!(windows[0]["key"], "balance");
+            }
+        }
+        assert_eq!(usage::counts(&engine).expect("unchanged counts"), before);
+    }
 
     #[test]
     fn the_1070ti_box_is_ubuntu_under_both_of_its_names() {

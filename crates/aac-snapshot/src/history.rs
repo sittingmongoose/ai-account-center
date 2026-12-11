@@ -9,6 +9,7 @@ use crate::js::{
 };
 use crate::projection::ProjectedAccount;
 use aac_num::ecma;
+use aac_store::usage::API_CREDITS_KEY;
 use aac_views::js_json::Writer;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -367,6 +368,7 @@ impl QuotaHistory {
                     .map(|entries| {
                         entries
                             .iter()
+                            .filter(|window| member(window, "key") != API_CREDITS_KEY)
                             .map(|window| StoredWindow {
                                 info: Arc::new(WindowInfo::of(window)),
                                 observed_at: observed_at(window, record_time),
@@ -545,7 +547,7 @@ pub fn merge_readings(stored: Vec<Reading>, recent: Vec<Reading>) -> Vec<Reading
 /// `rowReading`: the reading a dashboard row carries for one window, at its own sample time.
 pub fn row_reading(row: &Value, window: &Value) -> Option<Reading> {
     let status = member(row, "status").as_str().unwrap_or("");
-    if status != "ok" && status != "cached" {
+    if !matches!(status, "ok" | "cached") || member(window, "key") == API_CREDITS_KEY {
         return None;
     }
     let at = observed_at(window, member(row, "sampledAt"))?;
@@ -893,6 +895,9 @@ pub fn usage_history(
         }
         if let Some(entries) = member(row, "windows").as_array() {
             for window in entries {
+                if member(window, "key") == API_CREDITS_KEY {
+                    continue;
+                }
                 windows.insert(
                     crate::js::window_identity(window),
                     HistoryWindow::Live(window),

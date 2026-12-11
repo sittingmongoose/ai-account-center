@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub const HOUR_MS: u64 = 3_600_000;
+pub const API_CREDITS_KEY: &str = "api_credits";
 const BUCKET_MS: u64 = 5 * 60_000;
 const COVER_GAP_MS: u64 = 10 * 60_000;
 const RESET_SHIFT_MS: u64 = 10 * 60_000;
@@ -2954,6 +2955,14 @@ pub struct HistoryVisit<'a> {
     pub readings: &'a [(usize, &'a Row)],
 }
 
+fn history_window<T: ReadableTable<&'static [u8], &'static [u8]>>(windows: &T, id: u32) -> Result<Option<WindowMeta>> {
+    let Some(value) = windows.get(Key::new().u32(id).as_slice())? else {
+        return Ok(None);
+    };
+    let window: WindowMeta = db::unpack(value.value())?;
+    Ok((window.key != API_CREDITS_KEY).then_some(window))
+}
+
 pub fn visit_history_records(
     engine: &Engine,
     query: &HistoryQuery,
@@ -3032,9 +3041,8 @@ pub fn visit_history_records(
                 let Some((_, smeta)) = series_meta.iter().find(|(id, _)| *id == w) else {
                     continue;
                 };
-                let wmeta: WindowMeta = match windows.get(Key::new().u32(w).as_slice())? {
-                    Some(v) => db::unpack(v.value())?,
-                    None => continue,
+                let Some(wmeta) = history_window(&windows, w)? else {
+                    continue;
                 };
                 let mut rows = Vec::new();
                 if let Some(before) = from.checked_sub(1)
@@ -3351,8 +3359,7 @@ pub fn series_points(engine: &Engine, query: &SeriesQuery) -> Result<Json> {
             let smeta: SeriesMeta = db::unpack(&value)?;
             let Some(av) = accounts.get(Key::new().u32(a).as_slice())? else { continue };
             let ameta: AccountMeta = db::unpack(av.value())?;
-            let Some(wv) = windows.get(Key::new().u32(w).as_slice())? else { continue };
-            let wmeta: WindowMeta = db::unpack(wv.value())?;
+            let Some(wmeta) = history_window(&windows, w)? else { continue };
             if query.identities.as_ref().map(|ids| !ids.contains(&ameta.identity)).unwrap_or(false)
                 || query.account_ids.as_ref().map(|ids| !ids.contains(&ameta.account_id)).unwrap_or(false)
                 || query.provider.as_ref().map(|p| *p != ameta.provider).unwrap_or(false)
@@ -3457,8 +3464,7 @@ pub fn series_list(engine: &Engine, query: &SeriesListQuery) -> Result<Json> {
             }
             let Some(av) = accounts.get(Key::new().u32(a).as_slice())? else { continue };
             let ameta: AccountMeta = db::unpack(av.value())?;
-            let Some(wv) = windows.get(Key::new().u32(w).as_slice())? else { continue };
-            let wmeta: WindowMeta = db::unpack(wv.value())?;
+            let Some(wmeta) = history_window(&windows, w)? else { continue };
             if query.identities.as_ref().map(|ids| !ids.contains(&ameta.identity)).unwrap_or(false)
                 || query.account_ids.as_ref().map(|ids| !ids.contains(&ameta.account_id)).unwrap_or(false)
                 || query.provider.as_ref().map(|p| *p != ameta.provider).unwrap_or(false)
@@ -3490,8 +3496,7 @@ pub fn usage_at(engine: &Engine, t: u64) -> Result<Json> {
             let smeta: SeriesMeta = db::unpack(v.value())?;
             let Some(av) = accounts.get(Key::new().u32(a).as_slice())? else { continue };
             let ameta: AccountMeta = db::unpack(av.value())?;
-            let Some(wv) = windows.get(Key::new().u32(w).as_slice())? else { continue };
-            let wmeta: WindowMeta = db::unpack(wv.value())?;
+            let Some(wmeta) = history_window(&windows, w)? else { continue };
             let reading = span_at(&readings, &open, (a, w), t)?.filter(|(_, r)| t <= r.last_seen + COVER_GAP_MS);
             out.push(json!({
                 "identity": ameta.identity, "accountId": ameta.account_id, "provider": ameta.provider,
