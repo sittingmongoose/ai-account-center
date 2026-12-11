@@ -1113,3 +1113,43 @@ describe('push ci workflow coverage', () => {
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
   });
 });
+
+describe('ci request workflow policy', () => {
+  const requestSource = fs.readFileSync(path.join(workflowDirectory, 'ci-request.yml'), 'utf8');
+  const requestWorkflow = Bun.YAML.parse(requestSource) as Workflow;
+  const requestJobs = Object.entries(requestWorkflow.jobs);
+
+  test('dispatches exactly the Push CI and docs parity workflows on the pushed ref', () => {
+    expect(Object.keys(requestWorkflow.on).sort()).toEqual(['push']);
+    expect(requestWorkflow.on.push).toEqual({ branches: ['ci/**'] });
+    expect(requestWorkflow.permissions).toEqual({ actions: 'write', contents: 'read' });
+    expect(requestWorkflow.concurrency).toBeDefined();
+    expect(String(requestWorkflow.concurrency!.group)).toContain('github.ref');
+
+    expect(requestJobs).toHaveLength(1);
+    expect(requestJobs[0][1]['timeout-minutes']).toBe(5);
+    expect(requestJobs[0][1]['runs-on']).toMatch(/^(ubuntu|windows)-latest$/);
+    expect(
+      requestJobs[0][1].steps.some((candidate) => candidate.uses?.startsWith('actions/checkout@'))
+    ).toBe(false);
+
+    const runs = requestJobs[0][1].steps.map((candidate) => candidate.run ?? '');
+    expect(runs).toEqual([
+      'gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"',
+      'gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"',
+    ]);
+    for (const dispatchStep of requestJobs[0][1].steps) {
+      expect(dispatchStep.env?.GH_TOKEN).toBe('${{ github.token }}');
+    }
+    expect(requestSource).not.toContain('secrets.');
+  });
+
+  test('both dispatched workflows keep manual dispatch', () => {
+    for (const file of ['push-ci.yml', 'docs-parity.yml']) {
+      const parsed = Bun.YAML.parse(
+        fs.readFileSync(path.join(workflowDirectory, file), 'utf8')
+      ) as Workflow;
+      expect(Object.keys(parsed.on), `${file} must keep workflow_dispatch`).toContain('workflow_dispatch');
+    }
+  });
+});
