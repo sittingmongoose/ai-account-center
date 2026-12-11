@@ -31,6 +31,7 @@ from pathlib import Path
 BEGIN = "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->"
 END = "<!-- aac-usage rules: end -->"
 
+API_CREDITS_KEY = "api_credits"
 PROVIDERS = {
     "codex": "codex", "openai": "codex", "chatgpt": "codex",
     "claude": "claude", "anthropic": "claude",
@@ -626,6 +627,8 @@ def cmd_history(args):
     since = now_utc() - dt.timedelta(hours=args.hours)
     series = []
     for entry in history.get("series", []):
+        if entry.get("window") == API_CREDITS_KEY:
+            continue
         if provider and entry.get("provider") != provider:
             continue
         if entry.get("hidden") and not args.all:

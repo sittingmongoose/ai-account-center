@@ -219,7 +219,8 @@ pub fn run(o: &Options, now: i64) -> Result<String, String> {
             let series = rows(&v, "series")
                 .iter()
                 .filter(|r| {
-                    matches(r, o, "accountId")
+                    r["window"] != aac_store::usage::API_CREDITS_KEY
+                        && matches(r, o, "accountId")
                         && o.window
                             .as_ref()
                             .is_none_or(|w| s(r, "window").to_lowercase().contains(w))

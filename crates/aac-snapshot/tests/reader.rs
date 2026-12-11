@@ -2,6 +2,42 @@
 use aac_snapshot::reader::{Options, filter_snapshot};
 use serde_json::json;
 #[test]
+fn api_credits_are_hidden_before_searching_an_older_history_file() {
+    let root = tempfile::tempdir().expect("fixture");
+    let now = 1_800_000_000_000;
+    let generated = aac_store::usage::iso(now);
+    let data = json!({"generatedAt":generated,"series":[
+        {"window":"api_credits","windowLabel":"API credits","points":[[generated,null,42]]},
+        {"window":"balance","windowLabel":"Balance","points":[[generated,null,9]]},
+        {"window":"other_credits","windowLabel":"Credits","points":[[generated,null,3]]}
+    ]});
+    let file = root.path().join("history.json");
+    let bytes = serde_json::to_vec(&data).expect("history");
+    std::fs::write(&file, &bytes).expect("save");
+    std::fs::write(
+        root.path().join("usage.json"),
+        br#"{"staleAfterSeconds":300}"#,
+    )
+    .expect("usage");
+    let read = |args: &[&str]| {
+        let mut opts = Options::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            .expect("options");
+        opts.directory = Some(root.path().into());
+        aac_snapshot::reader::run(&opts, now).expect("read")
+    };
+    let all: serde_json::Value =
+        serde_json::from_str(&read(&["history", "--json", "--all"])).expect("json");
+    assert_eq!(all["series"], json!([data["series"][1], data["series"][2]]));
+    let text = read(&["history"]);
+    assert!(text.contains("Balance") && text.contains("Credits") && !text.contains("API credits"));
+    let found: serde_json::Value =
+        serde_json::from_str(&read(&["history", "--window", "api_credits", "--json"]))
+            .expect("search");
+    assert_eq!(found["series"], json!([]));
+    assert_eq!(std::fs::read(file).expect("unchanged"), bytes);
+}
+
+#[test]
 fn filters_aliases_hidden_accounts_and_expired_paces() {
     let now = 1_800_000_000_000;
     let data = json!({"accounts":[

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
@@ -109,6 +109,28 @@ describe('the aac-usage reader prints plain ASCII', () => {
   afterAll(() => {
     rmSync(folder, { recursive: true, force: true });
   });
+
+  it('keeps api_credits out of legacy history before search and formatting', () => {
+    const old = mkdtempSync(path.join(folder, 'legacy-'));
+    const generatedAt = new Date().toISOString();
+    const series = [
+      { window: 'api_credits', windowLabel: 'API credits', points: [[generatedAt, null, 42]] },
+      { window: 'balance', windowLabel: 'Balance', points: [[generatedAt, null, 9]] },
+      { window: 'other_credits', windowLabel: 'Credits', points: [[generatedAt, null, 3]] },
+    ];
+    const history = path.join(old, 'history.json');
+    const bytes = JSON.stringify({ generatedAt, series });
+    writeFileSync(history, bytes);
+    writeFileSync(path.join(old, 'usage.json'), JSON.stringify({ generatedAt, staleAfterSeconds: 300 }));
+    const args = ['history', '--dir', old, '--all'];
+    expect(JSON.parse(runReader([...args, '--json']).stdout).series).toEqual(series.slice(1));
+    const text = runReader(args).stdout;
+    expect(text).toContain('Balance');
+    expect(text).toContain('Credits');
+    expect(text).not.toContain('API credits');
+    expect(JSON.parse(runReader([...args, '--window', 'api_credits', '--json']).stdout).series).toEqual([]);
+    expect(readFileSync(history, 'utf8')).toBe(bytes);
+  }, caseMs);
 
   it('turns common punctuation into ASCII marks and keeps the escape for anything else', () => {
     const result = runReader(['history', '--dir', folder]);
