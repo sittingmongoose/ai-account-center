@@ -344,7 +344,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 .tabbar a.on { color: var(--ink); }
 .tabbar a.on::before { content: ''; position: absolute; top: -1px; left: 30%; right: 30%; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
 
-.rail { background: var(--system-rail-bg, #131B23); border-left: 1px solid var(--system-rail-rule, #24313D); display: flex; flex-direction: column; align-items: center;
+.rail { container: rail / size; background: var(--system-rail-bg, #131B23); border-left: 1px solid var(--system-rail-rule, #24313D); display: flex; flex-direction: column; align-items: center;
   padding: max(var(--rail-reserve), var(--safe-top)) 0 max(var(--safe-bottom), 10px); gap: 4px; }
 .rail a { width: 60px; min-height: 46px; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
   color: var(--ink-3); font-size: 10px; font-weight: 560; font-variation-settings: 'wght' 560; text-align: center; line-height: 1.1; }
@@ -357,10 +357,12 @@ textarea.note::placeholder { color: var(--ink-4); }
 .rail-fresh .rf-w { display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
 .rail-fresh .rf-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; color: var(--good-text); flex: none; }
 .rail-fresh[data-state='old'] .rf-dot, .rail-fresh[data-state='busy'] .rf-dot { color: var(--warn-text); }
+.rail-fresh[data-state='off'] { flex-direction: column; }
+.rail-fresh[data-state='off'] .rf-t { white-space: normal; overflow-wrap: anywhere; }
 .rail-fresh[data-state='off'] .rf-dot { color: var(--crit-text); }
 .rail-fresh[data-state='off'] .rf-w { color: var(--crit-text); }
 .rail-fresh[data-state='live'] .rf-w { font-size: 0; gap: 0; }
-.rail-fresh:not([data-state='live']) .rf-t { display: none; }
+.rail-fresh:is([data-state='old'], [data-state='busy']) .rf-t { display: none; }
 @media (orientation: portrait) {
   :root[data-chrome='rail'] .rail { gap: 2px; }
   :root[data-chrome='rail'] .rail a { min-height: 44px; }
@@ -372,6 +374,10 @@ textarea.note::placeholder { color: var(--ink-4); }
   :root[data-chrome='rail'] .rail a .ic { width: 18px; height: 18px; }
   :root[data-chrome='rail'] .rail .rail-tools { gap: 1px; }
   :root[data-chrome='rail'] .rail .icon-btn { width: 38px; height: 38px; }
+}
+@container rail (max-height: 450px) {
+  .rail .rail-tools:has(.rail-fresh[data-state='off'] .rf-t) { width: 82px; flex-flow: row wrap; justify-content: center; gap: 2px; }
+  .rail .rail-tools:has(.rail-fresh[data-state='off'] .rf-t) .icon-btn { width: 40px; }
 }
 
 .band-head { background: var(--paper); border-bottom: 1px solid var(--rule); }

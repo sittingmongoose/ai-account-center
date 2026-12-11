@@ -187,6 +187,7 @@ fn rail_freshness(ctx: FrameCtx) -> impl IntoView {
             <div class="rail-fresh" data-state=state role="status" aria-label=sentence.clone() title=sentence>
                 <span class="rf-w"><i class="rf-dot" aria-hidden="true"></i>{word}</span>
                 {(!updated.is_empty()).then(|| view! { <span class="rf-t tnum">{updated.clone()}</span> })}
+                {(state == "off" && !updated.is_empty() && !live).then(|| view! { <span>"old reading"</span> })}
             </div>
         })
     }
