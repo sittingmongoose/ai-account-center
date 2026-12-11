@@ -50,11 +50,20 @@ demand through `workflow_dispatch` for any branch. To check a branch before
 landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/ci-request.yml)
 runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
 with the workflow token, so the pre-land checks are triggered by the bot rather
-than by a personal token. Main requires the checks named `CI Gate` and
-`Assert documentation parity and freshness` on the exact commit being landed, and
-a lander waits on runs whose head SHA equals the land head, so a re-check is a new
-push to the `ci/` branch, never `gh run rerun`, because a rerun makes the person
-rerunning the triggering actor; delete a `ci/` branch only after both runs finish.
+than by a personal token. The request job needs Actions write access to dispatch
+those two workflows, while the dispatched Push CI and docs parity checks keep
+read-only access. Main requires the checks named `CI Gate` and
+`Assert documentation parity and freshness` on the exact commit being landed. The
+lander requires both dispatched runs (Push CI and docs parity, event
+`workflow_dispatch`) to succeed on that exact SHA, matched by workflow, event and
+head SHA, never by branch or by the request run's success, and then fast-forwards
+main to exactly that commit. If the candidate changes, check the new head the same
+way. For an unchanged SHA, re-check by pushing it to a fresh `ci/<name>` ref; a
+same-ref push of the same SHA is a no-op and starts no new runs. A `ci/` branch
+must never back an open PR, because a PR sync starts runs under the pushing
+account. A re-check is never `gh run rerun`, because a rerun makes the person
+rerunning the triggering actor. Keep the ref until both dispatched runs finish,
+and delete a `ci/` branch only after both runs finish.
 Trusted-PR checks and read-only token restrictions remain;
 build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
 `windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;

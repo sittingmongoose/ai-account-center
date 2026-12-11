@@ -76,9 +76,18 @@ type Workflow = {
 type ExprContext = Record<string, string | boolean>;
 
 
-function truthy(value: string | boolean): boolean {
+function truthy(value: unknown): boolean {
   if (typeof value === 'boolean') return value;
-  return value.length > 0;
+  if (typeof value === 'string') return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return value !== null && value !== undefined;
+}
+
+function actionsEqual(left: unknown, right: unknown): boolean {
+  if (typeof left === 'string' && typeof right === 'string') {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+  return left === right;
 }
 
 function tokenizeExpr(expr: string): string[] {
@@ -117,7 +126,7 @@ function tokenizeExpr(expr: string): string[] {
   return tokens;
 }
 
-function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
+function evalActionsExpr(expr: string, context: ExprContext): unknown {
   const tokens = tokenizeExpr(expr);
   let cursor = 0;
 
@@ -125,7 +134,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return tokens[cursor];
   }
 
-  function parseOr(): string | boolean {
+  function parseOr(): unknown {
     let left = parseAnd();
     while (peek() === '||') {
       cursor += 1;
@@ -135,7 +144,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return left;
   }
 
-  function parseAnd(): string | boolean {
+  function parseAnd(): unknown {
     let left = parseEquality();
     while (peek() === '&&') {
       cursor += 1;
@@ -145,17 +154,17 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return left;
   }
 
-  function parseEquality(): string | boolean {
+  function parseEquality(): unknown {
     let left = parseUnary();
     while (peek() === '==' || peek() === '!=') {
       const op = tokens[cursor++];
       const right = parseUnary();
-      left = op === '==' ? left === right : left !== right;
+      left = op === '==' ? actionsEqual(left, right) : !actionsEqual(left, right);
     }
     return left;
   }
 
-  function parseUnary(): string | boolean {
+  function parseUnary(): unknown {
     if (peek() === '!') {
       cursor += 1;
       return !truthy(parseUnary());
@@ -163,7 +172,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return parsePrimary();
   }
 
-  function parsePrimary(): string | boolean {
+  function parsePrimary(): unknown {
     const token = tokens[cursor++];
     if (!token) throw new Error(`Unexpected end of expression: ${expr}`);
     if (token === '(') {
@@ -173,7 +182,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     }
     if (token === 'contains' || token === 'contains(' || token === 'fromJSON' || token === 'fromJSON(') {
       if (peek() === '(') cursor += 1;
-      const args: (string | boolean)[] = [];
+      const args: unknown[] = [];
       if (peek() !== ')') {
         args.push(parseOr());
         while (peek() === ',') {
@@ -183,17 +192,19 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
       }
       if (tokens[cursor++] !== ')') throw new Error(`Missing closing parenthesis in: ${expr}`);
       if (token.startsWith('fromJSON')) {
-        return args[0];
+        const raw = args[0];
+        if (typeof raw !== 'string') throw new Error(`fromJSON argument must be a string in expression: ${expr}`);
+        return JSON.parse(raw) as unknown;
       }
-      const haystack = String(args[0]);
-      const needle = String(args[1]);
-      try {
-        return JSON.parse(haystack).some(
-          (entry: unknown) => String(entry) === needle
-        );
-      } catch {
-        return haystack.includes(needle);
+      const [haystack, needle] = args;
+      if (Array.isArray(haystack)) {
+        return haystack.some((entry) => actionsEqual(entry, needle));
       }
+      if (typeof haystack === 'string') {
+        if (typeof needle !== 'string') throw new Error(`contains needle must be a string for a string haystack in expression: ${expr}`);
+        return haystack.toLowerCase().includes(needle.toLowerCase());
+      }
+      throw new Error(`contains requires an array or string haystack in expression: ${expr}`);
     }
     if (token.startsWith("'") && token.endsWith("'")) {
       return token.slice(1, -1);
@@ -213,7 +224,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
   return value;
 }
 
-function evalActionsTemplate(template: string | boolean, context: ExprContext): string | boolean {
+function evalActionsTemplate(template: string | boolean, context: ExprContext): unknown {
   if (typeof template === 'boolean') return template;
   const full = /^\$\{\{([\s\S]+)\}\}$/.exec(template.trim());
   if (full && !template.slice(3, -2).includes('${{')) {
@@ -1193,6 +1204,48 @@ describe('required check names', () => {
   const docsParitySource = fs.readFileSync(path.join(workflowDirectory, 'docs-parity.yml'), 'utf8');
   const docsParityWorkflow = Bun.YAML.parse(docsParitySource) as Workflow;
   const docsParityJob = docsParityWorkflow.jobs['docs-parity'];
+  const gateTrustedExpression = String(step('ci-gate', 'Verify every applicable job succeeded').env!.TRUSTED);
+  const trustedAssociations = ['COLLABORATOR', 'MEMBER', 'OWNER'];
+  const untrustedAssociations = [
+    'CONTRIBUTOR',
+    'FIRST_TIME_CONTRIBUTOR',
+    'FIRST_TIMER',
+    'NONE',
+    'MANNEQUIN',
+  ];
+  const eventCases: { eventName: string; authorAssociation: string }[] = [
+    { eventName: 'push', authorAssociation: '' },
+    { eventName: 'workflow_dispatch', authorAssociation: '' },
+    ...[...trustedAssociations, ...untrustedAssociations].map((authorAssociation) => ({
+      eventName: 'pull_request',
+      authorAssociation,
+    })),
+  ];
+
+  function trustedAssociationsOf(expression: string, label: string): string[] {
+    const match =
+      /contains\s*\(\s*fromJSON\s*\(\s*'([^']*)'\s*\)\s*,\s*github\.event\.pull_request\.author_association\s*\)/.exec(
+        expression
+      );
+    if (!match) throw new Error(`${label} carries no trusted author association list: ${expression}`);
+    const parsed = JSON.parse(match[1]) as unknown;
+    if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== 'string')) {
+      throw new Error(`${label} trusted author association list must be an array of strings: ${expression}`);
+    }
+    return [...(parsed as string[])].sort();
+  }
+
+  function evalCondition(
+    expression: string,
+    eventName: string,
+    authorAssociation: string
+  ): boolean {
+    const context = nameContext(eventName, authorAssociation);
+    const trimmed = expression.trim();
+    return trimmed.startsWith('${{')
+      ? truthy(evalActionsTemplate(trimmed, context))
+      : truthy(evalActionsExpr(trimmed, context));
+  }
 
   function nameContext(eventName: string, authorAssociation: string): ExprContext {
     return {
@@ -1259,5 +1312,112 @@ describe('required check names', () => {
       Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('pull_request', 'OWNER')))
     ).toBe(true);
     expect(Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('push', '')))).toBe(true);
+  });
+
+  test('the gate and docs names, docs condition, source conditions, and gate trust agree for every association and event', () => {
+    const sourceConditions = sourceJobs.map(
+      ([name, job]) => [`push-ci:${name}`, String(job.if)] as const
+    );
+    expect(sourceConditions.length).toBeGreaterThan(0);
+    expect(docsParityJob.if, 'docs parity must gate on its parsed if field').toBeDefined();
+
+    for (const { eventName, authorAssociation } of eventCases) {
+      const label = `${eventName}/${authorAssociation || 'no-pr'}`;
+      const gateName = jobName(jobs['ci-gate'], eventName, authorAssociation);
+      const docsName = jobName(docsParityJob, eventName, authorAssociation);
+      const gateTrusted = evalCondition(gateTrustedExpression, eventName, authorAssociation);
+      const docsRuns = evalCondition(String(docsParityJob.if), eventName, authorAssociation);
+      const trustedCase = gateTrusted;
+
+      expect(gateName === 'CI Gate', `${label} gate required name exactly when trusted`).toBe(trustedCase);
+      expect(
+        docsName === 'Assert documentation parity and freshness',
+        `${label} docs required name exactly when trusted`
+      ).toBe(trustedCase);
+      expect(docsRuns, `${label} docs condition agrees with gate trust`).toBe(trustedCase);
+      for (const [conditionLabel, condition] of sourceConditions) {
+        expect(
+          evalCondition(condition, eventName, authorAssociation),
+          `${label} ${conditionLabel} agrees with gate trust`
+        ).toBe(trustedCase);
+      }
+      if (eventName === 'pull_request' && trustedCase) {
+        expect(trustedAssociations, `${label} must be a trusted association`).toContain(authorAssociation);
+      }
+      if (eventName === 'pull_request' && !trustedCase) {
+        expect(untrustedAssociations, `${label} must be an untrusted association`).toContain(authorAssociation);
+      }
+    }
+  });
+
+  test('the trusted association list is identical in both names, the docs condition, every source condition, and the gate trust expression', () => {
+    const expressions: [string, string][] = [
+      ['push-ci:ci-gate name', String(jobs['ci-gate'].name)],
+      ['docs-parity:docs-parity name', String(docsParityJob.name)],
+      ['docs-parity:docs-parity if', String(docsParityJob.if)],
+      ['push-ci:ci-gate TRUSTED', gateTrustedExpression],
+      ...sourceJobs.map(([name, job]) => [`push-ci:${name} if`, String(job.if)] as [string, string]),
+    ];
+    const expected = [...trustedAssociations].sort();
+    for (const [label, expression] of expressions) {
+      expect(trustedAssociationsOf(expression, label), `${label} trusted list`).toEqual(expected);
+    }
+  });
+
+  test('a docs condition narrowed to OWNER alone fails the parsed-if contract', () => {
+    const narrowed =
+      "contains(fromJSON('[\"OWNER\"]'), github.event.pull_request.author_association) || github.event_name != 'pull_request'";
+    expect(trustedAssociationsOf(narrowed, 'narrowed docs condition')).not.toEqual(
+      [...trustedAssociations].sort()
+    );
+    for (const authorAssociation of ['MEMBER', 'COLLABORATOR']) {
+      expect(
+        evalCondition(narrowed, 'pull_request', authorAssociation),
+        `${authorAssociation} would be skipped by an OWNER-only docs condition`
+      ).toBe(false);
+      expect(
+        evalCondition(String(docsParityJob.if), 'pull_request', authorAssociation),
+        `${authorAssociation} must still run the docs parity job`
+      ).toBe(true);
+    }
+  });
+
+  test('malformed fromJSON and the gate association array fail evaluation', () => {
+    const context = nameContext('pull_request', 'OWNER');
+    expect(() =>
+      evalActionsExpr(
+        "contains(fromJSON('[\"COLLABORATOR\" \"MEMBER\",\"OWNER\"]'), github.event.pull_request.author_association)",
+        context
+      )
+    ).toThrow();
+    expect(() => evalActionsExpr("fromJSON('not json')", context)).toThrow();
+    expect(() =>
+      trustedAssociationsOf(
+        "contains(fromJSON('[\"COLLABORATOR\" \"MEMBER\",\"OWNER\"]'), github.event.pull_request.author_association)",
+        'malformed gate array'
+      )
+    ).toThrow();
+    const gateName = String(jobs['ci-gate'].name);
+    const commaRemoved = gateName.replace('["COLLABORATOR","MEMBER"', '["COLLABORATOR" "MEMBER"');
+    expect(commaRemoved).not.toBe(gateName);
+    expect(() => evalActionsTemplate(commaRemoved, context)).toThrow();
+  });
+
+  test('contains distinguishes array membership from string search and compares case-insensitively', () => {
+    const context = nameContext('pull_request', 'owner');
+    expect(
+      evalActionsExpr(
+        "contains(fromJSON('[\"OWNER\"]'), github.event.pull_request.author_association)",
+        context
+      )
+    ).toBe(true);
+    expect(
+      evalActionsExpr(
+        "contains(fromJSON('[\"OWNER\"]'), github.event.pull_request.author_association)",
+        nameContext('pull_request', 'OWN')
+      )
+    ).toBe(false);
+    expect(evalActionsExpr("contains('xxownerxx', 'OWNER')", {})).toBe(true);
+    expect(evalActionsExpr("contains('xxownerxx', 'own')", {})).toBe(true);
   });
 });
