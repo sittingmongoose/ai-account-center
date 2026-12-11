@@ -552,7 +552,15 @@ describe('push ci workflow policy', () => {
   test('runs on hosted runners, reads only, and publishes nothing', () => {
     expect(source).not.toContain('self-hosted');
     expect(workflow.permissions).toEqual({ contents: 'read' });
-    expect(source).not.toMatch(/^\s*[\w-]+:\s*write\s*$/m);
+    expect(
+      source
+        .split('\n')
+        .filter((line) => /^\s*[\w-]+:\s*write\s*$/.test(line))
+        .map((line) => line.trim())
+    ).toEqual(['statuses: write']);
+    for (const [name, job] of Object.entries(jobs)) {
+      expect(job.permissions, `${name} permissions`).toEqual(name === 'ci-gate' ? { statuses: 'write' } : undefined);
+    }
     expect(source).not.toMatch(
       /npm publish|semantic-release|gh release|docker\/build-push-action|action-gh-release/
     );
@@ -1741,5 +1749,157 @@ describe('required check names', () => {
     ).toBe(false);
     expect(evalActionsExpr("contains('xxownerxx', 'OWNER')", {})).toBe(true);
     expect(evalActionsExpr("contains('xxownerxx', 'own')", {})).toBe(true);
+  });
+});
+
+describe('land gate statuses', () => {
+  const landGates: { file: string; jobKey: string; context: string; description: string; permissions: Record<string, string> }[] = [
+    {
+      file: 'push-ci.yml',
+      jobKey: 'ci-gate',
+      context: 'Land gate: Push CI',
+      description: 'Every Push CI job succeeded on this commit',
+      permissions: { statuses: 'write' },
+    },
+    {
+      file: 'docs-parity.yml',
+      jobKey: 'docs-parity',
+      context: 'Land gate: docs parity',
+      description: 'Documentation parity and freshness passed on this commit',
+      permissions: { contents: 'read', statuses: 'write' },
+    },
+  ];
+  const recordStepName = 'Record the land gate on this commit';
+  const dispatchOnly = "${{ github.event_name == 'workflow_dispatch' }}";
+  const parsedWorkflow = (file: string) =>
+    Bun.YAML.parse(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')) as Workflow;
+
+  test('each gate job records its status last, only on dispatch, with the workflow token', () => {
+    for (const gate of landGates) {
+      const parsed = parsedWorkflow(gate.file);
+      expect(parsed.permissions, `${gate.file} workflow permissions`).toEqual({ contents: 'read' });
+      const job = parsed.jobs[gate.jobKey];
+      expect(job.permissions, `${gate.file}:${gate.jobKey} permissions`).toEqual(gate.permissions);
+      const steps = job.steps;
+      const record = steps[steps.length - 1];
+      expect(record.name).toBe(recordStepName);
+      expect(record.if).toBe(dispatchOnly);
+      expect(record.if).not.toMatch(/\b(?:success|failure|always|cancelled)\(\)/);
+      expect(record.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
+      expect(steps.filter((candidate) => (candidate.run ?? '').includes('statuses/'))).toEqual([record]);
+      expect(steps.length).toBeGreaterThan(1);
+      for (const event of ['push', 'pull_request', 'pull_request_target', 'schedule', 'workflow_run', 'workflow_dispatch']) {
+        const runs = truthy(evalActionsTemplate(record.if!, { 'github.event_name': event }));
+        expect(runs, `${gate.file} record step on ${event}`).toBe(event === 'workflow_dispatch');
+      }
+    }
+  });
+
+  test('no other workflow, job or step can write commit statuses', () => {
+    const files = fs.readdirSync(workflowDirectory).filter((file) => /\.ya?ml$/.test(file)).sort();
+    const writers: string[] = [];
+    const posters: string[] = [];
+    for (const file of files) {
+      const parsed = parsedWorkflow(file);
+      if (JSON.stringify(parsed.permissions ?? {}).includes('statuses')) writers.push(file);
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        const jobPermissions = job.permissions;
+        if (jobPermissions === 'write-all' || JSON.stringify(jobPermissions ?? {}).includes('statuses')) {
+          writers.push(`${file}:${name}`);
+        }
+        (job.steps ?? []).forEach((candidate, index) => {
+          if (/statuses\/|\/statuses\b/.test(candidate.run ?? '')) posters.push(`${file}:${name}:steps[${index}]`);
+        });
+      }
+      expect(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')).not.toContain('write-all');
+    }
+    expect(writers).toEqual(['docs-parity.yml:docs-parity', 'push-ci.yml:ci-gate']);
+    expect(posters).toEqual([
+      `docs-parity.yml:docs-parity:steps[${parsedWorkflow('docs-parity.yml').jobs['docs-parity'].steps.length - 1}]`,
+      `push-ci.yml:ci-gate:steps[${parsedWorkflow('push-ci.yml').jobs['ci-gate'].steps.length - 1}]`,
+    ]);
+  });
+
+  test('the record step posts exactly one success status for the checked commit', async () => {
+    for (const gate of landGates) {
+      const job = parsedWorkflow(gate.file).jobs[gate.jobKey];
+      const run = job.steps[job.steps.length - 1].run!;
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-land-gate-stub-'));
+      try {
+        const binDirectory = path.join(directory, 'bin');
+        fs.mkdirSync(binDirectory);
+        const callLog = path.join(directory, 'calls.txt');
+        fs.writeFileSync(
+          path.join(binDirectory, 'gh'),
+          [
+            '#!/bin/sh',
+            `{ printf 'gh\\037'; for argument in "$@"; do printf '%s\\037' "$argument"; done; printf '\\n'; } >> ${JSON.stringify(callLog)}`,
+            'exit 0',
+            '',
+          ].join('\n'),
+          { mode: 0o755 }
+        );
+        const result = await runChecked('bash', ['-e', '-c', run], {
+          cwd: directory,
+          env: {
+            PATH: `${binDirectory}:${process.env.PATH ?? ''}`,
+            GH_TOKEN: 'test-token',
+            GITHUB_REPOSITORY: 'sittingmongoose/ai-account-center',
+            GITHUB_SHA: 'b2684dd9ccc0f2e2a2098ba1a70dcd780f234225',
+            GITHUB_SERVER_URL: 'https://github.com',
+            GITHUB_RUN_ID: '4242',
+          },
+          allowFailure: true,
+          timeoutMs: 20_000,
+          label: `${gate.file} land gate record step`,
+        });
+        expect(result.status, result.detail).toBe(0);
+        const invocations = fs
+          .readFileSync(callLog, 'utf8')
+          .split('\n')
+          .filter((line) => line.length > 0)
+          .map((line) => line.split('\x1f').slice(1, -1));
+        expect(invocations).toEqual([
+          [
+            'api',
+            'repos/sittingmongoose/ai-account-center/statuses/b2684dd9ccc0f2e2a2098ba1a70dcd780f234225',
+            '-f',
+            'state=success',
+            '-f',
+            `context=${gate.context}`,
+            '-f',
+            `description=${gate.description}`,
+            '-f',
+            'target_url=https://github.com/sittingmongoose/ai-account-center/actions/runs/4242',
+          ],
+        ]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('a failing gate never reaches the record step', () => {
+    const job = parsedWorkflow('push-ci.yml').jobs['ci-gate'];
+    const verifyIndex = job.steps.findIndex((candidate) => candidate.name === 'Verify every applicable job succeeded');
+    expect(verifyIndex).toBe(0);
+    expect(job.steps[verifyIndex]['continue-on-error']).toBeUndefined();
+    const record = job.steps[job.steps.length - 1];
+    for (const priorFailed of [false, true]) {
+      const context: ExprContext = {
+        'github.event_name': 'workflow_dispatch',
+        'success()': !priorFailed,
+        'failure()': priorFailed,
+        'always()': true,
+        'cancelled()': false,
+      };
+      const reached = Boolean(context['success()']) && truthy(evalActionsTemplate(record.if!, context));
+      expect(reached, `record step after a ${priorFailed ? 'failed' : 'passing'} gate`).toBe(!priorFailed);
+    }
+  });
+
+  test('the landing docs name both land gate contexts', () => {
+    const docs = fs.readFileSync(path.join(repoRoot, 'docs/release-process.md'), 'utf8');
+    for (const gate of landGates) expect(docs).toContain(`\`${gate.context}\``);
   });
 });

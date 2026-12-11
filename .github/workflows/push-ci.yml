@@ -596,6 +596,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'CI Gate (untrusted fork, not run)' || 'CI Gate' }}
+    permissions:
+      statuses: write
     steps:
       - name: Verify every applicable job succeeded
         env:
@@ -627,3 +629,14 @@ jobs:
             exit 1
           fi
           echo "[OK] CI gate satisfied: every job succeeded"
+
+      - name: Record the land gate on this commit
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA"
+          -f state=success
+          -f context="Land gate: Push CI"
+          -f description="Every Push CI job succeeded on this commit"
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

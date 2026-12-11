@@ -51,13 +51,19 @@ landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/
 runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
 with the workflow token, so the pre-land checks are triggered by the bot rather
 than by a personal token. The request job needs Actions write access to dispatch
-those two workflows, while the dispatched Push CI and docs parity checks keep
-read-only access. Main requires the checks named `CI Gate` and
-`Assert documentation parity and freshness` on the exact commit being landed. The
+those two workflows. GitHub never counts a check from a `workflow_dispatch` run
+toward required checks
+([troubleshooting required status checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)),
+so each dispatched gate job ends by posting a commit status on the commit it
+checked: `Land gate: Push CI` from the CI Gate job and `Land gate: docs parity`
+from the docs parity job. Only those two jobs may write commit statuses, and only
+their last step on `workflow_dispatch` does; every other job keeps read-only
+access. Main requires both statuses, set by the GitHub Actions app, on the exact
+commit being landed; a status posted with a personal token does not count. The
 lander requires both dispatched runs (Push CI and docs parity, event
 `workflow_dispatch`) to succeed on that exact SHA, matched by workflow, event and
-head SHA, never by branch or by the request run's success, and then fast-forwards
-main to exactly that commit. If the candidate changes, check the new head the same
+head SHA, never by branch or by the request run's success, and both statuses to be
+`success` on that SHA, and then fast-forwards main to exactly that commit. If the candidate changes, check the new head the same
 way. For an unchanged SHA, re-check by pushing it to a fresh `ci/<name>` ref; a
 same-ref push of the same SHA is a no-op and starts no new runs. Use at most 2
 fresh `ci/` refs per SHA; after that the lander mails tools-lead and stops. If
