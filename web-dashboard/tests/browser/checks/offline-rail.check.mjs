@@ -11,13 +11,15 @@ for (const [name, width, height, safe, mobile] of [
 		const viewport = { width, height };
 		await t.newContext({ viewport, screen: viewport, isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' });
 		const now = Date.now();
-		const updatedAt = new Date(now - 51 * 3_600_000).toISOString();
+		const updatedAt = new Date(now - 51.5 * 3_600_000).toISOString();
+		const hours = Math.floor((now - Date.parse(updatedAt)) / 3_600_000);
+		const age = `${Math.floor(hours / 24)}d ${hours % 24}h ago`;
 		await t.app.stub('/api/accounts/dashboard', { ...homeAccounts(now), updatedAt });
 		await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 		await t.app.open({ page: 'home', query: `safe=${safe}` });
-		await t.until('the dashboard shows the fixture age in the rail', () =>
+		await t.until('the dashboard shows the fixture age in the rail', (expected) =>
 			document.documentElement.dataset.chrome === 'rail' &&
-			document.querySelector('.rail-fresh .rf-t')?.textContent === '2d 3h ago', null, { timeout: 30000, hard: true });
+			document.querySelector('.rail-fresh .rf-t')?.textContent === expected, age, { timeout: 30000, hard: true });
 		try {
 			await t.context.setOffline(true);
 			await t.until('the retained dashboard reports Offline', () =>
@@ -38,9 +40,9 @@ for (const [name, width, height, safe, mobile] of [
 						controls.every((box) => box.width >= 38 && box.height >= 38 && (box.bottom <= bounds.top || box.top >= bounds.bottom)),
 				};
 			});
-			await t.equal('the accessible label includes the age', state.label, 'Offline 2d 3h ago · old reading');
+			await t.equal('the accessible label includes the age', state.label, `Offline ${age} · old reading`);
 			await t.equal('the tooltip matches the accessible label', state.title, state.label);
-			await t.equal('the age and freshness are visible below Offline', state.words.join('|'), 'Offline|2d 3h ago|old reading');
+			await t.equal('the age and freshness are visible below Offline', state.words.join('|'), `Offline|${age}|old reading`);
 			await t.check('the lines stack and clear the rail controls', state.stacked && state.fits, JSON.stringify(state));
 		} finally {
 			await t.context.setOffline(false);
