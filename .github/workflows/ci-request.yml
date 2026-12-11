@@ -17,13 +17,63 @@ jobs:
     name: Request pre-land checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    continue-on-error: true
     steps:
       - name: Dispatch Push CI checks
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+        run: |
+          attempt=1
+          dispatched=0
+          while [ "$attempt" -le 3 ]; do
+            if gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"; then
+              dispatched=1
+              printf 'Push CI dispatch: attempt %s succeeded\n' "$attempt" >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+            printf 'Push CI dispatch: attempt %s failed\n' "$attempt" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Push CI dispatch attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then
+              case "$attempt" in
+                1) sleep 5 ;;
+                *) sleep 15 ;;
+              esac
+            fi
+            attempt=$((attempt + 1))
+          done
+          if [ "$dispatched" -eq 1 ]; then
+            printf 'Push CI dispatch: dispatched\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'Push CI dispatch: failed after 3 attempts\n' >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Push CI dispatch failed after 3 attempts"
+          fi
 
       - name: Dispatch docs parity checks
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+        run: |
+          attempt=1
+          dispatched=0
+          while [ "$attempt" -le 3 ]; do
+            if gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"; then
+              dispatched=1
+              printf 'Docs parity dispatch: attempt %s succeeded\n' "$attempt" >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+            printf 'Docs parity dispatch: attempt %s failed\n' "$attempt" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Docs parity dispatch attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then
+              case "$attempt" in
+                1) sleep 5 ;;
+                *) sleep 15 ;;
+              esac
+            fi
+            attempt=$((attempt + 1))
+          done
+          if [ "$dispatched" -eq 1 ]; then
+            printf 'Docs parity dispatch: dispatched\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'Docs parity dispatch: failed after 3 attempts\n' >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Docs parity dispatch failed after 3 attempts"
+          fi

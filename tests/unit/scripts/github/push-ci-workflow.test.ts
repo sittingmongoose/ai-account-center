@@ -1172,14 +1172,185 @@ describe('ci request workflow policy', () => {
     ).toBe(false);
 
     const runs = requestJobs[0][1].steps.map((candidate) => candidate.run ?? '');
-    expect(runs).toEqual([
-      'gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"',
-      'gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"',
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toContain('gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"');
+    expect(runs[1]).toContain('gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"');
+    expect(runs.flatMap((run) => run.match(/gh workflow run \S+/g) ?? [])).toEqual([
+      'gh workflow run push-ci.yml',
+      'gh workflow run docs-parity.yml',
     ]);
     for (const dispatchStep of requestJobs[0][1].steps) {
       expect(dispatchStep.env?.GH_TOKEN).toBe('${{ github.token }}');
     }
     expect(requestSource).not.toContain('secrets.');
+  });
+
+  test('a failed dispatch cannot fail the personal request run, and the second dispatch still runs', () => {
+    const job = requestJobs[0][1] as Job & { permissions?: unknown };
+    expect(job['continue-on-error']).toBe(true);
+    expect(job.permissions).toBeUndefined();
+    expect(job.if).toBeUndefined();
+    const [first, second] = job.steps;
+    expect(first.if).toBeUndefined();
+    expect(second.if).toBe('${{ !cancelled() }}');
+    for (const dispatchStep of job.steps) {
+      const run = dispatchStep.run ?? '';
+      expect(run).toContain('while [ "$attempt" -le 3 ]');
+      expect(run).toContain('sleep 5');
+      expect(run).toContain('sleep 15');
+      expect(run).toContain('$GITHUB_STEP_SUMMARY');
+      expect(run).toContain('::warning::');
+      expect(run).not.toContain('sleep 45');
+    }
+    expect(requestWorkflow.concurrency!['cancel-in-progress']).toBe(false);
+  });
+
+  test('no other workflow job carries continue-on-error', () => {
+    const workflowFiles = fs
+      .readdirSync(workflowDirectory)
+      .filter((file) => /\.ya?ml$/.test(file))
+      .sort();
+    const carriers: string[] = [];
+    for (const file of workflowFiles) {
+      const parsed = Bun.YAML.parse(
+        fs.readFileSync(path.join(workflowDirectory, file), 'utf8')
+      ) as Workflow;
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        expect(job['continue-on-error'], `${file}:${name} must be true only on the request job`).not.toBe(
+          false
+        );
+        if (job['continue-on-error'] !== undefined) carriers.push(`${file}:${name}`);
+      }
+    }
+    expect(carriers).toEqual(['ci-request.yml:request']);
+  });
+
+  test('the dispatch steps retry a stubbed gh failure and report instead of failing', async () => {
+    const job = requestJobs[0][1];
+    const scenarios: { name: string; pushCi: number[]; docs: number[]; expectedCalls: number; expectedSummary: string[] }[] = [
+      {
+        name: 'success',
+        pushCi: [0],
+        docs: [0],
+        expectedCalls: 2,
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 succeeded',
+          'Push CI dispatch: dispatched',
+          'Docs parity dispatch: attempt 1 succeeded',
+          'Docs parity dispatch: dispatched',
+        ],
+      },
+      {
+        name: 'first call fails then succeeds',
+        pushCi: [1, 0],
+        docs: [1, 0],
+        expectedCalls: 4,
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 failed',
+          'Push CI dispatch: attempt 2 succeeded',
+          'Push CI dispatch: dispatched',
+          'Docs parity dispatch: attempt 1 failed',
+          'Docs parity dispatch: attempt 2 succeeded',
+          'Docs parity dispatch: dispatched',
+        ],
+      },
+      {
+        name: 'all attempts fail',
+        pushCi: [1, 1, 1],
+        docs: [1, 1, 1],
+        expectedCalls: 6,
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 failed',
+          'Push CI dispatch: attempt 2 failed',
+          'Push CI dispatch: attempt 3 failed',
+          'Push CI dispatch: failed after 3 attempts',
+          'Docs parity dispatch: attempt 1 failed',
+          'Docs parity dispatch: attempt 2 failed',
+          'Docs parity dispatch: attempt 3 failed',
+          'Docs parity dispatch: failed after 3 attempts',
+        ],
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-ci-request-stub-'));
+      try {
+        const binDirectory = path.join(directory, 'bin');
+        fs.mkdirSync(binDirectory);
+        fs.writeFileSync(path.join(binDirectory, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const callLog = path.join(directory, 'calls.txt');
+        const stub = path.join(binDirectory, 'gh');
+        fs.writeFileSync(
+          stub,
+          [
+            '#!/bin/sh',
+            `printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}`,
+            'case "$3" in',
+            `  push-ci.yml) outcomes='${scenario.pushCi.join(' ')}' ;;`,
+            `  docs-parity.yml) outcomes='${scenario.docs.join(' ')}' ;;`,
+            '  *) echo "unexpected workflow: $*" >&2; exit 9 ;;',
+            'esac',
+            'for code in $outcomes; do :; done',
+            'count_file="$GH_STUB_DIR/$3.count"',
+            'count=0',
+            '[ -f "$count_file" ] && count=$(cat "$count_file")',
+            'count=$((count + 1))',
+            'printf %s "$count" > "$count_file"',
+            'rest=$outcomes',
+            'i=1',
+            'while [ "$i" -lt "$count" ]; do',
+            '  rest=${rest#* }',
+            '  i=$((i + 1))',
+            'done',
+            'code=${rest%% *}',
+            '[ -n "$code" ] || code=0',
+            'exit "$code"',
+            '',
+          ].join('\n'),
+          { mode: 0o755 }
+        );
+
+        const summaryPath = path.join(directory, 'summary.md');
+        const env = {
+          PATH: `${binDirectory}:${process.env.PATH ?? ''}`,
+          GH_TOKEN: 'test-token',
+          GITHUB_REF_NAME: 'ci/example',
+          GITHUB_REPOSITORY: 'sittingmongoose/ai-account-center',
+          GITHUB_STEP_SUMMARY: summaryPath,
+          GH_STUB_DIR: directory,
+        };
+        const first = await runChecked('bash', ['-c', job.steps[0].run!], {
+          cwd: directory,
+          env,
+          allowFailure: true,
+          timeoutMs: 20_000,
+          label: `ci-request stub ${scenario.name} first dispatch`,
+        });
+        expect(first.status, `${scenario.name} first dispatch: ${first.detail}`).toBe(0);
+        const second = await runChecked('bash', ['-c', job.steps[1].run!], {
+          cwd: directory,
+          env,
+          allowFailure: true,
+          timeoutMs: 20_000,
+          label: `ci-request stub ${scenario.name} second dispatch`,
+        });
+        expect(second.status, `${scenario.name} second dispatch: ${second.detail}`).toBe(0);
+
+        const calls = fs.readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean);
+        expect(calls.length, `${scenario.name} gh call count`).toBe(scenario.expectedCalls);
+        const summary = fs.readFileSync(summaryPath, 'utf8');
+        for (const line of scenario.expectedSummary) {
+          expect(summary, `${scenario.name} summary must contain ${line}`).toContain(line);
+        }
+        const combined = `${first.stdout}\n${first.stderr}\n${second.stdout}\n${second.stderr}`;
+        if (scenario.name === 'all attempts fail') {
+          expect(combined).toContain('::warning::Push CI dispatch attempt 1 failed');
+          expect(combined).toContain('::warning::Docs parity dispatch failed after 3 attempts');
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
   });
 
   test('both dispatched workflows keep manual dispatch', () => {
@@ -1191,12 +1362,20 @@ describe('ci request workflow policy', () => {
     }
   });
 
-  test('the request job carries no extra permissions gate or error tolerance and the workflow never cancels', () => {
+  test('the request job carries no extra permissions gate and the workflow never cancels', () => {
     const job = requestJobs[0][1] as Job & { permissions?: unknown; 'continue-on-error'?: unknown };
     expect(job.permissions).toBeUndefined();
     expect(job.if).toBeUndefined();
-    expect(job['continue-on-error']).toBeUndefined();
+    expect(job['continue-on-error']).toBe(true);
     expect(requestWorkflow.concurrency!['cancel-in-progress']).toBe(false);
+  });
+
+  test('the release process bounds re-pushes and mails the tools lead after two fresh refs', () => {
+    const releaseProcess = fs.readFileSync(path.join(repoRoot, 'docs/release-process.md'), 'utf8');
+    expect(releaseProcess).toContain('at most 2\nfresh `ci/` refs per SHA');
+    expect(releaseProcess).toContain('mails tools-lead');
+    expect(releaseProcess).toContain('10 minutes after the push');
+    expect(releaseProcess).toContain('same SHA to a fresh `ci/<name>` ref');
   });
 });
 

@@ -59,11 +59,14 @@ lander requires both dispatched runs (Push CI and docs parity, event
 head SHA, never by branch or by the request run's success, and then fast-forwards
 main to exactly that commit. If the candidate changes, check the new head the same
 way. For an unchanged SHA, re-check by pushing it to a fresh `ci/<name>` ref; a
-same-ref push of the same SHA is a no-op and starts no new runs. A `ci/` branch
-must never back an open PR, because a PR sync starts runs under the pushing
-account. A re-check is never `gh run rerun`, because a rerun makes the person
-rerunning the triggering actor. Keep the ref until both dispatched runs finish,
-and delete a `ci/` branch only after both runs finish.
+same-ref push of the same SHA is a no-op and starts no new runs. Use at most 2
+fresh `ci/` refs per SHA; after that the lander mails tools-lead and stops. If
+either dispatched run is missing on the land SHA 10 minutes after the push, push
+the same SHA to a fresh `ci/<name>` ref (within that bound). A `ci/` branch must
+never back an open PR, because a PR sync starts runs under the pushing account.
+A re-check is never `gh run rerun`, because a rerun makes the person rerunning the
+triggering actor. Keep the ref until both dispatched runs finish, and delete a
+`ci/` branch only after both runs finish.
 Trusted-PR checks and read-only token restrictions remain;
 build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
 `windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
