@@ -16,7 +16,7 @@ pub mod memo;
 #[cfg(feature = "server")]
 mod server;
 mod signins;
-pub use aac_providers::{API_CREDITS_KEY, API_CREDITS_LABEL};
+pub use aac_api::details::{API_CREDITS_KEY, API_CREDITS_LABEL};
 pub mod windows;
 
 #[cfg(feature = "server")]
@@ -1046,7 +1046,7 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
         let (all_meters, amount_windows) = meters_and_amounts(cx, account)?;
         let amount_windows: Vec<Win> = amount_windows
             .into_iter()
-            .filter(|w| w.key() != Some(aac_providers::API_CREDITS_KEY))
+            .filter(|w| w.key() != Some(API_CREDITS_KEY))
             .collect();
         let meters = all_meters
             .iter()

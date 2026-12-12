@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub const HOUR_MS: u64 = 3_600_000;
-pub use aac_providers::API_CREDITS_KEY;
+pub use aac_api::details::API_CREDITS_KEY;
 const BUCKET_MS: u64 = 5 * 60_000;
 const COVER_GAP_MS: u64 = 10 * 60_000;
 const RESET_SHIFT_MS: u64 = 10 * 60_000;

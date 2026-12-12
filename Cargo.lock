@@ -287,9 +287,9 @@ dependencies = [
 name = "aac-store"
 version = "0.1.0"
 dependencies = [
+ "aac-api",
  "aac-core",
  "aac-num",
- "aac-providers",
  "crc32fast",
  "redb",
  "regex",

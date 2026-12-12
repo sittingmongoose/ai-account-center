@@ -12,12 +12,6 @@ include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 #[cfg(test)]
 mod synthetic_order;
 
-/// The exact window key reserved for the Details-only API balance.
-pub const API_CREDITS_KEY: &str = "api_credits";
-
-/// The display label carried by legacy agenda rows that predate window keys.
-pub const API_CREDITS_LABEL: &str = "API credits";
-
 /// The JSON the constants were generated from (tests compare the two).
 pub const PROVIDERS_JSON: &str = include_str!("../../../config/tables/providers.json");
 /// See [`PROVIDERS_JSON`].

@@ -166,7 +166,7 @@ fn reported_windows<'a>(
     stands: &'a mut Vec<Map<String, Value>>,
 ) -> R<Vec<Win<'a>>> {
     let mut reported = windows::visible(Some(provider), account)?;
-    reported.retain(|window| window.key() != Some(aac_providers::API_CREDITS_KEY));
+    reported.retain(|window| window.key() != Some(crate::home::API_CREDITS_KEY));
     if provider == "antigravity" {
         let history = array(get(analytics, "windows"));
         for key in ["cli-gemini-weekly", "gemini-weekly"] {
@@ -209,7 +209,7 @@ pub fn accounts(
         }
         let mut account = a.clone();
         if let Some(windows) = account.get_mut("windows").and_then(Value::as_array_mut) {
-            windows.retain(|window| window["key"] != aac_providers::API_CREDITS_KEY);
+            windows.retain(|window| window["key"] != crate::home::API_CREDITS_KEY);
         }
         match history.iter_mut().find(|(known, _)| known == id) {
             Some((_, kept)) => *kept = account,

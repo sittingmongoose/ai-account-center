@@ -26,6 +26,6 @@ serde.workspace = true
 # (aac-http already unifies this feature; a standalone -p aac-store build must agree).
 serde_json = { workspace = true, features = ["preserve_order"] }
 regex.workspace = true
+aac-api.workspace = true
 aac-core.workspace = true
 aac-num.workspace = true
-aac-providers.workspace = true

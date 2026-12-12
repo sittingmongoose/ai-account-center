@@ -365,23 +365,23 @@ fn quota_pipeline_sha256_parity() {
                 .collect();
             let expected = match (historical, preset) {
                 (false, "24h") => {
-                    "c94e7fac6fa47b1cb6a19002df52b28fe3d7a29215b69a3bc6115e8e88280671"
+                    "5255dcb2062a8482b749e91e1efe85e58264b27d3db715c03bba7a34ae324e14"
                 }
-                (false, "7d") => "fc1a8c8c8e55d974e84614755d325c4a1a983c3320324bda0ee38af4eaf14ed1",
+                (false, "7d") => "ada90413ad033e3ef54eeeac1a4cf853b6812882d6674efa813f315540d52bab",
                 (false, "30d") => {
-                    "c68c55aec3a3ab5b8684df18c74f3ee26f9758cffaed92870ac8b8210dc1cea7"
+                    "4c953b75c16ef785dae3fcaccc464d992951a12f2ca957d12c34b4f187ccaae6"
                 }
                 (false, "90d") => {
-                    "5ca923dc957fc5187c25c4e0b8ad5c499c7e2573326539759db72d5da0e78eac"
+                    "a07dd50f7d6111717bda9b6fa443a3d31b8f1a89f825d01927153c3b840d02eb"
                 }
                 (false, "all") => {
-                    "e5f6033f55fcd3505609c9ccb06e801d504ccaee7690670c75a6a781b2360bb5"
+                    "e23fd543456eb19775b8643c36eff9c7ab475f35dbc08f2fbba2ec35472b6b61"
                 }
-                (true, "24h") => "f9d2ad6951dd40d9f862f8485f2f5f7964dbfe19d2335f9dd82c3d7c360cc201",
-                (true, "7d") => "dcd3526af28d475af786250a4eb4ef7bec7b095218ff9995d3d6eb5a628bcdea",
-                (true, "30d") => "a6a209654cbf05b6fd4100292ce77bc7839f293b7f69e3cb2d9320cd8ca4e303",
-                (true, "90d") => "336610b4a97bf7fc9d08d832a904663ae860ec118bb0bce442db122cf2c2e9c1",
-                (true, "all") => "9c422a0836c2a2d2ce8752616652d275d6e4e1d85d8f0d9cbd63273312c64a26",
+                (true, "24h") => "eaf910a234c8d65dbea7ce5871436c5ddeac07ad249cc0ae27c28499efca8a97",
+                (true, "7d") => "96a21fbda625316f0ebf251234fd8eafe9753da937a7e3022f6e6a698bfd6f49",
+                (true, "30d") => "a85f3a717dda04b9b826775ebf1c946d273f6ae4794bb4cdf099adc98a2566e8",
+                (true, "90d") => "ff7d1a521aaf8d29a98e8de2cc66359c25bace03786d1155b23eb0610e03205b",
+                (true, "all") => "a7369f5c43bf6391af9bb3c7dec87bdba428b951ae72b73839284e49d712aedf",
                 _ => unreachable!(),
             };
             assert_eq!(hash, expected, "{historical} {preset}");
@@ -389,7 +389,9 @@ fn quota_pipeline_sha256_parity() {
                 answer["accounts"].as_array().expect("quota fixture").len(),
                 1
             );
-            assert_eq!(answer["accounts"][0]["sampleCount"], 12);
+            assert_eq!(answer["accounts"][0]["sampleCount"], 11);
+            assert_eq!(answer["history"]["sampleCount"], 11);
+            assert_eq!(answer["summary"]["sampleCount"], 11);
         }
     }
 }

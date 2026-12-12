@@ -2531,7 +2531,7 @@ fn usage(i: &Inputs, source: &V) -> Option<V> {
         }
         for w in account["windows"].as_array()? {
             if !["rate_limit", "balance"].contains(&s(&w["kind"]))
-                || s(&w["key"]) == aac_providers::API_CREDITS_KEY
+                || s(&w["key"]) == aac_api::details::API_CREDITS_KEY
             {
                 continue;
             }
