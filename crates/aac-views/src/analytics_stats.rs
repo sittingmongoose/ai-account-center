@@ -312,7 +312,7 @@ pub struct Bucket {
     pub missing: Vec<String>,
 }
 
-fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>) {
+pub(crate) fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>) {
     let Some(history) = history else {
         return (false, Vec::new());
     };

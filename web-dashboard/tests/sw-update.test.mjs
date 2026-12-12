@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { runtimeSource, workerGlobals } from './fixtures/sw-runtime.mjs';
@@ -127,8 +128,8 @@ async function lifecycle(handlers, type) {
 	return Promise.all(waits);
 }
 
-async function navigate(handlers, path) {
-	const event = { request: new FakeRequest(path, { mode: 'navigate' }), waitUntil() {}, respondWith(p) { this.promise = p; } };
+async function navigate(handlers, path, mode = 'navigate') {
+	const event = { request: new FakeRequest(path, { mode }), waitUntil() {}, respondWith(p) { this.promise = p; } };
 	handlers.fetch(event);
 	return event.promise;
 }
@@ -159,6 +160,204 @@ test('installing downloads the whole app into the new cache, each address fresh 
 	for (const page of PAGE_ADDRESSES) assert.ok(asked.some(([address]) => address === page), `${page} is precached`);
 	const mine = storage.named.get(NEW);
 	for (const address of PRECACHE) assert.ok(await mine.match(address), `${address} is in the new copy`);
+});
+
+test('a hologram update requires matching modules even when the runtime and stylesheet did not change', async () => {
+	const renderer = '/pkg/aaaaaaaabbbb/hologram.mjs';
+	const detector = '/pkg/ccccccccdddd/detector.mjs';
+	const precache = [...PRECACHE, renderer, detector];
+	for (const fault of ['changed', 'interrupted', null]) {
+		const storage = fakeCaches();
+		await oldCopy(storage);
+		const worker = loadWorker(async address => {
+			if (fault === 'interrupted' && address === detector) throw new Error('download failed');
+			if (!PAGE_ADDRESSES.includes(address)) return served(address);
+			const model = fault === 'changed' && address === '/' ? detector.replace('dddd', 'aaaa') : detector;
+			const body = await served(address).text() + JSON.stringify([renderer, model]);
+			return response(200, 'text/html', { body });
+		}, storage, precache);
+		if (fault) {
+			await assert.rejects(lifecycle(worker.handlers, 'install'));
+			assert.equal(storage.named.has(NEW), false);
+		} else {
+			await lifecycle(worker.handlers, 'install');
+			const cache = storage.named.get(NEW);
+			assert.ok(await cache.match(renderer));
+			assert.ok(await cache.match(detector));
+			const retry = loadWorker(async () => { throw new Error('offline'); }, storage, precache);
+			for (const module of [renderer, detector]) {
+				assert.equal((await navigate(retry.handlers, module + '?retry=2')).status, 200);
+				await assert.rejects(navigate(retry.handlers, module + '?other=2'));
+			}
+			cache.store.delete(absolute(detector));
+			await lifecycle(worker.handlers, 'activate');
+			const offline = loadWorker(async () => { throw new Error('offline'); }, storage, precache);
+			assert.match(await (await navigate(offline.handlers, '/')).text(), /000000000001/);
+		}
+		assert.ok(storage.named.has(OLD));
+	}
+});
+
+const moduleNames = ['hologram.mjs', 'detector.mjs', 'landscapes.mjs', 'scenery.mjs', 'acoustics.mjs'];
+const splitLoaders = 'aacLoadHologram aacLoadDetector aacLoadLandscapes aacLoadScenery aacLoadAcoustics';
+
+function hologramRelease(storage, id, modules, loaders = modules.size === 2 ? 'aacLoadHologram' : splitLoaders) {
+	const precache = [...PRECACHE, ...modules.keys()];
+	const worker = fetch => loadWorker(fetch, storage, precache, id);
+	const install = async () => {
+		const active = worker(async path => {
+			if (modules.has(path)) return response(200, 'text/javascript', { body: modules.get(path) });
+			if (!PAGE_ADDRESSES.includes(path)) return served(path);
+			const body = await served(path).text() + loaders + JSON.stringify([...modules.keys()]);
+			return response(200, 'text/html', { body });
+		});
+		await lifecycle(active.handlers, 'install');
+		return active;
+	};
+	return { install, worker, name: 'aac-shell-' + id };
+}
+
+const hash = source => createHash('sha256').update(source).digest('hex').slice(0, 12);
+
+function packagedModules(tag) {
+	const ui = new URL('../../dist/ui/', import.meta.url);
+	const html = fs.readFileSync(new URL('app/index.html', ui), 'utf8');
+	for (const loader of splitLoaders.split(' ')) assert.ok(html.includes(loader), loader);
+	return new Map(moduleNames.map(name => {
+		const path = html.split(/['"]/).find(path => path.endsWith('/' + name) && path.startsWith('/pkg/'));
+		const source = fs.readFileSync(new URL(path.slice(1), ui), 'utf8');
+		assert.equal(path, `/pkg/${hash(source)}/${name}`);
+		const body = tag ? source + `\nexport const fixtureRelease = "${tag}";\n` : source;
+		return [`/pkg/${hash(body)}/${name}`, body];
+	}));
+}
+
+test('Later in one tab, Reload in another: the new worker serves exactly one prior set of five packaged modules', async () => {
+	const storage = fakeCaches();
+	const prior = packagedModules('prior');
+	const current = packagedModules();
+	const first = hologramRelease(storage, '000000000001', prior);
+	const second = hologramRelease(storage, NEW_ID, current);
+	const third = hologramRelease(storage, '00000000000b', packagedModules('next'));
+	await lifecycle((await first.install()).handlers, 'activate');
+	const waiting = await second.install();
+	const offline = async () => { throw new Error('offline'); };
+	const original = first.worker(offline);
+	for (const path of current.keys()) await assert.rejects(navigate(original.handlers, path, 'cors'), /offline/);
+	await message(waiting.handlers, { type: 'activate-now' });
+	assert.equal(waiting.skipped.count, 1);
+	await lifecycle(waiting.handlers, 'activate');
+	assert.deepEqual(await storage.keys(), [second.name]);
+	const restarted = second.worker(offline);
+	const page = await (await navigate(restarted.handlers, '/')).text();
+	for (const [path, source] of [...prior, ...current]) {
+		assert.equal(page.includes(path), current.has(path));
+		for (const suffix of ['', '?retry=2']) {
+			const reply = await navigate(restarted.handlers, path + suffix, 'cors');
+			assert.equal(hash(await reply.text()), hash(source), path + suffix);
+		}
+		assert.equal(await storage.match(path + '?retry=2'), undefined);
+		await assert.rejects(navigate(restarted.handlers, path + '?retry=2&x=1', 'cors'), /offline/);
+	}
+	await lifecycle((await third.install()).handlers, 'activate');
+	assert.deepEqual(await storage.keys(), [third.name]);
+	const latest = third.worker(offline);
+	for (const path of prior.keys()) {
+		assert.equal(await storage.match(path), undefined);
+		await assert.rejects(navigate(latest.handlers, path + '?retry=2', 'cors'), /offline/);
+	}
+	for (const [path, source] of current) {
+		assert.equal(hash(await (await navigate(latest.handlers, path, 'cors')).text()), hash(source));
+	}
+});
+
+function fixtureModules(version) {
+	return new Map(moduleNames.map(name => [`/pkg/${version}/${name}`, version + name]));
+}
+
+test('a split page cannot install a partial or extra set even when its precache agrees', async () => {
+	const complete = fixtureModules('aaaaaaaaaaaa');
+	for (const paths of [
+		[...complete].slice(0, 2),
+		...[...complete.keys()].map(missing => [...complete].filter(([path]) => path !== missing)),
+		[...complete, ['/pkg/bbbbbbbbbbbb/scenery.mjs', 'duplicate']],
+		[...complete, ['/pkg/bbbbbbbbbbbb/unknown.mjs', 'extra']],
+	]) {
+		const storage = fakeCaches();
+		await oldCopy(storage);
+		const staged = hologramRelease(storage, NEW_ID, new Map(paths), splitLoaders);
+		await assert.rejects(staged.install(), /incomplete/);
+		assert.deepEqual(await storage.keys(), [OLD]);
+	}
+});
+
+test('a split release keeps both legacy modules offline but never retains part of a damaged split release', async () => {
+	for (const damaged of [false, true]) {
+		const storage = fakeCaches();
+		const prior = fixtureModules('aaaaaaaaaaaa');
+		if (!damaged) {
+			for (const path of [...prior.keys()].slice(2)) prior.delete(path);
+		}
+		const first = hologramRelease(storage, '000000000001', prior);
+		await lifecycle((await first.install()).handlers, 'activate');
+		const old = storage.named.get(first.name);
+		if (damaged) await old.put('/pkg/aaaaaaaaaaaa/acoustics.mjs', response(200, 'text/html'));
+		const second = hologramRelease(storage, NEW_ID, fixtureModules('bbbbbbbbbbbb'));
+		await lifecycle((await second.install()).handlers, 'activate');
+		assert.deepEqual(await storage.keys(), [second.name]);
+		const offline = second.worker(async () => { throw new Error('offline'); });
+		for (const [path, source] of prior) {
+			const retry = navigate(offline.handlers, path + '?retry=2', 'cors');
+			if (damaged) await assert.rejects(retry, /offline/);
+			else assert.equal(await (await retry).text(), source);
+		}
+	}
+});
+
+test('retention never splices a damaged pair, imports undeclared scripts or overwrites a current response', async () => {
+	const renderer = '/pkg/aaaaaaaaaaaa/hologram.mjs';
+	const shared = '/pkg/bbbbbbbbbbbb/detector.mjs';
+	const extra = '/pkg/cccccccccccc/hologram.mjs';
+	const next = '/pkg/dddddddddddd/hologram.mjs';
+	for (const fault of ['missing', 'html', 'redirect', 'no-store', null]) {
+		const storage = fakeCaches();
+		const first = hologramRelease(storage, '000000000001', new Map([[renderer, 'prior'], [shared, 'old detector']]));
+		await lifecycle((await first.install()).handlers, 'activate');
+		const old = storage.named.get(first.name);
+		await old.put(extra, response(200, 'text/javascript'));
+		await old.put(renderer + '?retry=2', response(200, 'text/javascript', { body: 'stale' }));
+		if (fault === 'missing') await old.delete(shared);
+		if (fault === 'html') await old.put(shared, response(200, 'text/html'));
+		if (fault === 'redirect') await old.put(shared, response(200, 'text/javascript', { redirected: true }));
+		if (fault === 'no-store') (await old.match(shared)).headers.set('cache-control', 'no-store');
+		const second = hologramRelease(storage, NEW_ID, new Map([[next, 'current'], [shared, 'new detector']]));
+		const staged = await storage.open(NEW);
+		await staged.put(extra, response(200, 'text/javascript'));
+		await lifecycle((await second.install()).handlers, 'activate');
+		const fresh = second.worker(async () => response(404, 'text/plain'));
+		assert.equal((await navigate(fresh.handlers, extra, 'cors')).status, 404);
+		assert.equal(await (await navigate(fresh.handlers, shared, 'cors')).text(), 'new detector');
+		const result = await navigate(fresh.handlers, renderer + '?retry=2', 'cors');
+		assert.equal(result.status, fault ? 404 : 200, fault);
+		if (!fault) assert.equal(await result.text(), 'prior');
+	}
+});
+
+test('a failed write of a retained module rolls back only the staged update', async () => {
+	const storage = fakeCaches();
+	const detector = '/pkg/000000000001/detector.mjs';
+	const first = hologramRelease(storage, '000000000001', new Map([['/pkg/000000000001/hologram.mjs', 'prior'], [detector, 'detector']]));
+	await lifecycle((await first.install()).handlers, 'activate');
+	const second = hologramRelease(storage, NEW_ID, new Map([['/pkg/000000000002/hologram.mjs', 'next'], ['/pkg/000000000002/detector.mjs', 'changed']]));
+	const staged = await storage.open(NEW);
+	const put = staged.put.bind(staged);
+	staged.put = async (path, reply) => {
+		if (key(path) === absolute(detector)) throw new Error('storage full');
+		return put(path, reply);
+	};
+	await assert.rejects(second.install(), /storage full/);
+	assert.deepEqual(await storage.keys(), [first.name]);
+	assert.equal(await (await storage.match(detector)).text(), 'detector');
 });
 
 test('one failed, redirected or wrong-kind answer fails the install and leaves the installed copy alone', async () => {

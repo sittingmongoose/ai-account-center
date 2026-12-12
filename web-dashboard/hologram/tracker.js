@@ -1,0 +1,259 @@
+const eyeSpacingMm = 63;
+const maxPoseAgeMs = 420;
+
+function eye(a, b) {
+	if (!a || !b) return null;
+	return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
+}
+
+function measure(points, width, height) {
+	if (!points) return null;
+	const a = eye(points[33], points[133]);
+	const b = eye(points[362], points[263]);
+	if (!a || !b || ![a, b].every(p => p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height)) return null;
+	const span = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+	if (!(span >= 12 && span <= width * 0.75 && Math.abs(b.x - a.x) > span * 0.45)) return null;
+	const mmPerPixel = eyeSpacingMm / span;
+	return {
+		x: (width - a.x - b.x) * mmPerPixel / 2,
+		y: (height - a.y - b.y) * mmPerPixel / 2,
+		span,
+	};
+}
+
+function clamp(value, min, max) {
+	return Math.min(max, Math.max(min, value));
+}
+
+function relativePose(sample, neutral, previous, elapsed) {
+	const x = clamp(sample.x - neutral.x, -180, 180);
+	const y = clamp(sample.y - neutral.y, -150, 150);
+	const z = clamp(neutral.distanceMm * (neutral.span / sample.span - 1), -180, 320);
+	if (!previous) return { x, y, z };
+	const distance = Math.hypot(x - previous.x, y - previous.y, z - previous.z);
+	const tau = distance < 6 ? 95 : 36;
+	const gain = Math.min(1 - Math.exp(-elapsed / tau), elapsed / Math.max(1, distance));
+	return {
+		x: previous.x + (x - previous.x) * gain,
+		y: previous.y + (y - previous.y) * gain,
+		z: previous.z + (z - previous.z) * gain,
+	};
+}
+
+function orientation() {
+	return window.screen.orientation?.angle ?? window.orientation ?? 0;
+}
+
+export function createTracker({ onPose, onStatus, onError, distanceMm = () => 380 }) {
+	const controller = new AbortController();
+	const { signal } = controller;
+	const stopped = new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+	let starting;
+	let video;
+	let stream;
+	let track;
+	let detector;
+	let frame;
+	let expiry;
+	let stall;
+	let busy = false;
+	let revision = 0;
+	let resetDetector = false;
+	let format;
+	let lastFrame;
+	let lastStatus;
+	let neutral;
+	let candidate;
+	let lastPose;
+
+	function status(message) {
+		if (signal.aborted || message === lastStatus) return;
+		lastStatus = message;
+		onStatus(message);
+	}
+
+	function releaseDetector() {
+		const current = detector;
+		detector = null;
+		current?.dispose();
+	}
+
+	function stop() {
+		if (signal.aborted) return;
+		controller.abort();
+		clearTimeout(expiry);
+		clearTimeout(stall);
+		if (frame != null) {
+			if (video.requestVideoFrameCallback) video.cancelVideoFrameCallback(frame);
+			else window.cancelAnimationFrame(frame);
+		}
+		stream?.getTracks().forEach(item => item.stop());
+		if (video) {
+			video.pause();
+			video.srcObject = null;
+		}
+		if (!busy) releaseDetector();
+	}
+
+	function fail(error) {
+		if (signal.aborted) return;
+		stop();
+		onError(error instanceof Error ? error : new Error('Face tracking failed.'));
+	}
+
+	function lose() {
+		if (signal.aborted) return;
+		clearTimeout(expiry);
+		candidate = null;
+		resetDetector = true;
+		if (lastPose?.valid) {
+			lastPose = { ...lastPose, valid: false };
+			onPose(lastPose);
+		}
+		status('Looking for a face');
+	}
+
+	function recenter() {
+		if (signal.aborted) return;
+		revision++;
+		neutral = null;
+		lose();
+		lastPose = null;
+	}
+
+	function publish(sample, time, inferenceMs) {
+		if (!sample || inferenceMs > maxPoseAgeMs) {
+			lose();
+			return;
+		}
+		if (!lastPose?.valid) {
+			const stable = candidate && time - candidate.time < maxPoseAgeMs &&
+				Math.hypot(sample.x - candidate.x, sample.y - candidate.y) < 28 &&
+				Math.abs(sample.span / candidate.span - 1) < 0.1;
+			candidate = { ...sample, time };
+			if (!stable) return;
+			neutral ??= { ...sample, distanceMm: distanceMm() };
+		}
+		const elapsed = lastPose?.valid ? clamp(time - lastPose.time, 1, 64) : 16;
+		const delta = relativePose(sample, neutral, lastPose, elapsed);
+		lastPose = { ...delta, time, inferenceMs, valid: true };
+		clearTimeout(expiry);
+		expiry = setTimeout(lose, maxPoseAgeMs - inferenceMs);
+		onPose(lastPose);
+		status(`Tracking · ${video.width}×${video.height} · WebGL`);
+	}
+
+	function schedule() {
+		if (signal.aborted) return;
+		frame = video.requestVideoFrameCallback
+			? video.requestVideoFrameCallback(readFrame)
+			: window.requestAnimationFrame(readFrame);
+	}
+
+	function watchStream() {
+		clearTimeout(stall);
+		stall = setTimeout(() => fail(new Error('Camera tracking stalled. Restart tracking.')), 12000);
+	}
+
+	async function readFrame() {
+		frame = null;
+		if (signal.aborted) return;
+		if (track.muted || video.readyState < 2 || !video.videoWidth || !video.videoHeight ||
+			(!video.requestVideoFrameCallback && lastFrame === video.currentTime)) {
+			schedule();
+			return;
+		}
+		lastFrame = video.currentTime;
+		busy = true;
+		try {
+			watchStream();
+			const width = video.videoWidth;
+			const height = video.videoHeight;
+			const angle = orientation();
+			const key = width + ':' + height + ':' + angle;
+			if (format !== key) {
+				video.width = width;
+				video.height = height;
+				format = key;
+				recenter();
+			}
+			if (signal.aborted) return;
+			if (resetDetector) {
+				detector.reset();
+				resetDetector = false;
+			}
+			const generation = revision;
+			const time = performance.now();
+			const faces = await detector.estimateFaces(video);
+			const inferenceMs = performance.now() - time;
+			if (signal.aborted || generation !== revision) return;
+			if (angle !== orientation() || width !== video.videoWidth || height !== video.videoHeight) {
+				recenter();
+				return;
+			}
+			publish(measure(faces[0]?.keypoints, width, height), time, inferenceMs);
+		} catch (error) {
+			fail(error);
+		} finally {
+			busy = false;
+			if (signal.aborted) releaseDetector();
+			else schedule();
+		}
+	}
+
+	async function open() {
+		if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+			throw new Error('Camera tracking needs a secure connection and camera support.');
+		}
+		if (navigator.userActivation?.isActive === false) throw new Error('Tap to start camera tracking.');
+		status('Requesting the front camera');
+		if (signal.aborted) return;
+		const camera = await navigator.mediaDevices.getUserMedia({
+			audio: false,
+			video: { facingMode: { exact: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+		});
+		if (signal.aborted) {
+			camera.getTracks().forEach(item => item.stop());
+			return;
+		}
+		stream = camera;
+		track = stream.getVideoTracks()[0];
+		const facing = track?.getSettings?.().facingMode;
+		if (!track || track.readyState !== 'live' || (facing && facing !== 'user')) {
+			throw new Error('The front camera is unavailable.');
+		}
+		track.addEventListener('ended', () => fail(new Error('Camera disconnected.')), { signal });
+		track.addEventListener('mute', () => {
+			revision++;
+			lose();
+		}, { signal });
+		video = document.createElement('video');
+		video.muted = true;
+		video.playsInline = true;
+		video.srcObject = stream;
+		video.addEventListener('error', () => fail(new Error('Camera playback failed.')), { signal });
+		status('Loading local face tracking');
+		if (signal.aborted) return;
+		watchStream();
+		await video.play();
+		if (signal.aborted) return;
+		const module = await window.aacLoadDetector();
+		if (signal.aborted) return;
+		detector = await module.createDetector(signal, fail);
+		if (signal.aborted) {
+			releaseDetector();
+			return;
+		}
+		watchStream();
+		status('Looking for a face');
+		schedule();
+	}
+
+	function start() {
+		if (signal.aborted) return Promise.resolve();
+		starting ??= Promise.race([open().catch(fail), stopped]);
+		return starting;
+	}
+
+	return { start, recenter, stop };
+}

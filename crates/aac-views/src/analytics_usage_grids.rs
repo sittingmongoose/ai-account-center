@@ -31,32 +31,26 @@ fn utc_window() -> Zone {
     Zone::proven(from, from + 400 * 24 * H, &[[from, 0]]).expect("a UTC window")
 }
 
-fn hour_lab(hour: i64, style: intl::Style) -> R<String> {
+pub(crate) fn hour_lab(hour: i64, style: intl::Style) -> R<String> {
     let at = 1_767_225_600_000_i64 + hour * H;
     analytics_view::hour_txt(&utc_window(), style, at).ok_or(js::Decline("locale"))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Cell {
-    value: Option<f64>,
-    n: i64,
+pub(crate) struct Cell {
+    pub(crate) value: Option<f64>,
+    pub(crate) n: i64,
     tok: f64,
     cost: f64,
-    unk: bool,
+    pub(crate) unk: bool,
 }
 
-/// `heatView`: the weekday × hour map.
-#[allow(clippy::too_many_arguments)]
-pub fn heat_view(
+pub(crate) fn heat_cells(
     data: &ActivityData,
     range: &PageRange,
     state: &PageState,
-    width: Option<f64>,
-    height: Option<f64>,
-    cell_width: Option<f64>,
     zone: &Zone,
-    style: intl::Style,
-) -> R<Value> {
+) -> ([[Cell; 24]; 7], bool) {
     let mut cells = [[Cell::default(); 24]; 7];
     let day_rows = data.resolution == "day";
     let available = data.available && !day_rows;
@@ -95,12 +89,29 @@ pub fn heat_view(
         }
     }
     let by_cost = state.heat != "tokens" && !data.cost_missing;
-    let partial = by_cost && cells.iter().flatten().any(|c| c.unk);
     for cell in cells.iter_mut().flatten() {
         if cell.value.is_some() {
             cell.value = Some(if by_cost { cell.cost } else { cell.tok });
         }
     }
+    (cells, by_cost)
+}
+
+/// `heatView`: the weekday × hour map.
+#[allow(clippy::too_many_arguments)]
+pub fn heat_view(
+    data: &ActivityData,
+    range: &PageRange,
+    state: &PageState,
+    width: Option<f64>,
+    height: Option<f64>,
+    cell_width: Option<f64>,
+    zone: &Zone,
+    style: intl::Style,
+) -> R<Value> {
+    let (cells, by_cost) = heat_cells(data, range, state, zone);
+    let day_rows = data.resolution == "day";
+    let partial = by_cost && cells.iter().flatten().any(|c| c.unk);
     let max = cells
         .iter()
         .flatten()
@@ -175,6 +186,16 @@ pub fn heat_view(
     }))
 }
 
+pub(crate) fn daily_step(range: &PageRange) -> i64 {
+    if range.step >= WEEK {
+        range.step
+    } else if range.end - range.a2 <= 2 * D + H {
+        H
+    } else {
+        D
+    }
+}
+
 /// `dailyView`: the stacked cost-by-provider bars.
 pub fn daily_view(
     data: &ActivityData,
@@ -184,13 +205,7 @@ pub fn daily_view(
     zone: &Zone,
     style: intl::Style,
 ) -> R<Value> {
-    let step = if range.step >= WEEK {
-        range.step
-    } else if range.end - range.a2 <= 2 * D + H {
-        H
-    } else {
-        D
-    };
+    let step = daily_step(range);
     let activity = filtered_activity(data, range, &state.prov);
     let list: Vec<Bucket> = if data.available {
         buckets(

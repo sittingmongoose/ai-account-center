@@ -411,6 +411,58 @@ pub fn stylesheet_in(html: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+const HOLOGRAM_MODULES: [&str; 5] = [
+    "hologram.mjs",
+    "detector.mjs",
+    "landscapes.mjs",
+    "scenery.mjs",
+    "acoustics.mjs",
+];
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn package_module(path: &str) -> bool {
+    path.starts_with("/pkg/")
+        && path
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|p| p.ends_with(".mjs"))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn hologram_asset(path: &str) -> bool {
+    is_versioned_pkg(path) && HOLOGRAM_MODULES.contains(&&path[18..])
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn hologram_assets(html: &str) -> Option<Vec<&str>> {
+    let assets: Vec<_> = html
+        .split(['"', '\''])
+        .filter(|p| package_module(p))
+        .collect();
+    let required = if html.contains("aacLoadLandscapes") {
+        &HOLOGRAM_MODULES[..]
+    } else if !assets.is_empty() || html.contains("aacLoadHologram") {
+        &HOLOGRAM_MODULES[..2]
+    } else {
+        return Some(assets);
+    };
+    (assets.len() == required.len()
+        && assets.iter().all(|path| hologram_asset(path))
+        && required
+            .iter()
+            .all(|name| assets.iter().any(|path| &path[18..] == *name)))
+    .then_some(assets)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn hologram_matches_copy(html: &str, precache: &[String]) -> bool {
+    hologram_assets(html).is_some_and(|assets| {
+        precache.iter().filter(|p| package_module(p)).count() == assets.len()
+            && assets.iter().all(|p| precache.iter().any(|a| a == p))
+    })
+}
+
 /// Whether a downloaded page belongs to the copy this worker installs: it names the precache list's runtime and
 /// stylesheet. A worker whose list names neither refuses every page.
 pub fn page_matches_copy(
@@ -439,6 +491,18 @@ pub fn older_shell_caches<'a>(names: &'a [String], current: &str) -> Vec<&'a str
         .map(String::as_str)
         .filter(|name| *name != current && is_shell_cache(name))
         .collect()
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn prior_shell_caches<'a>(
+    names: &'a [String],
+    current: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    names
+        .iter()
+        .map(String::as_str)
+        .take_while(move |name| *name != current)
+        .filter(|name| name.strip_prefix(CACHE_NAME_PREFIX).is_some_and(is_hex12))
 }
 
 /// Whether a cached address is a script (`.js` or `.mjs`), where an HTML page never belongs.
@@ -937,6 +1001,63 @@ mod tests {
     }
 
     #[test]
+    fn pages_and_saved_copies_require_both_matching_hologram_modules() {
+        let page = "new Set(['/pkg/aaaaaaaaaaaa/hologram.mjs','/pkg/bbbbbbbbbbbb/detector.mjs'])";
+        let paths = vec![
+            "/pkg/bbbbbbbbbbbb/detector.mjs".to_string(),
+            "/pkg/aaaaaaaaaaaa/hologram.mjs".to_string(),
+        ];
+        assert!(hologram_matches_copy(page, &paths));
+        assert!(!hologram_matches_copy(page, &paths[..1]));
+        assert!(!hologram_matches_copy(
+            &page.replace("bbbb", "cccc"),
+            &paths
+        ));
+        assert!(!hologram_matches_copy("legacy", &paths));
+        assert!(hologram_matches_copy("legacy", &[]));
+        assert!(hologram_assets(&page.replace("detector", "hologram")).is_none());
+        assert!(hologram_assets(&page.replace("bbbb", "xxxx")).is_none());
+    }
+
+    #[test]
+    fn split_hologram_requires_one_immutable_path_per_module_in_page_and_cache() {
+        let paths = HOLOGRAM_MODULES.map(|name| format!("/pkg/aaaaaaaaaaaa/{name}"));
+        let page = format!("aacLoadHologram aacLoadLandscapes {paths:?}");
+        assert!(hologram_matches_copy(&page, &paths));
+        assert!(hologram_matches_copy(
+            &format!("aacLoadHologram {:?}", &paths[..2]),
+            &paths[..2]
+        ));
+        assert!(!hologram_matches_copy(
+            &format!("aacLoadLandscapes {:?}", &paths[..2]),
+            &paths[..2]
+        ));
+        assert!(!hologram_matches_copy(
+            &page.replace("aacLoadLandscapes", ""),
+            &paths
+        ));
+        for path in &paths {
+            assert!(!hologram_matches_copy(&page.replace(path, ""), &paths));
+            assert!(!hologram_matches_copy(
+                &page.replace(path, &path.replace("aaaaaaaaaaaa", "bbbbbbbbbbbb")),
+                &paths
+            ));
+            assert!(!hologram_asset(&format!("{path}?retry=2")));
+        }
+        for extra in [
+            paths[0].as_str(),
+            "/pkg/aaaaaaaaaaaa/other.mjs",
+            "/pkg/latest/scenery.mjs",
+        ] {
+            let mut duplicate = paths.to_vec();
+            duplicate.push(extra.into());
+            assert!(!hologram_matches_copy(&page, &duplicate));
+            assert!(hologram_assets(&format!("{page} '{extra}'")).is_none());
+        }
+        assert!(hologram_assets(&page.replace("scenery.mjs", "acoustics.mjs")).is_none());
+    }
+
+    #[test]
     fn the_installed_copy_is_named_by_its_precache_list() {
         let list = [
             "/",
@@ -995,6 +1116,22 @@ mod tests {
         assert_eq!(
             incomplete_copy("/bridge.js"),
             "The new app copy is incomplete: /bridge.js."
+        );
+    }
+
+    #[test]
+    fn retained_copies_exclude_unstamped_caches_and_staged_successors() {
+        let names = [
+            "aac-shell-000000000001",
+            "aac-shell-debug",
+            "other-app",
+            "aac-shell-00000000000a",
+            "aac-shell-00000000000b",
+        ]
+        .map(String::from);
+        assert_eq!(
+            prior_shell_caches(&names, "aac-shell-00000000000a").collect::<Vec<_>>(),
+            vec!["aac-shell-000000000001"]
         );
     }
 

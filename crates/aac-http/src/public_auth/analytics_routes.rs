@@ -887,13 +887,24 @@ fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
         aac_views::analytics_accounts::accounts(payload, dashboard, Some(&hidden), minute).ok()?;
     let agenda =
         aac_views::analytics_accounts::agenda_view(&accounts, minute, &zone, style).ok()?;
-    let view = aac_views::analytics_usage_view::analytics_slint_model(
+    let mut view = aac_views::analytics_usage_view::analytics_slint_model(
         &page,
         &usage,
         &quota,
         &aac_views::analytics_accounts::agenda_json(&agenda),
         &paths,
     );
+    if let Some(spatial) = aac_views::analytics_spatial::spatial(
+        &usage,
+        payload,
+        &data,
+        &page,
+        &accounts,
+        &quota_ctx,
+        (&zone, style),
+    ) {
+        view["spatial"] = spatial;
+    }
     Some(envelope(view, head, facts(payload, &data)))
 }
 
@@ -1099,6 +1110,59 @@ mod tests {
         );
     }
 
+    fn check_spatial_extension(view: &mut Value, open: usize) {
+        let coverage = view["usage"]["cache"]
+            .as_object_mut()
+            .expect("cache")
+            .remove("savePartial");
+        assert_eq!(coverage, Some(Value::Bool(true)));
+        let spatial = view
+            .as_object_mut()
+            .expect("view object")
+            .remove("spatial")
+            .expect("numeric Analytics exhibits");
+        assert_eq!(spatial["version"], 1);
+        assert_eq!(
+            spatial["snapshot"],
+            aac_core::sha256_hex(aac_views::js_json::write(&spatial["exhibits"]))
+        );
+        let exhibits = spatial["exhibits"].as_array().expect("exhibits");
+        let items = |id: &str| {
+            exhibits
+                .iter()
+                .find(|e| e["id"] == id)
+                .expect("required exhibit")["items"]
+                .as_array()
+                .expect("items")
+        };
+        assert_eq!(items("heat").len(), 168);
+        assert!(
+            items("trend")
+                .iter()
+                .any(|point| point["value"].is_number())
+        );
+        let accounts: std::collections::HashSet<_> = view["quota"]["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .flat_map(|g| g["rows"].as_array().expect("account rows"))
+            .map(|row| row["id"].as_str().expect("account id"))
+            .collect();
+        assert_eq!(items("quota").len(), accounts.len());
+        let linked: std::collections::HashSet<_> = items("quota")
+            .iter()
+            .map(|item| item["accountId"].as_str().expect("linked account"))
+            .collect();
+        assert_eq!(linked, accounts);
+        assert_eq!(
+            exhibits
+                .iter()
+                .filter(|e| e["id"].as_str().is_some_and(|id| id.starts_with("focus-")))
+                .count(),
+            open
+        );
+    }
+
     #[tokio::test]
     async fn the_view_route_serves_the_recorded_page_view() {
         let record: Value = serde_json::from_str(include_str!(
@@ -1155,7 +1219,8 @@ mod tests {
         let bytes = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
             .await
             .expect("the view body");
-        let answer: Value = serde_json::from_slice(&bytes).expect("the answer parses");
+        let mut answer: Value = serde_json::from_slice(&bytes).expect("the answer parses");
+        check_spatial_extension(&mut answer["view"], 0);
         assert_eq!(
             answer["view"], case["views"]["view"],
             "the served view is the recorded one"
@@ -1236,7 +1301,8 @@ mod tests {
         })
         .to_string();
         let bytes = compose_envelope(body.as_bytes()).expect("the fixture composer answers");
-        let answer: Value = serde_json::from_slice(&bytes).expect("the fixture answer parses");
+        let mut answer: Value = serde_json::from_slice(&bytes).expect("the fixture answer parses");
+        check_spatial_extension(&mut answer["view"], 2);
         first_difference(&answer["view"], &case["views"]["view"]);
         assert_eq!(answer["view"], case["views"]["view"]);
         assert_eq!(answer["head"], case["views"]["head"]);

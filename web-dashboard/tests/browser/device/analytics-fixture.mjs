@@ -82,7 +82,7 @@ function dayRows(rows) {
 	return [...out.values()];
 }
 
-export function analyticsFixture({ range = '7d', now = Date.now(), accounts = [], days = null, keptDays = 120, gapAll = false } = {}) {
+export function analyticsFixture({ range = '7d', now = Date.now(), accounts = [], days = null, keptDays = 120, gapAll = false, hourlyPattern = intensity } = {}) {
 	const customFrom = range === 'custom' && days?.from ? Date.parse(`${days.from}T00:00:00Z`) : NaN;
 	const to = Math.floor(now / H) * H + H;
 	const monthFrom = Date.parse(new Date(now).toISOString().slice(0, 7) + '-01T00:00:00Z');
@@ -96,7 +96,7 @@ export function analyticsFixture({ range = '7d', now = Date.now(), accounts = []
 	const dayProvider = new Map();
 	const unread = (t) => gapAll && t >= now - 5 * D && t < now - 3 * D;
 	for (let t = from; t < to; t += H) {
-		const k = intensity(t, rand);
+		const k = hourlyPattern(t, rand);
 		if (k < 0.04 || unread(t)) continue;
 		const perProvider = new Map();
 		for (const [provider, model, tool, share, cacheK] of MODELS) {

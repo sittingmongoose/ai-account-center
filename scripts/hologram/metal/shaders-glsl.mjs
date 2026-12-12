@@ -1,0 +1,67 @@
+const builtins = {
+  modelMatrix: 'mat4',
+  modelViewMatrix: 'mat4',
+  projectionMatrix: 'mat4',
+  viewMatrix: 'mat4',
+  normalMatrix: 'mat3',
+  cameraPosition: 'vec3',
+};
+
+function prefix(source, vertex, { defines, instanced, instanceColor }) {
+  const lines = ['#version 450', '#define HIGH_PRECISION 1', '#define texture2D texture'];
+  lines.push('#define AAC_METAL 1');
+  for (const [name, value] of Object.entries(defines ?? {})) {
+    if (value !== false) lines.push(`#define ${name} ${value}`);
+  }
+  if (instanced) lines.push('#define USE_INSTANCING');
+  if (instanceColor) lines.push('#define USE_INSTANCING_COLOR');
+  for (const [name, type] of Object.entries(builtins)) {
+    const declared = new RegExp(`\\buniform\\s+(?:highp\\s+)?${type}\\s+[^;]*\\b${name}\\b`);
+    if (new RegExp(`\\b${name}\\b`).test(source) && !declared.test(source)) {
+      lines.push(`uniform ${type} ${name};`);
+    }
+  }
+  if (vertex) {
+    lines.push('#define attribute in', 'in vec3 position, normal;', 'in vec2 uv;');
+    if (instanced) lines.push('in mat4 instanceMatrix;');
+    if (instanceColor) lines.push('in vec3 instanceColor;');
+  } else {
+    lines.push('layout(location=0) out vec4 aacColor;', '#define gl_FragColor aacColor',
+      '#define dFdy(x) (-dFdy(x))');
+    if (/\bgl_FragCoord\.xy\b/.test(source)) {
+      lines.push('uniform float aacViewportHeight;');
+      source = source.replace(/\bgl_FragCoord\.xy\b/g, 'vec2(gl_FragCoord.x, aacViewportHeight - gl_FragCoord.y)');
+    }
+    if (/\btexture(?:2D)?\s*\(\s*planar\s*,/.test(source)) {
+      lines.push('vec4 aacMirror(sampler2D image, vec2 uv) { return texture(image, vec2(uv.x, 1.0 - uv.y)); }');
+      source = source.replace(/\btexture(?:2D)?\s*\(\s*planar\s*,/g, 'aacMirror(planar,');
+    }
+  }
+  return [...lines, '#line 1', source].join('\n');
+}
+
+function declarations(bindings, names, render) {
+  return names.split(',').map(item => {
+    const name = item.trim();
+    if (!bindings.has(name)) bindings.set(name, bindings.size);
+    return render(name, bindings.get(name));
+  }).join(' ');
+}
+
+export function shaderPair(program) {
+  const varyings = new Map();
+  const textures = new Map();
+  function stage(shader, vertex) {
+    const source = shader
+      .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ')
+      .replace(/#include\s*<(?:tonemapping|colorspace)_fragment>/g, '')
+      .replace(/\b(flat\s+)?varying\s+(\w+)\s+([^;]+);/g, (_, flat, type, names) =>
+        declarations(varyings, names, (name, location) =>
+          `layout(location=${location}) ${flat ?? ''}${vertex ? 'out' : 'in'} ${type} ${name};`))
+      .replace(/\buniform\s+(?:highp\s+)?(sampler[23]D)\s+([^;]+);/g, (_, type, names) =>
+        declarations(textures, names, (name, slot) =>
+          `layout(set=1,binding=${slot}) uniform ${type} ${name};`));
+    return prefix(source, vertex, program);
+  }
+  return { vert: stage(program.vertexShader, true), frag: stage(program.fragmentShader, false) };
+}

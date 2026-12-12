@@ -25,7 +25,7 @@
     <noscript><style>#aac-boot{display:none}</style></noscript>
     <link rel="stylesheet" href="/status-bar.css" />
     <link rel="stylesheet" href="{{CSS}}" />
-    <link rel="modulepreload" href="{{PKG}}/aac_web.js" />
+    <link rel="modulepreload" href="{{PKG}}/aac_web.js" data-aac-page="{{PAGE_ID}}" />
     <link rel="preload" href="{{PKG}}/aac_web_bg.wasm" as="fetch" type="application/wasm" crossorigin />
   </head>
   <body>
@@ -53,7 +53,7 @@
         get exports() { return glue; },
         ready: new Promise((resolve, reject) => { settle.resolve = resolve; settle.reject = reject; }),
       });
-      const installControllers = async (loadModule = address => import(address), retained = new Set()) => {
+      const installControllers = async (loadModule = address => import(address), retained = new Set(['{{HOLOGRAM}}', '{{DETECTOR}}', '{{LANDSCAPES}}', '{{SCENERY}}', '{{ACOUSTICS}}'])) => {
         if (!/[?&]embed=1(&|$)/.test(location.search)) {
           const loader = (path, early) => {
             let tries = 0;
@@ -68,14 +68,43 @@
           };
           if (retained.has('/frame-analytics.mjs')) window.aacLoadAnalytics = loader('/frame-analytics.mjs', startPage === 'analytics');
           if (retained.has('/time-format.mjs')) window.aacLoadTimeFormat = loader('/time-format.mjs', startPage === 'home' || startPage === 'accounts');
+          const hologram = [...retained].find(path => path.endsWith('/hologram.mjs'));
+          const detector = [...retained].find(path => path.endsWith('/detector.mjs'));
+          for (const key of ['aacLoadLandscapes', 'aacLoadScenery', 'aacLoadAcoustics']) delete window[key];
+          if (hologram && detector) {
+            const controller = loader(hologram, false);
+            const extra = ['landscapes', 'scenery', 'acoustics'].map(name =>
+              [...retained].find(path => path.endsWith('/' + name + '.mjs')));
+            if (extra.every(Boolean)) {
+              const [landscapes, scenery, acoustics] = extra.map(path => loader(path, false));
+              window.aacLoadLandscapes = landscapes;
+              window.aacLoadScenery = scenery;
+              window.aacLoadAcoustics = acoustics;
+              window.aacLoadHologram = async () => {
+                const viewer = await controller();
+                await viewer.prepare(acoustics, landscapes, scenery);
+                return viewer;
+              };
+            } else window.aacLoadHologram = controller;
+            window.aacLoadDetector = loader(detector, false);
+            window.aacHologramModel = async name => (await window.aacLoadDetector()).aacHologramModel(name);
+          } else {
+            delete window.aacLoadHologram;
+            delete window.aacLoadDetector;
+            delete window.aacHologramModel;
+          }
         }
       };
       const cachedModules = cache => {
         const ready = new Map(), building = new Set();
-        const moduleUrl = async address => {
+        const moduleKey = address => {
           const url = new URL(address, location.origin);
           url.search = '';
           if (url.origin !== location.origin) throw new Error('A retained module must be same-origin.');
+          return url.href;
+        };
+        const moduleUrl = async address => {
+          const url = new URL(moduleKey(address));
           if (ready.has(url.href)) return ready.get(url.href);
           if (building.has(url.href)) throw new Error('A retained module has an unsupported import cycle.');
           building.add(url.href);
@@ -96,7 +125,19 @@
             return blob;
           } finally { building.delete(url.href); }
         };
-        const load = async address => import(await moduleUrl(address));
+        const load = async address => {
+          const blob = await moduleUrl(address);
+          try {
+            return await import(blob);
+          } catch (error) {
+            const key = moduleKey(address);
+            if (ready.get(key) === blob) {
+              ready.delete(key);
+              URL.revokeObjectURL(blob);
+            }
+            throw error;
+          }
+        };
         load.prepare = moduleUrl;
         return load;
       };
@@ -128,26 +169,38 @@
           for (const url of paths) {
             if (url.origin !== location.origin || !/^\/pkg\/[a-f0-9]{12}\/aac_web_bg\.wasm$/.test(url.pathname)) continue;
             const pkg = url.pathname.slice(0, -'/aac_web_bg.wasm'.length);
-            if (pkg === current) continue;
             const js = await cache.match(pkg + '/aac_web.js');
             const wasm = await cache.match(url.href);
             if (!js?.ok || !wasm?.ok || /text\/html/i.test(js.headers.get('content-type') ?? '')) continue;
-            let css;
+            let css, assets = [], required = [];
             for (const key of keys) {
               const page = await cache.match(key);
               if (!/text\/html/i.test(page?.headers.get('content-type') ?? '')) continue;
               const html = await page.text();
               if (!html.includes(pkg + '/aac_web.js')) continue;
+              required = html.includes('aacLoadLandscapes') ? ['hologram', 'detector', 'landscapes', 'scenery', 'acoustics']
+                : html.includes('aacLoadHologram') ? ['hologram', 'detector'] : [];
               const href = /href=["'](\/app\/app\.css\?v=[a-f0-9]{12})["']/.exec(html)?.[1];
-              if (href && await cache.match(href)) { css = href; break; }
+              if (href && await cache.match(href)) {
+                css = href;
+                assets = [...html.matchAll(/['"](\/pkg\/[a-f0-9]{12}\/(?:hologram|detector|landscapes|scenery|acoustics)\.mjs)['"]/g)].map(match => match[1]);
+                break;
+              }
             }
             css ??= paths.find(path => path.origin === location.origin && path.pathname === '/app/app.css' && /^\?v=[a-f0-9]{12}$/.test(path.search))?.href;
-            if (!css) continue;
+            if (!css || (!assets.length && pkg === current) || assets.length !== required.length) continue;
             try {
+              if (assets.length) {
+                for (const name of required) {
+                  const path = assets.find(address => address.endsWith('/' + name + '.mjs'));
+                  const response = path && await cache.match(path);
+                  if (!response?.ok || /text\/html/i.test(response.headers.get('content-type') ?? '')) throw new Error('Incomplete saved hologram.');
+                }
+              }
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules(cache);
               const selfContained = /\bexport function aacNoPageModules\(/.test(await js.text());
-              const retained = new Set();
+              const retained = new Set(assets);
               for (const address of selfContained ? [] : ['/time-format.mjs', '/frame-analytics.mjs']) {
                 await modules.prepare(address);
                 retained.add(address);

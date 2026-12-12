@@ -1026,3 +1026,74 @@ fn a_reading_change_alone_redraws_the_held_answer_on_return() {
     assert_eq!(return_after(&w, &c, zai("pro", 45.0)), 0);
     c.stop();
 }
+
+#[test]
+fn optional_geometry_never_evicts_a_saveable_ordinary_range() {
+    let (w, c) = make();
+    let mut previous = answer("30d", T0, &["codex:a"]);
+    previous["view"]["spatial"] = json!({"version": 1, "exhibits": [], "snapshot": "yesterday"});
+    w.storage.borrow_mut().insert(
+        ANALYTICS_SAVED_KEY.into(),
+        json!({"v": 2, "platform": "mac", "views": {"30d": previous}}).to_string(),
+    );
+    let mut current = answer("7d", T0, &["codex:a"]);
+    current["view"]["spatial"] = json!({
+        "version": 1, "snapshot": "now",
+        "exhibits": [{"label": "x".repeat(SAVED_MAX_CHARS)}]
+    });
+    c.0.st.borrow_mut().answer = Some(current);
+    c.save(true);
+    let record: Value = serde_json::from_str(&w.load_kept()).unwrap();
+    for key in ["7d", "30d"] {
+        assert!(valid_kept(&record["views"][key]));
+        assert!(record["views"][key]["view"].get("spatial").is_none());
+    }
+    assert!(c.0.st.borrow().answer.as_ref().unwrap()["view"]["spatial"].is_object());
+}
+
+#[test]
+fn restoring_optional_exhibits_never_decides_whether_the_page_can_load() {
+    for (spatial, accepted) in [
+        (json!(null), false),
+        (json!("bad"), false),
+        (
+            json!({"version": 9, "snapshot": "b", "exhibits": []}),
+            false,
+        ),
+        (json!({"version": 1, "snapshot": "a", "exhibits": []}), true),
+    ] {
+        let (w, c) = make();
+        let mut kept = answer("7d", T0, &["codex:a"]);
+        kept["view"]["spatial"] = spatial.clone();
+        w.storage.borrow_mut().insert(
+            ANALYTICS_SAVED_KEY.into(),
+            json!({"v": 2, "platform": "mac", "views": {"7d": kept}}).to_string(),
+        );
+        assert!(c.restore());
+        let st = c.0.st.borrow();
+        let view = &st.answer.as_ref().unwrap()["view"];
+        assert_eq!(view["version"], 7);
+        assert_eq!(view.get("spatial"), accepted.then_some(&spatial));
+    }
+}
+
+#[test]
+fn a_save_keeps_the_current_scene_when_trimming_the_older_one_is_enough() {
+    for field in ["spatial", "ordinary"] {
+        let (w, c) = make();
+        let mut previous = answer("30d", T0, &["codex:a"]);
+        previous["view"][field] = json!({"exhibits": ["x".repeat(SAVED_MAX_CHARS)]});
+        w.storage.borrow_mut().insert(
+            ANALYTICS_SAVED_KEY.into(),
+            json!({"v": 2, "platform": "mac", "views": {"30d": previous}}).to_string(),
+        );
+        let mut current = answer("7d", T0, &["codex:a"]);
+        let scene = json!({"version": 1, "snapshot": "f".repeat(64), "exhibits": []});
+        current["view"]["spatial"] = scene.clone();
+        c.0.st.borrow_mut().answer = Some(current);
+        c.save(true);
+        let record: Value = serde_json::from_str(&w.load_kept()).unwrap();
+        assert_eq!(record["views"]["7d"]["view"]["spatial"], scene);
+        assert_eq!(record["views"].get("30d").is_some(), field == "spatial");
+    }
+}

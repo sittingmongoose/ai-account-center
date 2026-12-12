@@ -1,0 +1,105 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
+import { assembly } from '../../../web-dashboard/hologram/stage.js';
+import { firmament } from '../../../web-dashboard/hologram/worlds/firmament.js';
+import { surfaceMap } from '../../../web-dashboard/hologram/worlds/textures.js';
+import { beacon } from '../../../web-dashboard/hologram/beacon.js';
+import { exhibit } from '../../../web-dashboard/tests/browser/optics/samples.js';
+import { programFor, drawStyle } from '../../../ios-app/Renderer/programs.js';
+
+const finishes = ['cinematic', 'sculpted', 'mechanical', 'holographic'];
+const worlds = ['skyline','columns','ribbon','ring','deck','stack','beams','heat'];
+
+export function programDigest(programs) {
+  const hash = createHash('sha256').update(JSON.stringify(programs));
+  for (const file of ['compile.mjs', 'shaders-glsl.mjs', 'shaders-metal.mjs']) {
+    hash.update('\0').update(readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n'));
+  }
+  return hash.digest('hex');
+}
+
+function label(text, width, height, options) {
+  const mat = new THREE.MeshBasicMaterial({map:new THREE.Texture(), transparent:true, depthWrite:false});
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), mat);
+  mesh.userData.text = text;
+  mesh.userData.secondary = options?.secondary;
+  return mesh;
+}
+
+export function* examples(location) {
+  const source = exhibit(location);
+  for (const heatView of location==='heat' ? ['day','dial','map','city'] : [undefined]) {
+    const chart = { ...source, heatView };
+    yield chart;
+    const sparse = source.items.map((item,i)=>{
+      if (i === 0) return {...item, value:0, text:'0'};
+      if (i === 2) return {...item, state:'unavailable', value:null, text:'Unavailable'};
+      if (i === 3) return {...item, state:'over', value:120, text:'120%'};
+      if (i === 4) return {...item, state:'projected'};
+      return item;
+    });
+    yield {...chart, items:sparse};
+  }
+  if(location!=='heat') yield {...source,items:source.items.slice(0,1)};
+}
+
+export function survey(collect) {
+  const reticles = new THREE.Group();
+  beacon(reticles);
+  const maps = new Map();
+  const textures = {
+    acquire(name) {
+      if (!maps.has(name)) maps.set(name, surfaceMap(name));
+      return maps.get(name);
+    },
+  };
+  const sky = firmament(textures);
+  const eye = new THREE.Vector3(0,260,350);
+  const visit = mesh => mesh.material && mesh.material.visible && collect(mesh);
+  reticles.traverse(visit);
+  for (const finish of finishes) {
+    for (const location of worlds) {
+      for (const chart of examples(location)) {
+        const rig = assembly(chart, (chart.items[1] ?? chart.items[0]).id, finish, true, label, textures);
+        try {
+          sky.set(rig, 12, true, true);
+          rig.frame(1);
+          rig.tick();
+          rig.placed();
+          rig.prepareView(eye, 1, 1920);
+          rig.unfold(1, .2, eye, null, 1);
+          sky.group.traverse(visit);
+          rig.expanded.traverse(visit);
+          rig.root.traverse(visit);
+          rig.phase.closeup = 1;
+          rig.prepareView(eye, .72, 600);
+          rig.root.traverse(visit);
+        } finally {
+          rig.dispose();
+        }
+      }
+    }
+  }
+}
+
+export function catalog() {
+  const found = new Map();
+  survey(node => {
+    const program = programFor(node);
+    const previous = found.get(program.key);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(program)) throw Error('Metal program collision ' + program.key);
+    found.set(program.key, program);
+  });
+  return [...found.values()].sort((a,b) => a.key < b.key ? -1 : 1);
+}
+
+export function configurations(layouts) {
+  const styles = new Set();
+  survey(node => {
+    const { key } = programFor(node);
+    if (!layouts[key]) throw Error('Missing Metal program for ' + node.name + ' ' + key);
+    styles.add(JSON.stringify(drawStyle(node, layouts[key])));
+  });
+  return [...styles].sort().map(value=>JSON.parse(value));
+}

@@ -21,6 +21,11 @@ struct Worker {
     selected: RefCell<Option<Promise>>,
 }
 
+struct RetainedCopy {
+    cache: Cache,
+    modules: Vec<(String, Response)>,
+}
+
 type Shared = Rc<Worker>;
 type JsResult<T> = Result<T, JsValue>;
 
@@ -208,13 +213,13 @@ impl Worker {
         found.await.unwrap_or(false)
     }
 
-    async fn retained_copy(&self) -> JsResult<JsValue> {
+    async fn retained_copy(&self) -> JsResult<Option<RetainedCopy>> {
         let names: Array = wait(caches()?.keys()).await?.unchecked_into();
         let names: Vec<String> = names.iter().filter_map(|n| n.as_string()).collect();
-        for name in policy::older_shell_caches(&names, &self.cache) {
+        'copies: for name in policy::prior_shell_caches(&names, &self.cache) {
             let cache = self.open(name).await?;
             let page = wait(cache.match_with_str("/")).await?;
-            if !truthy(&page) || !is_html(&page) {
+            if !truthy(&page) || !precacheable("/", &page) {
                 continue;
             }
             let copy = page.unchecked_ref::<Response>().clone()?;
@@ -222,13 +227,58 @@ impl Worker {
             let Some(pkg) = policy::runtime_path(&html) else {
                 continue;
             };
+            let Some(assets) = policy::hologram_assets(&html) else {
+                continue;
+            };
+            let mut modules = Vec::new();
+            for path in assets {
+                let response = wait(cache.match_with_str(path)).await?;
+                if !truthy(&response) || !precacheable(path, &response) {
+                    continue 'copies;
+                }
+                modules.push((path.to_owned(), response.unchecked_into()));
+            }
             let script = wait(cache.match_with_str(&format!("{pkg}/aac_web.js"))).await?;
             let wasm = wait(cache.match_with_str(&format!("{pkg}/aac_web_bg.wasm"))).await?;
-            if truthy(&script) && truthy(&wasm) {
-                return Ok(cache.into());
+            if truthy(&script)
+                && precacheable("aac_web.js", &script)
+                && truthy(&wasm)
+                && precacheable("aac_web_bg.wasm", &wasm)
+            {
+                return Ok(Some(RetainedCopy { cache, modules }));
             }
         }
-        Ok(JsValue::UNDEFINED)
+        Ok(None)
+    }
+
+    async fn retain_previous_modules(&self, cache: &Cache) -> JsResult<()> {
+        if !self
+            .precache
+            .iter()
+            .any(|path| policy::hologram_asset(path))
+        {
+            return Ok(());
+        }
+        let keys: Array = wait(cache.keys()).await?.unchecked_into();
+        for key in keys.iter() {
+            let request: &Request = key.unchecked_ref();
+            let url = Url::new(&request.url())?;
+            let path = url.pathname();
+            if url.origin() == own_origin()
+                && policy::hologram_asset(&path)
+                && (!url.search().is_empty() || !self.precache.contains(&path))
+            {
+                wait(cache.delete_with_request(request)).await?;
+            }
+        }
+        if let Some(previous) = self.retained_copy().await? {
+            for (path, response) in previous.modules {
+                if !self.precache.contains(&path) {
+                    wait(cache.put_with_str(&path, &response)).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn launch_cache(self: &Shared) -> Promise {
@@ -247,7 +297,10 @@ impl Worker {
                 if worker.copy_complete().await {
                     Ok(worker.open(&worker.cache).await?.into())
                 } else {
-                    worker.retained_copy().await
+                    worker
+                        .retained_copy()
+                        .await
+                        .map(|copy| copy.map_or(JsValue::UNDEFINED, |copy| copy.cache.into()))
                 }
             };
             Ok(chosen.await.unwrap_or(JsValue::UNDEFINED))
@@ -498,6 +551,19 @@ impl Worker {
         if truthy(&cached) {
             return Ok(cached);
         }
+        let url = Url::new(&request.url())?;
+        if policy::hologram_asset(&url.pathname())
+            && url
+                .search()
+                .strip_prefix("?retry=")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            let canonical = on_origin(&url.pathname(), &url)?;
+            let saved = self.match_cached(&Key::Address(&canonical), false).await?;
+            if truthy(&saved) {
+                return Ok(saved);
+            }
+        }
         let response: Response = wait(scope().fetch_with_request(request))
             .await?
             .unchecked_into();
@@ -556,6 +622,9 @@ impl Worker {
             ) {
                 return Err(error(&mismatch.message(&address)));
             }
+            if !policy::hologram_matches_copy(&html, &self.precache) {
+                return Err(error(&policy::incomplete_copy(&address)));
+            }
         }
         wait(cache.put_with_str(&address, &typed)).await
     }
@@ -576,7 +645,9 @@ impl Worker {
                     }))
                 })
                 .collect();
-            wait(Promise::all(&downloads)).await
+            let done = wait(Promise::all(&downloads)).await?;
+            self.retain_previous_modules(&cache).await?;
+            Ok::<JsValue, JsValue>(done)
         };
         match all.await {
             Ok(done) => Ok(done),

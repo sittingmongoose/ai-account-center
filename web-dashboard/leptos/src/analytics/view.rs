@@ -574,6 +574,7 @@ pub struct Cache {
     #[serde(deserialize_with = "nullable")]
     pub hit_text: String,
     pub has_save: bool,
+    pub save_partial: bool,
     #[serde(deserialize_with = "nullable")]
     pub save_text: String,
     pub has_ccost: bool,

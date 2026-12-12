@@ -108,6 +108,56 @@ fn cache_side(token: f64, cost: f64, available: bool, share: String, note: &str)
     })
 }
 
+pub(crate) fn cache_savings(
+    data: &ActivityData,
+    rows: &[crate::analytics_stats::HourRow],
+) -> (Option<f64>, bool) {
+    let mut seen: Vec<&str> = Vec::new();
+    for row in rows {
+        if !seen.contains(&row.p.as_str()) {
+            seen.push(&row.p);
+        }
+    }
+    let mut save = 0.0;
+    let mut priced = false;
+    let mut missing = false;
+    for provider in seen {
+        let cr_tok: f64 = rows
+            .iter()
+            .filter(|r| r.p == provider)
+            .map(|r| r.cache_read)
+            .sum();
+        if cr_tok <= 0.0 {
+            continue;
+        }
+        let list: Vec<&crate::analytics_usage::Model> = data
+            .models
+            .iter()
+            .filter(|m| m.provider == provider && m.rate.is_some() && m.tok.cache_read > 0.0)
+            .collect();
+        let cr_all: f64 = list.iter().map(|m| m.tok.cache_read).sum();
+        missing |= cr_all == 0.0
+            || data
+                .models
+                .iter()
+                .any(|m| m.provider == provider && m.tok.cache_read > 0.0 && m.rate.is_none());
+        if cr_all == 0.0 {
+            continue;
+        }
+        priced = true;
+        let per_tok = list
+            .iter()
+            .map(|m| {
+                let rate = m.rate.as_ref().expect("a listed rate");
+                m.tok.cache_read * (rate.input - rate.cache_read).max(0.0) / 1e6
+            })
+            .sum::<f64>()
+            / cr_all;
+        save += cr_tok * per_tok;
+    }
+    ((priced || !missing).then_some(save), missing && priced)
+}
+
 /// The cache box's JSON (`cacheView`), with the block's subtitle.
 pub fn cache_view(
     data: &ActivityData,
@@ -127,38 +177,8 @@ pub fn cache_view(
     } else {
         None
     };
-    let mut seen: Vec<&str> = Vec::new();
-    for row in &rows {
-        if !seen.contains(&row.p.as_str()) {
-            seen.push(&row.p);
-        }
-    }
-    let mut save = 0.0;
-    for provider in seen {
-        let cr_tok: f64 = rows
-            .iter()
-            .filter(|r| r.p == provider)
-            .map(|r| r.cache_read)
-            .sum();
-        let list: Vec<&crate::analytics_usage::Model> = data
-            .models
-            .iter()
-            .filter(|m| m.provider == provider && m.rate.is_some() && m.tok.cache_read > 0.0)
-            .collect();
-        let cr_all: f64 = list.iter().map(|m| m.tok.cache_read).sum();
-        let per_tok = if cr_all > 0.0 {
-            list.iter()
-                .map(|m| {
-                    let rate = m.rate.as_ref().expect("a listed rate");
-                    m.tok.cache_read * (rate.input - rate.cache_read).max(0.0) / 1e6
-                })
-                .sum::<f64>()
-                / cr_all
-        } else {
-            0.0
-        };
-        save += cr_tok * per_tok;
-    }
+    let (saving, partial) = cache_savings(data, &rows);
+    let save = saving.unwrap_or_default();
     let cache_cost = costs.cache_write + costs.cache_read;
     let tot = totals.cache_read + totals.cache_write;
     let sh = |v: f64| {
@@ -222,8 +242,9 @@ pub fn cache_view(
         "hasHit": available && hit.is_some(),
         "hitText": if available && hit.is_some() { share2(hit.unwrap_or(0.0)) } else { "Unavailable".to_owned() },
         "save": if cost_ok && !none { save } else { 0.0 },
-        "hasSave": cost_ok && !none,
-        "saveText": c(save),
+        "hasSave": cost_ok && !none && saving.is_some(),
+        "savePartial": cost_ok && !none && partial,
+        "saveText": if saving.is_some() { c(save) } else { "Unavailable".into() },
         "ccost": if cost_ok && !none { cache_cost } else { 0.0 },
         "hasCcost": cost_ok && !none,
         "ccostText": c(cache_cost),

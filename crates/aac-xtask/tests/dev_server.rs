@@ -437,23 +437,29 @@ fn installs_the_packaged_service_worker_from_real_fixture_responses() {
 fn rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent() {
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let source = root();
-    for directory in [
-        "config",
-        "crates",
-        "web-dashboard/leptos",
-        "web-dashboard/public",
-        "dist/ui",
-    ] {
-        for name in aac_xtask::ui::list_files(&source.join(directory)).expect("fixture files") {
-            let relative = Path::new(directory).join(name);
-            let destination = workspace.path().join(&relative);
-            std::fs::create_dir_all(destination.parent().expect("fixture parent"))
-                .expect("fixture directory");
-            std::fs::copy(source.join(relative), destination).expect("copy fixture asset");
+    let copy = |relative: &Path| {
+        let destination = workspace.path().join(relative);
+        std::fs::create_dir_all(destination.parent().expect("fixture parent"))
+            .expect("fixture directory");
+        std::fs::copy(source.join(relative), destination).expect("copy fixture input");
+    };
+    for input in include_str!("../src/ui-inputs.txt")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .chain([
+            "web-dashboard/leptos/fixtures",
+            "web-dashboard/public",
+            "dist/ui",
+        ])
+    {
+        let path = source.join(input);
+        if path.is_file() {
+            copy(Path::new(input));
+        } else {
+            for name in aac_xtask::ui::list_files(&path).expect("fixture files") {
+                copy(&Path::new(input).join(name));
+            }
         }
-    }
-    for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
-        std::fs::copy(source.join(name), workspace.path().join(name)).expect("copy fixture input");
     }
 
     let package = workspace.path().join("dist/ui");

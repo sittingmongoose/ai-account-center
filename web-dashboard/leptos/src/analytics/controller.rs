@@ -414,7 +414,17 @@ impl Analytics {
             return false;
         }
         let mut s = self.0.st.borrow_mut();
-        s.answer = Some(candidate.clone());
+        let mut restored = candidate.clone();
+        if let Some(view) = restored["view"].as_object_mut()
+            && view.get("spatial").is_some_and(|block| {
+                block["version"].as_u64() != Some(1)
+                    || !block["snapshot"].is_string()
+                    || !block["exhibits"].is_array()
+            })
+        {
+            view.remove("spatial");
+        }
+        s.answer = Some(restored);
         s.restored = true;
         if s.dashboard.is_none()
             && kept["dashboard"]["schemaVersion"].as_u64() == Some(1)
@@ -471,29 +481,61 @@ impl Analytics {
         {
             views.insert(key.clone(), value.clone());
         }
-        views.insert(preset.clone(), answer.clone());
-        let with = |views: Map<String, Value>| {
-            let mut out = Map::new();
-            out.insert("v".into(), json!(2));
-            out.insert("platform".into(), json!(self.0.platform));
-            out.insert("views".into(), Value::Object(views));
-            if let Some(d) = &dashboard {
-                out.insert("dashboard".into(), d.clone());
-            }
-            Value::Object(out).to_string()
-        };
-        let chars = |s: &str| s.encode_utf16().count();
-        let mut json = with(views);
-        if chars(&json) > SAVED_MAX_CHARS {
-            let mut only = Map::new();
-            only.insert(preset, answer);
-            json = with(only);
+        views.insert(preset.clone(), answer);
+        let mut out = Map::new();
+        out.insert("v".into(), json!(2));
+        out.insert("platform".into(), json!(self.0.platform));
+        out.insert("views".into(), Value::Object(views));
+        if let Some(d) = dashboard {
+            out.insert("dashboard".into(), d);
         }
-        if chars(&json) > SAVED_MAX_CHARS {
+        let mut record = Value::Object(out);
+        let keep = |data: &Value| {
+            let json = data.to_string();
+            if json.encode_utf16().count() <= SAVED_MAX_CHARS
+                && self.host().keep(ANALYTICS_SAVED_KEY, &json)
+            {
+                self.0.st.borrow_mut().last_saved = self.now();
+                return true;
+            }
+            false
+        };
+        if keep(&record) {
             return;
         }
-        if self.host().keep(ANALYTICS_SAVED_KEY, &json) {
-            self.0.st.borrow_mut().last_saved = self.now();
+        let Some(views) = record["views"].as_object_mut() else {
+            return;
+        };
+        let older = views.keys().find(|k| **k != preset).cloned();
+        if let Some(other) = older.as_deref()
+            && views
+                .get_mut(other)
+                .and_then(|entry| entry["view"].as_object_mut())
+                .and_then(|view| view.remove("spatial"))
+                .is_some()
+            && keep(&record)
+        {
+            return;
+        }
+        let current = record["views"][&preset]["view"]
+            .as_object_mut()
+            .and_then(|view| view.remove("spatial"));
+        if current.is_some() && keep(&record) {
+            return;
+        }
+        if let Some(other) = older {
+            record["views"].as_object_mut().unwrap().remove(&other);
+            if let Some(block) = current {
+                record["views"][&preset]["view"]["spatial"] = block;
+                if keep(&record) {
+                    return;
+                }
+                record["views"][&preset]["view"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("spatial");
+            }
+            keep(&record);
         }
     }
 

@@ -114,20 +114,106 @@ pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
     fingerprint_inputs(&root.join("web-dashboard/leptos"), &[])?;
     fingerprint_inputs(root, &leptos_inputs())
 }
+
+pub(crate) const HOLOGRAM_MODULES: [(&str, usize); 5] = [
+    ("hologram", 128 * 1024),
+    ("detector", 2304 * 1024),
+    ("landscapes", 384 * 1024),
+    ("scenery", 4480 * 1024),
+    ("acoustics", 832 * 1024),
+];
+const HOLOGRAM_SCRIPT: &str = "scripts/bundle-hologram.mjs";
+
+pub(crate) fn hologram_path(name: &str, bytes: &[u8]) -> String {
+    format!("pkg/{}/{name}.mjs", &sha(bytes)[..12])
+}
+
+fn bundle_hologram(root: &Path) -> Result<BTreeMap<String, String>> {
+    let output = Command::new("bun")
+        .arg(HOLOGRAM_SCRIPT)
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "Hologram bundling failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn packaged_hologram(root: &Path, manifest: &Value) -> Result<BTreeMap<String, String>> {
+    let mut modules = BTreeMap::new();
+    let files = manifest["files"]
+        .as_array()
+        .ok_or("Missing packaged files")?;
+    for (name, _) in HOLOGRAM_MODULES {
+        let suffix = format!("/{name}.mjs");
+        let path = files
+            .iter()
+            .filter_map(|row| row["path"].as_str())
+            .find(|path| path.ends_with(&suffix))
+            .ok_or("Missing packaged hologram module")?;
+        if !crate::bundle::safe_path(path) {
+            return Err("Invalid packaged hologram path".into());
+        }
+        let source = fs::read_to_string(root.join("dist/ui").join(path))?;
+        if hologram_path(name, source.as_bytes()) != path {
+            return Err("Incorrect packaged hologram module hash".into());
+        }
+        modules.insert(name.into(), source);
+    }
+    Ok(modules)
+}
+
 /// Render app files with runtime and stylesheet addresses.
 pub fn staged_app_files(crate_dir: &Path, id: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+    render_app(crate_dir, id, bundle_hologram)
+}
+
+fn render_app(
+    crate_dir: &Path,
+    id: &str,
+    modules: impl FnOnce(&Path) -> Result<BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let template = fs::read_to_string(crate_dir.join("index.html"))?;
     if !template.contains("{{PKG}}") || !template.contains("{{CSS}}") {
         return Err("The Leptos page template must reference {{PKG}} and {{CSS}}.".into());
     }
     let css = fs::read(crate_dir.join("style/app.css"))?;
-    let html = template
+    let mut html = template
         .replace("{{PKG}}", &format!("/pkg/{id}"))
         .replace("{{CSS}}", &format!("/app/app.css?v={}", &sha(&css)[..12]));
-    let mut map = BTreeMap::from([
-        ("app/index.html".into(), html.into_bytes()),
-        ("app/app.css".into(), css),
-    ]);
+    let mut map = BTreeMap::new();
+    let root = crate_dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("Missing dashboard root")?;
+    if root.join(HOLOGRAM_SCRIPT).exists()
+        || HOLOGRAM_MODULES
+            .iter()
+            .any(|(name, _)| html.contains(&format!("{{{{{}}}}}", name.to_uppercase())))
+    {
+        let mut bundles = modules(root)?;
+        for (name, _) in HOLOGRAM_MODULES {
+            let token = format!("{{{{{}}}}}", name.to_uppercase());
+            if html.matches(&token).count() != 1 {
+                return Err(format!("Expected one {token} loader in the dashboard.").into());
+            }
+            let bytes = bundles
+                .remove(name)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing hologram bundle")?
+                .into_bytes();
+            let path = hologram_path(name, &bytes);
+            html = html.replace(&token, &format!("/{path}"));
+            map.insert(path, bytes);
+        }
+    }
+    html = html.replace("{{PAGE_ID}}", &sha(html.as_bytes())[..12]);
+    map.insert("app/index.html".into(), html.into_bytes());
+    map.insert("app/app.css".into(), css);
     for font in ["MartianMono.ttf", "OFL-MartianMono.txt"] {
         map.insert(
             format!("app/{font}"),
@@ -887,7 +973,9 @@ pub(crate) fn validate_manifest_stamps(
         );
     }
     let id = manifest["buildId"].as_str().ok_or("Missing build id")?;
-    let mut staged = staged_app_files(&root.join("web-dashboard/leptos"), id)?;
+    let mut staged = render_app(&root.join("web-dashboard/leptos"), id, |root| {
+        packaged_hologram(root, manifest)
+    })?;
     staged.insert(SW_RUNTIME.into(), read_worker()?);
     let shell = shell_fingerprint(&root.join("web-dashboard/public"), &staged)?;
     let hash = shell["sha256"].as_str().ok_or("Missing shell hash")?;

@@ -78,6 +78,51 @@ fn modes(_dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn verify_hologram(
+    dir: &Path,
+    page: &str,
+    originals: &[String],
+) -> Result<BTreeMap<String, usize>> {
+    let mut modules = BTreeMap::new();
+    for (name, budget) in ui::HOLOGRAM_MODULES {
+        let suffix = format!("/{name}.mjs");
+        for path in originals.iter().filter(|path| path.ends_with(&suffix)) {
+            let source = fs::read_to_string(dir.join(path))?;
+            require(
+                !source.is_empty()
+                    && !source.contains("WebAssembly")
+                    && !source.contains(".wasm")
+                    && *path == ui::hologram_path(name, source.as_bytes())
+                    && page.matches(&format!("'/{path}'")).count() == 1
+                    && (name != "detector" || source.contains("export function aacHologramModel(")),
+                &format!("Invalid content-addressed hologram module: {path}."),
+            )?;
+            modules.insert(path.clone(), budget);
+        }
+        require(
+            modules
+                .keys()
+                .filter(|path| path.ends_with(&suffix))
+                .count()
+                <= 1,
+            "Duplicate hologram module.",
+        )?;
+    }
+    if !modules.is_empty() || page.contains("aacLoadHologram") || page.contains("aacLoadDetector") {
+        require(
+            modules.len() == ui::HOLOGRAM_MODULES.len()
+                && page.contains("window.aacLoadHologram")
+                && page.contains("window.aacLoadLandscapes")
+                && page.contains("window.aacLoadScenery")
+                && page.contains("window.aacLoadAcoustics")
+                && page.contains("window.aacLoadDetector")
+                && page.contains("window.aacHologramModel"),
+            "Missing packaged hologram loaders or modules.",
+        )?;
+    }
+    Ok(modules)
+}
+
 /// Verify the complete packaged Leptos payload and gzip budgets.
 pub fn verify(dir: &Path) -> Result<Value> {
     let m = read_json(&dir.join("ui-build-manifest.json"))?;
@@ -167,6 +212,9 @@ pub fn verify(dir: &Path) -> Result<Value> {
         page.contains(&format!("/pkg/{id}/aac_web.js"))
             && page.contains(&format!("/pkg/{id}/aac_web_bg.wasm"))
             && !page.contains("{{PKG}}")
+            && !ui::HOLOGRAM_MODULES
+                .iter()
+                .any(|(name, _)| page.contains(&format!("{{{{{}}}}}", name.to_uppercase())))
             && !page.contains("{{CSS}}"),
         "The packaged app/index.html must start the versioned WebAssembly runtime.",
     )?;
@@ -207,6 +255,15 @@ pub fn verify(dir: &Path) -> Result<Value> {
         .filter(|f| !f.ends_with(".br") && !f.ends_with(".gz"))
         .cloned()
         .collect();
+    require(
+        originals
+            .iter()
+            .filter(|path| path.ends_with(".wasm"))
+            .count()
+            == 1,
+        "The dashboard must ship only its WebAssembly runtime.",
+    )?;
+    let lazy = verify_hologram(dir, &page, &originals)?;
     let expected = ui::precache_list(&originals, &fs::read(dir.join("app/app.css"))?);
     let marker = "var PRECACHE = ";
     let stamped = sw
@@ -233,16 +290,25 @@ pub fn verify(dir: &Path) -> Result<Value> {
             &format!("Bundle entry too large: {f} {n} bytes gzipped (max: {max} bytes)."),
         )?;
     }
-    let total = originals
-        .iter()
-        .try_fold(0usize, |sum, f| -> Result<usize> {
-            Ok(sum + gzip(&fs::read(dir.join(f))?)?)
-        })?;
+    let mut total = 0;
+    let mut base = 0;
+    for f in &originals {
+        let bytes = gzip(&fs::read(dir.join(f))?)?;
+        if let Some(max) = lazy.get(f) {
+            require(
+                bytes <= *max,
+                &format!("Bundle entry too large: {f} {bytes} bytes gzipped (max: {max} bytes)."),
+            )?;
+        } else {
+            base += bytes;
+        }
+        total += bytes;
+    }
     require(
-        total <= 4 * 1024 * 1024,
+        base <= 4 * 1024 * 1024,
         &format!(
             "Bundle too large: {:.1}KB gzipped (max: 4096KB).",
-            total as f64 / 1024.0
+            base as f64 / 1024.0
         ),
     )?;
     read_manifest_payload(dir, &m, &files)?;

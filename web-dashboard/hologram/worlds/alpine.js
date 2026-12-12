@@ -1,0 +1,104 @@
+import * as THREE from 'three';
+import { glacier } from './alpine-ice.js';
+import { rockAndIce } from './alpine-optics.js';
+import { illuminate } from './alpine-trace.js';
+
+const { smoothstep } = THREE.MathUtils;
+const floor = .6;
+
+function timeline({ items, max, unit }) {
+  const lanes = new Map();
+  let start = Infinity, end = -Infinity;
+  for (const item of items) {
+    if (!lanes.has(item.series)) lanes.set(item.series, []);
+    lanes.get(item.series).push(item);
+    start = Math.min(start, item.at);
+    end = Math.max(end, item.end ?? item.at);
+    max = Math.max(max, item.value ?? 0);
+  }
+  const x = t => start === end ? 0 : 70 * ((t - start) / (end - start) - .5);
+  const y = v => v === null ? .12 : floor + 31.4 * (v / max);
+  const limit = unit === '%' ? Math.fround(y(100)) : 64;
+  return [...lanes.values()].map((lane, index) => {
+    const width = 22 / lanes.size;
+    const back = -16 + width * index;
+    const z = back + .33 * width;
+    const points = lane.sort((a,b) => a.at - b.at).map(item => ({
+      item, x: item.end == null ? x(item.at) : (x(item.at) + x(item.end)) / 2,
+      y: y(item.value), z,
+    }));
+    const spans = [];
+    for (const [i, point] of points.entries()) {
+      const { item, x: px, y: py } = point;
+      const prev = points[i - 1], next = points[i + 1];
+      const measured = item.value !== null;
+      const left = measured && prev && prev.item.value !== null;
+      const right = measured && next && next.item.value !== null;
+      if (item.end != null) {
+        spans.push({ a: x(item.at), b: x(item.end), low: py, high: py, item });
+      } else if (!left && !right) {
+        const half = Math.min(.38, prev ? (px - prev.x) * .32 : Infinity, next ? (next.x - px) * .32 : Infinity);
+        spans.push({ a: px - half, b: px + half, low: py, high: py, item, isolated: true });
+      } else if (right) {
+        const b = (px + next.x) / 2, mid = (py + next.y) / 2;
+        const forecast = item.state === 'projected' || next.item.state === 'projected';
+        spans.push({ a: px, b, low: py, high: mid, item, forecast },
+          { a: b, b: next.x, low: mid, high: next.y, item: next.item, forecast });
+      }
+    }
+    return { points, spans, limit, z, width, back, index, count: lanes.size };
+  });
+}
+
+function range(kit, lane, budget) {
+  const { index, limit } = lane;
+  const ink = kit.color({ ...lane.points[0].item, state: 'measured' }, index);
+  const { geometry, rest, lines, pick, reveal } = glacier(lane,budget);
+  const focus = { value: 1 };
+  const growth = { value: 1 };
+  const mountain = new THREE.Mesh(geometry, rockAndIce(kit,ink,limit,focus,growth,lane.z));
+  mountain.name = 'Alpine ridge';
+  mountain.renderOrder = -1;
+  kit.terrain.add(mountain);
+  mountain.castShadow = mountain.receiveShadow = true;
+  kit.pick(mountain,pick);
+  const trace = illuminate(kit,lane,lines,ink,focus,growth);
+  const delay = .065*index;
+  const rise = x => smoothstep(replay - .59 * Math.max(0,(x+35)/70), 0, .38);
+  let replay = 1, previous;
+  if (kit.vertexMotion) {
+    const hits = geometry.attributes.position;
+    geometry.setAttribute('position',new THREE.BufferAttribute(rest,3));
+    mountain.getVertexPosition = (index,point) => point.fromBufferAttribute(hits,index);
+    mountain.raycast = (caster,result) => {
+      reveal(rise);
+      THREE.Mesh.prototype.raycast.call(mountain,caster,result);
+    };
+  }
+  kit.animate(t => {
+    replay = (t-delay)/(1-delay);
+    mountain.visible = replay > 0;
+    if (kit.vertexMotion) growth.value = replay;
+    else if (previous!==replay) {
+      reveal(rise);
+      previous=replay;
+    }
+    trace(rise,replay);
+  });
+}
+
+export function alpine(kit) {
+  const lanes = timeline(kit.exhibit);
+  const group = new THREE.Group(), terrain = new THREE.Group(), overlays = new THREE.Group();
+  kit.root.add(group);
+  group.add(terrain,overlays);
+  group.raycast = (caster, hits) => {
+    const traces = caster.intersectObjects(overlays.children);
+    const visible = traces.filter(hit => hit.object.visible);
+    visible.sort((a,b) => b.object.renderOrder - a.object.renderOrder);
+    if (visible.length) hits.push(visible[0]);
+    else caster.intersectObjects(terrain.children,true,hits);
+    return false;
+  };
+  for (const lane of lanes) range({ ...kit, terrain, overlays },lane,Math.floor(42000/lanes.length));
+}

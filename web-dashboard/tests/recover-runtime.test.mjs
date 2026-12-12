@@ -19,12 +19,12 @@ const response = (body, type = 'text/javascript') => ({
   arrayBuffer: async () => new TextEncoder().encode(body).buffer,
 });
 
-function generation(id, { glue = LEGACY_GLUE, modules = [] } = {}) {
+function generation(id, { glue = LEGACY_GLUE, modules = [], hologram = [] } = {}) {
   const pkg = `/pkg/${id}`;
   const files = new Map([
     [`${pkg}/aac_web_bg.wasm`, response(id, 'application/wasm')],
     [`${pkg}/aac_web.js`, response(glue)],
-    ['/app/index.html', response(`<link rel="stylesheet" href="/app/app.css?v=${id}"><script src="${pkg}/aac_web.js">`, 'text/html')],
+    ['/app/index.html', response(`${hologram.length ? 'aacLoadHologram' : ''}${hologram.length > 2 ? ' aacLoadLandscapes' : ''}${JSON.stringify(hologram)}<link rel="stylesheet" href="/app/app.css?v=${id}"><script src="${pkg}/aac_web.js">`, 'text/html')],
     [`/app/app.css?v=${id}`, response('body{}', 'text/css')],
   ]);
   for (const name of modules) files.set(name, response('export const page = 1;\n'));
@@ -105,4 +105,57 @@ test('a runtime from J-02a on ignores page modules its copy still holds', async 
   const result = await recover([selfContained]);
   assert.deepEqual(result.started, ['wasm:cccccccccccc']);
   assert.deepEqual(result.installed, []);
+});
+
+test('a saved hologram uses the modules named by its own page and skips incomplete generations', async () => {
+  const hologram = ['/pkg/010101010101/hologram.mjs', '/pkg/020202020202/detector.mjs'];
+  const saved = { glue: SELF_CONTAINED_GLUE, hologram };
+  const result = await recover([
+    generation('aaaaaaaaaaaa', { ...saved, modules: [hologram[0]] }),
+    generation('bbbbbbbbbbbb', { ...saved, modules: [hologram[1]] }),
+    generation('cccccccccccc', { ...saved, modules: [...hologram, '/pkg/030303030303/detector.mjs'] }),
+  ]);
+  assert.deepEqual(result.started, ['wasm:cccccccccccc']);
+  assert.deepEqual(result.installed, hologram);
+});
+
+test('a saved split presentation never mixes an incomplete score or gallery with another shell', async () => {
+  const hologram=['hologram','detector','landscapes','scenery','acoustics'].map((name,i)=>'/pkg/'+String(i+1).repeat(12)+'/'+name+'.mjs');
+  const saved={glue:SELF_CONTAINED_GLUE,hologram};
+  for(const path of hologram) {
+    const result=await recover([
+      generation('aaaaaaaaaaaa',{...saved,modules:hologram.filter(p=>p!==path)}),
+      generation('bbbbbbbbbbbb',{...saved,modules:hologram}),
+    ]);
+    assert.deepEqual(result.started,['wasm:bbbbbbbbbbbb']);
+    assert.deepEqual(result.installed,hologram);
+  }
+});
+
+test('fresh and saved hologram loaders defer both imports and share the local detector for model requests', async () => {
+  const start = page.indexOf('const installControllers =');
+  const end = page.indexOf('const cachedModules =', start);
+  const fresh = ['/pkg/010101010101/hologram.mjs', '/pkg/020202020202/detector.mjs'];
+  const saved = fresh.map(path => path.replaceAll('0', 'f'));
+  const loader = page.slice(start, end).replace('{{HOLOGRAM}}', fresh[0]).replace('{{DETECTOR}}', fresh[1]);
+  const window = {};
+  const install = new Function('window', 'location', loader + 'return installControllers;')(window, { search: '' });
+  for (const [paths, retained] of [[fresh, undefined], [saved, new Set(saved)]]) {
+    const calls = [];
+    await install(async path => {
+      calls.push(path);
+      return { path, aacHologramModel: name => path + '#' + name };
+    }, retained);
+    assert.deepEqual(calls, []);
+    assert.equal((await window.aacLoadHologram()).path, paths[0]);
+    assert.deepEqual(calls, [paths[0]]);
+    const detector = window.aacLoadDetector();
+    assert.equal(await window.aacHologramModel('landmarks'), paths[1] + '#landmarks');
+    assert.equal((await detector).path, paths[1]);
+    assert.deepEqual(calls, paths);
+  }
+  await install(async () => assert.fail('legacy copy requested a module'), new Set());
+  assert.equal(window.aacLoadHologram, undefined);
+  assert.equal(window.aacLoadDetector, undefined);
+  assert.equal(window.aacHologramModel, undefined);
 });

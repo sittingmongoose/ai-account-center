@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three';
+import { lagoonWater } from '../hologram/worlds/cove-water.js';
+import { gardens, banks } from '../hologram/worlds/cove-tidepools.js';
+import { coveCorals } from '../hologram/worlds/cove-corals.js';
+
+function pool() {
+  const root=new THREE.Group();
+  const maps=[];
+  const light={seconds:{value:2},horizon:{value:.003},circle:{value:new THREE.Vector2(5.5,1.02)}};
+  lagoonWater({root,textures:{acquire(name){maps.push(name);return name;}}},light);
+  return {root,light,maps,bed:root.getObjectByName('Cove shallows'),water:root.getObjectByName('Cove surface')};
+}
+
+function soundings(geometry,folded) {
+  const floor=new THREE.BufferGeometry();
+  floor.setAttribute('position',geometry.attributes[folded?'foldedPlace':'position']);
+  floor.setIndex(geometry.index);
+  const mesh=new THREE.Mesh(floor);
+  const ray=new THREE.Raycaster(new THREE.Vector3(),new THREE.Vector3(0,-1,0));
+  return (x,z)=>{
+    ray.ray.origin.set(x,8,z);
+    const [hit]=ray.intersectObject(mesh);
+    assert.ok(hit,'Missing lagoon floor at '+[x,z]);
+    return hit.point.y;
+  };
+}
+
+test('contact shadows and reef color line up with all colonies in both projections',()=>{
+  const {bed,water}=pool();
+  const shelf=bed.material.uniforms.shoals.value;
+  assert.equal(water.material.uniforms.shoals.value,shelf);
+  const {width,height,data}=shelf.image;
+  assert.equal(data.length,width*height*4);
+  function sample(x,z,channel) {
+    const col=Math.floor((x+70)*width/140),row=Math.floor((z+26)*height/105);
+    const start=(row*width+col)*4+channel;
+    return [...data.subarray(start,start+2)];
+  }
+  for(const [x,z,fx=x,fz=z] of [...gardens,...banks]) {
+    assert.deepEqual(sample(x,z,0),[255,255]);
+    assert.deepEqual(sample(fx,fz,2),[255,255]);
+  }
+  assert.deepEqual(sample(0,0,0),[0,0]);
+  assert.deepEqual(sample(0,0,2),[0,0]);
+  assert.deepEqual(sample(43,44,0),[0,0]);
+  assert.deepEqual(sample(43,44,2),[255,255]);
+});
+
+test('surface and bed share one shelf, clock and projection within the water budget',()=>{
+  const {root,light,maps,bed,water}=pool();
+  assert.equal(root.children.length,2);
+  assert.equal(bed.geometry,water.geometry);
+  assert.ok(bed.geometry.index.count*2/3<=15000);
+  assert.equal(water.material.transparent,true);
+  assert.equal(water.material.depthWrite,false);
+  assert.equal(bed.material.depthWrite,true);
+  assert.deepEqual(maps,['caustic','northsea','basalt','arid']);
+  for(const mesh of root.children) {
+    for(const [key,uniform] of Object.entries(light)) assert.equal(mesh.material.uniforms[key],uniform);
+    assert.equal(mesh.material.uniforms.northsea,water.material.uniforms.northsea);
+    assert.match(mesh.material.vertexShader,/horizon>.3\?foldedPlace:position/);
+    assert.equal(mesh.userData.light,true);
+    const hits=[];
+    mesh.raycast(new THREE.Raycaster(),hits);
+    assert.deepEqual(hits,[]);
+  }
+  for(const attr of Object.values(bed.geometry.attributes)) {
+    assert.ok(attr.array.every(Number.isFinite));
+    assert.equal(attr.count,bed.geometry.attributes.position.count);
+    const p=new THREE.Vector3();
+    for(let i=0;i<attr.count;i++) assert.ok(bed.geometry.boundingSphere.containsPoint(p.fromBufferAttribute(attr,i)));
+  }
+});
+
+for(const folded of [false,true]) {
+  const display=folded?'Folded':'Flat';
+  test(display+' lagoon has a deep center, submerged reef apron and a sloping beach at both corners',()=>{
+    const {bed}=pool();
+    const floor=soundings(bed.geometry,folded);
+    const width=folded?63:22,front=folded?75:40;
+    assert.ok(floor(0,folded?3.15:5.5)<-3.9);
+    assert.ok(floor(0,-30)<-2);
+    assert.ok(floor(0,front*.86)<-1.25);
+    for(const side of [-1,1]) {
+      const x=side*width;
+      let last=floor(x,front*.6);
+      assert.ok(last<-2);
+      let shallows=0;
+      for(let z=front*.6+1;z<=front;z++) {
+        const level=floor(x,z);
+        assert.ok(level>=last-1e-5);
+        if(level>-.94&&level<0) shallows++;
+        last=level;
+      }
+      assert.ok(shallows>=2);
+      assert.ok(last>.12);
+    }
+  });
+
+  test(display+' reef roots reach the bed while their tallest branches clear the sand',()=>{
+    const {root,light,bed}=pool();
+    coveCorals({root},light);
+    const floor=soundings(bed.geometry,folded);
+    const {position,expansion}=root.getObjectByName('Cove coral gardens').geometry.attributes;
+    const roots=[],crowns=[];
+    for(let i=0;i<position.count;i++) {
+      const y=position.getY(i);
+      if(y>=-2.12&&y<=-.5) continue;
+      const x=position.getX(i)+(folded?expansion.getX(i):0);
+      const z=position.getZ(i)+(folded?expansion.getY(i):0);
+      const clearance=y-floor(x,z);
+      if(y<-2.12) roots.push(clearance);
+      else crowns.push(clearance);
+    }
+    assert.ok(roots.length>350&&Math.max(...roots)<0);
+    assert.ok(crowns.length>180&&Math.min(...crowns)>.64);
+  });
+}

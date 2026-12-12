@@ -33,9 +33,7 @@ else
   echo "[i] Staged UI changes detected, validating the index snapshot..."
   staged_dir=$(mktemp -d "${TMPDIR:-/tmp}/aac-ui-index.XXXXXX")
   trap 'rm -rf -- "$staged_dir"' EXIT
-  git checkout-index --all --ignore-skip-worktree-bits --prefix="$staged_dir/"
-  mkdir -p "$staged_dir/dist"
-  cp -pR dist/ui/. "$staged_dir/dist/ui"
+  staged_tree=$(git write-tree)
   cargo_target=${CARGO_TARGET_DIR:-target}
   case "$cargo_target" in
     /*|?:/*|?:\\*) ;;
@@ -44,7 +42,15 @@ else
   git_local_env=$(git rev-parse --local-env-vars)
   (
     unset $git_local_env
+    git clone --quiet --shared --no-checkout . "$staged_dir"
+    git -C "$staged_dir" read-tree "$staged_tree"
+    git -C "$staged_dir" checkout-index --all --ignore-skip-worktree-bits
+    mkdir -p "$staged_dir/dist"
+    cp -pR dist/ui/. "$staged_dir/dist/ui"
     cd "$staged_dir"
+    if [ -f package.json ] && [ -f bun.lock ]; then
+      bun install --offline --frozen-lockfile --ignore-scripts
+    fi
     CARGO_TARGET_DIR="$cargo_target" bun run ui:validate
   )
 fi

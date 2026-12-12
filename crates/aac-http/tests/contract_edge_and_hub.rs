@@ -546,6 +546,46 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
 }
 
 #[tokio::test]
+async fn hologram_packages_serve_independent_module_hashes_as_immutable_javascript() {
+    let ui = tempfile::tempdir().unwrap();
+    let modules = [
+        ("hologram", "export const render = () => 1;"),
+        ("detector", "export const createDetector = () => 2;"),
+    ];
+    let assets = modules.map(|(name, source)| {
+        let hash = sha256_hex(source.as_bytes());
+        let path = format!("pkg/{}/{name}.mjs", &hash[..12]);
+        let file = ui.path().join(&path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, source).unwrap();
+        (path, source)
+    });
+    let srv = EdgeServer::start(
+        json!({"version": 2}),
+        HubCache::default(),
+        Some(ui.path().to_path_buf()),
+    )
+    .await;
+    for (path, source) in assets {
+        let reply = srv
+            .req(Method::GET, &format!("/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(
+            reply.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            reply.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(reply.bytes().await.unwrap().as_ref(), source.as_bytes());
+    }
+}
+
+#[tokio::test]
 async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     let ui_tmp = tempfile::tempdir().unwrap();
     let ui_root = ui_tmp.path().join(".dot-install/ui");
