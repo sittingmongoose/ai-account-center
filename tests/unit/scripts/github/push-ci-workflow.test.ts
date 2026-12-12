@@ -1380,6 +1380,7 @@ describe('ci request workflow policy', () => {
     const targets: [string, string, 'first' | 'last'][] = [
       ['push-ci.yml', 'ci-gate', 'last'],
       ['docs-parity.yml', 'docs-parity', 'last'],
+      ['docs-parity.yml', 'docs-parity-land-gate', 'last'],
       ['ci-request.yml', 'request', 'first'],
     ];
     for (const [file, jobKey, which] of targets) {
@@ -1753,46 +1754,86 @@ describe('required check names', () => {
 });
 
 describe('land gate statuses', () => {
-  const landGates: { file: string; jobKey: string; context: string; description: string; permissions: Record<string, string> }[] = [
+  const recordStepName = 'Record the land gate on this commit';
+  const dispatchOnly = "${{ github.event_name == 'workflow_dispatch' }}";
+  const landGates: {
+    file: string;
+    jobKey: string;
+    context: string;
+    description: string;
+    stepNames: string[];
+    dispatchGate: 'job' | 'step';
+    needs?: string[];
+  }[] = [
     {
       file: 'push-ci.yml',
       jobKey: 'ci-gate',
       context: 'Land gate: Push CI',
       description: 'Every Push CI job succeeded on this commit',
-      permissions: { statuses: 'write' },
+      stepNames: ['Verify every applicable job succeeded', recordStepName],
+      dispatchGate: 'step',
     },
     {
       file: 'docs-parity.yml',
-      jobKey: 'docs-parity',
+      jobKey: 'docs-parity-land-gate',
       context: 'Land gate: docs parity',
       description: 'Documentation parity and freshness passed on this commit',
-      permissions: { contents: 'read', statuses: 'write' },
+      stepNames: [recordStepName],
+      dispatchGate: 'job',
+      needs: ['docs-parity'],
     },
   ];
-  const recordStepName = 'Record the land gate on this commit';
-  const dispatchOnly = "${{ github.event_name == 'workflow_dispatch' }}";
   const parsedWorkflow = (file: string) =>
     Bun.YAML.parse(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')) as Workflow;
+  const dispatchConditionOf = (gate: (typeof landGates)[number]) => {
+    const job = parsedWorkflow(gate.file).jobs[gate.jobKey];
+    return gate.dispatchGate === 'job' ? job.if : job.steps[job.steps.length - 1].if;
+  };
 
   test('each gate job records its status last, only on dispatch, with the workflow token', () => {
     for (const gate of landGates) {
       const parsed = parsedWorkflow(gate.file);
       expect(parsed.permissions, `${gate.file} workflow permissions`).toEqual({ contents: 'read' });
       const job = parsed.jobs[gate.jobKey];
-      expect(job.permissions, `${gate.file}:${gate.jobKey} permissions`).toEqual(gate.permissions);
+      expect(job, `${gate.file}:${gate.jobKey} must exist`).toBeDefined();
+      expect(job.permissions, `${gate.file}:${gate.jobKey} permissions`).toEqual({ statuses: 'write' });
+      expect(job['runs-on'], `${gate.file}:${gate.jobKey} runner`).toBe('ubuntu-latest');
       const steps = job.steps;
+      expect(steps.map((candidate) => candidate.name)).toEqual(gate.stepNames);
       const record = steps[steps.length - 1];
-      expect(record.name).toBe(recordStepName);
-      expect(record.if).toBe(dispatchOnly);
-      expect(record.if).not.toMatch(/\b(?:success|failure|always|cancelled)\(\)/);
       expect(record.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
+      expect(record.run).not.toContain('${{');
       expect(steps.filter((candidate) => (candidate.run ?? '').includes('statuses/'))).toEqual([record]);
-      expect(steps.length).toBeGreaterThan(1);
+      const condition = dispatchConditionOf(gate);
+      expect(condition).toBe(dispatchOnly);
+      expect(condition).not.toMatch(/\b(?:success|failure|always|cancelled)\(\)/);
+      if (gate.dispatchGate === 'job') expect(record.if).toBeUndefined();
       for (const event of ['push', 'pull_request', 'pull_request_target', 'schedule', 'workflow_run', 'workflow_dispatch']) {
-        const runs = truthy(evalActionsTemplate(record.if!, { 'github.event_name': event }));
-        expect(runs, `${gate.file} record step on ${event}`).toBe(event === 'workflow_dispatch');
+        const runs = truthy(evalActionsTemplate(condition!, { 'github.event_name': event }));
+        expect(runs, `${gate.file} record on ${event}`).toBe(event === 'workflow_dispatch');
       }
     }
+  });
+
+  test('no status writer checks out, runs an action, or runs repository code', () => {
+    for (const gate of landGates) {
+      const job = parsedWorkflow(gate.file).jobs[gate.jobKey];
+      for (const [index, candidate] of job.steps.entries()) {
+        expect(candidate.uses, `${gate.file}:${gate.jobKey}:steps[${index}] uses`).toBeUndefined();
+        expect(candidate.with, `${gate.file}:${gate.jobKey}:steps[${index}] with`).toBeUndefined();
+        expect(candidate.run ?? '', `${gate.file}:${gate.jobKey}:steps[${index}] run`).not.toMatch(
+          /\b(?:cargo|bun|bunx|npm|npx|node|pnpm|yarn|python3?|make|git)\b|\.\/|actions\/(?:checkout|download-artifact|cache)/
+        );
+      }
+      expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
+        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests']
+      );
+    }
+    const docs = parsedWorkflow('docs-parity.yml');
+    expect(Object.keys(docs.jobs)).toEqual(['docs-parity', 'docs-parity-land-gate']);
+    expect(docs.jobs['docs-parity'].permissions).toBeUndefined();
+    expect(JSON.stringify(docs.jobs['docs-parity'])).not.toContain('statuses');
+    expect(JSON.stringify(docs.jobs['docs-parity'])).not.toContain('github.token');
   });
 
   test('no other workflow, job or step can write commit statuses', () => {
@@ -1813,9 +1854,9 @@ describe('land gate statuses', () => {
       }
       expect(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')).not.toContain('write-all');
     }
-    expect(writers).toEqual(['docs-parity.yml:docs-parity', 'push-ci.yml:ci-gate']);
+    expect(writers).toEqual(['docs-parity.yml:docs-parity-land-gate', 'push-ci.yml:ci-gate']);
     expect(posters).toEqual([
-      `docs-parity.yml:docs-parity:steps[${parsedWorkflow('docs-parity.yml').jobs['docs-parity'].steps.length - 1}]`,
+      'docs-parity.yml:docs-parity-land-gate:steps[0]',
       `push-ci.yml:ci-gate:steps[${parsedWorkflow('push-ci.yml').jobs['ci-gate'].steps.length - 1}]`,
     ]);
   });
@@ -1895,6 +1936,28 @@ describe('land gate statuses', () => {
       };
       const reached = Boolean(context['success()']) && truthy(evalActionsTemplate(record.if!, context));
       expect(reached, `record step after a ${priorFailed ? 'failed' : 'passing'} gate`).toBe(!priorFailed);
+    }
+  });
+
+  test('the docs publisher runs only after the docs job succeeds', () => {
+    const docs = parsedWorkflow('docs-parity.yml');
+    const publisher = docs.jobs['docs-parity-land-gate'];
+    expect(publisher['continue-on-error']).toBeUndefined();
+    expect(docs.jobs['docs-parity']['continue-on-error']).toBeUndefined();
+    for (const [index, candidate] of docs.jobs['docs-parity'].steps.entries()) {
+      expect(candidate['continue-on-error'], `docs-parity:steps[${index}]`).toBeUndefined();
+    }
+    for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+      const context: ExprContext = {
+        'github.event_name': 'workflow_dispatch',
+        'needs.docs-parity.result': result,
+        'success()': result === 'success',
+        'failure()': result === 'failure',
+        'always()': true,
+        'cancelled()': result === 'cancelled',
+      };
+      const reached = Boolean(context['success()']) && truthy(evalActionsTemplate(publisher.if!, context));
+      expect(reached, `docs publisher after a ${result} docs job`).toBe(result === 'success');
     }
   });
 
