@@ -718,17 +718,29 @@ def _is_link_path(path):
     return False
 
 
-def _check_link_path(path):
+def _within_root(path, root):
+    if root is None:
+        return True
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _check_link_path(path, root=None):
     current = path
     while True:
+        if root is not None and current == root:
+            break
         if _is_link_path(current):
             raise ValueError("%s is a link; edit by hand or paste `aac-usage rules`" % path)
         parent = current.parent
         if parent == current:
             break
+        if root is not None and parent == root:
+            break
         current = parent
-        if current == path.parent and not current.exists() and not current.is_symlink():
-            continue
         if not current.exists() and not current.is_symlink():
             break
 
@@ -748,8 +760,8 @@ def _link_count(path):
         return None
 
 
-def _check_write(path, accounted):
-    _check_link_path(path)
+def _check_write(path, accounted, root=None):
+    _check_link_path(path, root)
     identity = _file_identity(path)
     if identity is None:
         return
@@ -760,22 +772,85 @@ def _check_write(path, accounted):
         )
 
 
-def _accounted_groups(paths):
+def _resolved_identity(path):
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def _accounted_groups(paths, root=None):
     groups = {}
     for candidate in paths:
+        try:
+            _check_link_path(candidate, root)
+        except ValueError:
+            continue
         identity = _file_identity(candidate)
         if identity is not None:
             groups[identity] = groups.get(identity, 0) + 1
     return groups
 
 
-def install_block(path, text, accounted=None):
-    accounted = accounted or {}
-    _check_write(path, accounted)
-    old = ""
-    if path.exists():
+def _read_through(path):
+    try:
         with open(path, "r", encoding="utf-8", newline="") as handle:
-            old = handle.read()
+            return handle.read()
+    except (OSError, UnicodeError):
+        return None
+
+
+def _pre_status(path, root, targets):
+    if not _is_link_path(path) and not _has_linked_ancestor(path, root):
+        return None, ""
+    old = _read_through(path)
+    if old is None:
+        return None, ""
+    if "<!-- agent-core:" in old:
+        return "managed", old
+    identity = _resolved_identity(path)
+    if identity is not None and targets is not None:
+        for other in targets:
+            if _is_link_path(other) or _has_linked_ancestor(other, root):
+                continue
+            if _resolved_identity(other) == identity:
+                try:
+                    _check_write(other, {}, root)
+                except ValueError:
+                    continue
+                return "linked", old
+    return None, old
+
+
+def _has_linked_ancestor(path, root):
+    current = path.parent
+    while True:
+        if root is not None and current == root:
+            return False
+        if _is_link_path(current):
+            return True
+        parent = current.parent
+        if parent == current:
+            return False
+        if root is not None and parent == root:
+            return False
+        current = parent
+        if not current.exists() and not current.is_symlink():
+            return False
+
+
+def install_block(path, text, accounted=None, root=None, targets=None):
+    accounted = accounted or {}
+    status, old = _pre_status(path, root, targets)
+    if status is not None:
+        return status
+    _check_write(path, accounted, root)
+    if not old:
+        old = ""
+        if path.exists():
+            with open(path, "r", encoding="utf-8", newline="") as handle:
+                old = handle.read()
     if "<!-- agent-core:" in old:
         return "managed"
     eol = "\r\n" if "\r\n" in old else "\n"
@@ -836,10 +911,11 @@ def cmd_install_rules(args):
         if not create and not path.is_file():
             continue
         actionable.append((root, path, kind))
-    accounted = _accounted_groups([path for _, path, _ in actionable])
+    target_paths = [path for _, path, _ in actionable]
+    accounted = _accounted_groups(target_paths, home)
     for root, path, kind in actionable:
         try:
-            print("%-9s %s" % (install_block(path, rules_text(kind, explicit), accounted), path))
+            print("%-9s %s" % (install_block(path, rules_text(kind, explicit), accounted, home, target_paths), path))
         except (OSError, ValueError) as error:
             print("error     %s (%s)" % (path, error))
     print("Cursor keeps user rules in its settings: paste `aac-usage rules` into Settings > Rules > User Rules.")
