@@ -1221,3 +1221,247 @@ fn symlinked_account_folder_does_not_hide_an_outside_hard_link() {
         b"Before\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn install_rules_refuses_linked_folder_with_missing_middle() {
+    let home = tempfile::Builder::new()
+        .prefix("aac-ar43-midlink-home-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let elsewhere_omp = home.path().join("elsewhere/omp");
+    std::fs::create_dir_all(&elsewhere_omp).expect("valid offline reader fixture");
+    std::os::unix::fs::symlink(elsewhere_omp.as_path(), home.path().join(".omp"))
+        .expect("valid offline reader fixture");
+    let elsewhere_gemini = home.path().join("elsewhere/gemini");
+    std::fs::create_dir_all(&elsewhere_gemini).expect("valid offline reader fixture");
+    std::os::unix::fs::symlink(elsewhere_gemini.as_path(), home.path().join(".gemini"))
+        .expect("valid offline reader fixture");
+    let snapshot_dir = tempfile::Builder::new()
+        .prefix("aac-ar43-midlink-snap-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let out = std::process::Command::new(exe)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", home.path())
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{text}");
+    for target in [".omp/agent/AGENTS.md", ".gemini/config/GEMINI.md"] {
+        let line = text
+            .lines()
+            .find(|line| line.contains(target))
+            .expect("target line present");
+        assert!(line.starts_with("error"), "{text}");
+        assert!(line.contains("is a link"), "{text}");
+    }
+    assert!(!elsewhere_omp.join("agent").exists(), "{text}");
+    assert!(!elsewhere_gemini.join("config").exists(), "{text}");
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let portable_home = home.path().join("portable-home");
+    let portable_elsewhere_omp = portable_home.join("elsewhere/omp");
+    std::fs::create_dir_all(&portable_elsewhere_omp).expect("valid offline reader fixture");
+    std::os::unix::fs::symlink(portable_elsewhere_omp.as_path(), portable_home.join(".omp"))
+        .expect("valid offline reader fixture");
+    let portable_elsewhere_gemini = portable_home.join("elsewhere/gemini");
+    std::fs::create_dir_all(&portable_elsewhere_gemini).expect("valid offline reader fixture");
+    std::os::unix::fs::symlink(
+        portable_elsewhere_gemini.as_path(),
+        portable_home.join(".gemini"),
+    )
+    .expect("valid offline reader fixture");
+    let portable_output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
+    assert!(portable_output.status.success(), "{portable_out}");
+    for target in [".omp/agent/AGENTS.md", ".gemini/config/GEMINI.md"] {
+        let line = portable_out
+            .lines()
+            .find(|line| line.contains(target))
+            .expect("target line present");
+        assert!(line.starts_with("error"), "{portable_out}");
+        assert!(line.contains("is a link"), "{portable_out}");
+    }
+    assert!(
+        !portable_elsewhere_omp.join("agent").exists(),
+        "{portable_out}"
+    );
+    assert!(
+        !portable_elsewhere_gemini.join("config").exists(),
+        "{portable_out}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_hard_and_symlink_delivery_layout_reports_linked_then_managed() {
+    let home = tempfile::Builder::new()
+        .prefix("aac-ar43-delivery-home-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    std::fs::create_dir_all(home.path().join(".claude-t3/p"))
+        .expect("valid offline reader fixture");
+    std::fs::create_dir_all(home.path().join(".claude-t3/c"))
+        .expect("valid offline reader fixture");
+    let dest = home.path().join(".claude-t3/CLAUDE.md");
+    std::fs::write(&dest, "Before\n").expect("valid offline reader fixture");
+    std::fs::hard_link(&dest, home.path().join(".claude-t3/p/CLAUDE.md"))
+        .expect("valid offline reader fixture");
+    std::os::unix::fs::symlink("../CLAUDE.md", home.path().join(".claude-t3/c/CLAUDE.md"))
+        .expect("valid offline reader fixture");
+    let snapshot_dir = tempfile::Builder::new()
+        .prefix("aac-ar43-delivery-snap-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let out = std::process::Command::new(exe)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", home.path())
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{text}");
+    assert!(!text.contains("error"), "{text}");
+    assert_eq!(
+        status_word_for(&text, &home.path().join(".claude-t3/c/CLAUDE.md")),
+        "linked"
+    );
+    std::fs::write(&dest, "<!-- agent-core: layer-1\n").expect("valid offline reader fixture");
+    let out = std::process::Command::new(exe)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", home.path())
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!text.contains("error"), "{text}");
+    for account in [
+        ".claude-t3/CLAUDE.md",
+        ".claude-t3/p/CLAUDE.md",
+        ".claude-t3/c/CLAUDE.md",
+    ] {
+        assert_eq!(
+            status_word_for(&text, &home.path().join(account)),
+            "managed",
+            "{text}"
+        );
+    }
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let portable_home = home.path().join("portable-home");
+    std::fs::create_dir_all(portable_home.join(".claude-t3/p"))
+        .expect("valid offline reader fixture");
+    std::fs::create_dir_all(portable_home.join(".claude-t3/c"))
+        .expect("valid offline reader fixture");
+    let portable_dest = portable_home.join(".claude-t3/CLAUDE.md");
+    std::fs::write(&portable_dest, "Before\n").expect("valid offline reader fixture");
+    std::fs::hard_link(&portable_dest, portable_home.join(".claude-t3/p/CLAUDE.md"))
+        .expect("valid offline reader fixture");
+    std::os::unix::fs::symlink("../CLAUDE.md", portable_home.join(".claude-t3/c/CLAUDE.md"))
+        .expect("valid offline reader fixture");
+    let portable_output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
+    assert!(portable_output.status.success(), "{portable_out}");
+    assert!(!portable_out.contains("error"), "{portable_out}");
+    assert_eq!(
+        status_word_for(&portable_out, &portable_home.join(".claude-t3/c/CLAUDE.md")),
+        "linked"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
+    let home = tempfile::Builder::new()
+        .prefix("aac-ar43-winlink-home-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    std::fs::create_dir_all(home.path().join(".claude-t3/a"))
+        .expect("valid offline reader fixture");
+    let dest = home.path().join(".claude-t3/CLAUDE.md");
+    std::fs::write(&dest, "Before\n").expect("valid offline reader fixture");
+    let link = home.path().join(".claude-t3/a/CLAUDE.md");
+    std::os::windows::fs::symlink_file(&dest, &link)
+        .expect("file symlink needs no elevation on this host");
+    std::fs::create_dir_all(home.path().join(".codex-t3")).expect("valid offline reader fixture");
+    let codex_dest = home.path().join(".codex-t3/AGENTS.override.md");
+    std::fs::write(&codex_dest, "Before\n").expect("valid offline reader fixture");
+    let junction = home.path().join(".codex-t3/j");
+    let link_out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "New-Item -ItemType Junction -Path '{}' -Target '{}'",
+                junction.display(),
+                home.path().join(".codex-t3").display()
+            ),
+        ])
+        .output()
+        .expect("powershell runs");
+    assert!(
+        link_out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&link_out.stdout),
+        String::from_utf8_lossy(&link_out.stderr)
+    );
+    let snapshot_dir = tempfile::Builder::new()
+        .prefix("aac-ar43-winlink-snap-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let out = std::process::Command::new(exe)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("linked") && line.ends_with("CLAUDE.md")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("linked") && line.ends_with("AGENTS.override.md")),
+        "{text}"
+    );
+    assert!(
+        std::fs::read_to_string(&dest)
+            .expect("valid offline reader fixture")
+            .starts_with("Before\n")
+    );
+}

@@ -728,21 +728,26 @@ def _within_root(path, root):
         return False
 
 
-def _check_link_path(path, root=None):
+def _link_walk(path, root=None):
     current = path
     while True:
         if root is not None and current == root:
-            break
-        if _is_link_path(current):
-            raise ValueError("%s is a link; edit by hand or paste `aac-usage rules`" % path)
+            return
+        yield current
         parent = current.parent
         if parent == current:
-            break
+            return
         if root is not None and parent == root:
-            break
+            return
         current = parent
-        if not current.exists() and not current.is_symlink():
-            break
+        if root is None and not current.exists() and not current.is_symlink():
+            return
+
+
+def _check_link_path(path, root=None):
+    for current in _link_walk(path, root):
+        if _is_link_path(current):
+            raise ValueError("%s is a link; edit by hand or paste `aac-usage rules`" % path)
 
 
 def _file_identity(path):
@@ -801,8 +806,10 @@ def _read_through(path):
         return None
 
 
-def _pre_status(path, root, targets):
+def _pre_status(path, root, targets, accounted):
     if not _is_link_path(path) and not _has_linked_ancestor(path, root):
+        return None, ""
+    if not path.is_file():
         return None, ""
     old = _read_through(path)
     if old is None:
@@ -816,7 +823,7 @@ def _pre_status(path, root, targets):
                 continue
             if _resolved_identity(other) == identity:
                 try:
-                    _check_write(other, {}, root)
+                    _check_write(other, accounted, root)
                 except ValueError:
                     continue
                 return "linked", old
@@ -824,25 +831,12 @@ def _pre_status(path, root, targets):
 
 
 def _has_linked_ancestor(path, root):
-    current = path.parent
-    while True:
-        if root is not None and current == root:
-            return False
-        if _is_link_path(current):
-            return True
-        parent = current.parent
-        if parent == current:
-            return False
-        if root is not None and parent == root:
-            return False
-        current = parent
-        if not current.exists() and not current.is_symlink():
-            return False
+    return any(_is_link_path(current) for current in _link_walk(path.parent, root))
 
 
 def install_block(path, text, accounted=None, root=None, targets=None):
     accounted = accounted or {}
-    status, old = _pre_status(path, root, targets)
+    status, old = _pre_status(path, root, targets, accounted)
     if status is not None:
         return status
     _check_write(path, accounted, root)

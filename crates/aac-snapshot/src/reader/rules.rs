@@ -55,51 +55,58 @@ fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
 fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
     false
 }
-fn check_link_path(path: &Path, root: Option<&Path>) -> Result<(), String> {
+fn link_walk(path: &Path, root: Option<&Path>) -> Vec<PathBuf> {
+    let mut parts = Vec::new();
     let mut current = path.to_path_buf();
     loop {
         if root.is_some_and(|r| current == r) {
             break;
         }
+        parts.push(current.clone());
+        let Some(parent) = current.parent().map(|p| p.to_path_buf()) else {
+            break;
+        };
+        if root.is_some_and(|r| parent == r) {
+            break;
+        }
+        current = parent;
+        if root.is_none() && !current.exists() && std::fs::symlink_metadata(&current).is_err() {
+            break;
+        }
+    }
+    parts
+}
+fn check_link_path(path: &Path, root: Option<&Path>) -> Result<(), String> {
+    for current in link_walk(path, root) {
         if is_link_path(&current) {
             return Err(format!(
                 "{} is a link; edit by hand or paste `aac-usage rules`",
                 path.display()
             ));
         }
-        let Some(parent) = current.parent().map(|p| p.to_path_buf()) else {
-            break;
-        };
-        if root.is_some_and(|r| parent == r) {
-            break;
-        }
-        current = parent;
-        if !current.exists() && std::fs::symlink_metadata(&current).is_err() {
-            break;
-        }
     }
     Ok(())
 }
 fn has_linked_ancestor(path: &Path, root: Option<&Path>) -> bool {
-    let mut current = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    loop {
-        if root.is_some_and(|r| current == r) {
-            return false;
-        }
-        if is_link_path(&current) {
-            return true;
-        }
-        let Some(parent) = current.parent().map(|p| p.to_path_buf()) else {
-            return false;
-        };
-        if root.is_some_and(|r| parent == r) {
-            return false;
-        }
-        current = parent;
-        if !current.exists() && std::fs::symlink_metadata(&current).is_err() {
-            return false;
-        }
+    let parent = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    link_walk(&parent, root)
+        .iter()
+        .any(|current| is_link_path(current))
+}
+#[cfg(windows)]
+fn same_resolved_file(first: &Path, second: &Path) -> bool {
+    let Ok(first_canon) = std::fs::canonicalize(first) else {
+        return false;
+    };
+    let Ok(second_canon) = std::fs::canonicalize(second) else {
+        return false;
+    };
+    if first_canon == second_canon {
+        return true;
     }
+    aac_files::hard_link_identity(&first_canon).is_some()
+        && aac_files::hard_link_identity(&first_canon)
+            == aac_files::hard_link_identity(&second_canon)
 }
 fn resolved_identity(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
@@ -128,23 +135,35 @@ fn pre_status(
     path: &Path,
     root: Option<&Path>,
     targets: Option<&[PathBuf]>,
+    accounted: &std::collections::HashMap<(u64, u64), u32>,
 ) -> Option<(&'static str, String)> {
     if !is_link_path(path) && !has_linked_ancestor(path, root) {
+        return None;
+    }
+    if !path.is_file() {
         return None;
     }
     let old = read_through(path)?;
     if old.contains("<!-- agent-core:") {
         return Some(("managed", old));
     }
-    let identity = resolved_identity(path)?;
     let targets = targets?;
     for other in targets {
         if is_link_path(other) || has_linked_ancestor(other, root) {
             continue;
         }
-        if resolved_identity(other) == Some(identity)
-            && check_write(other, &std::collections::HashMap::new(), root).is_ok()
-        {
+        let same = {
+            #[cfg(windows)]
+            {
+                same_resolved_file(path, other)
+            }
+            #[cfg(not(windows))]
+            {
+                resolved_identity(path).is_some()
+                    && resolved_identity(path) == resolved_identity(other)
+            }
+        };
+        if same && check_write(other, accounted, root).is_ok() {
             return Some(("linked", old));
         }
     }
@@ -214,7 +233,7 @@ fn install_block_accounted(
     targets: Option<&[PathBuf]>,
 ) -> Result<&'static str, String> {
     use std::io::Write;
-    if let Some((status, _)) = pre_status(path, root, targets) {
+    if let Some((status, _)) = pre_status(path, root, targets, accounted) {
         return Ok(status);
     }
     check_write(path, accounted, root)?;
@@ -263,10 +282,12 @@ fn install_block_accounted(
 }
 /// Replace the managed aac-usage block in place, keeping every other byte.
 ///
-/// Refuses linked paths and unaccounted hard links. Callers that already
-/// resolved which targets share a file pass that set through
-/// `install_block_accounted` (used by `install()`); this entry point treats
-/// every hard-linked file as unaccounted.
+/// Refuses linked paths and unaccounted hard links. When `root` is given it
+/// bounds the parent walk: the target and folders below `root` are checked,
+/// `root` itself and above are not. Callers that already resolved which
+/// targets share a file pass that set through `install_block_accounted`
+/// (used by `install()`); this entry point treats every hard-linked file
+/// as unaccounted.
 pub fn install_block(path: &Path, text: &str, root: Option<&Path>) -> Result<&'static str, String> {
     install_block_accounted(path, text, &std::collections::HashMap::new(), root, None)
 }
