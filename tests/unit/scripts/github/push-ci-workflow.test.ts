@@ -1822,7 +1822,7 @@ describe('land gate statuses', () => {
         expect(candidate.uses, `${gate.file}:${gate.jobKey}:steps[${index}] uses`).toBeUndefined();
         expect(candidate.with, `${gate.file}:${gate.jobKey}:steps[${index}] with`).toBeUndefined();
         expect(candidate.run ?? '', `${gate.file}:${gate.jobKey}:steps[${index}] run`).not.toMatch(
-          /\b(?:cargo|bun|bunx|npm|npx|node|pnpm|yarn|python3?|make|git)\b|\.\/|actions\/(?:checkout|download-artifact|cache)/
+          /\b(?:cargo|bun|bunx|npm|npx|node|pnpm|yarn|python\d*|make|git)\b|\.\/|actions\/(?:checkout|download-artifact|cache)/
         );
       }
       expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
