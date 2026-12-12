@@ -706,7 +706,72 @@ def rules_text(kind="other", explicit=None):
     return "\n".join(lines) + "\n"
 
 
-def install_block(path, text):
+def _is_link_path(path):
+    if path.is_symlink():
+        return True
+    if os.name == "nt":
+        try:
+            attributes = path.lstat().st_file_attributes
+        except (OSError, AttributeError):
+            return False
+        return bool(attributes & 0x400)
+    return False
+
+
+def _check_link_path(path):
+    current = path
+    while True:
+        if _is_link_path(current):
+            raise ValueError("%s is a link; edit by hand or paste `aac-usage rules`" % path)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+        if current == path.parent and not current.exists() and not current.is_symlink():
+            continue
+        if not current.exists() and not current.is_symlink():
+            break
+
+
+def _file_identity(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def _link_count(path):
+    try:
+        return path.lstat().st_nlink
+    except OSError:
+        return None
+
+
+def _check_write(path, accounted):
+    _check_link_path(path)
+    identity = _file_identity(path)
+    if identity is None:
+        return
+    count = _link_count(path)
+    if count is not None and count > accounted.get(identity, 1):
+        raise ValueError(
+            "%s has an unaccounted hard link; edit by hand or paste `aac-usage rules`" % path
+        )
+
+
+def _accounted_groups(paths):
+    groups = {}
+    for candidate in paths:
+        identity = _file_identity(candidate)
+        if identity is not None:
+            groups[identity] = groups.get(identity, 0) + 1
+    return groups
+
+
+def install_block(path, text, accounted=None):
+    accounted = accounted or {}
+    _check_write(path, accounted)
     old = ""
     if path.exists():
         with open(path, "r", encoding="utf-8", newline="") as handle:
@@ -715,14 +780,23 @@ def install_block(path, text):
         return "managed"
     eol = "\r\n" if "\r\n" in old else "\n"
     block = ("%s\n%s%s\n" % (BEGIN, text.replace("\r\n", "\n"), END)).replace("\n", eol)
-    if BEGIN in old and END in old.split(BEGIN, 1)[1]:
-        pre, rest = old.split(BEGIN, 1)
-        post = rest.split(END, 1)[1].lstrip("\r\n")
-        new = pre + block + ((eol + post) if post.strip() else "")
-    elif BEGIN in old:
-        raise ValueError("an aac-usage rules block has no end marker; fix it by hand")
+    if BEGIN in old:
+        start = old.index(BEGIN)
+        after_begin = old[start + len(BEGIN):]
+        if END not in after_begin:
+            raise ValueError("an aac-usage rules block has no end marker; fix it by hand")
+        end_at = start + len(BEGIN) + after_begin.index(END) + len(END)
+        suffix_at = end_at
+        if old[suffix_at:suffix_at + 2] == "\r\n":
+            suffix_at += 2
+        elif old[suffix_at:suffix_at + 1] in ("\r", "\n"):
+            suffix_at += 1
+        new = old[:start] + block + old[suffix_at:]
     else:
-        new = (old.rstrip() + eol + eol if old.strip() else "") + block
+        if old and not old.endswith("\n") and not old.endswith("\r"):
+            new = old + eol + block
+        else:
+            new = old + block
     if new == old:
         return "unchanged"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -753,14 +827,19 @@ def rules_targets(home):
 def cmd_install_rules(args):
     home = Path.home()
     explicit = getattr(args, "dir", None)
-    for root, path, kind, create in rules_targets(home):
+    targets = rules_targets(home)
+    actionable = []
+    for root, path, kind, create in targets:
         if not (home / root).is_dir():
             print("skip      %s (no %s here)" % (path, root))
             continue
         if not create and not path.is_file():
             continue
+        actionable.append((root, path, kind))
+    accounted = _accounted_groups([path for _, path, _ in actionable])
+    for root, path, kind in actionable:
         try:
-            print("%-9s %s" % (install_block(path, rules_text(kind, explicit)), path))
+            print("%-9s %s" % (install_block(path, rules_text(kind, explicit), accounted), path))
         except (OSError, ValueError) as error:
             print("error     %s (%s)" % (path, error))
     print("Cursor keeps user rules in its settings: paste `aac-usage rules` into Settings > Rules > User Rules.")

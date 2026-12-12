@@ -698,6 +698,200 @@ fn install_block_leaves_agent_core_files_alone_with_python_parity() {
     let missing_end = format!("Before\n{RULES_BEGIN}\nbroken\n");
     let bytes = install_block_case("missing-end", Some(&missing_end), text, "error");
     assert_eq!(bytes, missing_end.as_bytes());
+    let hard_break = format!("Before  \n{RULES_BEGIN}\nold\n{RULES_END}\nSuffix  \n\nAfter\n");
+    let bytes = install_block_case("hard-break", Some(&hard_break), text, "updated");
+    assert_eq!(
+        bytes,
+        format!("Before  \n{RULES_BEGIN}\n{text}{RULES_END}\nSuffix  \n\nAfter\n").into_bytes()
+    );
+    let crlf_initial = format!("Before\r\n{RULES_BEGIN}\r\nold\r\n{RULES_END}\r\nSuffix\r\n");
+    let bytes = install_block_case("crlf", Some(&crlf_initial), text, "updated");
+    assert_eq!(
+        bytes,
+        format!(
+            "Before\r\n{RULES_BEGIN}\r\n{}{RULES_END}\r\nSuffix\r\n",
+            text.replace('\n', "\r\n")
+        )
+        .into_bytes()
+    );
+    let no_eol = "Before without newline";
+    let bytes = install_block_case("append-no-eol", Some(no_eol), text, "updated");
+    assert_eq!(
+        bytes,
+        format!("Before without newline\n{RULES_BEGIN}\n{text}{RULES_END}\n").into_bytes()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unaccounted_hard_link_is_refused_with_python_parity() {
+    let folder = tempfile::Builder::new()
+        .prefix("aac-ar43-hardlink-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let native = folder.path().join("native.md");
+    let native_alias = folder.path().join("native-alias.md");
+    std::fs::write(&native, "Before\n").expect("valid offline reader fixture");
+    std::fs::hard_link(&native, &native_alias).expect("valid offline reader fixture");
+    let native_error = aac_snapshot::reader::rules::install_block(&native, "new\n")
+        .expect_err("unaccounted alias refused");
+    assert!(
+        native_error.contains("unaccounted hard link"),
+        "{native_error}"
+    );
+    assert_eq!(
+        std::fs::read(&native).expect("valid offline reader fixture"),
+        b"Before\n"
+    );
+    assert_eq!(
+        std::fs::read(&native_alias).expect("valid offline reader fixture"),
+        b"Before\n"
+    );
+    let portable = folder.path().join("portable.md");
+    let portable_alias = folder.path().join("portable-alias.md");
+    std::fs::write(&portable, "Before\n").expect("valid offline reader fixture");
+    std::fs::hard_link(&portable, &portable_alias).expect("valid offline reader fixture");
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3]))\nexcept ValueError as e:\n print('error:'+str(e))\n";
+    let output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(script)
+        .arg(&reader)
+        .arg(&portable)
+        .arg("new\n")
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    assert!(portable_out.starts_with("error:"), "{portable_out}");
+    assert!(
+        portable_out.contains("unaccounted hard link"),
+        "{portable_out}"
+    );
+    assert_eq!(
+        std::fs::read(&portable).expect("valid offline reader fixture"),
+        b"Before\n"
+    );
+    assert_eq!(
+        std::fs::read(&portable_alias).expect("valid offline reader fixture"),
+        b"Before\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_target_is_refused_with_python_parity() {
+    let folder = tempfile::Builder::new()
+        .prefix("aac-ar43-symlink-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let native_victim = folder.path().join("native-victim.md");
+    std::fs::write(&native_victim, "Victim\n").expect("valid offline reader fixture");
+    let native_link = folder.path().join("native-link.md");
+    std::os::unix::fs::symlink(&native_victim, &native_link).expect("valid offline reader fixture");
+    let native_error = aac_snapshot::reader::rules::install_block(&native_link, "new\n")
+        .expect_err("symlink refused");
+    assert!(native_error.contains("is a link"), "{native_error}");
+    assert_eq!(
+        std::fs::read(&native_victim).expect("valid offline reader fixture"),
+        b"Victim\n"
+    );
+    let portable_victim = folder.path().join("portable-victim.md");
+    std::fs::write(&portable_victim, "Victim\n").expect("valid offline reader fixture");
+    let portable_link = folder.path().join("portable-link.md");
+    std::os::unix::fs::symlink(&portable_victim, &portable_link)
+        .expect("valid offline reader fixture");
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3]))\nexcept ValueError as e:\n print('error:'+str(e))\n";
+    let output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(script)
+        .arg(&reader)
+        .arg(&portable_link)
+        .arg("new\n")
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    assert!(portable_out.starts_with("error:"), "{portable_out}");
+    assert!(portable_out.contains("is a link"), "{portable_out}");
+    assert_eq!(
+        std::fs::read(&portable_victim).expect("valid offline reader fixture"),
+        b"Victim\n"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_target_is_refused_with_python_parity() {
+    let folder = tempfile::Builder::new()
+        .prefix("aac-ar43-junction-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let native_victim_dir = folder.path().join("native-victim");
+    std::fs::create_dir(&native_victim_dir).expect("valid offline reader fixture");
+    let native_victim = native_victim_dir.join("CLAUDE.md");
+    std::fs::write(&native_victim, "Victim\n").expect("valid offline reader fixture");
+    let native_link_dir = folder.path().join("native-link");
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/c",
+            "mklink",
+            "/J",
+            native_link_dir.to_str().expect("path"),
+            native_victim_dir.to_str().expect("path"),
+        ])
+        .status()
+        .expect("mklink runs");
+    assert!(status.success());
+    let native_error =
+        aac_snapshot::reader::rules::install_block(&native_link_dir.join("CLAUDE.md"), "new\n")
+            .expect_err("junction refused");
+    assert!(native_error.contains("is a link"), "{native_error}");
+    assert_eq!(
+        std::fs::read(&native_victim).expect("valid offline reader fixture"),
+        b"Victim\n"
+    );
+    let portable_victim_dir = folder.path().join("portable-victim");
+    std::fs::create_dir(&portable_victim_dir).expect("valid offline reader fixture");
+    let portable_victim = portable_victim_dir.join("CLAUDE.md");
+    std::fs::write(&portable_victim, "Victim\n").expect("valid offline reader fixture");
+    let portable_link_dir = folder.path().join("portable-link");
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/c",
+            "mklink",
+            "/J",
+            portable_link_dir.to_str().expect("path"),
+            portable_victim_dir.to_str().expect("path"),
+        ])
+        .status()
+        .expect("mklink runs");
+    assert!(status.success());
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3]))\nexcept ValueError as e:\n print('error:'+str(e))\n";
+    let output = std::process::Command::new("python")
+        .arg("-I")
+        .arg("-c")
+        .arg(script)
+        .arg(&reader)
+        .arg(portable_link_dir.join("CLAUDE.md"))
+        .arg("new\n")
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    assert!(portable_out.starts_with("error:"), "{portable_out}");
+    assert!(portable_out.contains("is a link"), "{portable_out}");
+    assert_eq!(
+        std::fs::read(&portable_victim).expect("valid offline reader fixture"),
+        b"Victim\n"
+    );
 }
 
 #[cfg(unix)]

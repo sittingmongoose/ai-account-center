@@ -40,9 +40,97 @@ pub(super) fn text(folder: Option<&Path>) -> String {
             },
         )
 }
-/// Update in place so existing hard links and line endings survive.
-pub fn install_block(path: &Path, text: &str) -> Result<&'static str, String> {
+fn is_link_path(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type().is_symlink() || is_reparse_point(&meta),
+        Err(_) => false,
+    }
+}
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+}
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+fn check_link_path(path: &Path) -> Result<(), String> {
+    let mut current = path.to_path_buf();
+    loop {
+        if is_link_path(&current) {
+            return Err(format!(
+                "{} is a link; edit by hand or paste `aac-usage rules`",
+                path.display()
+            ));
+        }
+        let Some(parent) = current.parent().map(|p| p.to_path_buf()) else {
+            break;
+        };
+        let at_parent = parent == path.parent().unwrap_or(path);
+        current = parent;
+        if !current.exists() && !std::fs::symlink_metadata(&current).is_ok() && !at_parent {
+            break;
+        }
+    }
+    Ok(())
+}
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        aac_files::hard_link_identity(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = meta;
+        None
+    }
+}
+fn link_count(path: &Path) -> Option<u32> {
+    aac_files::link_count(path)
+}
+fn accounted_groups(paths: &[PathBuf]) -> std::collections::HashMap<(u64, u64), u32> {
+    let mut groups = std::collections::HashMap::new();
+    for candidate in paths {
+        if let Some(identity) = file_identity(candidate) {
+            *groups.entry(identity).or_insert(0) += 1;
+        }
+    }
+    groups
+}
+fn check_write(
+    path: &Path,
+    accounted: &std::collections::HashMap<(u64, u64), u32>,
+) -> Result<(), String> {
+    check_link_path(path)?;
+    let Some(identity) = file_identity(path) else {
+        return Ok(());
+    };
+    let allowed = accounted.get(&identity).copied().unwrap_or(1);
+    if link_count(path).is_some_and(|count| count > allowed) {
+        return Err(format!(
+            "{} has an unaccounted hard link; edit by hand or paste `aac-usage rules`",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+fn install_block_accounted(
+    path: &Path,
+    text: &str,
+    accounted: &std::collections::HashMap<(u64, u64), u32>,
+) -> Result<&'static str, String> {
     use std::io::Write;
+    check_write(path, accounted)?;
     let old = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -53,28 +141,23 @@ pub fn install_block(path: &Path, text: &str) -> Result<&'static str, String> {
     }
     let eol = if old.contains("\r\n") { "\r\n" } else { "\n" };
     let block = format!("{BEGIN}\n{}{END}\n", text.replace("\r\n", "\n")).replace('\n', eol);
-    let new = if let Some((pre, rest)) = old.split_once(BEGIN) {
-        let (_, post) = rest
-            .split_once(END)
-            .ok_or("an aac-usage rules block has no end marker; fix it by hand")?;
-        let post = post.trim_start_matches(['\r', '\n']);
-        format!(
-            "{pre}{block}{}",
-            if post.trim().is_empty() {
-                String::new()
-            } else {
-                format!("{eol}{post}")
-            }
-        )
+    let new = if let Some(start) = old.find(BEGIN) {
+        let rest = &old[start + BEGIN.len()..];
+        let Some(end_offset) = rest.find(END) else {
+            return Err("an aac-usage rules block has no end marker; fix it by hand".into());
+        };
+        let end_at = start + BEGIN.len() + end_offset + END.len();
+        let mut suffix_at = end_at;
+        if old[suffix_at..].starts_with("\r\n") {
+            suffix_at += 2;
+        } else if old[suffix_at..].starts_with(['\r', '\n']) {
+            suffix_at += 1;
+        }
+        format!("{}{block}{}", &old[..start], &old[suffix_at..])
+    } else if !old.is_empty() && !old.ends_with(['\n', '\r']) {
+        format!("{old}{eol}{block}")
     } else {
-        format!(
-            "{}{block}",
-            if old.trim().is_empty() {
-                String::new()
-            } else {
-                format!("{}{eol}{eol}", old.trim_end())
-            }
-        )
+        format!("{old}{block}")
     };
     if old == new {
         return Ok("unchanged");
@@ -90,6 +173,22 @@ pub fn install_block(path: &Path, text: &str) -> Result<&'static str, String> {
         .map_err(|e| e.to_string())?;
     f.write_all(new.as_bytes()).map_err(|e| e.to_string())?;
     Ok("updated")
+}
+/// Update in place so existing hard links and line endings survive.
+pub fn install_block(path: &Path, text: &str) -> Result<&'static str, String> {
+    install_block_accounted(path, text, &std::collections::HashMap::new())
+}
+#[cfg(test)]
+pub(super) fn install_block_with_accounted(
+    path: &Path,
+    text: &str,
+    accounted: &std::collections::HashMap<(u64, u64), u32>,
+) -> Result<&'static str, String> {
+    install_block_accounted(path, text, accounted)
+}
+#[cfg(test)]
+pub(super) fn accounted_for_test(paths: &[PathBuf]) -> std::collections::HashMap<(u64, u64), u32> {
+    accounted_groups(paths)
 }
 pub(super) fn install(folder: Option<&Path>) -> Result<String, String> {
     use std::fmt::Write;
@@ -122,16 +221,31 @@ pub(super) fn install(folder: Option<&Path>) -> Result<String, String> {
             targets.extend(children.into_iter().map(|p| (base, p.join(name), false)));
         }
     }
+    let mut actionable: Vec<(String, PathBuf)> = Vec::new();
     let mut out = String::new();
+    let mut pending: Vec<String> = Vec::new();
     for (root, path, create) in targets {
         if !home.join(root).is_dir() {
-            let _ = writeln!(out, "skip      {} (no {root} here)", path.display());
+            pending.push(format!("skip      {} (no {root} here)", path.display()));
             continue;
         }
         if !create && !path.is_file() {
             continue;
         }
-        match install_block(&path, &text(folder)) {
+        actionable.push((root.to_string(), path));
+    }
+    let accounted = accounted_groups(
+        &actionable
+            .iter()
+            .map(|(_, p)| p.clone())
+            .collect::<Vec<_>>(),
+    );
+    for line in &pending {
+        out.push_str(line);
+        out.push('\n');
+    }
+    for (_root, path) in actionable {
+        match install_block_accounted(&path, &text(folder), &accounted) {
             Ok(status) => {
                 let _ = writeln!(out, "{status:9} {}", path.display());
             }
@@ -156,8 +270,10 @@ mod tests {
         let alias = root.join("alias.md");
         std::fs::write(&path, "Before\r\n").expect("valid offline reader fixture");
         std::fs::hard_link(&path, &alias).expect("valid offline reader fixture");
+        let accounted = accounted_for_test(&[path.clone(), alias.clone()]);
         assert_eq!(
-            install_block(&path, "new\n").expect("valid offline reader fixture"),
+            install_block_with_accounted(&path, "new\n", &accounted)
+                .expect("valid offline reader fixture"),
             "updated"
         );
         let first = std::fs::read(&alias).expect("valid offline reader fixture");
@@ -167,12 +283,129 @@ mod tests {
         );
         assert!(first.windows(2).any(|w| w == b"\r\n"));
         assert_eq!(
-            install_block(&path, "new\n").expect("valid offline reader fixture"),
+            install_block_with_accounted(&path, "new\n", &accounted)
+                .expect("valid offline reader fixture"),
             "unchanged"
         );
         std::fs::write(&path, format!("Before\n{BEGIN}\nbroken\n"))
             .expect("valid offline reader fixture");
-        assert!(install_block(&path, "new\n").is_err());
+        assert!(install_block_with_accounted(&path, "new\n", &accounted).is_err());
+    }
+    #[test]
+    fn exact_block_replace_keeps_every_other_byte() {
+        let root = tempfile::tempdir()
+            .expect("valid offline reader fixture")
+            .keep();
+        let path = root.join("exact.md");
+        let initial = format!("Before  \n{BEGIN}\nold\n{END}\nSuffix  \n\nAfter\n");
+        std::fs::write(&path, &initial).expect("valid offline reader fixture");
+        assert_eq!(
+            install_block(&path, "new\n").expect("valid offline reader fixture"),
+            "updated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
+            format!("Before  \n{BEGIN}\nnew\n{END}\nSuffix  \n\nAfter\n")
+        );
+        let crlf = root.join("crlf.md");
+        let crlf_initial = format!("Before\r\n{BEGIN}\r\nold\r\n{END}\r\nSuffix\r\n");
+        std::fs::write(&crlf, &crlf_initial).expect("valid offline reader fixture");
+        assert_eq!(
+            install_block(&crlf, "new\n").expect("valid offline reader fixture"),
+            "updated"
+        );
+        assert_eq!(
+            std::fs::read(&crlf).expect("valid offline reader fixture"),
+            format!("Before\r\n{BEGIN}\r\nnew\r\n{END}\r\nSuffix\r\n").into_bytes()
+        );
+        let append = root.join("append.md");
+        std::fs::write(&append, "Before without newline").expect("valid offline reader fixture");
+        assert_eq!(
+            install_block(&append, "new\n").expect("valid offline reader fixture"),
+            "updated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&append).expect("valid offline reader fixture"),
+            format!("Before without newline\n{BEGIN}\nnew\n{END}\n")
+        );
+    }
+    #[test]
+    fn unaccounted_hard_link_is_refused_before_any_write() {
+        let root = tempfile::tempdir()
+            .expect("valid offline reader fixture")
+            .keep();
+        let path = root.join("rules.md");
+        let alias = root.join("alias.md");
+        std::fs::write(&path, "Before\n").expect("valid offline reader fixture");
+        std::fs::hard_link(&path, &alias).expect("valid offline reader fixture");
+        let error = install_block(&path, "new\n").expect_err("unaccounted alias refused");
+        assert!(error.contains("unaccounted hard link"), "{error}");
+        assert!(error.contains("edit by hand"), "{error}");
+        assert_eq!(
+            std::fs::read(&path).expect("valid offline reader fixture"),
+            b"Before\n"
+        );
+        assert_eq!(
+            std::fs::read(&alias).expect("valid offline reader fixture"),
+            b"Before\n"
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn symlink_target_is_refused_before_any_write() {
+        let root = tempfile::tempdir()
+            .expect("valid offline reader fixture")
+            .keep();
+        let victim = root.join("victim.md");
+        std::fs::write(&victim, "Victim\n").expect("valid offline reader fixture");
+        let link = root.join("link.md");
+        std::os::unix::fs::symlink(&victim, &link).expect("valid offline reader fixture");
+        let error = install_block(&link, "new\n").expect_err("symlink refused");
+        assert!(error.contains("is a link"), "{error}");
+        assert!(error.contains("edit by hand"), "{error}");
+        assert_eq!(
+            std::fs::read(&victim).expect("valid offline reader fixture"),
+            b"Victim\n"
+        );
+        let real_dir = root.join("real");
+        std::fs::create_dir(&real_dir).expect("valid offline reader fixture");
+        let link_dir = root.join("linkdir");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("valid offline reader fixture");
+        let nested = link_dir.join("CLAUDE.md");
+        let error = install_block(&nested, "new\n").expect_err("parent symlink refused");
+        assert!(error.contains("is a link"), "{error}");
+        assert!(!real_dir.join("CLAUDE.md").exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn junction_target_is_refused_before_any_write() {
+        let root = tempfile::tempdir()
+            .expect("valid offline reader fixture")
+            .keep();
+        let victim_dir = root.join("victim-dir");
+        std::fs::create_dir(&victim_dir).expect("valid offline reader fixture");
+        let victim = victim_dir.join("CLAUDE.md");
+        std::fs::write(&victim, "Victim\n").expect("valid offline reader fixture");
+        let link_dir = root.join("linkdir");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                link_dir.to_str().expect("path"),
+                victim_dir.to_str().expect("path"),
+            ])
+            .status()
+            .expect("mklink runs");
+        assert!(status.success());
+        let nested = link_dir.join("CLAUDE.md");
+        let error = install_block(&nested, "new\n").expect_err("junction refused");
+        assert!(error.contains("is a link"), "{error}");
+        assert!(error.contains("edit by hand"), "{error}");
+        assert_eq!(
+            std::fs::read(&victim).expect("valid offline reader fixture"),
+            b"Victim\n"
+        );
     }
     #[test]
     fn agent_core_files_are_left_alone_and_behavior_without_the_marker_is_unchanged() {
