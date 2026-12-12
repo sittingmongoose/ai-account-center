@@ -89,7 +89,7 @@ aac-usage --json                 usage.json after the same filters
 aac-usage history --provider claude --hours 6
 aac-usage signins [--account me]  when each Claude Code sign-in ends and how its renewal went
 aac-usage machines [--machine mac]  CPU, memory and disk on every computer, read every minute
-aac-usage rules | install-rules  the agent rules block, or write it into this computer's rules files
+aac-usage rules | install-rules  the agent rules block, or write it into this computer's rules files (files managed by an agent core are left as they are)
 ```
 
 Every view starts with a `NEEDS YOU (Claude sign-in): ...` line when the renewal runner is waiting

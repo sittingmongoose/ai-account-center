@@ -1,6 +1,7 @@
 //! Offline snapshot reader. No provider or dashboard requests are made here.
 mod render;
-mod rules;
+/// Agent rules block installation.
+pub mod rules;
 use crate::js;
 use serde_json::Value;
 use std::path::{Path, PathBuf};

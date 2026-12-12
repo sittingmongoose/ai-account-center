@@ -711,6 +711,8 @@ def install_block(path, text):
     if path.exists():
         with open(path, "r", encoding="utf-8", newline="") as handle:
             old = handle.read()
+    if "<!-- agent-core:" in old:
+        return "managed"
     eol = "\r\n" if "\r\n" in old else "\n"
     block = ("%s\n%s%s\n" % (BEGIN, text.replace("\r\n", "\n"), END)).replace("\n", eol)
     if BEGIN in old and END in old.split(BEGIN, 1)[1]:

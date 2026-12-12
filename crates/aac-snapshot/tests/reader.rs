@@ -559,3 +559,200 @@ fn projection_markdown_and_readers_show_allowlisted_reset_ineligible_reason() {
         assert!(!portable.contains("raw_provider_secret"), "{portable}");
     }
 }
+
+const RULES_BEGIN: &str = "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->";
+const RULES_END: &str = "<!-- aac-usage rules: end -->";
+
+fn install_block_case(name: &str, initial: Option<&str>, text: &str, expected: &str) -> Vec<u8> {
+    let folder = tempfile::Builder::new()
+        .prefix("aac-ar43-rules-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let native = folder.path().join("native.md");
+    let portable = folder.path().join("portable.md");
+    if let Some(content) = initial {
+        std::fs::write(&native, content).expect("valid offline reader fixture");
+        std::fs::write(&portable, content).expect("valid offline reader fixture");
+    }
+    let native_result = aac_snapshot::reader::rules::install_block(&native, text);
+    #[cfg(unix)]
+    {
+        let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage");
+        let script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\nprint(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3]))\n";
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(script)
+            .arg(&reader)
+            .arg(&portable)
+            .arg(text)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let portable_out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let portable_bytes = std::fs::read(&portable).unwrap_or_default();
+        match &native_result {
+            Ok(status) => {
+                assert!(output.status.success(), "{name}: {portable_out}");
+                assert_eq!(portable_out, *status, "{name}");
+                assert_eq!(
+                    portable_bytes,
+                    std::fs::read(&native).unwrap_or_default(),
+                    "{name}"
+                );
+            }
+            Err(error) => {
+                assert!(!output.status.success(), "{name}");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(stderr.contains(error), "{name}: {stderr}");
+            }
+        }
+    }
+    match native_result {
+        Ok(status) => {
+            assert_eq!(status, expected, "{name}");
+            std::fs::read(&native).unwrap_or_default()
+        }
+        Err(error) => {
+            assert_eq!(expected, "error", "{name}: {error}");
+            std::fs::read(&native).unwrap_or_default()
+        }
+    }
+}
+
+fn native_rules_text(snapshot_dir: &std::path::Path) -> String {
+    std::fs::create_dir_all(snapshot_dir).expect("valid offline reader fixture");
+    let opts = Options::parse(&[
+        "rules".into(),
+        "--dir".into(),
+        snapshot_dir.display().to_string(),
+    ])
+    .expect("valid offline reader fixture");
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture")
+}
+
+fn portable_rules_text(snapshot_dir: &std::path::Path) -> String {
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&reader)
+        .arg("rules")
+        .arg("--dir")
+        .arg(snapshot_dir)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let out = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(output.status.success(), "{out}");
+    out
+}
+
+fn status_word_for(output: &str, marker_path: &std::path::Path) -> String {
+    let marker = marker_path.display().to_string();
+    output
+        .lines()
+        .find_map(|line| {
+            line.split_whitespace()
+                .next()
+                .filter(|_| line.contains(&marker))
+        })
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn install_block_leaves_agent_core_files_alone_with_python_parity() {
+    let text = "same text\n";
+    let with_old_block =
+        format!("Before\n{RULES_BEGIN}\nold\n{RULES_END}\n<!-- agent-core: 2026-12-12.1 end -->\n");
+    let bytes = install_block_case(
+        "agent-core-with-old-block",
+        Some(&with_old_block),
+        text,
+        "managed",
+    );
+    assert_eq!(bytes, with_old_block.as_bytes());
+    let without_block = "Before\n<!-- agent-core: 2026-12-12.1 end -->\n";
+    let bytes = install_block_case(
+        "agent-core-without-block",
+        Some(without_block),
+        text,
+        "managed",
+    );
+    assert_eq!(bytes, without_block.as_bytes());
+    let bytes = install_block_case("fresh", None, text, "updated");
+    assert_eq!(
+        bytes,
+        format!("{RULES_BEGIN}\n{text}{RULES_END}\n").into_bytes()
+    );
+    let current = format!("{RULES_BEGIN}\n{text}{RULES_END}\n");
+    let bytes = install_block_case("unchanged", Some(&current), text, "unchanged");
+    assert_eq!(bytes, current.as_bytes());
+    let stale = format!("{RULES_BEGIN}\nold\n{RULES_END}\n");
+    let bytes = install_block_case("updated", Some(&stale), text, "updated");
+    assert_eq!(bytes, current.as_bytes());
+    let missing_end = format!("Before\n{RULES_BEGIN}\nbroken\n");
+    let bytes = install_block_case("missing-end", Some(&missing_end), text, "error");
+    assert_eq!(bytes, missing_end.as_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_cli_reports_managed_for_agent_core_file() {
+    let home = tempfile::Builder::new()
+        .prefix("aac-ar43-home-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let home_path = home.path();
+    let snapshot_dir = home_path.join("snapshot");
+    let native_text = native_rules_text(&snapshot_dir);
+    let _portable_text = portable_rules_text(&snapshot_dir);
+    std::fs::create_dir(home_path.join(".claude")).expect("valid offline reader fixture");
+    let native_target = home_path.join(".claude/CLAUDE.md");
+    let initial = format!(
+        "Before\n{RULES_BEGIN}\n{native_text}{RULES_END}\n<!-- agent-core: 2026-12-12.1 end -->\n"
+    );
+    std::fs::write(&native_target, &initial).expect("valid offline reader fixture");
+    let native_output = std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage"))
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(&snapshot_dir)
+        .env("HOME", home_path)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let native_out = String::from_utf8_lossy(&native_output.stdout).to_string();
+    assert!(native_output.status.success(), "{native_out}");
+    assert_eq!(status_word_for(&native_out, &native_target), "managed");
+    assert_eq!(
+        std::fs::read(&native_target).expect("valid offline reader fixture"),
+        initial.as_bytes()
+    );
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let portable_home = home_path.join("portable-home");
+    std::fs::create_dir_all(portable_home.join(".claude")).expect("valid offline reader fixture");
+    let portable_target = portable_home.join(".claude/CLAUDE.md");
+    std::fs::write(&portable_target, &initial).expect("valid offline reader fixture");
+    let portable_output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(&snapshot_dir)
+        .env("HOME", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
+    assert!(portable_output.status.success(), "{portable_out}");
+    assert_eq!(status_word_for(&portable_out, &portable_target), "managed");
+    assert_eq!(
+        std::fs::read(&portable_target).expect("valid offline reader fixture"),
+        initial.as_bytes()
+    );
+}

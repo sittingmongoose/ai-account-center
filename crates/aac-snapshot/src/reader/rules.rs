@@ -48,6 +48,9 @@ pub fn install_block(path: &Path, text: &str) -> Result<&'static str, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.to_string()),
     };
+    if old.contains("<!-- agent-core:") {
+        return Ok("managed");
+    }
     let eol = if old.contains("\r\n") { "\r\n" } else { "\n" };
     let block = format!("{BEGIN}\n{}{END}\n", text.replace("\r\n", "\n")).replace('\n', eol);
     let new = if let Some((pre, rest)) = old.split_once(BEGIN) {
@@ -170,5 +173,65 @@ mod tests {
         std::fs::write(&path, format!("Before\n{BEGIN}\nbroken\n"))
             .expect("valid offline reader fixture");
         assert!(install_block(&path, "new\n").is_err());
+    }
+    #[test]
+    fn agent_core_files_are_left_alone_and_behavior_without_the_marker_is_unchanged() {
+        let root = tempfile::tempdir()
+            .expect("valid offline reader fixture")
+            .keep();
+        let with_old_block = root.join("with-block.md");
+        let with_old_block_content = format!(
+            "Before\r\n{BEGIN}\r\nold\r\n{END}\r\n<!-- agent-core: 2026-12-12.1 end -->\r\n"
+        );
+        std::fs::write(&with_old_block, &with_old_block_content)
+            .expect("valid offline reader fixture");
+        assert_eq!(
+            install_block(&with_old_block, "new\n").expect("valid offline reader fixture"),
+            "managed"
+        );
+        assert_eq!(
+            std::fs::read(&with_old_block).expect("valid offline reader fixture"),
+            with_old_block_content.as_bytes()
+        );
+        let without_block = root.join("without-block.md");
+        let without_block_content = "Before\n<!-- agent-core: 2026-12-12.1 end -->\n";
+        std::fs::write(&without_block, without_block_content)
+            .expect("valid offline reader fixture");
+        assert_eq!(
+            install_block(&without_block, "new\n").expect("valid offline reader fixture"),
+            "managed"
+        );
+        assert_eq!(
+            std::fs::read(&without_block).expect("valid offline reader fixture"),
+            without_block_content.as_bytes()
+        );
+        let path = root.join("fresh.md");
+        assert_eq!(
+            install_block(&path, "new\n").expect("valid offline reader fixture"),
+            "updated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
+            format!("{BEGIN}\nnew\n{END}\n")
+        );
+        assert_eq!(
+            install_block(&path, "new\n").expect("valid offline reader fixture"),
+            "unchanged"
+        );
+        assert_eq!(
+            install_block(&path, "changed\n").expect("valid offline reader fixture"),
+            "updated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
+            format!("{BEGIN}\nchanged\n{END}\n")
+        );
+        std::fs::write(&path, format!("Before\n{BEGIN}\nbroken\n"))
+            .expect("valid offline reader fixture");
+        assert!(install_block(&path, "new\n").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
+            format!("Before\n{BEGIN}\nbroken\n")
+        );
     }
 }
