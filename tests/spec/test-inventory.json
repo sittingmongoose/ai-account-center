@@ -1725,6 +1725,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/usage_snapshot.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/view_reply.rs",
       "kind": "internal",
       "evidence": [],
@@ -4296,6 +4302,12 @@
       "evidence": [
         "HTTP"
       ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/offline-rail.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "web-dashboard/tests/browser/checks/overlay-close.check.mjs",
