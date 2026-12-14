@@ -82,8 +82,23 @@ logins (Codex does that itself).
 To add a new Codex account while step 3 is active, sign in to the account in a
 T3 Codex instance first, then either use **Add account** under Codex in the
 dashboard (which discovers unpinned T3 Codex logins and pins the selected
-identity into `logins-step3.json` and `codex-profiles.yaml`) or run
+identity into `codex-profiles.yaml` and `logins-step3.json`) or run
 `aac-agent --logins-pin-codex <profile-name> [--email <email>] [--data-root <path>] [--dry-run]`.
+
+Step-3 candidate discovery queries the primary T3 Codex host first and refuses
+with `502 inventory_failed` when the primary host fails or returns an incomplete
+inventory (matching usage reads), rather than presenting fallback hosts alone as
+a complete list. Dashboard pinning is allowed over any authenticated dashboard
+session (without requiring the trusted-transport gate used by legacy Codex Add)
+because the browser submits only a profile name and an identity digest, never a
+token or sign-in code, while session, origin, and CSRF admission still run. Both
+the dashboard and CLI refuse profile names that still exist under
+`codex-instances/` or in `disabled-rollback/manifest.json` so a later
+`--logins-restore` cannot revive an earlier account under a reused name. If a
+crash or storage failure ever leaves a pin in `logins-step3.json` without its
+matching row in `codex-profiles.yaml`, re-running **Add account** or
+`--logins-pin-codex` with the same name repairs the registry row under the same
+leases, and **Remove** can clean a pin-only entry directly.
 
 The same switch cuts Claude renewal to that computer's sign-ins, one per
 account. The name must be a computer in the Claude renewal settings, or the

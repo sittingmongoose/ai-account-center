@@ -857,3 +857,128 @@ fn codex_add_in_step3_pins_unpinned_t3_login_and_handles_empty_and_multiple() {
     );
     assert_eq!(server.last_toast().1, "second added");
 }
+
+#[test]
+fn codex_pin_flow_handles_step3_off_inventory_errors_and_submit_refusals() {
+    let id1 = "a".repeat(64);
+    let mut server = Server::new(vec![
+        (
+            "GET /api/accounts/codex-candidates",
+            vec![
+                Answer::Refused {
+                    status: 502,
+                    payload: json!({"code": "inventory_failed"}),
+                },
+                Answer::Ok(json!({ "step3": false, "host": Value::Null, "candidates": [] })),
+                Answer::Ok(json!({
+                    "step3": true,
+                    "host": "ubuntu",
+                    "candidates": [
+                        { "identity": id1, "email": "fresh@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM" }
+                    ]
+                })),
+            ],
+        ),
+        (
+            "POST /api/accounts/add",
+            vec![
+                Answer::Refused {
+                    status: 409,
+                    payload: json!({"code": "duplicate_identity"}),
+                },
+                Answer::Refused {
+                    status: 409,
+                    payload: json!({"code": "codex_candidate_missing"}),
+                },
+                Answer::Refused {
+                    status: 409,
+                    payload: json!({"code": "step3_off"}),
+                },
+            ],
+        ),
+    ]);
+
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("empty"));
+    assert_eq!(
+        ctl.state.flows["codex"]["error"]["title"],
+        json!("Could not check T3 Codex sign-ins")
+    );
+
+    act(&mut ctl, &mut server, "codex-pin-refresh", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("step3_off"));
+    act(&mut ctl, &mut server, "flow-cancel", "codex");
+    assert!(ctl.state.flows.get("codex").is_none());
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+
+    act(
+        &mut ctl,
+        &mut server,
+        "flow-submit",
+        "codex
+fresh
+",
+    );
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+    assert_eq!(
+        ctl.state.flows["codex"]["error"]["title"],
+        json!("Already saved")
+    );
+
+    act(
+        &mut ctl,
+        &mut server,
+        "flow-submit",
+        "codex
+fresh
+",
+    );
+    assert_eq!(
+        ctl.state.flows["codex"]["error"]["title"],
+        json!("T3 Codex sign-in is no longer available")
+    );
+
+    act(
+        &mut ctl,
+        &mut server,
+        "flow-submit",
+        "codex
+fresh
+",
+    );
+    assert_eq!(
+        ctl.state.flows["codex"]["error"]["title"],
+        json!("Central Logins step 3 is off")
+    );
+
+    act(&mut ctl, &mut server, "flow-cancel", "codex");
+    assert!(ctl.state.flows.get("codex").is_none());
+}
+
+#[test]
+fn codex_pin_suggests_hyphenated_name_for_dotted_email_local_part() {
+    let id1 = "e".repeat(64);
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/codex-candidates",
+        vec![Answer::Ok(json!({
+            "step3": true,
+            "host": "ubuntu",
+            "candidates": [
+                { "identity": id1, "email": "First.Last+work@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM" }
+            ]
+        }))],
+    )]);
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+    assert_eq!(ctl.state.flows["codex"]["name"], json!("first-last-work"));
+}

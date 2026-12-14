@@ -1965,6 +1965,46 @@ fn select_codex_candidate(
     }
 }
 
+fn codex_folder_or_quarantine_reason(
+    ccs: &Path,
+    name: &str,
+) -> Result<Option<&'static str>, &'static str> {
+    let folder = ccs.join("codex-instances").join(name);
+    match aac_files::read::entry_exists(&folder) {
+        Ok(true) => {
+            return Ok(Some(
+                "an existing codex-instances folder already uses that profile name",
+            ));
+        }
+        Ok(false) => {}
+        Err(_) => return Err("codex-instances could not be checked safely"),
+    }
+    match rollback::has_quarantined_codex(ccs, name) {
+        Ok(true) => Ok(Some(
+            "a quarantined saved copy in disabled-rollback already uses that profile name",
+        )),
+        Ok(false) => Ok(None),
+        Err(_) => Err("disabled-rollback/manifest.json could not be read safely"),
+    }
+}
+
+fn pin_error_reason(err: rollback::PinError) -> &'static str {
+    match err {
+        rollback::PinError::NameInUse => "that profile name is already pinned",
+        rollback::PinError::DuplicateIdentity => "that Codex account is already pinned",
+        rollback::PinError::Step3Off => "Central Logins step 3 is not enabled",
+        rollback::PinError::CodexNotSwitched => "step 3 Codex pinning is not enabled",
+        rollback::PinError::TooMany => "step 3 already holds the maximum number of pins",
+        rollback::PinError::BadName => "profile name is not valid",
+        rollback::PinError::BadPin => "candidate identity or email is not valid",
+        rollback::PinError::Failure(failure) => match failure.cause {
+            aac_core::Cause::Busy => "logins-step3.json is busy right now",
+            aac_core::Cause::Damaged => "logins-step3.json cannot be read safely",
+            _ => "logins-step3.json could not be updated safely",
+        },
+    }
+}
+
 fn pin_codex_with_inventory(
     places: &Places,
     request: &PinCodexRequest,
@@ -1973,6 +2013,45 @@ fn pin_codex_with_inventory(
     stamp: &str,
     out: &mut impl std::io::Write,
 ) -> i32 {
+    pin_codex_with_inventory_ops(
+        places,
+        request,
+        t3_inventory,
+        where_label,
+        stamp,
+        out,
+        |metadata, ccs, bytes| metadata.writer().codex_metadata(ccs, bytes),
+        rollback::pin_codex_with,
+        rollback::unpin_codex_with,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pin_codex_with_inventory_ops<FReg, FPin, FUnpin>(
+    places: &Places,
+    request: &PinCodexRequest,
+    t3_inventory: &Value,
+    where_label: &str,
+    stamp: &str,
+    out: &mut impl std::io::Write,
+    mut write_registry: FReg,
+    mut write_pin: FPin,
+    mut unpin_fn: FUnpin,
+) -> i32
+where
+    FReg: FnMut(&aac_files::profile_writes::CodexLease, &Path, &[u8]) -> std::io::Result<()>,
+    FPin: FnMut(
+        &Path,
+        &aac_files::OwnedStore,
+        &str,
+        CodexPin,
+    ) -> Result<rollback::Switch, rollback::PinError>,
+    FUnpin: FnMut(
+        &Path,
+        &aac_files::OwnedStore,
+        &str,
+    ) -> Result<Option<rollback::Switch>, aac_core::Failure>,
+{
     let switch = match rollback::read_switch(&places.ccs) {
         Ok(Some(sw)) => sw,
         Ok(None) => {
@@ -1997,15 +2076,16 @@ fn pin_codex_with_inventory(
         );
         return 1;
     };
-    if existing_pins.contains_key(&request.name) {
-        say(
-            out,
-            &format!(
-                "Refused: Codex profile {} is already pinned. Nothing changed.",
-                request.name
-            ),
-        );
-        return 1;
+    match codex_folder_or_quarantine_reason(&places.ccs, &request.name) {
+        Ok(Some(why)) => {
+            say(out, &format!("Refused: {why}. Nothing changed."));
+            return 1;
+        }
+        Err(why) => {
+            say(out, &format!("Refused: {why}. Nothing changed."));
+            return 1;
+        }
+        Ok(None) => {}
     }
     let reg_path = places.ccs.join("codex-profiles.yaml");
     let current_registry = match aac_files::read::entry_exists(&reg_path) {
@@ -2046,15 +2126,23 @@ fn pin_codex_with_inventory(
         return 1;
     }
     let existing_emails = registry_emails(&current_registry);
-    let candidates =
-        match unpinned_codex_candidates(t3_inventory, existing_pins, &existing_emails, where_label)
-        {
-            Ok(found) => found,
-            Err(why) => {
-                say(out, &format!("Refused: {why}. Nothing changed."));
-                return 1;
-            }
-        };
+    let complete_pins: BTreeMap<String, CodexPin> = existing_pins
+        .iter()
+        .filter(|(name, _)| current_registry.has(name))
+        .map(|(name, pin)| (name.clone(), pin.clone()))
+        .collect();
+    let candidates = match unpinned_codex_candidates(
+        t3_inventory,
+        &complete_pins,
+        &existing_emails,
+        where_label,
+    ) {
+        Ok(found) => found,
+        Err(why) => {
+            say(out, &format!("Refused: {why}. Nothing changed."));
+            return 1;
+        }
+    };
     let chosen = match select_codex_candidate(&candidates, request.email.as_deref(), where_label) {
         Ok(chosen) => chosen,
         Err(why) => {
@@ -2062,13 +2150,49 @@ fn pin_codex_with_inventory(
             return 1;
         }
     };
+    let planned_repair = match existing_pins.get(&request.name) {
+        Some(existing)
+            if existing.identity == chosen.identity
+                && existing.email.eq_ignore_ascii_case(&chosen.email) =>
+        {
+            true
+        }
+        Some(_) => {
+            say(
+                out,
+                &format!(
+                    "Refused: Codex profile {} is already pinned to a different account. Nothing changed.",
+                    request.name
+                ),
+            );
+            return 1;
+        }
+        None => {
+            if existing_pins.values().any(|pin| {
+                pin.identity == chosen.identity || pin.email.eq_ignore_ascii_case(&chosen.email)
+            }) {
+                say(
+                    out,
+                    "Refused: that Codex account is already pinned under another profile name. Nothing changed.",
+                );
+                return 1;
+            }
+            false
+        }
+    };
     let id_short = &chosen.identity[..12];
     if request.dry_run {
         say(out, "Dry run: nothing is changed.");
+        let verb = if planned_repair {
+            "would repair"
+        } else {
+            "would pin "
+        };
         say(
             out,
             &format!(
-                "  would pin  codex:{} ({}{}, identity {}...) from T3 login on {}",
+                "  {} codex:{} ({}{}, identity {}...) from T3 login on {}",
+                verb,
                 request.name,
                 chosen.email,
                 chosen
@@ -2106,6 +2230,17 @@ fn pin_codex_with_inventory(
                 return 1;
             }
         };
+    match codex_folder_or_quarantine_reason(&places.ccs, &request.name) {
+        Ok(Some(why)) => {
+            say(out, &format!("Refused: {why}. Nothing changed."));
+            return 1;
+        }
+        Err(why) => {
+            say(out, &format!("Refused: {why}. Nothing changed."));
+            return 1;
+        }
+        Ok(None) => {}
+    }
     let mut locked_registry = match aac_files::read::entry_exists(&reg_path) {
         Ok(false) => aac_files::codex_registry::Registry::empty(),
         Ok(true) => match aac_files::codex_registry::read(&reg_path) {
@@ -2146,24 +2281,73 @@ fn pin_codex_with_inventory(
         );
         return 1;
     }
-    let pin = CodexPin {
-        identity: chosen.identity.clone(),
-        email: chosen.email.clone(),
+    let locked_pins = match rollback::read_switch(&places.ccs) {
+        Ok(Some(sw)) => match sw.codex {
+            Some(pins) => pins,
+            None => {
+                say(
+                    out,
+                    "Refused: step 3 Codex identity pinning is not enabled in logins-step3.json. Nothing changed.",
+                );
+                return 1;
+            }
+        },
+        Ok(None) => {
+            say(
+                out,
+                "Refused: Central Logins step 3 is not enabled on this computer. Nothing changed.",
+            );
+            return 1;
+        }
+        Err(_) => {
+            say(
+                out,
+                "Refused: the step 3 switch cannot be read safely. Nothing changed.",
+            );
+            return 1;
+        }
     };
-    if let Err(err) = rollback::pin_codex_with(&places.ccs, &switch_store, &request.name, pin) {
-        let why = match err {
-            rollback::PinError::NameInUse => "that profile name is already pinned",
-            rollback::PinError::DuplicateIdentity => "that Codex account is already pinned",
-            rollback::PinError::Step3Off => "Central Logins step 3 is not enabled",
-            rollback::PinError::CodexNotSwitched => "step 3 Codex pinning is not enabled",
-            rollback::PinError::TooMany => "step 3 already holds the maximum number of pins",
-            rollback::PinError::BadName => "profile name is not valid",
-            rollback::PinError::BadPin => "candidate identity or email is not valid",
-            rollback::PinError::Failure(_) => "logins-step3.json could not be updated safely",
-        };
-        say(out, &format!("Refused: {why}. Nothing changed."));
+    let repair = match locked_pins.get(&request.name) {
+        Some(existing)
+            if existing.identity == chosen.identity
+                && existing.email.eq_ignore_ascii_case(&chosen.email) =>
+        {
+            true
+        }
+        Some(_) => {
+            say(
+                out,
+                "Refused: logins-step3.json changed while locking. Nothing changed.",
+            );
+            return 1;
+        }
+        None => {
+            if locked_pins.values().any(|pin| {
+                pin.identity == chosen.identity || pin.email.eq_ignore_ascii_case(&chosen.email)
+            }) {
+                say(
+                    out,
+                    "Refused: logins-step3.json changed while locking. Nothing changed.",
+                );
+                return 1;
+            }
+            if locked_pins.len() >= 64 {
+                say(
+                    out,
+                    "Refused: step 3 already holds the maximum number of pins. Nothing changed.",
+                );
+                return 1;
+            }
+            false
+        }
+    };
+    let Some(prior_registry) = aac_files::codex_registry::emit(&locked_registry) else {
+        say(
+            out,
+            "Refused: codex-profiles.yaml could not be prepared safely. Nothing changed.",
+        );
         return 1;
-    }
+    };
     let fields = vec![
         (
             "email".into(),
@@ -2177,22 +2361,98 @@ fn pin_codex_with_inventory(
             ),
         ),
     ];
-    let written = locked_registry
+    let Some(next_registry) = locked_registry
         .create(&request.name, stamp, fields)
         .ok()
         .and_then(|()| aac_files::codex_registry::emit(&locked_registry))
-        .is_some_and(|next| {
-            metadata
-                .writer()
-                .codex_metadata(&places.ccs, next.as_bytes())
-                .is_ok()
-        });
-    if !written {
-        let _ = rollback::unpin_codex_with(&places.ccs, &switch_store, &request.name);
+    else {
         say(
             out,
-            "Refused: codex-profiles.yaml could not be updated safely; logins-step3.json was rolled back.",
+            "Refused: codex-profiles.yaml could not be prepared safely. Nothing changed.",
         );
+        return 1;
+    };
+    if write_registry(&metadata, &places.ccs, next_registry.as_bytes()).is_err() {
+        say(
+            out,
+            "Refused: codex-profiles.yaml could not be updated safely. Nothing changed.",
+        );
+        return 1;
+    }
+    if repair {
+        say(
+            out,
+            &format!(
+                "Repaired codex:{} ({}{}, identity {}...) in codex-profiles.yaml from existing pin on {}.",
+                request.name,
+                chosen.email,
+                chosen
+                    .plan
+                    .as_deref()
+                    .map(|p| format!(", {p}"))
+                    .unwrap_or_default(),
+                id_short,
+                where_label
+            ),
+        );
+        return 0;
+    }
+    let pin = CodexPin {
+        identity: chosen.identity.clone(),
+        email: chosen.email.clone(),
+    };
+    if let Err(err) = write_pin(&places.ccs, &switch_store, &request.name, pin) {
+        let why = pin_error_reason(err);
+        match rollback::read_switch(&places.ccs) {
+            Ok(Some(sw))
+                if sw
+                    .codex
+                    .as_ref()
+                    .is_some_and(|pins| pins.contains_key(&request.name)) =>
+            {
+                if unpin_fn(&places.ccs, &switch_store, &request.name).is_err() {
+                    say(
+                        out,
+                        &format!(
+                            "Refused: {why}; logins-step3.json already contains {} and could not be rolled back, so codex-profiles.yaml was kept in sync.",
+                            request.name
+                        ),
+                    );
+                } else if write_registry(&metadata, &places.ccs, prior_registry.as_bytes()).is_ok()
+                {
+                    say(out, &format!("Refused: {why}. Nothing changed."));
+                } else {
+                    say(
+                        out,
+                        &format!(
+                            "Refused: {why}; codex-profiles.yaml could not be restored and may still list {} (unpinned).",
+                            request.name
+                        ),
+                    );
+                }
+            }
+            Err(_) => {
+                say(
+                    out,
+                    &format!(
+                        "Refused: {why}; logins-step3.json could not be verified for rollback, so codex-profiles.yaml was kept.",
+                    ),
+                );
+            }
+            Ok(_) => {
+                if write_registry(&metadata, &places.ccs, prior_registry.as_bytes()).is_ok() {
+                    say(out, &format!("Refused: {why}. Nothing changed."));
+                } else {
+                    say(
+                        out,
+                        &format!(
+                            "Refused: {why}; codex-profiles.yaml could not be restored and may still list {} (unpinned).",
+                            request.name
+                        ),
+                    );
+                }
+            }
+        }
         return 1;
     }
     say(
@@ -3476,6 +3736,532 @@ agentTransportSsh:
                 .unwrap()["new2"]
                 .email,
             "new2@example.test"
+        );
+    }
+
+    fn setup_step3_pin_fixture(root: &Path, extra_profiles: &[(&str, &str)]) -> (Places, PathBuf) {
+        let places = Places {
+            ccs: root.join(".ccs"),
+            home: root.to_path_buf(),
+        };
+        std::fs::create_dir_all(&places.ccs).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&places.ccs, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut pins = BTreeMap::new();
+        pins.insert(
+            "existing".into(),
+            CodexPin {
+                identity: "a".repeat(64),
+                email: "existing@example.test".into(),
+            },
+        );
+        let sw = rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(pins),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        let sw_path = places.ccs.join("logins-step3.json");
+        std::fs::write(&sw_path, serde_json::to_vec_pretty(&sw).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&sw_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut reg = aac_files::codex_registry::Registry::empty();
+        reg.create(
+            "existing",
+            "2026-11-01T00:00:00Z",
+            vec![(
+                "email".into(),
+                aac_files::codex_registry::Field::Str("existing@example.test".into()),
+            )],
+        )
+        .unwrap();
+        for (name, email) in extra_profiles {
+            reg.create(
+                name,
+                "2026-11-02T00:00:00Z",
+                vec![(
+                    "email".into(),
+                    aac_files::codex_registry::Field::Str((*email).into()),
+                )],
+            )
+            .unwrap();
+        }
+        let reg_path = places.ccs.join("codex-profiles.yaml");
+        std::fs::write(&reg_path, aac_files::codex_registry::emit(&reg).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&reg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        (places, reg_path)
+    }
+
+    fn single_t3_inventory(identity: &str, email: &str) -> Value {
+        json!({
+            "version": 1,
+            "action": "inventory",
+            "incompleteSelectors": [],
+            "candidates": [
+                {
+                    "locator": "3".repeat(64),
+                    "selectors": ["t3"],
+                    "identity": { "kind": "codex-principal-v1", "key": identity },
+                    "revision": "4".repeat(64),
+                    "email": email,
+                    "plan": "pro"
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn pin_codex_cli_rolls_back_registry_when_switch_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (places, reg_path) = setup_step3_pin_fixture(&root, &[]);
+        let inv = single_t3_inventory(&"b".repeat(64), "fresh@example.test");
+        let mut out = Vec::new();
+        let rc = pin_codex_with_inventory_ops(
+            &places,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+            |metadata, ccs, bytes| metadata.writer().codex_metadata(ccs, bytes),
+            |_, _, _, _| {
+                Err(rollback::PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::Busy,
+                    "locked",
+                )))
+            },
+            rollback::unpin_codex_with,
+        );
+        assert_eq!(rc, 1);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("busy right now"), "{text}");
+        assert!(text.contains("Nothing changed."), "{text}");
+        assert!(
+            !aac_files::codex_registry::read(&reg_path)
+                .unwrap()
+                .has("fresh")
+        );
+        assert!(
+            !rollback::read_switch(&places.ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("fresh")
+        );
+    }
+
+    #[test]
+    fn pin_codex_cli_reports_failed_rollback_honestly_without_orphan_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (places, reg_path) = setup_step3_pin_fixture(&root, &[]);
+        let inv = single_t3_inventory(&"b".repeat(64), "fresh@example.test");
+        let mut writes = 0usize;
+        let mut out = Vec::new();
+        let rc = pin_codex_with_inventory_ops(
+            &places,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+            |metadata, ccs, bytes| {
+                writes += 1;
+                if writes == 1 {
+                    metadata.writer().codex_metadata(ccs, bytes)
+                } else {
+                    Err(std::io::Error::other("enospc"))
+                }
+            },
+            |_, _, _, _| {
+                Err(rollback::PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "enospc",
+                )))
+            },
+            rollback::unpin_codex_with,
+        );
+        assert_eq!(rc, 1);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("could not be restored"), "{text}");
+        assert!(text.contains("may still list fresh (unpinned)"), "{text}");
+        assert!(!text.contains("was rolled back"), "{text}");
+        assert!(!text.contains("Nothing changed."), "{text}");
+        assert!(
+            aac_files::codex_registry::read(&reg_path)
+                .unwrap()
+                .has("fresh")
+        );
+        assert!(
+            !rollback::read_switch(&places.ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("fresh")
+        );
+    }
+
+    #[test]
+    fn pin_codex_cli_refuses_quarantined_name_and_existing_instance_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (places, _) = setup_step3_pin_fixture(&root, &[]);
+        let inv = single_t3_inventory(&"b".repeat(64), "fresh@example.test");
+
+        let folder = places.ccs.join("codex-instances/foldername");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut out = Vec::new();
+        let rc = pin_codex_with_inventory(
+            &places,
+            &PinCodexRequest {
+                name: "foldername".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8_lossy(&out).contains("codex-instances"));
+
+        let manifest = rollback::Manifest {
+            version: 1,
+            at: "2026-11-29T22:41:20Z".into(),
+            restore: "aac-agent --logins-restore".into(),
+            moved: vec![rollback::Moved {
+                id: "0001".into(),
+                kind: rollback::Kind::CodexSaved,
+                profile: "quarantined".into(),
+                from: places
+                    .ccs
+                    .join("codex-instances/quarantined/auth.json")
+                    .to_string_lossy()
+                    .into_owned(),
+                size: 10,
+                digest: "f".repeat(16),
+            }],
+        };
+        let mpath = places.ccs.join("disabled-rollback/manifest.json");
+        std::fs::create_dir_all(mpath.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                mpath.parent().unwrap(),
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+        std::fs::write(&mpath, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mpath, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        out.clear();
+        let rc = pin_codex_with_inventory(
+            &places,
+            &PinCodexRequest {
+                name: "quarantined".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8_lossy(&out).contains("quarantined"));
+    }
+
+    #[test]
+    fn pin_codex_cli_refuses_incomplete_inventory_cap_and_duplicate_registry_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (places, _) = setup_step3_pin_fixture(&root, &[("saved2", "dup@example.test")]);
+
+        let incomplete = json!({
+            "version": 1,
+            "action": "inventory",
+            "incompleteSelectors": ["t3"],
+            "candidates": []
+        });
+        let mut out = Vec::new();
+        let rc = pin_codex_with_inventory(
+            &places,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &incomplete,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8_lossy(&out).contains("could not be listed completely"));
+
+        let dup_email_inv = single_t3_inventory(&"b".repeat(64), "DUP@example.test");
+        out.clear();
+        let rc = pin_codex_with_inventory(
+            &places,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &dup_email_inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8_lossy(&out).contains("no unpinned T3 Codex login"));
+
+        let dir_cap = tempfile::tempdir().unwrap();
+        let root_cap = dir_cap.path().canonicalize().unwrap();
+        let extra: Vec<(String, String)> = (1..16)
+            .map(|i| (format!("p{i}"), format!("p{i}@example.test")))
+            .collect();
+        let extra_refs: Vec<(&str, &str)> = extra
+            .iter()
+            .map(|(n, e)| (n.as_str(), e.as_str()))
+            .collect();
+        let (places_cap, _) = setup_step3_pin_fixture(&root_cap, &extra_refs);
+        let fresh_inv = single_t3_inventory(&"c".repeat(64), "seventeenth@example.test");
+        out.clear();
+        let rc = pin_codex_with_inventory(
+            &places_cap,
+            &PinCodexRequest {
+                name: "p16".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &fresh_inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8_lossy(&out).contains("maximum of 16 profiles"));
+    }
+
+    #[test]
+    fn pin_codex_cli_repairs_orphan_pin_and_refuses_mismatched_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (places, reg_path) = setup_step3_pin_fixture(&root, &[]);
+        let orphan_id = "b".repeat(64);
+        rollback::pin_codex_as_agent(
+            &places.ccs,
+            "extra",
+            CodexPin {
+                identity: orphan_id.clone(),
+                email: "extra@example.test".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            !aac_files::codex_registry::read(&reg_path)
+                .unwrap()
+                .has("extra")
+        );
+
+        let inv = single_t3_inventory(&orphan_id, "extra@example.test");
+        let mut out = Vec::new();
+        let rc = pin_codex_with_inventory(
+            &places,
+            &PinCodexRequest {
+                name: "othername".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8_lossy(&out).contains("another profile name"));
+
+        out.clear();
+        let rc = pin_codex_with_inventory(
+            &places,
+            &PinCodexRequest {
+                name: "extra".into(),
+                email: None,
+                data_root: None,
+                dry_run: true,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 0);
+        assert!(String::from_utf8_lossy(&out).contains("would repair codex:extra"));
+        assert!(
+            !aac_files::codex_registry::read(&reg_path)
+                .unwrap()
+                .has("extra")
+        );
+
+        out.clear();
+        let rc = pin_codex_with_inventory(
+            &places,
+            &PinCodexRequest {
+                name: "extra".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+        );
+        assert_eq!(rc, 0);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("Repaired codex:extra"), "{text}");
+        assert!(
+            aac_files::codex_registry::read(&reg_path)
+                .unwrap()
+                .has("extra")
+        );
+        assert_eq!(
+            rollback::read_switch(&places.ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()["extra"]
+                .identity,
+            orphan_id
+        );
+    }
+
+    #[test]
+    fn pin_codex_cli_handles_post_rename_sync_error_and_unpin_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (places, reg_path) = setup_step3_pin_fixture(&root, &[]);
+        let inv = single_t3_inventory(&"b".repeat(64), "fresh@example.test");
+
+        let mut out = Vec::new();
+        let rc = pin_codex_with_inventory_ops(
+            &places,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+            |metadata, ccs, bytes| metadata.writer().codex_metadata(ccs, bytes),
+            |ccs, store, name, pin| {
+                rollback::pin_codex_with(ccs, store, name, pin).unwrap();
+                Err(rollback::PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "folder sync failed",
+                )))
+            },
+            rollback::unpin_codex_with,
+        );
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8_lossy(&out).contains("Nothing changed."));
+        assert!(
+            !aac_files::codex_registry::read(&reg_path)
+                .unwrap()
+                .has("fresh")
+        );
+        assert!(
+            !rollback::read_switch(&places.ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("fresh")
+        );
+
+        out.clear();
+        let rc = pin_codex_with_inventory_ops(
+            &places,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+            |metadata, ccs, bytes| metadata.writer().codex_metadata(ccs, bytes),
+            |ccs, store, name, pin| {
+                rollback::pin_codex_with(ccs, store, name, pin).unwrap();
+                Err(rollback::PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "folder sync failed",
+                )))
+            },
+            |_, _, _| {
+                Err(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "enospc",
+                ))
+            },
+        );
+        assert_eq!(rc, 1);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("kept in sync"), "{text}");
+        assert!(!text.contains("Nothing changed."), "{text}");
+        assert!(
+            aac_files::codex_registry::read(&reg_path)
+                .unwrap()
+                .has("fresh")
+        );
+        assert!(
+            rollback::read_switch(&places.ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("fresh")
         );
     }
 }

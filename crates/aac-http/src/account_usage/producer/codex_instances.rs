@@ -426,4 +426,36 @@ mod tests {
         assert_eq!(cand.host, "ubuntu");
         assert_eq!(cand.host_label, "Ubuntu VM");
     }
+
+    #[test]
+    fn collect_unpinned_returns_false_on_incomplete_t3_or_discover_inventory() {
+        let pins = BTreeMap::new();
+        for missing in ["t3", "discover"] {
+            let found = Some(json!({
+                "version": 1,
+                "action": "inventory",
+                "incompleteSelectors": [missing],
+                "candidates": [login(&["t3"], 'c', '1', "fresh@example.test")]
+            }));
+            let mut seen = BTreeMap::new();
+            assert!(!collect_unpinned_from_inventory(
+                &found,
+                &pins,
+                &[],
+                "ubuntu",
+                "Ubuntu VM",
+                &mut seen,
+            ));
+            assert!(seen.is_empty());
+        }
+        let mut seen = BTreeMap::new();
+        assert!(!collect_unpinned_from_inventory(
+            &None,
+            &pins,
+            &[],
+            "ubuntu",
+            "Ubuntu VM",
+            &mut seen,
+        ));
+    }
 }

@@ -69,7 +69,7 @@ pub struct Producer {
 }
 
 #[cfg(test)]
-type AskFixture =
+pub(crate) type AskFixture =
     Arc<dyn Fn(&str, Option<&str>, &str, &Value) -> Result<Value, &'static str> + Send + Sync>;
 
 type RenewalSnapshot = (
@@ -819,6 +819,16 @@ pub(crate) struct UnpinnedCodexInventory {
 }
 
 impl Producer {
+    #[cfg(test)]
+    pub(crate) fn set_test_codex_inventory_fixture(
+        &mut self,
+        computer: Option<&'static str>,
+        ask: AskFixture,
+    ) {
+        self.dashboard_computer_fixture = Some(computer);
+        self.ask_fixture = Some(ask);
+    }
+
     pub(crate) async fn unpinned_codex_candidates(
         &self,
     ) -> Result<UnpinnedCodexInventory, &'static str> {
@@ -833,26 +843,32 @@ impl Producer {
                 return Err("step3_off");
             };
             let reg_path = root.join("codex-profiles.yaml");
-            let emails: Vec<String> = match aac_files::read::entry_exists(&reg_path) {
-                Ok(false) => Vec::new(),
-                Ok(true) => aac_files::codex_registry::read(&reg_path)
-                    .ok_or("registry_unavailable")?
-                    .profiles
-                    .iter()
-                    .filter_map(|(_, meta)| {
-                        meta.iter()
-                            .find(|(k, _)| k == "email")
-                            .and_then(|(_, v)| match v {
-                                aac_files::codex_registry::Field::Str(s) if !s.is_empty() => {
-                                    Some(s.clone())
-                                }
-                                _ => None,
-                            })
-                    })
-                    .collect(),
+            let registry = match aac_files::read::entry_exists(&reg_path) {
+                Ok(false) => aac_files::codex_registry::Registry::empty(),
+                Ok(true) => {
+                    aac_files::codex_registry::read(&reg_path).ok_or("registry_unavailable")?
+                }
                 Err(_) => return Err("registry_unavailable"),
             };
-            Ok((pins, emails))
+            let emails: Vec<String> = registry
+                .profiles
+                .iter()
+                .filter_map(|(_, meta)| {
+                    meta.iter()
+                        .find(|(k, _)| k == "email")
+                        .and_then(|(_, v)| match v {
+                            aac_files::codex_registry::Field::Str(s) if !s.is_empty() => {
+                                Some(s.clone())
+                            }
+                            _ => None,
+                        })
+                })
+                .collect();
+            let complete_pins = pins
+                .into_iter()
+                .filter(|(name, _)| registry.has(name))
+                .collect();
+            Ok((complete_pins, emails))
         })
         .await
         .map_err(|_| "inventory_failed")??;
@@ -902,7 +918,9 @@ impl Producer {
             &mut seen,
         );
 
-        let mut any_ok = primary_ok;
+        if !primary_ok {
+            return Err("inventory_failed");
+        }
         if let Some(fallbacks) = self.codex_fallback_computers(here, alias.as_deref()).await {
             for computer in fallbacks {
                 let root = self.root.clone();
@@ -920,20 +938,15 @@ impl Producer {
                 let inv = self
                     .codex_instance_inventory("ubuntu", Some(&computer.id))
                     .await;
-                if codex_instances::collect_unpinned_from_inventory(
+                let _ = codex_instances::collect_unpinned_from_inventory(
                     &inv,
                     &pins,
                     &existing_emails,
                     &computer.id,
                     &computer.label,
                     &mut seen,
-                ) {
-                    any_ok = true;
-                }
+                );
             }
-        }
-        if !any_ok {
-            return Err("inventory_failed");
         }
         let mut candidates: Vec<codex_instances::UnpinnedCodexCandidate> =
             seen.into_values().map(|(_, cand)| cand).collect();
@@ -2375,5 +2388,164 @@ mod tests {
             )
             .await;
         assert_eq!(ok_rows[0]["status"], "ok", "{}", ok_rows[0]);
+    }
+
+    #[tokio::test]
+    async fn unpinned_codex_candidates_refuses_when_primary_is_incomplete_even_if_fallback_answers()
+    {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let ccs = dir.path().canonicalize().expect("canon").join("ccs");
+        std::fs::create_dir_all(&ccs).expect("mkdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        let computers = br#"{
+            "nas-lab": {"label":"Nas lab", "os":"linux", "sshAlias":"nas-lab"}
+        }"#;
+        private_bytes(&ccs.join("computers.json"), computers);
+        let sw = aac_files::login_rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(std::collections::BTreeMap::from([(
+                "work".into(),
+                aac_files::login_rollback::CodexPin {
+                    identity: "a".repeat(64),
+                    email: "work@example.test".into(),
+                },
+            )])),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        private_bytes(
+            &ccs.join("logins-step3.json"),
+            &serde_json::to_vec_pretty(&sw).expect("encode switch"),
+        );
+
+        for primary_reply in [
+            Err("transport fixture unavailable"),
+            Ok(json!({
+                "version": 1,
+                "action": "inventory",
+                "incompleteSelectors": ["t3"],
+                "candidates": []
+            })),
+        ] {
+            let mut producer = codex_fallback_producer(&ccs);
+            producer.dashboard_computer_fixture = Some(Some("ubuntu"));
+            let reply = primary_reply.clone();
+            producer.ask_fixture = Some(Arc::new(move |_, alias, verb, _| {
+                assert_eq!(verb, "failover-inventory");
+                match alias {
+                    None => reply.clone(),
+                    Some("nas-lab") => Ok(json!({
+                        "version": 1,
+                        "action": "inventory",
+                        "incompleteSelectors": [],
+                        "candidates": []
+                    })),
+                    _ => panic!("unexpected host"),
+                }
+            }));
+            assert_eq!(
+                producer.unpinned_codex_candidates().await.unwrap_err(),
+                "inventory_failed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unpinned_codex_candidates_surfaces_orphan_pin_for_repair() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let ccs = dir.path().canonicalize().expect("canon").join("ccs");
+        std::fs::create_dir_all(&ccs).expect("mkdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        let work_id = "a".repeat(64);
+        let orphan_id = "b".repeat(64);
+        let sw = aac_files::login_rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(std::collections::BTreeMap::from([
+                (
+                    "work".into(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: work_id.clone(),
+                        email: "work@example.test".into(),
+                    },
+                ),
+                (
+                    "extra".into(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: orphan_id.clone(),
+                        email: "extra@example.test".into(),
+                    },
+                ),
+            ])),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        private_bytes(
+            &ccs.join("logins-step3.json"),
+            &serde_json::to_vec_pretty(&sw).expect("encode switch"),
+        );
+        let mut reg = aac_files::codex_registry::Registry::empty();
+        reg.create(
+            "work",
+            "2026-11-29T22:41:20Z",
+            vec![(
+                "email".into(),
+                aac_files::codex_registry::Field::Str("work@example.test".into()),
+            )],
+        )
+        .expect("create work");
+        private_bytes(
+            &ccs.join("codex-profiles.yaml"),
+            aac_files::codex_registry::emit(&reg)
+                .expect("emit registry")
+                .as_bytes(),
+        );
+
+        let mut producer = codex_fallback_producer(&ccs);
+        let wid = work_id.clone();
+        let oid = orphan_id.clone();
+        producer.set_test_codex_inventory_fixture(
+            Some("ubuntu"),
+            Arc::new(move |_, _, verb, _| {
+                assert_eq!(verb, "failover-inventory");
+                Ok(json!({
+                    "version": 1,
+                    "action": "inventory",
+                    "incompleteSelectors": [],
+                    "candidates": [
+                        {
+                            "locator": "1".repeat(64),
+                            "selectors": ["t3"],
+                            "identity": {"kind": "codex-principal-v1", "key": wid},
+                            "revision": "c".repeat(64),
+                            "email": "work@example.test",
+                            "plan": "pro"
+                        },
+                        {
+                            "locator": "2".repeat(64),
+                            "selectors": ["t3"],
+                            "identity": {"kind": "codex-principal-v1", "key": oid},
+                            "revision": "d".repeat(64),
+                            "email": "extra@example.test",
+                            "plan": "pro"
+                        }
+                    ]
+                }))
+            }),
+        );
+        let listed = producer
+            .unpinned_codex_candidates()
+            .await
+            .expect("orphan pin should be surfaced");
+        assert_eq!(listed.candidates.len(), 1);
+        assert_eq!(listed.candidates[0].identity, orphan_id);
+        assert_eq!(listed.candidates[0].email, "extra@example.test");
     }
 }

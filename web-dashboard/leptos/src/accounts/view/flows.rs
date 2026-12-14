@@ -127,6 +127,14 @@ pub fn flow_view(
                 v.actions = vec![cancel];
                 return v;
             }
+            if step == "step3_off" {
+                v.cur = 0;
+                v.title = "Central Logins step 3 is off".into();
+                v.body = "Central Logins step 3 is off on this server. Reload the page to add a Codex account with a sign-in.".into();
+                v.actions = vec![cancel];
+                apply_error(&mut v, f);
+                return v;
+            }
             if step == "empty" {
                 v.cur = 0;
                 v.title = "Add a Codex account".into();
@@ -157,10 +165,16 @@ pub fn flow_view(
                     let identity = text(cand, "identity");
                     let email = text(cand, "email");
                     let plan = text(cand, "plan");
-                    let btn_label = if plan.is_empty() {
+                    let host_label = text(cand, "hostLabel");
+                    let base = if plan.is_empty() {
                         email.to_string()
                     } else {
                         format!("{email} ({plan})")
+                    };
+                    let btn_label = if host_label.is_empty() {
+                        base
+                    } else {
+                        format!("{base} on {host_label}")
                     };
                     v.actions.push(Action {
                         busy,
@@ -1536,5 +1550,34 @@ mod tests {
         assert_eq!(rows[0].sub, "Deleting for good");
         assert!(!rows[0].actions[0].enabled);
         assert!(!rows[0].actions[1].enabled);
+    }
+
+    #[test]
+    fn codex_pin_choose_shows_host_label_and_optional_plan() {
+        let choose = json!({
+            "type": "codex-pin",
+            "step": "choose",
+            "serial": 2,
+            "busy": false,
+            "candidates": [
+                { "identity": "a".repeat(64), "email": "same@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM" },
+                { "identity": "b".repeat(64), "email": "same@example.test", "plan": Value::Null, "host": "nas", "hostLabel": "Nas Lab" }
+            ]
+        });
+        let flow = flow_view(
+            "codex",
+            Some(&choose),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        );
+        assert_eq!(flow.actions[0].act, "codex-pin-pick");
+        assert_eq!(
+            flow.actions[0].label,
+            "same@example.test (pro) on Ubuntu VM"
+        );
+        assert_eq!(flow.actions[1].act, "codex-pin-pick");
+        assert_eq!(flow.actions[1].label, "same@example.test on Nas Lab");
     }
 }

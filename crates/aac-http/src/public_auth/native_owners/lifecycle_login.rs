@@ -297,7 +297,11 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
             return guide("open-app", json!(["mac", "windows"]));
         }
         if let Some(name) = id.strip_prefix("codex:") {
-            match codex::step3_state(&root) {
+            let state_root = root.to_owned();
+            let step3 = tokio::task::spawn_blocking(move || codex::step3_state(&state_root))
+                .await
+                .unwrap_or(codex::Step3State::Damaged);
+            match step3 {
                 codex::Step3State::Active => {
                     return error(
                         409,
@@ -443,6 +447,11 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
             200,
             json!({"step3": false, "host": null, "candidates": []}),
         )),
+        Err("registry_unavailable") => error(
+            500,
+            "registry_unavailable",
+            "codex-profiles.yaml could not be read safely.",
+        ),
         Err(_) => error(
             502,
             "inventory_failed",
@@ -502,6 +511,20 @@ pub(super) async fn add_codex(
                         "The Central Logins switch file cannot be read safely.",
                     );
                 }
+                Err("step3_off") => {
+                    return error(
+                        409,
+                        "step3_off",
+                        "Central Logins step 3 is not active on this server.",
+                    );
+                }
+                Err("registry_unavailable") => {
+                    return error(
+                        500,
+                        "registry_unavailable",
+                        "codex-profiles.yaml could not be read safely.",
+                    );
+                }
                 Err(_) => {
                     return error(
                         502,
@@ -521,7 +544,9 @@ pub(super) async fn add_codex(
                     "That T3 Codex sign-in is no longer available or is already pinned. Refresh and try again.",
                 );
             };
-            let stamp = storage::iso(now()).unwrap_or_else(|| "1970-01-01T00:00:00.000Z".into());
+            let Some(stamp) = storage::iso(now()) else {
+                return error(500, "write_failed", "The change could not be saved safely.");
+            };
             let root = native.agents.root().to_owned();
             let owners = native.owners.clone();
             let name_owned = name.to_owned();
@@ -580,10 +605,27 @@ pub(super) async fn add_codex(
                     "step3_off",
                     "Central Logins step 3 is not active on this server.",
                 ),
+                Ok(Err(codex::Step3PinError::Busy)) => error(
+                    409,
+                    "step3_busy",
+                    "Another change to the Central Logins switch is running. Try again in a moment.",
+                ),
+                Ok(Err(codex::Step3PinError::RegistryUnavailable)) => error(
+                    500,
+                    "registry_unavailable",
+                    "codex-profiles.yaml could not be read safely.",
+                ),
                 Ok(Err(codex::Step3PinError::Damaged)) => error(
                     500,
                     "step3_damaged",
                     "The Central Logins switch file cannot be read safely.",
+                ),
+                Ok(Err(codex::Step3PinError::RollbackFailed)) => error(
+                    500,
+                    "rollback_failed",
+                    &format!(
+                        "The Codex pin failed and codex-profiles.yaml could not be restored; it may still list {name} (unpinned)."
+                    ),
                 ),
                 Ok(Err(codex::Step3PinError::WriteFailed)) | Err(_) => {
                     error(500, "write_failed", "The change could not be saved safely.")
@@ -749,4 +791,357 @@ fn start(native: &NativeOwners, flow: Flow) -> Reply {
         return not_implemented();
     };
     jobs.clone().start(native.clone(), flow)
+}
+
+#[cfg(test)]
+mod step3_http_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::public_auth::{DashboardAccess, DashboardEvents, DashboardPrincipal, HubCache};
+    use aac_files::{
+        codex_registry::{self, Field, Registry},
+        login_rollback::{self, CodexPin},
+    };
+    use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
+
+    fn set_private(path: &Path, mode: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    fn browser_access() -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: true,
+            plain_transport: false,
+            trusted_peer: false,
+            same_origin: true,
+            origin_present: true,
+            local_access: true,
+            session_id: Some("fixture-session".into()),
+            credential_transport: "direct-loopback",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        }
+    }
+
+    fn get_req(uri: &str) -> Request {
+        let mut req = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(browser_access());
+        req
+    }
+
+    fn post_req(uri: &str, body: Value) -> Request {
+        let text = body.to_string();
+        let mut req = axum::http::Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::CONTENT_LENGTH, text.len().to_string())
+            .body(axum::body::Body::from(text))
+            .unwrap();
+        req.extensions_mut().insert(browser_access());
+        req
+    }
+
+    async fn read_reply(reply: Reply) -> (u16, Option<String>, Value) {
+        let status = reply.status().as_u16();
+        let cache = reply
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, cache, body)
+    }
+
+    async fn start_native(root: &Path) -> (NativeOwners, super::super::Jobs) {
+        NativeOwners::start(
+            root.to_path_buf(),
+            super::super::Groups {
+                writes: true,
+                lifecycle: true,
+                ..Default::default()
+            },
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            Arc::new(crate::agent_transport::Agents::with_default(
+                root.to_path_buf(),
+                true,
+            )),
+        )
+        .unwrap()
+    }
+
+    fn write_step3(root: &Path, profiles: &[(&str, &str, &str)]) {
+        let mut pins = BTreeMap::new();
+        let mut reg = Registry::empty();
+        for (name, id, email) in profiles {
+            pins.insert(
+                (*name).into(),
+                CodexPin {
+                    identity: (*id).into(),
+                    email: (*email).into(),
+                },
+            );
+            reg.create(
+                name,
+                "2026-11-01T00:00:00Z",
+                vec![("email".into(), Field::Str((*email).into()))],
+            )
+            .unwrap();
+        }
+        let sw = login_rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(pins),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        let sw_path = root.join("logins-step3.json");
+        fs::write(&sw_path, serde_json::to_vec_pretty(&sw).unwrap()).unwrap();
+        set_private(&sw_path, 0o600);
+        let reg_path = root.join("codex-profiles.yaml");
+        fs::write(&reg_path, codex_registry::emit(&reg).unwrap()).unwrap();
+        set_private(&reg_path, 0o600);
+    }
+
+    #[tokio::test]
+    async fn codex_candidates_enforces_no_store_query_refusal_step3_off_and_damaged_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        fs::create_dir_all(&root).unwrap();
+        set_private(&root, 0o700);
+        let (mut native, jobs) = start_native(&root).await;
+
+        let (status, _, _) = read_reply(
+            handle_candidates(&native, get_req("/api/accounts/codex-candidates?extra=1")).await,
+        )
+        .await;
+        assert_eq!(status, 400);
+
+        let (status, cache, body) =
+            read_reply(handle_candidates(&native, get_req("/api/accounts/codex-candidates")).await)
+                .await;
+        assert_eq!(status, 200);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(
+            body,
+            json!({"step3": false, "host": null, "candidates": []})
+        );
+
+        let sw_path = root.join("logins-step3.json");
+        fs::write(&sw_path, b"not valid json").unwrap();
+        set_private(&sw_path, 0o600);
+        let (status, _, body) =
+            read_reply(handle_candidates(&native, get_req("/api/accounts/codex-candidates")).await)
+                .await;
+        assert_eq!(status, 500);
+        assert_eq!(body["code"], "step3_damaged");
+
+        let existing_id = "a".repeat(64);
+        let fresh_id = "b".repeat(64);
+        write_step3(&root, &[("work", &existing_id, "work@example.test")]);
+        let fresh_id_clone = fresh_id.clone();
+        native.attach_test_codex_inventory(
+            Some("ubuntu"),
+            Arc::new(move |_, _, verb, _| {
+                assert_eq!(verb, "failover-inventory");
+                Ok(json!({
+                    "version": 1,
+                    "action": "inventory",
+                    "incompleteSelectors": [],
+                    "candidates": [{
+                        "locator": "2".repeat(64),
+                        "selectors": ["t3"],
+                        "identity": {"kind": "codex-principal-v1", "key": fresh_id_clone},
+                        "revision": "3".repeat(64),
+                        "email": "fresh@example.test",
+                        "plan": "pro"
+                    }]
+                }))
+            }),
+        );
+
+        let (status, cache, body) =
+            read_reply(handle_candidates(&native, get_req("/api/accounts/codex-candidates")).await)
+                .await;
+        assert_eq!(status, 200);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(body["step3"], true);
+        assert_eq!(body["candidates"][0]["identity"], fresh_id);
+        assert_eq!(body["candidates"][0]["email"], "fresh@example.test");
+
+        fs::write(root.join("codex-profiles.yaml"), b":::bad_yaml::: [").unwrap();
+        set_private(&root.join("codex-profiles.yaml"), 0o600);
+        let (status, _, body) =
+            read_reply(handle_candidates(&native, get_req("/api/accounts/codex-candidates")).await)
+                .await;
+        assert_eq!(status, 500);
+        assert_eq!(body["code"], "registry_unavailable");
+
+        jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn step3_codex_add_re_verifies_inventory_rejects_extra_fields_and_enforces_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        fs::create_dir_all(&root).unwrap();
+        set_private(&root, 0o700);
+        let existing_id = "a".repeat(64);
+        let fresh_id = "b".repeat(64);
+        let missing_id = "c".repeat(64);
+        write_step3(&root, &[("work", &existing_id, "work@example.test")]);
+        let (mut native, jobs) = start_native(&root).await;
+        let fresh_for_mock = fresh_id.clone();
+        native.attach_test_codex_inventory(
+            Some("ubuntu"),
+            Arc::new(move |_, _, verb, _| {
+                assert_eq!(verb, "failover-inventory");
+                Ok(json!({
+                    "version": 1,
+                    "action": "inventory",
+                    "incompleteSelectors": [],
+                    "candidates": [{
+                        "locator": "2".repeat(64),
+                        "selectors": ["t3"],
+                        "identity": {"kind": "codex-principal-v1", "key": fresh_for_mock},
+                        "revision": "3".repeat(64),
+                        "email": "server@example.test",
+                        "plan": "pro"
+                    }]
+                }))
+            }),
+        );
+
+        let extra_email = json!({
+            "provider": "codex",
+            "profileName": "extra",
+            "identity": fresh_id,
+            "email": "spoofed@example.test"
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, extra_email.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 400);
+        assert_eq!(body["code"], "invalid_body");
+
+        let extra_plan = json!({
+            "provider": "codex",
+            "profileName": "extra",
+            "identity": fresh_id,
+            "plan": "enterprise"
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, extra_plan.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 400);
+        assert_eq!(body["code"], "invalid_body");
+
+        let missing_body = json!({
+            "provider": "codex",
+            "profileName": "extra",
+            "identity": missing_id
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, missing_body.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["code"], "codex_candidate_missing");
+
+        let valid_body = json!({
+            "provider": "codex",
+            "profileName": "extra",
+            "identity": fresh_id
+        });
+        let (status, cache, body) =
+            read_reply(add_codex(&native, valid_body.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 201);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(body["pinned"], true);
+        assert_eq!(body["account"]["email"], "server@example.test");
+        assert_eq!(body["account"]["plan"], "pro");
+
+        let mut cap_profiles: Vec<(String, String, String)> = Vec::new();
+        for i in 0..16 {
+            cap_profiles.push((
+                format!("p{i}"),
+                format!("{i:064x}"),
+                format!("p{i}@example.test"),
+            ));
+        }
+        let cap_refs: Vec<(&str, &str, &str)> = cap_profiles
+            .iter()
+            .map(|(n, id, e)| (n.as_str(), id.as_str(), e.as_str()))
+            .collect();
+        write_step3(&root, &cap_refs);
+        let seventeenth_id = "d".repeat(64);
+        let seventeenth_for_mock = seventeenth_id.clone();
+        native.attach_test_codex_inventory(
+            Some("ubuntu"),
+            Arc::new(move |_, _, _, _| {
+                Ok(json!({
+                    "version": 1,
+                    "action": "inventory",
+                    "incompleteSelectors": [],
+                    "candidates": [{
+                        "locator": "2".repeat(64),
+                        "selectors": ["t3"],
+                        "identity": {"kind": "codex-principal-v1", "key": seventeenth_for_mock},
+                        "revision": "3".repeat(64),
+                        "email": "seventeenth@example.test",
+                        "plan": "pro"
+                    }]
+                }))
+            }),
+        );
+        let cap_body = json!({
+            "provider": "codex",
+            "profileName": "p16",
+            "identity": seventeenth_id
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, cap_body.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["code"], "too_many_accounts");
+
+        jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn step3_codex_signin_again_returns_409_step3_t3_signin() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        fs::create_dir_all(&root).unwrap();
+        set_private(&root, 0o700);
+        let existing_id = "a".repeat(64);
+        write_step3(&root, &[("work", &existing_id, "work@example.test")]);
+        let (native, jobs) = start_native(&root).await;
+
+        let (status, _, body) = read_reply(
+            handle(
+                &native,
+                "codex:work",
+                post_req("/api/accounts/codex:work/signin-again", json!({})),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(body["code"], "step3_t3_signin");
+
+        jobs.stop().await;
+    }
 }

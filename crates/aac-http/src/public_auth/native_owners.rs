@@ -561,6 +561,39 @@ impl NativeOwners {
             || lifecycle_trash::route(method, path).is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn attach_test_codex_inventory(
+        &mut self,
+        computer: Option<&'static str>,
+        ask: crate::account_usage::producer::AskFixture,
+    ) {
+        let collection = Arc::new(Collection::default());
+        let cursor = Arc::default();
+        let mut prod = Producer::shared(
+            self.agents.root().to_path_buf(),
+            self.owners.clone(),
+            self.agents.clone(),
+            collection,
+            cursor,
+        );
+        prod.set_test_codex_inventory_fixture(computer, ask);
+        let usage = Arc::new(Usage {
+            root: self.agents.root().to_path_buf(),
+            producer: Arc::new(prod),
+            cache: AccountUsageCache::default(),
+            publication: Publication::Public(HubCache::default()),
+            events: DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            jobs: None,
+            recheck_limit: Mutex::new(recheck::Limit::default()),
+            antigravity: None,
+            owners: self.owners.clone(),
+            agents: self.agents.clone(),
+            signin_cache: Mutex::new(None),
+            signin_rows: Mutex::new(None),
+        });
+        self.usage = Some(usage);
+    }
+
     #[cfg(unix)]
     pub(crate) fn root(&self) -> &std::path::Path {
         self.agents.root()
@@ -879,6 +912,15 @@ impl NativeOwners {
 impl Usage {
     fn lifecycle(&self) -> crate::account_usage::dashboard::Lifecycle {
         let mut facts = lifecycle_facts();
+        match lifecycle_codex::step3_state(&self.root) {
+            lifecycle_codex::Step3State::Active => {
+                facts.codex_step3 = true;
+            }
+            lifecycle_codex::Step3State::Damaged => {
+                facts.blocked.insert("codex".into(), json!("step3_damaged"));
+            }
+            lifecycle_codex::Step3State::Off => {}
+        }
         if let Some(jobs) = &self.jobs {
             for job in jobs.running(false) {
                 if let Some(id) = job.account_id {

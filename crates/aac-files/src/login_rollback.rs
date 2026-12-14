@@ -803,6 +803,26 @@ pub fn valid_codex_email(value: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
+fn switch_store_matches_ccs(ccs: &Path, store: &crate::OwnedStore) -> bool {
+    let expected = ccs.join("logins-step3.json");
+    if store.path() == expected {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(ccs),
+        store
+            .path()
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok()),
+        store.path().file_name(),
+    ) {
+        (Ok(canon_ccs), Some(canon_parent), Some(file_name)) => {
+            canon_ccs == canon_parent && file_name == std::ffi::OsStr::new("logins-step3.json")
+        }
+        _ => false,
+    }
+}
+
 /// Atomically add one Codex identity pin to an already-active Central Logins step 3 switch
 /// (`logins-step3.json`), using a caller-held [`crate::OwnedStore`] lease on [`SWITCH_ROW`].
 pub fn pin_codex_with(
@@ -811,6 +831,11 @@ pub fn pin_codex_with(
     name: &str,
     pin: CodexPin,
 ) -> Result<Switch, PinError> {
+    if !switch_store_matches_ccs(ccs, store) {
+        return Err(PinError::Failure(refused(
+            "switch lease does not match the data root",
+        )));
+    }
     if !valid_name(name) || crate::codex_registry::profile_name_error(name).is_err() {
         return Err(PinError::BadName);
     }
@@ -856,6 +881,9 @@ pub fn unpin_codex_with(
     store: &crate::OwnedStore,
     name: &str,
 ) -> Result<Option<Switch>, Failure> {
+    if !switch_store_matches_ccs(ccs, store) {
+        return Err(refused("switch lease does not match the data root"));
+    }
     if !valid_name(name) {
         return Err(refused("profile name is not valid"));
     }
@@ -873,6 +901,17 @@ pub fn unpin_codex_with(
     }
     store.write(&encode(&switch)?)?;
     Ok(Some(switch))
+}
+
+/// True when `disabled-rollback/manifest.json` holds a quarantined `codex-saved` entry for `name`.
+pub fn has_quarantined_codex(ccs: &Path, name: &str) -> Result<bool, Failure> {
+    let Some(manifest) = read_manifest(ccs)? else {
+        return Ok(false);
+    };
+    Ok(manifest
+        .moved
+        .iter()
+        .any(|entry| entry.kind == Kind::CodexSaved && entry.profile == name))
 }
 
 /// Claim [`SWITCH_ROW`] as the host agent and atomically remove one Codex identity pin.
@@ -1621,5 +1660,129 @@ mod tests {
             pin_codex_as_agent(&p.ccs, "newacct", pin),
             Err(PinError::Failure(_))
         ));
+    }
+
+    #[test]
+    fn quarantined_codex_name_is_detected_and_damaged_manifest_refuses() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, root) = temp_root();
+        let p = places(&root);
+        assert_eq!(has_quarantined_codex(&p.ccs, "work"), Ok(false));
+
+        let manifest = Manifest {
+            version: 1,
+            at: "2026-11-29T22:41:20Z".into(),
+            restore: "aac-agent --logins-restore".into(),
+            moved: vec![Moved {
+                id: "0001".into(),
+                kind: Kind::CodexSaved,
+                profile: "work".into(),
+                from: p
+                    .ccs
+                    .join("codex-instances/work/auth.json")
+                    .to_string_lossy()
+                    .into_owned(),
+                size: 12,
+                digest: "a".repeat(16),
+            }],
+        };
+        let manifest_path = p.ccs.join("disabled-rollback/manifest.json");
+        std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            manifest_path.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert_eq!(has_quarantined_codex(&p.ccs, "work"), Ok(true));
+        assert_eq!(has_quarantined_codex(&p.ccs, "other"), Ok(false));
+
+        std::fs::write(&manifest_path, b"not json").unwrap();
+        assert!(has_quarantined_codex(&p.ccs, "work").is_err());
+    }
+
+    #[test]
+    fn pin_and_unpin_refuse_mismatched_ccs_and_store_lease() {
+        let (_dir_a, root_a) = temp_root();
+        let (_dir_b, root_b) = temp_root();
+        let pa = places(&root_a);
+        let pb = places(&root_b);
+        let make_switch = |email: &str, id: char| Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(BTreeMap::from([(
+                "work".into(),
+                CodexPin {
+                    identity: id.to_string().repeat(64),
+                    email: email.into(),
+                },
+            )])),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        private_file(
+            &pa.ccs.join("logins-step3.json"),
+            &encode(&make_switch("a@example.test", 'a')).unwrap(),
+        );
+        private_file(
+            &pb.ccs.join("logins-step3.json"),
+            &encode(&make_switch("b@example.test", 'b')).unwrap(),
+        );
+
+        let store_b = registry::claim_as_agent(SWITCH_ROW, &pb.ccs, None).unwrap();
+        let pin = CodexPin {
+            identity: "c".repeat(64),
+            email: "c@example.test".into(),
+        };
+        let pin_err = pin_codex_with(&pa.ccs, &store_b, "extra", pin).unwrap_err();
+        assert!(matches!(pin_err, PinError::Failure(f) if f.cause == Cause::Refused));
+        let unpin_err = unpin_codex_with(&pa.ccs, &store_b, "work").unwrap_err();
+        assert_eq!(unpin_err.cause, Cause::Refused);
+
+        let sw_a = read_switch(&pa.ccs).unwrap().unwrap().codex.unwrap();
+        let sw_b = read_switch(&pb.ccs).unwrap().unwrap().codex.unwrap();
+        assert!(sw_a.contains_key("work") && !sw_a.contains_key("extra"));
+        assert!(sw_b.contains_key("work") && !sw_b.contains_key("extra"));
+    }
+
+    #[test]
+    fn pin_codex_refuses_sixty_fifth_pin() {
+        let (_dir, root) = temp_root();
+        let p = places(&root);
+        let mut pins = BTreeMap::new();
+        for i in 0..64u8 {
+            pins.insert(
+                format!("acct-{i:02}"),
+                CodexPin {
+                    identity: format!("{i:02x}").repeat(32),
+                    email: format!("acct-{i:02}@example.test"),
+                },
+            );
+        }
+        let sw = Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(pins),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        private_file(&p.ccs.join("logins-step3.json"), &encode(&sw).unwrap());
+        let err = pin_codex_as_agent(
+            &p.ccs,
+            "acct-64",
+            CodexPin {
+                identity: "ff".repeat(32),
+                email: "acct-64@example.test".into(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, PinError::TooMany);
     }
 }

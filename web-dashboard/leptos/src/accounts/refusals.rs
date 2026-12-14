@@ -112,6 +112,22 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Could not check T3 Codex sign-ins",
             "The host running T3 Codex did not answer. Try again.",
         ),
+        "duplicate_identity" => plain(
+            "Already saved",
+            "That account is already saved as another profile.",
+        ),
+        "step3_off" => plain(
+            "Central Logins step 3 is off",
+            "Central Logins step 3 is off on this server. Reload to add with a sign-in.",
+        ),
+        "step3_busy" => plain(
+            "Switch is busy",
+            "Another change to the Central Logins switch is running. Try again in a moment.",
+        ),
+        "rollback_failed" => plain(
+            "Saved partially",
+            "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
+        ),
         "auth_not_configured" => plain(
             "Sign-in is not set up",
             "Set up sign-in on the dashboard computer first.",
@@ -959,5 +975,34 @@ mod tests {
             "The Central Logins switch file cannot be read safely."
         );
         assert_eq!(unavailable_text("", "muse"), "");
+    }
+
+    #[test]
+    fn step3_codex_refusals_have_clear_titles_and_bodies() {
+        for (code, expected_title) in [
+            ("duplicate_identity", "Already saved"),
+            ("step3_off", "Central Logins step 3 is off"),
+            ("step3_busy", "Switch is busy"),
+            ("registry_unavailable", "Account list unavailable"),
+            ("rollback_failed", "Saved partially"),
+            ("step3_t3_signin", "Sign in through T3 instead"),
+            (
+                "codex_candidate_missing",
+                "T3 Codex sign-in is no longer available",
+            ),
+            ("step3_damaged", "Step 3 switch cannot be read"),
+            ("inventory_failed", "Could not check T3 Codex sign-ins"),
+        ] {
+            let body = serde_json::json!({"code": code});
+            let refusal = error_text(
+                Failure::answered(409.0, &body),
+                Ctx {
+                    provider: "codex",
+                    ..Ctx::default()
+                },
+            );
+            assert_eq!(refusal.title, expected_title, "code={code}");
+            assert!(!refusal.body.is_empty(), "code={code}");
+        }
     }
 }

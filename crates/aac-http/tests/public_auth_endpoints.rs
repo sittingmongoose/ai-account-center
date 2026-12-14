@@ -188,6 +188,23 @@ impl InProcessServer {
                 }),
             )
             .route(
+                "/api/accounts/codex-candidates",
+                any({
+                    let h = Arc::clone(&hits_for_route);
+                    move || {
+                        let h = Arc::clone(&h);
+                        async move {
+                            h.fetch_add(1, Ordering::SeqCst);
+                            (
+                                axum::http::StatusCode::OK,
+                                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                                r#"{"step3":false,"host":null,"candidates":[]}"#,
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
                 "/api/accounts/settings",
                 any({
                     let h = Arc::clone(&hits_for_route);
@@ -2296,4 +2313,50 @@ async fn auth_native_tls_listener_and_audit_log_redaction() {
             "secret leaked into server audit log"
         );
     }
+}
+
+#[tokio::test]
+async fn codex_candidates_requires_admin_session_and_refuses_anonymous_and_device_scope() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let browser = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let pair = srv
+        .req(Method::POST, "/api/auth/devices/pair")
+        .json(&json!({
+            "username": USERNAME,
+            "password": PASSWORD,
+            "deviceName": "TrayFixture",
+            "platform": "mac"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair.status(), StatusCode::CREATED);
+    let device_token = read_json(pair).await["token"].as_str().unwrap().to_owned();
+    let before = srv.downstream_hits.load(Ordering::SeqCst);
+
+    let anon = srv
+        .req(Method::GET, "/api/accounts/codex-candidates")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+
+    let device = srv
+        .req(Method::GET, "/api/accounts/codex-candidates")
+        .header(header::AUTHORIZATION, format!("Bearer {device_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(device.status(), StatusCode::FORBIDDEN);
+    assert_eq!(read_json(device).await["code"], "device_scope");
+    assert_eq!(srv.downstream_hits.load(Ordering::SeqCst), before);
+
+    let admin = srv
+        .req(Method::GET, "/api/accounts/codex-candidates")
+        .header(header::COOKIE, &browser)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin.status(), StatusCode::OK);
+    assert_eq!(srv.downstream_hits.load(Ordering::SeqCst), before + 1);
 }

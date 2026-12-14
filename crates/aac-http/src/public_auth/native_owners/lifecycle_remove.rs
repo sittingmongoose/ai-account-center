@@ -235,21 +235,28 @@ async fn remove_saved(
     session: &str,
     token: Option<&str>,
 ) -> Reply {
-    let step3_codex = matches!(profile, SavedProfile::Codex(_))
-        && codex::step3_state(native.agents.root()) == codex::Step3State::Active;
-    let (is_codex, name, effects) = match profile {
+    let step3_codex = if matches!(profile, SavedProfile::Codex(_)) {
+        let root = native.agents.root().to_owned();
+        tokio::task::spawn_blocking(move || codex::step3_state(&root) == codex::Step3State::Active)
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let (is_codex, name, effects): (bool, &str, &[&str]) = match profile {
         SavedProfile::Codex(name) if step3_codex => (
             true,
             name,
-            [
+            &[
                 "The account is unpinned and removed from the dashboard.",
                 "Its T3 Codex sign-ins on your computers are not changed.",
+                "Any earlier quarantined copy stays in disabled-rollback and comes back on --logins-restore.",
             ],
         ),
         SavedProfile::Codex(name) => (
             true,
             name,
-            [
+            &[
                 "The saved Codex login of this profile is deleted from Ubuntu.",
                 "The live Codex login and the other profiles are not changed.",
             ],
@@ -257,7 +264,7 @@ async fn remove_saved(
         SavedProfile::Antigravity(name) => (
             false,
             name,
-            [
+            &[
                 "The saved Antigravity login of this profile is deleted from Ubuntu.",
                 "The live Antigravity login, its history and the other profiles are not changed.",
             ],
@@ -289,7 +296,7 @@ async fn remove_saved(
             session,
             fingerprint: &fingerprint,
             token,
-            effects: &effects,
+            effects,
         },
     ) {
         return reply;
@@ -379,6 +386,13 @@ fn saved_error(reason: RemoveError, commit: bool) -> Reply {
         RemoveError::Missing if !commit => return Refusal::Missing.reply(),
         RemoveError::Missing | RemoveError::Stale => return Refusal::Stale.reply(),
         RemoveError::Failed => return Refusal::Failed.reply(),
+        RemoveError::RollbackFailed => {
+            return error(
+                500,
+                "rollback_failed",
+                "The account was unpinned, and codex-profiles.yaml could not be updated. Reload to check the Codex accounts.",
+            );
+        }
         RemoveError::Running => return Refusal::Running.reply(),
         RemoveError::Active => (
             "account_active",

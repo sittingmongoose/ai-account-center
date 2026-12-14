@@ -115,8 +115,9 @@ pub fn login_verb(verb: &str, args: &serde_json::Value) -> Result<serde_json::Va
     logins::run(verb, args)
 }
 
-/// `aac-agent --logins-quarantine ...`, `--logins-restore`, `--logins-status`: Central Logins
-/// step 3 on this computer (see `rollback`); `None` when `flag` is none of them.
+/// `aac-agent --logins-quarantine ...`, `--logins-restore`, `--logins-status`,
+/// `--logins-pin-codex`: Central Logins step 3 on this computer (see `rollback`); `None` when
+/// `flag` is none of them.
 pub fn logins_subcommand(flag: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> Option<i32> {
     rollback::subcommand(flag.to_str()?, args)
 }

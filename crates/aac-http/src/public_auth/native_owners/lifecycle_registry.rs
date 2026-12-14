@@ -80,8 +80,18 @@ async fn dashboard(cache: &AccountUsageCache, secure: bool) -> Option<Value> {
 
 fn listing(
     root: &Path,
+    dashboard: Value,
+    jobs: Vec<crate::public_auth::DashboardSignInJob>,
+) -> Option<Value> {
+    let home = std::env::home_dir();
+    listing_with_home(root, dashboard, jobs, home.as_deref())
+}
+
+fn listing_with_home(
+    root: &Path,
     mut dashboard: Value,
     jobs: Vec<crate::public_auth::DashboardSignInJob>,
+    home: Option<&Path>,
 ) -> Option<Value> {
     let entries = match sources::read_registry(root) {
         Ok(sources::Sources::V2(entries)) => entries,
@@ -91,8 +101,7 @@ fn listing(
         }
         Err(_) => Vec::new(),
     };
-    let home = std::env::home_dir();
-    let antigravity = antigravity_preflight(home.as_deref());
+    let antigravity = antigravity_preflight(home);
     let codex_step3 = super::lifecycle_codex::step3_state(root);
     let codex = match codex_step3 {
         super::lifecycle_codex::Step3State::Active => None,
@@ -129,7 +138,7 @@ fn listing(
         match row["provider"].as_str() {
             Some("codex") if capabilities["codexProfile"].is_string() => {
                 let name = capabilities["codexProfile"].as_str().unwrap_or_default();
-                let refusal = codex_refusal(root, home.as_deref(), codex.as_ref(), name, row["isActive"] == true, running, codex_step3);
+                let refusal = codex_refusal(root, home, codex.as_ref(), name, row["isActive"] == true, running, codex_step3);
                 let available = provider.is_some_and(|p| p["signIn"]["available"] == true);
                 return json!({"kind":"codex","row":row,"refusal":refusal,"available":available});
             }
@@ -307,13 +316,14 @@ fn codex_refusal(
                 .or_else(|| home.map(|home| home.join(".codex")))
         })
         .flatten();
-    if is_active
-        || home.as_ref().is_some_and(|home| {
-            codex_identity::saved_login_is_live(
-                &home.join("auth.json"),
-                &root.join("codex-instances").join(name).join("auth.json"),
-            )
-        })
+    if step3 == super::lifecycle_codex::Step3State::Off
+        && (is_active
+            || home.as_ref().is_some_and(|home| {
+                codex_identity::saved_login_is_live(
+                    &home.join("auth.json"),
+                    &root.join("codex-instances").join(name).join("auth.json"),
+                )
+            }))
     {
         return Some("account_active");
     }
@@ -557,7 +567,8 @@ mod tests {
                 "capabilities": {"codexProfile": "work"}
             }]
         });
-        let listed = listing(&root, dash, Vec::new()).expect("listing");
+        let listed =
+            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
         let codex = listed["providers"]
             .as_array()
             .expect("providers")
@@ -572,5 +583,106 @@ mod tests {
         let row = &listed["accounts"][0];
         assert_eq!(row["actions"]["signInAgain"], false);
         assert_eq!(row["actions"]["remove"], true);
+    }
+
+    #[test]
+    fn step3_codex_allows_removing_active_pinned_non_default_account() {
+        let scope = tempfile::tempdir().expect("tempdir");
+        let root = scope.path().canonicalize().expect("canon").join("ccs");
+        fs::create_dir_all(&root).expect("mkdir");
+        set_mode(&root, 0o700);
+        let sw = aac_files::login_rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(std::collections::BTreeMap::from([
+                (
+                    "main".into(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: "a".repeat(64),
+                        email: "main@example.test".into(),
+                    },
+                ),
+                (
+                    "work".into(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: "b".repeat(64),
+                        email: "work@example.test".into(),
+                    },
+                ),
+            ])),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        let sw_path = root.join("logins-step3.json");
+        fs::write(&sw_path, serde_json::to_vec_pretty(&sw).expect("encode sw")).expect("write sw");
+        set_mode(&sw_path, 0o600);
+
+        let mut reg = codex_registry::Registry::empty();
+        reg.default = Some("main".into());
+        reg.create(
+            "main",
+            "2026-11-29T22:41:20Z",
+            vec![(
+                "email".into(),
+                codex_registry::Field::Str("main@example.test".into()),
+            )],
+        )
+        .expect("create main");
+        reg.create(
+            "work",
+            "2026-11-29T22:42:20Z",
+            vec![(
+                "email".into(),
+                codex_registry::Field::Str("work@example.test".into()),
+            )],
+        )
+        .expect("create work");
+        let reg_path = root.join("codex-profiles.yaml");
+        fs::write(
+            &reg_path,
+            codex_registry::emit(&reg).expect("emit registry"),
+        )
+        .expect("write registry");
+        set_mode(&reg_path, 0o600);
+
+        let dash = json!({
+            "providers": [{
+                "id": "codex",
+                "accountCount": 2,
+                "capabilities": {"add": true, "signInAgain": false, "remove": true, "recheck": true},
+                "signIn": {"available": false, "unavailableReason": "step3_t3_signin"}
+            }],
+            "accounts": [
+                {
+                    "id": "codex:main",
+                    "provider": "codex",
+                    "label": "main",
+                    "email": "main@example.test",
+                    "isActive": false,
+                    "capabilities": {"codexProfile": "main"}
+                },
+                {
+                    "id": "codex:work",
+                    "provider": "codex",
+                    "label": "work",
+                    "email": "work@example.test",
+                    "isActive": true,
+                    "capabilities": {"codexProfile": "work"}
+                }
+            ]
+        });
+        let listed =
+            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let rows = listed["accounts"].as_array().expect("accounts");
+        let main_row = rows
+            .iter()
+            .find(|r| r["id"] == "codex:main")
+            .expect("main row");
+        let work_row = rows
+            .iter()
+            .find(|r| r["id"] == "codex:work")
+            .expect("work row");
+        assert_eq!(main_row["removeRefusal"], "account_default");
+        assert!(work_row["removeRefusal"].is_null(), "{work_row}");
+        assert_eq!(work_row["actions"]["remove"], true);
     }
 }

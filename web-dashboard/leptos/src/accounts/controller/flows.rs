@@ -1796,16 +1796,32 @@ impl Controller {
         let taken = self.taken_profiles("codex");
         let taken_refs: Vec<&str> = taken.iter().map(String::as_str).collect();
         let local = email.split('@').next().unwrap_or("");
-        let sanitized: String = local
+        let mut sanitized = String::new();
+        let mut prev_sep = false;
+        for ch in local.chars().map(|c| c.to_ascii_lowercase()) {
+            if ch.is_ascii_alphanumeric() {
+                sanitized.push(ch);
+                prev_sep = false;
+            } else if matches!(ch, '-' | '_') {
+                if !sanitized.is_empty() && !prev_sep {
+                    sanitized.push(ch);
+                    prev_sep = true;
+                }
+            } else if !sanitized.is_empty() && !prev_sep {
+                sanitized.push('-');
+                prev_sep = true;
+            }
+        }
+        let trimmed: String = sanitized
+            .trim_end_matches(['-', '_'])
             .chars()
-            .map(|c| c.to_ascii_lowercase())
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
             .take(48)
             .collect();
-        if !sanitized.is_empty()
-            && checks::profile_name_problem(&sanitized, &taken_refs, "codex").is_none()
+        let candidate = trimmed.trim_end_matches(['-', '_']);
+        if !candidate.is_empty()
+            && checks::profile_name_problem(candidate, &taken_refs, "codex").is_none()
         {
-            sanitized
+            candidate.to_owned()
         } else {
             checks::suggest_name("codex", &taken_refs)
         }
@@ -1843,6 +1859,19 @@ impl Controller {
         }
         match result {
             Ok((_, payload)) => {
+                if payload.get("step3").and_then(Value::as_bool) == Some(false) {
+                    return self.put_flow(
+                        "codex",
+                        serial,
+                        json!({
+                            "step": "step3_off",
+                            "busy": false,
+                            "host": Value::Null,
+                            "candidates": [],
+                            "error": Value::Null,
+                        }),
+                    );
+                }
                 let host = text(&payload, "host").to_string();
                 let candidates: Vec<Value> = payload
                     .get("candidates")

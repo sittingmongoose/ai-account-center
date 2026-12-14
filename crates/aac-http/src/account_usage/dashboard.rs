@@ -34,6 +34,8 @@ pub struct Lifecycle {
     pub recheck_disabled: Vec<ProviderId>,
     /// Running sign-in jobs keyed by public account id.
     pub jobs: Map<String, Value>,
+    /// True when Central Logins step 3 Codex pinning is active.
+    pub codex_step3: bool,
 }
 
 fn listed(value: &Value, word: &Value) -> bool {
@@ -124,16 +126,30 @@ fn provider(
         caps.insert("webSession".into(), json!(web_reason.is_null()));
         caps.insert("webSessionReason".into(), web_reason);
     }
-    json!({
+    let step3_codex = row.id == Codex && lifecycle.codex_step3 && lifecycle.mounted;
+    let (sign_in_requires_secure, sign_in_available, sign_in_reason) = if step3_codex {
+        if let Some(caps) = capabilities.as_object_mut() {
+            caps.insert("add".into(), json!(count < 16));
+            caps.insert("signInAgain".into(), json!(false));
+        }
+        (false, false, json!("step3_t3_signin"))
+    } else {
+        (requires_secure, available, reason)
+    };
+    let mut view = json!({
         "id":id, "label":row.label, "longLabel":row.long_label, "iconKey":id, "order":row.index,
         "visible":!listed(&visibility["hiddenProviders"], &id_value),
         "trayVisible":!listed(&visibility["trayHiddenProviders"], &id_value),
         "accountCount":count,
-        "signIn":{"kind":kind,"label":label,"platforms":platforms,"secureTransportRequired":requires_secure,
-            "available":available,"unavailableReason":reason},
+        "signIn":{"kind":kind,"label":label,"platforms":platforms,"secureTransportRequired":sign_in_requires_secure,
+            "available":sign_in_available,"unavailableReason":sign_in_reason},
         "extras":extras,
         "capabilities":capabilities
-    })
+    });
+    if step3_codex && let Some(obj) = view.as_object_mut() {
+        obj.insert("codexStep3".into(), json!(true));
+    }
+    view
 }
 
 pub(super) fn decorate(
@@ -327,5 +343,42 @@ mod tests {
             .unwrap();
             assert_eq!(sample.dashboard["loginsStep3"], json!(flag));
         }
+    }
+
+    #[test]
+    fn step3_codex_enables_add_over_plain_transport_and_keeps_signin_again_off() {
+        let visibility = empty_visibility();
+        let lifecycle = Lifecycle {
+            mounted: true,
+            codex_step3: true,
+            ..Default::default()
+        };
+        let sample = build(
+            Desktop::Mac,
+            false,
+            Input {
+                rows: Vec::new(),
+                visibility: &visibility,
+                visibility_available: true,
+                refresh_seconds: 60,
+                lifecycle: &lifecycle,
+                signins: None,
+                server: None,
+                logins_step3: true,
+            },
+        )
+        .unwrap();
+        let codex = sample.dashboard["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "codex")
+            .unwrap();
+        assert_eq!(codex["codexStep3"], true);
+        assert_eq!(codex["capabilities"]["add"], true);
+        assert_eq!(codex["capabilities"]["signInAgain"], false);
+        assert_eq!(codex["signIn"]["available"], false);
+        assert_eq!(codex["signIn"]["secureTransportRequired"], false);
+        assert_eq!(codex["signIn"]["unavailableReason"], "step3_t3_signin");
     }
 }
