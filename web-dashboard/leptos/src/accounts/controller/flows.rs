@@ -708,8 +708,18 @@ impl Controller {
         }
 
         if kind == "codex-pin" && step == "name" {
-            let name = input.trim().to_string();
-            let taken = self.taken_profiles("codex");
+            let pinned_name = text(&flow, "pinnedName").to_string();
+            let repair = !pinned_name.is_empty();
+            let name = if repair {
+                pinned_name
+            } else {
+                input.trim().to_string()
+            };
+            let taken = if repair {
+                Vec::new()
+            } else {
+                self.taken_profiles("codex")
+            };
             let taken_refs: Vec<&str> = taken.iter().map(String::as_str).collect();
             if let Some(problem) = checks::profile_name_problem(&name, &taken_refs, "codex") {
                 return self.put_flow(
@@ -737,6 +747,7 @@ impl Controller {
                 Pending::CodexPin {
                     name,
                     email,
+                    repair,
                     serial,
                 },
             ));
@@ -1896,7 +1907,12 @@ impl Controller {
                     let identity = text(only, "identity").to_string();
                     let email = text(only, "email").to_string();
                     let plan = text(only, "plan").to_string();
-                    let name = self.suggest_codex_pin_name(&email);
+                    let pinned_name = text(only, "pinnedName").to_string();
+                    let name = if pinned_name.is_empty() {
+                        self.suggest_codex_pin_name(&email)
+                    } else {
+                        pinned_name.clone()
+                    };
                     return self.put_flow(
                         "codex",
                         serial,
@@ -1909,6 +1925,7 @@ impl Controller {
                             "email": email,
                             "plan": plan,
                             "name": name,
+                            "pinnedName": pinned_name,
                             "error": Value::Null,
                         }),
                     );
@@ -1967,7 +1984,12 @@ impl Controller {
         };
         let email = text(&chosen, "email").to_string();
         let plan = text(&chosen, "plan").to_string();
-        let name = self.suggest_codex_pin_name(&email);
+        let pinned_name = text(&chosen, "pinnedName").to_string();
+        let name = if pinned_name.is_empty() {
+            self.suggest_codex_pin_name(&email)
+        } else {
+            pinned_name.clone()
+        };
         let serial = self.flow_serial("codex");
         self.put_flow(
             "codex",
@@ -1978,6 +2000,7 @@ impl Controller {
                 "email": email,
                 "plan": plan,
                 "name": name,
+                "pinnedName": pinned_name,
                 "error": Value::Null,
             }),
         )
@@ -1987,6 +2010,7 @@ impl Controller {
         &mut self,
         name: String,
         email: String,
+        repair: bool,
         serial: i64,
         result: Result<(u16, Value), ErrAnswer>,
     ) -> Vec<Effect> {
@@ -2001,17 +2025,27 @@ impl Controller {
                     .filter(|e| !e.is_empty())
                     .unwrap_or(email);
                 let mut fx = self.close_flow("codex");
-                fx.push(self.ok(
-                    format!("{name} added"),
+                let title = if repair {
+                    format!("{name} repaired")
+                } else {
+                    format!("{name} added")
+                };
+                let body = if repair {
                     if shown_email.is_empty() {
-                        "Pinned from its T3 Codex sign-in. Its first reading arrives on refresh."
-                            .into()
+                        "Restored to the profile list under its existing step-3 pin.".into()
                     } else {
                         format!(
-                            "Pinned {shown_email} from its T3 Codex sign-in. Its first reading arrives on refresh."
+                            "Restored {shown_email} to the profile list under its existing step-3 pin."
                         )
-                    },
-                ));
+                    }
+                } else if shown_email.is_empty() {
+                    "Pinned from its T3 Codex sign-in. Its first reading arrives on refresh.".into()
+                } else {
+                    format!(
+                        "Pinned {shown_email} from its T3 Codex sign-in. Its first reading arrives on refresh."
+                    )
+                };
+                fx.push(self.ok(title, body));
                 fx.extend(self.reload());
                 fx
             }

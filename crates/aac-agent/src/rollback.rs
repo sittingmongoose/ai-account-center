@@ -2168,12 +2168,14 @@ where
             return 1;
         }
         None => {
-            if existing_pins.values().any(|pin| {
+            if let Some((other_name, _)) = existing_pins.iter().find(|(_, pin)| {
                 pin.identity == chosen.identity || pin.email.eq_ignore_ascii_case(&chosen.email)
             }) {
                 say(
                     out,
-                    "Refused: that Codex account is already pinned under another profile name. Nothing changed.",
+                    &format!(
+                        "Refused: that Codex account is already pinned as profile {other_name}. Use --logins-pin-codex {other_name} to repair it, or remove codex:{other_name} first. Nothing changed."
+                    ),
                 );
                 return 1;
             }
@@ -2322,12 +2324,14 @@ where
             return 1;
         }
         None => {
-            if locked_pins.values().any(|pin| {
+            if let Some((other_name, _)) = locked_pins.iter().find(|(_, pin)| {
                 pin.identity == chosen.identity || pin.email.eq_ignore_ascii_case(&chosen.email)
             }) {
                 say(
                     out,
-                    "Refused: logins-step3.json changed while locking. Nothing changed.",
+                    &format!(
+                        "Refused: that Codex account is already pinned as profile {other_name}. Use --logins-pin-codex {other_name} to repair it, or remove codex:{other_name} first. Nothing changed."
+                    ),
                 );
                 return 1;
             }
@@ -2411,13 +2415,46 @@ where
                     .is_some_and(|pins| pins.contains_key(&request.name)) =>
             {
                 if unpin_fn(&places.ccs, &switch_store, &request.name).is_err() {
-                    say(
-                        out,
-                        &format!(
-                            "Refused: {why}; logins-step3.json already contains {} and could not be rolled back, so codex-profiles.yaml was kept in sync.",
-                            request.name
-                        ),
-                    );
+                    match rollback::read_switch(&places.ccs) {
+                        Ok(Some(after_unpin))
+                            if after_unpin
+                                .codex
+                                .as_ref()
+                                .is_some_and(|pins| pins.contains_key(&request.name)) =>
+                        {
+                            say(
+                                out,
+                                &format!(
+                                    "Refused: {why}; logins-step3.json still contains {} and could not be rolled back, so codex-profiles.yaml was kept in sync.",
+                                    request.name
+                                ),
+                            );
+                        }
+                        Err(_) => {
+                            say(
+                                out,
+                                &format!(
+                                    "Refused: {why}; logins-step3.json could not be verified after rollback failed, so codex-profiles.yaml still lists {}.",
+                                    request.name
+                                ),
+                            );
+                        }
+                        Ok(_) => {
+                            if write_registry(&metadata, &places.ccs, prior_registry.as_bytes())
+                                .is_ok()
+                            {
+                                say(out, &format!("Refused: {why}. Nothing changed."));
+                            } else {
+                                say(
+                                    out,
+                                    &format!(
+                                        "Refused: {why}; logins-step3.json was unpinned, but codex-profiles.yaml could not be restored and still lists {} (unpinned).",
+                                        request.name
+                                    ),
+                                );
+                            }
+                        }
+                    }
                 } else if write_registry(&metadata, &places.ccs, prior_registry.as_bytes()).is_ok()
                 {
                     say(out, &format!("Refused: {why}. Nothing changed."));
@@ -4115,7 +4152,11 @@ agentTransportSsh:
             &mut out,
         );
         assert_eq!(rc, 1);
-        assert!(String::from_utf8_lossy(&out).contains("another profile name"));
+        let refusal = String::from_utf8_lossy(&out);
+        assert!(
+            refusal.contains("already pinned as profile extra"),
+            "{refusal}"
+        );
 
         out.clear();
         let rc = pin_codex_with_inventory(
@@ -4248,6 +4289,7 @@ agentTransportSsh:
         );
         assert_eq!(rc, 1);
         let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("still contains fresh"), "{text}");
         assert!(text.contains("kept in sync"), "{text}");
         assert!(!text.contains("Nothing changed."), "{text}");
         assert!(
@@ -4257,6 +4299,111 @@ agentTransportSsh:
         );
         assert!(
             rollback::read_switch(&places.ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("fresh")
+        );
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let root2 = dir2.path().canonicalize().unwrap();
+        let (places2, reg_path2) = setup_step3_pin_fixture(&root2, &[]);
+        out.clear();
+        let rc = pin_codex_with_inventory_ops(
+            &places2,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+            |metadata, ccs, bytes| metadata.writer().codex_metadata(ccs, bytes),
+            |ccs, store, name, pin| {
+                rollback::pin_codex_with(ccs, store, name, pin).unwrap();
+                Err(rollback::PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "folder sync failed",
+                )))
+            },
+            |ccs, store, name| {
+                rollback::unpin_codex_with(ccs, store, name).unwrap();
+                Err(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "unpin folder sync failed",
+                ))
+            },
+        );
+        assert_eq!(rc, 1);
+        let text2 = String::from_utf8_lossy(&out);
+        assert!(text2.contains("Nothing changed."), "{text2}");
+        assert!(!text2.contains("still contains"), "{text2}");
+        assert!(
+            !aac_files::codex_registry::read(&reg_path2)
+                .unwrap()
+                .has("fresh")
+        );
+        assert!(
+            !rollback::read_switch(&places2.ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("fresh")
+        );
+
+        let mut writes = 0usize;
+        out.clear();
+        let rc = pin_codex_with_inventory_ops(
+            &places2,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+            |metadata, ccs, bytes| {
+                writes += 1;
+                if writes == 1 {
+                    metadata.writer().codex_metadata(ccs, bytes)
+                } else {
+                    Err(std::io::Error::other("enospc"))
+                }
+            },
+            |ccs, store, name, pin| {
+                rollback::pin_codex_with(ccs, store, name, pin).unwrap();
+                Err(rollback::PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "folder sync failed",
+                )))
+            },
+            |ccs, store, name| {
+                rollback::unpin_codex_with(ccs, store, name).unwrap();
+                Err(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "unpin folder sync failed",
+                ))
+            },
+        );
+        assert_eq!(rc, 1);
+        let text3 = String::from_utf8_lossy(&out);
+        assert!(text3.contains("was unpinned"), "{text3}");
+        assert!(text3.contains("still lists fresh (unpinned)"), "{text3}");
+        assert!(
+            aac_files::codex_registry::read(&reg_path2)
+                .unwrap()
+                .has("fresh")
+        );
+        assert!(
+            !rollback::read_switch(&places2.ccs)
                 .unwrap()
                 .unwrap()
                 .codex

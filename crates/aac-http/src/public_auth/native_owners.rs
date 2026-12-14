@@ -715,13 +715,17 @@ impl NativeOwners {
         refresh: bool,
     ) -> CompanionInputs {
         if let Some(usage) = &self.usage {
-            facts.lifecycle = usage.lifecycle();
-            let usage = usage.clone();
-            facts.antigravity =
-                tokio::task::spawn_blocking(move || usage.antigravity_accounts(refresh))
-                    .await
-                    .ok()
-                    .flatten();
+            let usage_bg = usage.clone();
+            let (codex_step3, codex_registered_count, antigravity) =
+                tokio::task::spawn_blocking(move || {
+                    let (step3, count) = usage_bg.codex_step3_facts();
+                    let antigravity = usage_bg.antigravity_accounts(refresh);
+                    (step3, count, antigravity)
+                })
+                .await
+                .unwrap_or((lifecycle_codex::Step3State::Damaged, None, None));
+            facts.lifecycle = usage.lifecycle(codex_step3, codex_registered_count);
+            facts.antigravity = antigravity;
         }
         facts
     }
@@ -910,11 +914,28 @@ impl NativeOwners {
 }
 
 impl Usage {
-    fn lifecycle(&self) -> crate::account_usage::dashboard::Lifecycle {
+    fn codex_step3_facts(&self) -> (lifecycle_codex::Step3State, Option<usize>) {
+        let step3 = lifecycle_codex::step3_state(&self.root);
+        let registered = if step3 == lifecycle_codex::Step3State::Active {
+            lifecycle_codex::registry(&self.root)
+                .ok()
+                .map(|reg| reg.profiles.len())
+        } else {
+            None
+        };
+        (step3, registered)
+    }
+
+    fn lifecycle(
+        &self,
+        codex_step3: lifecycle_codex::Step3State,
+        codex_registered_count: Option<usize>,
+    ) -> crate::account_usage::dashboard::Lifecycle {
         let mut facts = lifecycle_facts();
-        match lifecycle_codex::step3_state(&self.root) {
+        match codex_step3 {
             lifecycle_codex::Step3State::Active => {
                 facts.codex_step3 = true;
+                facts.codex_step3_registered_count = codex_registered_count;
             }
             lifecycle_codex::Step3State::Damaged => {
                 facts.blocked.insert("codex".into(), json!("step3_damaged"));
@@ -936,9 +957,23 @@ impl Usage {
         facts
     }
 
-    fn companions(&self) -> CompanionInputs {
+    async fn companions(&self) -> CompanionInputs {
+        let root = self.root.clone();
+        let (step3, count) = tokio::task::spawn_blocking(move || {
+            let step3 = lifecycle_codex::step3_state(&root);
+            let count = if step3 == lifecycle_codex::Step3State::Active {
+                lifecycle_codex::registry(&root)
+                    .ok()
+                    .map(|reg| reg.profiles.len())
+            } else {
+                None
+            };
+            (step3, count)
+        })
+        .await
+        .unwrap_or((lifecycle_codex::Step3State::Damaged, None));
         CompanionInputs {
-            lifecycle: self.lifecycle(),
+            lifecycle: self.lifecycle(step3, count),
             ..Default::default()
         }
     }
@@ -956,16 +991,24 @@ impl Usage {
         sampling: Arc<PublicSampling>,
         refresh: bool,
     ) -> CompanionInputs {
-        let mut facts = self.companions();
-        facts.server = Some(sampling.server.clone());
-        let fallback = facts.clone();
+        let usage = self.clone();
+        let server = sampling.server.clone();
+        let fallback_server = server.clone();
         tokio::task::spawn_blocking(move || {
-            facts.signins = sampling.signins.read().map(|report| report.to_json());
-            facts.antigravity = self.antigravity_accounts(refresh);
-            facts
+            let (step3, count) = usage.codex_step3_facts();
+            CompanionInputs {
+                lifecycle: usage.lifecycle(step3, count),
+                server: Some(server),
+                signins: sampling.signins.read().map(|report| report.to_json()),
+                antigravity: usage.antigravity_accounts(refresh),
+            }
         })
         .await
-        .unwrap_or(fallback)
+        .unwrap_or_else(|_| CompanionInputs {
+            lifecycle: self.lifecycle(lifecycle_codex::Step3State::Damaged, None),
+            server: Some(fallback_server),
+            ..Default::default()
+        })
     }
 
     fn publish(&self) {

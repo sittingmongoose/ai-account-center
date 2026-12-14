@@ -102,8 +102,15 @@ fn listing_with_home(
         Err(_) => Vec::new(),
     };
     let antigravity = antigravity_preflight(home);
-    let codex_step3 = super::lifecycle_codex::step3_state(root);
-    let codex = match codex_step3 {
+    let (codex_step3, switch_pins) = match aac_files::login_rollback::read_switch(root) {
+        Ok(Some(switch)) if switch.codex.is_some() => {
+            (super::lifecycle_codex::Step3State::Active, switch.codex)
+        }
+        Ok(_) => (super::lifecycle_codex::Step3State::Off, None),
+        Err(_) => (super::lifecycle_codex::Step3State::Damaged, None),
+    };
+    let codex = super::lifecycle_codex::registry(root).ok();
+    let codex_preflight = match codex_step3 {
         super::lifecycle_codex::Step3State::Active => None,
         super::lifecycle_codex::Step3State::Damaged => Some("step3_damaged"),
         super::lifecycle_codex::Step3State::Off => codex_cli().is_none().then_some("tool_missing"),
@@ -112,14 +119,17 @@ fn listing_with_home(
     if codex_step3 == super::lifecycle_codex::Step3State::Active
         && let Some(provider) = providers.iter_mut().find(|entry| entry["id"] == "codex")
     {
-        let can_add = provider["accountCount"].as_u64().is_none_or(|n| n < 16);
+        let can_add = codex.as_ref().map_or_else(
+            || provider["accountCount"].as_u64().is_none_or(|n| n < 16),
+            |reg| reg.profiles.len() < 16,
+        );
         provider["codexStep3"] = json!(true);
         provider["capabilities"]["add"] = json!(can_add);
         provider["capabilities"]["signInAgain"] = json!(false);
         provider["signIn"]["available"] = json!(false);
         provider["signIn"]["unavailableReason"] = json!("step3_t3_signin");
     } else {
-        apply_preflight(providers, "codex", codex);
+        apply_preflight(providers, "codex", codex_preflight);
     }
     apply_preflight(providers, "antigravity", antigravity);
     let providers = dashboard["providers"].as_array()?;
@@ -127,8 +137,12 @@ fn listing_with_home(
     let provider = |id: &Value| providers.iter().find(|entry| entry["id"] == *id);
     let claude_inventory = manifest::list_profiles(root).unwrap_or_default();
     let claude_pending = manifest::read_pending_profiles(root).unwrap_or_default();
-    let codex = codex_registry::read(&root.join("codex-profiles.yaml"));
     let antigravity_state = crate::antigravity_runtime::read_state(root);
+    let step3_view = match (&codex_step3, switch_pins.as_ref()) {
+        (super::lifecycle_codex::Step3State::Active, Some(pins)) => CodexStep3View::Active(pins),
+        (super::lifecycle_codex::Step3State::Damaged, _) => CodexStep3View::Damaged,
+        _ => CodexStep3View::Off,
+    };
 
     let rows = dashboard["accounts"].as_array()?.iter().map(|row| {
         let id = row["id"].as_str().unwrap_or_default();
@@ -138,7 +152,7 @@ fn listing_with_home(
         match row["provider"].as_str() {
             Some("codex") if capabilities["codexProfile"].is_string() => {
                 let name = capabilities["codexProfile"].as_str().unwrap_or_default();
-                let refusal = codex_refusal(root, home, codex.as_ref(), name, row["isActive"] == true, running, codex_step3);
+                let refusal = codex_refusal(root, home, codex.as_ref(), name, row["isActive"] == true, running, step3_view);
                 let available = provider.is_some_and(|p| p["signIn"]["available"] == true);
                 return json!({"kind":"codex","row":row,"refusal":refusal,"available":available});
             }
@@ -297,6 +311,13 @@ pub(super) fn antigravity_preflight(home: Option<&Path>) -> Option<&'static str>
     .then_some("preflight_failed")
 }
 
+#[derive(Clone, Copy)]
+enum CodexStep3View<'a> {
+    Off,
+    Damaged,
+    Active(&'a std::collections::BTreeMap<String, aac_files::login_rollback::CodexPin>),
+}
+
 fn codex_refusal(
     root: &Path,
     home: Option<&Path>,
@@ -304,19 +325,19 @@ fn codex_refusal(
     name: &str,
     is_active: bool,
     running: bool,
-    step3: super::lifecycle_codex::Step3State,
+    step3: CodexStep3View<'_>,
 ) -> Option<&'static str> {
-    if step3 == super::lifecycle_codex::Step3State::Damaged {
+    if matches!(step3, CodexStep3View::Damaged) {
         return Some("unavailable");
     }
-    let home = (step3 == super::lifecycle_codex::Step3State::Off)
+    let home = matches!(step3, CodexStep3View::Off)
         .then(|| {
             std::env::var_os("CODEX_HOME")
                 .map(PathBuf::from)
                 .or_else(|| home.map(|home| home.join(".codex")))
         })
         .flatten();
-    if step3 == super::lifecycle_codex::Step3State::Off
+    if matches!(step3, CodexStep3View::Off)
         && (is_active
             || home.as_ref().is_some_and(|home| {
                 codex_identity::saved_login_is_live(
@@ -330,6 +351,12 @@ fn codex_refusal(
     let Some(registry) = registry else {
         return Some("unavailable");
     };
+    if let CodexStep3View::Active(pins) = step3
+        && !registry.has(name)
+        && pins.contains_key(name)
+    {
+        return running.then_some("signin_running");
+    }
     if registry.default.as_deref() == Some(name) && registry.profiles.len() > 1 {
         return Some("account_default");
     }
@@ -684,5 +711,98 @@ mod tests {
         assert_eq!(main_row["removeRefusal"], "account_default");
         assert!(work_row["removeRefusal"].is_null(), "{work_row}");
         assert_eq!(work_row["actions"]["remove"], true);
+    }
+
+    #[test]
+    fn step3_codex_pin_only_row_enables_remove_even_with_one_registered_profile() {
+        let scope = tempfile::tempdir().expect("tempdir");
+        let root = scope.path().canonicalize().expect("canon").join("ccs");
+        fs::create_dir_all(&root).expect("mkdir");
+        set_mode(&root, 0o700);
+        let sw = aac_files::login_rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(std::collections::BTreeMap::from([
+                (
+                    "main".into(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: "a".repeat(64),
+                        email: "main@example.test".into(),
+                    },
+                ),
+                (
+                    "team".into(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: "b".repeat(64),
+                        email: "team@example.test".into(),
+                    },
+                ),
+            ])),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        let sw_path = root.join("logins-step3.json");
+        fs::write(&sw_path, serde_json::to_vec_pretty(&sw).expect("encode sw")).expect("write sw");
+        set_mode(&sw_path, 0o600);
+
+        let mut reg = codex_registry::Registry::empty();
+        reg.default = Some("main".into());
+        reg.create(
+            "main",
+            "2026-11-29T22:41:20Z",
+            vec![(
+                "email".into(),
+                codex_registry::Field::Str("main@example.test".into()),
+            )],
+        )
+        .expect("create main");
+        let reg_path = root.join("codex-profiles.yaml");
+        fs::write(
+            &reg_path,
+            codex_registry::emit(&reg).expect("emit registry"),
+        )
+        .expect("write registry");
+        set_mode(&reg_path, 0o600);
+
+        let dash = json!({
+            "providers": [{
+                "id": "codex",
+                "accountCount": 2,
+                "capabilities": {"add": true, "signInAgain": false, "remove": true, "recheck": true},
+                "signIn": {"available": false, "unavailableReason": "step3_t3_signin"}
+            }],
+            "accounts": [
+                {
+                    "id": "codex:main",
+                    "provider": "codex",
+                    "label": "main",
+                    "email": "main@example.test",
+                    "isActive": false,
+                    "capabilities": {"codexProfile": "main"}
+                },
+                {
+                    "id": "codex:team",
+                    "provider": "codex",
+                    "label": "team",
+                    "email": "team@example.test",
+                    "isActive": false,
+                    "status": "unavailable",
+                    "capabilities": {"codexProfile": "team"}
+                }
+            ]
+        });
+        let listed =
+            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let rows = listed["accounts"].as_array().expect("accounts");
+        let main_row = rows
+            .iter()
+            .find(|r| r["id"] == "codex:main")
+            .expect("main row");
+        let team_row = rows
+            .iter()
+            .find(|r| r["id"] == "codex:team")
+            .expect("team row");
+        assert_eq!(main_row["removeRefusal"], "last_account");
+        assert!(team_row["removeRefusal"].is_null(), "{team_row}");
+        assert_eq!(team_row["actions"]["remove"], true);
     }
 }

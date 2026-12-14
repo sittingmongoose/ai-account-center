@@ -381,16 +381,30 @@ fn approve(native: &NativeOwners, review: Review<'_>) -> Option<Reply> {
     })
 }
 
+fn remove_rollback_failed_message(state: codex::RemoveRollbackState) -> &'static str {
+    match state {
+        codex::RemoveRollbackState::Unpinned => {
+            "The account was unpinned, and codex-profiles.yaml could not be updated. Reload to check the Codex accounts."
+        }
+        codex::RemoveRollbackState::Restored => {
+            "The removal failed, and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts."
+        }
+        codex::RemoveRollbackState::Unknown => {
+            "The removal failed and logins-step3.json could not be verified afterwards. Reload to check the Codex accounts."
+        }
+    }
+}
+
 fn saved_error(reason: RemoveError, commit: bool) -> Reply {
     let (code, message) = match reason {
         RemoveError::Missing if !commit => return Refusal::Missing.reply(),
         RemoveError::Missing | RemoveError::Stale => return Refusal::Stale.reply(),
         RemoveError::Failed => return Refusal::Failed.reply(),
-        RemoveError::RollbackFailed => {
+        RemoveError::RollbackFailed(state) => {
             return error(
                 500,
                 "rollback_failed",
-                "The account was unpinned, and codex-profiles.yaml could not be updated. Reload to check the Codex accounts.",
+                remove_rollback_failed_message(state),
             );
         }
         RemoveError::Running => return Refusal::Running.reply(),
@@ -842,5 +856,21 @@ mod tests {
             Err(Refusal::Stale)
         ));
         jobs.stop().await;
+    }
+
+    #[test]
+    fn remove_rollback_failed_messages_match_reread_state() {
+        assert!(
+            super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unpinned)
+                .contains("was unpinned")
+        );
+        assert!(
+            super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Restored)
+                .contains("stayed pinned")
+        );
+        assert!(
+            super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unknown)
+                .contains("could not be verified")
+        );
     }
 }

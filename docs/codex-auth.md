@@ -94,11 +94,16 @@ because the browser submits only a profile name and an identity digest, never a
 token or sign-in code, while session, origin, and CSRF admission still run. Both
 the dashboard and CLI refuse profile names that still exist under
 `codex-instances/` or in `disabled-rollback/manifest.json` so a later
-`--logins-restore` cannot revive an earlier account under a reused name. If a
-crash or storage failure ever leaves a pin in `logins-step3.json` without its
-matching row in `codex-profiles.yaml`, re-running **Add account** or
-`--logins-pin-codex` with the same name repairs the registry row under the same
-leases, and **Remove** can clean a pin-only entry directly.
+`--logins-restore` cannot revive an earlier account under a reused name. If a hand edit or storage failure ever leaves a pin in `logins-step3.json`
+without a matching row in `codex-profiles.yaml`, the dashboard lists that
+pin-only entry as an unavailable Codex row with **Remove** enabled (which
+removes only the pin from `logins-step3.json`), and **Add account** surfaces
+its T3 sign-in with the pinned profile name filled in and locked for repair.
+`aac-agent --logins-pin-codex <profile-name>` repairs under that pinned name
+and names the pinned profile in its refusal if a different name is passed. If
+`aac-agent --logins-restore` fails with `Busy` because a dashboard pin held
+`logins-step3.json`, running `--logins-restore` again is safe and completes the
+restore.
 
 The same switch cuts Claude renewal to that computer's sign-ins, one per
 account. The name must be a computer in the Claude renewal settings, or the

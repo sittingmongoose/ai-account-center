@@ -166,15 +166,21 @@ pub fn flow_view(
                     let email = text(cand, "email");
                     let plan = text(cand, "plan");
                     let host_label = text(cand, "hostLabel");
+                    let pinned_name = text(cand, "pinnedName");
                     let base = if plan.is_empty() {
                         email.to_string()
                     } else {
                         format!("{email} ({plan})")
                     };
-                    let btn_label = if host_label.is_empty() {
+                    let with_host = if host_label.is_empty() {
                         base
                     } else {
                         format!("{base} on {host_label}")
+                    };
+                    let btn_label = if pinned_name.is_empty() {
+                        with_host
+                    } else {
+                        format!("{with_host} (repair {pinned_name})")
                     };
                     v.actions.push(Action {
                         busy,
@@ -195,22 +201,48 @@ pub fn flow_view(
             v.cur = 1;
             let email = text(f, "email");
             let plan = text(f, "plan");
-            v.title = "Name the Codex profile".into();
-            v.body = if plan.is_empty() {
-                format!("Pin {email} from its T3 Codex sign-in.")
+            let pinned_name = text(f, "pinnedName");
+            let is_repair = !pinned_name.is_empty();
+            if is_repair {
+                v.steps = steps(&["Find T3 login", "Repair profile", "Repaired"]);
+                v.title = format!("Repair Codex profile {pinned_name}");
+                v.body = if plan.is_empty() {
+                    format!(
+                        "Restore {email} to the profile list under its existing step-3 pin {pinned_name}."
+                    )
+                } else {
+                    format!(
+                        "Restore {email} ({plan}) to the profile list under its existing step-3 pin {pinned_name}."
+                    )
+                };
+                v.input_kind = "name".into();
+                v.input_label = "Pinned profile name (locked)".into();
+                v.input_placeholder = pinned_name.into();
+                v.input_seed = pinned_name.into();
+                v.input_readonly = true;
             } else {
-                format!("Pin {email} ({plan}) from its T3 Codex sign-in.")
+                v.title = "Name the Codex profile".into();
+                v.body = if plan.is_empty() {
+                    format!("Pin {email} from its T3 Codex sign-in.")
+                } else {
+                    format!("Pin {email} ({plan}) from its T3 Codex sign-in.")
+                };
+                v.input_kind = "name".into();
+                v.input_label = "Profile name".into();
+                v.input_placeholder = "codex-2".into();
+                v.input_seed = text(f, "name").into();
+            }
+            let submit_label = if is_repair {
+                "Repair profile"
+            } else {
+                "Pin account"
             };
-            v.input_kind = "name".into();
-            v.input_label = "Profile name".into();
-            v.input_placeholder = "codex-2".into();
-            v.input_seed = text(f, "name").into();
             v.actions = vec![
                 Action {
                     busy,
                     enabled: !busy,
                     style: "primary".into(),
-                    ..btn("flow-submit", provider, "Pin account")
+                    ..btn("flow-submit", provider, submit_label)
                 },
                 Action {
                     busy,
@@ -1579,5 +1611,56 @@ mod tests {
         );
         assert_eq!(flow.actions[1].act, "codex-pin-pick");
         assert_eq!(flow.actions[1].label, "same@example.test on Nas Lab");
+    }
+
+    #[test]
+    fn codex_pin_repair_locks_name_and_labels_repair_action() {
+        let choose = json!({
+            "type": "codex-pin",
+            "step": "choose",
+            "serial": 3,
+            "busy": false,
+            "candidates": [
+                { "identity": "a".repeat(64), "email": "team@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM", "pinnedName": "team" }
+            ]
+        });
+        let choose_view = flow_view(
+            "codex",
+            Some(&choose),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        );
+        assert_eq!(
+            choose_view.actions[0].label,
+            "team@example.test (pro) on Ubuntu VM (repair team)"
+        );
+
+        let name = json!({
+            "type": "codex-pin",
+            "step": "name",
+            "serial": 3,
+            "busy": false,
+            "identity": "a".repeat(64),
+            "email": "team@example.test",
+            "plan": "pro",
+            "name": "team",
+            "pinnedName": "team"
+        });
+        let name_view = flow_view(
+            "codex",
+            Some(&name),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        );
+        assert_eq!(name_view.title, "Repair Codex profile team");
+        assert_eq!(name_view.input_kind, "name");
+        assert_eq!(name_view.input_seed, "team");
+        assert!(name_view.input_readonly);
+        assert_eq!(name_view.actions[0].act, "flow-submit");
+        assert_eq!(name_view.actions[0].label, "Repair profile");
     }
 }

@@ -433,6 +433,7 @@ enum Pending {
     CodexPin {
         name: String,
         email: String,
+        repair: bool,
         serial: i64,
     },
     Adopt {
@@ -672,8 +673,9 @@ impl Controller {
             Pending::CodexPin {
                 name,
                 email,
+                repair,
                 serial,
-            } => self.on_codex_pin(name, email, serial, result),
+            } => self.on_codex_pin(name, email, repair, serial, result),
             Pending::Adopt { provider } => self.on_adopt(provider, result),
             Pending::Code { provider } => self.on_code(provider, result),
             Pending::Key {

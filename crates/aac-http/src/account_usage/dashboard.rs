@@ -36,6 +36,8 @@ pub struct Lifecycle {
     pub jobs: Map<String, Value>,
     /// True when Central Logins step 3 Codex pinning is active.
     pub codex_step3: bool,
+    /// Number of Codex profiles currently saved in `codex-profiles.yaml` under step 3.
+    pub codex_step3_registered_count: Option<usize>,
 }
 
 fn listed(value: &Value, word: &Value) -> bool {
@@ -128,8 +130,9 @@ fn provider(
     }
     let step3_codex = row.id == Codex && lifecycle.codex_step3 && lifecycle.mounted;
     let (sign_in_requires_secure, sign_in_available, sign_in_reason) = if step3_codex {
+        let registered = lifecycle.codex_step3_registered_count.unwrap_or(count);
         if let Some(caps) = capabilities.as_object_mut() {
-            caps.insert("add".into(), json!(count < 16));
+            caps.insert("add".into(), json!(registered < 16));
             caps.insert("signInAgain".into(), json!(false));
         }
         (false, false, json!("step3_t3_signin"))

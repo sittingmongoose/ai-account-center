@@ -193,6 +193,7 @@ pub struct Flow {
     pub input_placeholder: String,
     #[serde(deserialize_with = "nullable")]
     pub input_seed: String,
+    pub input_readonly: bool,
     pub input_password: bool,
     pub label_field: bool,
     pub code_shown: bool,

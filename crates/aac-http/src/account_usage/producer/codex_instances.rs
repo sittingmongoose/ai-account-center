@@ -22,6 +22,7 @@ pub(super) fn mode(read: Option<Result<Option<Switch>, aac_core::Failure>>) -> M
 pub(super) enum Unavailable {
     Damaged,
     Unpinned,
+    PinOnly,
     NotListed,
     NoLogin,
     FallbackListUnreadable,
@@ -36,7 +37,10 @@ impl Unavailable {
                 "The Central Logins switch file cannot be read, so no Codex login is read."
             }
             Unavailable::Unpinned => {
-                "No account was recorded for this profile when its saved copy was retired, so no login is read for it."
+                "This profile has no step-3 account pin in logins-step3.json, so no login is read for it."
+            }
+            Unavailable::PinOnly => {
+                "Pinned in step 3 but missing from the profile list. Repair it through Add account or remove it."
             }
             Unavailable::NotListed => "The Codex logins on this computer could not be listed.",
             Unavailable::NoLogin => {
@@ -178,6 +182,8 @@ pub(crate) struct UnpinnedCodexCandidate {
     pub plan: Option<String>,
     pub host: String,
     pub host_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_name: Option<String>,
 }
 
 pub(crate) fn collect_unpinned_from_inventory(
@@ -248,6 +254,7 @@ pub(crate) fn collect_unpinned_from_inventory(
                         plan,
                         host: host.to_owned(),
                         host_label: host_label.to_owned(),
+                        pinned_name: None,
                     },
                 ),
             );
@@ -457,5 +464,44 @@ mod tests {
             "Ubuntu VM",
             &mut seen,
         ));
+    }
+
+    #[test]
+    fn unpinned_and_pin_only_unavailable_rows_match_actual_state_without_invented_usage() {
+        let unpinned = unavailable_row("work", Unavailable::Unpinned, None, None);
+        assert_eq!(unpinned["status"], "unavailable");
+        assert!(
+            unpinned["message"]
+                .as_str()
+                .expect("message")
+                .contains("no step-3 account pin")
+        );
+        assert!(
+            !unpinned["message"]
+                .as_str()
+                .expect("message")
+                .contains("saved copy was retired")
+        );
+
+        let pin = CodexPin {
+            identity: key('b'),
+            email: "team@example.test".into(),
+        };
+        let pin_only = unavailable_row("team", Unavailable::PinOnly, Some(&pin), None);
+        assert_eq!(pin_only["id"], "codex:team");
+        assert_eq!(pin_only["label"], "team");
+        assert_eq!(pin_only["email"], "team@example.test");
+        assert!(pin_only["plan"].is_null());
+        assert_eq!(pin_only["status"], "unavailable");
+        assert_eq!(pin_only["windows"], json!([]));
+        assert!(pin_only["fetchedAt"].is_null());
+        assert!(pin_only["sampledAt"].is_null());
+        assert_eq!(pin_only["capabilities"]["codexProfile"], "team");
+        assert!(
+            pin_only["message"]
+                .as_str()
+                .expect("message")
+                .contains("Pinned in step 3 but missing from the profile list")
+        );
     }
 }

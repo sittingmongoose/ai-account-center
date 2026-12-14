@@ -982,3 +982,76 @@ fn codex_pin_suggests_hyphenated_name_for_dotted_email_local_part() {
     assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
     assert_eq!(ctl.state.flows["codex"]["name"], json!("first-last-work"));
 }
+
+#[test]
+fn codex_pin_repairs_pin_only_candidate_with_locked_name_even_when_row_is_listed() {
+    let id1 = "f".repeat(64);
+    let mut server = Server::new(vec![
+        (
+            "GET /api/accounts/codex-candidates",
+            vec![Answer::Ok(json!({
+                "step3": true,
+                "host": "ubuntu",
+                "candidates": [
+                    {
+                        "identity": id1,
+                        "email": "different-local@example.test",
+                        "plan": "pro",
+                        "host": "ubuntu",
+                        "hostLabel": "Ubuntu VM",
+                        "pinnedName": "team"
+                    }
+                ]
+            }))],
+        ),
+        (
+            "POST /api/accounts/add",
+            vec![Answer::Ok(json!({
+                "pinned": true,
+                "account": {
+                    "id": "codex:team",
+                    "provider": "codex",
+                    "profileName": "team",
+                    "email": "different-local@example.test",
+                    "plan": "pro"
+                }
+            }))],
+        ),
+    ]);
+    let mut dash = dashboard(
+        json!([{
+            "id": "codex:team",
+            "provider": "codex",
+            "label": "team",
+            "email": "different-local@example.test",
+            "status": "unavailable",
+            "capabilities": { "codexProfile": "team" }
+        }]),
+        json!({}),
+    );
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+    assert_eq!(ctl.state.flows["codex"]["name"], json!("team"));
+    assert_eq!(ctl.state.flows["codex"]["pinnedName"], json!("team"));
+
+    act(
+        &mut ctl,
+        &mut server,
+        "flow-submit",
+        "codex\nwrong-override\n",
+    );
+    let last_post = server
+        .calls
+        .iter()
+        .rev()
+        .find(|(method, path, _)| method == "POST" && path == "/api/accounts/add")
+        .expect("repair POST");
+    assert_eq!(
+        last_post.2,
+        json!({ "provider": "codex", "profileName": "team", "identity": id1 })
+    );
+    assert_eq!(server.last_toast().1, "team repaired");
+}

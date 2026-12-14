@@ -158,9 +158,10 @@ impl Usage {
         if let Some(reply) = self.admit_recheck(&id) {
             return reply;
         }
+        let companions = self.companions().await;
         match self
             .producer
-            .recheck_resolved(&self.cache, &self.companions(), resolved)
+            .recheck_resolved(&self.cache, &companions, resolved)
             .await
         {
             Ok(Some(row)) => {

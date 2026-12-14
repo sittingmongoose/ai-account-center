@@ -196,6 +196,20 @@ fn display_fields(identity: &Identity) -> Meta {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PinRollbackState {
+    Unpinned,
+    StillPinned,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RemoveRollbackState {
+    Unpinned,
+    Restored,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RemoveError {
     Missing,
     Active,
@@ -205,7 +219,7 @@ pub(super) enum RemoveError {
     Running,
     Stale,
     Failed,
-    RollbackFailed,
+    RollbackFailed(RemoveRollbackState),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,19 +237,20 @@ pub(super) fn step3_state(root: &Path) -> Step3State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Step3PinError {
     BadName,
     BadPin,
     Step3Off,
     Damaged,
+    RollbackRecordDamaged,
     RegistryUnavailable,
     Busy,
     TooMany,
     NameInUse,
-    DuplicateIdentity,
+    DuplicateIdentity(Option<String>),
     WriteFailed,
-    RollbackFailed,
+    RollbackFailed(PinRollbackState),
 }
 
 fn pin_error_to_step3(err: PinError) -> Step3PinError {
@@ -245,7 +260,7 @@ fn pin_error_to_step3(err: PinError) -> Step3PinError {
         PinError::Step3Off | PinError::CodexNotSwitched => Step3PinError::Step3Off,
         PinError::TooMany => Step3PinError::TooMany,
         PinError::NameInUse => Step3PinError::NameInUse,
-        PinError::DuplicateIdentity => Step3PinError::DuplicateIdentity,
+        PinError::DuplicateIdentity => Step3PinError::DuplicateIdentity(None),
         PinError::Failure(failure) => match failure.cause {
             aac_core::Cause::Busy => Step3PinError::Busy,
             aac_core::Cause::Damaged => Step3PinError::Damaged,
@@ -337,11 +352,11 @@ where
     match login_rollback::has_quarantined_codex(root, name) {
         Ok(true) => return Err(Step3PinError::NameInUse),
         Ok(false) => {}
-        Err(_) => return Err(Step3PinError::Damaged),
+        Err(_) => return Err(Step3PinError::RollbackRecordDamaged),
     }
     for (_, meta) in &current.profiles {
         if codex_identity::same_text(word(meta, "email"), Some(email)) {
-            return Err(Step3PinError::DuplicateIdentity);
+            return Err(Step3PinError::DuplicateIdentity(None));
         }
     }
     let switch = login_rollback::read_switch(root)
@@ -362,10 +377,10 @@ where
         }
         Some(_) => return Err(Step3PinError::NameInUse),
         None => {
-            if pins.values().any(|existing| {
+            if let Some((other_name, _)) = pins.iter().find(|(_, existing)| {
                 existing.identity == identity || existing.email.eq_ignore_ascii_case(email)
             }) {
-                return Err(Step3PinError::DuplicateIdentity);
+                return Err(Step3PinError::DuplicateIdentity(Some(other_name.clone())));
             }
             if pins.len() >= 64 {
                 return Err(Step3PinError::TooMany);
@@ -403,17 +418,32 @@ where
                     .is_some_and(|existing_pins| existing_pins.contains_key(name)) =>
             {
                 if unpin_fn(root, &switch_store, name).is_err() {
-                    return Err(Step3PinError::RollbackFailed);
+                    match login_rollback::read_switch(root) {
+                        Ok(Some(after_unpin))
+                            if after_unpin
+                                .codex
+                                .as_ref()
+                                .is_some_and(|p| p.contains_key(name)) =>
+                        {
+                            return Err(Step3PinError::RollbackFailed(
+                                PinRollbackState::StillPinned,
+                            ));
+                        }
+                        Err(_) => {
+                            return Err(Step3PinError::RollbackFailed(PinRollbackState::Unknown));
+                        }
+                        Ok(_) => {}
+                    }
                 }
                 if write_registry(&metadata, root, prior.as_bytes()).is_err() {
-                    return Err(Step3PinError::RollbackFailed);
+                    return Err(Step3PinError::RollbackFailed(PinRollbackState::Unpinned));
                 }
                 return Err(mapped);
             }
-            Err(_) => return Err(Step3PinError::RollbackFailed),
+            Err(_) => return Err(Step3PinError::RollbackFailed(PinRollbackState::Unknown)),
             Ok(_) => {
                 if write_registry(&metadata, root, prior.as_bytes()).is_err() {
-                    return Err(Step3PinError::RollbackFailed);
+                    return Err(Step3PinError::RollbackFailed(PinRollbackState::Unpinned));
                 }
                 return Err(mapped);
             }
@@ -528,19 +558,44 @@ where
     } else {
         None
     };
-    unpin_fn(root, &switch_store, name).map_err(|failure| {
-        if failure.cause == aac_core::Cause::Busy {
-            RemoveError::Busy
-        } else {
-            RemoveError::Failed
+    if let Err(failure) = unpin_fn(root, &switch_store, name) {
+        match login_rollback::read_switch(root) {
+            Ok(Some(sw))
+                if sw
+                    .codex
+                    .as_ref()
+                    .is_some_and(|pins| pins.contains_key(name)) =>
+            {
+                return Err(if failure.cause == aac_core::Cause::Busy {
+                    RemoveError::Busy
+                } else {
+                    RemoveError::Failed
+                });
+            }
+            Err(_) => {
+                return Err(RemoveError::RollbackFailed(RemoveRollbackState::Unknown));
+            }
+            Ok(_) => {}
         }
-    })?;
+    }
     if let Some(next) = next
         && write_registry(&metadata, root, next.as_bytes()).is_err()
     {
         if let Some(pin) = prior_pin {
             if repin_fn(root, &switch_store, name, pin).is_err() {
-                return Err(RemoveError::RollbackFailed);
+                let state = match login_rollback::read_switch(root) {
+                    Ok(Some(sw))
+                        if sw
+                            .codex
+                            .as_ref()
+                            .is_some_and(|pins| pins.contains_key(name)) =>
+                    {
+                        RemoveRollbackState::Restored
+                    }
+                    Ok(_) => RemoveRollbackState::Unpinned,
+                    Err(_) => RemoveRollbackState::Unknown,
+                };
+                return Err(RemoveError::RollbackFailed(state));
             }
             return Err(RemoveError::Failed);
         }
@@ -842,7 +897,7 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:01:00Z",
             ),
-            Err(Step3PinError::DuplicateIdentity)
+            Err(Step3PinError::DuplicateIdentity(Some("extra".into())))
         );
 
         let fp = review(&root, "extra", false).unwrap();
@@ -1071,7 +1126,10 @@ mod tests {
             },
             login_rollback::unpin_codex_with,
         );
-        assert_eq!(err, Err(Step3PinError::RollbackFailed));
+        assert_eq!(
+            err,
+            Err(Step3PinError::RollbackFailed(PinRollbackState::Unpinned))
+        );
         assert!(codex_registry::read(&reg_path).unwrap().has("extra"));
         assert!(
             !login_rollback::read_switch(&ccs)
@@ -1138,7 +1196,10 @@ mod tests {
             },
             |_, _, _| Err(std::io::Error::other("enospc")),
         );
-        assert_eq!(err, Err(RemoveError::RollbackFailed));
+        assert_eq!(
+            err,
+            Err(RemoveError::RollbackFailed(RemoveRollbackState::Unpinned))
+        );
         assert!(codex_registry::read(&reg_path).unwrap().has("extra"));
         assert!(
             !login_rollback::read_switch(&ccs)
@@ -1209,10 +1270,52 @@ mod tests {
                 ))
             },
         );
-        assert_eq!(err, Err(Step3PinError::RollbackFailed));
+        assert_eq!(
+            err,
+            Err(Step3PinError::RollbackFailed(PinRollbackState::StillPinned))
+        );
         assert!(codex_registry::read(&reg_path).unwrap().has("extra"));
         assert!(
             login_rollback::read_switch(&ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("extra")
+        );
+
+        let scope2 = tempfile::tempdir().unwrap();
+        let root2 = scope2.path().canonicalize().unwrap();
+        let (ccs2, owners2) = step3_fixture_with_owners(&root2);
+        let reg_path2 = ccs2.join("codex-profiles.yaml");
+        let err = pin_step3_ops(
+            &ccs2,
+            &owners2,
+            "extra",
+            &"b".repeat(64),
+            "extra@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+            |metadata, dir, bytes| metadata.writer().codex_metadata(dir, bytes),
+            |dir, store, name, pin| {
+                login_rollback::pin_codex_with(dir, store, name, pin).unwrap();
+                Err(PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "folder sync failed",
+                )))
+            },
+            |dir, store, name| {
+                login_rollback::unpin_codex_with(dir, store, name).unwrap();
+                Err(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "unpin folder sync failed",
+                ))
+            },
+        );
+        assert_eq!(err, Err(Step3PinError::WriteFailed));
+        assert!(!codex_registry::read(&reg_path2).unwrap().has("extra"));
+        assert!(
+            !login_rollback::read_switch(&ccs2)
                 .unwrap()
                 .unwrap()
                 .codex
@@ -1261,7 +1364,7 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
-            Err(Step3PinError::DuplicateIdentity)
+            Err(Step3PinError::DuplicateIdentity(Some("extra".into())))
         );
 
         pin_step3(
@@ -1297,7 +1400,16 @@ mod tests {
         .unwrap();
         assert!(!codex_registry::read(&reg_path).unwrap().has("orphan"));
         let fp = review(&ccs, "orphan", false).unwrap();
-        remove(&ccs, &owners, "orphan", &fp).unwrap();
+        remove_step3_ops(
+            &ccs,
+            &owners,
+            "orphan",
+            &fp,
+            login_rollback::unpin_codex_with,
+            login_rollback::pin_codex_with,
+            |_, _, _| panic!("pin-only remove must not write codex-profiles.yaml"),
+        )
+        .unwrap();
         assert!(
             !login_rollback::read_switch(&ccs)
                 .unwrap()
@@ -1308,5 +1420,126 @@ mod tests {
         );
         let reg_after = codex_registry::read(&reg_path).unwrap();
         assert!(reg_after.has("existing") && reg_after.has("extra"));
+    }
+
+    #[test]
+    fn step3_remove_rereads_switch_after_unpin_and_repin_errors() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        let reg_path = ccs.join("codex-profiles.yaml");
+        pin_step3(
+            &ccs,
+            &owners,
+            "extra",
+            &"b".repeat(64),
+            "extra@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+
+        let fp = review(&ccs, "extra", false).unwrap();
+        remove_step3_ops(
+            &ccs,
+            &owners,
+            "extra",
+            &fp,
+            |dir, store, name| {
+                login_rollback::unpin_codex_with(dir, store, name).unwrap();
+                Err(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "folder sync failed",
+                ))
+            },
+            login_rollback::pin_codex_with,
+            |metadata, dir, bytes| metadata.writer().codex_metadata(dir, bytes),
+        )
+        .unwrap();
+        assert!(!codex_registry::read(&reg_path).unwrap().has("extra"));
+        assert!(
+            !login_rollback::read_switch(&ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("extra")
+        );
+
+        pin_step3(
+            &ccs,
+            &owners,
+            "extra2",
+            &"c".repeat(64),
+            "extra2@example.test",
+            Some("pro"),
+            "2026-12-14T19:05:00Z",
+        )
+        .unwrap();
+        let fp2 = review(&ccs, "extra2", false).unwrap();
+        let err = remove_step3_ops(
+            &ccs,
+            &owners,
+            "extra2",
+            &fp2,
+            login_rollback::unpin_codex_with,
+            |dir, store, name, pin| {
+                login_rollback::pin_codex_with(dir, store, name, pin).unwrap();
+                Err(PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "repin folder sync failed",
+                )))
+            },
+            |_, _, _| Err(std::io::Error::other("enospc")),
+        );
+        assert_eq!(
+            err,
+            Err(RemoveError::RollbackFailed(RemoveRollbackState::Restored))
+        );
+        assert!(codex_registry::read(&reg_path).unwrap().has("extra2"));
+        assert!(
+            login_rollback::read_switch(&ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("extra2")
+        );
+    }
+
+    #[test]
+    fn step3_pin_reports_rollback_record_damaged_for_corrupt_manifest() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        let manifest = ccs.join("disabled-rollback/manifest.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                manifest.parent().unwrap(),
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+        std::fs::write(&manifest, b"{not valid json").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "extra",
+                &"b".repeat(64),
+                "extra@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Err(Step3PinError::RollbackRecordDamaged)
+        );
     }
 }

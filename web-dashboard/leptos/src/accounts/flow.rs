@@ -13,7 +13,19 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
     let input = RwSignal::new(String::new());
     let label = RwSignal::new(String::new());
     let key = Memo::new(move |_| flow.with(|f| f.key.clone()));
-    let kind = Memo::new(move |_| flow.with(|f| f.input_kind.clone()));
+    let kind = Memo::new(move |_| {
+        flow.with(|f| {
+            (
+                f.input_kind.clone(),
+                f.input_readonly,
+                if f.input_readonly {
+                    f.input_seed.clone()
+                } else {
+                    String::new()
+                },
+            )
+        })
+    });
     Effect::new(move |prev: Option<String>| {
         let k = key.get();
         if prev.as_ref() != Some(&k) {
@@ -22,7 +34,7 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
         }
         k
     });
-    Effect::new(move |prev: Option<String>| {
+    Effect::new(move |prev: Option<(String, bool, String)>| {
         let k = kind.get();
         if prev.is_some() && prev.as_ref() != Some(&k) {
             input.set(flow.with_untracked(|f| f.input_seed.clone()));
@@ -63,6 +75,7 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
                 f.input_placeholder.clone(),
                 f.input_password,
                 f.label_field,
+                f.input_readonly,
             )
         })
     });
@@ -100,10 +113,16 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
                                 }
                                 autocapitalize="off" spellcheck="false"
                                 placeholder=move || field_kind.with(|k| k.2.clone())
+                                readonly=move || field_kind.with(|k| k.5)
+                                aria-readonly=move || field_kind.with(|k| k.5).then_some("true")
                                 disabled=move || busy.get()
                                 data-probe=move || format!("flow-input:{}", name.get_value())
                                 prop:value=move || input.get()
-                                on:input=move |e| input.set(event_target_value(&e))
+                                on:input=move |e| {
+                                    if !field_kind.with_untracked(|k| k.5) {
+                                        input.set(event_target_value(&e));
+                                    }
+                                }
                                 on:keydown=move |e: web_sys::KeyboardEvent| if e.key() == "Enter" { e.prevent_default(); if can_submit() { submit.run(()); } }/>
                         </label>
                         <Show when=move || field_kind.with(|k| k.4)>

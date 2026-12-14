@@ -112,9 +112,25 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Could not check T3 Codex sign-ins",
             "The host running T3 Codex did not answer. Try again.",
         ),
-        "duplicate_identity" => plain(
-            "Already saved",
-            "That account is already saved as another profile.",
+        "duplicate_identity" => {
+            let pinned = field(payload, "pinnedName");
+            if pinned.is_empty() {
+                plain(
+                    "Already saved",
+                    "That account is already saved as another profile.",
+                )
+            } else {
+                t(
+                    "Already pinned".into(),
+                    format!(
+                        "That account is already pinned as profile {pinned}. Repair or remove {pinned} instead."
+                    ),
+                )
+            }
+        }
+        "rollback_record_damaged" => plain(
+            "Quarantine record cannot be read",
+            "Check disabled-rollback/manifest.json on the dashboard computer before adding a Codex account.",
         ),
         "step3_off" => plain(
             "Central Logins step 3 is off",
@@ -991,6 +1007,10 @@ mod tests {
                 "T3 Codex sign-in is no longer available",
             ),
             ("step3_damaged", "Step 3 switch cannot be read"),
+            (
+                "rollback_record_damaged",
+                "Quarantine record cannot be read",
+            ),
             ("inventory_failed", "Could not check T3 Codex sign-ins"),
         ] {
             let body = serde_json::json!({"code": code});
@@ -1004,5 +1024,29 @@ mod tests {
             assert_eq!(refusal.title, expected_title, "code={code}");
             assert!(!refusal.body.is_empty(), "code={code}");
         }
+        let manifest_body = serde_json::json!({"code": "rollback_record_damaged"});
+        let manifest_refusal = error_text(
+            Failure::answered(500.0, &manifest_body),
+            Ctx {
+                provider: "codex",
+                ..Ctx::default()
+            },
+        );
+        assert!(
+            manifest_refusal
+                .body
+                .contains("disabled-rollback/manifest.json")
+        );
+
+        let dup_body = serde_json::json!({"code": "duplicate_identity", "pinnedName": "team"});
+        let dup_refusal = error_text(
+            Failure::answered(409.0, &dup_body),
+            Ctx {
+                provider: "codex",
+                ..Ctx::default()
+            },
+        );
+        assert_eq!(dup_refusal.title, "Already pinned");
+        assert!(dup_refusal.body.contains("team"));
     }
 }

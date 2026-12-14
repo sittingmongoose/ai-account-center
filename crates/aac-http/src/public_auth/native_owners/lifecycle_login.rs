@@ -460,6 +460,20 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
     }
 }
 
+fn pin_rollback_failed_message(name: &str, state: codex::PinRollbackState) -> String {
+    match state {
+        codex::PinRollbackState::Unpinned => format!(
+            "The Codex pin failed and codex-profiles.yaml could not be restored; {name} is still listed in codex-profiles.yaml without a pin."
+        ),
+        codex::PinRollbackState::StillPinned => format!(
+            "The Codex pin reported an error after logins-step3.json was updated and rollback failed; {name} remains pinned in both logins-step3.json and codex-profiles.yaml."
+        ),
+        codex::PinRollbackState::Unknown => format!(
+            "The Codex pin failed and logins-step3.json could not be verified afterwards; codex-profiles.yaml still lists {name}. Reload to check."
+        ),
+    }
+}
+
 pub(super) async fn add_codex(
     native: &NativeOwners,
     body: &Map<String, Value>,
@@ -595,7 +609,19 @@ pub(super) async fn add_codex(
                     "id_in_use",
                     "That name is already used by another account.",
                 ),
-                Ok(Err(codex::Step3PinError::DuplicateIdentity)) => error(
+                Ok(Err(codex::Step3PinError::DuplicateIdentity(Some(other)))) => {
+                    super::no_store(response(
+                        409,
+                        json!({
+                            "error": format!(
+                                "That account is already pinned as profile {other}. Repair or remove {other} instead."
+                            ),
+                            "code": "duplicate_identity",
+                            "pinnedName": other,
+                        }),
+                    ))
+                }
+                Ok(Err(codex::Step3PinError::DuplicateIdentity(None))) => error(
                     409,
                     "duplicate_identity",
                     "That account is already saved as another profile. Nothing was added.",
@@ -620,12 +646,15 @@ pub(super) async fn add_codex(
                     "step3_damaged",
                     "The Central Logins switch file cannot be read safely.",
                 ),
-                Ok(Err(codex::Step3PinError::RollbackFailed)) => error(
+                Ok(Err(codex::Step3PinError::RollbackRecordDamaged)) => error(
+                    500,
+                    "rollback_record_damaged",
+                    "disabled-rollback/manifest.json cannot be read safely on the dashboard computer.",
+                ),
+                Ok(Err(codex::Step3PinError::RollbackFailed(state))) => error(
                     500,
                     "rollback_failed",
-                    &format!(
-                        "The Codex pin failed and codex-profiles.yaml could not be restored; it may still list {name} (unpinned)."
-                    ),
+                    &pin_rollback_failed_message(name, state),
                 ),
                 Ok(Err(codex::Step3PinError::WriteFailed)) | Err(_) => {
                     error(500, "write_failed", "The change could not be saved safely.")
@@ -1141,6 +1170,132 @@ mod step3_http_tests {
         .await;
         assert_eq!(status, 409);
         assert_eq!(body["code"], "step3_t3_signin");
+
+        jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn step3_pin_only_candidates_repair_refusal_and_damaged_manifest_http_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        fs::create_dir_all(&root).unwrap();
+        set_private(&root, 0o700);
+        let work_id = "a".repeat(64);
+        let team_id = "b".repeat(64);
+        write_step3(&root, &[("work", &work_id, "work@example.test")]);
+        login_rollback::pin_codex_as_agent(
+            &root,
+            "team",
+            CodexPin {
+                identity: team_id.clone(),
+                email: "team@example.test".into(),
+            },
+        )
+        .unwrap();
+
+        let (mut native, jobs) = start_native(&root).await;
+        let wid = work_id.clone();
+        let tid = team_id.clone();
+        native.attach_test_codex_inventory(
+            Some("ubuntu"),
+            Arc::new(move |_, _, verb, _| {
+                assert_eq!(verb, "failover-inventory");
+                Ok(json!({
+                    "version": 1,
+                    "action": "inventory",
+                    "incompleteSelectors": [],
+                    "candidates": [
+                        {
+                            "locator": "1".repeat(64),
+                            "selectors": ["t3"],
+                            "identity": {"kind": "codex-principal-v1", "key": wid},
+                            "revision": "3".repeat(64),
+                            "email": "work@example.test",
+                            "plan": "pro"
+                        },
+                        {
+                            "locator": "2".repeat(64),
+                            "selectors": ["t3"],
+                            "identity": {"kind": "codex-principal-v1", "key": tid},
+                            "revision": "4".repeat(64),
+                            "email": "team@example.test",
+                            "plan": "pro"
+                        }
+                    ]
+                }))
+            }),
+        );
+
+        let (status, _, body) =
+            read_reply(handle_candidates(&native, get_req("/api/accounts/codex-candidates")).await)
+                .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(body["candidates"][0]["identity"], team_id);
+        assert_eq!(body["candidates"][0]["pinnedName"], "team");
+
+        let wrong_name = json!({
+            "provider": "codex",
+            "profileName": "other",
+            "identity": team_id
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, wrong_name.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["code"], "duplicate_identity");
+        assert_eq!(body["pinnedName"], "team");
+        assert!(body["error"].as_str().unwrap().contains("team"));
+
+        let manifest = root.join("disabled-rollback/manifest.json");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        set_private(manifest.parent().unwrap(), 0o700);
+        fs::write(&manifest, b"not-json").unwrap();
+        set_private(&manifest, 0o600);
+        let repair_body = json!({
+            "provider": "codex",
+            "profileName": "team",
+            "identity": team_id
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, repair_body.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 500);
+        assert_eq!(body["code"], "rollback_record_damaged");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("disabled-rollback/manifest.json")
+        );
+        fs::remove_file(&manifest).unwrap();
+
+        let (status, _, body) =
+            read_reply(add_codex(&native, repair_body.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 201);
+        assert_eq!(body["account"]["id"], "codex:team");
+        assert!(
+            aac_files::codex_registry::read(&root.join("codex-profiles.yaml"))
+                .unwrap()
+                .has("team")
+        );
+
+        let (status, _, body) =
+            read_reply(handle_candidates(&native, get_req("/api/accounts/codex-candidates")).await)
+                .await;
+        assert_eq!(status, 200);
+        assert!(body["candidates"].as_array().unwrap().is_empty());
+
+        assert!(
+            pin_rollback_failed_message("team", codex::PinRollbackState::Unpinned)
+                .contains("without a pin")
+        );
+        assert!(
+            pin_rollback_failed_message("team", codex::PinRollbackState::StillPinned)
+                .contains("remains pinned in both")
+        );
+        assert!(
+            pin_rollback_failed_message("team", codex::PinRollbackState::Unknown)
+                .contains("could not be verified")
+        );
 
         jobs.stop().await;
     }

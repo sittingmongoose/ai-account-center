@@ -393,12 +393,20 @@ impl Producer {
         mode: codex_instances::Mode,
     ) -> Vec<Value> {
         use futures_util::{StreamExt, stream};
-        if profiles.is_empty() {
-            return vec![];
-        }
         match mode {
-            codex_instances::Mode::Saved => {}
-            mode => return self.instance_codex_rows(profiles, mode, now).await,
+            codex_instances::Mode::Saved => {
+                if profiles.is_empty() {
+                    return vec![];
+                }
+            }
+            mode => {
+                if profiles.is_empty()
+                    && !matches!(&mode, codex_instances::Mode::Instance(pins) if !pins.is_empty())
+                {
+                    return vec![];
+                }
+                return self.instance_codex_rows(profiles, mode, now).await;
+            }
         }
         let platform = if cfg!(target_os = "macos") {
             "mac"
@@ -590,6 +598,18 @@ impl Producer {
                 })
                 .collect();
         };
+        let registered_names: std::collections::HashSet<String> =
+            profiles.iter().map(|p| p.name.clone()).collect();
+        let pin_only_rows: Vec<Value> = pins
+            .iter()
+            .filter(|(name, _)| !registered_names.contains(*name))
+            .map(|(name, pin)| {
+                codex_instances::unavailable_row(name, Unavailable::PinOnly, Some(pin), None)
+            })
+            .collect();
+        if profiles.is_empty() {
+            return pin_only_rows;
+        }
         let here = self.dashboard_computer();
         let (platform, alias): (&'static str, Option<String>) = if here.is_some() {
             let (p, a) =
@@ -607,7 +627,7 @@ impl Producer {
                     (platform, Some(route.id))
                 }
                 Err(why) => {
-                    return profiles
+                    let mut rows: Vec<Value> = profiles
                         .iter()
                         .map(|p| {
                             codex_instances::unavailable_row(
@@ -618,6 +638,8 @@ impl Producer {
                             )
                         })
                         .collect();
+                    rows.extend(pin_only_rows);
+                    return rows;
                 }
             }
         };
@@ -634,7 +656,7 @@ impl Producer {
         let inventory = &inventory;
         let pins = &pins;
         let active = active.as_deref();
-        stream::iter(profiles)
+        let mut rows: Vec<Value> = stream::iter(profiles)
             .map(move |profile| async move {
                 let name = profile.name;
                 let label = profile.label;
@@ -695,7 +717,9 @@ impl Producer {
             })
             .buffered(3)
             .collect()
-            .await
+            .await;
+        rows.extend(pin_only_rows);
+        rows
     }
 
     async fn read_primary_reply(
@@ -833,7 +857,7 @@ impl Producer {
         &self,
     ) -> Result<UnpinnedCodexInventory, &'static str> {
         let root = self.root.clone();
-        let (pins, existing_emails) = tokio::task::spawn_blocking(move || {
+        let (pins, orphan_pins, existing_emails) = tokio::task::spawn_blocking(move || {
             let sw = match aac_files::login_rollback::read_switch(&root) {
                 Ok(Some(sw)) => sw,
                 Ok(None) => return Err("step3_off"),
@@ -864,11 +888,16 @@ impl Producer {
                         })
                 })
                 .collect();
-            let complete_pins = pins
-                .into_iter()
-                .filter(|(name, _)| registry.has(name))
-                .collect();
-            Ok((complete_pins, emails))
+            let mut complete_pins = std::collections::BTreeMap::new();
+            let mut orphan_pins = std::collections::BTreeMap::new();
+            for (name, pin) in pins {
+                if registry.has(&name) {
+                    complete_pins.insert(name, pin);
+                } else {
+                    orphan_pins.insert(name, pin);
+                }
+            }
+            Ok((complete_pins, orphan_pins, emails))
         })
         .await
         .map_err(|_| "inventory_failed")??;
@@ -948,8 +977,18 @@ impl Producer {
                 );
             }
         }
-        let mut candidates: Vec<codex_instances::UnpinnedCodexCandidate> =
-            seen.into_values().map(|(_, cand)| cand).collect();
+        let mut candidates: Vec<codex_instances::UnpinnedCodexCandidate> = seen
+            .into_values()
+            .map(|(_, mut cand)| {
+                cand.pinned_name = orphan_pins
+                    .iter()
+                    .find(|(_, pin)| {
+                        pin.identity == cand.identity && pin.email.eq_ignore_ascii_case(&cand.email)
+                    })
+                    .map(|(name, _)| name.clone());
+                cand
+            })
+            .collect();
         candidates.sort_by(|a, b| {
             a.email
                 .to_ascii_lowercase()
@@ -2547,5 +2586,50 @@ mod tests {
         assert_eq!(listed.candidates.len(), 1);
         assert_eq!(listed.candidates[0].identity, orphan_id);
         assert_eq!(listed.candidates[0].email, "extra@example.test");
+        assert_eq!(listed.candidates[0].pinned_name.as_deref(), Some("extra"));
+    }
+
+    #[tokio::test]
+    async fn instance_codex_rows_lists_pin_only_entries_as_unavailable_without_usage() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let ccs = dir.path().canonicalize().expect("canon").join("ccs");
+        std::fs::create_dir_all(&ccs).expect("mkdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        let pins = std::collections::BTreeMap::from([(
+            "team".into(),
+            aac_files::login_rollback::CodexPin {
+                identity: "b".repeat(64),
+                email: "team@example.test".into(),
+            },
+        )]);
+        let producer = codex_fallback_producer(&ccs);
+        let rows = producer
+            .codex_rows(
+                Vec::new(),
+                &HashMap::new(),
+                1_763_121_600_000,
+                codex_instances::Mode::Instance(pins),
+            )
+            .await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "codex:team");
+        assert_eq!(rows[0]["label"], "team");
+        assert_eq!(rows[0]["email"], "team@example.test");
+        assert!(rows[0]["plan"].is_null());
+        assert_eq!(rows[0]["status"], "unavailable");
+        assert_eq!(rows[0]["windows"], json!([]));
+        assert!(rows[0]["fetchedAt"].is_null());
+        assert!(rows[0]["sampledAt"].is_null());
+        assert_eq!(rows[0]["capabilities"]["codexProfile"], "team");
+        assert!(
+            rows[0]["message"]
+                .as_str()
+                .expect("message")
+                .contains("Pinned in step 3 but missing from the profile list")
+        );
     }
 }
