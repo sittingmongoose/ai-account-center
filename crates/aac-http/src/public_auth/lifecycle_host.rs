@@ -47,6 +47,7 @@ impl Routes {
             "/api/accounts/trash/{id}/purge",
             "/api/accounts/trash/{id}/restore",
             "/api/accounts/add",
+            "/api/accounts/codex-candidates",
             "/api/accounts/{id}/open",
             "/api/accounts/{id}/remove",
             "/api/accounts/{id}/signin-again",

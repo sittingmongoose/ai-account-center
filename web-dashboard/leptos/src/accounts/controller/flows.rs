@@ -271,6 +271,18 @@ impl Controller {
         if KEY_PROVIDERS.contains(&provider) {
             return self.add_key(provider);
         }
+        if provider == "codex" && self.is_codex_step3() {
+            let mut fx = self.set_flow(
+                "codex",
+                json!({ "type": "codex-pin", "step": "loading", "busy": true }),
+            );
+            let serial = self.flow_serial("codex");
+            fx.push(self.call(
+                routes::codex_candidates(),
+                Pending::CodexCandidates { serial },
+            ));
+            return fx;
+        }
         if ["codex", "muse", "antigravity"].contains(&provider) {
             let taken = self.taken_profiles(provider);
             let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
@@ -690,6 +702,42 @@ impl Controller {
                 routes::submit_code(&job_id, &code),
                 Pending::Code {
                     provider: provider.to_string(),
+                },
+            ));
+            return fx;
+        }
+
+        if kind == "codex-pin" && step == "name" {
+            let name = input.trim().to_string();
+            let taken = self.taken_profiles("codex");
+            let taken_refs: Vec<&str> = taken.iter().map(String::as_str).collect();
+            if let Some(problem) = checks::profile_name_problem(&name, &taken_refs, "codex") {
+                return self.put_flow(
+                    "codex",
+                    serial,
+                    json!({ "name": name, "error": { "title": problem, "body": "" } }),
+                );
+            }
+            let identity = text(&flow, "identity").to_string();
+            let email = text(&flow, "email").to_string();
+            if identity.is_empty() {
+                return self.put_flow(
+                    "codex",
+                    serial,
+                    json!({ "error": { "title": "Choose a T3 Codex sign-in first.", "body": "" } }),
+                );
+            }
+            let mut fx = self.put_flow(
+                "codex",
+                serial,
+                json!({ "name": name, "busy": true, "error": Value::Null }),
+            );
+            fx.push(self.call(
+                routes::pin_codex(&name, &identity),
+                Pending::CodexPin {
+                    name,
+                    email,
+                    serial,
                 },
             ));
             return fx;
@@ -1726,6 +1774,236 @@ impl Controller {
             body: body.into(),
             ms: 6400,
         }]
+    }
+
+    fn is_codex_step3(&self) -> bool {
+        if self.dash.get("loginsStep3").and_then(Value::as_bool) == Some(true) {
+            return true;
+        }
+        self.state
+            .registry
+            .get("providers")
+            .and_then(Value::as_array)
+            .is_some_and(|providers| {
+                providers.iter().any(|provider| {
+                    text(provider, "id") == "codex"
+                        && provider.get("codexStep3").and_then(Value::as_bool) == Some(true)
+                })
+            })
+    }
+
+    fn suggest_codex_pin_name(&self, email: &str) -> String {
+        let taken = self.taken_profiles("codex");
+        let taken_refs: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let local = email.split('@').next().unwrap_or("");
+        let sanitized: String = local
+            .chars()
+            .map(|c| c.to_ascii_lowercase())
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .take(48)
+            .collect();
+        if !sanitized.is_empty()
+            && checks::profile_name_problem(&sanitized, &taken_refs, "codex").is_none()
+        {
+            sanitized
+        } else {
+            checks::suggest_name("codex", &taken_refs)
+        }
+    }
+
+    pub(super) fn refresh_codex_candidates(&mut self) -> Vec<Effect> {
+        let Some(flow) = self.flow("codex").cloned() else {
+            return Vec::new();
+        };
+        if text(&flow, "type") != "codex-pin"
+            || flow.get("busy").and_then(Value::as_bool) == Some(true)
+        {
+            return Vec::new();
+        }
+        let serial = self.flow_serial("codex");
+        let mut fx = self.put_flow(
+            "codex",
+            serial,
+            json!({ "step": "loading", "busy": true, "error": Value::Null }),
+        );
+        fx.push(self.call(
+            routes::codex_candidates(),
+            Pending::CodexCandidates { serial },
+        ));
+        fx
+    }
+
+    pub(super) fn on_codex_candidates(
+        &mut self,
+        serial: i64,
+        result: Result<(u16, Value), ErrAnswer>,
+    ) -> Vec<Effect> {
+        if self.flow_serial("codex") != serial {
+            return Vec::new();
+        }
+        match result {
+            Ok((_, payload)) => {
+                let host = text(&payload, "host").to_string();
+                let candidates: Vec<Value> = payload
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if candidates.is_empty() {
+                    return self.put_flow(
+                        "codex",
+                        serial,
+                        json!({
+                            "step": "empty",
+                            "busy": false,
+                            "host": host,
+                            "candidates": [],
+                            "error": Value::Null,
+                        }),
+                    );
+                }
+                if candidates.len() == 1 {
+                    let only = &candidates[0];
+                    let identity = text(only, "identity").to_string();
+                    let email = text(only, "email").to_string();
+                    let plan = text(only, "plan").to_string();
+                    let name = self.suggest_codex_pin_name(&email);
+                    return self.put_flow(
+                        "codex",
+                        serial,
+                        json!({
+                            "step": "name",
+                            "busy": false,
+                            "host": host,
+                            "candidates": candidates,
+                            "identity": identity,
+                            "email": email,
+                            "plan": plan,
+                            "name": name,
+                            "error": Value::Null,
+                        }),
+                    );
+                }
+                self.put_flow(
+                    "codex",
+                    serial,
+                    json!({
+                        "step": "choose",
+                        "busy": false,
+                        "host": host,
+                        "candidates": candidates,
+                        "error": Value::Null,
+                    }),
+                )
+            }
+            Err(error) => {
+                let refusal = error.words(Ctx {
+                    provider: "codex",
+                    what: "add",
+                    ..Default::default()
+                });
+                self.put_flow(
+                    "codex",
+                    serial,
+                    json!({
+                        "step": "empty",
+                        "busy": false,
+                        "error": { "title": refusal.title, "body": refusal.body },
+                    }),
+                )
+            }
+        }
+    }
+
+    pub(super) fn pick_codex_candidate(&mut self, identity: &str) -> Vec<Effect> {
+        let Some(flow) = self.flow("codex").cloned() else {
+            return Vec::new();
+        };
+        if text(&flow, "type") != "codex-pin"
+            || flow.get("busy").and_then(Value::as_bool) == Some(true)
+        {
+            return Vec::new();
+        }
+        let chosen = flow
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| text(item, "identity") == identity)
+                    .cloned()
+            });
+        let Some(chosen) = chosen else {
+            return Vec::new();
+        };
+        let email = text(&chosen, "email").to_string();
+        let plan = text(&chosen, "plan").to_string();
+        let name = self.suggest_codex_pin_name(&email);
+        let serial = self.flow_serial("codex");
+        self.put_flow(
+            "codex",
+            serial,
+            json!({
+                "step": "name",
+                "identity": identity,
+                "email": email,
+                "plan": plan,
+                "name": name,
+                "error": Value::Null,
+            }),
+        )
+    }
+
+    pub(super) fn on_codex_pin(
+        &mut self,
+        name: String,
+        email: String,
+        serial: i64,
+        result: Result<(u16, Value), ErrAnswer>,
+    ) -> Vec<Effect> {
+        if self.flow_serial("codex") != serial {
+            return Vec::new();
+        }
+        match result {
+            Ok((_, payload)) => {
+                let shown_email = payload
+                    .get("account")
+                    .map(|acct| text(acct, "email").to_string())
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or(email);
+                let mut fx = self.close_flow("codex");
+                fx.push(self.ok(
+                    format!("{name} added"),
+                    if shown_email.is_empty() {
+                        "Pinned from its T3 Codex sign-in. Its first reading arrives on refresh."
+                            .into()
+                    } else {
+                        format!(
+                            "Pinned {shown_email} from its T3 Codex sign-in. Its first reading arrives on refresh."
+                        )
+                    },
+                ));
+                fx.extend(self.reload());
+                fx
+            }
+            Err(error) => {
+                let refusal = error.words(Ctx {
+                    provider: "codex",
+                    what: "add",
+                    name: &name,
+                    ..Default::default()
+                });
+                self.put_flow(
+                    "codex",
+                    serial,
+                    json!({
+                        "step": "name",
+                        "busy": false,
+                        "error": { "title": refusal.title, "body": refusal.body },
+                    }),
+                )
+            }
+        }
     }
 }
 

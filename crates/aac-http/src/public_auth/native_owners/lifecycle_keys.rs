@@ -238,21 +238,11 @@ async fn admit_add(native: &NativeOwners, secure: bool, body: Map<String, Value>
     if name == "antigravity" {
         return super::lifecycle_login::add_antigravity(native, &body, secure).await;
     }
-    if (provider.key_store || matches!(name, "codex" | "muse")) && !secure {
-        if name == "codex" {
-            return super::no_store(response(
-                403,
-                json!({
-                    "error":"Use the secure dashboard address (HTTPS or a tunnel) for keys and sign-in codes.",
-                    "code":"secure_transport_required",
-                    "fallback":{"kind":"terminal","host":"ubuntu","command":"codex login --device-auth"}
-                }),
-            ));
-        }
-        return secure_error();
-    }
     if name == "codex" {
-        return super::lifecycle_login::add_codex(native, &body).await;
+        return super::lifecycle_login::add_codex(native, &body, secure).await;
+    }
+    if (provider.key_store || name == "muse") && !secure {
+        return secure_error();
     }
     if name == "claude" {
         return super::lifecycle_trash::add_claude(native, &body).await;

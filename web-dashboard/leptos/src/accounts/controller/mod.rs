@@ -108,6 +108,8 @@ pub const HANDLED_ACTIONS: &[&str] = &[
     "remove-wallet",
     "web-session-region",
     "web-session-pick",
+    "codex-pin-pick",
+    "codex-pin-refresh",
     "signin-again",
     "signin",
     "session-signin",
@@ -425,6 +427,14 @@ enum Pending {
         provider: String,
         base: Value,
     },
+    CodexCandidates {
+        serial: i64,
+    },
+    CodexPin {
+        name: String,
+        email: String,
+        serial: i64,
+    },
     Adopt {
         provider: String,
     },
@@ -658,6 +668,12 @@ impl Controller {
                 close,
             } => self.on_cancel_job(provider, job, close, result),
             Pending::Follow { provider, base } => self.on_follow(provider, base, result),
+            Pending::CodexCandidates { serial } => self.on_codex_candidates(serial, result),
+            Pending::CodexPin {
+                name,
+                email,
+                serial,
+            } => self.on_codex_pin(name, email, serial, result),
             Pending::Adopt { provider } => self.on_adopt(provider, result),
             Pending::Code { provider } => self.on_code(provider, result),
             Pending::Key {
@@ -1495,6 +1511,8 @@ impl Controller {
             "remove-wallet" => self.remove_wallet(&v),
             "web-session-region" => self.set_web_session_region(&v),
             "web-session-pick" => self.pick_web_session_choice(&v),
+            "codex-pin-pick" => self.pick_codex_candidate(&v),
+            "codex-pin-refresh" => self.refresh_codex_candidates(),
             "signin-again" | "signin" => self.sign_in_again(&v, None),
             "session-signin" => self.session_sign_in(&v),
             "recheck" => self.recheck(&v, false),

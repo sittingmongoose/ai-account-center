@@ -811,6 +811,145 @@ impl Producer {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UnpinnedCodexInventory {
+    pub host: String,
+    pub candidates: Vec<codex_instances::UnpinnedCodexCandidate>,
+}
+
+impl Producer {
+    pub(crate) async fn unpinned_codex_candidates(
+        &self,
+    ) -> Result<UnpinnedCodexInventory, &'static str> {
+        let root = self.root.clone();
+        let (pins, existing_emails) = tokio::task::spawn_blocking(move || {
+            let sw = match aac_files::login_rollback::read_switch(&root) {
+                Ok(Some(sw)) => sw,
+                Ok(None) => return Err("step3_off"),
+                Err(_) => return Err("step3_damaged"),
+            };
+            let Some(pins) = sw.codex else {
+                return Err("step3_off");
+            };
+            let reg_path = root.join("codex-profiles.yaml");
+            let emails: Vec<String> = match aac_files::read::entry_exists(&reg_path) {
+                Ok(false) => Vec::new(),
+                Ok(true) => aac_files::codex_registry::read(&reg_path)
+                    .ok_or("registry_unavailable")?
+                    .profiles
+                    .iter()
+                    .filter_map(|(_, meta)| {
+                        meta.iter()
+                            .find(|(k, _)| k == "email")
+                            .and_then(|(_, v)| match v {
+                                aac_files::codex_registry::Field::Str(s) if !s.is_empty() => {
+                                    Some(s.clone())
+                                }
+                                _ => None,
+                            })
+                    })
+                    .collect(),
+                Err(_) => return Err("registry_unavailable"),
+            };
+            Ok((pins, emails))
+        })
+        .await
+        .map_err(|_| "inventory_failed")??;
+
+        let here = self.dashboard_computer();
+        let (platform, alias, primary_host, primary_label): (
+            &'static str,
+            Option<String>,
+            String,
+            String,
+        ) = if let Some(local) = here {
+            let (p, a) = crate::dashboard_host::codex_t3_target(
+                Some(local),
+                crate::dashboard_host::this_os(),
+            );
+            let host = a.unwrap_or(local).to_owned();
+            let label = host.clone();
+            (p, a.map(str::to_owned), host, label)
+        } else {
+            let id = aac_status::computers::t3_codex_computer_id();
+            let root = self.root.clone();
+            let route = tokio::task::spawn_blocking(move || {
+                aac_status::computers::resolve_ssh_route(&root, id)
+            })
+            .await
+            .map_err(|_| "inventory_failed")?
+            .map_err(|_| "inventory_failed")?;
+            let platform = match route.os.as_str() {
+                "mac" => "mac",
+                "windows" => "windows",
+                _ => "ubuntu",
+            };
+            let label = route.id.clone();
+            (platform, Some(route.id.clone()), route.id, label)
+        };
+
+        let mut seen = std::collections::BTreeMap::new();
+        let primary_inv = self
+            .codex_instance_inventory(platform, alias.as_deref())
+            .await;
+        let primary_ok = codex_instances::collect_unpinned_from_inventory(
+            &primary_inv,
+            &pins,
+            &existing_emails,
+            &primary_host,
+            &primary_label,
+            &mut seen,
+        );
+
+        let mut any_ok = primary_ok;
+        if let Some(fallbacks) = self.codex_fallback_computers(here, alias.as_deref()).await {
+            for computer in fallbacks {
+                let root = self.root.clone();
+                let cid = computer.id.clone();
+                let route_ok = tokio::task::spawn_blocking(move || {
+                    aac_status::computers::resolve_ssh_route(&root, &cid)
+                        .ok()
+                        .is_some_and(|r| r.os == "linux")
+                })
+                .await
+                .unwrap_or(false);
+                if !route_ok {
+                    continue;
+                }
+                let inv = self
+                    .codex_instance_inventory("ubuntu", Some(&computer.id))
+                    .await;
+                if codex_instances::collect_unpinned_from_inventory(
+                    &inv,
+                    &pins,
+                    &existing_emails,
+                    &computer.id,
+                    &computer.label,
+                    &mut seen,
+                ) {
+                    any_ok = true;
+                }
+            }
+        }
+        if !any_ok {
+            return Err("inventory_failed");
+        }
+        let mut candidates: Vec<codex_instances::UnpinnedCodexCandidate> =
+            seen.into_values().map(|(_, cand)| cand).collect();
+        candidates.sort_by(|a, b| {
+            a.email
+                .to_ascii_lowercase()
+                .cmp(&b.email.to_ascii_lowercase())
+                .then_with(|| a.identity.cmp(&b.identity))
+        });
+        Ok(UnpinnedCodexInventory {
+            host: primary_host,
+            candidates,
+        })
+    }
+}
+
 fn now_at_least(started: i64) -> i64 {
     UtcMs::now()
         .ok()

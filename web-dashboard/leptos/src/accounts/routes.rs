@@ -111,6 +111,18 @@ pub fn add_codex(profile_name: &str) -> Request {
     )
 }
 
+pub fn codex_candidates() -> Request {
+    Request::read("/api/accounts/codex-candidates".into())
+}
+
+pub fn pin_codex(profile_name: &str, identity: &str) -> Request {
+    Request::write(
+        "POST",
+        ADD.into(),
+        json!({ "provider": "codex", "profileName": profile_name, "identity": identity }),
+    )
+}
+
 pub fn add_claude(profile_id: &str, name: Option<&str>, email: Option<&str>) -> Request {
     let mut body = serde_json::Map::new();
     body.insert("provider".into(), json!("claude"));

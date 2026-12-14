@@ -3,9 +3,11 @@ use aac_core::signin::ErrorCode;
 use aac_files::{
     codex_identity::{self, Identity},
     codex_registry::{self, Field, Meta, Registry},
+    login_rollback::{self, CodexPin, PinError, SWITCH_ROW},
     profile_staging,
     profile_writes::{CodexLease, LoginInstallError},
     read,
+    registry::Owners,
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -205,7 +207,172 @@ pub(super) enum RemoveError {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step3State {
+    Off,
+    Active,
+    Damaged,
+}
+
+pub(super) fn step3_state(root: &Path) -> Step3State {
+    match login_rollback::read_switch(root) {
+        Ok(Some(switch)) if switch.codex.is_some() => Step3State::Active,
+        Ok(_) => Step3State::Off,
+        Err(_) => Step3State::Damaged,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step3PinError {
+    BadName,
+    BadPin,
+    Step3Off,
+    Damaged,
+    TooMany,
+    NameInUse,
+    DuplicateIdentity,
+    WriteFailed,
+}
+
+pub(super) fn pin_step3(
+    root: &Path,
+    owners: &Owners,
+    name: &str,
+    identity: &str,
+    email: &str,
+    plan: Option<&str>,
+    stamp: &str,
+) -> Result<(), Step3PinError> {
+    if !login_rollback::valid_name(name) || codex_registry::profile_name_error(name).is_err() {
+        return Err(Step3PinError::BadName);
+    }
+    if !login_rollback::valid_codex_identity(identity) || !login_rollback::valid_codex_email(email)
+    {
+        return Err(Step3PinError::BadPin);
+    }
+    let metadata = CodexLease::registry(root).map_err(|_| Step3PinError::WriteFailed)?;
+    let rows = aac_files::registry::rows().map_err(|_| Step3PinError::WriteFailed)?;
+    let switch_store = owners
+        .claim(rows, SWITCH_ROW, root, None)
+        .map_err(|_| Step3PinError::WriteFailed)?;
+    let mut current = registry(root).map_err(|_| Step3PinError::WriteFailed)?;
+    if current.profiles.len() >= 16 {
+        return Err(Step3PinError::TooMany);
+    }
+    if current.has(name) {
+        return Err(Step3PinError::NameInUse);
+    }
+    for (_, meta) in &current.profiles {
+        if codex_identity::same_text(word(meta, "email"), Some(email)) {
+            return Err(Step3PinError::DuplicateIdentity);
+        }
+    }
+    let pin = CodexPin {
+        identity: identity.to_owned(),
+        email: email.to_owned(),
+    };
+    login_rollback::pin_codex_with(root, &switch_store, name, pin).map_err(|err| match err {
+        PinError::BadName => Step3PinError::BadName,
+        PinError::BadPin => Step3PinError::BadPin,
+        PinError::Step3Off | PinError::CodexNotSwitched => Step3PinError::Step3Off,
+        PinError::TooMany => Step3PinError::TooMany,
+        PinError::NameInUse => Step3PinError::NameInUse,
+        PinError::DuplicateIdentity => Step3PinError::DuplicateIdentity,
+        PinError::Failure(_) => Step3PinError::Damaged,
+    })?;
+    let fields = vec![
+        ("email".into(), Field::Str(email.to_owned())),
+        (
+            "plan_type".into(),
+            plan.map_or(Field::Null, |p| Field::Str(p.to_owned())),
+        ),
+    ];
+    let wrote = current
+        .create(name, stamp, fields)
+        .ok()
+        .and_then(|()| codex_registry::emit(&current))
+        .is_some_and(|next| {
+            metadata
+                .writer()
+                .codex_metadata(root, next.as_bytes())
+                .is_ok()
+        });
+    if !wrote {
+        let _ = login_rollback::unpin_codex_with(root, &switch_store, name);
+        return Err(Step3PinError::WriteFailed);
+    }
+    Ok(())
+}
+
+fn step3_review_current(name: &str, current: &Registry) -> Result<(), RemoveError> {
+    if !current.has(name) {
+        return Err(RemoveError::Missing);
+    }
+    if current.default.as_deref() == Some(name) && current.profiles.len() > 1 {
+        return Err(RemoveError::Default);
+    }
+    if current.profiles.len() <= 1 {
+        return Err(RemoveError::Last);
+    }
+    Ok(())
+}
+
+fn step3_fingerprint(root: &Path, current: &Registry) -> Result<String, RemoveError> {
+    let switch = login_rollback::read_switch(root)
+        .map_err(|_| RemoveError::Failed)?
+        .ok_or(RemoveError::Failed)?;
+    let registry_text = codex_registry::emit(current).ok_or(RemoveError::Failed)?;
+    let switch_text = serde_json::to_string(&switch).map_err(|_| RemoveError::Failed)?;
+    Ok(storage::sha(
+        &serde_json::json!(["step3", registry_text, switch_text]).to_string(),
+    ))
+}
+
+fn remove_step3(
+    root: &Path,
+    owners: &Owners,
+    name: &str,
+    reviewed: &str,
+) -> Result<(), RemoveError> {
+    let metadata = CodexLease::registry(root).map_err(|_| RemoveError::Failed)?;
+    let rows = aac_files::registry::rows().map_err(|_| RemoveError::Failed)?;
+    let switch_store = owners
+        .claim(rows, SWITCH_ROW, root, None)
+        .map_err(|_| RemoveError::Failed)?;
+    let mut current = registry(root).map_err(|_| RemoveError::Failed)?;
+    step3_review_current(name, &current)?;
+    if step3_fingerprint(root, &current)? != reviewed {
+        return Err(RemoveError::Stale);
+    }
+    let original = codex_registry::emit(&current).ok_or(RemoveError::Failed)?;
+    current
+        .remove(name, false)
+        .map_err(|_| RemoveError::Failed)?;
+    let next = codex_registry::emit(&current).ok_or(RemoveError::Failed)?;
+    metadata
+        .writer()
+        .codex_metadata(root, next.as_bytes())
+        .map_err(|_| RemoveError::Failed)?;
+    if login_rollback::unpin_codex_with(root, &switch_store, name).is_err() {
+        let _ = metadata.writer().codex_metadata(root, original.as_bytes());
+        return Err(RemoveError::Failed);
+    }
+    Ok(())
+}
+
 pub(super) fn review(root: &Path, name: &str, running: bool) -> Result<String, RemoveError> {
+    match step3_state(root) {
+        Step3State::Active => {
+            let current = registry(root).map_err(|_| RemoveError::Failed)?;
+            step3_review_current(name, &current)?;
+            if running {
+                return Err(RemoveError::Running);
+            }
+            return step3_fingerprint(root, &current);
+        }
+        Step3State::Damaged => return Err(RemoveError::Failed),
+        Step3State::Off => {}
+    }
     let home = home().ok_or(RemoveError::Failed)?;
     let current = registry(root).map_err(|_| RemoveError::Failed)?;
     review_current(root, &home, name, &current)?;
@@ -271,7 +438,17 @@ fn fingerprint(
     ))
 }
 
-pub(super) fn remove(root: &Path, name: &str, reviewed: &str) -> Result<(), RemoveError> {
+pub(super) fn remove(
+    root: &Path,
+    owners: &Owners,
+    name: &str,
+    reviewed: &str,
+) -> Result<(), RemoveError> {
+    match step3_state(root) {
+        Step3State::Active => return remove_step3(root, owners, name, reviewed),
+        Step3State::Damaged => return Err(RemoveError::Failed),
+        Step3State::Off => {}
+    }
     let home = home().ok_or(RemoveError::Failed)?;
     remove_in(root, &home, name, reviewed)
 }
@@ -373,5 +550,121 @@ mod tests {
         let saved = codex_registry::read(&file).unwrap();
         assert_eq!(saved.list(), vec!["keep"]);
         assert_eq!(saved.default.as_deref(), Some("keep"));
+    }
+
+    #[test]
+    fn step3_pin_and_remove_update_switch_and_registry_without_local_codex_home() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap().join("ccs");
+        std::fs::create_dir_all(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut pins = std::collections::BTreeMap::new();
+        pins.insert(
+            "existing".into(),
+            CodexPin {
+                identity: "a".repeat(64),
+                email: "existing@example.test".into(),
+            },
+        );
+        let sw = aac_files::login_rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(pins),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        let sw_path = root.join("logins-step3.json");
+        std::fs::write(&sw_path, serde_json::to_vec_pretty(&sw).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&sw_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut reg = Registry::empty();
+        reg.create(
+            "existing",
+            "2026-11-01T00:00:00Z",
+            vec![("email".into(), Field::Str("existing@example.test".into()))],
+        )
+        .unwrap();
+        let reg_path = root.join("codex-profiles.yaml");
+        std::fs::write(&reg_path, codex_registry::emit(&reg).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&reg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let rows = aac_files::registry::rows().unwrap();
+        let files: std::collections::BTreeMap<String, String> = rows
+            .iter()
+            .map(|r| {
+                let role = if r.moves_with.as_deref() == Some("writes") {
+                    "rust-service"
+                } else {
+                    r.owner.word()
+                };
+                (r.id.clone(), role.to_owned())
+            })
+            .collect();
+        let owners = aac_files::registry::Owners::from_boot(rows, &files).unwrap();
+        assert_eq!(step3_state(&root), Step3State::Active);
+
+        let new_id = "b".repeat(64);
+        pin_step3(
+            &root,
+            &owners,
+            "extra",
+            &new_id,
+            "extra@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+
+        let sw_after = login_rollback::read_switch(&root).unwrap().unwrap();
+        assert_eq!(sw_after.codex.as_ref().unwrap()["extra"].identity, new_id);
+        let reg_after = codex_registry::read(&reg_path).unwrap();
+        assert!(reg_after.has("extra"));
+
+        assert_eq!(
+            pin_step3(
+                &root,
+                &owners,
+                "extra",
+                &"c".repeat(64),
+                "other@example.test",
+                Some("pro"),
+                "2026-12-14T19:01:00Z",
+            ),
+            Err(Step3PinError::NameInUse)
+        );
+        assert_eq!(
+            pin_step3(
+                &root,
+                &owners,
+                "extra2",
+                &new_id,
+                "other@example.test",
+                Some("pro"),
+                "2026-12-14T19:01:00Z",
+            ),
+            Err(Step3PinError::DuplicateIdentity)
+        );
+
+        let fp = review(&root, "extra", false).unwrap();
+        remove(&root, &owners, "extra", &fp).unwrap();
+        assert!(!codex_registry::read(&reg_path).unwrap().has("extra"));
+        assert!(
+            !login_rollback::read_switch(&root)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("extra")
+        );
     }
 }

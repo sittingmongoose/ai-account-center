@@ -297,6 +297,23 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
             return guide("open-app", json!(["mac", "windows"]));
         }
         if let Some(name) = id.strip_prefix("codex:") {
+            match codex::step3_state(&root) {
+                codex::Step3State::Active => {
+                    return error(
+                        409,
+                        "step3_t3_signin",
+                        "Codex accounts sign in through T3 on your computer while Central Logins step 3 is active.",
+                    );
+                }
+                codex::Step3State::Damaged => {
+                    return error(
+                        500,
+                        "step3_damaged",
+                        "The Central Logins switch file cannot be read safely.",
+                    );
+                }
+                codex::Step3State::Off => {}
+            }
             if !secure {
                 return terminal("ubuntu", "codex login --device-auth");
             }
@@ -366,7 +383,218 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
     }
 }
 
-pub(super) async fn add_codex(native: &NativeOwners, body: &Map<String, Value>) -> Reply {
+pub(super) fn candidates_route(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        && path == "/api/accounts/codex-candidates"
+}
+
+pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -> Reply {
+    if request.method() == Method::OPTIONS {
+        return lifecycle::options("GET, HEAD", "9");
+    }
+    if let Err(reply) = lifecycle::admit(&request) {
+        return reply;
+    }
+    if request.uri().query().is_some() {
+        return lifecycle::unexpected_query();
+    }
+    let root = native.agents.root().to_owned();
+    let step3 = tokio::task::spawn_blocking(move || codex::step3_state(&root))
+        .await
+        .unwrap_or(codex::Step3State::Damaged);
+    match step3 {
+        codex::Step3State::Off => {
+            return super::no_store(response(
+                200,
+                json!({"step3": false, "host": null, "candidates": []}),
+            ));
+        }
+        codex::Step3State::Damaged => {
+            return error(
+                500,
+                "step3_damaged",
+                "The Central Logins switch file cannot be read safely.",
+            );
+        }
+        codex::Step3State::Active => {}
+    }
+    let Some(usage) = &native.usage else {
+        return error(
+            500,
+            "inventory_failed",
+            "Codex logins could not be checked right now.",
+        );
+    };
+    match usage.producer.unpinned_codex_candidates().await {
+        Ok(found) => super::no_store(response(
+            200,
+            json!({
+                "step3": true,
+                "host": found.host,
+                "candidates": found.candidates,
+            }),
+        )),
+        Err("step3_damaged") => error(
+            500,
+            "step3_damaged",
+            "The Central Logins switch file cannot be read safely.",
+        ),
+        Err("step3_off") => super::no_store(response(
+            200,
+            json!({"step3": false, "host": null, "candidates": []}),
+        )),
+        Err(_) => error(
+            502,
+            "inventory_failed",
+            "T3 Codex logins could not be listed right now.",
+        ),
+    }
+}
+
+pub(super) async fn add_codex(
+    native: &NativeOwners,
+    body: &Map<String, Value>,
+    secure: bool,
+) -> Reply {
+    let root = native.agents.root().to_owned();
+    let step3 = tokio::task::spawn_blocking(move || codex::step3_state(&root))
+        .await
+        .unwrap_or(codex::Step3State::Damaged);
+    match step3 {
+        codex::Step3State::Damaged => {
+            return error(
+                500,
+                "step3_damaged",
+                "The Central Logins switch file cannot be read safely.",
+            );
+        }
+        codex::Step3State::Active => {
+            let Some(name) = body
+                .get("profileName")
+                .and_then(Value::as_str)
+                .filter(|name| aac_files::codex_registry::profile_name_error(name).is_ok())
+            else {
+                return lifecycle::invalid_action_body();
+            };
+            let Some(identity) = body
+                .get("identity")
+                .and_then(Value::as_str)
+                .filter(|id| aac_files::login_rollback::valid_codex_identity(id))
+            else {
+                return lifecycle::invalid_action_body();
+            };
+            if body.len() != 3 {
+                return lifecycle::invalid_action_body();
+            }
+            let Some(usage) = &native.usage else {
+                return error(
+                    500,
+                    "inventory_failed",
+                    "T3 Codex logins could not be verified right now.",
+                );
+            };
+            let found = match usage.producer.unpinned_codex_candidates().await {
+                Ok(found) => found,
+                Err("step3_damaged") => {
+                    return error(
+                        500,
+                        "step3_damaged",
+                        "The Central Logins switch file cannot be read safely.",
+                    );
+                }
+                Err(_) => {
+                    return error(
+                        502,
+                        "inventory_failed",
+                        "T3 Codex logins could not be listed right now.",
+                    );
+                }
+            };
+            let Some(candidate) = found
+                .candidates
+                .into_iter()
+                .find(|c| c.identity == identity)
+            else {
+                return error(
+                    409,
+                    "codex_candidate_missing",
+                    "That T3 Codex sign-in is no longer available or is already pinned. Refresh and try again.",
+                );
+            };
+            let stamp = storage::iso(now()).unwrap_or_else(|| "1970-01-01T00:00:00.000Z".into());
+            let root = native.agents.root().to_owned();
+            let owners = native.owners.clone();
+            let name_owned = name.to_owned();
+            let id_owned = candidate.identity.clone();
+            let email_owned = candidate.email.clone();
+            let plan_owned = candidate.plan.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                codex::pin_step3(
+                    &root,
+                    &owners,
+                    &name_owned,
+                    &id_owned,
+                    &email_owned,
+                    plan_owned.as_deref(),
+                    &stamp,
+                )
+            })
+            .await;
+            return match res {
+                Ok(Ok(())) => {
+                    native.changed();
+                    super::no_store(response(
+                        201,
+                        json!({
+                            "pinned": true,
+                            "account": {
+                                "id": format!("codex:{name}"),
+                                "provider": "codex",
+                                "profileName": name,
+                                "email": candidate.email,
+                                "plan": candidate.plan,
+                            }
+                        }),
+                    ))
+                }
+                Ok(Err(codex::Step3PinError::BadName | codex::Step3PinError::BadPin)) => {
+                    lifecycle::invalid_action_body()
+                }
+                Ok(Err(codex::Step3PinError::TooMany)) => error(
+                    409,
+                    "too_many_accounts",
+                    "This provider already has the most accounts allowed.",
+                ),
+                Ok(Err(codex::Step3PinError::NameInUse)) => error(
+                    409,
+                    "id_in_use",
+                    "That name is already used by another account.",
+                ),
+                Ok(Err(codex::Step3PinError::DuplicateIdentity)) => error(
+                    409,
+                    "duplicate_identity",
+                    "That account is already saved as another profile. Nothing was added.",
+                ),
+                Ok(Err(codex::Step3PinError::Step3Off)) => error(
+                    409,
+                    "step3_off",
+                    "Central Logins step 3 is not active on this server.",
+                ),
+                Ok(Err(codex::Step3PinError::Damaged)) => error(
+                    500,
+                    "step3_damaged",
+                    "The Central Logins switch file cannot be read safely.",
+                ),
+                Ok(Err(codex::Step3PinError::WriteFailed)) | Err(_) => {
+                    error(500, "write_failed", "The change could not be saved safely.")
+                }
+            };
+        }
+        codex::Step3State::Off => {}
+    }
+    if !secure {
+        return terminal("ubuntu", "codex login --device-auth");
+    }
     let Some(name) = body
         .get("profileName")
         .and_then(Value::as_str)

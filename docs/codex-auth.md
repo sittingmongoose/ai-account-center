@@ -79,6 +79,12 @@ never used, and neither is a saved copy or the local session files. A profile
 with no such login shows **unavailable** with the reason; nothing renews the T3
 logins (Codex does that itself).
 
+To add a new Codex account while step 3 is active, sign in to the account in a
+T3 Codex instance first, then either use **Add account** under Codex in the
+dashboard (which discovers unpinned T3 Codex logins and pins the selected
+identity into `logins-step3.json` and `codex-profiles.yaml`) or run
+`aac-agent --logins-pin-codex <profile-name> [--email <email>] [--data-root <path>] [--dry-run]`.
+
 The same switch cuts Claude renewal to that computer's sign-ins, one per
 account. The name must be a computer in the Claude renewal settings, or the
 command refuses (a wrong name would pause renewal everywhere). The dry run and

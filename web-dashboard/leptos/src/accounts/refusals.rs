@@ -96,6 +96,22 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Something failed on the dashboard",
             "Nothing was changed. Try again.",
         ),
+        "step3_t3_signin" => plain(
+            "Sign in through T3 instead",
+            "While Central Logins step 3 is active, Codex accounts sign in inside their T3 instance rather than through AAC.",
+        ),
+        "codex_candidate_missing" => plain(
+            "T3 Codex sign-in is no longer available",
+            "Refresh the list to check for unpinned T3 Codex sign-ins and try again.",
+        ),
+        "step3_damaged" => plain(
+            "Step 3 switch cannot be read",
+            "Check logins-step3.json on the dashboard computer before changing Codex accounts.",
+        ),
+        "inventory_failed" => plain(
+            "Could not check T3 Codex sign-ins",
+            "The host running T3 Codex did not answer. Try again.",
+        ),
         "auth_not_configured" => plain(
             "Sign-in is not set up",
             "Set up sign-in on the dashboard computer first.",
@@ -539,6 +555,11 @@ pub fn unavailable_text(reason: &str, provider: &str) -> String {
             format!("Needs setup: a second {label} account cannot be kept apart yet.")
         }
         "extension_update_required" => "Needs an update of the browser extension first.".into(),
+        "step3_t3_signin" => {
+            "Sign in to Codex through T3 on your computer while Central Logins step 3 is active."
+                .into()
+        }
+        "step3_damaged" => "The Central Logins switch file cannot be read safely.".into(),
         _ => String::new(),
     }
 }
@@ -928,6 +949,14 @@ mod tests {
         assert_eq!(
             unavailable_text("extension_update_required", "muse"),
             "Needs an update of the browser extension first."
+        );
+        assert_eq!(
+            unavailable_text("step3_t3_signin", "codex"),
+            "Sign in to Codex through T3 on your computer while Central Logins step 3 is active."
+        );
+        assert_eq!(
+            unavailable_text("step3_damaged", "codex"),
+            "The Central Logins switch file cannot be read safely."
         );
         assert_eq!(unavailable_text("", "muse"), "");
     }

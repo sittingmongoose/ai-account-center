@@ -761,6 +761,126 @@ fn owner_only_folder(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Why pinning a Codex account into an active Central Logins step 3 switch was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinError {
+    /// The profile name is not valid.
+    BadName,
+    /// The identity key or email is not valid.
+    BadPin,
+    /// Central Logins step 3 is not switched on (`logins-step3.json` is absent).
+    Step3Off,
+    /// The step 3 switch does not enable Codex identity pinning (`codex` is absent).
+    CodexNotSwitched,
+    /// The switch already holds the maximum number of pinned Codex profiles.
+    TooMany,
+    /// That profile name is already pinned in `logins-step3.json`.
+    NameInUse,
+    /// That Codex identity or email is already pinned under another profile name.
+    DuplicateIdentity,
+    /// The step 3 switch could not be read or written safely.
+    Failure(Failure),
+}
+
+impl From<Failure> for PinError {
+    fn from(value: Failure) -> Self {
+        PinError::Failure(value)
+    }
+}
+
+/// True when `value` is a 64 lowercase hexadecimal `codex-principal-v1` identity key.
+pub fn valid_codex_identity(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// True when `value` is a valid non-empty ASCII email address for a Codex pin.
+pub fn valid_codex_email(value: &str) -> bool {
+    (3..=254).contains(&value.len())
+        && value.contains('@')
+        && value.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Atomically add one Codex identity pin to an already-active Central Logins step 3 switch
+/// (`logins-step3.json`), using a caller-held [`crate::OwnedStore`] lease on [`SWITCH_ROW`].
+pub fn pin_codex_with(
+    ccs: &Path,
+    store: &crate::OwnedStore,
+    name: &str,
+    pin: CodexPin,
+) -> Result<Switch, PinError> {
+    if !valid_name(name) || crate::codex_registry::profile_name_error(name).is_err() {
+        return Err(PinError::BadName);
+    }
+    if !valid_codex_identity(&pin.identity) || !valid_codex_email(&pin.email) {
+        return Err(PinError::BadPin);
+    }
+    let Some(mut switch) = read_switch(ccs)? else {
+        return Err(PinError::Step3Off);
+    };
+    let Some(pins) = switch.codex.as_mut() else {
+        return Err(PinError::CodexNotSwitched);
+    };
+    if pins.contains_key(name) {
+        return Err(PinError::NameInUse);
+    }
+    if pins.len() >= 64 {
+        return Err(PinError::TooMany);
+    }
+    if pins.values().any(|existing| {
+        existing.identity == pin.identity || existing.email.eq_ignore_ascii_case(&pin.email)
+    }) {
+        return Err(PinError::DuplicateIdentity);
+    }
+    pins.insert(name.to_owned(), pin);
+    if !switch.valid() {
+        return Err(PinError::BadPin);
+    }
+    store.write(&encode(&switch)?)?;
+    Ok(switch)
+}
+
+/// Claim [`SWITCH_ROW`] as the host agent and atomically add one Codex identity pin.
+pub fn pin_codex_as_agent(ccs: &Path, name: &str, pin: CodexPin) -> Result<Switch, PinError> {
+    let store = registry::claim_as_agent(SWITCH_ROW, ccs, None)?;
+    pin_codex_with(ccs, &store, name, pin)
+}
+
+/// Atomically remove one Codex identity pin from an active step 3 switch using a caller-held
+/// [`crate::OwnedStore`] lease on [`SWITCH_ROW`]. Returns `Ok(None)` when step 3 or the pin
+/// was not present.
+pub fn unpin_codex_with(
+    ccs: &Path,
+    store: &crate::OwnedStore,
+    name: &str,
+) -> Result<Option<Switch>, Failure> {
+    if !valid_name(name) {
+        return Err(refused("profile name is not valid"));
+    }
+    let Some(mut switch) = read_switch(ccs)? else {
+        return Ok(None);
+    };
+    let Some(pins) = switch.codex.as_mut() else {
+        return Ok(None);
+    };
+    if pins.remove(name).is_none() {
+        return Ok(None);
+    }
+    if !switch.valid() {
+        return Err(damaged("step 3 switch is not valid"));
+    }
+    store.write(&encode(&switch)?)?;
+    Ok(Some(switch))
+}
+
+/// Claim [`SWITCH_ROW`] as the host agent and atomically remove one Codex identity pin.
+pub fn unpin_codex_as_agent(ccs: &Path, name: &str) -> Result<Option<Switch>, Failure> {
+    let store = registry::claim_as_agent(SWITCH_ROW, ccs, None)?;
+    unpin_codex_with(ccs, &store, name)
+}
+
 /// Select the AAC private root with the dashboard's rules: an explicit root (the agent's
 /// `--data-root`, like the dashboard CLI's `config_dir`) over `CCS_DIR` over legacy `CCS_HOME`
 /// (`.ccs` appended) over the home's `.ccs`; empty values are skipped and relative selections
@@ -1404,5 +1524,102 @@ mod tests {
             std::fs::symlink_metadata(&elsewhere).expect("meta").mode() & 0o777,
             0o755
         );
+    }
+
+    #[test]
+    fn pin_and_unpin_codex_updates_step3_switch_atomically() {
+        let (_dir, root) = temp_root();
+        let p = places(&root);
+        let initial = switch();
+        private_file(&p.ccs.join("logins-step3.json"), &encode(&initial).unwrap());
+
+        let new_id = "f".repeat(64);
+        let updated = pin_codex_as_agent(
+            &p.ccs,
+            "extra",
+            CodexPin {
+                identity: new_id.clone(),
+                email: "extra@example.test".into(),
+            },
+        )
+        .unwrap();
+        let pins = updated.codex.as_ref().unwrap();
+        assert_eq!(pins.len(), 2);
+        assert_eq!(pins["extra"].identity, new_id);
+        assert_eq!(pins["extra"].email, "extra@example.test");
+        assert_eq!(read_switch(&p.ccs).unwrap(), Some(updated));
+
+        assert_eq!(
+            pin_codex_as_agent(
+                &p.ccs,
+                "extra",
+                CodexPin {
+                    identity: "e".repeat(64),
+                    email: "other@example.test".into(),
+                },
+            ),
+            Err(PinError::NameInUse)
+        );
+        assert_eq!(
+            pin_codex_as_agent(
+                &p.ccs,
+                "extra2",
+                CodexPin {
+                    identity: new_id.clone(),
+                    email: "other@example.test".into(),
+                },
+            ),
+            Err(PinError::DuplicateIdentity)
+        );
+        assert_eq!(
+            pin_codex_as_agent(
+                &p.ccs,
+                "extra2",
+                CodexPin {
+                    identity: "e".repeat(64),
+                    email: "EXTRA@example.test".into(),
+                },
+            ),
+            Err(PinError::DuplicateIdentity)
+        );
+
+        let after = unpin_codex_as_agent(&p.ccs, "extra").unwrap().unwrap();
+        assert_eq!(after.codex.as_ref().unwrap().len(), 1);
+        assert!(!after.codex.as_ref().unwrap().contains_key("extra"));
+        assert_eq!(unpin_codex_as_agent(&p.ccs, "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn pin_codex_refuses_when_step3_is_off_or_damaged_or_invalid() {
+        let (_dir, root) = temp_root();
+        let p = places(&root);
+        let pin = CodexPin {
+            identity: "a".repeat(64),
+            email: "new@example.test".into(),
+        };
+        assert_eq!(
+            pin_codex_as_agent(&p.ccs, "newacct", pin.clone()),
+            Err(PinError::Step3Off)
+        );
+        assert_eq!(
+            pin_codex_as_agent(&p.ccs, "../bad", pin.clone()),
+            Err(PinError::BadName)
+        );
+        assert_eq!(
+            pin_codex_as_agent(
+                &p.ccs,
+                "newacct",
+                CodexPin {
+                    identity: "not-hex".into(),
+                    email: "new@example.test".into(),
+                },
+            ),
+            Err(PinError::BadPin)
+        );
+        private_file(&p.ccs.join("logins-step3.json"), b"not-json");
+        assert!(matches!(
+            pin_codex_as_agent(&p.ccs, "newacct", pin),
+            Err(PinError::Failure(_))
+        ));
     }
 }

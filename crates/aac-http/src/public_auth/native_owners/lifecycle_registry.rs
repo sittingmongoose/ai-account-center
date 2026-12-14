@@ -93,9 +93,25 @@ fn listing(
     };
     let home = std::env::home_dir();
     let antigravity = antigravity_preflight(home.as_deref());
-    let codex = codex_cli().is_none().then_some("tool_missing");
+    let codex_step3 = super::lifecycle_codex::step3_state(root);
+    let codex = match codex_step3 {
+        super::lifecycle_codex::Step3State::Active => None,
+        super::lifecycle_codex::Step3State::Damaged => Some("step3_damaged"),
+        super::lifecycle_codex::Step3State::Off => codex_cli().is_none().then_some("tool_missing"),
+    };
     let providers = dashboard["providers"].as_array_mut()?;
-    apply_preflight(providers, "codex", codex);
+    if codex_step3 == super::lifecycle_codex::Step3State::Active
+        && let Some(provider) = providers.iter_mut().find(|entry| entry["id"] == "codex")
+    {
+        let can_add = provider["accountCount"].as_u64().is_none_or(|n| n < 16);
+        provider["codexStep3"] = json!(true);
+        provider["capabilities"]["add"] = json!(can_add);
+        provider["capabilities"]["signInAgain"] = json!(false);
+        provider["signIn"]["available"] = json!(false);
+        provider["signIn"]["unavailableReason"] = json!("step3_t3_signin");
+    } else {
+        apply_preflight(providers, "codex", codex);
+    }
     apply_preflight(providers, "antigravity", antigravity);
     let providers = dashboard["providers"].as_array()?;
     let running = |id: &str| jobs.iter().any(|job| job.account_id.as_deref() == Some(id));
@@ -113,7 +129,7 @@ fn listing(
         match row["provider"].as_str() {
             Some("codex") if capabilities["codexProfile"].is_string() => {
                 let name = capabilities["codexProfile"].as_str().unwrap_or_default();
-                let refusal = codex_refusal(root, home.as_deref(), codex.as_ref(), name, row["isActive"] == true, running);
+                let refusal = codex_refusal(root, home.as_deref(), codex.as_ref(), name, row["isActive"] == true, running, codex_step3);
                 let available = provider.is_some_and(|p| p["signIn"]["available"] == true);
                 return json!({"kind":"codex","row":row,"refusal":refusal,"available":available});
             }
@@ -279,10 +295,18 @@ fn codex_refusal(
     name: &str,
     is_active: bool,
     running: bool,
+    step3: super::lifecycle_codex::Step3State,
 ) -> Option<&'static str> {
-    let home = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home.map(|home| home.join(".codex")));
+    if step3 == super::lifecycle_codex::Step3State::Damaged {
+        return Some("unavailable");
+    }
+    let home = (step3 == super::lifecycle_codex::Step3State::Off)
+        .then(|| {
+            std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .or_else(|| home.map(|home| home.join(".codex")))
+        })
+        .flatten();
     if is_active
         || home.as_ref().is_some_and(|home| {
             codex_identity::saved_login_is_live(
@@ -470,5 +494,83 @@ mod tests {
             .expect("orphan row");
         assert_eq!(orphan_row["credential"], Value::Null);
         assert_eq!(orphan_row["actions"]["recheck"], false);
+    }
+
+    #[test]
+    fn step3_codex_enables_add_and_keeps_signin_again_off_without_local_cli() {
+        let scope = tempfile::tempdir().expect("tempdir");
+        let root = scope.path().canonicalize().expect("canon").join("ccs");
+        fs::create_dir_all(&root).expect("mkdir");
+        set_mode(&root, 0o700);
+        let mut pins = std::collections::BTreeMap::new();
+        pins.insert(
+            "work".to_owned(),
+            aac_files::login_rollback::CodexPin {
+                identity: "a".repeat(64),
+                email: "work@example.test".to_owned(),
+            },
+        );
+        let sw = aac_files::login_rollback::Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(pins),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        let sw_path = root.join("logins-step3.json");
+        fs::write(
+            &sw_path,
+            serde_json::to_vec_pretty(&sw).expect("encode switch"),
+        )
+        .expect("ok");
+        set_mode(&sw_path, 0o600);
+        let mut reg = codex_registry::Registry::empty();
+        reg.create(
+            "work",
+            "2026-11-01T00:00:00Z",
+            vec![(
+                "email".into(),
+                codex_registry::Field::Str("work@example.test".into()),
+            )],
+        )
+        .expect("ok");
+        let reg_path = root.join("codex-profiles.yaml");
+        fs::write(
+            &reg_path,
+            codex_registry::emit(&reg).expect("emit registry"),
+        )
+        .expect("ok");
+        set_mode(&reg_path, 0o600);
+
+        let dash = json!({
+            "providers": [{
+                "id": "codex",
+                "accountCount": 1,
+                "capabilities": {"add": false, "signInAgain": false, "remove": true, "recheck": true},
+                "signIn": {"available": false, "unavailableReason": "tool_missing"}
+            }],
+            "accounts": [{
+                "id": "codex:work",
+                "provider": "codex",
+                "label": "work",
+                "email": "work@example.test",
+                "isActive": false,
+                "capabilities": {"codexProfile": "work"}
+            }]
+        });
+        let listed = listing(&root, dash, Vec::new()).expect("listing");
+        let codex = listed["providers"]
+            .as_array()
+            .expect("providers")
+            .iter()
+            .find(|p| p["id"] == "codex")
+            .expect("ok");
+        assert_eq!(codex["codexStep3"], true);
+        assert_eq!(codex["capabilities"]["add"], true);
+        assert_eq!(codex["capabilities"]["signInAgain"], false);
+        assert_eq!(codex["signIn"]["available"], false);
+        assert_eq!(codex["signIn"]["unavailableReason"], "step3_t3_signin");
+        let row = &listed["accounts"][0];
+        assert_eq!(row["actions"]["signInAgain"], false);
+        assert_eq!(row["actions"]["remove"], true);
     }
 }

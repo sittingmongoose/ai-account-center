@@ -235,7 +235,17 @@ async fn remove_saved(
     session: &str,
     token: Option<&str>,
 ) -> Reply {
+    let step3_codex = matches!(profile, SavedProfile::Codex(_))
+        && codex::step3_state(native.agents.root()) == codex::Step3State::Active;
     let (is_codex, name, effects) = match profile {
+        SavedProfile::Codex(name) if step3_codex => (
+            true,
+            name,
+            [
+                "The account is unpinned and removed from the dashboard.",
+                "Its T3 Codex sign-ins on your computers are not changed.",
+            ],
+        ),
         SavedProfile::Codex(name) => (
             true,
             name,
@@ -290,7 +300,7 @@ async fn remove_saved(
     let owner = native.clone();
     match tokio::task::spawn_blocking(move || {
         if is_codex {
-            codex::remove(owner.agents.root(), &name, &fingerprint)
+            codex::remove(owner.agents.root(), &owner.owners, &name, &fingerprint)
         } else {
             antigravity::remove(&owner, &name, &fingerprint)
         }

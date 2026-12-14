@@ -557,6 +557,7 @@ impl NativeOwners {
             || lifecycle_sessions::route(method, path).is_some()
             || lifecycle_remove::route(method, path).is_some()
             || lifecycle_login::route(method, path).is_some()
+            || lifecycle_login::candidates_route(method, path)
             || lifecycle_trash::route(method, path).is_some()
     }
 
@@ -759,6 +760,11 @@ impl NativeOwners {
         }
         if let Some(id) = lifecycle_open::route(request.method(), path).map(str::to_owned) {
             return lifecycle_open::handle(&self.agents, &id, request).await;
+        }
+        if self.lifecycle_jobs.is_some()
+            && lifecycle_login::candidates_route(request.method(), path)
+        {
+            return lifecycle_login::handle_candidates(self, request).await;
         }
         if self.lifecycle_jobs.is_some()
             && let Some(id) = lifecycle_login::route(request.method(), path)

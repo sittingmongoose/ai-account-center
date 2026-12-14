@@ -16,6 +16,8 @@ pub const PAGE_ACTIONS: &[&str] = &[
     "remove-wallet",
     "web-session-region",
     "web-session-pick",
+    "codex-pin-pick",
+    "codex-pin-refresh",
     "signin-again",
     "signin",
     "session-signin",
@@ -97,7 +99,7 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), PAGE_ACTIONS.len(), "a kind is listed twice");
-        assert_eq!(PAGE_ACTIONS.len(), 67);
+        assert_eq!(PAGE_ACTIONS.len(), 69);
         for kind in [
             "details",
             "remove-wallet",

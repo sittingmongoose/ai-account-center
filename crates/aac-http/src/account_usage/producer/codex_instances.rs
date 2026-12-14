@@ -170,6 +170,92 @@ pub(super) fn read_row(
     row
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UnpinnedCodexCandidate {
+    pub identity: String,
+    pub email: String,
+    pub plan: Option<String>,
+    pub host: String,
+    pub host_label: String,
+}
+
+pub(crate) fn collect_unpinned_from_inventory(
+    inventory: &Option<Value>,
+    pins: &BTreeMap<String, CodexPin>,
+    existing_emails: &[String],
+    host: &str,
+    host_label: &str,
+    seen: &mut BTreeMap<String, (String, UnpinnedCodexCandidate)>,
+) -> bool {
+    if !inventory_complete(inventory, "t3") || !inventory_complete(inventory, "discover") {
+        return false;
+    }
+    let Some(rows) = inventory
+        .as_ref()
+        .and_then(|raw| raw["candidates"].as_array())
+    else {
+        return false;
+    };
+    for row in rows {
+        if !tool_owned(row)
+            || !valid_candidate(row, "codex")
+            || row["identity"]["kind"] != "codex-principal-v1"
+        {
+            continue;
+        }
+        let Some(identity) = row["identity"]["key"]
+            .as_str()
+            .filter(|s| aac_files::login_rollback::valid_codex_identity(s))
+        else {
+            continue;
+        };
+        let Some(email) = row["email"]
+            .as_str()
+            .map(str::trim)
+            .filter(|e| aac_files::login_rollback::valid_codex_email(e))
+        else {
+            continue;
+        };
+        let Some(locator) = row["locator"].as_str() else {
+            continue;
+        };
+        if pins
+            .values()
+            .any(|pin| pin.identity == identity || pin.email.eq_ignore_ascii_case(email))
+            || existing_emails
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(email))
+        {
+            continue;
+        }
+        let plan = row["plan"]
+            .as_str()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        let replace = seen
+            .get(identity)
+            .is_none_or(|(cur_loc, _)| locator < cur_loc.as_str());
+        if replace {
+            seen.insert(
+                identity.to_owned(),
+                (
+                    locator.to_owned(),
+                    UnpinnedCodexCandidate {
+                        identity: identity.to_owned(),
+                        email: email.to_owned(),
+                        plan,
+                        host: host.to_owned(),
+                        host_label: host_label.to_owned(),
+                    },
+                ),
+            );
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +392,38 @@ mod tests {
         assert_eq!(row["status"], "ok");
         assert_eq!(row["isActive"], true);
         assert_eq!(row["source"], SOURCE);
+    }
+
+    #[test]
+    fn collect_unpinned_filters_pinned_identities_and_existing_emails() {
+        let found = Some(json!({
+            "version": 1,
+            "action": "inventory",
+            "incompleteSelectors": [],
+            "candidates": [
+                login(&["t3"], 'a', '1', "pinned@example.test"),
+                login(&["t3"], 'b', '2', "existing@example.test"),
+                login(&["t3"], 'c', '3', "fresh@example.test"),
+                login(&["t3"], 'c', '1', "fresh@example.test"),
+                login(&["codex-profile:legacy"], 'd', '4', "non-t3@example.test"),
+            ]
+        }));
+        let pins = BTreeMap::from([("pinned".to_owned(), pin('a'))]);
+        let existing_emails = vec!["EXISTING@example.test".to_owned()];
+        let mut seen = BTreeMap::new();
+        assert!(collect_unpinned_from_inventory(
+            &found,
+            &pins,
+            &existing_emails,
+            "ubuntu",
+            "Ubuntu VM",
+            &mut seen,
+        ));
+        assert_eq!(seen.len(), 1);
+        let (loc, cand) = seen.get(&"c".repeat(64)).expect("fresh candidate");
+        assert_eq!(loc, &"1".repeat(64));
+        assert_eq!(cand.email, "fresh@example.test");
+        assert_eq!(cand.host, "ubuntu");
+        assert_eq!(cand.host_label, "Ubuntu VM");
     }
 }

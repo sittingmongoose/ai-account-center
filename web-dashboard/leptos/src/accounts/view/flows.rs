@@ -117,6 +117,97 @@ pub fn flow_view(
     let done = btn("flow-done", provider, "Done");
     let busy = boolean(f, "busy");
     match kind {
+        "codex-pin" => {
+            v.steps = steps(&["Find T3 login", "Name the profile", "Pinned"]);
+            let step = text(f, "step");
+            if step == "loading" {
+                v.cur = 0;
+                v.title = "Add a Codex account".into();
+                v.waiting = "Checking T3 Codex sign-ins".into();
+                v.actions = vec![cancel];
+                return v;
+            }
+            if step == "empty" {
+                v.cur = 0;
+                v.title = "Add a Codex account".into();
+                v.body = "No unpinned T3 Codex sign-in was found yet. Sign in to the new Codex account in T3 Code first, then refresh.".into();
+                v.actions = vec![
+                    Action {
+                        busy,
+                        enabled: !busy,
+                        style: "primary".into(),
+                        ..btn("codex-pin-refresh", "codex", "Refresh")
+                    },
+                    cancel,
+                ];
+                apply_error(&mut v, f);
+                return v;
+            }
+            if step == "choose" {
+                v.cur = 0;
+                v.title = "Choose a T3 Codex sign-in".into();
+                v.body = "Pick the unpinned Codex account you want the dashboard to read from T3."
+                    .into();
+                let candidates = f
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                for (index, cand) in candidates.iter().enumerate() {
+                    let identity = text(cand, "identity");
+                    let email = text(cand, "email");
+                    let plan = text(cand, "plan");
+                    let btn_label = if plan.is_empty() {
+                        email.to_string()
+                    } else {
+                        format!("{email} ({plan})")
+                    };
+                    v.actions.push(Action {
+                        busy,
+                        enabled: !busy,
+                        style: if index == 0 { "primary" } else { "default" }.into(),
+                        ..btn("codex-pin-pick", identity, &btn_label)
+                    });
+                }
+                v.actions.push(Action {
+                    busy,
+                    enabled: !busy,
+                    ..btn("codex-pin-refresh", "codex", "Refresh")
+                });
+                v.actions.push(cancel);
+                apply_error(&mut v, f);
+                return v;
+            }
+            v.cur = 1;
+            let email = text(f, "email");
+            let plan = text(f, "plan");
+            v.title = "Name the Codex profile".into();
+            v.body = if plan.is_empty() {
+                format!("Pin {email} from its T3 Codex sign-in.")
+            } else {
+                format!("Pin {email} ({plan}) from its T3 Codex sign-in.")
+            };
+            v.input_kind = "name".into();
+            v.input_label = "Profile name".into();
+            v.input_placeholder = "codex-2".into();
+            v.input_seed = text(f, "name").into();
+            v.actions = vec![
+                Action {
+                    busy,
+                    enabled: !busy,
+                    style: "primary".into(),
+                    ..btn("flow-submit", provider, "Pin account")
+                },
+                Action {
+                    busy,
+                    enabled: !busy,
+                    ..btn("codex-pin-refresh", "codex", "Refresh")
+                },
+                cancel,
+            ];
+            apply_error(&mut v, f);
+            v
+        }
         "job-add" | "job-again" => {
             v.steps = if kind == "job-add" {
                 steps(&["Name the profile", "Approve the code", "Signed in"])

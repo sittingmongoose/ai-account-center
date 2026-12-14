@@ -776,3 +776,84 @@ fn account_ids_follow_the_servers_list_rule() {
     assert!(!field_path_ok("usage..input"));
     assert!(!field_path_ok("usage."));
 }
+
+#[test]
+fn codex_add_in_step3_pins_unpinned_t3_login_and_handles_empty_and_multiple() {
+    let id1 = "a".repeat(64);
+    let id2 = "b".repeat(64);
+    let mut server = Server::new(vec![
+        (
+            "GET /api/accounts/codex-candidates",
+            vec![
+                Answer::Ok(json!({ "step3": true, "host": "ubuntu", "candidates": [] })),
+                Answer::Ok(json!({
+                    "step3": true,
+                    "host": "ubuntu",
+                    "candidates": [
+                        { "identity": id1, "email": "newone@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM" }
+                    ]
+                })),
+                Answer::Ok(json!({
+                    "step3": true,
+                    "host": "ubuntu",
+                    "candidates": [
+                        { "identity": id1, "email": "first@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM" },
+                        { "identity": id2, "email": "second@example.test", "plan": "plus", "host": "ubuntu", "hostLabel": "Ubuntu VM" }
+                    ]
+                })),
+            ],
+        ),
+        (
+            "POST /api/accounts/add",
+            vec![
+                Answer::Ok(json!({
+                    "pinned": true,
+                    "account": { "id": "codex:newone", "provider": "codex", "profileName": "newone", "email": "newone@example.test", "plan": "pro" }
+                })),
+                Answer::Ok(json!({
+                    "pinned": true,
+                    "account": { "id": "codex:second", "provider": "codex", "profileName": "second", "email": "second@example.test", "plan": "plus" }
+                })),
+            ],
+        ),
+    ]);
+
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["type"], json!("codex-pin"));
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("empty"));
+
+    act(&mut ctl, &mut server, "codex-pin-refresh", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+    assert_eq!(ctl.state.flows["codex"]["name"], json!("newone"));
+    assert_eq!(ctl.state.flows["codex"]["identity"], json!(id1));
+
+    act(&mut ctl, &mut server, "flow-submit", "codex\nnewone\n");
+    assert_eq!(
+        server.calls[2].2,
+        json!({ "provider": "codex", "profileName": "newone", "identity": id1 })
+    );
+    assert!(ctl.state.flows.get("codex").is_none());
+    assert_eq!(server.last_toast().1, "newone added");
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("choose"));
+    act(&mut ctl, &mut server, "codex-pin-pick", &id2);
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+    assert_eq!(ctl.state.flows["codex"]["name"], json!("second"));
+    act(&mut ctl, &mut server, "flow-submit", "codex\nsecond\n");
+    let last_post = server
+        .calls
+        .iter()
+        .rev()
+        .find(|call| call.0 == "POST" && call.1 == "/api/accounts/add")
+        .expect("second pin POST");
+    assert_eq!(
+        last_post.2,
+        json!({ "provider": "codex", "profileName": "second", "identity": id2 })
+    );
+    assert_eq!(server.last_toast().1, "second added");
+}
