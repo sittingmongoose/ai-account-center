@@ -62,6 +62,8 @@ struct Item {
     col: Option<usize>,
     #[serde(rename = "stackTotal", skip_serializing_if = "Option::is_none")]
     stack_total: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spans: Option<Vec<[i64; 2]>>,
 }
 
 impl Item {
@@ -92,6 +94,7 @@ impl Item {
             row: None,
             col: None,
             stack_total: None,
+            spans: None,
         }
     }
 
@@ -108,6 +111,11 @@ impl Item {
     fn position(mut self, row: usize, col: usize) -> Self {
         self.row = Some(row);
         self.col = Some(col);
+        self
+    }
+
+    fn spans(mut self, spans: Option<Vec<[i64; 2]>>) -> Self {
+        self.spans = spans;
         self
     }
 

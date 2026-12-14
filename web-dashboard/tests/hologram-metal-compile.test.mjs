@@ -36,6 +36,15 @@ test('street and snow materials keep distinct Three defines and instancing input
   assert.doesNotMatch(street.frag, /#include/);
 });
 
+test('water and storm targets are consumed after the auxiliary fragment stage, never by overlapping vertices', () => {
+  const planar = { name: 'planar', binding: 2, type: 'sampler2D' };
+  const grain = { name: 'grain', binding: 1, type: 'sampler2D' };
+  const fragment = { textures: [planar, grain] };
+  const layout = programLayout({ textures: [grain] }, fragment);
+  assert.deepEqual(layout.textures.map(texture => texture.name), ['grain', 'planar']);
+  assert.throws(() => programLayout({ textures: [grain, planar] }, fragment), /fragment sampling only/);
+});
+
 test('the Atlantic mirror flips only the render target, preserving offsets on its three taps', () => {
   const root = new Group();
   atlantic({ root, exhibit: {} }, {});
@@ -43,6 +52,11 @@ test('the Atlantic mirror flips only the render target, preserving offsets on it
   assert.equal(frag.match(/aacMirror\(planar,/g).length, 3);
   assert.match(frag, /1\.0 - uv\.y/);
   assert.match(frag, /texture2D\(northsea,q\)/);
+  assert.doesNotMatch(frag,/textureLod\((trade|polar|sky),/);
+  assert.match(frag,/dFdx\(skyUV\).*dFdy\(skyUV\)/);
+  for (const channels of ['xz','yz']) {
+    assert.ok(frag.includes(`textureGrad(sky,uv.${channels},dx.${channels},dy.${channels})`));
+  }
 });
 
 test('native points, vertical derivatives and explicit fragment depth survive conversion', () => {

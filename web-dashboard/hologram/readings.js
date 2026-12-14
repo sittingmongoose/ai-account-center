@@ -192,6 +192,10 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
   }
   return {
     select, step, travel, refresh,
+    neighbors() {
+      const n = exhibits.length, i = exhibits.indexOf(chart);
+      return i < 0 || n < 2 ? [] : [exhibits[(i+1)%n], exhibits[(i+n-1)%n]];
+    },
     update(raw) {
       const version = ++revision;
       const next = decode(raw);
@@ -239,7 +243,7 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
         }
         if (target?.items.length) first = false;
         if (focus) pendingFocus = undefined;
-        exhibit(target, focus ? 'exhibit' : reason);
+        exhibit(target, focus && reason === 'refresh' ? 'exhibit' : reason);
       }
     },
     health(freshJson, loadJson, headJson) {

@@ -5,7 +5,8 @@ import { metalWorld } from './world.js';
 import { pageOf } from '../../web-dashboard/hologram/stage.js';
 import { nativeCaption } from './labels.js';
 import { readAhead } from './readAhead.js';
-import { eyeFilter } from '../../web-dashboard/hologram/eye.js';
+import { presentationEye } from './presentation-eye.js';
+import { defaultEye } from '../../web-dashboard/hologram/eye.js';
 
 if (typeof globalThis.atob !== 'function') {
   globalThis.atob = input => {
@@ -20,13 +21,14 @@ if (typeof globalThis.atob !== 'function') {
 globalThis.__aacOpen = (layouts,scenery) => {
   installScenery(scenery,globalThis.__aacScenery);
   const model = metalWorld(layouts, nativeCaption, globalThis.__aacBind);
-  const filter = eyeFilter();
+  const filter = presentationEye();
   let config, size, exhibit, selected;
   let direct = {};
   return {
-    set(json) {
+    set(json,pending) {
       const change = JSON.parse(json);
       if (change.reason !== 'selection' || 'chart' in change) exhibit = change;
+      else if (pending) exhibit=JSON.parse(pending);
       if (!exhibit) throw Error('Selection without a scene');
       model.set(exhibit.chart,change.selected,exhibit.finish,exhibit.dark,change.reason,change.direction);
       selected=change.selected;
@@ -45,6 +47,13 @@ globalThis.__aacOpen = (layouts,scenery) => {
       return JSON.stringify({selected,target,here:page.items.map(item=>item.id),
         there:pageOf(chart,target).items.map(item=>item.id)});
     },
+    depart(json) {
+      if (!config || !size || config.instrument || !(model.settled || model.exitPose)) return 0;
+      const {chart,selected,finish,dark,reason,direction}=JSON.parse(json);
+      if (!chart || reason!=='exhibit' && reason!=='style') return 0;
+      model.set(chart,selected,finish,dark,reason,direction,true);
+      return model.exitPose.cut;
+    },
     neighboringPage(target) {
       return JSON.stringify({...exhibit,selected:target,reason:'refresh'});
     },
@@ -58,36 +67,49 @@ globalThis.__aacOpen = (layouts,scenery) => {
     configure(json) {
       const settings=JSON.parse(json);
       config=settings.config;
+      if(config.tabletop && config.mode==='duo' && !config.instrument && !config.seat) {
+        config.seat=defaultEye(config);
+        config.seat.x=0;
+      }
+      if (config.auto && config.halfBendMm>0 && config.angle>=90 && config.angle<=150) {
+        config.bendRadius=config.halfBendMm*360/(Math.PI*(180-config.angle));
+      }
       size=settings.size;
     },
     control(json) { direct=JSON.parse(json); },
     pose(time,x,y,z,valid,now) {
       filter.receive({time,x,y,z,valid,world:true},now);
     },
-    recenter() { filter.reset(); },
-    capture(page=false) {
+    recenter() { filter.reset(config); },
+    capture(page=false,departing=false) {
       if (!config || !size) return '';
-      const pose=page ? model.pagePose : undefined;
-      if (page ? !pose || direct.inspect || direct.spread : !model.settled) return '';
-      return JSON.stringify({config,size,direct,pose,inspected:model.inspected,filter:filter.capture()});
+      const pose=departing ? model.exitPose : page ? model.pagePose : undefined;
+      if (page && (direct.inspect || direct.spread)) return '';
+      if (page || departing ? !pose : !model.settled) return '';
+      return JSON.stringify({config,size,direct,pose,departing,rise:model.risePose,inspected:model.inspected,filter:filter.capture()});
     },
     restore(json) {
       const source=JSON.parse(json);
       ({config,size,direct}=source);
+      model.stageEntry(source.departing);
       model.inspected=source.inspected;
+      model.risePose=source.rise;
       if (source.pose) model.pagePose=source.pose;
       filter.restore(source.filter);
     },
-    frame(width,height,outputWidth,outputHeight,quality,jx,jy,progress,time,effects,delta,now,tracking) {
+    frame(width,height,outputWidth,outputHeight,quality,jx,jy,progress,time,effects,delta,now,tracking,sequence) {
       if (!size || !config) return null;
       if (size.bufferWidth!==width || size.bufferHeight!==height ||
         size.outputWidth!==outputWidth || size.outputHeight!==outputHeight) {
         size={...size,bufferWidth:width,bufferHeight:height,outputWidth,outputHeight};
       }
-      const eye=tracking ? filter.sample(now,delta || 8,config).eye : undefined;
-      return model.frame({size,config,eye,progress,time,effects,delta,control:direct,quality,jx,jy});
+      const eye=tracking ? filter.sample(now,delta || 8,config).eye : filter.manual(config);
+      const reference=config.instrument || config.tabletop ? filter.reference(config) : null;
+      const view=reference && !config.instrument ? {...config,seat:reference} : config;
+      return model.frame({size,config:view,eye,reference,progress,time,effects,delta,control:direct,quality,jx,jy,sequence});
     },
-    point(x,y) { return JSON.stringify(model.point(x,y)); },
+    pin(id) { model.pin(id); },
+    point(x,y,id) { return JSON.stringify(model.point(x,y,id)); },
     dispose() {
       readAhead(null);
       model.dispose();

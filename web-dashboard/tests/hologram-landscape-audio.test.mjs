@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { landscapeAudio } from '../hologram/landscape-audio.js';
+import { landscapeAudio, landscapeMix } from '../hologram/landscape-audio.js';
+import { landscapeSample } from '../hologram/landscape-samples.js';
+import { scoreLevel, soundscape } from '../hologram/audio.js';
+import { coastLight } from '../hologram/worlds/coast-light.js';
+import { strikes, storm } from '../hologram/worlds/eruption-clock.js';
 import { eruptionLight } from '../hologram/worlds/volcano-eruption.js';
 
 const kinds = ['skyline', 'columns', 'ribbon', 'ring', 'stack', 'deck', 'beams', 'heat'];
 
 function session() {
-  const sources = [], buffers = [];
+  const sources = [], buffers = [], paths = [];
   const param = () => ({
     value: 0, changes: [],
     setTargetAtTime(value, at, time) {
@@ -16,8 +20,9 @@ function session() {
     },
   });
   const node = () => ({
-    connect(output) { this.output = output; },
-    disconnect() { this.output = null; },
+    outputs: [],
+    connect(output) { this.outputs.push(output); this.output = output; },
+    disconnect() { this.outputs.length = 0; this.output = null; },
   });
   const context = {
     currentTime: 2,
@@ -27,6 +32,12 @@ function session() {
       buffers.push(samples);
       return { duration: length / rate, sampleRate: rate, getChannelData: () => samples };
     },
+    createDelay(max) {
+      const delay = { ...node(), max, delayTime: param() };
+      paths.push(delay);
+      return delay;
+    },
+    createBiquadFilter: () => ({ ...node(), frequency: param(), Q: param(), gain:param() }),
     createGain: () => ({ ...node(), gain: param() }),
     createStereoPanner: () => ({ ...node(), pan: param() }),
     createBufferSource() {
@@ -45,8 +56,61 @@ function session() {
       return source;
     },
   };
-  return { context, sources, buffers };
+  return { context, sources, buffers, paths };
 }
+
+test('foreground reflections follow each site, clear on seek and leave the sky and score dry', () => {
+  const times = {};
+  for (const kind of kinds) {
+    const { context, sources, paths } = session();
+    const bus = {};
+    const player = landscapeAudio(context, bus, kind);
+    assert.equal(paths.length, 2);
+    const walls = paths.map(path => path.delayTime.value);
+    times[kind] = walls;
+    assert.ok(Math.abs(walls[0] - walls[1]) > .01);
+    const input = sources.find(s => s.output.outputs.length === 2).output.outputs[0];
+    assert.equal(input.type, 'highpass');
+    assert.deepEqual(input.outputs, paths);
+    assert.ok(sources.filter(s => s.gain.value > 0).every(s => s.output.outputs.length === 1));
+    const nodes = [input];
+    let returns;
+    for (const [i, path] of paths.entries()) {
+      assert.ok(walls[i] > 0 && walls[i] < path.max && path.max <= .25);
+      const low = path.output, gain = low.output, pan = gain.output;
+      assert.equal(low.type, 'lowpass');
+      assert.ok(low.frequency.value > input.frequency.value && low.frequency.value < 5000);
+      assert.ok(gain.gain.value > .05 && gain.gain.value < .24);
+      assert.ok(i === 0 ? pan.pan.value < -.7 : pan.pan.value > .7);
+      assert.equal(pan.output.output, bus);
+      if (returns) assert.equal(pan.output, returns);
+      returns = pan.output;
+      nodes.push(path, low, gain, pan, returns);
+    }
+    assert.equal(returns.gain.value, 0);
+    player.frame(0, true);
+    assert.equal(returns.gain.value, 1);
+    context.currentTime += .05;
+    player.frame(.05, true, 1);
+    assert.ok(returns.gain.value > 0 && returns.gain.value < .65);
+    context.currentTime += .05;
+    player.frame(1, true);
+    assert.equal(returns.gain.value, 0);
+    for (let i = 1; i <= 7; i++) {
+      context.currentTime += .04;
+      player.frame(1 + i * .04, true);
+      if (i * .04 < Math.max(...walls)) assert.equal(returns.gain.value, 0);
+    }
+    assert.equal(returns.gain.value, 1);
+    player.frame(1.3, false);
+    assert.equal(returns.gain.value, 0);
+    player.stop();
+    assert.ok(nodes.every(n => n.outputs.length === 0));
+  }
+  assert.equal(new Set(Object.values(times).map(v => v.join())).size, kinds.length);
+  assert.ok(Math.max(...times.deck) < Math.min(...times.skyline));
+  assert.ok(Math.min(...times.stack) > Math.max(...times.skyline));
+});
 
 function render(kind, seconds = 16, closeup = 1, live = true) {
   const { context, sources } = session();
@@ -107,9 +171,40 @@ test('the stereo mix preserves mono detail and headroom through a full close-up 
   }
 });
 
+test('all looping textures are click-free across wrap seams and free of NaN or DC offset', () => {
+  const { context } = session();
+  const names = [
+    'metroHum', 'neonRain', 'drainGutter', 'tyreSpray',
+    'oceanTrough', 'shingleWash', 'saltSpindrift', 'breakerCrash', 'brineFoam',
+    'funnelDraw', 'barnTimber', 'wheatChaff', 'twisterFoot',
+    'mesaDraft', 'archFlute', 'screeGrains', 'burnerJet',
+    'harborDiesel', 'quaySlap', 'yardRigging', 'tugWake',
+    'glacierCreak', 'cableSing', 'spindriftIce', 'powderThump',
+    'alleyStill', 'ceramicRoof', 'silkDrizzle', 'rainChain',
+    'magmaVent', 'fumaroleJet', 'basaltCrackle', 'boltRip', 'sheaves',
+  ];
+  for (const name of names) {
+    const buf = landscapeSample(context, name);
+    const d = buf.getChannelData(0);
+    let mean = 0, diff2 = 0, maxAbs = 0;
+    for (let i = 0; i < d.length; i++) {
+      assert.ok(Number.isFinite(d[i]), `${name} non-finite sample`);
+      mean += d[i];
+      maxAbs = Math.max(maxAbs, Math.abs(d[i]));
+      if (i) diff2 += (d[i] - d[i - 1]) ** 2;
+    }
+    const diffRms = Math.sqrt(diff2 / (d.length - 1)) || 1e-6;
+    const seamJump = Math.abs(d[0] - d[d.length - 1]);
+    assert.ok(Math.abs(mean / d.length) < .004, `${name} DC offset too high`);
+    assert.ok(maxAbs > .05 && maxAbs < .72, `${name} amplitude out of bounds: ${maxAbs}`);
+    assert.ok(seamJump < diffRms * 2, `${name} wrap seam jump ${seamJump.toFixed(4)} vs diffRms ${diffRms.toFixed(4)}`);
+  }
+});
+
 test('each frozen scene opens with a bed and returns to it without replaying the foreground', () => {
   const { context, sources, buffers } = session();
   const destination = {};
+  const owners = new Map();
   for (const kind of kinds) {
     const first = sources.length;
     const audio = landscapeAudio(context, destination, kind);
@@ -123,7 +218,8 @@ test('each frozen scene opens with a bed and returns to it without replaying the
     let active = false;
     for (let i = 0; i < 15 * 120; i++) {
       context.currentTime += 1 / 120;
-      audio.frame(i / 120, true, 1);
+      const sun = kind === 'heat' ? [Math.max(0, 1 - Math.abs(i-600) / 600), i < 600 ? 1 : -1] : undefined;
+      audio.frame(i / 120, true, 1, 0, undefined, sun);
       active ||= gains().some((v, j) => v > resting[j] + .025);
     }
     assert.ok(active, kind);
@@ -142,20 +238,30 @@ test('each frozen scene opens with a bed and returns to it without replaying the
     audio.frame(8.4, true, 1);
     assert.ok(chain.flat().every(node => node.output === null));
     assert.ok(sources.slice(first).every(v => v.stopAt === context.currentTime && !v.onended));
+    for (const {buffer} of sources.slice(first)) {
+      assert.equal(owners.get(buffer) ?? kind, kind);
+      owners.set(buffer, kind);
+    }
     const allocated = buffers.length;
     landscapeAudio(context, destination, kind).stop();
     assert.equal(buffers.length, allocated);
   }
+  assert.equal(owners.size, 45);
   assert.ok(buffers.reduce((sum, data) => sum + data.byteLength, 0) < 3 * 1024 * 1024);
 });
 
-test('the raptor, bell and horn follow the scene clock once per crossing, cancel on freeze and rearm on replay', () => {
-  for (const [kind, at] of [['stack', 3.4], ['deck', 4.8], ['beams', (12.8 - 5) / 1.89]]) {
+test('the train, cable car, raptor, bell and horn follow the scene clock once per crossing, cancel on freeze and rearm on replay', () => {
+  for (const [kind, at] of [['skyline', 5.6], ['skyline', 9.17], ['skyline',10.5], ['ribbon',7.5], ['ribbon',23.5], ['ribbon',39.5], ['stack', 3.4], ['deck', 4.8], ['beams', (12.8 - 5) / 1.89]]) {
     const { context, sources } = session();
     const audio = landscapeAudio(context, {}, kind);
-    const calls = () => sources.filter(v => !v.loop);
+    const motion = kind === 'skyline' && at !== 9.17;
+    const calls = () => sources.filter(v => !v.loop && v.offset < .05);
     audio.frame(at + 1, true);
+    const joined = sources.filter(v => !v.loop);
+    assert.equal(joined.length, Number(motion));
+    if (motion) assert.ok(Math.abs(joined[0].offset - 1) < 1e-8);
     audio.frame(at - .05, true);
+    if (motion) assert.equal(joined[0].gain.value, 0);
     assert.equal(calls().length, 0);
     for (let i = 0; i < 12; i++) {
       context.currentTime += 1 / 120;
@@ -171,11 +277,42 @@ test('the raptor, bell and horn follow the scene clock once per crossing, cancel
     assert.equal(first.output, null);
     audio.frame(at + .12, true);
     assert.equal(calls().length, 1);
+    assert.equal(sources.filter(v => !v.loop && v.gain.value > 0).length, Number(motion));
     audio.frame(at - .05, true);
     audio.frame(at + .01, true);
     assert.equal(calls().length, 2);
     audio.frame(0, true);
     assert.equal(calls()[1].gain.value, 0);
+    audio.stop();
+  }
+});
+
+test('the moving train resumes in sync across a delayed start, pause, seek and service wrap', () => {
+  for (const [name,at] of [['brakes',5.6],['traction',10.5]]) {
+    const {context,sources}=session();
+    const audio=landscapeAudio(context,{},'skyline');
+    const current=()=>sources.filter(src=>!src.loop && !src.stopAt);
+    for (const [lap,offset] of [[0,.05],[1,.7],[1,.1],[1,1.45]]) {
+      const time=lap*70/2.6 + at + offset;
+      context.currentTime+=.4;
+      audio.frame(time,true,0,0,[-.4]);
+      assert.equal(current().length,1);
+      const [voice]=current();
+      assert.equal(voice.buffer,landscapeSample(context,name));
+      assert.ok(Math.abs(voice.offset-offset)<1e-8);
+      assert.equal(voice.startAt,context.currentTime);
+      assert.deepEqual(voice.gain.changes[0].slice(1),[context.currentTime,.003]);
+      assert.equal(voice.pan.value,-.4);
+      audio.frame(time+.06,true,0,0,[.7]);
+      assert.deepEqual(current(),[voice]);
+      assert.equal(voice.pan.value,.7);
+      if (lap===0) {
+        audio.frame(time+.06,false);
+        assert.equal(current().length,0);
+      }
+    }
+    audio.frame(at+landscapeSample(context,name).duration+.01,true);
+    assert.equal(current().length,0);
     audio.stop();
   }
 });
@@ -219,6 +356,57 @@ test('the smaller lighthouse plume and main breaker each have a swell, impact an
   audio.stop();
 });
 
+test('The two breakers share the reef and lightning strikes above the vent in the projected stereo image',()=>{
+  for (const [kind,when] of [['heat',1.65],['heat',4.6],['ring',12.3]]) {
+    const {context,sources}=session();
+    const player=landscapeAudio(context,{},kind);
+    for (const [turn,pan] of [[0,[.34,.49]],[Math.PI,[-.72,-.63]]]) {
+      player.frame(when+(kind==='heat'?.13:.28),true,1,turn,pan);
+      const [first,second]=pan;
+      if (kind==='heat') {
+        assert.ok(sources[4].gain.value>.14);
+        assert.equal(sources[4].pan.value,first);
+        player.frame(when+.61,true,1,turn,pan);
+        assert.ok(sources[5].gain.value>.08);
+        assert.equal(sources[5].pan.value,second);
+      } else {
+        assert.ok(sources[4].gain.value>.16);
+        assert.equal(sources[3].pan.value,first);
+        assert.equal(sources[4].pan.value,second);
+      }
+      player.frame(when+2,false);
+    }
+    player.stop();
+  }
+});
+
+test('moving train, cabin, horn and temple tones follow their owners after they start', () => {
+  for (const [kind,at,index] of [['skyline',5.6,0],['skyline',10.5,0],['ribbon',7.5,1],['deck',4.8,0],['beams',(12.8-5)/1.89,0]]) {
+    const {context,sources}=session();
+    const player=landscapeAudio(context,{},kind);
+    const first=[-.67,.86], second=[.73,-.42];
+    player.frame(at-.05,true,0,0,first);
+    player.frame(at+.01,true,0,0,first);
+    const tone=sources.find(s=>!s.loop);
+    assert.equal(tone.pan.value,first[index]);
+    const level=tone.gain.value;
+    context.currentTime+=.05;
+    player.frame(at+.06,true,0,0,second);
+    assert.equal(tone.pan.value,second[index]);
+    assert.equal(tone.gain.value,level);
+    assert.equal(sources.filter(s=>!s.loop).length,1);
+    if(kind==='skyline') assert.ok(sources.slice(5,7).every(s=>s.pan.value===second[1]));
+    if(kind==='deck') assert.equal(sources[3].pan.value,second[1]);
+    player.stop();
+  }
+  const {context,sources}=session();
+  const storm=landscapeAudio(context,{},'columns');
+  storm.frame(4,true,0,0,[-.55,.7]);
+  assert.equal(sources.at(-1).pan.value,-.55);
+  assert.ok(Math.abs(sources[0].pan.value-.36*.7)<1e-6);
+  storm.stop();
+});
+
 test('the passing sedan carries two wheel splashes through the stereo field as water builds up', () => {
   const { context, sources } = session();
   const audio = landscapeAudio(context, {}, 'skyline');
@@ -259,4 +447,279 @@ test('the alpine front lifts fresh powder only after snow has accumulated', () =
     assert.ok(thump.gain.value > .09);
   }
   audio.stop();
+});
+
+test('cable noise travels with the cabin and dies away before the doors open at either end',()=>{
+  const {context,sources}=session();
+  const player=landscapeAudio(context,{},'ribbon');
+  const wheels=sources[3];
+  for(const [arrival,side] of [[7.5,1],[23.5,-1],[39.5,1]]){
+    function at(shift) {
+      context.currentTime=arrival+shift+3;
+      player.frame(arrival+shift,true);
+      return wheels.gain.value;
+    }
+    const travel=at(-3);
+    assert.ok(travel>.055);
+    assert.ok(at(-.11)<travel*.09);
+    assert.equal(at(0),0);
+    assert.equal(at(2.49),0);
+    assert.ok(wheels.pan.value*side>.12);
+    assert.ok(at(4.72)>.055);
+  }
+  player.stop();
+});
+
+test('the folded picture places the tug, its wake and the cable car in stereo before their arrival cues',()=>{
+  for (const [kind,at] of [['ribbon',7.5],['beams',7.8/1.89]]){
+    const {context,sources}=session();
+    const player=landscapeAudio(context,{},kind);
+    const pair=[.38,-.27];
+    player.frame(at-.06,true,0,Math.PI,pair);
+    context.currentTime+=.06;
+    player.frame(at,true,0,Math.PI,pair);
+    const call=sources.find(source=>!source.loop);
+    if(kind==='beams'){
+      assert.equal(sources[3].pan.value,pair[1]);
+      assert.equal(sources[4].pan.value,pair[0]);
+      assert.equal(call.pan.value,pair[0]);
+    }else{
+      assert.equal(sources[3].pan.value,pair[0]);
+      assert.equal(call.pan.value,pair[1]);
+    }
+    player.stop();
+  }
+});
+
+test('the flame and hiss follow the visible near burner and the far burner has a separate pan',()=>{
+  const {context,sources}=session();
+  const player=landscapeAudio(context,{},'stack');
+  const angle=-50*Math.PI/180;
+  for(const pair of [[-.65,.37],[-.23,.7]]){
+    context.currentTime+=.06;
+    player.frame(context.currentTime,true,0,angle,pair);
+    assert.deepEqual(sources.slice(4,7).map(source=>source.pan.value),[pair[0],pair[0],pair[1]]);
+  }
+  player.stop();
+});
+
+test('a half-turn mirrors local sound cues in each world without changing their energy',()=>{
+  for(const [kind,when] of Object.entries({skyline:5.6,columns:6,ribbon:7.5,stack:.13,deck:4.8,
+    beams:(12.8-5)/1.89,ring:12.57,heat:4.73})){
+    function hear(angle){
+      const {context,sources}=session();
+      const player=landscapeAudio(context,{},kind);
+      player.frame(when-.06,true,0,angle);
+      context.currentTime+=.06;
+      player.frame(when,true,0,angle);
+      const levels=sources.map(({pan,gain})=>[pan.value,gain.value]);
+      player.stop();
+      return levels;
+    }
+    const front=hear(0), rear=hear(Math.PI);
+    assert.equal(front.length,rear.length);
+    let located=false;
+    front.forEach(([pan,gain],i)=>{
+      assert.equal(gain,rear[i][1],kind);
+      if(gain>0 && Math.abs(pan)>.04 && Math.abs(pan+rear[i][0])<1e-6) located=true;
+    });
+    assert.ok(located,kind);
+  }
+});
+
+test('a moving sun voices the clock in both directions and leaves the stopped surf lit',()=>{
+  const {context,sources}=session();
+  const player=landscapeAudio(context,{},'heat');
+  const phase={time:{value:0}};
+  const sky=coastLight({phase,tick(){},prepareView(){}},1);
+  const bed=sources.length;
+  let t=0;
+  function step(live) {
+    context.currentTime+=1/120;
+    if(live) t+=1/120;
+    sky.advance(1000/120);
+    assert.equal(phase.soundLevels[0],sky.light.daylight.value);
+    player.frame(t,live,0,0,undefined,phase.soundLevels);
+  }
+  step(true);
+  const night=sources[0].gain.value;
+  for(const [hour,notes] of [[12,[784,1175,1568]],[1,[1568,1175,784]]]){
+    sky.set(hour);
+    const before=sources.length;
+    for(let i=0;i<204;i++) step(true);
+    assert.deepEqual(sources.slice(before).map(s=>Math.round(s.playbackRate.value*1175)),notes);
+    assert.equal(phase.soundLevels[1],0);
+    if(hour===12) assert.ok(sources[0].gain.value<night);
+  }
+  assert.equal(sources[0].gain.value,night);
+  for(const hour of [12,1]){
+    sky.set(hour);
+    for(let i=0;i<204;i++) step(false);
+    assert.equal(sources.length,bed+6);
+    assert.equal(sources[0].gain.value<night,hour===12);
+  }
+  player.stop();
+});
+
+test('the audible spray follows on-screen water energy separately from the nearest motor',()=>{
+  const {sources,context}=session();
+  const player=landscapeAudio(context,{},'skyline');
+  const spray=sources.at(-1);
+  for(const [t,pan,energy] of [[1.85,-.28,0],[4.6,-.76,.94],[4.65,.41,.39],[4.7,.2,0]]){
+    context.currentTime=t+2;
+    player.frame(t,true,.5,0,[.39,.84],[pan,energy]);
+    assert.equal(spray.pan.value,pan);
+    assert.equal(spray.gain.value,(.153+.085*.5)*energy);
+  }
+  player.frame(4.76,false,1,0,[0,0],[.5,.89]);
+  assert.equal(spray.gain.value,0);
+  player.stop();
+});
+
+test('thunder ducks the score around each crack only when the storm is moving and audible',()=>{
+  const {sources,context}=session();
+  const player=landscapeAudio(context,{},'ring');
+  for(const stamp of strikes) for(const epoch of [0,storm,storm*1200]){
+    const t=stamp+epoch;
+    for(const near of [0,1]){
+      const level=near?.68:1;
+      for(const [offset,duck] of [[-.02,1],[.01,1],[.22,.55],[.41,.55],[.66,1]]){
+        assert.equal(scoreLevel('ring',t+offset,true,near),level*duck);
+        assert.equal(scoreLevel('ring',t+offset,false,near),level);
+        assert.equal(scoreLevel('skyline',t+offset,true,near),level);
+      }
+    }
+    context.currentTime+=1;
+    player.frame(t+.253,true,1,0,[-.53,.65]);
+    assert.ok(sources[4].gain.value>.70);
+    assert.equal(sources[4].pan.value,.65);
+    player.frame(t+.26,false);
+    assert.equal(sources[4].gain.value,0);
+  }
+  player.stop();
+});
+
+test('the pressure front fires once as the bolt crosses the sound delay and cancels on seek',()=>{
+  const {context,sources,buffers}=session();
+  const bus={};
+  const player=landscapeMix(context,bus,'ring');
+  const air=sources[0].output.output.output,pressure=air.output;
+  assert.equal(air.type,'highshelf');
+  assert.equal(pressure.output,bus);
+  assert.ok(air.frequency.value>3000 && air.gain.value>0);
+  for(const epoch of [0,1200*storm]) for(const start of strikes) {
+    const before=sources.length;
+    for(let n=0;n<=7;n++){
+      context.currentTime+=1/24;
+      player.frame(start+epoch+n/24,true,1,0,[.18,n<7?-.61:-.32]);
+      assert.equal(sources.length,before+Number(n>=6));
+      if(n===6) {
+        assert.ok(pressure.gain.value>1.7);
+        assert.equal(sources.at(-1).pan.value,-.61);
+      }
+    }
+    const impact=sources.at(-1);
+    assert.equal(impact.pan.value,-.32);
+    assert.ok(!impact.loop && impact.buffer.duration>.045 && impact.buffer.duration<.08);
+    player.frame(epoch+start-.4,true);
+    assert.equal(impact.stopAt,context.currentTime+.05);
+    assert.equal(pressure.gain.value,1);
+    player.frame(epoch+start+.27,true);
+    assert.equal(sources.length,before+1);
+    player.frame(epoch+start+.27,false);
+    assert.equal(pressure.gain.value,1);
+  }
+  assert.equal(buffers.filter(b=>b.length===896).length,1);
+  player.stop();
+  assert.ok(!air.output && !pressure.output);
+  assert.ok(sources.every(v=>!v.output && !v.onended));
+});
+
+test('a stationary Dial received before audio unlock sets daytime surf and an outgoing hall holds its place',async t=>{
+  const {context,sources}=session();
+  const before=globalThis.AudioContext;
+  const ui={sound:{},music:{},ambience:{},sounds:{},audioError:{},audioStatus:{}};
+  const mixer=soundscape({ui,toggle(){}},()=>true);
+  let unlocked;
+  const ready=new Promise(resolve=>{unlocked=resolve;});
+  Object.assign(context,{
+    state:'suspended',destination:{},close:async()=>{},resume:()=>ready,
+    createDynamicsCompressor:()=>({threshold:{},knee:{},ratio:{},connect(){}}),
+  });
+  const gain=context.createGain;
+  context.createGain=()=>({...gain(),context});
+  globalThis.AudioContext=class {constructor(){return context;}};
+  t.after(()=>{
+    mixer.stop();
+    if(before) globalThis.AudioContext=before;
+    else delete globalThis.AudioContext;
+  });
+  mixer.place('heat');
+  ui.ambience.checked=true;
+  ui.ambience.onchange();
+  mixer.frame(10,false,false,0,[.7,.4],[0,0],'heat');
+  mixer.frame(10,false,false,0,[.7,.4],[1,0],'heat');
+  assert.equal(sources.length,0);
+  context.state='running';
+  unlocked();
+  await ready;
+  assert.equal(sources.length,7);
+  assert.equal(sources[0].gain.value,.218-.052);
+  assert.ok(sources.every(v=>v.loop));
+  mixer.place('skyline');
+  mixer.pause();
+  mixer.frame(10.1,true,false,0,[.7,.4],[1,0],'heat');
+  mixer.frame(10.23,true,false,0,[.7,.4],[1,0],'heat');
+  assert.equal(sources.length,7);
+  mixer.frame(.4,true,false,0,[.7,.4],[-.45,.88],'skyline');
+  assert.ok(sources.length>7);
+  assert.equal(sources.at(-1).pan.value,-.45);
+  assert.equal(sources.at(-1).gain.value,.153*.88);
+  mixer.place('deck');
+  const count=sources.length;
+  mixer.place('stack');
+  mixer.frame(.6,true,false,0,[.6,.41],[.27,.4],'skyline');
+  assert.equal(sources.length,count);
+  assert.equal(sources.at(-1).pan.value,.27);
+  mixer.stop();
+});
+
+test('the sheet tears, the bale hits and hinged wood and tin rebound in order at their projected positions',()=>{
+  for(const start of [0,14,1400]){
+    const {context,sources}=session();
+    const bed=landscapeAudio(context,{},'columns');
+    const expected=[[3.3,3],[5.15,2],[7.2,2],[7.55,3]];
+    const pans=[.08,-.44,.21,.67];
+    let t=0;
+    for(const [time,sourceIndex] of expected){
+      while (t<time-.04){
+        t=Math.min(t+.125,time-.04);
+        context.currentTime+=.125;
+        bed.frame(start+t,true,.8,0,pans);
+      }
+      const count=sources.length;
+      context.currentTime+=.05;
+      t=time+.01;
+      bed.frame(start+t,true,.8,0,pans);
+      const hit=sources.at(-1);
+      assert.equal(sources.length,count+1);
+      assert.ok(!hit.loop && hit.gain.value>.06);
+      assert.equal(hit.pan.value,pans[sourceIndex]);
+      context.currentTime+=.05;
+      t+=.05;
+      bed.frame(start+t,true,.8,0,pans.map(x=>-x));
+      assert.equal(hit.pan.value,-pans[sourceIndex]);
+    }
+    const hits=sources.filter(s=>!s.loop);
+    assert.equal(hits.length,4);
+    assert.equal(hits[0].buffer,hits[3].buffer);
+    assert.equal(hits[1].buffer,hits[2].buffer);
+    assert.notEqual(hits[0].buffer,hits[1].buffer);
+    assert.ok(hits[1].playbackRate.value<hits[2].playbackRate.value);
+    bed.frame(start+3.4,true);
+    bed.frame(start+7.6,true);
+    assert.ok(hits.every(s=>s.gain.value===0 && s.stopAt>context.currentTime));
+    assert.equal(sources.filter(s=>!s.loop).length,4);
+    bed.stop();
+  }
 });

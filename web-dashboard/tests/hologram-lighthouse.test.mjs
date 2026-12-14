@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { createProjection } from '../hologram/projection.js';
+import { createProjection, defaults } from '../hologram/projection.js';
 import { readingTitle } from '../hologram/readings.js';
-import { assembly } from '../hologram/stage.js';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { exhibit } from './browser/optics/samples.js';
+import { assembly, createWorld } from '../hologram/stage.js';
 
 const spans = { day: 10, dial: 5.4, map: .26, city: 12.5 };
 const week = Array.from({ length: 168 }, (_, i) => ({
@@ -57,7 +59,9 @@ function scene(t, heatView, selected = week[99], items = week, max = 100, style 
   });
   t.after(() => rig.dispose());
   const { root, hours, sky } = rig;
-  const field = root.children.find(node => node.geometry?.attributes.reading);
+  const shore = heatView === 'dial' ? rig.orbit : root;
+  if (heatView === 'dial') assert.equal(shore.parent, root);
+  const field = shore.children.find(node => node.geometry?.attributes.reading);
   const light = sky.uniforms;
   const view = createProjection();
   const [{ camera }] = view.update({
@@ -136,6 +140,312 @@ test('even the shortest readings stay clear of the headland, its plants, seawall
   }
 });
 
+test('the lifted clock labels fit through a full turn at both lateral limits, even with the dock hidden', t=>{
+  let passes;
+  const labels=[];
+  const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:0,bottom:890};
+  const stage=createWorld({
+    init(){}, textures:{acquire:()=>null,dispose(){}},measure:()=>size,
+    label:(word,w,h)=>{
+      const mesh=new THREE.Mesh(new THREE.PlaneGeometry(w,h));
+      mesh.name=word;
+      labels.push(mesh);
+      return mesh;
+    },
+    begin(_,views){passes=views;},draw(){},reflect(){},present(){},dispose(){},
+  });
+  t.after(()=>stage.dispose());
+  const items=week.map(item=>({...item,text:'$2.14'}));
+  stage.set({kind:'heat',id:'heat',heatView:'dial',items,max:200,unit:'USD'},items[20].id,'cinematic',true,'entry');
+  assert.ok(labels.some(mesh=>mesh.name==='6 AM'));
+  for(const bottom of [748,890]){
+    size.bottom=bottom;
+    stage.resize();
+    for(const [angle,y,z] of [[111.13,150,120],[90,180,120],[134.06,314,223],[150,500,120]]){
+      const config={...defaults,mode:'duo',tabletop:true,angle,auto:true,seat:{x:0,y,z},bendRadius:3.1*360/((180-angle)*Math.PI)};
+      for(const x of [-115,115]){
+        const eye=new THREE.Vector3(x,y,z);
+        for(let turn=0;turn<360;turn+=6){
+          stage.frame(config,eye,1,10,true,16,{angle:turn*Math.PI/180});
+          for(const mesh of labels){
+            assert.ok(mesh.visible);
+            const position=mesh.geometry.attributes.position;
+            for(let i=0;i<position.count;i++){
+              const point=mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(position,i));
+              const lower=point.clone().project(passes[1].camera);
+              const pane=lower.y<=1 ? passes[1]:passes[0];
+              const q=point.project(pane.camera);
+              const edge=Math.abs(q.x)*pane.halfWidthMm;
+              assert.ok(edge<config.widthMm/2,mesh.name+' at '+turn+' from '+x+' in '+angle+' degrees');
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('The folded clock raises the readings, hand and sign together without moving the feet or measuring a new value', t => {
+  const items = week.map(value => ({...value,text:'$2.14'}));
+  const {rig,root,light,field,select} = scene(t,'dial',items[99],items);
+  const base = root.getObjectByName('Tidal lift');
+  const hand = root.getObjectByName('Hour hand');
+  const label = () => root.getObjectByName('Selected local hour');
+  const pose = (yaw,eye,progress=1) => {
+    root.rotation.y = yaw;
+    rig.frame(progress);
+    rig.prepareView(eye);
+    root.updateMatrixWorld(true);
+    const local = node => field.worldToLocal(node.getWorldPosition(new THREE.Vector3()));
+    const pivot=field.localToWorld(new THREE.Vector3(0,0,12.8));
+    near(pivot.y, light.lift.value);
+    near(local(hand).y, 3.28);
+    near(local(label()).y, 1.06);
+    near(base.getWorldPosition(new THREE.Vector3()).y, 0);
+    assert.ok(field.matrix.equals(base.material.uniforms.clockFrame.value));
+    assert.equal(base.visible,light.lift.value>.005);
+    assert.equal(base.material.uniforms.height,light.lift);
+    return pivot.y;
+  };
+  const eye = new THREE.Vector3(0,314,223);
+  near(pose(0,eye),0);
+  rig.phase.folded = true;
+  rig.phase.config = {tabletop:true,seat:eye};
+  near(pose(0,eye,0),0);
+  let previous = 0;
+  for(let i=1;i<=24;i++) {
+    const h = pose(0,eye,i/24);
+    assert.ok(h >= previous);
+    previous = h;
+  }
+  near(previous,16.2);
+  for(const angle of [0,Math.PI/2,Math.PI,1.5*Math.PI]) {
+    const stand = pose(angle,eye);
+    for (const side of [-90,90]) near(pose(angle,new THREE.Vector3(side,150,650)),stand);
+    for(let i=96;i<120;i++) {
+      const item = items[i];
+      select(item);
+      near(pose(angle,eye),stand);
+      assert.equal(field.count,24);
+      const index = field.userData.cells.indexOf(item);
+      assert.ok(index>=0);
+      const [x,z] = center('dial',item);
+      const m = new THREE.Matrix4();
+      field.getMatrixAt(index,m);
+      const p = new THREE.Vector3(x,0,z).applyMatrix4(field.matrixWorld);
+      const up=new THREE.Vector3(0,1,0).transformDirection(field.matrixWorld);
+      const hit = new THREE.Raycaster(p.addScaledVector(up,100),up.negate()).intersectObject(field)[0];
+      assert.equal(field.userData.cells[hit.instanceId],item);
+      near(field.worldToLocal(hit.point).y,height('dial',week[i]),5e-6);
+      near(m.elements[12],x);
+      near(m.elements[14],z);
+    }
+  }
+  near(pose(Math.PI,eye),76.9);
+  rig.phase.closeup = 1;
+  near(pose(Math.PI,eye),0);
+  rig.phase.closeup = 0;
+  rig.phase.config.tabletop = false;
+  near(pose(Math.PI,eye),0);
+  rig.phase.config.tabletop = true;
+  rig.phase.folded = false;
+  near(pose(Math.PI,eye),0);
+});
+
+test('the seated light holds its apparent height and footing and its lantern and hour plates clear the rotating dial',t=>{
+  const chart=exhibit('heat');
+  const {scene,stage,frame,display,size}=foldedWorld(t,chart);
+  const field=scene.getObjectByName('Day clock');
+  const beam=scene.getObjectByName('Fresnel beam');
+  const tower=scene.getObjectByName('Lighthouse');
+  const stone=tower.clone();
+  stone.geometry=stone.geometry.clone();
+  t.after(()=>stone.geometry.dispose());
+  const positions=stone.geometry.attributes.position;
+  const original=tower.geometry.attributes.position;
+  const bounds=new THREE.Sphere(),vertex=new THREE.Vector3();
+  function seatStone() {
+    stone.matrixWorld.copy(tower.matrixWorld);
+    bounds.copy(tower.geometry.boundingSphere).applyMatrix4(tower.matrixWorld);
+    let farthest=0;
+    const e=stone.matrixWorld.elements;
+    for(let i=0;i<positions.count;i++) {
+      const x=original.getX(i),y=original.getY(i),z=original.getZ(i);
+      const story=y+4.12*THREE.MathUtils.clamp((y-1.45)/3.31,0,1);
+      const footing=1-THREE.MathUtils.smoothstep(story,.025,1.38);
+      positions.setY(i,story-footing*(x*e[1]+z*e[9])/e[5]);
+      vertex.fromBufferAttribute(positions,i).applyMatrix4(stone.matrixWorld);
+      farthest=Math.max(farthest,bounds.center.distanceToSquared(vertex));
+      if(y<.025) near(positions.getY(i)*e[5]+x*e[1]+z*e[9],y*e[5],1e-5);
+    }
+    stone.geometry.computeBoundingSphere();
+    assert.ok(farthest<=bounds.radius**2,`Footing or finial at ${Math.sqrt(farthest)} exceeds ${bounds.radius}`);
+    stone.geometry.computeBoundingBox();
+  }
+  const labels=[];
+  scene.traverse(n=>{if(n.userData.text) labels.push(n);});
+  assert.equal(labels.length,5);
+  const m=new THREE.Matrix4(),p=new THREE.Vector3();
+  for(const [y,z,angle] of [[314,223,134.06],[420,208,134.06],[150,120,111.13],[150,680,90],[310,680,140],[500,120,150]]) {
+    const seat={x:0,y,z};
+    for(const turn of [0,60,90,100,130,180,230,260,270,300]) {
+      for(const strip of [3,6]) {
+        frame(seat,turn,angle,strip);
+        seatStone();
+      }
+      frame(seat,turn,angle);
+      const reference=tower.matrixWorld.clone();
+      const platform=field.matrixWorld.clone();
+      seatStone();
+      for(const x of [-115,-90,0,90,115]) {
+        const eye=new THREE.Vector3(x,y,z);
+        frame(eye,turn,angle,0,seat);
+        assert.ok(tower.matrixWorld.equals(reference));
+        assert.ok(field.matrixWorld.equals(platform));
+        const light=beam.getWorldPosition(p);
+        const mount=tower.getWorldPosition(new THREE.Vector3());
+        near(light.x,mount.x);
+        const setBack=mount.z-light.z;
+        assert.ok(setBack>=-1e-6);
+        const rise=light.y-mount.y;
+        const width=tower.getWorldScale(new THREE.Vector3()).x;
+        const tilt=Math.atan2(setBack,rise)*180/Math.PI;
+        assert.ok(tilt>=0&&tilt<=32.001);
+        if(y===314&&z===223) {
+          const lifted=beam.material.uniforms.lift.value;
+          if(lifted<26) assert.ok(tilt>28&&tilt<28.3);
+          if(lifted>48) assert.ok(tilt>18.5&&tilt<19.01);
+          const depth=light.y*Math.sin((angle-90)*Math.PI/180)+light.z*Math.cos((angle-90)*Math.PI/180);
+          const vertical=new THREE.Vector3(0,9.91*1.24/1.27*width,0).add(mount);
+          const before=vertical.y*Math.sin((angle-90)*Math.PI/180)+vertical.z*Math.cos((angle-90)*Math.PI/180);
+          const footing=mount.y*Math.sin((angle-90)*Math.PI/180)+mount.z*Math.cos((angle-90)*Math.PI/180);
+          const fraction=(depth-footing)/(before-footing);
+          if(lifted<26) assert.ok(fraction>.28&&fraction<.31);
+          else if(lifted>48) assert.ok(fraction>.45&&fraction<.55);
+          else assert.ok(fraction>.28&&fraction<.55);
+          if(!turn) assert.ok(depth>19.5&&depth<20.5);
+        }
+        assert.ok((rise+setBack*y/z)/width>9.6);
+        const upright=tower.worldToLocal(light.clone());
+        near(upright.x,0);
+        near(upright.z,0);
+        near(tower.worldToLocal(light).y,9.91);
+        near(tower.material.uniforms.extensionHeight.value,4.12);
+        for(const label of labels) {
+          for(let j=0;j<4;j++) {
+            const [u,v]=display(label.localToWorld(p.fromBufferAttribute(label.geometry.attributes.position,j)));
+            assert.ok(u>=0&&u<=1&&v*size.height>size.top&&v*size.height<size.bottom);
+          }
+        }
+        for(let i=0;i<24;i++) {
+          field.getMatrixAt(i,m);
+          const target=field.localToWorld(p.set(0,1,0).applyMatrix4(m));
+          const sight=new THREE.Raycaster(eye,target.clone().sub(eye).normalize());
+          const masking=[];
+          for(const label of labels) THREE.Mesh.prototype.raycast.call(label,sight,masking);
+          assert.equal(masking.length,0,masking[0]?.object.userData.text);
+          sight.far=target.distanceTo(eye);
+          const hits=[];
+          THREE.Mesh.prototype.raycast.call(stone,sight,hits);
+          assert.equal(hits.length,0);
+          assert.equal(stage.point(...display(target))?.item,field.userData.cells[i]);
+        }
+      }
+    }
+  }
+});
+
+test('Midnight keeps its place on the raised dial without covering the lantern or a full glass',t=>{
+  const chart=exhibit('heat');
+  for(const item of chart.items) item.value=chart.max;
+  const {scene,frame,display,stage}=foldedWorld(t,chart);
+  const field=scene.getObjectByName('Day clock');
+  const lamp=scene.getObjectByName('Fresnel beam');
+  let label;
+  scene.traverse(n=>{if(n.userData.text==='12 AM') label=n;});
+  assert.ok(label);
+  const m=new THREE.Matrix4();
+  const p=new THREE.Vector3();
+  for(const [y,z] of [[150,120],[194,120],[264,120],[314,223],[600,120]]) {
+    for(const x of [-115,-90,0,90,115]) for(const turn of [0,82,84,90,98,105,180,256,268,272,276,278,284]) {
+      const eye=new THREE.Vector3(x,y,z);
+      frame(eye,turn,134.06,0,{x:0,y,z});
+      const masked=[];
+      const check=target=>{
+        const sight=new THREE.Raycaster(eye,target.clone().sub(eye).normalize());
+        THREE.Mesh.prototype.raycast.call(label,sight,masked);
+        assert.equal(masked.length,0,[x,y,z,turn].join('/'));
+      };
+      check(lamp.getWorldPosition(p));
+      if(y===314) {
+        const center=field.worldToLocal(label.getWorldPosition(p));
+        assert.ok(Math.abs(center.x)<3.3 && center.z<9);
+        check(field.localToWorld(p.set(0,3.6,12.8)));
+      }
+      for(let i=0;i<field.count;i++) {
+        field.getMatrixAt(i,m);
+        const target=field.localToWorld(p.set(0,1,0).applyMatrix4(m));
+        check(target);
+        assert.equal(stage.point(...display(target))?.item,field.userData.cells[i]);
+      }
+    }
+  }
+});
+
+test('Offshore hulls and wakes share world routes and clock while the light and sea keep the same waterline', t => {
+  const {rig,root,light} = scene(t,'dial');
+  const {sky} = rig;
+  const boats = root.getObjectByName('Island cutters');
+  const water = root.getObjectByName('Atlantic swell');
+  const course=boats.geometry.getAttribute('voyage');
+  const lanes=new Map();
+  for(let i=0;i<course.count;i++){
+    const lane=new THREE.Vector4().fromBufferAttribute(course,i);
+    lanes.set(lane.x,lane);
+  }
+  assert.equal(lanes.size,4);
+  assert.equal(water.material.uniforms.cutters.value.length,4);
+  assert.ok(water.material.depthWrite && !water.material.transparent);
+  assert.ok(!root.getObjectByName('Channel wakes'));
+  assert.ok(boats.geometry.index.count/3 < 3000);
+  const ray=new THREE.Raycaster(new THREE.Vector3(0,100,0),new THREE.Vector3(0,-1,0));
+  assert.deepEqual(ray.intersectObjects([boats,water]),[]);
+  for(const mesh of [boats,water]) {
+    assert.equal(mesh.material.uniforms.seconds,rig.phase.time);
+    assert.equal(mesh.material.uniforms.horizon,sky.uniforms.horizon);
+  }
+  for (const time of [0,15.19,15.24,...Array.from({length:420},(_,i)=>i),0]) {
+    rig.phase.time.value=time;
+    rig.tick();
+    for (const [i,lane] of [...lanes.values()].entries()){
+      const [phase,radius,size,speed]=lane.toArray();
+      const theta=phase+time*.019*speed;
+      const d=water.material.uniforms.cutters.value[i];
+      for(const [run,side] of [[-4.9,0],[-11,-3],[-11,4],[5,.2]]){
+        const x=run*size*Math.cos(theta)-(side*size-radius)*Math.sin(theta);
+        const z=run*size*Math.sin(theta)+(side*size-radius)*Math.cos(theta);
+        const scale=.87,offset=-13;
+        const yaw=.017*time, sin=Math.sin(yaw),cos=Math.cos(yaw);
+        const depth=offset+scale*(cos*z-sin*x);
+        const distance=Math.max(0,-depth-28);
+        const bend=distance*distance/(17+distance);
+        const behind=Math.max(0,-depth-bend-28);
+        const correction=behind*behind/((17-behind)*scale);
+        const px=x-sin*(bend/scale-correction), pz=z+cos*(bend/scale-correction);
+        assert.ok(Math.abs(px*d.x+pz*d.y-run)<.0001);
+        assert.ok(Math.abs(pz*d.x-px*d.y+d.z-side)<.0001);
+      }
+    }
+  }
+  for(const lift of [0,3,10.2,0]) {
+    root.position.y = lift;
+    rig.prepareView(new THREE.Vector3(95,330,260));
+    near(light.waterLevel.value,lift);
+    assert.equal(light.waterLevel,water.material.uniforms.waterLevel);
+    assert.equal(light.waterLevel,sky.uniforms.waterLevel);
+  }
+});
+
 test('the clock points to the selected hour and carries the accepted amount and coverage across midnight', t => {
   const items = week.map((v,i) => ({...v,text:v.value===null?'Outside logs':i===96?'0':'8.15M'}));
   const { root, rig, labels, pick, select, camera } = scene(t,'dial',items[96],items,200,'cinematic','tokens');
@@ -148,12 +458,13 @@ test('the clock points to the selected hour and carries the accepted amount and 
   for(const [i,expected] of phrases) {
     const item=items[i];
     select(item);
+    rig.hours.advance(500);
     rig.frame(1);
     rig.prepareView(camera.position);
     root.updateMatrixWorld(true);
     assert.equal(label()===labels.get(expected),true,expected);
     assert.equal(label().visible,true);
-    assert.equal(root.children.filter(m=>m.name==='Selected local hour').length,1);
+    assert.equal(root.getObjectsByProperty('name','Selected local hour').length,1);
     const [x,z]=center('dial',item);
     const aim=new THREE.Vector3(x,0,z-12.8).normalize();
     near(aim.dot(new THREE.Vector3(1,0,0).applyQuaternion(hand.quaternion)),1);
@@ -194,7 +505,7 @@ for (const mode of Object.keys(spans)) {
       select(focus);
       rig.prepareView(new THREE.Vector3(row % 2 ? -80 : 80, 50, 65));
       assert.equal(field.count, singleDay(mode) ? 24 : 168);
-      assert.equal(field.parent === root, true);
+      assert.equal(field.parent === (mode === 'dial' ? rig.orbit : root), true);
       assert.equal(field.geometry, geometry);
       assert.equal(field.material, material);
       assert.deepEqual(rig.points, points);
@@ -286,7 +597,7 @@ test('Sky, glass, water and beacon share one smooth sunrise and sunset independe
     select(week[col]);
     const levels = [light.daylight.value];
     let twilight = 0;
-    for (let step = 0; step < 65 && hours.changing; step++) {
+    for (let step = 0; step < 90 && hours.changing; step++) {
       const sun = light.sun.value.clone();
       const hour = light.hour.value;
       select(week[col]);
@@ -317,6 +628,41 @@ test('Sky, glass, water and beacon share one smooth sunrise and sunset independe
     assert.equal(rig.sky, sky);
     assert.deepEqual(materials.map(material => material.version), versions);
   }
+});
+
+test('The brass hand and the sun share each instant of a long sweep, including a reversal across midnight', t => {
+  const { root, light, hours, select } = scene(t, 'dial', week[22]);
+  const hand=root.getObjectByName('Hour hand');
+  const pointed=()=>{
+    const [x,z]=center('dial',{col:light.hour.value*24-.5});
+    const tip=new THREE.Vector3(1,0,0).applyQuaternion(hand.quaternion);
+    near(tip.dot(new THREE.Vector3(x,0,z-12.8).normalize()),1);
+    near(hand.material.uniforms.reach.value,Math.hypot(x,z-12.8)-1.18);
+    return tip;
+  };
+  let previous=pointed();
+  for (const [col,count] of [[9,74],[22,180],[7,180]]) {
+    select(week[col]);
+    assert.ok(pointed().equals(previous));
+    let frames=0;
+    while(hours.changing && frames<count) {
+      hours.advance(1000/120);
+      const tip=pointed();
+      assert.ok(previous.angleTo(tip)<.10);
+      previous=tip;
+      frames++;
+    }
+    if(col===9) assert.ok(hours.changing && light.hour.value<.18);
+    else {
+      assert.equal(hours.changing,false);
+      near(light.hour.value*24,col+.5);
+      if(col===7) assert.ok(frames>=144 && frames<=180);
+    }
+  }
+  select(week[18]);
+  hours.advance(500);
+  near(light.hour.value*24,18.5);
+  pointed();
 });
 
 test('The current rig rejects missing IDs, changed data and a different layout without moving', t => {
@@ -418,6 +764,52 @@ test('Closing a moving lighthouse releases each unique surface, instance buffer,
   for (const resource of resources) assert.equal(released.get(resource), 1, resource.name || resource.type);
 });
 
+test('The sun projects the raised lighthouse onto the island, brass, wall and Atlantic as the hour changes',t=>{
+  const {rig,root,light,select,hours}=scene(t,'dial',week[2]);
+  const tower=root.getObjectByName('Lighthouse');
+  for (const name of ['Atlantic swell','Weathered headland','Basalt seawall','Tidal lift']) {
+    const {uniforms}=root.getObjectByName(name).material;
+    assert.equal(uniforms.castAxis,light.castAxis);
+    assert.equal(uniforms.castShape,light.castShape);
+    assert.equal(uniforms.castShift,light.castShift);
+  }
+  const axis=light.castAxis.value, shape=light.castShape.value, shift=light.castShift.value;
+  assert.equal(axis.w,0);
+  rig.phase.folded=true;
+  rig.phase.config={tabletop:true};
+  for (const col of [7,12,16,23]) {
+    select(week[col]);
+    while (hours.changing) {
+      hours.advance(16);
+      const {x,y,z}=light.sun.value;
+      const dx=axis.x*axis.z-shift.x, dz=axis.y*axis.z-shift.y;
+      near(dx*z-dz*x,0);
+      near(Math.hypot(axis.x,axis.y),1);
+      if (y>.12) near(Math.hypot(dx,dz)*y,Math.hypot(x,z));
+      assert.ok(axis.w>=0 && axis.w<=1);
+    }
+    assert.equal(axis.w,col===23 ? 0 : 1);
+    for (const progress of [.19,.36,1]) for (const zoom of [0,.5,1]) {
+      rig.phase.closeup=zoom;
+      rig.frame(progress);
+      rig.prepareView(new THREE.Vector3(-50+100*zoom,78,110));
+      near(shape.x,tower.position.y);
+      near(shape.w,tower.scale.x);
+      if (!axis.w) continue;
+      const {x,y,z}=light.sun.value;
+      for (const [top,height] of [[shape.y,5.3],[shape.z,6.36]]) {
+        const lip=new THREE.Vector3(0,(height+light.extensionHeight.value)*tower.scale.y,0)
+          .applyQuaternion(tower.quaternion).add(tower.position);
+        near(top,lip.y);
+        for(const level of [0,1.32,7]) {
+          near((top-level)*axis.z*axis.x+(level-shape.x)*shift.x,lip.x-tower.position.x-(top-level)*x/y);
+          near((top-level)*axis.z*axis.y+(level-shape.x)*shift.y,lip.z-tower.position.z-(top-level)*z/y);
+        }
+      }
+    }
+  }
+});
+
 test('The horizontal Fresnel shaft follows the moving lens and the same bearing as the sea and crystals', t => {
   const { rig, root, field, light } = scene(t, 'dial', week[0]);
   const beam = root.getObjectByName('Fresnel beam');
@@ -466,6 +858,35 @@ test('The horizontal Fresnel shaft follows the moving lens and the same bearing 
     headings.add(Math.floor((Math.atan2(axis.z, axis.x) + Math.PI) * 8 / Math.PI));
   }
   assert.equal(headings.size, 16);
+});
+
+test('On both panes the Fresnel lens and shaft agree with the heading reflected on the sea',t=>{
+  const {rig,root,light}=scene(t,'dial',week[1]);
+  const tower=root.getObjectByName('Lighthouse');
+  const beam=root.getObjectByName('Fresnel beam');
+  const sea=root.getObjectByName('Atlantic swell');
+  const rocks=root.getObjectByName('Weathered headland');
+  for(const surface of [sea,rocks]) assert.equal(surface.material.uniforms.lantern,light.lantern);
+  assert.equal(tower.material.uniforms.rotor,light.rotor);
+  rig.phase.folded=true;
+  rig.phase.config={tabletop:true,seat:{x:0,y:314,z:223}};
+  for(const closeup of [0,.48,1]) for(let step=0;step<52;step++) {
+    rig.phase.closeup=closeup;
+    rig.phase.time.value=step*.5;
+    rig.tick();
+    rig.frame(1);
+    rig.prepareView(new THREE.Vector3(-85,314,223));
+    const rotor=light.rotor.value;
+    const direction=new THREE.Vector3(Math.cos(rotor),0,Math.sin(rotor)).applyQuaternion(tower.quaternion);
+    const axis=new THREE.Vector3(1,0,0).applyQuaternion(beam.quaternion);
+    near(axis.distanceTo(direction),0);
+    const heading=new THREE.Vector2(axis.x,axis.z).normalize();
+    near(heading.x,Math.cos(light.sweepAngle.value));
+    near(heading.y,Math.sin(light.sweepAngle.value));
+    near(light.towerSun.value.clone().applyQuaternion(tower.quaternion).distanceTo(light.sun.value),0);
+    near(light.lantern.value.distanceTo(beam.position),0);
+    if(closeup===1) near(axis.y,0);
+  }
 });
 
 test('Dial captions clear all 24 full-height crystals in the portrait projection', t => {

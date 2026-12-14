@@ -74,11 +74,12 @@ export const cliff = finish('',`
 
 export const canopy = finish(`
   blade=uv;
-  float gust=.25*sin(seconds*1.57+p.z*.29)+.17*sin(seconds*.81+p.x*.35);
-  float flick=traits.y*sin(traits.z+seconds*4.21+p.x*.55);
+  float windTime=seconds*.68;
+  float gust=.25*sin(windTime*1.57+p.z*.29)+.17*sin(seconds*.81+p.x*.35);
+  float flick=traits.y*sin(traits.z+windTime*4.21+p.x*.55);
   p.x+=traits.x*gust+flick*.056;
-  p.z+=traits.x*.19*cos(seconds*1.7+p.z*.41)+flick*.094;
-  p.y+=traits.x*.075*sin(seconds*2.+p.x*.69)+flick*.127;
+  p.z+=traits.x*.19*cos(windTime*1.7+p.z*.41)+flick*.094;
+  p.y+=traits.x*.075*sin(windTime*2.+p.x*.69)+flick*.127;
 `,`
   vec3 N=normalize(n)*(dot(view,n)<0. ? -1. : 1.);
   float gap=smoothstep(.07,.9,sunlit);
@@ -134,6 +135,7 @@ export const canopy = finish(`
     }
     color+=vec3(1.,.78,.32)*gleam*(.13+1.21*t)*beam;
   }
+  color+=mix(vec3(.01,.052,.064),vec3(.028,.04,.076),step(0.,N.y))*abs(N.y)*(.28+.44*(1.-gap));
   color+=fire*lava*(.04+.17*rim)*(.28+.72*gap);
   float air=.064*(1.-smoothstep(-6.,4.,p.z));
   color=mix(color,vec3(.114,.083,.087),air);

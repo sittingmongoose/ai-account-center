@@ -55,6 +55,13 @@ export const interiors = `
         float pillar = strip(p.x-.11,.057,aa.x);
         float reception = rect(p-vec2(.57,.097),vec2(.312,.096),aa);
         silhouette = pillar+reception;
+        if (tenant.y>.54) {
+          float walk = time*.32+tenant.x*12.;
+          vec2 guest = p-vec2(mod(walk,4.)-1.,.37+.009*cos(walk*23.));
+          silhouette += strip(length(guest*vec2(.66,1.)),.036,aa.y);
+          silhouette += rect(guest+vec2(0.,.137),vec2(.094,.102),aa);
+          silhouette += rect(vec2(abs(guest.x)-.085*abs(sin(walk*11.5)),guest.y+.297),vec2(.036,.092),aa);
+        }
         radiance += pendant(p-vec2(.47,0.),.62,aa)+pendant(p-vec2(.72,0.),.72,aa);
         radiance += .82*strip(p.y-.168,.009,aa.y)*reception;
       } else if (suite.z<.31) {
@@ -83,9 +90,11 @@ export const interiors = `
     }
     if (!lobby) {
       vec3 shade = hash(vec2(floor(grid.x*3.),room.y+21.7));
-      float roller = smoothstep(.21,.83,shade.y)*step(.647,shade.x);
+      float travel = smoothstep(-.46,.46,sin(time*(.09+.08*shade.z)+shade.y*34.));
+      float roller = step(.647,shade.x)*smoothstep(.21,.83,shade.y)*(.32+.68*travel);
       float blind = smoothstep(1.-roller-aa.y,1.-roller+aa.y,window.y);
-      radiance = mix(radiance,.087+.045*shade.z+.022*sin(window.y*93.),blind);
+      radiance = mix(radiance,.087+.045*shade.z+.022*sin(window.y*93.)*max(0.,1.-aa.y*28.),blind);
+      radiance *= 1.-.71*strip(window.y+roller-1.,.021,aa.y);
       float curtain = strip(min(window.x,1.-window.x),tenant.z*.183,aa.x)*step(.61,suite.z);
       radiance *= 1.-.71*curtain;
     }

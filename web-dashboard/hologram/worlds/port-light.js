@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { artwork } from './artwork.js';
 import { imprint } from './scenery.js';
+import { outbound, passage } from './port-current.js';
 
 export const finish = `
   #include <tonemapping_fragment>
@@ -7,7 +9,8 @@ export const finish = `
 `;
 
 export const surface = {
-  steel: 0, asphalt: 1, cargo: 2, glass: 3, shed: 4, hull: 5, pier: 6, horizon: 15,
+  steel: 0, asphalt: 1, cargo: 2, glass: 3, shed: 4, hull: 5, pier: 6, horizon: 15, hotel: 16, bank: 17,
+  guard:57, house:60, bridge:61, funnel:62, roof:63, tender:64, stack:65, radar:66,
 };
 
 const castX = .76, castZ = .68;
@@ -80,84 +83,92 @@ export function shadows(kit) {
 export function portLight(kit, shadow, noise, ends, setback) {
   const inverse = new THREE.Matrix4();
   const eye = new THREE.Vector3();
+  const transfer = new THREE.Vector2();
   kit.prepareView(viewer=>{
     eye.copy(viewer);
+    const t=kit.phase.time.value;
+    transfer.set(19.8*THREE.MathUtils.smoothstep(Math.sin(t*.51),-.88,.88)-9.9,19.8*THREE.MathUtils.smoothstep(Math.cos(t*.418+.69),-.86,.86)-9.9);
     inverse.copy(kit.root.matrixWorld).invert();
   });
   return new THREE.ShaderMaterial({
     uniforms: {
-      eye:{value:eye}, fromWorld:{value:inverse}, clock:kit.phase.time, ends:{value:ends},
+      transfer:{value:transfer}, portAxis:{value:new THREE.Vector4(0,-1,129,0)}, eye:{value:eye}, fromWorld:{value:inverse}, clock:kit.phase.time, ends:{value:ends},
       setback:{value:setback}, yard:{value:shadow}, grit:{value:noise}, asphalt:{value:kit.textures?.acquire('asphalt') ?? null},
       mode:{value:['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style)},
     },
     vertexShader: `
       attribute vec3 section;
       uniform mat4 fromWorld;
+      uniform vec4 portAxis;
+      uniform vec2 transfer;
+      uniform float clock;
+      ${passage}
+      uniform vec3 eye;
       varying vec3 paint, p, face, local, dims, n;
       flat varying float kind;
+      flat varying vec3 origin;
       void main(){
-        kind = section.x;
+        kind = section.x==15. && section.y<0.?-1.-section.y:section.x;
+        mat4 placement = instanceMatrix;
+        if(section.x==15.) {
+          vec4 ship=placement[3].z<0. ? (placement[3].x<-10.?tanker:carrier) : vec4(${outbound});
+          placement[3].xyz+=current(ship);
+        }
+        ${artwork.waterfront.channelMotion}
+        mat4 part = fromWorld*modelMatrix*placement;
+        origin = part[3].xyz;
+        vec3 view = eye-origin;
         local = position;
         n = normal;
-        vec3 pos = position;
-        if(kind==5. || kind==15.) {
-          pos.z *= mix(section.y,section.z,position.x+.5);
-          n.x -= n.z*position.z*(section.z-section.y)*length(instanceMatrix[2].xyz)/length(instanceMatrix[0].xyz);
+        if((normal.x!=0. && dot(cross(part[1].xyz,part[2].xyz),view)<0.) ||
+           (normal.y!=0. && dot(cross(part[2].xyz,part[0].xyz),view)<0.)) {
+          local.xy *= -1.;
+          n.xy *= -1.;
         }
-        mat4 part = fromWorld*modelMatrix*instanceMatrix;
+        if(section.z< -1.5 && normal.z!=0. && dot(cross(part[0].xyz,part[1].xyz),view)<0.) {
+          local.xz *= -1.;
+          n.xz *= -1.;
+        }
+        vec3 pos = local;
+        ${artwork.hotel.marinaVertex}
+        ${artwork.waterfront.cityVertex}
+        if(kind==31.) pos.x*=.5-local.y;
+        if(kind==5. || kind==15.) {
+          pos.z *= mix(section.y,section.z,local.x+.5);
+          n.x -= n.z*local.z*(section.z-section.y)*length(instanceMatrix[2].xyz)/length(instanceMatrix[0].xyz);
+        }
         dims = vec3(length(part[0].xyz),length(part[1].xyz),length(part[2].xyz));
         face = normalize(mat3(part)*(n/max(dims,vec3(.00001))));
+        if(kind==24.) {
+          n=(-view+mat3(part)*pos)*mat3(part)/(dims*dims);
+          face=vec3(-.66,.72,-.23)*mat3(part)/dims;
+        }
         paint = instanceColor;
         p = (part*vec4(pos,1.)).xyz;
-        gl_Position = projectionMatrix*(modelViewMatrix*(instanceMatrix*vec4(pos,1.)));
+        float rear=max(0.,dot(p.xz,portAxis.xy)-.365*portAxis.z);
+        vec4 point=modelViewMatrix*(placement*vec4(pos,1.));
+        point+=viewMatrix[2]*(rear*portAxis.w/fromWorld[1].y);
+        gl_Position=projectionMatrix*point;
       }`,
     fragmentShader: `
       uniform sampler2D grit, asphalt;
+      uniform vec2 transfer;
       uniform vec3 eye;
       uniform float clock, mode, ends[9];
       varying vec3 paint, p, face, local, dims, n;
       flat varying float kind;
+      flat varying vec3 origin;
       ${sunlight}
       float band(float v,float halfWidth,float aa){
         float width = max(.0001,aa);
         return 1.-smoothstep(halfWidth-width,halfWidth+width,abs(v));
       }
+      ${artwork.waterfront.gardens}
       void main(){
-        if(kind==15.) {
-          float rim = smoothstep(.39,.5,local.y);
-          vec3 steel = paint*(.14+.28*max(0.,face.y))+.021+rim*vec3(.057,.031,.012);
-          vec2 st=abs(n.y)>.6?local.xz:vec2(local.x+local.z,local.y);
-          float sky=step(.6,n.y);
-          if(dims.z>3. && dims.y>.55 && dims.x>1.2) {
-            if(dims.x>5. || abs(1.-abs(face.x))<.05 && dims.y<1.8) {
-              float detail=fract(11.*st.x+.5);
-              steel+=.018*smoothstep(.08,.23,detail)+step(.91,detail)*.044;
-              steel+=sky*(.018+.048*step(.19,fract(st.y*7.)));
-            } else if (dims.y>1.33) {
-              vec2 cell=fract((st+.5)*mix(vec2(4.,3.),vec2(4.,7.),sky));
-              float seams=smoothstep(.33,.485,max(abs(cell.x-.5),abs(cell.y-.5)));
-              steel*=.88+.48*fract(floor(4.*st.x)*.57+floor(st.y*4.)*.69);
-              steel+=vec3(.031,.021,.013)*sin(142.*st.x)+vec3(.082,.058,.03)*seams;
-              if(paint.r>.3 && abs(face.y)<.4) {
-                float windows=step(.68,fract(4.*st.y))*step(.24,fract(st.x*8.+.61));
-                steel=mix(steel,vec3(.017,.034,.043),windows);
-              }
-            } else if(n.y<.1 && paint.r<.04 && dims.x<4.) {
-              steel+=vec3(1.4,.61,.19)*step(.24,fract(st.x*11.+.16))*(1.-smoothstep(.18,.46,abs(st.y)));
-            }
-          }
-          vec3 distanceColor = haze(steel,p.xz);
-          float mist = .11+.31*smoothstep(58.,192.,length(p.xz));
-          vec3 distant = mix(steel,distanceColor,mist);
-          if(paint.r>1.1) distant = paint;
-          if(mode==3.) distant = distant*.59+vec3(.01,.12,.17);
-          gl_FragColor = vec4(distant,1.);
-          ${finish}
-          return;
-        }
         vec3 delta = (.5-abs(local))*dims+abs(n)*100.;
         float edge = min(delta.x,min(delta.y,delta.z));
         float aa = max(.002,length(fwidth(p))*.37);
+        vec3 filterSize = fwidth(local);
         vec3 localAA = aa/max(vec3(.0001),dims);
         float bevel = band(edge,.039,aa)*min(1.,.096/aa);
         vec2 uv = p.xz+p.y*vec2(.31,1.);
@@ -185,92 +196,28 @@ export function portLight(kit, shadow, noise, ends, setback) {
           pigment *= .86+.19*wash+.14*max(0.,face.y);
           polish = .043+.18*abrasion;
           wear *= .28+1.12*bevel+.32*wash;
-        } else if(kind==1. || (kind>=6. && kind<15.)) {
-          vec3 pavement = texture2D(asphalt,uv*.094).rgb;
-          float patches = stain.b*.6+chips.g*.4;
-          pigment = (pavement*.69+vec3(.006,.011,.018))*(.37+patches);
-          polish = .21*smoothstep(.46,.81,patches);
-          if(kind==1.) {
-            vec2 site = terminal(p.xz);
-            vec2 mark = vec2(abs(site.x)-39.68,site.y+29.9);
-            float road = min(abs(mark.x),abs(mark.y));
-            float along = abs(mark.x)<abs(mark.y)?site.y:site.x;
-            float stripe = band(road,.074,aa)*step(.5,fract(along*.28));
-            stripe += band(road-2.,.08,aa);
-            float apron = band(road-1.63,.27,aa)*step(.5,fract(along*.95+road));
-            pigment *= 1.-.32*band(road-1.,.24,aa);
-            pigment += (stripe*vec3(.42,.38,.27)+apron*vec3(.62,.32,.048))*(1.-wear);
-            shade = 1.-.86*shadeAt(site);
-          } else {
-            float across = abs(v.z);
-            float joint = abs(mod(p.x+1.,4.)-2.);
-            float rail = band(across-.91,.06,aa);
-            float drain = band(across-1.155,.112,aa);
-            float grooves = step(.53,fract(p.x*3.));
-            float measure = abs(mod(p.x+16.,2.)-1.);
-            float rule = band(measure,.022,aa)*band(p.x-5.,20.05,aa)*band(across,1.225,aa);
-            pigment = mix(pigment,vec3(.018,.027,.044),rule);
-            pigment += vec3(.14,.11,.08)*band(measure-.045,.015,aa)*rule;
-            pigment *= 1.-.64*max(band(joint,.058,aa),drain*(.52+.48*grooves));
-            pigment = mix(pigment,vec3(.174,.14,.108),rail*.54);
-            float lane = band(across-1.386,.084,aa);
-            float hatch = step(.48,fract(v.z*.66+p.x*.82))*band(abs(p.x)-34.96,.98,aa);
-            float socket = band(joint,.16,aa)*band(across-.71,.105,aa);
-            pigment += mix(vec3(.78,.37,.052),vec3(.84,.71,.49),step(14.,-p.x))
-              *max(max(lane,hatch),socket)*(.49+.5*chips.z)*(1.-wear);
-            float end = ends[int(kind-6.+.5)];
-            vec2 toward = vec2(p.x,v.z)-clamp((v.z+.95)/shadowDirection.y,0.,1.46)*shadowDirection;
-            float shadow = max(max(-15.-toward.x,toward.x-end),abs(toward.y)-.95);
-            float activeRow = step(-14.99999,end);
-            shade = mix(1.,.12+.88*smoothstep(-.05,.29,shadow),activeRow);
-            float lamp = length(vec2(mod(p.x+2.5,5.)-2.5,across-1.34));
-            glow = amber*.34*max(0.,1.-lamp*1.12)*(1.-wear);
-          }
-        } else if(kind==2.) {
-          float rib = fract(local.x*11.+.5);
-          float resolve = 1.-smoothstep(.34,1.16,fwidth(local.x)*11.);
-          float corrugation = smoothstep(.08,.22,rib)-smoothstep(.48,.64,rib);
-          float flank = step(.07,edge)*step(abs(n.x),.5);
-          pigment *= .83+flank*resolve*(.41-.85*corrugation);
-          pigment *= .67+.33*smoothstep(.025,.16,edge);
-          float doors = step(.45,abs(n.x));
-          float endGrain = abs(local.z);
-          float lock = doors*max(band(endGrain-.34,.019,localAA.z),band(endGrain-.104,.018,localAA.z));
-          float hinge = band(endGrain-.467,.043,localAA.z)*band(abs(local.y)-.31,.036,localAA.y);
-          float split = band(v.z,.029,aa)*doors;
-          vec2 plate = abs(local.xy-vec2(.27,.19));
-          float stencil = band(plate.x,.123,fwidth(local.x))*band(plate.y,.082,fwidth(local.y))*abs(n.z);
-          float serial = band(plate.y,.013,fwidth(local.y))+.6*band(plate.y-.047,.008,fwidth(local.y));
-          float tab = band(local.x+.34,.066,fwidth(local.x))*band(local.z+.27,.086,fwidth(local.z))*abs(n.y);
-          float corner = band(abs(local.x)-.478,.025,fwidth(local.x))*band(endGrain-.448,.064,fwidth(local.z))*abs(n.y);
-          float rustDrip = smoothstep(.67,.87,texture2D(grit,vec2(v.x+v.z,.092*v.y)*.089+floor(p.y-v.y)*.07).r);
-          pigment *= 1.-.79*split;
-          pigment = mix(pigment,vec3(.64,.58,.46),.82*max(lock,hinge*doors));
-          pigment = mix(pigment,vec3(.84,.76,.58),.86*max(tab,stencil*(1.-.55*serial)));
-          pigment = mix(pigment,vec3(.16,.124,.081),corner);
-          float faded = max(0.,face.y)*smoothstep(.34,.83,stain.r);
-          pigment = mix(pigment,vec3(.58,.51,.39),.093*faded);
-          wear += (.27*rustDrip+.17*chips.r)*(1.-abs(face.y))*(1.-smoothstep(.04,.41,edge));
-          shade = .44+.56*smoothstep(-.53,-.22,local.y);
-          polish = .102+.24*lock;
-        } else if(kind==3. || kind==4.) {
+        } else if(kind==4.) {
           vec2 square = vec2(v.x+v.z,v.y)*vec2(1.36,1.08);
           vec2 pane = abs(fract(square)-.5);
           float window = (1.-smoothstep(.31,.47,max(pane.x,pane.y)))*(1.-abs(n.y));
           float lit = texture2D(grit,(floor(square)+floor(p.xz-v.xz)+.5)/256.).r;
-          if(kind==3.) {
-            pigment = mix(pigment,vec3(.041,.102,.15)*(.52+stain.r),window);
-            glow = amber*window*smoothstep(.82,.97,lit)*1.32;
-            polish = .57;
-          } else {
-            float roof = abs(n.y);
-            float seam = band(fract(v.x*.65)-.5,.045,aa*.65);
-            float skylight = band(abs(local.z)-.24,.052,.012)*roof;
-            pigment *= 1.-.41*seam;
-            pigment = mix(pigment,vec3(.053,.093,.113),skylight*.81);
-            glow = amber*window*step(.12,local.y)*(.44+.63*lit);
-          }
-        } else if(kind==5.) {
+          float roof = abs(n.y);
+          float seam = band(fract(v.x*.65)-.5,.045,aa*.65);
+          float skylight = band(abs(local.z)-.24,.052,.012)*roof;
+          pigment *= 1.-.41*seam;
+          pigment = mix(pigment,vec3(.053,.093,.113),skylight*.81);
+          glow = amber*window*step(.12,local.y)*(.44+.63*lit);
+        } else if(kind==17.) {
+          float curb = min(delta.x,delta.z);
+          float lamp = band(fract(.27*(v.x+v.z))-.5,.057,.04);
+          pigment = mix(vec3(.035,.079,.064),paint,.34+chips.g*.63);
+          glow = amber*band(curb,.33,aa)*(.12+1.36*lamp);
+          shade = .37+.49*smoothstep(.31,1.74,curb);
+        ${artwork.hotel.marinaFragment}
+        ${artwork.waterfront.gardenFinish}
+        ${artwork.waterfront.cityFragment}
+        ${artwork.waterfront.channelFinish}
+        } else if(kind==5. || kind==15.) {
           float wet = 1.-smoothstep(.031,.43,p.y+.096*stain.r);
           float butt = band(.5-abs(local.x),.012,localAA.x);
           float deckLine = band(p.y-1.56,.031,aa);
@@ -295,8 +242,16 @@ export function portLight(kit, shadow, noise, ends, setback) {
         if(mode==1.) c = mix(c,vec3(.94,.80,.63)*(.25+radiance)*shade,.52);
         if(mode==2.) c = mix(c,vec3(.21,.29,.36)*(.43+radiance)*shade,.38)+bevel*vec3(.48,.24,.05);
         if(mode==3.) c = c*.24+vec3(.04,.83,1.25)*(.12+bevel+.058*sin(19.*p.z+clock*2.));
-        if(max(paint.r,max(paint.g,paint.b))>1.1) c=paint;
-        gl_FragColor = vec4(haze(c,p.xz),1.);
+        if(max(paint.r,max(paint.g,paint.b))>1.1) {
+          c=paint;
+          if(paint.g<.2 && p.y>7.) {
+            float pulse=smoothstep(.38,.995,sin(clock*2.73+step(0.,origin.x)*3.7));
+            c*=.36+1.05*pulse;
+          }
+        }
+        float distanceFog=smoothstep(47.,170.,length(p.xz));
+        float mist=distanceFog*(.32+.16*exp(-max(0.,p.y)*.17));
+        gl_FragColor=vec4(mix(c,haze(c,p.xz),mist),1.);
         ${finish}
       }`,
   });

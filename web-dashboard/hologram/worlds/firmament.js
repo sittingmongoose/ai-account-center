@@ -1,4 +1,48 @@
 import * as THREE from 'three';
+import { artwork } from './artwork.js';
+
+export function skyPlane() {
+  const skyOffset = {value:new THREE.Vector3()}, skyAxis = {value:new THREE.Vector2()};
+  const origin = new THREE.Vector3();
+  return {
+    uniforms:{skyOffset,skyAxis},
+    place(phase,depth) {
+      const config = phase?.config;
+      const eye = phase?.passes?.[0]?.camera.position;
+      const seat = config?.seat;
+      if (!eye || config?.mode!=='duo' || !depth) {
+        skyOffset.value.set(0,0,0);
+        skyAxis.value.set(0,0);
+        return;
+      }
+      const tilt = (config.angle-90)*Math.PI/180;
+      const y = Math.sin(tilt), z = Math.cos(tilt);
+      const span = Math.max(1,eye.y*y+eye.z*z+depth);
+      skyAxis.value.set(y/span,z/span);
+      origin.set(0,seat?.y ?? config.eyeY ?? eye.y,seat?.z ?? config.eyeZ ?? eye.z);
+      skyOffset.value.copy(eye).sub(origin);
+      return origin;
+    },
+  };
+}
+
+export const backdrop = `
+  uniform vec3 skyOffset;
+  uniform vec2 skyAxis;
+  vec3 skyRay(vec3 ray) {
+    return ray-dot(ray.yz,skyAxis)*skyOffset;
+  }
+`;
+
+export const skyWindow = `
+  vec2 skyAt(vec3 ray) {
+    vec3 origin=cameraPosition-vec3(0.,39.,-28.);
+    vec2 axis=vec2(.72,.694);
+    float travel=(dot(origin.yz,axis)+30.)/max(.01,-dot(ray.yz,axis));
+    vec3 projected=origin+ray*travel;
+    return vec2(projected.x,dot(projected.yz,vec2(axis.y,-axis.x)));
+  }
+`;
 
 export const skyPlate = `
   float photoLongitude(float u) {
@@ -30,12 +74,26 @@ export const nightSky = `
     vec3 distant;
     float v = (zenith + outlook)*2.21;
     if (outlook>.6) {
-      vec3 eye=cameraPosition;
-      float yaw=atan(eye.x,length(eye.yz+vec2(0.,123.)));
-      float pitch=atan(eye.y,eye.z+76.);
-      float u=.349+2.93*(asin(clamp(ray.x,-1.,1.))+yaw);
-      v=.314+6.73*(atan(ray.y,-ray.z)+pitch);
-      distant=texture2D(panorama,vec2(photoLongitude(u),clamp(v,.0,1.))).rgb;
+      vec3 anchor=cameraPosition+vec3(0.,22.,111.);
+      vec2 axis=normalize(vec2(.52,.86));
+      vec3 plane=anchor+ray*dot(anchor.yz,axis)/max(.15,-dot(ray.yz,axis));
+      float u=.363+plane.x*.00543;
+      v=.27+dot(plane.yz,vec2(axis.y,-axis.x))*.01357;
+      float drift=smoothstep(.41,.78,v)*smoothstep(.071,.19,length(vec2((u-.122)*2.5,v-.846)));
+      u+=drift*(.006*sin(clock*.147)+.0032*sin(clock*.41+v*6.));
+      vec2 uv=vec2(u,clamp(v,.0,1.));
+      vec2 dx=dFdx(uv),dy=dFdy(uv);
+      float seam=fract(u+.05);
+      distant=textureGrad(panorama,vec2(fract(u),uv.y),dx,dy).rgb;
+      if(seam<.10){
+        float t=seam*10.;
+        vec3 a=textureGrad(panorama,vec2(.95+.048*t,uv.y),dx,dy).rgb;
+        vec3 b=textureGrad(panorama,vec2(.002+.048*t,uv.y),dx,dy).rgb;
+        distant=mix(a,b,smoothstep(.1,.9,t));
+      }
+      float skyline=1.-smoothstep(.261,.435,v);
+      distant=mix(distant,vec3(.021,.042,.076),skyline*.57);
+      distant+=vec3(.059,.019,.013)*skyline*exp(-8.*abs(u-.16));
     } else {
       distant=photoSample(panorama,photoBearings(ray.xz,.584,.95492966),clamp(v,.0,1.));
     }
@@ -60,8 +118,10 @@ const weathers = {
 };
 
 export function firmament(textures) {
+  const plane = skyPlane();
   const uniforms = {
-    blueHour:{value:0},
+    ...plane.uniforms,
+    blueHour:{value:0},metropolis:{value:new THREE.Vector4()},heading:{value:0},
     stormCrown:{value:new THREE.Vector3(12,53,-6)},
     panorama:{value:null},outlook:{value:.366},cityNight:{value:0},
     daylight: {value: null}, tint: {value: new THREE.Vector3()}, haze: {value: new THREE.Vector3()},
@@ -71,16 +131,24 @@ export function firmament(textures) {
     side: THREE.BackSide, depthWrite: false,
     uniforms,
     vertexShader: `
+      ${backdrop}
       varying vec3 aim;
       void main() {
-        aim = position;
+        aim = skyRay(position);
         vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position,1.);
         gl_Position = p.xyww;
       }
     `,
     fragmentShader: `
-      ${nightSky}
+      ${skyPlate}
+      ${skyWindow}
+      uniform sampler2D panorama;
+      uniform float outlook,heading;
+      uniform vec4 metropolis;
+      ${artwork.night.stormSky}
+      ${artwork.evening}
       uniform float cityNight, blueHour;
+      ${backdrop}
       uniform vec3 stormCrown;
       uniform sampler2D daylight;
       uniform vec3 tint, haze;
@@ -90,6 +158,11 @@ export function firmament(textures) {
         vec3 d = normalize(aim);
         float elevation = asin(clamp(d.y,-1.,1.))+slope;
         float u = atan(d.x,-d.z)/6.2831853*(1.+2.*squall)+.6+shift;
+        if(outlook>.6 && cityNight==0. && blueHour==0.){
+          vec2 beyond=skyAt(d);
+          u=.6+shift+beyond.x*.00153;
+          elevation=.184+.0074*beyond.y;
+        }
         float v = max(elevation,0.)*(.91+.64*squall);
         vec2 uv = vec2(u+time*.00047, v);
         vec3 sky = (exp2(texture2D(daylight,uv).rgb*8.)-1.)/16.;
@@ -100,39 +173,39 @@ export function firmament(textures) {
         sky *= tint * (1.+light*squall*cloud*1.45);
         sky = mix(sky,haze,(1.-smoothstep(-.03,.145,elevation))*.63);
         sky = mix(sky,haze*vec3(.28,.35,.47),smoothstep(.0,.56,-elevation));
-        if (blueHour>.5) {
-          vec2 q=vec2(atan(d.x,-d.z)*.78,.13+elevation*1.02);
-          if(outlook>.6) {
-            q.x=2.59*(asin(clamp(d.x,-1.,1.))+atan(cameraPosition.x,length(cameraPosition.yz+vec2(0.,123.))));
-            q.y=.099+4.9*(atan(d.y,-d.z)+atan(cameraPosition.y,cameraPosition.z+76.));
-          }
-          q.x=photoLongitude(.56+q.x+.022*sin(.03*time));
-          vec3 bank=texture2D(panorama,vec2(q.x,max(.081,q.y))).rgb;
-          float glow=exp(-5.7*abs(q.y-.173));
-          sky=vec3(.028,.048,.121)+bank*vec3(.118,.128,.169)+glow*vec3(.18,.048,.013);
-          sky=mix(vec3(.141,.164,.266),sky,smoothstep(-.048,.27,q.y));
-        }
-        if (cityNight>.5) sky = farCity(d,time);
+        if (blueHour>.5) sky = twilight(d,metropolis+vec4(skyOffset,0.),heading,time);
+        if (cityNight>.5) sky = clouds(d,time,metropolis+vec4(skyOffset,0.),heading);
         if (cityNight<-.5) {
           float lon = atan(d.x,-d.z);
           float lat = asin(clamp(d.y,-1.,1.));
-          vec3 bearing=normalize(stormCrown-cameraPosition);
+          vec3 bearing=normalize(skyRay(stormCrown-cameraPosition));
           float deck=asin(clamp(bearing.y,-1.,1.));
           float yaw=atan(bearing.x,-bearing.z);
           float around=atan(sin(lon-yaw),cos(lon-yaw))*cos(deck);
           float angle=lat-deck;
-          float vertical=.39+angle*outlook;
+          float reverse=smoothstep(-.21,.26,-cos(heading));
+          float side=abs(sin(heading));
+          float vertical=.254+angle*outlook*.83-.068*reverse-.075*side;
           float altitude=vertical<.074 ? .027+.047*exp((vertical-.074)*21.28)
-            : vertical>.90 ? .90+.096*(1.-exp((.90-vertical)*10.41)) : vertical;
+            : vertical>.77 ? .77+.225*(vertical-.77)/(.225+vertical-.77) : vertical;
           float drift=.008*sin(.095*time+5.5*angle)+.005*cos(.06*time+3.4*around);
-          vec2 lookup = vec2(.54+around*outlook*.421+drift,altitude);
-          lookup.x = photoLongitude(lookup.x);
-          vec3 cell = texture2D(panorama,clamp(lookup,0.,1.)).rgb;
+          float slide=.482+.21*side*sin(heading);
+          float track=around*outlook*.419+drift;
+          vec2 lookup=vec2(photoLongitude(slide+track),altitude);
+          vec3 cell=texture2D(panorama,lookup).rgb;
+          if(reverse>0.) {
+            vec2 rear=vec2(photoLongitude(slide-track),altitude);
+            cell=mix(cell,texture2D(panorama,rear).rgb,reverse);
+            lookup.x=mix(lookup.x,rear.x,reverse);
+          }
           sky = cell*(1.22+cell*.79)+light*vec3(.34,.48,.81)*(.08+cell);
           float backlight=1.-smoothstep(.08,.61,lookup.x);
           vec3 dusk=mix(vec3(.157,.178,.21),vec3(1.22,.49,.155),backlight);
-          float haze=1.-smoothstep(-.018,.152,vertical);
+          float haze=1.-smoothstep(-.044,.232,vertical);
+          float shafts=smoothstep(.055,.25,cell.r)*backlight;
+          float ray=sin(318.*around-vertical*27.+time*.18)+sin(487.*around-vertical*47.+time*.31);
           sky=mix(sky,dusk,haze*.88);
+          sky+=dusk*shafts*(.12+.036*ray)*(1.-smoothstep(.12,.33,vertical));
           sky+=vec3(.132,.049,.015)*backlight*exp(-6.*abs(vertical-.12));
         }
         gl_FragColor = vec4(sky,1.);
@@ -149,7 +222,30 @@ export function firmament(textures) {
     group,
     restore() { group.material = surface; },
     anchor(rig) {
-      if (rig?.kind==='columns') uniforms.stormCrown.value.set(12,53,-32).applyMatrix4(rig.root.matrixWorld);
+      plane.place(rig?.phase,rig?.kind==='columns' ? 21 : rig?.kind==='skyline' || rig?.kind==='deck' ? 34 : 0);
+      if(rig?.kind==='skyline' || rig?.kind==='deck'){
+        const m=rig.root.matrixWorld.elements;
+        const origin=uniforms.metropolis.value.set(m[12],m[13],m[14],Math.hypot(m[0],m[2]));
+        uniforms.heading.value=rig.root.rotation.y;
+        if(rig.kind==='skyline'){
+          rig.mirror.metropolis.value.copy(origin);
+          rig.mirror.skyOffset.value.copy(uniforms.skyOffset.value);
+          rig.mirror.skyAxis.value.copy(uniforms.skyAxis.value);
+          rig.mirror.heading.value=rig.root.rotation.y;
+        }
+      }
+      if (rig?.kind==='columns') {
+        const m=rig.root.matrixWorld;
+        const lean=rig.phase.stormBank;
+        const crown=uniforms.stormCrown.value.set(12,53,-32);
+        if (lean) crown.addScaledVector(lean,53);
+        crown.applyMatrix4(m);
+        const yaw=rig.root.rotation.y;
+        const rear=lean?.lengthSq() ? THREE.MathUtils.smoothstep(-Math.cos(yaw),-.18,.65) : 1;
+        const horizon=m.elements[14]-(32+53*Math.hypot(lean?.x??0,lean?.z??0))*m.getMaxScaleOnAxis();
+        crown.z+=rear*(horizon-crown.z);
+        uniforms.heading.value=yaw;
+      }
     },
     set(rig, clock, effects, folded) {
       group.visible = !!rig;
@@ -166,7 +262,7 @@ export function firmament(textures) {
       const evening = rig.kind === 'deck';
       uniforms.blueHour.value = Number(evening);
       uniforms.panorama.value = city ? textures.acquire('metropolitan') : storm ? textures.acquire('supercell') :
-        evening ? textures.acquire('sealine') : null;
+        evening ? rig.weather : null;
       uniforms.outlook.value = storm ? folded ? 5.1 : 3.2 : folded ? .763 : .344;
       if (rig.mirror?.outlook) rig.mirror.outlook.value = uniforms.outlook.value;
       uniforms.daylight.value = textures.acquire(image);

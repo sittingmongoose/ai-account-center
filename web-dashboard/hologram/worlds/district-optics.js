@@ -1,8 +1,6 @@
 import * as THREE from 'three';
 import { skyPlate } from './firmament.js';
-import { finish as kinds } from './district-architecture.js';
-import { interiors } from './district-interiors.js';
-import { finishes } from './district-finishes.js';
+import { artwork } from './artwork.js';
 
 const common = `
   ${skyPlate}
@@ -19,7 +17,7 @@ const finish = `
   #include <colorspace_fragment>
 `;
 
-const facade = `
+const facade = () => `
   ${common}
   varying vec3 site, eye;
   varying float distanceFade;
@@ -31,8 +29,8 @@ const facade = `
   float bar(float d,float width,float pixel) {
     return 1.-smoothstep(width-pixel,width+pixel,abs(d));
   }
-  ${interiors}
-  ${finishes}
+  ${artwork.interiors}
+  ${artwork.finishes}
   void main() {
     vec3 v=normalize(eye);
     vec3 n=normalize(cross(dFdx(site),dFdy(site)));
@@ -44,13 +42,13 @@ const facade = `
     float rim=pow(1.-facing,3.);
     float key=.57+.43*dot(n,vec3(-.66,.69,.27));
     float finishTone=.69+.52*fract(seed*.457);
-    vec3 metal=mix(vec3(.033,.056,.083),vec3(.087,.063,.045),step(3.5,detail.y));
+    vec3 metal=mix(vec3(.026,.043,.064),vec3(.094,.061,.03),step(.5,detail.y)*step(detail.y,2.)+step(3.5,detail.y));
     metal*=(key+.82*rim)*finishTone;
     vec3 along=vec3(n.z,0.,-n.x);
     vec2 st=abs(n.y)>.82 ? site.xz : vec2(dot(site,along),site.y);
     vec3 r=reflect(-v,n);
     float horizon=pow(abs(sin(16.*r.x+11.*r.z+2.*r.y)),12.);
-    vec3 glass=vec3(.014,.034,.062)*(.51+1.2*rim+.64*horizon)*finishTone;
+    vec3 glass=vec3(.009,.021,.039)*(.53+1.4*rim+.83*horizon)*finishTone;
     vec3 weather=vec3(1.);
     if (distanceFade<.64 && scale<.19) {
       float fine=(1.-smoothstep(.054,.19,scale))*(1.-smoothstep(.41,.64,distanceFade));
@@ -77,14 +75,19 @@ const facade = `
     else if (kind==LOBBY || kind==DOOR) color=shop(ray,glass,metal,aa);
     else color=detailFinish(metal,masonry,glass,weather,aa,key);
     float lowMist=exp(-site.y*.15);
-    float density=.025+.46*distanceFade+(.092+.32*distanceFade)*lowMist;
+    float basin=smoothstep(22.,96.,length(site.xz));
+    float streetFog=.5+.5*sin(.133*site.x+.192*site.z+.32*seconds);
+    float density=.017+.456*basin+(.073+.27*streetFog)*lowMist;
     float lamps=exp(-.23*abs(site.x-35.25))+exp(-.32*abs(site.z-7.22));
     float streetlight=lamps*exp(-.351*abs(site.y-3.42))*(1.-distanceFade);
     color+=vec3(.063,.029,.009)*streetlight*(.49+key+rim);
-    vec3 air=mix(vec3(.012,.022,.039),vec3(.019,.041,.078),distanceFade);
+    vec3 air=mix(vec3(.009,.015,.026),vec3(.017,.039,.067),basin);
+    float midtown=exp(-.0027*pow(abs(site.x+35.),2.));
+    air+=basin*vec3(.041,.011,.013)*midtown;
+    color+=vec3(.159,.061,.019)*lowMist*streetFog*basin;
     float flash=mod(seconds+2.1,17.9);
     float lightning=exp(-10.*abs(flash-6.))+.42*exp(-11.*abs(flash-6.29));
-    color=mix(color,air,density)*(1.+lightning*key);
+    color=mix(color*(1.-.29*distanceFade),air,density)*(1.+lightning*key);
     gl_FragColor=vec4(color,1.);
     ${finish}
   }
@@ -92,7 +95,7 @@ const facade = `
 
 export function districtMaterial(time,textures) {
   return new THREE.ShaderMaterial({
-    defines:Object.fromEntries(Object.entries(kinds).map(([name,value])=>[name.toUpperCase(),value+'.0'])),
+    defines:Object.fromEntries(Object.entries(artwork.blocks.finish).map(([name,value])=>[name.toUpperCase(),value+'.0'])),
     uniforms:{
       seconds:time,
       grain:{value:textures?.acquire('grain') ?? null},
@@ -100,6 +103,7 @@ export function districtMaterial(time,textures) {
       city:{value:textures?.acquire('metropolitan') ?? null},
     },
     vertexShader:`
+      ${artwork.night.recession}
       attribute vec4 finish;
       flat varying vec4 detail;
       varying vec2 panel;
@@ -109,13 +113,13 @@ export function districtMaterial(time,textures) {
         site = position;
         panel = uv;
         detail = finish;
-        vec4 world = modelMatrix*vec4(position,1.);
+        vec4 world = modelMatrix*vec4(ward(position),1.);
         eye = (cameraPosition-world.xyz)*mat3(modelMatrix);
         distanceFade = smoothstep(40.,112.,length(site.xz));
         gl_Position = projectionMatrix*viewMatrix*world;
       }
     `,
-    fragmentShader:facade,
+    fragmentShader:facade(),
   });
 }
 
@@ -124,15 +128,16 @@ export function spillMaterial(time,textures) {
     uniforms:{seconds:time,grain:{value:textures?.acquire('grain') ?? null}},
     transparent:true, depthWrite:false, forceSinglePass:true,
     vertexShader:`
+      ${artwork.night.recession}
       attribute vec4 finish;
       flat varying vec4 detail;
       varying vec2 panel;
       varying vec3 eye;
       varying float range;
       void main() {
-        eye=(cameraPosition-(modelMatrix*vec4(position,1.)).xyz)*mat3(modelMatrix);
+        eye=(cameraPosition-(modelMatrix*vec4(ward(position),1.)).xyz)*mat3(modelMatrix);
         range=length(position.xz);
-        vec4 view = modelViewMatrix*vec4(position,1.);
+        vec4 view = modelViewMatrix*vec4(ward(position),1.);
         if (finish.x > .5) view.xy += uv*finish.y*length(modelViewMatrix[0].xyz);
         gl_Position = projectionMatrix*view;
         panel = uv;

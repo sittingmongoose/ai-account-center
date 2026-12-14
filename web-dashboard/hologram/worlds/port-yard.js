@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { artwork } from './artwork.js';
 import { surface } from './port-light.js';
 import { anchorage, freighter } from './port-feeder.js';
 
@@ -28,9 +29,9 @@ function lightTower(box,x,z) {
   }
 }
 
-function hauler(box,x,z,yaw) {
+function hauler(box,x,z,yaw,transfer=0) {
   const truck = (offset,y,side,w,h,d,tint,kind) => box(x+offset*Math.cos(yaw)+side*Math.sin(yaw),
-    y,z-offset*Math.sin(yaw)+side*Math.cos(yaw),w,h,d,tint,0,yaw,0,kind);
+    y,z-offset*Math.sin(yaw)+side*Math.cos(yaw),w,h,d,tint,0,yaw,0,(kind??surface.steel)+transfer);
   truck(0,1.01,0,5.46,.25,1.39,0x152538);
   truck(-.79,1.79,0,3.76,1.31,1.47,0xb94b24,surface.cargo);
   truck(2.06,1.57,0,1.16,1.06,1.47,ivory);
@@ -43,55 +44,84 @@ function hauler(box,x,z,yaw) {
   }
 }
 
+export const banks = [[-36,-76,-114],[-21,-114,-128],[26,-85,-117],[1,-117,-128]];
+
+function waterfront(box,beam) {
+  for(const [edge,front,back] of banks) {
+    const side = Math.sign(edge), end = side*64;
+    const bays = front<-100 ? 6 : 12;
+    for(let i=0;i<bays;i++) {
+      const u = (i+.5)/bays;
+      const x = edge+side*(.43+2.3*i+1.15);
+      const landing = .52+1.45*Math.sin(u*Math.PI)**2;
+      const z = front+landing;
+      box(x,.12,front+landing*.5,2.31,.72,landing+.1,0xb09073);
+      box(x,.5,z-.15,2.32,.12,.49,0xe7cca6);
+      box(x,.09,z+.12,.32,.99,.38,0x303633);
+      box(x,.61,z+.12,.36,.12,.4,0xb78c52);
+      if(i%2===0) {
+        box(x,.98,z-.44,.095,1.08,.095,cable);
+        box(x,1.59,z-.44,.24,.31,.24,sodium);
+        box(x,1.78,z-.44,.34,.09,.34,cable);
+      }
+    }
+    for(let j=0;j<7;j++) {
+      const z=front-1.55-(front-back-3.1)*j/6;
+      box(edge-.38*side,.13,z,.91,.79,1.86,0x937d6d);
+      box(edge-.8*side,.21,z,.41,1.11,.52,0x313330);
+      if(j%2===0) box(edge-.8*side,.78,z,.35,.16,.38,sodium);
+    }
+    box((edge+end)/2,.08,(front+back)/2,Math.abs(end-edge),.96,front-back,0x51544e,0,0,0,surface.bank);
+  }
+  artwork.hotel.marina(box,beam);
+  artwork.waterfront.terraces(box,beam);
+  artwork.waterfront.portCity(box,beam);
+}
+
 function refinery(box,beam) {
-  for(let i=0;i<11;i++) {
-    const x = (i-5)*11.74, height = 4+(i*17)%6;
-    box(x,.55+height/2,-52,11.4,height,13,0x4b5358,0,0,0,surface.shed);
-    for(const side of [-1,1]) {
-      box(x+2.86*side,1.11+height,-52,5.96,.34,13.54,0x756760,-side*.21);
-      box(x+side*2.76,2.56,-45.45,4.36,3.94,.21,0x1c2931);
-      box(x+side*2.76,4.62,-45.16,4.54,.12,.75,0x9d7352);
-      box(x+side*2.76,4.42,-45.25,1.17,.15,.26,sodium);
-    }
-    box(x,height+1.24,-55,1.71,.73,3.65,0x786d5d);
-  }
-  for(const x of [-15,-7,1]) {
-    box(x,10,-61,5.72,19.2,3.61,0x557485,0,0,0,surface.glass);
-    for(const side of [-1,1]) {
-      box(x+side*2.91,10,-61,.32,19.24,3.83,ivory);
-      beam([x+side*2.91,.56,-55.9],[x+side*2.91,19.52,-60.34],.49,.52,ivory);
-    }
-  }
-  box(-7.82,20.06,-61,27.62,.92,4.62,ivory);
-  box(-7.82,20.84,-61,26.26,.64,4.06,0x315343);
-  box(-6.01,21.18,-59.82,17.1,.08,1.47,0x4eaeac);
-  box(-22.62,20.41,-61,2.41,.72,4.12,ivory,-.24);
-  for(const [x,z,w,h] of [
-    [-56,-71,9,16],[-48,-75,6,22],[-42,-68,5,30],[-35,-73,8,11],[-25,-69,9,7],
-    [-16,-75,6,13],[-7,-70,10,6],[2,-74,6,12],[8,-68,5,16],[16,-72,9,9],
-    [25,-69,7,5],[33,-75,7,13],[41,-69,5,23],[47,-74,6,34],[56,-71,10,17],
+  for (const [x,z,w,h,kind] of [
+    [-52,-51,15,8.3,0],[-38,-52,11,5.1,2],[-25,-50,14,6.4,1],[-12,-50,9,3.8,2],
+    [9,-52,13,4.9,1],[23,-50,12,5.84,2],[37,-51,14.5,5.7,0],[51,-52,11,8.4,1],
   ]) {
-    box(x,.56+h*.5,z,w,h,8,h>18?0x314d61:0x645b55,0,0,0,surface.glass);
-    const crown = h>18?4:1;
-    box(x,h+.56+crown*.5,z,w*.76,crown,6,0x656e76,0,0,0,surface.glass);
-    if(h>18) {
-      box(x,h+5,z,w*.51,1,4,0x89837a);
-      box(x,h+7,z,.18,4,.19,cable);
-      box(x,h+9,z,.27,.32,.28,signal);
+    const top=.56+h, front=z+5;
+    const metal=kind===2?0x516371:kind?0xbe7653:0xbdab87;
+    box(x,.56+h/2,z,w,h,10,metal,0,0,0,surface.shed);
+    for(const s of [-1,1]){
+      const door=x+s*w*.244;
+      const height=Math.min(3.82,h*.72);
+      box(door,.58+.5*height,front+.08,w*.395,height,.2,0x25343a,0,0,0,30);
+      box(door,.72+height,front+.51,w*.433,.12,1.18,metal,.0,0,.096);
+      box(door,.6+height,front+.73,1.18,.12,.17,sodium);
     }
+    if(kind===2) {
+      box(x,top+.14,z,w+.37,.28,10.36,0x6c7677,0,0,0,29);
+      box(x,top+.83,z-1.23,w*.63,1.16,4.12,0x52585c,0,0,0,28);
+      box(x,top+1.52,z-1.19,w*.68,.16,4.45,0xb8afa2);
+      for(const s of [-1,1]) box(x+w*.29*s,top+.62,z+2.85,1.05,.83,1.08,0x4e5656);
+    } else {
+      const angle=kind?.174:.295;
+      for(const s of [-1,1]) {
+        box(x+s*w*.25,top+w*.25*Math.tan(angle),z,(w*.5+.25)/Math.cos(angle),.24,10.63,
+          kind?0x475b67:0x864f40,-s*angle,0,0,29);
+        beam([x,top+w*.5*Math.tan(angle),front+.32],[x+s*w*.5,top,front+.32],.23,.21,ivory);
+      }
+      box(x,top+.25*w*Math.tan(angle),z,w,.5*w*Math.tan(angle),10,metal,0,0,0,31);
+      box(x,top+.5*w*Math.tan(angle),z,.47,.38,10.8,0x61574c);
+    }
+    box(x+w*.12,top+.58,z-.31,.87,1.3,1.66,0xa1927a);
   }
-  for(const x of [-33,-29,23,27,31]) {
-    const h = 18+(x*x)%7;
+  for(const x of [-48,-44,-38,48,52]) {
+    const h = 13+(x*x)%7;
     box(x,h*.5,-57,1.38,h,1.38,0x8b6750);
     for(let j=0;j<5;j++) box(x,h-1.3*j,-57,1.46,1.32,1.46,j%2?ivory:red);
     box(x,h+.71,-57,1.37,.14,1.37,cable);
     box(x,h+.91,-56.56,.29,.26,.26,signal);
   }
+  for(let i=-10;i<10;i++) box(i*5,3.43,-40,.26,5.73,1.46,cable);
   for(const z of [-39.4,-40.6]) {
     for(const y of [4.9,6.3]) box(0,y,z,101,.2,.19,0x614d34);
     for(let i=-10;i<10;i++) {
       const x = 5*i;
-      box(x,3.43,z,.26,5.73,.26,cable);
       beam([x,4.91,z],[x+2.5,6.3,z],.14,.13,0x984426);
       beam([x+2.5,6.3,z],[x+5,4.91,z],.14,.13,0x984426);
     }
@@ -104,8 +134,8 @@ export function shipyard(kit,batch) {
   const boundaries = [];
   fixed('yard',(box,beam)=>{
     for(const side of [-1,1]) {
-      box(side*83.65,.08,50,92.7,.96,154,0x323942,0,0,0,surface.asphalt);
-      box(side*37.43,.29,31,.42,.69,116,0x655f50);
+      box(side*65.65,.08,19,56.7,.96,92,0x323942,0,0,0,surface.asphalt);
+      box(side*37.43,.29,19,.42,.69,92,0x655f50);
       for(let j=-9;j<22;j++) {
         box(side*37.24,.18,j*3,.51,.92,.86,0x18222b);
         box(side*37.43,.69,j*3,.46,.16,.74,gold);
@@ -120,12 +150,22 @@ export function shipyard(kit,batch) {
       for(let j=0;j<5;j++) {
         const z = -17+j*15;
         box(side*83,4.3,z,17,7.51,14.8,0x716761,0,0,0,surface.shed);
-        box(side*85,8.39,z+1.4,2.4,.89,4.51,0x7a756c);
       }
       stacks(box,side>0?43.9:-60.74,44,5,6,71+side);
+      const light=side>0 ? signal : new THREE.Color(.036,3.94,1.3);
+      const tip=side*39.71;
+      box(side*53.3,.42,64.9,32.58,1.32,.72,0x624331);
+      box(side*53.3,1.14,64.9,32.58,.21,.86,ivory);
+      box(tip,.92,62.4,4.8,.71,4.72,cable);
+      box(tip,2.88,62.4,2.07,3.34,2.05,ivory,0,0,0,55);
+      box(tip,4.64,62.4,3.54,.42,3.66,side>0?red:0x185456);
+      box(tip,5.32,62.4,1.9,1.12,1.91,light);
+      box(tip,6.01,62.4,2.44,.35,2.45,cable);
+      box(tip,6.38,62.4,1.47,.49,1.47,side>0?red:0x138e65);
+      box(tip,6.89,62.4,.13,.68,.13,ivory);
       boundaries.push(transforms.length);
     }
-    box(0,.08,-54.5,260,.96,55,0x323942,0,0,0,surface.asphalt);
+    box(0,.08,-43.5,188,.96,33,0x323942,0,0,0,surface.asphalt);
     box(0,.31,-27,74.55,.69,.44,0x64574a);
     for(let i=-12;i<=12;i++) {
       box(i*3,.21,-26.78,.88,.95,.53,0x111a20);
@@ -134,36 +174,47 @@ export function shipyard(kit,batch) {
     }
     for(let i=0;i<6;i++) stacks(box,-58+i*20.8,-37.01,5,3,17+i);
     for(const x of [-37,-14,11,36]) lightTower(box,x,-32.17);
-    hauler(box,-6,-29.53,0);
-    hauler(box,8,-30.86,Math.PI);
     refinery(box,beam);
+    waterfront(box,beam);
+    boundaries.push(transforms.length);
+    artwork.waterfront.channel(box,beam,sodium,signal);
+    boundaries.push(transforms.length);
     for(const x of [-24.7,24.7]) {
       box(x,.28,-28.39,9.88,.55,5.13,0x403934);
       box(x,.34,-25.82,9.88,.57,.21,0x63432e);
       for(let i=-4;i<=4;i++) box(x+i,.45,-25.67,.48,.31,.14,i%2?gold:cable,.21);
     }
     for(const ship of anchorage) freighter(box,...ship);
+    boundaries.push(transforms.length);
+    hauler(box,0,-28.89,0,54);
+    hauler(box,0,-30.99,Math.PI,54);
   },boundaries);
-  const yard = mount('Pasir Panjang terminal');
+  const yard = mount('Pasir Panjang terminal',null,5);
   yard.frustumCulled = false;
-  batch.shadow.project(yard,transforms);
+  batch.shadow.project(yard,transforms,boundaries.at(-1));
+  yard.computeBoundingSphere();
+  const baseRadius = yard.boundingSphere.radius;
   let lastWidth = 0;
   kit.prepareView(eye=>{
+    const tabletop=kit.phase.folded && kit.phase.config?.tabletop;
     const slope = 1/Math.max(1,eye.y);
-    batch.setback.set(Math.max(0,12.7*((Math.abs(eye.x)-36)*slope)-5),Math.max(0,18*((-eye.z-21)*slope)-6));
+    if(tabletop) batch.setback.set(8*(kit.phase.closeup||0),12);
+    else batch.setback.set(Math.max(0,12.7*((Math.abs(eye.x)-36)*slope)-5),Math.max(0,18*((-eye.z-21)*slope)-6));
     yard.position.z = -batch.setback.y;
     if(lastWidth===batch.setback.x) return;
     lastWidth = batch.setback.x;
-    for(let i=0;i<boundaries[1];i+=16) {
-      yard.instanceMatrix.array[i+12] = transforms[i+12]+(i<boundaries[0]?-lastWidth:lastWidth);
+    for(let i=0;i<boundaries[3];i+=16) {
+      if(i===boundaries[1]) i=boundaries[2];
+      const x=transforms[i+12];
+      yard.instanceMatrix.array[i+12] = x+Math.sign(x)*lastWidth;
     }
     yard.instanceMatrix.needsUpdate = true;
-    yard.boundingSphere = null;
+    yard.boundingSphere.radius = baseRadius + lastWidth;
   });
 }
 
-function lattice(box,beam) {
-  const top = [-1.7,17.1];
+function lattice(box,beam,height) {
+  const top = [-1.7,height];
   for(const s of [-1,1]) {
     const rail = s*1.13;
     for(const foot of [-1,1]) {
@@ -196,7 +247,7 @@ function lattice(box,beam) {
     beam([.28,11.46,rail],[...top,rail],.45,.39,red);
     beam([...top,rail],[-9.54,13.47,rail],.134,.125,cable);
     for(const boom of [5.53,9.39,13.41]) beam([...top,rail],[boom,11.56,rail],.117,.119,cable);
-    box(-1.7,17.12,rail,.86,.49,.38,0x711e11);
+    box(-1.7,height+.02,rail,.86,.49,.38,0x711e11);
     box(13.32,11.44,rail,.56,.46,.46,cable);
     box(1.75,9.71,rail,23.57,.13,.56,0x881c11);
     box(1.75,11.71,rail*1.23,23.56,.11,.57,0x624336);
@@ -206,15 +257,15 @@ function lattice(box,beam) {
     box(-8.08,8.63,rail*.76,3.44,.24,.79,0x736b60);
     box(-7.91,12.59,rail*1.26,3.42,.48,.031,0x12303c);
     for(let j=0;j<4;j++) {
-      box(-1.73-j*.11,12.38+j*1.14,rail,4.11-j*.83,.136,.15,ivory);
+      box(-1.73-j*.11,12.32+j*(height-12.32)*.248,rail,4.11-j*.83,.136,.15,ivory);
     }
-    box(-1.7,17.47,rail,.27,.32,.28,signal);
+    box(-1.7,height+.37,rail,.27,.32,.28,signal);
     box(13.44,11.97,rail,.28,.21,.25,signal);
     for(let j=0;j<6;j++) box(-9.15+j*.53,12.31,rail*1.26,.24,1.15,.12,cable);
     box(-7.91,9.46,rail,3.9,.54,.47,cable);
     for(const x of [1.59,11.68]) box(x,9.47,rail,1.26,.26,.31,sodium);
   }
-  box(-1.7,17.1,0,.57,.38,2.64,red);
+  box(-1.7,height,0,.57,.38,2.64,red);
   box(-7.91,12.26,0,4,1.92,2.83,ivory);
   box(-7.91,13.31,0,4.23,.24,2.98,red);
   box(-7.91,13.63,0,1.9,.46,1.65,cable);
@@ -230,7 +281,7 @@ function lattice(box,beam) {
 
 export function derrick(kit,batch,x,z,side) {
   const { box,mount,transforms,fixed } = batch();
-  fixed('lattice',lattice);
+  fixed(side>0?'lattice':'outerLattice',(box,beam)=>lattice(box,beam,side>0?17.1:15.28));
   const trolley = transforms.length;
   box(0,9.42,0,3.71,.56,2.53,cable);
   box(-1.38,8.57,1.46,1.74,1.29,1.36,ivory);
@@ -256,16 +307,21 @@ export function derrick(kit,batch,x,z,side) {
     box(a*1.89,-.12,b*.88,.39,.28,.21,cable);
   }
   box(0,-.94,0,3.94,1.46,1.82,side>0?0x176076:0xd86517,0,0,0,surface.cargo);
-  const crane = mount('Lattice crane');
+  const crane = mount('Lattice crane',null,3);
   crane.position.set(x,.56,z);
-  const rest = (side<0?Math.PI:0)-side*.47;
+  const rest = side<0 ? Math.PI+.29 : -.62;
   crane.rotation.y = rest;
   batch.shadow.project(crane,transforms,trolley);
-  kit.prepareView(()=>{ crane.position.z = z-batch.setback.y; });
+  kit.prepareView(()=>{
+    const fold=kit.phase.config?.tabletop && kit.phase.folded;
+    const factor=fold ? batch.hoist.value/16.9 : 0;
+    crane.position.z=z-batch.setback.y;
+    crane.scale.y=1+factor*.24;
+  });
   const {instanceMatrix} = crane;
   const live = instanceMatrix.array;
   kit.tick(t=>{
-    const phase = t*.41+side*1.31;
+    const phase = t*(side<0?.377:.41)+side*1.31;
     const reach = 8.08+3.35*Math.sin(phase);
     const height = 5.78+1.6*Math.cos(phase*2.)-.4*Math.sin(phase);
     const drop = 9.41-height;

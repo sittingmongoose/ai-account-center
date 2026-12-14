@@ -65,18 +65,20 @@ test('Sorting the dial and selecting zero keeps the reading, status and picked h
     [4,'partial',[.25,2,0]], [8,'cached',[.5,0,1]], [12,'available',[.75,0,0]],
   ];
   const items = samples.map(([value,state],col)=>({id:String(col),col,row:2,value,state}));
-  let animate, prepareView, pick;
+  let animate, pick;
   const kit = {
-    root:new THREE.Group(), exhibit:{heatView:'dial',items,max:16},
-    animate(fn){animate=fn;}, prepareView(fn){prepareView=fn;}, pick(mesh,fn){pick=fn;},
+    root:new THREE.Group(), phase:{}, exhibit:{heatView:'dial',items,max:16},
+    animate(fn){animate=fn;}, pick(mesh,fn){pick=fn;},
   };
-  const {field,update} = hourGlass(kit,{litStone:{value:new THREE.Vector2()}},items[4]);
+  const {field,update,sort} = hourGlass(kit,{litStone:{value:new THREE.Vector2()}},items[4]);
   const {reading} = field.geometry.attributes;
   const version = field.material.version;
   animate(1);
   for (const col of [4,1,0]) {
     update(items[col]);
-    prepareView(new THREE.Vector3(col===1?-50:50,40,15));
+    sort(new THREE.Vector3(col===1?-50:50,40,15));
+    const order=items.map((_,i)=>pick({instanceId:i}).col);
+    assert.deepEqual(order,col===1 ? [5,4,3,2,1,0] : [0,1,2,3,4,5]);
     assert.equal(field.count,items.length);
     assert.equal(field.material.version,version);
     for (let i=0; i<field.count; i++) {
@@ -86,6 +88,35 @@ test('Sorting the dial and selecting zero keeps the reading, status and picked h
       assert.deepEqual(data.toArray(),[ratio,Number(item.col===col),state,cached]);
     }
   }
+});
+
+test('A stable hour order skips uploads, while a permutation refreshes the culling bounds',()=>{
+  const items=Array.from({length:24},(_,col)=>({col,id:String(col),row:0,value:col+1}));
+  let animate;
+  const kit={
+    root:new THREE.Group(),phase:{},exhibit:{heatView:'dial',items},
+    animate(fn){animate=fn;},pick(){},
+  };
+  const {field,sort}=hourGlass(kit,{litStone:{value:new THREE.Vector2()}},items[0]);
+  animate(1);
+  sort({x:1,z:111});
+  field.computeBoundingSphere();
+  field.computeBoundingBox();
+  const {instanceMatrix,boundingSphere,boundingBox}=field;
+  const version=instanceMatrix.version;
+  sort({x:4,z:111});
+  assert.equal(instanceMatrix.version,version);
+  assert.equal(field.boundingSphere,boundingSphere);
+  assert.equal(field.boundingBox,boundingBox);
+  sort({x:-90,z:15});
+  assert.equal(instanceMatrix.version,version+1);
+  assert.equal(field.boundingSphere,null);
+  assert.equal(field.boundingBox,null);
+  field.computeBoundingSphere();
+  assert.ok(!field.boundingSphere.equals(boundingSphere));
+  field.geometry.dispose();
+  field.material.dispose();
+  field.dispose();
 });
 
 test('All finishes and views share the coast clock and daylight without new textures or shader rebuilds',()=>{

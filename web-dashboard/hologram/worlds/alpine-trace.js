@@ -1,6 +1,11 @@
 import * as THREE from 'three';
+import { architecture } from './architecture.js';
+import { artwork } from './artwork.js';
 import { selectionLayer } from '../selection.js';
-import { ridgeRise } from './alpine-optics.js';
+
+const summit = 1.67;
+const sample = 1.12;
+const stroke = .397;
 
 function glow(kit,lane,ink,dominant,growth,eye) {
   return new THREE.ShaderMaterial({
@@ -14,7 +19,7 @@ function glow(kit,lane,ink,dominant,growth,eye) {
       color: { value: lane.count === 1 ? new THREE.Color(.88,.94,1) : new THREE.Color(ink) },
     },
     vertexShader: `
-      ${ridgeRise}
+      ${artwork.alps.ridgeRise}
       attribute vec3 mark, riser;
       uniform vec3 viewer;
       uniform float vertexMotion;
@@ -33,17 +38,18 @@ function glow(kit,lane,ink,dominant,growth,eye) {
           vec3 b = vec3(riser.y,riser.z*elevationAt(riser.y),p.z);
           vec3 sight = viewer-a;
           p = mark.z==0. ? a : b;
+          type.z = p.y;
           excess = p.y-limit;
           if (a.y==0. && b.y==0.) {
             p = a;
           } else if (mark.x>0.) {
-            float size = mark.x==2. ? 1.44 : .99;
+            float size = mark.x==2. ? ${summit} : ${sample};
             vec3 right = vec3(sight.z,0.,-sight.x)*size/max(length(sight.xz),.000001);
             vec3 up = cross(sight,right)/max(length(sight),.000001);
             p += right*uv.x+up*uv.y;
           } else {
             vec3 side = cross(sight,b-a);
-            p += side*(.34*uv.y/max(length(side),.000001));
+            p += side*(${stroke}*uv.y/max(length(side),.000001));
           }
         }
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.);
@@ -85,7 +91,7 @@ function glow(kit,lane,ink,dominant,growth,eye) {
         float coverage = (1.-stepFace*mix(.36,.66,density)*(1.-.43*dominant))*emphasis;
         float keyline = 1.-smoothstep(radius+.07,radius+.31,d);
         float edge = max(core+halo*contrast,keyline*.91);
-        gl_FragColor = vec4(mix(vec3(.004,.008,.019),ink,core),overlook*coverage*min(1.,edge));
+        gl_FragColor = vec4(mix(vec3(.004,.008,.019),ink,core),overlook*coverage*min(1.,edge)*smoothstep(.001,.076,type.z));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
@@ -97,18 +103,26 @@ export function alpineLabel(exhibit, item, ink) {
   const value = item.text ?? (item.value === null ? 'Unavailable' : String(item.value));
   const text = item.series && exhibit.items.some(row => row.series !== item.series) ? item.series+' · '+value : value;
   const secondary = item.label && item.label!==item.series && item.label!==value ? item.label : '';
-  const w = THREE.MathUtils.clamp(1.49*Math.max(text.length,secondary.length)+1.8,7.2,26);
-  return [text,w,secondary?5.45:3.12,{
+  const w = THREE.MathUtils.clamp(1.73*Math.max(text.length,secondary.length)+2.2,8.6,29);
+  return [text,w,secondary?6.45:3.72,{
     size:secondary?.81:.7, fit:true, color:'#ffffff', weight:700, shadow:true,
-    background:'rgba(3,12,25,.94)', secondary, secondaryColor:ink,
+    secondary, secondaryColor:ink,
   }];
 }
 
 function caption(kit, point, ink) {
   const { item,x,y,z } = point;
   const spec = alpineLabel(kit.exhibit,item,ink);
-  const [,w,,{secondary}] = spec;
+  const [,w,h] = spec;
   const label = kit.label(...spec);
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(w,h),artwork.night.nameplate(architecture,w/h));
+  plate.name = 'Summit enamel';
+  plate.userData.light = true;
+  plate.raycast = ()=>{};
+  plate.renderOrder = 39;
+  plate.position.z = -.04;
+  label.add(plate);
+  label.userData.overlay = true;
   label.userData.light = true;
   label.material.depthTest = false;
   label.material.depthWrite = false;
@@ -117,17 +131,25 @@ function caption(kit, point, ink) {
   kit.overlays.add(label);
   const anchor = new THREE.Vector3();
   const eye = new THREE.Vector3(0,28,100);
-  function orient() {
+  const layout=artwork.alps.pinSummit({Vector3:THREE.Vector3,Line:THREE.Line,BufferGeometry:THREE.BufferGeometry,LineBasicMaterial:THREE.LineBasicMaterial},kit,label,anchor,w,h);
+  let altitude = 0;
+  function orient(correct) {
+    anchor.set(x,altitude,z).applyMatrix4(kit.terrain.matrix);
     label.material.opacity = 1-THREE.MathUtils.smoothstep(kit.phase.closeup ?? 0,0,.64);
+    plate.material.uniforms.opacity.value = plate.material.opacity = .84*label.material.opacity;
     label.position.copy(anchor);
-    label.lookAt(kit.root.localToWorld(eye.clone()));
-    label.translateY(secondary ? 4.27 : 3.04);
-    label.position.x += THREE.MathUtils.clamp(x,-35+w/2,35-w/2)-x;
+    const target=kit.root.localToWorld(eye.clone());
+    if (correct && kit.phase.folded && kit.phase.config?.tabletop) label.up.set(0,target.z,-target.y).normalize();
+    else label.up.set(0,1,0);
+    label.lookAt(target);
+    label.translateY(h*.5+1.72);
+    label.position.x += THREE.MathUtils.clamp(anchor.x,-35+w/2,35-w/2)-anchor.x;
+    if (correct) layout();
   }
-  kit.prepareView(view => { eye.copy(view); orient(); });
+  kit.prepareView(view => { eye.copy(view); orient(true); });
   return rise => {
     label.visible = rise(x) > .01;
-    anchor.set(x,y*rise(x),z);
+    altitude = y*rise(x);
     orient();
   };
 }
@@ -192,7 +214,7 @@ export function illuminate(kit,lane,lines,ink,dominant,growth) {
   for (const p of points) footprint.expandByPoint(point.set(p.x,p.y,z));
   footprint.min.y = 0;
   geometry.boundingSphere = footprint.getBoundingSphere(new THREE.Sphere());
-  geometry.boundingSphere.radius += Math.SQRT2*1.44;
+  geometry.boundingSphere.radius += Math.SQRT2*summit;
   geometry.setIndex(indices);
   geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
   geometry.setAttribute('mark',mark);
@@ -200,8 +222,13 @@ export function illuminate(kit,lane,lines,ink,dominant,growth) {
   geometry.setAttribute('position',endpoints);
   const eye = new THREE.Vector3(0,28,100);
   const mesh = new THREE.Mesh(geometry,glow(kit,lane,ink,dominant,growth,eye));
-  if (kit.vertexMotion) mesh.getVertexPosition = (i,target) => target.fromBufferAttribute(position,i);
+  if (kit.vertexMotion) {
+    mesh.getVertexPosition = (i,target) => target.fromBufferAttribute(position,i);
+    mesh.pickInputs=[eye,mesh.material.uniforms.overlook];
+    mesh.invalidatePick=()=>{ pending=scale; };
+  }
   mesh.name = 'Summit trace';
+  mesh.matrixAutoUpdate = false;
   kit.detail?.(()=>{
     const zoom = kit.phase.closeup ?? 0;
     mesh.material.depthTest=zoom>.08;
@@ -276,7 +303,7 @@ export function illuminate(kit,lane,lines,ink,dominant,growth) {
       } else {
         const dx=eye.x-x0, dy=eye.y-y0;
         if (q.bead) {
-          const r=q.bead===2 ? 1.44 : .99;
+          const r=q.bead===2 ? summit : sample;
           const planar=Math.sqrt(dx*dx+dz*dz);
           const scale=planar>0 ? r/planar : 0;
           const ax=dz*scale, az=-dx*scale;
@@ -293,7 +320,7 @@ export function illuminate(kit,lane,lines,ink,dominant,growth) {
           ex=-dz*v;
           ey=dz*u;
           ez=dx*v-dy*u;
-          const scale=.34/(Math.sqrt(ex*ex+ey*ey+ez*ez)||1);
+          const scale=stroke/(Math.sqrt(ex*ex+ey*ey+ez*ez)||1);
           ex*=scale;
           ey*=scale;
           ez*=scale;
@@ -314,9 +341,12 @@ export function illuminate(kit,lane,lines,ink,dominant,growth) {
     }
     position.needsUpdate = true;
   }
-  kit.prepareView(view => {
-    if (eye.distanceToSquared(view) < .0001) return;
-    eye.copy(view);
+  kit.prepareView(() => {
+    mesh.matrix.copy(kit.terrain.matrix);
+    mesh.matrixWorldNeedsUpdate = true;
+    const local = kit.terrainEye;
+    if (eye.distanceToSquared(local) < .0001) return;
+    eye.copy(local);
     if (!kit.vertexMotion) orient();
     else pending = scale;
   });

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { arch } from './canyon-arch.js';
-import { rim, foothills } from './canyon-arch-rim.js';
+import { artwork } from './artwork.js';
 
 const { sin, cos, abs, hypot, PI } = Math;
 
 export function sandstone(sequence,ground) {
+  const { arch, rim, foothills } = artwork;
   const cliffSamples = Float32Array.from({length:8600},sequence);
   const finSampleStart = 5872;
   let sample = 0;
@@ -12,7 +12,7 @@ export function sandstone(sequence,ground) {
   const vertices = [], shades = [], indices = [];
   function point(x,y,z,shade) {
     const clearance = .302*hypot(Math.max(0,abs(x)-36),Math.max(0,abs(z)-14));
-    const height = Math.min(y,clearance-.04);
+    const height = y<0 ? y-Math.max(0,hypot(x,z)-120) : Math.min(y,clearance-.04);
     vertices.push(x,height,z);
     const light = ground && height<9 ? THREE.MathUtils.smoothstep(height-ground(x,z),-.41,2.8) : 1;
     return shades.push(shade*(.57+.43*light))-1;
@@ -97,6 +97,8 @@ export const cliffFragment = `
     vec3 weights = N*N;
     weights *= weights;
     weights /= dot(weights,vec3(1.));
+    float radial = length(p.xz);
+    float far = smoothstep(52.,96.,radial);
     float wash = noiseAt(.27*p.xz+.058*p.y);
     float vein = noiseAt(1.27*p.xz+.071*p.y+.34*wash);
     float bed = p.y+.45*wash+.119*vein+.51*sin(.129*p.x+.082*p.z)+.038*p.x;
@@ -105,7 +107,7 @@ export const cliffFragment = `
     vec3 bump = relief(q.zy).zyx*weights.x+relief(q.xz).xzy*weights.y+relief(q.xy)*weights.z;
     N = normalize(N+.92*(bump-N*dot(bump,N)));
 
-    float along = .73*p.x-.54*p.z;
+    float along = p.z*weights.x+p.x*weights.z+(.71*p.x-.71*p.z)*weights.y;
     float strata = noiseAt(vec2(along*.126,bed*2.76));
     float varnish = smoothstep(.62,.84,vein+.23*(wash-.5))*smoothstep(.14,.78,strata+.23);
     float joint = noiseAt(vec2(along*1.11+.17*wash,bed*.15));
@@ -117,30 +119,42 @@ export const cliffFragment = `
     float shelf = smoothstep(.42,.68,seam+.12*(strata-.5));
     float lip = smoothstep(.42,.56,seam)-smoothstep(.56,.69,seam);
     float groove = smoothstep(.39,.51,joint)-smoothstep(.51,.65,joint);
-    float carve = .19*vein+.17*wash+.071*strata+.023*lamina-.118*groove+.33*shelf;
+    float course = abs(fract(bed*.33+.22*seam+.11*wash)-.5)+.45*abs(fract(bed*.74+.17*strata)-.5)-.36;
+    float steep = 1.-smoothstep(.36,.84,abs(N.y));
+    float stepLip = smoothstep(.05,.24,course)*steep;
+    float overhang = smoothstep(.06,.25,-course)*steep;
+    float carve = .19*vein+.17*wash+.071*strata+.023*lamina-.118*groove+.33*shelf+.14*stepLip-.16*overhang;
     vec3 gradient = dFdx(carve)*cross(dy,facet)+dFdy(carve)*cross(facet,dx);
-    N = normalize(N-gradient/max(.00001,length(area)+.82*length(gradient)));
-    float ochre = smoothstep(2.6,5.4,bed+vein)-smoothstep(6.8,9.3,bed+wash);
+    N = normalize(N-gradient/max(.00001,length(area)+.82*length(gradient))+vec3(0.,(.15*stepLip-.20*overhang)*(.45+.55*far),0.));
+    float tier = fract(bed*.135+.14*abs(fract(.013*along)-.5)+.05*wash);
+    float ochre = smoothstep(.18,.40,tier)-smoothstep(.58,.78,tier);
+    float cream = (smoothstep(.76,.85,tier)-smoothstep(.88,.95,tier))*smoothstep(.26,.72,strata+.2*vein);
     float chalk = smoothstep(.62,.88,lamina+.23*vein)*smoothstep(.36,.74,strata);
-    vec3 rock = mix(vec3(.58,.131,.072),vec3(.83,.289,.117),ochre*.69+.31*wash);
-    rock += vec3(.22,.137,.081)*chalk+vec3(.25,.124,.044)*shelf;
+    vec3 rock = mix(vec3(.56,.132,.075),vec3(.86,.305,.122),ochre*.68+.32*wash)+vec3(.22,.137,.081)*chalk+vec3(.26,.132,.048)*shelf+vec3(.24,.152,.092)*cream*(.38+.62*far);
     float grainDepth = .96+.48*(wash-.5)+.39*(strata-.5)+.35*(lamina-.5)+.37*(vein-.5);
-    rock *= pigment*max(.19,grainDepth-.39*varnish-.49*split-.14*groove-.24*lip);
+    rock *= pigment*max(.19,grainDepth-.39*varnish-.49*split-.14*groove-.24*lip-.19*overhang*(.35+.65*far));
+    rock = mix(rock,vec3(.78,.36,.175)*pigment*(.72+.34*strata),.52*far*(1.-smoothstep(.8,4.6,p.y+1.4*wash))*smoothstep(.26,.74,N.y+.22*(1.-ao)));
 
-    float offset = .115+.24*smoothstep(40.,98.,length(p.xz));
-    float exposure = 1.-max(max(mesaShade(p,wash),sceneShade(p+offset*facet)),passingShade(p));
+    float offset = .115+.24*smoothstep(40.,98.,radial);
+    float exposure = 1.-max(max(mesaShade(p,wash),sceneShade(p+offset*facet)),passingShade(receiver));
     float direct = max(0.,dot(N,sun))*smoothstep(-.28,.23,dot(facet,sun))*exposure;
     float sky = max(0.,N.y);
     vec3 view = normalize((cameraPosition-(modelMatrix*vec4(p,1.)).xyz)*mat3(modelMatrix));
     float grazing = 1.-clamp(dot(normalize(n),view),0.,1.);
-    float edge = grazing*grazing*grazing*smoothstep(-.38,.37,dot(N,sun))*exposure;
+    float sunAlign = smoothstep(-.38,.37,dot(N,sun));
+    float edge = grazing*grazing*grazing*sunAlign*exposure;
+    float backSun = smoothstep(-.12,.85,dot(p.xz/max(radial,1.),vec2(-.84,-.54)));
+    float browRim = grazing*grazing*smoothstep(2.4,11.5,p.y)*smoothstep(.12,.74,N.y+.42*stepLip)*(.35+.65*sunAlign)*(.32+.68*exposure);
     float bounce = max(0.,-N.y);
-    vec3 light = vec3(.199,.215,.39)+sky*vec3(.36,.34,.46)+direct*vec3(3.16,1.96,.89);
-    light += vec3(.38,.158,.071)*bounce+vec3(.31,.147,.069)*max(0.,-N.x)*(.25+.75*ao);
+    vec3 light = vec3(.199,.215,.39)+sky*vec3(.36,.34,.46)+direct*vec3(3.16,1.96,.89)+vec3(.38,.158,.071)*bounce+vec3(.31,.147,.069)*max(0.,-N.x)*(.25+.75*ao)+vec3(.25,.112,.078)*max(0.,dot(N,vec3(.62,.14,.52)))*(.35+.65*far);
     float cavity = (.65+.35*smoothstep(.17,3.9,p.y))*ao*(.77+.23*exposure);
-    vec3 rgb = (rock*light+vec3(.029,.009,.024))*cavity;
-    rgb += vec3(1.36,.597,.197)*edge*ao*(.41+.76*wash);
-    float veil = 1.-smoothstep(2.,9.,p.y)*(1.-smoothstep(114.,166.,length(p.xz)))*(.76-.39*clamp(ao,0.,1.));
+    vec3 rgb = (rock*light+vec3(.029,.009,.024))*cavity+vec3(1.36,.597,.197)*edge*ao*(.41+.76*wash);
+    rgb += mix(vec3(1.12,.52,.22),vec3(1.68,.78,.28),backSun)*browRim*ao*(.28+.72*far);
+    if (ao<0.) {
+      float glint=pow(max(0.,dot(normalize(n),normalize(sun+view))),20.)*exposure;
+      rgb=vec3(.11,.07,.06)*(.84+.28*wash)*light*(-ao)+vec3(1.4,.8,.35)*(glint*.6+edge*.5);
+    }
+    float veil = mix(1.-smoothstep(2.,9.,p.y)*(.76-.39*clamp(ao,0.,1.)),.84*(1.-.42*smoothstep(4.,16.,p.y)*(.42+.58*clamp(ao,0.,1.))),smoothstep(78.,152.,radial));
     gl_FragColor = vec4(mix(rgb,desertAir(rgb,p),veil),1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

@@ -73,6 +73,62 @@ test('a repaired retained module gets a new import URL without evicting a health
   assert.deepEqual(requests, [origin + controller, origin + path, origin + path]);
 });
 
+test('a repaired controller and scenery registry reopen on the same page after concurrent entry fails', async t => {
+  const origin = 'https://dashboard.invalid';
+  const start = html.indexOf('const installControllers =');
+  const source = html.slice(start, html.indexOf('const retainedStyle =', start));
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const requests = [];
+  const imports = [];
+  const path = assets.find(name => name.endsWith('/scenery.mjs'));
+  const importBlob = async url => {
+    imports.push(url);
+    const bytes = await resolveObjectURL(url).arrayBuffer();
+    return import('data:text/javascript;base64,' + Buffer.from(bytes).toString('base64'));
+  };
+  const window = globalThis.window = {};
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis, 'window', before);
+    else delete globalThis.window;
+    for (const url of imports) URL.revokeObjectURL(url);
+  });
+  const { installControllers, cachedModules } = new Function('window', 'location', 'importBlob',
+    source.replace('import(blob)', 'importBlob(blob)') + 'return { installControllers, cachedModules };')(
+    window, { origin, search: '' }, importBlob);
+  const viewer = assets.find(name => name.endsWith('/hologram.mjs'));
+  let broken = viewer;
+  const load = cachedModules({
+    async match(url) {
+      const key = new URL(url).pathname;
+      requests.push(key);
+      if (key === broken) return new Response(key === viewer ? 'export function prepare(){}' : 'export const artwork = {};');
+      return new Response(readFileSync(new URL(key.slice(1), ui)));
+    },
+  });
+  const controller = await load.prepare(viewer);
+  await installControllers(load, new Set(assets));
+  const open = () => window.aacLoadHologram();
+  await Promise.all([assert.rejects(open, /Incomplete hologram controller/),
+    assert.rejects(open, /Incomplete hologram controller/)]);
+  assert.equal(resolveObjectURL(controller), undefined);
+  assert.deepEqual(requests, [viewer]);
+  broken = path;
+  const failed = await load.prepare(path);
+  await Promise.all([assert.rejects(open, /Incomplete landscape artwork/),
+    assert.rejects(open, /Incomplete landscape artwork/)]);
+  assert.equal(resolveObjectURL(failed), undefined);
+  const healthy = await load.prepare(viewer);
+  assert.notEqual(healthy, controller);
+  broken = false;
+  const recovered = await open();
+  assert.equal(typeof recovered.open, 'function');
+  assert.equal(await open(), recovered);
+  assert.notEqual(await load.prepare(path), failed);
+  assert.equal(await load.prepare(viewer), healthy);
+  assert.equal(requests.filter(name => name === path).length, 2);
+  assert.equal(requests.length, 6);
+});
+
 test('the production controller never imports WebGL or its artwork for a native Metal session', async t => {
   const before = Object.getOwnPropertyDescriptors(globalThis);
   const calls = [];
@@ -102,6 +158,26 @@ test('the production controller never imports WebGL or its artwork for a native 
   assert.deepEqual(calls,['acoustics','landscapes','scenery']);
   assert.ok(window.__THREE__);
   const art = await load('scenery');
+  const {bindScenery} = await load('landscapes');
+  const construct = bindScenery(art);
+  assert.equal(typeof construct,'function');
+  for (const key of ['tower','tower.vertex','tower.fragment','hour','hour.vertex','hour.fragment','barn','farmhouse','tractor','rainforest','alps.planting','alps.forest','alps.spruce','arch','rim','foothills','cascades','understory','station','elevator','station.westHall','station.headhouse','station.fittings','blocks.plan','blocks.hotelSign','interiors','finishes','promenade','merchantQuarter',
+    'waterfront.channel','waterfront.channelMotion','waterfront.channelFinish','waterfront.cityFragment','waterfront.gardens','waterfront.terraces','hotel.marina','hotel.marinaVertex',
+    'alps.tramway','alps.pinSummit','alps.summits','alps.valleyFinish','alps.snowRoof','alps.sunriseDirection','fish.populateSchools','fish.swim','cutters','tideClock','crown','elevator.signRack','elevator.postPicking','elevator.vertexShader','elevator.fragmentShader','fountain','night.borough','night.cityFaces','night.cityStride','night.cityBlock','night.drawCity','night.nameplate','night.skylineSigns','night.stormSky','neighborhood','evening','breakersSky',
+    'alps.ridgeRise','alps.ice','alps.grain','lagoon','lagoon.surface','lagoon.shallows',
+    'coast','coast.seaDistance','coast.ocean','coast.backwash','coast.beacon','coast.headland','surf','surf.wave','surf.sheet','surf.mist','surf.drop',
+    'seawall.stoneFragment','seawall.surfVertex','seawall.sprayFragment','reef.cliff','reef.surge','reef.canopy']) {
+    const [name,part] = key.split('.');
+    const damaged = {...art.artwork};
+    if (part) damaged[name] = {...damaged[name], [part]:undefined};
+    else delete damaged[name];
+    assert.throws(()=>bindScenery({...art,artwork:damaged}),/Incomplete landscape artwork/,key);
+    assert.equal(bindScenery(art),construct);
+  }
+  for (const roof of [undefined, NaN, '6', 1]) {
+    const blocks = {...art.artwork.blocks, finish:{...art.artwork.blocks.finish, roof}};
+    assert.throws(()=>bindScenery({...art,artwork:{...art.artwork,blocks}}),/Incomplete landscape artwork/);
+  }
   for (const name of ['beacon','tug','chalet','fastback']) {
     const model = readFileSync(new URL('../hologram/worlds/sculptures/'+name+'.js',import.meta.url),'utf8');
     assert.ok(art.artwork[name].length > 10000 && model.includes(art.artwork[name]));

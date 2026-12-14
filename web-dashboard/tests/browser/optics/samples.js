@@ -1,14 +1,14 @@
 export const reel = {
-  seconds: 8,
+  seconds: 12,
   scenes: [
-    {kind:'skyline', clock:22, turn:.045, detail:true},
-    {kind:'heat', clock:9, turn:.056, select:36, tap:4.1},
-    {kind:'columns', clock:7, turn:-.053, detail:true},
-    {kind:'stack', clock:22, turn:.11, select:18, tap:3.4},
-    {kind:'beams', clock:10, turn:.047, detail:true},
-    {kind:'ribbon', clock:6, turn:-.082, detail:true},
-    {kind:'deck', clock:0, turn:.078, select:1, tap:2.7, spread:true},
-    {kind:'ring', clock:7.8, turn:-.22, select:1, tap:5.6},
+    {kind:'skyline', clock:26.1, turn:.17, detail:true, approach:2.38, returnAt:5.04},
+    {kind:'heat', clock:9, turn:.59, select:36, tap:4.7},
+    {kind:'columns', clock:7, turn:-.19, detail:true, approach:3.24, returnAt:9.65},
+    {kind:'stack', clock:14.93, turn:.51, select:18, tap:3.4},
+    {kind:'beams', clock:27.1, turn:.26, detail:true, approach:3.24, returnAt:9.65},
+    {kind:'ribbon', clock:2.44, turn:-.24, detail:true, approach:3.24, returnAt:9.65},
+    {kind:'deck', clock:34.3, turn:.31, select:1, tap:2.7, spread:true, approach:6.7, returnAt:9.65},
+    {kind:'ring', clock:6.5, turn:-.45, select:1, tap:7.9},
   ],
 };
 

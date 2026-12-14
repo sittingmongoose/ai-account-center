@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { exhibit } from './browser/optics/samples.js';
 import { alpine } from '../hologram/worlds/alpine.js';
 
 function scene(items, options = {}) {
@@ -230,4 +232,127 @@ test('Metal and CPU ridges resolve the same moving rock and trace without stream
     assert.deepEqual(attributes.map(attribute=>attribute.version),versions);
   }
   assert.ok(rocks>50 && lights>50 && gaps>15);
+});
+
+test('Alpine labels at both ends fit the folded panes while the seated ridge stays planted',t=>{
+  for(const choice of [0,-1]) {
+    const chart=exhibit('ribbon');
+    const reading=chart.items.at(choice);
+    reading.value=100;
+    reading.text='114,195,423 tokens';
+    const {frame,scene,stage,display,size}=foldedWorld(t,chart,chart.items.indexOf(reading));
+    const ridge=scene.getObjectByName('Alpine ridge');
+    const leader=scene.getObjectByName('Summit leader');
+    assert.equal(leader.geometry.attributes.position.count,2);
+    let label;
+    scene.traverse(node=>{if(node.userData.text?.includes(reading.text)) label=node;});
+    const plate=label.getObjectByName('Summit enamel');
+    const {width,height}=plate.geometry.parameters;
+    assert.ok(height>6 && width>26);
+    near(plate.material.uniforms.aspect.value,width/height);
+    assert.ok(leader.renderOrder<plate.renderOrder && plate.renderOrder<label.renderOrder);
+    for(const [opening,y,z] of [[90,210,120],[134.06,314,223],[150,150,680]]) {
+      const seat={x:0,y:y+60,z:z+30};
+      for(let yaw=0;yaw<360;yaw+=30) {
+        let anchor;
+        for(const x of [-115,0,115]) {
+          frame({x,y,z},yaw,opening,0,seat);
+          anchor??=ridge.matrixWorld.clone();
+          near(plate.material.uniforms.opacity.value,.84*label.material.opacity);
+          assert.equal(plate.material.depthTest,false);
+          assert.ok(anchor.equals(ridge.matrixWorld));
+          for(let i=0;i<4;i++){
+            const corner=new THREE.Vector3().fromBufferAttribute(label.geometry.attributes.position,i);
+            const [u,v]=display(label.localToWorld(corner));
+            assert.ok(u>.025 && u<.975 && v*size.height>size.top && v*size.height<size.bottom);
+          }
+          const q=display(label.getWorldPosition(new THREE.Vector3()));
+          assert.equal(stage.point(...q)?.item.id,reading.id);
+        }
+      }
+    }
+  }
+});
+
+test('A raised Alpine readout clears the maximum hidden strip and the header on short panels',t=>{
+  const chart=exhibit('ribbon');
+  const reading=chart.items[0];
+  reading.value=100;
+  reading.text='114,195,423 tokens';
+  for(const hinge of [.4,.6]) {
+    const {frame,scene,stage,display,size}=foldedWorld(t,chart,0,'cinematic',{widthMm:80,heightMm:95,hinge,auto:false});
+    let label;
+    scene.traverse(node=>{if(node.userData.text?.includes(reading.text)) label=node;});
+    for(const opening of [90,134.06,150]) for(const eye of [{x:-115,y:680,z:120},{x:0,y:314,z:223},{x:115,y:150,z:680}]) {
+      for(let yaw=0;yaw<360;yaw+=30) {
+        frame(eye,yaw,opening,6);
+        for(let i=0;i<4;i++){
+          const corner=new THREE.Vector3().fromBufferAttribute(label.geometry.attributes.position,i);
+          const [u,v]=display(label.localToWorld(corner));
+          assert.ok(u>.025 && u<.975 && v*size.height>size.top && v<hinge-3/95);
+        }
+        const q=display(label.getWorldPosition(new THREE.Vector3()));
+        assert.equal(stage.point(...q)?.item.id,reading.id);
+      }
+    }
+  }
+});
+
+test('Folded ice inclines along the sun ray with fixed toes, heights, picks and cast shadows',()=>{
+  for(const vertexMotion of [true,false]) {
+    const {frame,terrain,traces,phase,hit}=scene([bucket(0,1,100),bucket(1,2,75)],{vertexMotion});
+    phase.config = {tabletop:true};
+    const ridge=terrain[0], trace=traces[0];
+    const point=new THREE.Vector3(), crestPoint=new THREE.Vector3();
+    for(const folded of [false,true,false]) {
+      phase.folded=folded;
+      for(const progress of [.47,.72,1]) {
+        frame(progress);
+        assert.ok(trace.matrixWorld.equals(ridge.matrixWorld));
+        point.set(17.5,0,crest());
+        assert.ok(point.clone().applyMatrix4(ridge.matrixWorld).equals(point));
+        crestPoint.set(-17.5,32,crest());
+        const raised=crestPoint.clone().applyMatrix4(ridge.matrixWorld);
+        near(raised.z+.424*raised.x,crestPoint.z+.424*crestPoint.x);
+        near(raised.x+raised.y/.45,crestPoint.x+crestPoint.y/.45);
+        const axis=ridge.material.uniforms.iceSlant.value;
+        const tilt=new THREE.Vector3(axis.x,axis.y,axis.z);
+        const light=new THREE.Vector3(-1,.45,.424);
+        const m=new THREE.Matrix3().setFromMatrix4(ridge.matrixWorld);
+        const normalMatrix=m.clone().invert().transpose();
+        const incident=new THREE.Vector3(.28,-.7,.13);
+        near(incident.clone().addScaledVector(tilt,incident.y).distanceTo(incident.clone().applyMatrix3(m)),0);
+        const ray=light.clone().addScaledVector(tilt,-axis.w*light.y);
+        near(ray.applyMatrix3(m).distanceTo(light),0);
+        const facet=new THREE.Vector3(.5,.71,.29);
+        const world=facet.clone().applyMatrix3(normalMatrix);
+        facet.y-=facet.dot(tilt)*axis.w;
+        near(facet.distanceTo(world),0);
+        const viewer=ridge.material.uniforms.viewer.value.clone().applyMatrix4(ridge.matrixWorld);
+        near(viewer.distanceTo(new THREE.Vector3(0,20,100)),0);
+        if(folded) assert.ok(raised.x<crestPoint.x-6 && raised.z>crestPoint.z+2.5);
+        else assert.ok(raised.equals(crestPoint));
+        if(progress===1) {
+          const origin=new THREE.Vector3(0,20,100);
+          const ray=raised.clone().sub(origin).normalize();
+          assert.equal(hit(origin.toArray(),ray.toArray(),traces)?.item.id,'a0');
+        }
+      }
+    }
+  }
+});
+
+test('A short folded viewport clears the highest ice crest at an oblique rear turn',t=>{
+  const chart=exhibit('ribbon');
+  for(const item of chart.items) item.value=100;
+  const {frame,display,scene,size}=foldedWorld(t,chart,0,'cinematic',{widthMm:80,heightMm:95,hinge:.4});
+  const ridge=scene.getObjectByName('Alpine ridge');
+  const seat={x:0,y:210,z:680};
+  for(let yaw=0;yaw<360;yaw+=15) for(const x of [-115,115]) {
+    frame({...seat,x,y:150},yaw,150,0,seat);
+    for(const u of [-35,35]) for(const v of [-15.9,5.8]) for(const h of [0,32]) {
+      const [a,b]=display(new THREE.Vector3(u,h,v).applyMatrix4(ridge.matrixWorld));
+      assert.ok(a>0 && a<1 && b*size.height>size.top && b*size.height<size.bottom);
+    }
+  }
 });

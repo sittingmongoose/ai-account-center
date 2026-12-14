@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Group, Texture } from 'three';
+import { valleyFinish } from '../hologram/worlds/alpenglow.js';
 import { alpine } from '../hologram/worlds/alpine.js';
 import { snowfield, valleyUniforms } from '../hologram/worlds/snow-valley.js';
 
@@ -19,6 +20,46 @@ function scene(items) {
   const release = ()=>releases.forEach(fn=>fn());
   return {ridge,terrain,frame,release,maps};
 }
+
+test('the glacier fans out below the crest without folding over or spilling into another reading',()=>{
+  const {ridge,release}=scene([{at:0,end:1,id:'ice',value:100}]);
+  const {position,geology}=ridge.geometry.attributes;
+  let step=1,middle=0;
+  while(step<position.count && position.getZ(step)>position.getZ(step-1)) step++;
+  while(middle<step && geology.getX(middle)>0) middle++;
+  assert.ok(middle>0 && middle<step-1 && position.count%step===0);
+  let count=0, high=0, low=1;
+  for(let i=0;i<position.count;i+=step){
+    const center=position.getZ(i+middle);
+    const width=position.getZ(i+step-1)-center;
+    assert.ok(Math.abs(center-(-16+.33*22))<.00001 && position.getZ(i)>=-16 && position.getZ(i+step-1)<=6);
+    for(let j=1;j<step;j++) assert.ok(position.getZ(i+j)>position.getZ(i+j-1));
+    const mid=i+Math.round((middle+step-1)*.5);
+    const fraction=(position.getZ(mid)-center)/width;
+    assert.ok(fraction>geology.getX(mid)+.06 && fraction<.74);
+    high=Math.max(high,fraction);
+    low=Math.min(low,fraction);
+    count++;
+  }
+  assert.ok(count>300 && high-low>.055);
+  release();
+});
+
+test('Granite derivatives follow the noise-displaced coordinates before the triplanar texture branches',()=>{
+  const {ridge,release}=scene([10,22,null].map((value,id)=>({id,at:id,end:id+1,value})));
+  const valley=valleyFinish(0,0), ice=ridge.material.fragmentShader;
+  for(const [source,uv,dx,dy,planes,gate] of [
+    [valley,'planes','dbedX','dbedY',['yz','xz','xw'],'if (farSlope>0.)'],
+    [ice,'grain','dgx','dgy',['zy','xy','xz'],'if (field.y < -.5)'],
+  ]) {
+    for(const axis of ['x','y']) {
+      const pos=source.indexOf(`dFd${axis}(${uv})`);
+      assert.ok(pos>source.indexOf(`${uv} = `)&&pos<source.indexOf(gate));
+    }
+    for(const pair of planes) assert.ok(source.includes(`,${uv}.${pair},${dx}.${pair},${dy}.${pair})`));
+  }
+  release();
+});
 
 test('Low ice shelves have broken relief between the trace and the toe without exceeding a reading',()=>{
   const items = [0,2,97,3,100,0].map((value,id)=>({id,at:id,end:id+1,value}));

@@ -127,13 +127,26 @@ function captionMap(data, w, h) {
   return map;
 }
 
+const planes = new Map();
+
+function captionPlane(width, height) {
+  const key = width + '/' + height;
+  let plane = planes.get(key);
+  if (!plane) {
+    if (planes.size >= 64) planes.delete(planes.keys().next().value);
+    plane = new THREE.PlaneGeometry(width, height);
+    planes.set(key, plane);
+  }
+  return plane;
+}
+
 export function nativeCaption(text, width, height, options = {}) {
   const { key, w, h } = specification(text, width, height, options);
   const map = captionMap(pixels(key), w, h);
   const material = new THREE.MeshBasicMaterial({
     map, transparent: true, depthWrite: false, toneMapped: false,
   });
-  const display = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
+  const display = new THREE.Mesh(captionPlane(width, height), material);
   display.userData.text = text;
   if (options.secondary) display.userData.secondary = options.secondary;
   return display;

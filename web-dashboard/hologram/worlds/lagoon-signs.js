@@ -71,8 +71,30 @@ export function lagoonSigns(kit,arcs) {
     kit.root.add(card);
   }
   const guides=callouts(kit,active,others);
+  const inverse=new THREE.Matrix4();
+  function hitPanel(card,item,panel) {
+    card.userData.overlay=true;
+    card.pickInputs=[panel];
+    kit.pick(card,item);
+    card.raycast=({ray,near,far},hits)=>{
+      if (!guides.mesh.visible || !card.visible || panel.z<=0) return;
+      const local=ray.clone().applyMatrix4(inverse.copy(guides.mesh.matrixWorld).invert());
+      if (!local.direction.z) return;
+      const t=-local.origin.z/local.direction.z;
+      if (t<0) return;
+      const hit=local.at(t,new THREE.Vector3());
+      const x=Math.max(0,Math.abs(hit.x-panel.x)-panel.z+.77);
+      const y=Math.max(0,Math.abs(hit.y-panel.y)-panel.w+.77);
+      if (x*x+y*y>.77*.77) return;
+      hit.applyMatrix4(guides.mesh.matrixWorld);
+      const distance=hit.distanceTo(ray.origin);
+      if (distance>=near && distance<=far) hits.push({object:card,point:hit,distance});
+    };
+  }
+  hitPanel(face,current,guides.panels[0]);
+  groups.forEach(({card,arc},i)=>hitPanel(card,arc.item,guides.panels[i+1]));
   const normal=new THREE.Vector3(),right=new THREE.Vector3(),up=new THREE.Vector3(),orientation=new THREE.Matrix4();
-  const point=new THREE.Vector3();
+  const point=new THREE.Vector3(),viewer=new THREE.Vector3();
   let revealed=1;
   kit.animate(t=>{
     revealed=THREE.MathUtils.smoothstep(t,.57,.94);
@@ -82,9 +104,14 @@ export function lagoonSigns(kit,arcs) {
     guides.mesh.visible=face.visible=revealed>0;
   });
   kit.prepareView(eye=>{
-    normal.copy(eye).sub(face.position);
-    const distance=normal.length();
+    viewer.copy(eye).sub(face.position);
+    const {config,folded}=kit.phase;
+    if (folded && config?.tabletop) {
+      normal.set(0,config.seat?.y??config.eyeY,config.seat?.z??config.eyeZ);
+      kit.root.worldToLocal(normal).sub(face.position);
+    } else normal.copy(viewer);
     normal.normalize();
+    const distance=viewer.dot(normal);
     right.set(normal.z,0,-normal.x).normalize();
     up.crossVectors(normal,right);
     orientation.makeBasis(right,up,normal);
@@ -98,11 +125,11 @@ export function lagoonSigns(kit,arcs) {
       const radius=arc.inner+(arc.outer-arc.inner)*fraction;
       point.set(radius*Math.sin(angle),4.15,-radius*Math.cos(angle)).sub(face.position);
       const scale=distance/Math.max(1,distance-point.dot(normal));
-      return guides.pins[index].set(point.dot(right)*scale,point.dot(up)*scale);
+      point.sub(viewer).multiplyScalar(scale).add(viewer);
+      return guides.pins[index].set(point.dot(right),point.dot(up));
     }
     guides.panels[0].set(0,0,halfWidth*face.scale.x,4.42*face.scale.y);
     if (active) project(0,active,active.start+active.width*.5,.23);
-    const left=groups.length===2 && Math.sin(groups[0].angle+heading)>Math.sin(groups[1].angle+heading)?1:0;
     for (let i=0;i<groups.length;i++) {
       const {card,arc,angle,width}=groups[i];
       card.visible=face.visible && normal.y>.21;
@@ -111,29 +138,33 @@ export function lagoonSigns(kit,arcs) {
         panel.set(0,0,0,0);
         continue;
       }
-      const lateral=Math.sin(angle+heading);
-      const reachesBoth=Math.abs(lateral)<Math.sin(Math.min(Math.PI*.5,arc.width*.26));
-      const side=groups.length===2 && reachesBoth ? (i===left?-1:1) : (lateral<0?-1:1);
-      const turn=side*Math.PI*.5-heading-angle;
-      const inset=THREE.MathUtils.clamp(Math.atan2(Math.sin(turn),Math.cos(turn)),-arc.width*.34,arc.width*.34);
-      const pin=project(i+1,arc,angle+inset,.63);
+      project(i+1,arc,angle,.63);
       card.scale.set(kit.phase.folded ? Math.min(1.18,17.8/width) : 1,kit.phase.folded ? .94 : 1,1);
       const half=width*card.scale.x*.5;
-      const x=side*Math.min(37.8-half,23.4+half);
-      const y=THREE.MathUtils.clamp(pin.y*1.22,-11.8,8.5);
+      const x=29.2*Math.sin(angle+heading);
+      const y=Math.max(13.1,normal.y*21.7+3.8)*Math.cos(angle+heading);
       panel.set(x,y,half+.29,2.99*card.scale.y);
       card.quaternion.copy(face.quaternion);
     }
     if (groups.length===2) {
       const [,a,b]=guides.panels;
-      if (a.x*b.x>0 && Math.abs(a.y-b.y)<6.7) {
-        const middle=THREE.MathUtils.clamp((a.y+b.y)*.5,-8.45,5.15);
-        const offset=guides.pins[1].y>guides.pins[2].y?3.35:-3.35;
-        a.y=middle+offset;
-        b.y=middle-offset;
+      const dx=a.x-b.x,dy=a.y-b.y;
+      const need=Math.max(Math.abs(dx)/(a.z+b.z+.48),Math.abs(dy)/(a.w+b.w+.48));
+      if (need && need<1) {
+        const gap=.5/need-.5;
+        a.x+=dx*gap;
+        b.x-=dx*gap;
+        a.y+=dy*gap;
+        b.y-=dy*gap;
       }
     }
+    const fit=kit.phase.fitSigns?.(face.position,right,up,guides.panels)??1;
+    if (fit<1) {
+      for(const panel of guides.panels) panel.multiplyScalar(fit);
+      face.scale.multiplyScalar(fit);
+    }
     for (let i=0;i<groups.length;i++) {
+      if (fit<1) groups[i].card.scale.multiplyScalar(fit);
       const {x,y}=guides.panels[i+1];
       groups[i].card.position.copy(face.position).addScaledVector(right,x).addScaledVector(up,y);
     }
@@ -211,7 +242,9 @@ function callouts(kit,active,others) {
           float d=length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-.77;
           float shade=1.-smoothstep(-1.21,1.,d);
           if(kind<.5) {
-            alpha=.82*(1.-smoothstep(.66,1.56,length(offset/extent)))*shade;
+            alpha=.94*(1.-smoothstep(-.14,.18,d))+.055*shade;
+            color+=vec3(.22,.105,.019)*(1.-smoothstep(.03,.16,abs(d+.16)));
+            color+=.042*ink*smoothstep(-.55,.61,offset.y/extent.y);
           } else {
             alpha=.82*(1.-smoothstep(-.14,.14,d))+.13*shade;
             color+=ink*(.017+.19*(1.-smoothstep(0.,.115,abs(d+.095))));

@@ -1,7 +1,7 @@
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
 import { reflections } from './mirror.js';
-import { stoneVertex, stoneFragment, surfVertex, surfFragment, sprayVertex, sprayFragment } from './seawall-light.js';
+import { artwork } from './artwork.js';
 
 const turn = Math.PI * 2;
 const { lerp, euclideanModulo } = THREE.MathUtils;
@@ -284,6 +284,7 @@ function masonry(dial) {
 }
 
 export function seawall(kit,light,mode) {
+  const { stoneVertex, stoneFragment, surfVertex, surfFragment, sprayVertex, sprayFragment } = artwork.seawall;
   if (mode!=='day' && mode!=='dial') return;
   const dial=mode==='dial';
   const part=scenerySet('seawall-'+mode,()=>masonry(dial));

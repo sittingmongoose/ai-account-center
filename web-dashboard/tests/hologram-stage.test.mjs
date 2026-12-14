@@ -201,6 +201,15 @@ function checkBounds({ root }, view, step) {
 	return high;
 }
 
+function hangingPosition(sign) {
+	const slot = sign.parent;
+	const pivot = (34.7 + .00076 * slot.position.x ** 2 - slot.position.y) / slot.scale.y;
+	const { x, y, z } = sign.position;
+	const length = Math.hypot(x, pivot - y);
+	assert.ok(Math.abs(Math.sin(sign.rotation.z) * length - x) < 1e-7);
+	return [pivot, length.toFixed(8), z];
+}
+
 function fingerprint(root, allowSway = false) {
 	const hash = createHash('sha256');
 	const add = value => hash.update(JSON.stringify(value));
@@ -208,7 +217,7 @@ function fingerprint(root, allowSway = false) {
 	for (const node of nodes(root, target)) {
 		const { geometry, material } = node;
 		const sign = allowSway && node.parent.name === 'Silk lantern' ? node.parent : null;
-		const transform = sign ? [sign.parent.matrixWorld.elements, sign.position, sign.scale, node.matrix.elements]
+		const transform = sign ? [sign.parent.matrixWorld.elements, hangingPosition(sign), sign.scale, node.matrix.elements]
 			: node.matrixWorld.elements;
 		add([node.name, node.userData.text, geometry.drawRange, node.count, transform]);
 		for (const key of ['level', 'limit', 'known', 'cached', 'focused', 'levelY', 'limitY', 'chosen', 'over', 'reveal']) {
@@ -321,6 +330,27 @@ test('leaving a live chart starts at its displayed rotation, lift, inspection an
 			stage.frame(config,eye,.45,10,true,60,{});
 		}
 	}
+});
+
+test('a folded lighthouse turns around the dial while its full clock and sign remain legible', t => {
+	const chart = families.find(item => item.heatView === 'dial');
+	const rig = scene(t, chart, chart.items.length - 1);
+	const home = center(rig.root.getObjectByName('Hour hand'));
+	for (const view of [views[0], views[1], folded({}, 70, 180, 240), folded({}, -70, 180, 240)]) {
+		for (let n = 0; n <= 72; n++) {
+			const angle = n * Math.PI / 36;
+			rig.frame(view, { angle });
+			checkBounds(rig, view, 'clock pivot ' + n);
+			assert.ok(rig.root.scale.x > .71);
+			if (n >= 12 && n <= 60) {
+				const centerPoint = center(rig.root.getObjectByName('Hour hand'));
+				near(centerPoint.x, 0);
+				near(centerPoint.z, (26 - view.inset) * view.scale);
+			}
+		}
+	}
+	rig.frame();
+	near(center(rig.root.getObjectByName('Hour hand')).distanceTo(home), 0);
 });
 
 test('a full turn keeps the clock, selected trace and measurement geometry in both projections', t => {

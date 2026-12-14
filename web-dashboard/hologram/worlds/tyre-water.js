@@ -1,6 +1,60 @@
 import * as THREE from 'three';
+import { artwork } from './artwork.js';
+import { density, stride, samples } from './traffic-routes.js';
 
 const axles = [1.435*.803,-1.415*.803];
+let heights;
+
+function field() {
+  if (!heights) {
+    heights=atob(artwork.tyreHeights);
+    if(heights.length!==samples) throw Error('Missing wheel tracks');
+  }
+  return heights;
+}
+
+function depthPair(data,start,along,level) {
+  const pos=along*density+stride/2;
+  const i=Math.floor(pos),f=pos-i;
+  const a=start+i,b=a+stride;
+  const x=THREE.MathUtils.lerp(data.charCodeAt(a),data.charCodeAt(a+1),f);
+  const z=THREE.MathUtils.lerp(data.charCodeAt(b),data.charCodeAt(b+1),f);
+  return THREE.MathUtils.smoothstep(level-x/416,-.014,.18)
+    + THREE.MathUtils.smoothstep(level-z/416,-.014,.18);
+}
+
+const tide=t=>.185+.41*THREE.MathUtils.smoothstep(t,1,28);
+
+export function axlePressure(car,axle,t) {
+  const along=car.dx ? car.x : car.z;
+  const sign=car.dx+car.dz;
+  const speed=sign*(car.dx ? 5 : 3.5);
+  const p=along+sign*axles[axle];
+  const path=2*car.path*stride,data=field();
+  const contact=depthPair(data,path,p,tide(t));
+  const crest=depthPair(data,path,p-speed*.13,tide(t-.13));
+  const fan=depthPair(data,path,p-speed*.26,tide(t-.26));
+  return Math.max(contact,.89*crest,.68*fan);
+}
+
+export function roadSound(kit,cars,seconds) {
+  const levels=kit.phase.soundLevels??=[0,0];
+  let pan=0,energy=0;
+  for (const car of cars) {
+    if (!car.fade) continue;
+    const point=kit.soundPoint(kit.root,car.x,.08,car.z);
+    if (!point) continue;
+    const distance=Math.max(Math.abs(point.x),Math.abs(point.y));
+    if (distance>=1.08) continue;
+    const from=axlePressure(car,0,seconds),to=axlePressure(car,1,seconds);
+    const pass=car.fade*(1-THREE.MathUtils.smoothstep(distance,.72,1.08))/(1+point.x*point.x*2);
+    const splash=(from*.27+to*.23)*pass*(car.dx ? 1 : .85);
+    energy+=splash*splash;
+    pan+=splash*splash*point.z;
+  }
+  levels[0]=energy>1e-6 ? pan/energy : 0;
+  levels[1]=Math.min(1,Math.sqrt(energy)*.78);
+}
 
 export const roadWater = `
   uniform sampler2D grain;

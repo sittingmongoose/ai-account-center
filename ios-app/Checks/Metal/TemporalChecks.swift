@@ -60,8 +60,9 @@ struct TemporalChecks {
 
         func render(_ regions: [Region], slot: Int, reset: Bool = false, restart: Bool = false,
                     translation: Float = 0, expectedMotion: Float = 0, moving: Bool = false,
-                    vanished: Bool = false) throws -> [any MTLTexture] {
-            guard let jitter = glass.prepare(width: width, regions: regions, reset: reset) else {
+                    vanished: Bool = false, width: Int = 128, variable: Bool = false,
+                    sky: SIMD3<Float>? = nil, storm: Bool = false) throws -> [any MTLTexture] {
+            guard let jitter = glass.prepare(width: width, regions: regions, reset: reset, variable: variable) else {
                 fatalError("Temporal scaling unavailable on \(device.name)")
             }
             precondition(abs(jitter.x) < 0.5 && abs(jitter.y) < 0.5)
@@ -75,11 +76,12 @@ struct TemporalChecks {
                 for y in 0..<Int(r.y) {
                     for x in 0..<width {
                         let i = (Int(r.x) + y) * width + x
-                        let dx = Float(x) + 0.5 - 64 - jitter.x
-                        let dy = Float(y) + 0.5 - 48 - jitter.y
+                        let dx = Float(x) + 0.5 - Float(width) / 2 - jitter.x
+                        let dy = Float(y) + 0.5 - Float(r.y) / 2 - jitter.y
                         let spot = Float16(exp(-(dx * dx + dy * dy) / 32))
                         pixels[i] = index == 0 ? Pixel(0.25, spot, 0, 1) : Pixel(0, 0, 1.5, 1)
                         if x < 32 { distances[i] = 0.25 }
+                        if sky != nil && (88...119).contains(x) { distances[i] = 1 }
                         if y == 20 {
                             if x == 40 { pixels[i] = Pixel(0.4, 0.3, 0.1, 0.5) }
                             if x == 60 { pixels[i] = Pixel(2, 0.3, 0.1, 1) }
@@ -100,8 +102,12 @@ struct TemporalChecks {
             let residency = try device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
             command.beginCommandBuffer(allocator: allocator)
             let views = regions.indices.map { camera($0 == 0 ? translation : -translation) }
+            let backdrop = sky.map { p in
+                let data: [Float] = [1,0,0, 0,1,0, p.x,0,1, p.y,p.z,storm ? 2 : 8]
+                return data.withUnsafeBufferPointer { TemporalGlass.Sky($0)! }
+            }
             let outputs = try glass.scale(commandBuffer: command, residency: residency, slot: slot,
-                                          source: color, depth: depth, regions: regions, projections: views)!
+                                          source: color, depth: depth, regions: regions, projections: views, sky: backdrop)!
             precondition(outputs.count == regions.count)
             let copy = command.makeComputeCommandEncoder()!
             copy.barrier(afterQueueStages: .all, beforeStages: .blit, visibilityOptions: .device)
@@ -114,8 +120,8 @@ struct TemporalChecks {
                 return target
             }
             let samples = outputs.map(snapshot)
-            let motion = regions.map { r in snapshot(inputs.first { $0.pixelFormat == .rg16Float && $0.height == Int(r.y) }!) }
-            let masks = regions.map { r in snapshot(inputs.first { $0.pixelFormat == .r8Unorm && $0.height == Int(r.y) }!) }
+            let motion = regions.map { r in snapshot(inputs.first { $0.pixelFormat == .rg16Float && $0.height == Int(variable ? r.w : r.y) }!) }
+            let masks = regions.map { r in snapshot(inputs.first { $0.pixelFormat == .r8Unorm && $0.height == Int(variable ? r.w : r.y) }!) }
             copy.endEncoding()
             residency.commit()
             command.useResidencySet(residency)
@@ -124,8 +130,13 @@ struct TemporalChecks {
             verify.append {
                 withExtendedLifetime((allocator, residency, inputs)) {}
                 for (index, r) in regions.enumerated() {
-                    let vectors = read(motion[index], zero: SIMD2<Float16>.zero)
-                    let mask = read(masks[index], zero: UInt8.zero)
+                    func active<T>(_ image: any MTLTexture, _ zero: T) -> [T] {
+                        let values = read(image,zero: zero)
+                        if !variable { return values }
+                        return (0..<Int(r.y)).flatMap { y in values[(y * image.width)..<(y * image.width + width)] }
+                    }
+                    let vectors = active(motion[index], SIMD2<Float16>.zero)
+                    let mask = active(masks[index], UInt8.zero)
                     if restart {
                         precondition(mask.allSatisfy { $0 == 255 } && vectors.allSatisfy { $0 == .zero })
                     } else {
@@ -133,8 +144,29 @@ struct TemporalChecks {
                         for x in [24, 64] {
                             let v = SIMD2<Float>(vectors[30 * width + x])
                             let distance: Float = x < 32 ? 1.2 : 2
-                            let expected = SIMD2<Float>(8, -Float(r.y) / 8) * sign / distance
+                            let expected = SIMD2<Float>(Float(width) / 16, -Float(r.y) / 8) * sign / distance
                             precondition(simd_distance(v, expected) < 0.01, "Expected \(expected), got \(v)")
+                        }
+                        if let sky {
+                            let half = SIMD2(Float(width), -Float(r.y)) * 0.5
+                            for x in [93, 104, 116] {
+                                let ndc = (SIMD2(Float(x) + 0.5, 30.5) - jitter - abs(half)) / half
+                                let ray = simd_normalize(SIMD3(ndc.x - sky.x, ndc.y, -1))
+                                let previous: SIMD2<Float>
+                                if storm {
+                                    let longitude = (atan2(ray.x, -ray.z) - sky.y) * cos(sky.z)
+                                    let latitude = asin(ray.y) - sky.z
+                                    previous = SIMD2(tan(longitude), tan(latitude) / cos(longitude))
+                                } else {
+                                    let latitude = asin(ray.x) + sky.y
+                                    let longitude = atan2(ray.y, -ray.z) + sky.z
+                                    previous = SIMD2(tan(latitude) / cos(longitude), tan(longitude))
+                                }
+                                let expected = (previous - ndc) * half
+                                let motion = SIMD2<Float>(vectors[30 * width + x])
+                                precondition(simd_distance(motion, expected) < 0.005, "Sky expected \(expected), got \(motion)")
+                                if index == 0 { precondition(mask[30 * width + x] < 5) }
+                            }
                         }
                         if index == 0 {
                             precondition(mask[30 * width + 100] < 5)
@@ -183,6 +215,36 @@ struct TemporalChecks {
         _ = try render(shifted, slot: 2, restart: true)
         for i in 0..<35 { _ = try render(single, slot: i % 3, restart: i == 0) }
         if !commands.isEmpty { submit() }
+        precondition(glass.supportsVariableInput)
+        var slots: [Int:[any MTLTexture]] = [:]
+        let widths = [192, 176, 162, 146, 130, 116, 146, 162, 192, 116, 176, 130]
+        for (i,w) in widths.enumerated() {
+            let a = Int32((Double(w) * 0.75).rounded())
+            let b = Int32((Double(w) * 0.625).rounded())
+            let regions = [Region(0,a,192,144),Region(a+5,b,192,120)]
+            let slot = i % 3
+            let output = try render(regions, slot: slot, reset: i == 7, restart: i == 0 || i == 7,
+                                    translation: i == 0 ? 1 : 0, expectedMotion: i == 1 ? 1 : 0,
+                                    width: w, variable: true)
+            if let saved = slots[slot] {
+                precondition(output[0] === saved[0] && output[1] === saved[1])
+            }
+            slots[slot] = output
+        }
+        if !commands.isEmpty { submit() }
+        precondition(glass.prepare(width: 96, regions: duo, reset: false, variable: true) == nil)
+        _ = try render(duo, slot: 0, restart: true)
+        submit()
+        for change: SIMD3<Float> in [.zero, SIMD3(0.042,0,0), SIMD3(0,0.037,-0.016), SIMD3(-0.021,-0.033,0.012)] {
+            _ = try render(duo, slot: 0, reset: true, restart: true, translation: 1, sky: .zero)
+            _ = try render(duo, slot: 1, expectedMotion: 1, sky: change)
+            submit()
+        }
+        _ = try render(duo, slot: 0, reset: true, restart: true, translation: 1, sky: .zero, storm: true)
+        _ = try render(duo, slot: 1, expectedMotion: 1, sky: SIMD3(0.01, 0.031, -0.065), storm: true)
+        submit()
+        print("Planar, angular and storm sky projections, foreground translations and reactive history passed")
+        print("Dynamic input sizes, panel isolation, jitter, motion vectors, history and three rotating outputs passed")
         print("Temporal MetalFX checks passed on \(device.name)")
     }
 }

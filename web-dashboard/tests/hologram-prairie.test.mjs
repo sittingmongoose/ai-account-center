@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { assembly } from '../hologram/stage.js';
 import { createProjection, defaults, landscapeScale } from '../hologram/projection.js';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { prairie } from '../hologram/worlds/prairie.js';
 
 function scene(rows, max = 160, unit = '%', style = 'cinematic') {
@@ -42,6 +43,19 @@ function scene(rows, max = 160, unit = '%', style = 'cinematic') {
   root.traverse(node => { if (node.userData.text) labels.push(node.userData.text); });
   return { root, bins, gauges, phase, render, targets, items, labels, dispose: () => cleanup.forEach(fn => fn()) };
 }
+
+test('a silo names the account and its window separately and preserves plain reading labels',t=>{
+  const field=scene([
+    {value:58, label:'Studio · Weekly',owner:'Studio',provider:'Codex',series:'Weekly'},
+    {value:23, label:'Hours billed',series:'Numeric series',text:'$45'},
+    {value:null, label:'Claude · Lab · 5h',accountId:'lab',state:'unavailable',text:'No reading'},
+  ]);
+  t.after(field.dispose);
+  const plates=field.bins.map(bin=>bin.getObjectByName('Enamel nameplate').parent.children.slice(1));
+  assert.deepEqual(plates.map(([title])=>title.userData.text),['Studio','Hours billed','Lab']);
+  assert.deepEqual(plates.map(([title])=>title.userData.options.secondary),['Codex · Weekly',undefined,'Claude · 5h']);
+  assert.deepEqual(plates.map(([,reading])=>reading.userData.text),['58%','$45','No reading']);
+});
 
 test('the grain elevator retains an accepted explanation when a quota is missing', t => {
   const field=scene([{state:'unavailable', value:null, text:'No quota reported'}]);
@@ -234,6 +248,122 @@ test('a moving eye can read the entire grain sign above the hidden strip includi
         const hit = model.pick(projection,(position.x+1)*size.width/2,
           (1-position.y)*panel.height/2*size.height/size.bufferHeight);
         assert.equal(hit?.id,items[signs.indexOf(sign)].id,JSON.stringify({eye,angle,position}));
+      }
+    }
+  }
+});
+
+test('rising grain signs clear nearby roofs and pick the right silo through seated turns',t=>{
+  const items=[43,null,56,0,111].map((value,i)=>({
+    id:'farm-'+i,label:'Account '+i,value,state:value==null?'unavailable':'measured',
+    text:value==null?'No quota reported':value+'%',
+  }));
+  const {scene:root,stage,frame,display,size}=foldedWorld(t,{id:'quota',kind:'columns',max:111,unit:'%',items},1);
+  const signs=root.getObjectsByProperty('name','Enamel nameplate');
+  assert.equal(signs.length,5);
+  frame({x:115,y:150,z:680},105,90);
+  assert.equal(stage.point(.4759443,.4637657)?.item,items[0]);
+  frame({x:0,y:260,z:350},0,134.06,6);
+  assert.equal(stage.point(.4928514,.3860827)?.item,items[2]);
+  const height=root.getObjectByName('Supercell').material.uniforms.towerHeight;
+  assert.equal(height,root.getObjectByName('Prairie and wagon road').material.uniforms.towerHeight);
+  for (const angle of [90,111.13,134.06,150]) for (const strip of [0,6]) {
+    for (const [x,y,z] of [[115,314,223],[-115,150,680],[115,210,120],[-115,380,240]]) {
+      for(let turn=0;turn<360;turn+=15) {
+        const seat={x:0,y:y+60,z:z+30};
+        frame({x,y,z},turn,angle,strip,seat);
+        const hint=[angle,strip,x,y,z,turn].join('/');
+        assert.ok(height.value>1 && height.value<=1.41,hint);
+        for(const [index,sign] of signs.entries()) {
+          const bin=sign.parent.parent.getObjectByName('Galvanized bin');
+          const {mast,rail}=bin.material.uniforms;
+          assert.equal(bin.scale.y,height.value);
+          assert.ok(mast.value.y>27);
+          for(const end of [-1,1]) assert.ok(bin.boundingSphere.containsPoint(mast.value.clone().addScaledVector(rail.value,end)));
+          const q=display(sign.getWorldPosition(new THREE.Vector3()));
+          assert.equal(stage.point(...q)?.item,items[index],hint+'/'+index);
+          const positions=sign.geometry.attributes.position;
+          for(let j=0;j<positions.count;j++) {
+            const corner=sign.localToWorld(new THREE.Vector3().fromBufferAttribute(positions,j));
+            const [u,v]=display(corner);
+            assert.ok(u>0 && u<1 && v*size.height>size.top && v*size.height<size.bottom,hint+'/'+index);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('silo plates retain both inscriptions when the camera inspects the storm',t=>{
+  const items=[56,null,0,111,47].map((value,i)=>({
+    id:'farm-'+i,label:'Account '+i,value,state:value==null?'unavailable':'measured',
+    text:value==null?'No quota reported':value+'%',
+  }));
+  const {scene,stage}=foldedWorld(t,{id:'quota',kind:'columns',max:111,unit:'%',items},1);
+  const seat={x:0,y:314,z:223};
+  const config={...defaults,seat,mode:'duo',auto:true,tabletop:true,angle:134.06,bendRadius:3.1/(45.94*Math.PI/360)};
+  for(const inspect of [false,true,false]) {
+    for(let i=0;i<3;i++) stage.frame(config,seat,1,10.24,true,500,{angle:0,inspect});
+    const text=[];
+    scene.traverseVisible(node=>{
+      if(node.userData.inscription && node.layers.isEnabled(0)) text.push(node.userData.text);
+    });
+    assert.equal(text.length,2*items.length);
+    for(const item of items) assert.ok(text.includes(item.text));
+  }
+});
+
+test('the folded storm inspection keeps all five enamel readings in view and their supports below the lettering',t=>{
+  const items=[43,78,56,91,22].map((value,i)=>({
+    id:'farm-'+i,label:'Account '+i,provider:'Provider',owner:'Account '+i,series:'Weekly',value,state:'measured',
+  }));
+  const {scene,stage,display,size}=foldedWorld(t,{id:'quota',kind:'columns',max:100,unit:'%',items},2);
+  const signs=scene.getObjectsByProperty('name','Enamel nameplate');
+  const bins=scene.getObjectsByProperty('name','Galvanized bin');
+  const storm=scene.getObjectByName('Supercell');
+  const point=new THREE.Vector3(),caster=new THREE.Raycaster();
+  assert.equal(signs.length,5);
+  for (const [angle,x,y,z,turn] of [
+    [134.06,0,314,223,0],[134.06,90,314,223,1.25],[134.06,-90,314,223,0],
+    [134.06,-115,150,120,.524],[111.13,0,600,120,.7],[90,0,150,680,0],
+    [134.06,115,150,120,8*Math.PI/180],[90,-115,150,120,156*Math.PI/180],
+    [90,90,150,120,1.5*Math.PI],[150,-115,240,340,Math.PI],
+  ]) for (const stripMm of [0,6]) {
+    const seat={x:0,y,z};
+    const config={...defaults,seat,mode:'duo',auto:true,tabletop:true,angle,stripMm,bendRadius:3.1/((180-angle)*Math.PI/360)};
+    const step=y===150 && z===120 && x>0 ? 65 : 52;
+    const hold=Math.ceil(1360/step);
+    for (let f=0;f<=hold+Math.ceil(940/step);f++) {
+      stage.frame(config,{x,y,z},1,10+f*step/1000,true,f ? step : 500,{angle:turn,inspect:f>0 && f<=hold});
+      scene.updateMatrixWorld(true);
+      const viewer=storm.parent.localToWorld(storm.material.uniforms.eye.value.clone());
+      const matrix=signs[0].matrixWorld.clone().invert();
+      const eye=viewer.clone().applyMatrix4(matrix);
+      const projected=[];
+      for (const plate of signs){
+        const bounds=new THREE.Box2();
+        const positions=plate.geometry.attributes.position;
+        const hint=[angle,x,y,z,turn,stripMm,f,plate.parent.parent.userData.motionId].join('/');
+        for(let i=0;i<positions.count;i++){
+          plate.localToWorld(point.fromBufferAttribute(positions,i));
+          const [u,v]=display(point);
+          assert.ok(u>0 && u<1 && v*size.height>size.top && v*size.height<size.bottom,hint);
+          if(stripMm) assert.ok(v<=.5-stripMm/(2*config.heightMm),hint);
+          point.applyMatrix4(matrix);
+          const ray=eye.z/(eye.z-point.z);
+          bounds.expandByPoint(new THREE.Vector2(eye.x+(point.x-eye.x)*ray,eye.y+(point.y-eye.y)*ray));
+        }
+        assert.ok(projected.every(other=>!bounds.intersectsBox(other)),hint);
+        projected.push(bounds);
+        if(f!==hold) continue;
+        const bin=plate.parent.parent.getObjectByName('Galvanized bin');
+        assert.ok(bin.material.uniforms.mast.value.y>27,hint);
+        for(const dx of [-2.22,0,2.22]) for(const dy of [-1.75,-1.23,.97]){
+          const direction=plate.parent.localToWorld(point.set(dx,dy,0)).sub(viewer);
+          caster.far=direction.length()-.02;
+          caster.set(viewer,direction.normalize());
+          assert.equal(caster.intersectObjects(bins,false).length,0,hint);
+        }
       }
     }
   }

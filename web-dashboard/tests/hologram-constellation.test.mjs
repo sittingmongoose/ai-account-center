@@ -56,6 +56,8 @@ test('the selection area includes the type and index marks but excludes trailing
   }
   assert.ok(cast(0, 0).length);
   assert.ok(cast(9.5, 5.9).length);
+  assert.ok(cast(10.25, 2).length);
+  assert.equal(cast(10.3, 6).length, 0);
   assert.equal(cast(11, 4.69).length, 0);
   assert.equal(cast(0, 7).length, 0);
 });
@@ -336,6 +338,52 @@ for (const mode of ['flat', 'duo']) {
     }
   });
 }
+
+test('folded Spread keeps the glass inside one panel and the readings pickable through a swap',()=>{
+  const seat={y:314,z:223};
+  const header=92;
+  for(const count of [2,3,5]){
+    const values=items.slice(0,count);
+    const left=scene(values), right=scene(values,1);
+    const world=new THREE.Group();
+    world.add(left.root,right.root);
+    for(const [angle,y,z,widthMm,heightMm,hinge] of [
+      [134.06,314,223,103.8,147.7,.5],[111.13,180,410,103.8,147.7,.5],
+      [90,600,120,103.8,147.7,.5],[90,180,240,80,157.72,.4],[150,380,240,190,95,.4],
+    ]){
+      const config={...defaults,mode:'duo',tabletop:true,seat,widthMm,heightMm,hinge,angle,stripMm:6};
+      const scale=fitScale(config),projection=createProjection();
+      world.scale.setScalar(scale);
+      for(const x of [-115,0,115]){
+        const view=new THREE.Vector3(x,y,z);
+        const passes=projection.update({...viewport,config,eye:view});
+        for(const {phase} of [left,right]) Object.assign(phase,{
+          folded:true,config,passes,scale:{value:scale},reservedTop:header*heightMm/viewport.height
+        });
+        const eye=view.clone().divideScalar(scale);
+        left.frame(1,0,eye);
+        const flight=constellationFlight(left.root);
+        const pass=passes[0];
+        for(let i=0;i<=24;i++){
+          right.frame(1,0,eye,flight,i/24);
+          world.updateMatrixWorld(true);
+          if(angle===134.06) assert.equal(right.root.scale.x,left.root.scale.x);
+          for(const group of right.root.children){
+            if(!group.visible || group.userData.opacity<.1) continue;
+            const project=(u,v,d)=>new THREE.Vector3(u,v,d).applyMatrix4(group.matrixWorld).project(pass.camera);
+            for(const u of [-9.7,9.7]) for(const v of [-5.6,5.6]){
+              const point=project(u,v,-1.9);
+              assert.ok(Math.abs(point.x)<1 && point.y>-1 && (1-point.y)*pass.height/4>header);
+            }
+            const p=project(0,0,0);
+            const hit=projection.pick((1+p.x)*viewport.width/2,(1-p.y)*pass.height/4,[right.root]);
+            assert.equal(hit?.object?.userData?.readingId,group.userData.readingId);
+          }
+        }
+      }
+    }
+  }
+});
 
 test('expansion is reversible, the shared clock drives light and spin leaves labels stable', () => {
   const { root, frame, phase } = scene();

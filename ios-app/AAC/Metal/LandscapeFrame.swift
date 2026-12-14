@@ -22,6 +22,17 @@ struct LandscapeFrame {
     var reset = false
     var limit: Float = 1
     var resolve: LandscapeResolve = .native
+    var adaptiveTemporal = false
+
+    func sharesLayout(with prior: LandscapeFrame?) -> Bool {
+        guard let prior, resolve == prior.resolve, adaptiveTemporal == prior.adaptiveTemporal,
+              outputWidth == prior.outputWidth, outputHeight == prior.outputHeight,
+              regions.count == prior.regions.count else { return false }
+        if resolve == .temporal && adaptiveTemporal {
+            return regions.indices.allSatisfy { regions[$0].w == prior.regions[$0].w }
+        }
+        return width == prior.width && regions == prior.regions
+    }
 
     init(width: Int, height: Int, ratio: Double, hinge: Double? = nil, gap: Double = 0) throws {
         guard (1...8192).contains(width), (1...8192).contains(height),
@@ -118,12 +129,23 @@ final class LandscapeSlot {
         return constants
     }
 
+    func preserve(_ image: any MTLTexture) {
+        if surfaces[false]?.color === image { surfaces[false] = nil }
+    }
+
+    var auxiliary: LandscapeSurface? { surfaces[true] }
+
+    func discardAuxiliary() {
+        surfaces[true] = nil
+    }
+
     func target(_ flight: MetalFlight, width: Int, height: Int, mirror: Bool) throws -> LandscapeSurface {
         let existing = surfaces[mirror]
         if existing?.color.width != width || existing?.color.height != height {
             surfaces[mirror] = try LandscapeSurface(device: device, width: width, height: height, mirror: mirror, samples: samples)
         }
         guard let surface = surfaces[mirror] else { throw LandscapeFailure.unavailable }
+        if mirror { flight.keep(surface) }
         flight.residency.addAllocation(surface.color)
         if surface.depth.storageMode != .memoryless { flight.residency.addAllocation(surface.depth) }
         return surface

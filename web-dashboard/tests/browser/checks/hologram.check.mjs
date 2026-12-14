@@ -309,7 +309,7 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   const item = () => t.page.locator(field('item')).inputValue();
   const first = await item();
   const neighbor = await t.page.locator(field('item')).evaluate(picker => picker.options[(picker.selectedIndex + 1) % picker.options.length].value);
-  const rightReading = [0.625, 0.475];
+  const rightReading = [0.634, 0.443];
   await gesture(t, 'point', ...rightReading);
   await t.page.waitForTimeout(80);
   await gesture(t, 'point', ...rightReading);
@@ -326,6 +326,7 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   await t.page.waitForTimeout(1450);
   await t.equal('Closing both hands restores the exhibit', await t.page.locator(field('expand')).getAttribute('aria-pressed'), 'false');
   await select(t, 'fx', 'off');
+  await settled(t, 'skyline');
   await t.still(canvas);
   const selected = await item();
   for (const x of [0.3,0.43,0.58]) {
@@ -463,6 +464,52 @@ tests['Hologram first light and optical handoff'] = async t => {
   await look(t, 'first-fold', 'Both optical passes and the same skyline crossing the fold');
   await click(t, 'exit');
   await t.visible(entry, 'Home returns after a skyline close-up');
+};
+
+tests['Hologram Lighthouse keeps every bottom control reachable at tablet and landscape sizes'] = async t => {
+  await fixture(t,'analytics',{width:800,height:540,theme:'dark'});
+  await enter(t);
+  await select(t,'exhibit','heat');
+  await settled(t,'heat');
+  const failures = [];
+  for (const [width,height,view] of [
+    [800,540,'dial'],[1280,560,'city'],[790,481,'day'],[790,580,'map'],
+    [790,581,'dial'],[800,700,'day'],[810,1080,'city'],[830,600,'dial'],
+    [939,1335,'day'],[1024,768,'map'],[1366,768,'dial']
+  ]) {
+    await t.page.setViewportSize({width,height});
+    if (await t.page.locator(field(view)).getAttribute('aria-pressed') !== 'true') await click(t,view);
+    await t.page.waitForFunction(key => document.querySelector('.hx[open]')?.dataset.hourView === key,view);
+    const issues = await t.page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const root = document.querySelector('.hx[open]');
+      const problems = [];
+      const controls = ['.hx-heat','.hx-week','.hx-dock','.hx-spacer button'].map(s => root.querySelector(s));
+      const visible = controls.filter(el => el.getClientRects().length);
+      const weekday = root.querySelector('[data-ui=weekday]');
+      if (root.dataset.hourView !== 'map' && !weekday.getClientRects().length && !visible.includes(controls[1])) problems.push('No weekday control');
+      if (!visible.includes(controls[0]) || !visible.includes(controls[2])) problems.push('Missing hourly controls');
+      for (const [index,el] of visible.entries()) {
+        const rect = el.getBoundingClientRect();
+        if (el.scrollWidth > el.clientWidth+1 || rect.left < 0 || rect.right > innerWidth+1 || rect.bottom > innerHeight+1) {
+          problems.push([el.className,'overflow',el.scrollWidth-el.clientWidth]);
+        }
+        for (const other of visible.slice(index+1)) {
+          const b = other.getBoundingClientRect();
+          if (rect.left < b.right && b.left < rect.right && rect.top < b.bottom && b.top < rect.bottom) {
+            problems.push([el.className,'overlaps',other.className || other.dataset.ui]);
+          }
+        }
+      }
+      const closeup = controls.at(-1);
+      const box = closeup.getBoundingClientRect();
+      if (!box.width || !closeup.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2))) problems.push('Close-up covered');
+      return problems;
+    });
+    if (issues.length) failures.push([width,height,view,issues]);
+  }
+  await t.check('Close-up, hour, weekday and toolbar hit areas stay separate',!failures.length,JSON.stringify(failures));
+  await click(t,'exit');
 };
 
 tests['Hologram Lighthouse follows the chosen weekday and local hour across four views'] = async t => {

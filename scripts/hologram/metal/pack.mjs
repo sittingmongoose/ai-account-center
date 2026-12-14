@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, copyFileSync } fro
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { nativeLayouts } from './fields.mjs';
 import { bakeScenery } from './scenery.mjs';
 import { catalog, configurations, programDigest } from './catalog.mjs';
 
@@ -21,6 +22,7 @@ const result = await Bun.build({
 if (!result.success || result.outputs.length!==1) throw new AggregateError(result.logs,'Unable to build landscape scene code');
 const source = await result.outputs[0].text();
 if (/WebGLRenderer|createShader\(|\bfetch\(|\bimport\s*\(/.test(source)) throw Error('Native scenes must be self-contained');
+const packedLayouts = nativeLayouts(layouts);
 const maps = join(root,'web-dashboard/hologram/worlds/maps');
 mkdirSync(derived,{recursive:true});
 mkdirSync(join(resources,'AACMaps'),{recursive:true});
@@ -34,7 +36,7 @@ function update(path,body) {
 }
 update(join(derived,'Landscapes.metal'),metal);
 writeFileSync(join(resources,'AACScenery.bin'),staticData.bytes);
-update(join(resources,'AACScenes.jsbundle'),source+'\n;globalThis.aacScenes=globalThis.__aacOpen('+JSON.stringify(layouts)+','+JSON.stringify(staticData.directory)+');\n');
+update(join(resources,'AACScenes.jsbundle'),source+'\n;globalThis.aacScenes=globalThis.__aacOpen('+packedLayouts+','+JSON.stringify(staticData.directory)+');\n');
 update(join(resources,'AACStyles.json'),JSON.stringify(styles));
 for (const name of readdirSync(maps)) {
   if (name.endsWith('.webp')) copyFileSync(join(maps,name),join(resources,'AACMaps',name));

@@ -7,11 +7,12 @@ import { createProjection, landscapeScale } from '../hologram/projection.js';
 import { alley } from '../hologram/worlds/alley.js';
 import { reflections } from '../hologram/worlds/mirror.js';
 import { scenerySource } from '../hologram/worlds/scenery.js';
+import { shopRows } from '../hologram/worlds/kyoto-site.js';
 
 function scene(t,style='cinematic',count=5) {
   const root=new THREE.Group(),maps=new Map();
   const clock={value:0};
-  const lights=Array.from({length:5},(_,i)=>new THREE.Vector3(i*14-28,1.4,i===1 ? 1.55 : .54));
+  const lights=Array.from({length:5},(_,i)=>new THREE.Vector4(i*14-28,1.4,i===1 ? 1.55 : .54,18.9));
   const kit={
     root,style,phase:{time:clock},exhibit:{items:lights.slice(0,count)},
     prepareView(fn){ this.view=fn; },
@@ -111,6 +112,61 @@ test('the pagoda has five illuminated storeys, swept eaves and a raised finial',
   assert.ok(highest-Math.max(...roof)/100>10);
 });
 
+test('the hillside carries the temple footings and rises into the first storey on both sides',t=>{
+  const {root}=scene(t);
+  const temple=root.getObjectByName('Hillside temple');
+  const {position,surface}=temple.geometry.attributes;
+  const points=kind=>{
+    const result=[];
+    for(let i=0;i<position.count;i++){
+      if(surface.getX(i)===kind) result.push(new THREE.Vector3().fromBufferAttribute(position,i));
+    }
+    return result;
+  };
+  const walls=points(0),trees=points(7);
+  const floor=Math.min(...walls.map(p=>p.y));
+  const windows=new THREE.Box3().setFromPoints(points(2));
+  const feet=walls.filter(p=>p.y===floor);
+  assert.ok(new Set(feet.map(p=>p.x)).size>=4);
+  const ray=new THREE.Raycaster();
+  ray.ray.direction.set(0,-1,0);
+  for(const foot of feet){
+    ray.ray.origin.set(foot.x,windows.min.y,foot.z);
+    const hits=[];
+    THREE.Mesh.prototype.raycast.call(temple,ray,hits);
+    assert.ok(hits.some(h=>surface.getX(h.face.a)===7 && h.point.y>floor));
+  }
+  assert.ok(trees.some(p=>p.y<=0));
+  assert.ok(trees.some(p=>p.x<windows.min.x && p.y>windows.min.y));
+  assert.ok(trees.some(p=>p.x>windows.max.x && p.y>windows.min.y));
+  assert.ok(trees.some(p=>p.z>windows.max.z && p.y>windows.min.y));
+});
+
+test('varied shoji light reaches the lower roof facets and leaves the top roof in skylight',t=>{
+  const {root}=scene(t);
+  for(const name of ['Five storeys of Yasaka','Hillside temple']){
+    const {position,surface,lamplight,pigment}=root.getObjectByName(name).geometry.attributes;
+    const rooms=[],roof=[];
+    let lintel=0;
+    for(let i=0;i<position.count;i++){
+      if(surface.getX(i)===2){
+        rooms.push(pigment.getX(i));
+        lintel=Math.max(lintel,position.getY(i));
+      }
+      if(surface.getX(i)===1) roof.push(i);
+    }
+    assert.ok(Math.max(...rooms)>4*Math.min(...rooms));
+    const top=roof.filter(i=>position.getY(i)>lintel);
+    const reflected=roof.filter(i=>lamplight.getX(i)>.055);
+    assert.ok(new Set(top.map(i=>pigment.getX(i))).size>=3);
+    assert.ok(top.every(i=>lamplight.getX(i)===0));
+    assert.ok(reflected.length>roof.length*.05);
+    for(const i of reflected){
+      assert.ok(lamplight.getX(i)>lamplight.getY(i) && lamplight.getY(i)>lamplight.getZ(i));
+    }
+  }
+});
+
 test('the folded street keeps the finial above four ridges and the illuminated tiers below it through head motion',t=>{
   const {root,kit}=scene(t);
   const config={mode:'duo'};
@@ -131,7 +187,7 @@ test('the folded street keeps the finial above four ridges and the illuminated t
   const project=createProjection();
   function place(mesh,i){
     const p=new THREE.Vector3().fromBufferAttribute(mesh.geometry.attributes.position,i);
-    const {x,y,z}=vista.value;
+    const {x,y,z,w:bend}=vista.value;
     const shift=Math.max(0,x*p.x+y*p.z-bend)*z;
     p.x+=bend*x*shift;
     p.z+=bend*y*shift;
@@ -194,6 +250,20 @@ test('the folded street keeps the finial above four ridges and the illuminated t
   assert.ok(right.apex.x-left.apex.x>.3);
   assert.ok(right.apex.y>high.apex.y && high.apex.y>start.apex.y);
   assert.deepEqual(observe(home),start);
+  assert.equal(vista.value.w,bend);
+  for(const heightMm of [95,157.72]) for(const widthMm of [80,110.93,150]){
+    for(const angle of [90,105,120,150]) for(const hinge of [.4,.5,.6]){
+      Object.assign(config,{heightMm,widthMm,angle,hinge,stripMm:6});
+      const fitted=landscapeScale(config,{kind:'deck'},size);
+      root.position.z=26*fitted;
+      root.scale.setScalar(fitted);
+      for(const x of [-70,0,70]){
+        const {apex,panes}=observe(new THREE.Vector3(x,380,240));
+        assert.ok(apex.y<.975 && Math.abs(apex.x)<1);
+        assert.ok(panes.every(p=>p<apex.y && p> -1));
+      }
+    }
+  }
   kit.phase.folded=false;
   kit.view(new THREE.Vector3(-13,51,149));
   assert.equal(vista.value.z,0);
@@ -228,6 +298,80 @@ test('rain and lantern reflections follow the camera without feedback or new geo
     const direction=eye.clone().negate().normalize();
     assert.deepEqual(new THREE.Raycaster(eye,direction).intersectObject(root),[]);
     assert.equal(rain.instanceMatrix.version,rainData);
+  }
+});
+
+test('turned shopfronts stay whole, with furnished rear facades and room for the rotating posts',t=>{
+  const {root,kit}=scene(t);
+  const houses=root.getObjectByName('Machiya and shoji');
+  const {position,surface}=houses.geometry.attributes;
+  const backs=[];
+  for(const s of [-1,1]){
+    shopRows[+(s>0)].forEach((x,i)=>backs.push({x:s*(x+16),z:7-i*24+s*2,levels:new Set()}));
+  }
+  const a=new THREE.Vector3(),b=new THREE.Vector3(),near=new THREE.Vector3();
+  const street=new THREE.Line3(a,b);
+  const indices=houses.geometry.index;
+  const center=new THREE.Vector3();
+  for(let i=0;i<indices.count;i+=3){
+    const kind=surface.getX(indices.getX(i));
+    for(let j=0;j<3;j++){
+      a.fromBufferAttribute(position,indices.getX(i+j));
+      b.fromBufferAttribute(position,indices.getX(i+(j+1)%3));
+      if(kind===2) for(const back of backs){
+        if(Math.abs(back.x-a.x)<.35&&Math.abs(back.z-a.z)<12) back.levels.add(a.y<12?'street':'upstairs');
+      }
+      if(kind===5&&Math.max(a.y,b.y)<.5) continue;
+      a.y=b.y=0;
+      street.closestPointToPoint(center,true,near);
+      assert.ok(near.length()>45,'lantern standard under an eave at '+near.toArray());
+    }
+  }
+  for(const back of backs) assert.equal(back.levels.size,2);
+  kit.phase.folded=true;
+  for(const mesh of [houses,root.getObjectByName('Japanese maple boughs'),root.getObjectByName('Autumn maples')]){
+    assert.doesNotMatch(mesh.material.fragmentShader,/dot\(p\.xz,normalize\(viewer\.xz\)\)>32\./);
+  }
+  for(const yaw of [0,Math.PI,Math.PI*2]){
+    root.rotation.y=yaw;
+    kit.view(new THREE.Vector3(0,314,223));
+    assert.ok(houses.visible);
+    for(const name of ['Five storeys of Yasaka','Hillside temple']){
+      assert.equal(root.getObjectByName(name).visible,yaw!==Math.PI);
+    }
+  }
+});
+
+test('the maple crowns curve over the lane without entering the tiled roofs or blocking the pagoda',t=>{
+  const {root}=scene(t);
+  const {index,attributes:{position,surface}}=root.getObjectByName('Machiya and shoji').geometry;
+  const roofs=[];
+  for(let i=0;i<index.count;i+=3){
+    if(surface.getX(index.getX(i))!==1) continue;
+    const vertices=[0,1,2].map(k=>new THREE.Vector3().fromBufferAttribute(position,index.getX(i+k)));
+    roofs.push(new THREE.Box3().setFromPoints(vertices));
+  }
+  assert.ok(roofs.length>0);
+  const branches=root.getObjectByName('Japanese maple boughs').geometry.attributes.position;
+  const point=new THREE.Vector3(),matrix=new THREE.Matrix4();
+  for(let i=0;i<branches.count;i++){
+    point.fromBufferAttribute(branches,i);
+    assert.ok(!roofs.some(roof=>roof.containsPoint(point)));
+  }
+  const crown=root.getObjectByName('Autumn maples');
+  const {normal}=crown.geometry.attributes;
+  const base=new THREE.Vector3().fromBufferAttribute(normal,0);
+  let curve=0;
+  for(let i=1;i<normal.count;i++) curve=Math.max(curve,base.angleTo(point.fromBufferAttribute(normal,i)));
+  assert.ok(curve>25*Math.PI/180);
+  const vertices=crown.geometry.attributes.position;
+  for(let i=0;i<crown.count;i++){
+    crown.getMatrixAt(i,matrix);
+    const bounds=new THREE.Box3();
+    for(let i=0;i<vertices.count;i++) bounds.expandByPoint(point.fromBufferAttribute(vertices,i).applyMatrix4(matrix));
+    assert.ok(!roofs.some(roof=>roof.intersectsBox(bounds)));
+    point.setFromMatrixPosition(matrix);
+    if(point.z< -85) assert.ok(Math.abs(point.x)>6.5);
   }
 });
 

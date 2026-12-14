@@ -32,6 +32,7 @@ final class MetalMaps {
 
     private struct Pending {
         weak var texture: (any MTLTexture)?
+        let fileBacked: Bool
     }
 
     private static let names: Set<String> = [
@@ -100,7 +101,7 @@ final class MetalMaps {
         }
         return try lock.withLock {
             let state = try sampler(map)
-            if texture.mipmapLevelCount > 1 { pending.append(Pending(texture: texture)) }
+            if texture.mipmapLevelCount > 1 { pending.append(Pending(texture: texture, fileBacked: map.name != nil)) }
             return (texture, state)
         }
     }
@@ -117,6 +118,12 @@ final class MetalMaps {
                 for texture in textures {
                     residency.addAllocation(texture)
                     encoder.generateMipmaps(texture: texture)
+                }
+                if pending.contains(where: \.fileBacked) {
+                    encoder.barrier(afterEncoderStages: .blit, beforeEncoderStages: .blit, visibilityOptions: .device)
+                    for item in pending where item.fileBacked {
+                        if let texture = item.texture { encoder.optimizeContents(forGPUAccess: texture) }
+                    }
                 }
                 encoder.endEncoding()
             }

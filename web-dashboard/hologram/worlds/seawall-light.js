@@ -1,3 +1,4 @@
+import { capeShadow } from './cape-shadow.js';
 const output=`
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -44,6 +45,7 @@ export const stoneVertex=`
 `;
 
 export const stoneFragment=illumination+`
+  ${capeShadow}
   uniform highp sampler3D relief;
   uniform sampler2D grain;
   varying vec4 stone;
@@ -81,7 +83,7 @@ export const stoneFragment=illumination+`
     vec3 key=keyDirection();
     vec3 specular=reflect(-view,n);
     float fresnel=pow(1.-clamp(dot(view,n),0.,1.),4.);
-    float direct=max(0.,dot(n,key));
+    float direct=max(0.,dot(n,key))*(1.-.91*towerShadow(p));
     float up=clamp(n.y,0.,1.);
     vec3 sky=mix(vec3(.069,.134,.218),vec3(.35,.53,.71),daylight);
     vec3 sunColor=mix(vec3(.34,.54,.81),vec3(1.77,1.58,1.36),daylight);

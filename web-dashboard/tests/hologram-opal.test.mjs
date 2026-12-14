@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { exhibit } from './browser/optics/samples.js';
 import { caldera } from '../hologram/worlds/caldera.js';
 import { sectors } from '../hologram/worlds/basalt.js';
 
@@ -96,6 +98,38 @@ test('all three leaders land on their own selectable sectors and tags stay separ
   }
 });
 
+test('the full fitted share plates accept taps up to their rounded edges and leave gaps open',t=>{
+  const {kit,guides,frame,targets}=lagoon(t,[41,22,13,12,12],3);
+  const cards=[kit.root.getObjectByName('Lagoon readout'),...kit.root.children.filter(node=>node.name==='Model share')];
+  const panels=guides.material.uniforms.panels.value;
+  for(const scale of [.61,1]) for (const folded of [true,false]) for(let i=0;i<24;i++) {
+    const a=i*Math.PI/12;
+    const eye=new THREE.Vector3(223*Math.sin(a),314,223*Math.cos(a));
+    kit.phase.fitSigns=()=>scale;
+    frame(eye,folded);
+    for(const [index,card] of cards.entries()) {
+      const item=targets.get(card.children[0]);
+      const {x,y,z,w}=panels[index];
+      function tap(dx,dy,near=0,far=Infinity) {
+        const end=guides.localToWorld(new THREE.Vector3(x+dx,y+dy,0));
+        const ray=new THREE.Raycaster(eye,end.sub(eye).normalize(),near,far);
+        const [hit]=ray.intersectObject(card,false);
+        return hit && targets.get(hit.object);
+      }
+      for (const sign of [1,-1]) {
+        assert.equal(tap(sign*(z-.03),0),item);
+        assert.equal(tap(0,sign*(w-.03)),item);
+        assert.equal(tap(sign*(z-.03),w-.03),undefined);
+        assert.equal(tap(sign*(z+.03),0),undefined);
+      }
+      assert.equal(tap(0,0,0,1),undefined);
+      assert.equal(tap(0,0,1000),undefined);
+    }
+  }
+  frame(new THREE.Vector3(0,314,223),true,0);
+  assert.ok(cards.every(card=>!card.visible));
+});
+
 test('zero shares get no invented pin and the backdrops and connectors follow replay and expansion',t=>{
   const {kit,guides,frame}=lagoon(t,[0,58,42]);
   const face=kit.root.getObjectByName('Lagoon readout');
@@ -107,5 +141,49 @@ test('zero shares get no invented pin and the backdrops and connectors follow re
     assert.equal(guides.visible,face.visible);
     assert.equal(guides.visible,!expanded && time>.57);
     assert.equal(guides.material.uniforms.opacity.value,face.children[0].material.opacity);
+  }
+});
+
+test('folded callout edges resolve the reading through turns, seat changes and the physical bend',t=>{
+  const chart=exhibit('ring');
+  const {scene,stage,frame,display}=foldedWorld(t,chart);
+  const guides=scene.getObjectByName('Lagoon callouts');
+  const panels=guides.material.uniforms.panels.value;
+  const low={x:-90,y:180,z:410};
+  frame(low);
+  assert.equal(stage.point(.4910214937522,.4574705295792)?.item,chart.items[0]);
+  frame(low,0,101);
+  assert.equal(stage.point(.4841812002812,.4622494772938)?.item,chart.items[0]);
+  for (const eye of [{x:0,y:314,z:223},{x:90,y:420,z:240},{x:-90,y:180,z:410}]) {
+    for (const opening of [134.06,111.13]) for (let turn=0;turn<360;turn+=20) {
+      frame(eye,turn,opening);
+      for (const [index,{x,y,z,w}] of panels.entries()) {
+        if (!z) continue;
+        for (const [a,b] of [[0,0],[0,-.97],[0,.97],[-.98,0],[.98,0]]) {
+          const point=guides.localToWorld(new THREE.Vector3(x+a*z,y+b*w,0));
+          const pick=stage.point(...display(point));
+          assert.equal(pick?.item,chart.items[index],[eye.x,turn,opening,index,a,b].join('/'));
+        }
+      }
+    }
+  }
+});
+test('a seated lean exposes the sides of the share cards without turning their faces',t=>{
+  const chart=exhibit('ring');
+  const {scene,stage,frame,display}=foldedWorld(t,chart);
+  const guides=scene.getObjectByName('Lagoon callouts');
+  const seat={x:0,y:314,z:223};
+  for(const turn of [0,35,95,161,180,225,270,312]) {
+    frame(seat,turn);
+    const face=guides.getWorldQuaternion(new THREE.Quaternion());
+    for(const x of [-90,-44,0,44,90]) {
+      frame({x,y:314+x*.2,z:223+x*.11},turn,134.06,0,seat);
+      assert.ok(1-Math.abs(face.dot(guides.getWorldQuaternion(new THREE.Quaternion())))<1e-9);
+      for(const [index,panel] of guides.material.uniforms.panels.value.entries()) {
+        if(!panel.z) continue;
+        const point=guides.localToWorld(new THREE.Vector3(panel.x,panel.y,0));
+        assert.equal(stage.point(...display(point))?.item,chart.items[index]);
+      }
+    }
   }
 });

@@ -7,14 +7,14 @@
 //! geometry-free trend (the eleven path strings are the renderer's morph contract) and the quota rows and agenda.
 
 use crate::analytics_trend::TrendPaths;
-use crate::analytics_usage::{ActivityData, PageState, activity_data, page_range};
+use crate::analytics_usage::{ActivityData, PageState, activity_data_with_hours, page_range};
 use crate::analytics_usage_grids::{calendar_view, daily_view, heat_view};
 use crate::analytics_usage_head::{and_list, host_progress, usage_head};
 use crate::analytics_usage_included::included_view;
 use crate::analytics_usage_models::{cbm_json, donut_json, double_reasoning_note, models_shown};
 use crate::analytics_usage_providers::{provider_choices, providers_view};
 use crate::analytics_usage_sessions::sessions_view;
-use crate::analytics_usage_tokens::{cache_view, tokens_json};
+use crate::analytics_usage_tokens::{CachePricing, cache_view_with_pricing, tokens_json};
 use crate::analytics_usage_trend::{trend_paths_for, trend_view};
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
@@ -205,7 +205,10 @@ pub fn usage_view_with_data(
     style: intl::Style,
     sizes: &Sizes,
 ) -> R<(Value, TrendPaths, ActivityData)> {
-    let data = activity_data(payload, now)?;
+    let mut pricing = CachePricing::new(&payload["activity"]);
+    let data = activity_data_with_hours(payload, now, |provider, t, row| {
+        pricing.record(provider, t, row)
+    })?;
     let range = page_range(state, &data, now, zone)?;
     let shown = models_shown(&data, state);
     let unreconciled: Vec<&crate::analytics_usage_models::PageModel> =
@@ -281,7 +284,7 @@ pub fn usage_view_with_data(
         lines
     };
     let tokens = tokens_json(&data, &range, state, zone, style)?;
-    let cache = cache_view(&data, &range, state, zone, style)?;
+    let cache = cache_view_with_pricing(&data, &range, state, zone, style, &pricing)?;
     let providers = providers_view(&data, &range, state, sizes.trend.map(|s| s.0))?;
     let picker = provider_choices(&data, &range, state);
     let trend = trend_view(&data, &range, state, sizes.trend, zone, style)?;

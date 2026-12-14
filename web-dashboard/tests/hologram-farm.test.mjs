@@ -106,6 +106,7 @@ test('foliage moves from rooted trees and the tractor stays on the road clear of
 test('roof faces and folded edges share release times while looping debris stays separate', () => {
   const { motion } = farm().geometry.attributes;
   const releases = new Map();
+  const parts = new Map();
   let debris = 0;
   for (let i=0; i<motion.count; i++) {
     const w = motion.getW(i);
@@ -113,6 +114,12 @@ test('roof faces and folded edges share release times while looping debris stays
     if (motion.getY(i)<0) {
       assert.ok(w<1.02);
       debris++;
+    } else if (w>=48) {
+      const axis=[motion.getX(i),motion.getY(i),motion.getZ(i)];
+      const part=parts.get(w)??{axis,count:0};
+      assert.deepEqual(axis,part.axis);
+      part.count++;
+      parts.set(w,part);
     } else {
       assert.ok(w>=3 && motion.getY(i)>4);
       releases.set(w,(releases.get(w) || 0)+1);
@@ -121,4 +128,10 @@ test('roof faces and folded edges share release times while looping debris stays
   assert.ok(releases.size>40 && releases.size<120);
   assert.ok([...releases.values()].every(count => count===8));
   assert.equal(debris,113*8);
+  assert.deepEqual([...parts].sort(([a],[b])=>a-b).map(([w,v])=>[w,v.count]),[
+    [48,16],[49,8],[50,12],[51,8],[52,8],[100,10],[101,10],[102,10],[103,10],
+  ]);
+  for(let w=100;w<=103;w++){
+    assert.ok(parts.get(w).axis.every((a,i)=>Math.abs(a-[40.85,.88,-3.65][i])<1e-4));
+  }
 });

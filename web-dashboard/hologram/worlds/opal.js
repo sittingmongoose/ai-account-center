@@ -177,7 +177,7 @@ export function geology(kit,arcs,light) {
         if(shine==1.) color+=step(.931,fract(bounds.z*26.74))*crown*vec3(.42,.28,.07);
         if(shine==2.) color+=.53*ink*pow(.5+.5*cos(p.y*13.-seconds*3.),6.);
         if(shine==3.) color=mix(color,mix(body*.38,ink*.99,stone.y),.45);
-        color+=vec3(.48,.67,.91)*flash*max(0.,R.y);
+        color+=(.35*dye+vec3(.067,.094,.151)+vec3(.33,.51,.83)*min(1.,bevel+lip+corner))*flash*max(0.,R.y);
         color*=mix(.083,1.,smoothstep(.0,separator,seam));
         gl_FragColor=vec4(color,1.);
         #include <tonemapping_fragment>

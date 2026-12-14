@@ -24,22 +24,31 @@ function putArray(words, start, type, count, array) {
 }
 
 export function constants() {
-  const projection = new THREE.Matrix4();
+  const projection = {elements:new Float32Array(16)};
+  const view = {elements:new Float32Array(16)};
+  let inverse;
   const builtins = Object.create(null);
   builtins.projectionMatrix = projection;
+  const shift = builtins.aacProjectionOffset = new THREE.Vector2();
   function prepare(camera, height, width, panelHeight, jx, jy) {
-    projection.copy(camera.projectionMatrix);
-    projection.elements[8] -= 2*jx/width;
-    projection.elements[9] += 2*jy/panelHeight;
-    builtins.viewMatrix = camera.matrixWorldInverse;
+    const source=camera.projectionMatrix.elements;
+    projection.elements.set(source);
+    shift.set(2*jx/width,-2*jy/panelHeight);
+    projection.elements[8]=source[8]-shift.x;
+    projection.elements[9]=source[9]-shift.y;
+    inverse=camera.matrixWorldInverse;
+    view.elements.set(inverse.elements);
+    builtins.viewMatrix=view;
     builtins.cameraPosition = camera.position;
     builtins.aacViewportHeight = height;
   }
-  function write(words, bits, start, mesh, draw) {
+  function write(words, bits, start, mesh, draw, repeated=false) {
     const mat = mesh.material;
     builtins.modelMatrix = mesh.matrixWorld;
-    builtins.modelViewMatrix = mesh.modelViewMatrix.multiplyMatrices(builtins.viewMatrix, mesh.matrixWorld);
+    if (draw.view) builtins.modelViewMatrix = mesh.modelViewMatrix.multiplyMatrices(inverse, mesh.matrixWorld);
     if (draw.inverse) builtins.normalMatrix = mesh.normalMatrix.getNormalMatrix(mesh.modelViewMatrix);
+    if(repeated) return draw.layout.panel(words,bits,start,mesh,builtins,putVector,putArray);
+    if(draw.layout.write) return draw.layout.write(words,bits,start,mesh,builtins,putVector,putArray);
     for (const {name,offset,type,count} of draw.layout.uniforms) {
       const index = start + (offset>>2);
       const value = builtins[name] ?? (mat.isShaderMaterial ? mat.uniforms[name]?.value : name==='tint' ? mat.color : mat.opacity);

@@ -6,12 +6,48 @@ const windows = [
   ['weekly', 'Weekly usage', new Set(['weekly','seven_day','cli-gemini-weekly','cli-3p-weekly'])],
 ];
 
-export function hourInterval(item) {
+const dayMinutes = 24 * 60;
+const wall = minute => ((minute % dayMinutes) + dayMinutes) % dayMinutes;
+const period = minute => wall(minute) < dayMinutes / 2 ? 'AM' : 'PM';
+const clock = minute => {
+  const hour = Math.floor(wall(minute) / 60) % 12 || 12;
+  return wall(minute) % 60 ? hour + ':' + String(wall(minute) % 60).padStart(2, '0') : String(hour);
+};
+
+export function hourSpans(item) {
   const hour = item.col;
-  if (!days[item.row] || !Number.isInteger(hour) || hour < 0 || hour > 23) return item.label;
-  const period = h => h % 24 < 12 ? 'AM' : 'PM';
-  const boundary = period(hour) === period(hour+1) ? '' : ' '+period(hour);
-  return days[item.row] + 's, ' + (hour%12 || 12) + boundary + '–' + ((hour+1)%12 || 12) + ' ' + period(hour+1);
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return [];
+  const spans = Array.isArray(item.spans) ? item.spans.filter(span => Array.isArray(span) && span.length === 2
+    && Number.isInteger(span[0]) && span[0] >= hour*60 && span[0] < hour*60+60 && span[1] === span[0]+60) : [];
+  return spans.length ? spans : [[hour*60, hour*60+60]];
+}
+
+export function hourStart(item) {
+  return hourSpans(item).map(([from]) => String(Math.floor(from/60)).padStart(2, '0') + ':'
+    + String(from % 60).padStart(2, '0')).join(' / ');
+}
+
+export function hourMark(item) {
+  return hourSpans(item).map(([from]) => clock(from) + ' ' + period(from)).join(' / ');
+}
+
+export function hourTick(items, col) {
+  const starts = new Set();
+  for (const item of items) if (item.col === col) {
+    for (const [start] of hourSpans(item)) starts.add(start);
+  }
+  if (!starts.size) return hourMark({col});
+  return [...starts].sort((a,b) => a-b).map(start => clock(start) + ' ' + period(start)).join('\n');
+}
+
+export function hourInterval(item) {
+  const spans = hourSpans(item);
+  if (!days[item.row] || !spans.length) return item.label;
+  const next = days[(item.row+1) % 7];
+  return days[item.row] + 's, ' + spans.map(([from, to]) => {
+    const boundary = period(from) === period(to) && to <= dayMinutes ? '' : ' '+period(from);
+    return clock(from) + boundary + '–' + clock(to) + ' ' + period(to) + (to > dayMinutes ? ' ' + next : '');
+  }).join(' and ');
 }
 
 export function compareWindows(sources) {

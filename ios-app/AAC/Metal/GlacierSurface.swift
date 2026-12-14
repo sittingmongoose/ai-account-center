@@ -44,7 +44,7 @@ enum GlacierSurface {
     }
 
     private struct Column {
-        let x, height, state, front, rear: Double
+        let x, height, state, front, rear, shoulder: Double
     }
 
     private struct Lane {
@@ -71,10 +71,11 @@ enum GlacierSurface {
             for i in stride(from: 6, to: start, by: 3) {
                 let x = values[i], height = values[i + 1], state = values[i + 2]
                 guard abs(x) <= 1024, height.isFinite, state == -1 || state == 0 || state == 1 else { return nil }
-                let front = 0.49 + 0.34 * noise(x * 0.16, 1) + 0.12 * noise(x * 0.54, 2) + 0.05 * noise(x * 1.46, 6)
+                let front = 0.56 + 0.24 * noise(x * 0.16, 1) + 0.14 * noise(x * 0.54, 2) + 0.06 * noise(x * 1.46, 6)
                 let behind = 0.53 + 0.31 * noise(x * 0.26, 3) + 0.16 * noise(x, 4)
                 columns.append(Column(x: x, height: height, state: state,
-                                      front: front * (back + width - z), rear: behind * (back - z)))
+                                      front: front * (back + width - z), rear: behind * (back - z),
+                                      shoulder: 0.28 + 0.55 * noise(x * 0.32, z * 0.47)))
             }
             self.columns = columns
             var strips = [(Int, Int)]()
@@ -101,7 +102,8 @@ enum GlacierSurface {
                 if interior { shapeRow(&profile, &rise, d, lerp(z, j < rear ? back : back + width, d)) }
                 for i in columns.indices {
                     let column = columns[i]
-                    let depth = z + d * (j < rear ? column.rear : column.front)
+                    let reach = column.state < 0 ? d : d * (1 + column.shoulder * (1 - d))
+                    let depth = z + reach * (j < rear ? column.rear : column.front)
                     let k = 3 * (i * stride + j)
                     let altitude = interior ? lerp(Double(profile[i]), column.height, crest) : column.height
                     let surface = column.state < 0 ? 1 - smoothstep(d, 0, 0.52) : relief(column.x, depth, d, altitude)
@@ -125,7 +127,7 @@ enum GlacierSurface {
         }
 
         func shapeRow(_ profile: inout [Float], _ rise: inout [Double], _ d: Double, _ z: Double) {
-            let slope = 5.6 / pow(d + 0.065, 1.08)
+            let slope = 6.7 / pow(d + 0.065, 1.08)
             for i in columns.indices {
                 let column = columns[i]
                 let dx = i == 0 ? 0 : max(0, column.x - columns[i - 1].x)

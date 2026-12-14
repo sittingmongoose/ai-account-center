@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
-export const plank = 0, metal = 1, glass = 2, leaves = 3, soil = 4, lantern = 5;
-export const tire = { kind: metal, relief: 1 }, shingle = { kind: metal, relief: 2 };
+import { plank } from './farm-materials.js';
+export { plank, metal, glass, leaves, soil, lantern, tire, shingle, hay } from './farm-materials.js';
 
 export function farmMesh(random) {
   const positions = [], tints = [], finishes = [], motions = [], indices = [];
@@ -59,7 +59,7 @@ export function farmMesh(random) {
     const c = Math.cos(tilt)*.5, s = Math.sin(tilt)*.5;
     const end = depth => [[-w,-h],[w,-h],[w,h],[-w,h]].map(([u,v]) =>
       [x+u*c-v*s,y+u*s+v*c,z+depth]);
-    strip(end(-d*.5),end(d*.5),paint,[x,y,z,kind],finish,true);
+    strip(end(-d*.5),end(d*.5),paint,Array.isArray(kind) ? kind : [x,y,z,kind],finish,true);
   }
 
   function panel(x,y,z,w,h,paint,tilt = 0,finish = plank) {

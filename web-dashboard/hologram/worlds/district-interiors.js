@@ -113,21 +113,31 @@ export const interiors = `
     vec2 f=fract(panel);
     vec3 suite=hash(vec2(floor(cell.x*.37)+seed,cell.y));
     vec3 room=hash(cell+seed);
-    float shut=.61+.195*fract(seed*.67);
+    float tenancy=hash(vec2(seed,cell.y)).y;
+    float shutter=smoothstep(.55,.88,sin(seconds*.43+tenancy*131.))*step(.72,tenancy);
+    float shut=.471+.234*fract(seed*.67)+.048*distanceFade-.24*shutter;
     float occupied=smoothstep(shut-.055,shut+.026,suite.x*.69+room.x*.31);
     vec3 bulb=mix(vec3(1.,.352,.096),vec3(1.,.756,.472),suite.y);
-    if (suite.z>.742) bulb=vec3(.443,.731,1.);
+    if (suite.z>.872 || (style==0. && suite.z>.36)) bulb=vec3(.41,.639,.86);
+    else if (style==3. && suite.z>.59) bulb=vec3(.46,.915,.82);
+    float curtain=smoothstep(.31,.58,.49+.39*sin(.52*seconds+23.*room.z));
+    if (style==1.) bulb*=1.-.29*curtain*step(.76,room.x);
     vec2 seam=min(f,1.-f);
-    float jamb=style==0. ? .048 : style==2. ? .17 : .106;
-    float sill=style==0. ? .071 : style==4. ? .21 : .159;
-    float arch=style==4. || style==1. ? .176*pow(abs(f.x-.5)*2.,2.) : 0.;
+    float jamb=style==0. || style==3. ? .044 : style==2. ? .17 : .093;
+    float sill=style==0. || style==3. ? .083 : style==4. ? .135 : .153;
+    float arch=0.;
+    if (style==4. || style==1.) {
+      float span=(f.x-.5)/(.5-jamb);
+      arch=(style==4. ? .362 : .24)*(1.-sqrt(max(0.,1.-span*span)));
+    }
     float edge=min(seam.x-jamb,min(f.y-sill,1.-sill-f.y-arch));
     float pixel=max(aa.x,aa.y);
     float window=smoothstep(-pixel,pixel,edge);
     float frame=bar(f.x-.5,.015,aa.x);
     if (style==2.) frame=bar(abs(f.x-.5)-.126,.012,aa.x);
     float transom=bar(f.y-(style==3. ? .48 : .643),.015,aa.y);
-    float interior=.412;
+    if (style==4.) frame=max(frame,bar(abs(f.x-.5)-.206,.012,aa.x));
+    float interior=.427;
     if (occupied>0. && pixel<.19) {
       vec2 travel=ray*vec2(.78,.66);
       vec2 wall=abs(step(vec2(0.),travel)-f)/max(abs(travel),vec2(.0001));
@@ -141,20 +151,40 @@ export const interiors = `
       float screen=bar(desk.x-.62,.182,aa.x)*bar(desk.y-.423,.106,aa.y);
       float table=bar(desk.y-.283,.033,aa.y)*bar(desk.x-.56,.365,aa.x);
       float seat=bar(desk.x-.24,.092,aa.x)*bar(desk.y-.255,.182,aa.y);
-      light*=1.-.91*max(max(screen,table),seat)*step(.26,depth);
+      if (style==1. || style==4.) {
+        float shade=bar(desk.x-.29,.086,aa.x)*bar(desk.y-.544,.067,aa.y);
+        float cord=bar(desk.x-.29,.012,aa.x)*step(.54,desk.y);
+        float pool=exp(-6.*length(desk-vec2(.29,.413)));
+        light+=step(.26,depth)*(.96*shade+.41*pool-.06*cord);
+        light*=1.-.77*bar(seam.x,.092+.11*room.y,aa.x);
+      } else {
+        light*=1.-.91*max(max(screen,table),seat)*step(.26,depth);
+      }
       float blind=step(.67,room.y)*smoothstep(.83-room.z*.38-aa.y,.83-room.z*.38+aa.y,f.y);
       light*=1.-(.67+.12*cos(f.y*72.))*blind;
       interior=mix(light,interior,smoothstep(.063,.19,pixel));
     }
     float pane=window*(1.-.83*frame)*(1.-.76*transom);
     pane=mix(pane,(1.-2.*jamb)*(1.-2.*sill)*.92,smoothstep(.14,.48,pixel));
-    float light=occupied*(.51+.67*suite.z)*interior;
+    float light=occupied*(.63+.64*suite.z)*interior;
+    light*=.78+.52*smoothstep(-pixel,.23+pixel,edge);
+    light+=.013*room.y;
     light=mix(light,.037,smoothstep(.21,.55,pixel));
     float reveal=bar(edge+.021,.033,pixel);
     vec3 color=mix(masonry*(1.-reveal*.52),glass+bulb*light,pane);
     float ledge=bar(f.y-sill+.039,.021,aa.y)*bar(f.x-.5,.47-jamb*.5,aa.x);
     float bevel=bar(f.x-jamb+.029,.015,aa.x)*window;
     color+=(vec3(.092,.098,.105)*ledge+vec3(.178,.123,.063)*bevel)*(1.-smoothstep(.045,.17,pixel));
+    if (style==1. || style==2.) {
+      float rib=bar(seam.x,.043,aa.x);
+      float gold=.014+.37*pow(clamp(panel.y/detail.w,0.,1.),4.);
+      color+=vec3(1.,.527,.168)*(rib*gold+.092*bar(edge+.038,.012,pixel));
+    } else if (style==4.) {
+      float voussoir=bar(edge+.047,.023,pixel)*step(.513,f.y);
+      color+=vec3(.248,.106,.04)*voussoir;
+    } else if (style==3.) {
+      color+=vec3(.082,.141,.13)*bar(f.y-.055,.034,aa.y);
+    }
     float crown=bar(panel.y-detail.w+.093,.026,aa.y);
     color+=crown*vec3(.23,.145,.059)*step(.57,fract(seed*.67));
     return color;

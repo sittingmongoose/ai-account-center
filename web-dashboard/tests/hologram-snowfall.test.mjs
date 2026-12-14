@@ -24,6 +24,24 @@ function landscape(cache=textures) {
 
 const scene = landscape();
 
+test('The Alpine floor falls behind a ring of summits in every direction',()=>{
+  const {position}=scene.field.geometry.attributes;
+  const peaks=new Array(24).fill(-Infinity);
+  const lip=new Array(24).fill(Infinity);
+  for(let i=0;i<position.count;i++){
+    const x=position.getX(i),z=position.getZ(i),y=position.getY(i);
+    const sector=Math.floor((1+Math.atan2(x,z)/(2*Math.PI))*24)%24;
+    const radius=Math.hypot(x,z);
+    assert.ok(radius<114);
+    peaks[sector]=Math.max(peaks[sector],y);
+    if(radius>111) lip[sector]=Math.min(lip[sector],y);
+  }
+  for(let i=0;i<peaks.length;i++) {
+    assert.ok(peaks[i]>22);
+    assert.ok(lip[i]<-24);
+  }
+});
+
 test('Alpine decoration respects the measured valley, picking and the mobile budget',()=>{
   const {group} = scene;
   let triangles = 0;
@@ -48,6 +66,35 @@ test('Alpine decoration respects the measured valley, picking and the mobile bud
   assert.equal(house.drawRange.count,house.userData.farCount);
   assert.ok(house.index.count/3>31000);
   assert.ok(triangles+(house.index.count-house.drawRange.count)/3<97000);
+});
+
+test('Chalet snow and terrain share the valley sunrise while the observer moves around the roof',()=>{
+  const {lodge,field} = scene;
+  const roof=lodge.material,terrain=field.material;
+  assert.equal(roof.uniforms.sunrise,terrain.uniforms.sunrise);
+  const light=program=>program.fragmentShader.match(/vec3 sun\s*=\s*(normalize\(vec3\(-\.85,[^;]+);/)?.[1];
+  assert.ok(light(terrain));
+  assert.equal(light(roof),light(terrain));
+  assert.match(roof.vertexShader,/#ifdef SNOW\s+n=normalize\(axis\);\s+v=\(v\*mat3\(modelMatrix\)\)\/normLength;/);
+  const valley=new Group();
+  valley.scale.set(.72,.43,.72);
+  valley.position.set(-4,3,26);
+  const {position,normal,finish}=lodge.geometry.attributes;
+  let i=0;
+  while(i<position.count && (finish.getX(i)!==9 || normal.getY(i)<.4)) i++;
+  assert.ok(i<position.count);
+  const patch=new Vector3().fromBufferAttribute(position,i);
+  const eye=new Vector3(38,314,223);
+  for(const turn of [0,.4,Math.PI/2,Math.PI]) {
+    valley.rotation.y=turn;
+    const toEye=eye.clone().sub(valley.localToWorld(patch.clone()));
+    const view=new Vector3();
+    for(let axis=0;axis<3;axis++){
+      const column=new Vector3().setFromMatrixColumn(valley.matrixWorld,axis);
+      view.setComponent(axis,column.dot(toEye)/column.lengthSq());
+    }
+    assert.ok(view.distanceTo(valley.worldToLocal(eye.clone()).sub(patch))<1e-9);
+  }
 });
 
 test('Snow accumulates on the ground, roof and boughs through 32 seconds and resets on replay',()=>{

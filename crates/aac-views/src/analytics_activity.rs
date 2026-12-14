@@ -11,6 +11,7 @@
 //! ASCII, extended to a total order for any UTF-8 so non-ASCII activity labels answer instead of
 //! declining; every zone word comes from the envelope's proven offset segments. Anything else is a
 //! named [`Decline`], and the TS computation answers.
+use crate::analytics_usage_tokens::CacheSavings;
 use crate::decline::Decline;
 use aac_num::{civil, ecma, intl};
 use serde_json::{Map, Value, json};
@@ -1445,6 +1446,7 @@ fn session_span(session: &Object) -> R<(f64, f64)> {
 
 struct Bucket {
     totals: Accumulator,
+    savings: CacheSavings,
     requests: f64,
     requests_known: bool,
 }
@@ -1452,6 +1454,7 @@ impl Bucket {
     fn new() -> Self {
         Self {
             totals: Accumulator::new(),
+            savings: CacheSavings::default(),
             requests: 0.0,
             requests_known: true,
         }
@@ -1964,7 +1967,6 @@ fn project(
                         Bucket::new(),
                     ));
                 bucket.2.add(&values, hour.get("requestCount"));
-                hour_buckets.set(hour_key, bucket);
                 usage_events += finite(hour.get("requestCount"));
                 for model in &priced.models {
                     add_day_model(
@@ -1981,6 +1983,15 @@ fn project(
                     };
                     if model.quality != 0.0 {
                         continue;
+                    }
+                    if !name.is_empty()
+                        && name != SYNTHETIC_MODEL_NAME
+                        && let Some(rate) = model.rates.as_ref().filter(|r| r.source != "fallback")
+                    {
+                        bucket
+                            .2
+                            .savings
+                            .add(model.values[3], (rate.input - rate.cache_read).max(0.0));
                     }
                     let key = format!("{}:{name}", source.provider);
                     let mut existing = model_buckets.get(&key).map(|bucket| ModelBucket {
@@ -2017,6 +2028,7 @@ fn project(
                         model_buckets.set(key, bucket);
                     }
                 }
+                hour_buckets.set(hour_key, bucket);
                 if let Some(residual) = &priced.residual {
                     add_day_model(
                         &mut day_models,
@@ -2122,6 +2134,10 @@ fn project(
                 for (key, value) in extra {
                     target.insert(key.clone(), value.clone());
                 }
+            }
+            if bucket.totals.values[3] > 0.0 {
+                row["cacheSavings"] =
+                    json!([js_num(bucket.savings.reads), js_num(bucket.savings.usd)]);
             }
             row
         })
@@ -2483,6 +2499,7 @@ fn project(
 fn clone_bucket(bucket: &Bucket) -> Bucket {
     Bucket {
         totals: clone_accumulator(&bucket.totals),
+        savings: bucket.savings,
         requests: bucket.requests,
         requests_known: bucket.requests_known,
     }

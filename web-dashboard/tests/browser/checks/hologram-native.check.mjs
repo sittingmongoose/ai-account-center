@@ -104,7 +104,7 @@ const sample = {
 async function exit(t) {
   await tap(t, 'exit');
   await t.page.locator('.hx').waitFor({ state: 'detached' });
-  await t.visible('.holo-entry:visible', 'Home returns after Metal teardown');
+  await t.visible('.holo-entry:visible', 'The dashboard returns after Metal teardown');
   const result = await t.page.evaluate(() => {
     const { calls, gpu } = window.metalTest;
     const versions = new Map();
@@ -127,7 +127,12 @@ async function exit(t) {
         const layout = JSON.parse(plan.layout);
         if (!layout.config || !layout.size || plan.version !== versions.get(generation)) errors.push('split plan');
       }
-      if (!['open', 'set', 'control', 'plan', 'restart', 'point', 'pause', 'stop'].includes(operation)) errors.push(operation);
+      if (operation === 'press') {
+        const {id, x, y, pressedAt} = JSON.parse(payload);
+        if (!Number.isSafeInteger(id) || id <= 0 || !Number.isFinite(pressedAt) || pressedAt <= 0
+          || ![x,y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) errors.push('invalid press');
+      }
+      if (!['open', 'set', 'control', 'plan', 'restart', 'press', 'point', 'pause', 'stop'].includes(operation)) errors.push(operation);
       if (operation === 'stop') versions.delete(generation);
     }
     return { gpu, errors, active: versions.size, session: window.aacMetalSession };
@@ -162,6 +167,109 @@ async function refreshHome(t) {
 }
 
 export const tests = {
+  async 'Folded calibration offers a tracked depth check without changing readings'(t) {
+    const first = await start(t, true);
+    const saved = await t.page.evaluate(() => window.metalTest.last('set').selected);
+    await t.check('Folded Metal starts with a framed scene and lines', (() => {
+      const config=JSON.parse(first.layout).config;
+      return config.tabletop && config.grid==='lines';
+    })());
+    await tap(t, 'track');
+    await waitPlan(t,'The chart leaves pose rendering to Metal',{tracking:true,poseStatusOnly:true,fast:true});
+    await emit(t, { ...sample, version: 1, replay: first.replay });
+    await t.until('The native scene finished entering', () => document.querySelector('dialog.hx[open]')?.dataset.motion === 'still', null, { hard: true });
+    const submissions = await t.page.evaluate(async () => {
+      const stringify = JSON.stringify;
+      let count = 0;
+      JSON.stringify = function (value, ...args) {
+        if (value?.layout && value.resolution && value.replay != null) count++;
+        return stringify.call(this, value, ...args);
+      };
+      try {
+        for (let i=0;i<12;i++) await new Promise(requestAnimationFrame);
+        return count;
+      } finally {
+        JSON.stringify = stringify;
+      }
+    });
+    await t.check('A steady tracked landscape does not serialize plans at display cadence', submissions <= 1);
+    await tap(t,'track');
+    await waitPlan(t,'The stopped chart parks the last native viewpoint',{tracking:false});
+    await tap(t, 'calibrate');
+    await tap(t, 'center');
+    await t.until('Recenter overrides the parked side without changing the height', ()=>{
+      const c=JSON.parse(window.metalTest.last('plan').layout).config;
+      return c.manualSide && c.eyeX===0 && c.tabletop && !c.instrument;
+    });
+    await tap(t, 'tabletop');
+    await t.until('The border can be removed from the live view', () => !JSON.parse(window.metalTest.last('plan').layout).config.tabletop);
+    await tap(t,'tabletop');
+    await tap(t, 'depthCheck');
+    await t.until('Calibration uses the native instrument and keeps the camera opt-in', () => {
+      const p = window.metalTest.last('plan');
+      return JSON.parse(p.layout).config.instrument && !p.live && !p.ambience && !p.tracking;
+    });
+    await t.check('Chart controls are out of the way', !await control(t,'after').isVisible()
+      && !await control(t,'tour').isVisible() && await control(t,'depthReturn').isVisible());
+    await tap(t,'depthRaise');
+    await t.until('Raise replays the instrument without restarting the chart', () =>
+      JSON.parse(window.metalTest.last('plan').layout).config.raise===2);
+    await control(t,'depthSide').fill('70');
+    await t.until('The manual eye slider changes only the preview', () =>
+      JSON.parse(window.metalTest.last('plan').layout).config.eyeX === 70);
+    await t.page.keyboard.press('PageDown');
+    await tap(t,'depthReturn');
+    await t.until('Returning restores the live chart and its original viewpoint', () => {
+      const plan = window.metalTest.last('plan'), c=JSON.parse(plan.layout).config;
+      return plan.live && !c.instrument && c.eyeX === 0;
+    });
+    await tap(t,'calibrate');
+    await tap(t,'depthCheck');
+    await tap(t,'track');
+    await waitPlan(t,'The instrument receives every tracked pose',{tracking:true,poseStatusOnly:false,live:false});
+    for (const direction of [1,-1]) {
+      await t.until('The whole live dot stays inside a narrow rail at ' + direction*115 + ' mm', sign => {
+        const {generation,revision}=window.metalTest.calls.findLast(m=>m.action==='start'||m.action==='recenter');
+        const track=document.querySelector('[data-ui=depthTrace]'), marker=track.firstElementChild;
+        track.style.width='260px';
+        window.dispatchEvent(new CustomEvent('aac-native-pose',{detail:{
+          generation,revision,valid:true,x:sign*115,y:0,z:0,ageMs:0,sentAt:Date.now()
+        }}));
+        const dot=marker.getBoundingClientRect(),rail=track.getBoundingClientRect();
+        const gap=sign>0?rail.right-dot.right:dot.left-rail.left;
+        return dot.width===14 && gap>=0 && gap<=.5;
+      }, direction);
+    }
+    await t.check('Both eyes is the initial viewpoint',await control(t,'viewingEye').inputValue()==='both');
+    for (const side of ['auto','right','left','both']) {
+      await tap(t,'depthEye');
+      await t.until('Eye selection updates the native pose for ' + side, () => {
+        const event = window.metalTest.calls.findLast(m => m.action === 'recenter');
+        return event?.viewingEye === document.querySelector('[data-ui=viewingEye]').value;
+      });
+      await t.check('Viewing eye matches ' + side, await control(t,'viewingEye').inputValue() === side);
+    }
+    await tap(t,'depthMirror');
+    await t.until('Reversal changes the viewpoint and remains checked in calibration', () => {
+      const c=JSON.parse(window.metalTest.last('plan').layout).config;
+      return c.instrument && c.mirror && document.querySelector('[data-ui=mirror]').checked;
+    });
+    await tap(t,'depthCenter');
+    await tap(t,'track');
+    await t.page.evaluate(() => {
+      const detail=window.aacNativeHinge={...window.aacNativeHinge,angleDegrees:173};
+      window.dispatchEvent(new CustomEvent('aac-native-hinge',{detail}));
+    });
+    await t.until('Unfolding returns to the chart and stops the depth check', () => {
+      const c=JSON.parse(window.metalTest.last('plan').layout).config;
+      return c.mode==='flat' && !c.instrument && c.mirror && document.querySelector('[data-ui=depth]').hidden;
+    });
+    await t.check('No preview created a different scene or selected another reading',
+      await t.page.evaluate(([version,id]) => window.metalTest.last('plan').version === version
+        && window.metalTest.last('set').selected === id,[first.version,saved]));
+    await exit(t);
+  },
+
   async 'Hologram native iPhone keeps Metal controls, HDR and presented frame counters in the dialog'(t) {
     const plan = await start(t);
     await emit(t, { capabilities: { metal4Spatial: true, metal4Temporal: false } });
@@ -183,6 +291,16 @@ export const tests = {
     await emit(t, { ...sample, version: 1, replay: plan.replay, method: 'spatial', ratio: 0.75, limit: 1 });
     await t.equal('Actual reconstruction mode is shown', await control(t, 'nativeStatus').textContent(), 'Metal 4 · MetalFX Spatial · 75%');
     await t.equal('No headroom reports standard range', await control(t, 'hdrStatus').textContent(), 'Metal HDR · Standard range available');
+    await emit(t, { capabilities: { metal4Spatial: true, metal4Temporal: true, metal4AdaptiveTemporal: true } });
+    await select(t, 'resolve', 'adaptiveTemporal');
+    await waitPlan(t, 'Adaptive temporal retains the current replay', {
+      resolution: 'adaptiveTemporal', intensity: 0.42, version: 1, replay: plan.replay,
+    });
+    for (const ratio of [0.68,0.92]) {
+      await emit(t, { ...sample, version: 1, replay: plan.replay, method: 'temporal', ratio, limit: 1 });
+      await t.equal('Tracked temporal input at ' + ratio, await control(t, 'nativeStatus').textContent(),
+        'Metal 4 · MetalFX Temporal · ' + Math.round(ratio*100) + '%');
+    }
     await control(t, 'hdr').uncheck();
     await waitPlan(t, 'Disabling highlights disables native EDR', { hdr: false });
     await t.equal('Intensity is hidden in SDR', await control(t, 'hdrOptions').isVisible(), false);
@@ -268,7 +386,10 @@ export const tests = {
     const item = () => control(t, 'item').inputValue();
     await t.equal('The dialog and native scene use the same initial reading', await item(), original.selected);
     await t.page.locator(canvas).tap({ position: { x: 201, y: 345 } });
-    const request = await t.page.evaluate(() => window.metalTest.last('point'));
+    const [press,request] = await t.page.evaluate(() => ['press','point'].map(op => window.metalTest.last(op)));
+    await t.check('The pick uses the position and time of the original touch', press?.id > 0 && press.id < request?.id
+      && Number.isFinite(press.pressedAt) && request.pressedAt === press.pressedAt
+      && request.x === press.x && request.y === press.y, JSON.stringify({press,request}), { hard: true });
     await t.check('A tap requests a normalized native pick', request?.id > 0 && Math.abs(request.x - 201 / 669) < 0.005
       && Math.abs(request.y - 345 / 869) < 0.005, JSON.stringify(request), { hard: true });
     const point = JSON.stringify({ id: target.id, point: { x: 2, y: 16, z: 4 } });
@@ -301,6 +422,34 @@ export const tests = {
     await waitPlan(t, 'Resume uses the refreshed scene on the same timeline', { version: 4, replay: next.replay });
     await t.equal('Refresh keeps the selected account', await item(), target.id);
     await t.equal('Refreshed meter appears in the dialog', await control(t, 'value').textContent(), '73%');
+    await exit(t);
+  },
+
+  async 'Hologram native Analytics masks a previous filter until the new scene presents'(t) {
+    await fixture(t, 'analytics', phone);
+    await t.page.evaluate(installBridge, true);
+    await enter(t);
+    const initial = await waitPlan(t, 'The first Analytics plan is ready', { version: 1 });
+    const presented = ({version, replay}) => emit(t, { version, replay, presented: true });
+    const clear = () => t.page.evaluate(() =>
+      getComputedStyle(document.querySelector('dialog.hx[open]')).backgroundColor === 'rgba(0, 0, 0, 0)');
+    await presented(initial);
+    await t.check('The first scene can be seen', await clear());
+    await tap(t, 'inspect');
+    await select(t, 'range', '30d');
+    await t.until('Changing the date range sends a filter and a matching plan', () => {
+      const test = window.metalTest;
+      return test.last('set')?.reason === 'filter' && test.last('plan').version === test.messages('set').length;
+    }, null, { hard: true, timeout: 15000 });
+    await tap(t, 'done');
+    const plan = await t.page.evaluate(() => window.metalTest.last('plan'));
+    await presented(initial);
+    await emit(t, { ...sample, version: plan.version, replay: plan.replay });
+    await t.check('Old and unpresented frames remain covered by an opaque dialog', await t.page.evaluate(() =>
+      getComputedStyle(document.querySelector('dialog.hx[open]')).backgroundColor.startsWith('rgb(')));
+    await t.check('Loading remains visible after submission', await control(t, 'metalLoading').isVisible());
+    await presented(plan);
+    await t.check('The matching presentation uncovers the new scene', await clear() && !await control(t, 'metalLoading').isVisible());
     await exit(t);
   },
 

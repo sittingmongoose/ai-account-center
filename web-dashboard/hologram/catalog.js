@@ -172,15 +172,17 @@ function usageDetails(exhibits, usage, recentKeys) {
     detail(r.sub, r.tokTip, r.rate, r.io, r.ioNote, r.ioQuiet, r.tipIn, r.tipOut, r.tipCw, r.tipCr),
     r.partial ? 'partial' : cached,
   )), detail(cbm.sub, cbm.note, cbm.foot, context));
+  const unavailable = usage.available === false;
   const cacheItems = [
     ['hit', 'Cache hit rate', cache.hasHit ? percent(cache.hitText) : cache.hitText, cache.hasHit],
     ['save', 'Estimated savings', cache.saveText, cache.hasSave, coverage],
     ['cost', 'Cache cost', cache.ccostText, cache.hasCcost, percent(cache.ccostShare)],
   ].filter(([, , text]) => text).map(([key, label, text, has, note]) =>
-    card(key, label, text, note, !has ? 'unavailable' : key === 'save' && partialSavings ? 'partial' : cached));
+    unavailable ? card(key, label, 'Unavailable', undefined, 'unavailable')
+      : card(key, label, text, note, !has ? 'unavailable' : key === 'save' && partialSavings ? 'partial' : cached));
   for (const [key, side] of [['Reads', cache.reads], ['Writes', cache.writes]]) {
-    if (side?.tok) cacheItems.push(card(key, key, detail(side.tok, side.cost),
-      detail(side.tip, percent(side.share), side.note), cached));
+    if (side?.tok) cacheItems.push(unavailable ? card(key, key, 'Unavailable', undefined, 'unavailable')
+      : card(key, key, detail(side.tok, side.cost), detail(side.tip, percent(side.share), side.note), cached));
   }
   add(exhibits, 'info-cache', 'Cache details', cacheItems, detail(cache.sub, cache.note, context));
   const scope = list(usage.scope).map(line => card(line.icon, 'Coverage', line.text));
@@ -222,25 +224,29 @@ function analytics(view) {
   const numeric = new Set(exhibits.filter(e => e.items.length).map(e => e.id));
   const usage = view.usage || {};
   usageDetails(exhibits, usage, spatial?.recentKeys);
-  const quota = groups.flatMap(group => list(group.rows).map(r => ({
-    ...card(r.id, detail(group.label, r.label), r.hasValue ? percent(r.valueText) : r.na,
-      detail(group.meta, r.plan, r.win, r.next, r.nextTip), r.hasValue ? undefined : 'unavailable'),
-    ...link(r.id),
-  })));
+  const meters = new Map(exhibits.find(e => e.id === 'quota')?.items.map(item => [item.accountId, item]));
+  const quota = groups.flatMap(group => list(group.rows).map(r => {
+    const meter = meters.get(r.id);
+    const state = meter?.state ?? (!r.hasValue ? 'unavailable' : r.cached ? 'cached' : 'measured');
+    return {
+      ...card(r.id, detail(group.label, r.label), meter?.text ?? (r.hasValue ? percent(r.valueText) : r.na),
+        detail(group.meta, r.plan, r.win, r.next, r.nextTip, meter?.note), state),
+      ...link(r.id), ...(meter?.cached && { cached: true }),
+    };
+  }));
   add(exhibits, 'info-quota', 'Quota and next reset', quota, view.quota?.sub);
   add(exhibits, 'info-agenda', 'Upcoming resets and expiries', agendaItems(view.agenda));
   const decks = [];
   fallback(decks, usage);
   exhibits.push(...decks.filter(e => !numeric.has(e.id.slice(5))));
-  const meters = exhibits.find(e => e.id === 'quota')?.items || [];
   for (const focus of list(view.quota?.focus)) {
     const row = accounts.get(focus.id);
-    const meter = meters.find(item => item.accountId === focus.id);
+    const meter = meters.get(focus.id);
     if (!row || (meter && numeric.has(historyId(meter)))) continue;
     const name = detail(focus.compare ? 'Compare quota' : 'Quota history', row.label);
     const stops = list(focus.stops).map(stop => card([stop.time, stop.proj], stop.time,
-      detail(...list(stop.rows).map(r => detail(r.name, r.value))), focus.foot,
-      stop.proj ? 'projected' : undefined));
+      detail(...list(stop.rows).map(r => detail(r.name, r.value, r.cached && 'Cached'))), focus.foot,
+      stop.proj ? 'projected' : list(stop.rows).some(r => r.cached) ? 'cached' : undefined));
     add(exhibits, meter ? historyId(meter) : 'info-focus-' + row.id, name, stops, focus.foot);
   }
   return exhibits;
@@ -266,7 +272,7 @@ const chartFields = new Set(['id', 'label', 'kind', 'unit', 'max', 'note', 'item
 const itemFields = new Set(['id', 'label', 'text', 'value', 'state', 'note']);
 const fields = {
   quota: new Set([...itemFields, 'accountId', 'cached']),
-  heat: new Set([...itemFields, 'row', 'col']),
+  heat: new Set([...itemFields, 'row', 'col', 'spans']),
   daily: new Set([...itemFields, 'row', 'col', 'series', 'at', 'end', 'stackTotal']),
   trend: new Set([...itemFields, 'series', 'at', 'end']),
   focus: new Set([...itemFields, 'series', 'at', 'cached']),
@@ -280,6 +286,10 @@ function record(value, allowed) {
 const word = value => typeof value === 'string' && value.length <= 256 && value.trim().length > 0;
 const time = value => Number.isSafeInteger(value) && Math.abs(value) <= 8640000000000000;
 const index = (value, size) => Number.isInteger(value) && value >= 0 && value < size;
+const validSpans = (spans, hour) => Array.isArray(spans) && spans.length > 0 && spans.length <= 60
+  && spans.every((span, i) => Array.isArray(span) && span.length === 2 && Number.isInteger(span[0])
+    && span[0] >= hour * 60 && span[0] < hour * 60 + 60 && span[1] === span[0] + 60
+    && (i === 0 || span[0] > spans[i - 1][0]));
 
 function named(value, ids) {
   if (typeof value.id !== 'string' || !/^[a-z0-9-]{1,96}$/.test(value.id) || ids.has(value.id)
@@ -320,7 +330,7 @@ function validChart(chart, ids, accounts) {
     if (daily || kind === 'heat') {
       if (!index(item.row, daily ? 3 : 7) || !index(item.col, daily ? 800 : 24)) return false;
       const cell = `${item.row}:${item.col}`;
-      if (cells.has(cell)) return false;
+      if (cells.has(cell) || ('spans' in item && !validSpans(item.spans, item.col))) return false;
       cells.add(cell);
     }
     if (daily || kind === 'ribbon') {

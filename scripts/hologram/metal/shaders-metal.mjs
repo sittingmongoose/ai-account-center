@@ -30,6 +30,7 @@ export function programLayout(vert, frag) {
   for (const stage of [vert, frag]) {
     for (const { name, binding: slot, type, array } of stage.textures ?? []) {
       if (!/^sampler[23]D$/.test(type) || array) throw new Error(`Unsupported texture ${name} (${type})`);
+      if (stage === vert && name === 'planar') throw new Error('The planar render target is synchronized for fragment sampling only');
       const depth = type === 'sampler3D';
       const other = textures.get(slot);
       if (other && (other.name !== name || other.depth !== depth)) throw new Error(`Texture conflict at ${slot}`);

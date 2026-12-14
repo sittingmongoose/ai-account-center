@@ -97,7 +97,7 @@ function sections(spans) {
 }
 
 function shapeRow(columns,profile,d,z) {
-  const slope = 5.6 / (d+.065)**1.08;
+  const slope = 6.7 / (d+.065)**1.08;
   for (let i=0;i<columns.length;i++) {
     const { x,height,state } = columns[i];
     const dx = i ? Math.max(0,x-columns[i-1].x) : 0;
@@ -170,7 +170,8 @@ function webSurface({ z,back,width },columns,strips,steps,rear) {
   const profile = new Float32Array(columns.length);
   for (const column of columns) {
     const { x } = column;
-    column.front = (.49+.34*noise(x*.16,1)+.12*noise(x*.54,2)+.05*noise(x*1.46,6))*(back+width-z);
+    column.front = (.56+.24*noise(x*.16,1)+.14*noise(x*.54,2)+.06*noise(x*1.46,6))*(back+width-z);
+    column.shoulder = .28+.55*noise(x*.32,z*.47);
     column.rear = (.53+.31*noise(x*.26,3)+.16*noise(x,4))*(back-z);
   }
   for (let j=0;j<=steps;j++) {
@@ -178,8 +179,9 @@ function webSurface({ z,back,width },columns,strips,steps,rear) {
     const crest = 1-smoothstep(d,0,.18);
     if (d > 0 && d < 1) shapeRow(columns,profile,d,lerp(z,j < rear ? back : back+width,d));
     for (let i=0;i<columns.length;i++) {
-      const { x,height,state,front,rear:behind } = columns[i];
-      const depth = z+d*(j < rear ? behind : front);
+      const { x,height,state,front,rear:behind,shoulder } = columns[i];
+      const reach = state < 0 ? d : d*(1+shoulder*(1-d));
+      const depth = z+reach*(j < rear ? behind : front);
       const k = 3*(i*stride+j);
       const altitude = d > 0 && d < 1 ? lerp(profile[i],height,crest) : height;
       const surface = state < 0 ? 1-smoothstep(d,0,.52) : relief(x,depth,d,altitude);

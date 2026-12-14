@@ -18,7 +18,40 @@ for (let address = 0; address < difference.length; address++) {
   following[address] = Math.min(88, Math.max(0, index + jump[address & 7])) << 4;
 }
 
-function recording(context, take) {
+const resonances = {
+  felt: [[1.002, .39, .31, .011], [2.006, .28, .14, .006], [7.04, .24, .052, .002], [12.31, .12, .015, .001]],
+  horn: [[1.997, .29, .36, .054], [3, .23, .35, .086], [4.013, .21, .28, .047], [5.02, .14, .17, .038], [7, .13, .13, .035]],
+  flute: [[1, .41, .46, .003], [2.754, .21, .16, .002], [5.401, .17, .083, .003], [8.93, .05, .032, .001]],
+  viola: [[.5007, .29, .41, .049], [1, .24, .28, .013], [1.683, .14, .18, .005], [2.735, .13, .15, .003], [4.61, .1, .067, .002]],
+  harp: [[1, .27, .36, .066], [2.002, .13, .33, .082], [3, .25, .22, .048], [4.997, .09, .12, .018]],
+  zither: [[1.0007, .59, .22, .004], [2.008, .33, .19, .002], [3.013, .33, .17, .008], [5.029, .15, .044, .004], [7.086, .13, .042, .004]],
+  marimba: [[1.003, .36, .29, .009], [2, .4, .25, .021], [3.005, .25, .19, .034], [4.731, .19, .084, .005]],
+  clarinet: [[.991, .24, .36, .058], [1.006, .18, .42, .044], [2, .26, .33, .092], [3.013, .21, .29, .028], [5, .14, .26, .044]],
+};
+
+function soundboard(signal, name, midi) {
+  const modes = resonances[name];
+  if (!modes) return;
+  const hz = 440 * 2 ** ((midi - 69) / 12);
+  const end = Math.round(.78 * sampleRate);
+  for (const [ratio, level, decay, attack] of modes) {
+    const phase = 2 * Math.PI * ratio * hz / sampleRate;
+    if (phase >= 2.5) continue;
+    const r = Math.exp(-1 / (decay * sampleRate));
+    const b = 2 * r * Math.cos(phase), c = r * r;
+    const rise = Math.exp(-1 / (attack * sampleRate));
+    let x = 0, y = -Math.sin(phase) * level / r, fade = 1;
+    for (let i = 0; i < end; i++) {
+      signal[i] += x * (1 - fade) * Math.min(1, (end-i) / 4200);
+      const next = b*x - c*y;
+      y = x;
+      x = next;
+      fade *= rise;
+    }
+  }
+}
+
+function recording(context, take, name) {
   let cache = buffers.get(context);
   if (!cache) buffers.set(context, cache = new Map());
   if (cache.has(take)) return cache.get(take);
@@ -38,15 +71,26 @@ function recording(context, take) {
     signal[i*2+1] = value * weight;
     state = following[second];
   }
+  soundboard(signal, name, take[0]);
   cache.set(take, buffer);
   return buffer;
 }
 
-export function instrument(context, name, hz) {
+function nearest(name, pitch) {
+  return orchestra[name].reduce((a,b) => Math.abs(pitch - a[0]) < Math.abs(pitch - b[0]) ? a : b);
+}
+
+export function sampleNote(context, name, hz, tone = 0) {
   const pitch = 69 + 12 * Math.log2(hz / 440);
-  const take = orchestra[name].reduce((a,b) => Math.abs(pitch - a[0]) < Math.abs(pitch - b[0]) ? a : b);
+  const shade = nearest(name, pitch - tone * 3.5);
+  const take = tone && Math.abs(shade[0] - pitch) >= 5 ? nearest(name,pitch) : shade;
+  return { buffer: recording(context, take, name), take, pitch };
+}
+
+export function instrument(context, name, hz, tone = 0) {
+  const { buffer, take, pitch } = sampleNote(context, name, hz, tone);
   const voice = context.createBufferSource();
-  voice.buffer = recording(context, take);
+  voice.buffer = buffer;
   voice.playbackRate.value = 2 ** ((pitch - take[0]) / 12);
   if (take[1]) {
     voice.loop = true;

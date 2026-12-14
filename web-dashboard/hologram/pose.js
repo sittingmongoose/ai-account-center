@@ -1,5 +1,5 @@
 import { createTracker } from './tracker.js';
-import { cameraDistance, eyeFilter } from './eye.js';
+import { cameraDistance, eyeFilter, defaults } from './eye.js';
 
 export { clamp, cameraDistance, applyMotion } from './eye.js';
 
@@ -12,13 +12,17 @@ export function nativeBridge() {
 function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
   let revision = 0;
   let tracking = false;
+  let lostAt, lastHint;
   let lastFace = -Infinity;
   let lastHand = -Infinity;
   const own = ++generation;
   const bridge = nativeBridge();
-  const send = action => {
-    const { angle, mode, camera, auto, cameraMm } = config;
-    bridge.postMessage({action, generation: own, revision, angle, mode, camera, auto, cameraMm, gestures: !!config.gestures});
+  const send = (action, handsOnly = false, centerSide = false, viewpointOnly = false) => {
+    const { angle = defaults.angle, mode = defaults.mode, camera = 'top', auto = false, cameraMm = 33.5,
+      trim = 0, rangeScale = 100, viewingEye = 'auto', mirror = false } = config;
+    const manualEye = (config.eyeY ?? defaults.eyeY) !== defaults.eyeY || (config.eyeZ ?? defaults.eyeZ) !== defaults.eyeZ;
+    bridge.postMessage({action, generation: own, revision, angle, mode, camera, auto, cameraMm, trim, rangeScale, viewingEye, mirror,
+      gestures: !!config.gestures, ...(handsOnly && {handsOnly}), ...(centerSide && {centerSide}), ...(viewpointOnly && {viewpointOnly}), ...(manualEye && {manualEye})});
   };
   function receive({detail}) {
     if (detail?.generation !== own) return;
@@ -52,11 +56,28 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
     if (detail.status && !tracking) onStatus('ARKit · centering');
     if (typeof detail.valid !== 'boolean') return;
     const valid = detail.valid && [ageMs, sentAt, x, y, z].every(Number.isFinite) && ageMs >= 0 && age < 420;
-    if (valid) lastFace = performance.now() - age;
-    if (tracking !== valid) {
-      tracking = valid;
-      onStatus(valid ? 'ARKit · tracking' : 'Looking for a face');
+    const now = performance.now();
+    if (valid) {
+      lastFace = now - age;
+      if (!tracking && lastHint !== 'tracking') onStatus('ARKit · tracking');
+      lastHint = 'tracking';
+      lostAt = undefined;
+    } else {
+      if (tracking) {
+        lastHint = 'Looking for a face';
+        onStatus(lastHint);
+      }
+      lostAt ??= now;
+      if (now-lostAt >= 380) {
+        const hint = config.auto && config.mode==='duo' && config.camera!=='floor'
+          ? config.angle<126 ? 'Tilt the upper half back toward 130–135°'
+            : config.angle>139 ? 'Bring the upper half up toward 130–135°' : 'Look toward the upper camera'
+          : 'Looking for a face';
+        if (lastHint !== hint) onStatus(hint);
+        lastHint = hint;
+      }
     }
+    tracking = valid;
     onPose({ valid, time: performance.now() - age, x, y, z, world: true });
   }
   return {
@@ -64,13 +85,23 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
       window.addEventListener('aac-native-pose', receive);
       send('start');
     },
-    recenter() {
+    hands() {
+      lastHand = -Infinity;
+      revision++;
+      send('recenter', true);
+    },
+    recenter(centerSide, viewpointOnly) {
+      if (viewpointOnly) {
+        revision++;
+        return send('recenter', false, false, true);
+      }
       tracking = false;
+      lastHint = lostAt = undefined;
       lastFace = -Infinity;
       lastHand = -Infinity;
       onStatus('ARKit · centering');
       revision++;
-      send('recenter');
+      send('recenter', false, centerSide);
     },
     stop() {
       window.removeEventListener('aac-native-pose', receive);
@@ -80,19 +111,25 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
 }
 
 export function createMotion(changed, message, gesture = () => {}) {
-  let session, tracker;
+  let session, tracker, calibration, centered = false;
   const filter = eyeFilter();
 
-  function stop() {
+  function stop(hold = true) {
+    filter.stop(hold && calibration);
     session = null;
+    if (!hold) {
+      centered = false;
+      calibration = null;
+    }
     const running = tracker;
     tracker = null;
-    filter.reset();
     running?.stop();
   }
 
   function start(config) {
-    stop();
+    if (tracker) stop();
+    centered = false;
+    calibration = config;
     const token = session = {};
     const handlers = {
       onGesture(name, error, data) {
@@ -127,9 +164,14 @@ export function createMotion(changed, message, gesture = () => {}) {
   return {
     start, stop,
     get running() { return Boolean(tracker); },
-    recenter() {
-      filter.reset();
-      tracker?.recenter();
+    get manualCenter() { return centered; },
+    hands() { tracker?.hands?.(); },
+    recenter(centerSide = false, viewpointOnly = false) {
+      if (!tracker) {
+        centered ||= centerSide;
+        filter.stop(calibration, centerSide);
+      } else if (!viewpointOnly) filter.reset(calibration);
+      tracker?.recenter(centerSide, viewpointOnly);
       changed();
     },
     sample: filter.sample,

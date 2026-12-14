@@ -11,8 +11,8 @@ import { bakeScenery } from '../../scripts/hologram/metal/scenery.mjs';
 import { installScenery } from '../../ios-app/Renderer/scenery.js';
 import { exhibit } from './browser/optics/samples.js';
 
-function foldedHarbor(t) {
-  const config = {...defaults,mode:'duo'};
+function foldedHarbor(t,tabletop=false) {
+  const config = {...defaults,mode:'duo',tabletop,angle:tabletop?134.06:defaults.angle};
   const size = {width:625,height:890,bufferWidth:1250,bufferHeight:1780,top:104,bottom:765};
   let scene, passes;
   const stage = createWorld({
@@ -27,13 +27,74 @@ function foldedHarbor(t) {
   stage.set(chart,chart.items[3].id,'cinematic',true,'entry');
   const rows = scene.getObjectsByProperty('name','Mooring berth').map(node=>node.parent);
   assert.equal(rows.length,9);
-  function frame(x,y,z,time=10) {
-    assert.ok(stage.frame(config,{x,y,z},1,time,true));
+  function frame(x,y,z,time=10,angle=0,progress=1) {
+    assert.ok(stage.frame(config,{x,y,z},progress,time,true,16,{angle}));
     assert.equal(passes.length,2);
     return passes[1].camera;
   }
-  return {scene,rows,frame};
+  return {scene,rows,frame,stage,chart,panels:()=>passes};
 }
+
+test('The nine lifting platforms clear the water, carry both readings and keep their picks around the folded harbor',t=>{
+  const {scene,rows,frame,stage,chart,panels}=foldedHarbor(t,true);
+  const sea=scene.getObjectByName('Singapore Strait').material.uniforms;
+  const crane=scene.getObjectByName('Lattice crane');
+  let last=-1;
+  for(let i=0;i<=8;i++) {
+    frame(0,314,223,i,0,i/8);
+    assert.ok(sea.hoist.value>=last);
+    for(const row of rows) {
+      near(row.position.y,sea.hoist.value);
+      const post=new THREE.Matrix4();
+      row.children[0].getMatrixAt(2,post);
+      near(row.position.y+post.elements[13]-post.elements[5]/2,-.23);
+    }
+    last=sea.hoist.value;
+  }
+  near(last,16.9);
+  near(crane.scale.y,1.24);
+  const yard=scene.getObjectByName('Pasir Panjang terminal');
+  const origin=yard.position.clone();
+  const gantry=crane.position.clone();
+  const first=yard.instanceMatrix.array.slice(0,16);
+  for(const x of [-60,0,60]) for(let i=0;i<24;i++){
+    frame(x,314,223,8+i*.2,i*Math.PI/12);
+    assert.deepEqual(yard.position,origin);
+    assert.deepEqual(crane.position,gantry);
+    assert.deepEqual(yard.instanceMatrix.array.slice(0,16),first);
+    for(const [j,row] of rows.entries()) {
+      for(const label of row.children.slice(1)) {
+        const p=label.getWorldPosition(new THREE.Vector3());
+        const upper=p.clone().project(panels()[0].camera).y>=-1;
+        p.project(panels()[upper?0:1].camera);
+        const hit=stage.point((p.x+1)*.5,(upper?1:3)*.25-p.y*.25);
+        assert.equal(hit?.item.id,chart.items[j].id,[x,i,j,label.name,p.x,p.y].join('/'));
+      }
+    }
+  }
+});
+
+test('Raised prices clear the working cranes at the rear of a tabletop turn',t=>{
+  const {scene,rows,frame}=foldedHarbor(t,true);
+  const cranes=scene.getObjectsByProperty('name','Lattice crane');
+  assert.equal(cranes.length,2);
+  for(const crane of cranes){
+    delete crane.raycast;
+    crane.geometry.setDrawRange(0,36);
+  }
+  for(const [x,y,z] of [[0,314,223],[60,286,211],[0,180,490],[-90,180,490],[-90,150,650],[115,150,680]]) {
+    for(const angle of [115,135,150,155,160,165,170,173,175,180,185,190,195,200,205,210,225,245]){
+      const eye=frame(x,y,z,10,angle*Math.PI/180).position;
+      for(const row of rows.slice(0,3)) for(const sign of row.children.slice(1)) {
+        for(const u of [-.42,0,.42]){
+          const point=sign.localToWorld(new THREE.Vector3(u*sign.geometry.parameters.width,-.81,0));
+          const ray=new THREE.Raycaster(eye,point.clone().sub(eye).normalize(),0,eye.distanceTo(point));
+          assert.equal(ray.intersectObjects(cranes,false).length,0,[x,y,z,angle,row.name,u].join('/'));
+        }
+      }
+    }
+  }
+});
 
 test('Both signs fit the projected row pitch in the folded observer plane',t=>{
   const {rows,frame} = foldedHarbor(t);
@@ -144,6 +205,31 @@ function dock(values,style='cinematic',textures) {
   return {root,frame,rows,hit,cleanup};
 }
 
+test('the terminal keeps one enclosing sphere as the camera sweeps the channel',t=>{
+  const {root,frame,cleanup}=dock([100,42]);
+  t.after(()=>cleanup.forEach(fn=>fn()));
+  const yard=root.getObjectByName('Pasir Panjang terminal');
+  const bounds=yard.boundingSphere;
+  assert.ok(bounds?.radius>0);
+  let previous=0, changes=0;
+  const matrix=new THREE.Matrix4();
+  const point=new THREE.Vector3();
+  for(const x of [0,62,82,117,-147,148,76,0]) {
+    frame(1,10,new THREE.Vector3(x,43,-85));
+    assert.equal(yard.boundingSphere,bounds);
+    if(bounds.radius!==previous) changes++;
+    previous=bounds.radius;
+    for(let i=0;i<yard.count;i++) {
+      yard.getMatrixAt(i,matrix);
+      for(let c=0;c<8;c++) {
+        point.set((c&1)-.5,((c>>1)&1)-.5,(c>>2)-.5).applyMatrix4(matrix);
+        assert.ok(bounds.containsPoint(point));
+      }
+    }
+  }
+  assert.ok(changes>=5);
+});
+
 function bodies(mesh) {
   const boxes = [];
   for(let i=0;i<mesh.count;i++) {
@@ -194,7 +280,7 @@ test('native Harbor scenery preserves every instance and both maps across chart,
   t.after(()=>scenerySource(undefined));
   const charts = [...examples('beams')];
   const {directory,bytes} = bakeScenery(()=>charts.forEach(chart=>harborFrames(chart,'cinematic')));
-  for(const key of ['shadow','noise','yard/0','lattice/0','feeder/0','rail-1/0','rail1/0']) {
+  for(const key of ['shadow','noise','yard/0','lattice/0','outerLattice/0','feeder/0','rail-1/0','rail1/0']) {
     assert.ok(directory['port/'+key],key);
   }
   const expected = charts.map(chart=>harborFrames(chart,'holographic'));
@@ -205,7 +291,134 @@ test('native Harbor scenery preserves every instance and both maps across chart,
   assert.ok(harborFrames(charts[0],'sculpted').shadow.every(pixel=>pixel===17));
 });
 
+function priceTag(text,w,h,options) {
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({
+    map:new THREE.Texture(),transparent:true,depthWrite:false,
+  }));
+  sign.material.map.userData = {text,options};
+  return sign;
+}
+
+function berths(rig) {
+  return rig.root.getObjectsByProperty('name','Mooring berth');
+}
+
+function streams(mesh) {
+  return [mesh.instanceMatrix,mesh.instanceColor,mesh.geometry.attributes.section];
+}
+
+function parts(mesh) {
+  return [mesh.parent,...mesh.parent.children,mesh.geometry,...streams(mesh)];
+}
+
+function checkSelection(rig,chart,style,index,t) {
+  const fresh = assembly(chart,chart.items[index].id,style,true,priceTag);
+  try {
+    const eye = new THREE.Vector3(30,115,t<.5?-122:160);
+    for(const model of [rig,fresh]) {
+      model.frame(t);
+      model.prepareView(eye);
+      model.root.updateMatrixWorld(true);
+    }
+    const expected = berths(fresh);
+    const start = index-index%9;
+    assert.equal(expected.length,Math.min(9,chart.items.length-start));
+    const rows = berths(rig);
+    assert.equal(rows.length,expected.length);
+    for(const [j,mesh] of rows.entries()) {
+      const other = expected[j];
+      const item = chart.items[start+j];
+      const chosen = start+j===index;
+      assert.equal(mesh.parent.name,item.label);
+      assert.equal(mesh.count,other.count);
+      assert.deepEqual(mesh.matrixWorld,other.matrixWorld);
+      assert.deepEqual(mesh.instanceMatrix.array,other.instanceMatrix.array);
+      assert.deepEqual(mesh.instanceColor.array,other.instanceColor.array);
+      assert.deepEqual(mesh.geometry.attributes.section.array,other.geometry.attributes.section.array);
+      const {section}=mesh.geometry.attributes;
+      assert.equal(section.getX(1),surface.pier+j);
+      const rails=[];
+      for(let id=0;id<mesh.count;id++){
+        if(section.getX(id)!==surface.guard) continue;
+        const m=new THREE.Matrix4();
+        mesh.getMatrixAt(id,m);
+        if(m.elements[0]>70) rails.push(new THREE.Box3().setFromCenterAndSize(
+          new THREE.Vector3().setFromMatrixPosition(m),new THREE.Vector3().setFromMatrixScale(m),
+        ));
+      }
+      assert.equal(rails.length,chosen?4:2);
+      if(chosen) for(const [a,b] of [[0,1],[2,3]]){
+        const overlap=rails[a].intersect(rails[b]).getSize(new THREE.Vector3());
+        assert.ok(overlap.z>.01 && overlap.y>.005,'The luminous rail must meet its raised cap without an air gap');
+      }
+      const [,name,price] = mesh.parent.children;
+      assert.equal(price.material.map.userData.options.background,chosen?'#f8eac8':'#0d202c');
+      for(const k of [1,2]) {
+        const sign = mesh.parent.children[k], target = other.parent.children[k];
+        assert.deepEqual(sign.matrixWorld,target.matrixWorld);
+        assert.deepEqual(sign.material.map.userData,target.material.map.userData);
+      }
+      const end = price.position.x-6.03;
+      near(mesh.material.uniforms.ends.value[j],end);
+      for(const x of [name.position.x,end,price.position.x]) {
+        const ray = new THREE.Raycaster(mesh.localToWorld(new THREE.Vector3(x,100,0)),new THREE.Vector3(0,-1,0));
+        assert.equal(rig.pick({pick:(_,__,roots)=>ray.intersectObjects(roots,true)[0]}),item);
+      }
+    }
+  } finally {
+    fresh.dispose();
+  }
+}
+
 for(const style of ['cinematic','mechanical','sculpted','holographic']) {
+  test(style+' taps keep row order, uploads and signs stable through reveal and on a short second page',()=>{
+    const chart = exhibit('beams');
+    chart.items = [100,0,null,.0001,34,42,1,72,99,0,100,.03,null].map((value,i)=>({
+      id:'m'+i, label:'Reading '+i, text:value===null?'No data':'$'+value,
+      state:value===null?'unavailable':'measured', value,
+    }));
+    for(const taps of [[0,1,3,2,8,0,8,8],[12,9,10,11,9,12,9,9]]) {
+      const live = new Set();
+      function label(...args) {
+        const sign = priceTag(...args);
+        for(const resource of [sign.geometry,sign.material,sign.material.map]) {
+          live.add(resource);
+          resource.addEventListener('dispose',()=>assert.ok(live.delete(resource)));
+        }
+        return sign;
+      }
+      let previous = taps[0];
+      const rig = assembly(chart,chart.items[previous].id,style,true,label);
+      const rows = berths(rig);
+      const nodes = rows.map(parts);
+      try {
+        assert.equal(rig.retarget(chart,chart.items[previous<9?9:8].id),false);
+        const toggled = new Set();
+        for(const [step,index] of taps.entries()) {
+          const t = [0,.25,.53,.72,1,1,.4,1][step];
+          rig.frame(t);
+          const versions = rows.map(mesh=>streams(mesh).map(attr=>attr.version));
+          assert.ok(rig.retarget(chart,chart.items[index].id));
+          checkSelection(rig,chart,style,index,t);
+          for(const [j,mesh] of berths(rig).entries()) {
+            const row = index-index%9+j;
+            const changed = (row===previous)!==(row===index);
+            if(changed) toggled.add(row);
+            parts(mesh).forEach((node,k)=>assert.equal(node,nodes[j][k]));
+            for(const [k,attr] of streams(mesh).entries()) {
+              assert.equal(attr.version,versions[j][k]+Number(changed));
+            }
+          }
+          assert.equal(live.size,6*(rows.length+toggled.size));
+          previous = index;
+        }
+      } finally {
+        rig.dispose();
+      }
+      assert.equal(live.size,0);
+    }
+  });
+
   test(style+' preserves spend and endpoint picks for every berth',()=>{
     const {rows,hit,frame} = dock([100,73.5,.0001,0,null,35,21.4,95,4],style);
     assert.equal(rows.size,9);
@@ -328,6 +541,50 @@ test('the foreground fleet and rear trusses leave the measured rows visible even
       }
     }
   }
+});
+
+test('The tug radar turns as one complete part and its deck shadows share the exact hull attitude',()=>{
+  const {root,frame,cleanup}=dock([80,43]);
+  const tug=root.getObjectByName('Harbor tug');
+  const {hullPose,radar}=tug.material.uniforms;
+  const {position,paint}=tug.geometry.attributes;
+  const selected=i=>position.getY(i)>2.18 && position.getX(i)>.18 && paint.getX(i)>.97;
+  const indices=tug.geometry.index.array;
+  const center=new THREE.Vector3(.295,2.225,0);
+  const radius=new THREE.Vector3();
+  const spans=[new THREE.Box3(),new THREE.Box3()];
+  let arm=0,far=0;
+  for(let i=0;i<indices.length;i+=3) {
+    const part=selected(indices[i]);
+    assert.equal(part,selected(indices[i+1]));
+    assert.equal(part,selected(indices[i+2]));
+    if(!part) continue;
+    arm++;
+    if(i<tug.geometry.userData.farCount) far++;
+    for(let j=0;j<3;j++) {
+      radius.fromBufferAttribute(position,indices[i+j]).sub(center);
+      spans[Number(i>=tug.geometry.userData.farCount)].expandByPoint(radius);
+      assert.ok(Math.abs(radius.y)<.031 && Math.hypot(radius.x,radius.z)<.32);
+    }
+  }
+  assert.ok(far>=12 && arm>far);
+  for(const bounds of spans) {
+    assert.ok(bounds.min.z<-.29 && bounds.max.z>.29);
+    assert.ok(bounds.getCenter(radius).length()<.001);
+    assert.ok(bounds.min.y<-.029 && bounds.max.y>.029);
+  }
+  assert.equal(hullPose.value,tug.matrix);
+  const localPoint=new THREE.Vector3(.67,1.925,.56);
+  for(const seconds of [0,.42,4.137,7.78,14.2,18,27.81,1e5,0]) {
+    root.rotation.y=seconds*.05;
+    root.scale.setScalar(1.65);
+    frame(1,seconds);
+    near(radar.value.x,Math.cos(2.51*seconds));
+    near(radar.value.y,Math.sin(2.51*seconds));
+    const world=tug.localToWorld(localPoint.clone());
+    near(root.worldToLocal(world).distanceTo(localPoint.clone().applyMatrix4(hullPose.value)),0);
+  }
+  for(const fn of cleanup) fn();
 });
 
 test('the same clock and shared pose reproduce the working cranes, tug, water and berth shadows',()=>{

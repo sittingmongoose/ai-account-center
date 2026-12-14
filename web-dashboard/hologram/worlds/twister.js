@@ -26,16 +26,33 @@ export function twister(kit) {
 
   const eye = new THREE.Vector3(0,55,140);
   const drift = new THREE.Vector2(1,0);
-  const { geometry, material } = squallVolume({
-    seconds, reveal, field: { value: field }, shadeMap: { value: shadow }, profile: { value: profile },
+  const { geometry, material, sightline } = squallVolume({
+    towerHeight:kit.phase.towerHeight??{value:1}, seconds, reveal, field: { value: field }, shadeMap: { value: shadow }, profile: { value: profile },
     closeup: {value:0}, eye: { value: eye }, drift: { value: drift },
     span: { value: Math.max(0,kit.exhibit.items.length-1)*5.2 },
   });
   add('Supercell',geometry,material,-20);
-  const farm = prairieDamage(add,random,seconds);
+  const bank=material.uniforms.bank;
+  kit.phase.stormBank=bank.value;
+  const farm = prairieDamage(add,random,seconds,bank);
   kit.prepareView(viewer => {
-    eye.copy(viewer);
+    const pose=kit.phase, yaw=kit.root.rotation.y;
+    if (pose.folded && pose.config?.tabletop) {
+      const pitch=THREE.MathUtils.degToRad(THREE.MathUtils.clamp((pose.config.angle??134.06)-90-8,9,49));
+      const reach=.8*Math.sin(pitch);
+      bank.value.set(reach*Math.sin(yaw),.8*Math.cos(pitch)-1,-reach*Math.cos(yaw));
+    } else bank.value.set(0,0,0);
+    sightline(viewer,kit.root.matrixWorld.getMaxScaleOnAxis());
     material.uniforms.closeup.value=kit.phase.closeup ?? 0;
+    if (kit.soundAt) {
+      const {data,width} = profile.image;
+      const waist = Math.round((width-1)*.29);
+      kit.soundAt(2,kit.root,31.8,.88,-5);
+      kit.soundAt(3,kit.root,41.88,2.55,-5.6);
+      kit.soundAt(0,kit.root,4+data[0]*28/255,0,-36+data[1]*8/255);
+      const h=82*waist/(width-1),lean=bank.value;
+      kit.soundAt(1,kit.root,4+data[waist*4]*28/255+lean.x*h,h*(1+lean.y),-36+data[waist*4+1]*8/255+lean.z*h);
+    }
   });
   kit.tick(time => {
     seconds.value = kit.phase.enabled ? time : 0;

@@ -90,7 +90,7 @@ test('The forked discharge reaches the lower cloud and stays dark with motion di
   const bolt = objects.find(o=>o.name==='Volcanic lightning');
   const glow = objects.find(o=>o.name==='Ionized air');
   const path = bolt.geometry.attributes.position;
-  assert.deepEqual(new THREE.Vector3().fromBufferAttribute(path,0).toArray(),[18,57,-96]);
+  assert.deepEqual(new THREE.Vector3().fromBufferAttribute(path,0).toArray(),[18,65,-96]);
   assert.equal(Math.min(...Array.from({length:path.count},(_,i)=>path.getY(i))),23);
   light.seconds.value = 12.54;
   light.flash.value = eruptionLight(light.seconds.value).flash;

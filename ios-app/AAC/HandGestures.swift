@@ -41,26 +41,33 @@ enum HandShape: Sendable {
         let knuckles = (index + little) / 2
         let palm = knuckles - wrist
         let length = simd_length(palm)
-        guard (0.065...0.42).contains(width), (0.55...2.1).contains(length / width) else { return }
+        guard (0.054...0.42).contains(width), (0.5...2.35).contains(length / width) else { return }
         let center = (knuckles + wrist) / 2
         let gap = simd_distance(tip, thumb) / width
-        if gap < 0.24 {
+        if gap < 0.31 {
             guard simd_distance(tip, wrist) > length + width * 0.22,
                   simd_distance(tip, index) > width * 0.45 else { return }
             self = .pinch((thumb + tip) / 2, palm: center)
             return
         }
-        guard gap > 0.55 else { return }
+        guard gap > 0.47 else { return }
         self = .released
-        guard let middle = joint(.middleTip), let ring = joint(.ringTip), let pinky = joint(.littleTip) else { return }
+        guard let middle = joint(.middleTip), let ring = joint(.ringTip) else { return }
         func reach(_ point: Point) -> Double {
             simd_dot(point - knuckles, palm / length) / width
         }
+        guard let pinky = joint(.littleTip) else {
+            if reach(tip) > 0.63, reach(middle) > 0.62, reach(ring) > 0.55, simd_distance(tip, ring) > width * 0.66 {
+                self = .open(center, width: width)
+            }
+            return
+        }
         let others = [middle, ring, pinky]
-        if reach(tip) > 0.55, others.allSatisfy({ reach($0) > 0.55 }), simd_distance(tip, pinky) > width * 0.75 {
+        if reach(tip) > 0.55, reach(middle) > 0.5, reach(ring) > 0.42, reach(pinky) > 0.3,
+           simd_distance(tip, pinky) > width * 0.68 {
             self = .open(center, width: width)
         } else if others.allSatisfy({ reach($0) < 0.28 && simd_distance($0, wrist) < length + 0.4 * width }) {
-            if reach(tip) > 0.65 {
+            if reach(tip) > 0.58 {
                 self = .point(tip, palm: center)
             } else if reach(tip) < 0.25 {
                 self = .flexed(palm: center)
@@ -202,13 +209,13 @@ struct HandGestures {
     private var lastControl: (time: TimeInterval, kind: HandControl.Kind)?
     private var leavingPair = false
 
-    mutating func interrupt() {
+    mutating func interrupt(keepingSweep: Bool = false) {
         if pinchBounds != nil { pinchLocked = true }
         pinchBounds = nil
         holdStart = nil
         releaseStart = nil
         absentSince = nil
-        sweep.removeAll(keepingCapacity: true)
+        if !keepingSweep { sweep.removeAll(keepingCapacity: true) }
         rest = nil
         tap.reset()
         candidate = nil
@@ -331,31 +338,52 @@ struct HandGestures {
             return nil
         }
         holdStart = nil
+        switch shape {
+        case .unknown, .absent, .released:
+            if let last = sweep.last, time - last.time <= 0.15 { return nil }
+        default:
+            break
+        }
         guard case .open(let point, let width) = shape, !sweepLocked, time >= cooldownUntil else {
             sweep.removeAll(keepingCapacity: true)
             return nil
         }
         if let last = sweep.last,
-           simd_distance(point, last.point) > 0.21 || !(0.68...1.47).contains(width / last.width) {
+           time - last.time > 0.16 || simd_distance(point, last.point) > 0.21 || !(0.64...1.56).contains(width / last.width) {
             sweep.removeAll(keepingCapacity: true)
         }
         sweep.append((time, point, width))
-        sweep.removeAll { time - $0.time > 0.65 }
-        guard sweep.count >= 4, let first = sweep.first, time - first.time >= 0.22 else { return nil }
-        let dx = point.x - first.point.x
-        guard abs(dx) >= max(0.21, 1.15 * max(first.width, width)) else { return nil }
-        var travel = 0.0
-        var steps = 0
-        for (a, b) in zip(sweep, sweep.dropFirst()) {
-            travel += simd_distance(a.point, b.point)
-            if (b.point.x - a.point.x) * (dx < 0 ? -1 : 1) > min(0.025, (b.time - a.time) * 0.25) { steps += 1 }
+        sweep.removeAll { time - $0.time > 0.68 }
+        guard sweep.count >= 4 else { return nil }
+        for start in sweep.indices.dropLast(3) {
+            let first = sweep[start]
+            let elapsed = time - first.time
+            if elapsed < 0.17 { break }
+            let dx = point.x - first.point.x
+            let reach = min(0.26, max(0.165, 1.12 * max(first.width, width)))
+            guard abs(dx) >= reach else { continue }
+            let direction = dx.sign == .minus ? -1.0 : 1.0
+            var travel = 0.0
+            var steps = 0
+            var vertical = 0.0
+            var longest = 0.0
+            let span = sweep[start...]
+            for (a,b) in zip(span,span.dropFirst()) {
+                let step = (b.point.x - a.point.x) * direction
+                travel += simd_distance(a.point, b.point)
+                vertical = max(vertical,abs(b.point.y - first.point.y))
+                longest = max(longest,step)
+                if step > min(0.018, (b.time - a.time) * 0.17) { steps += 1 }
+            }
+            let reversing = start > 0 && (first.point.x - sweep[start-1].point.x) * direction < -0.022
+            guard steps >= (reversing ? 4 : 3), longest <= abs(dx) * 0.67, abs(dx) >= travel * 0.88,
+                  vertical <= min(0.095,0.44 * abs(dx)) else { continue }
+            sweepLocked = true
+            cooldownUntil = time + 0.95
+            sweep.removeAll(keepingCapacity: true)
+            return dx < 0 ? .next : .previous
         }
-        guard steps >= 3, abs(dx) >= travel * 0.90,
-              sweep.allSatisfy({ abs($0.point.y - first.point.y) <= 0.085 }) else { return nil }
-        sweepLocked = true
-        cooldownUntil = time + 0.95
-        sweep.removeAll(keepingCapacity: true)
-        return dx < 0 ? .next : .previous
+        return nil
     }
 
     private mutating func rearmPinch() {
@@ -376,6 +404,7 @@ struct HandTracking {
     private var pending: TimeInterval?
     private var valid = false
     private var lastStart: (frame: TimeInterval, clock: TimeInterval)?
+    private var absentSince: TimeInterval?
 
     mutating func configure(_ enabled: Bool) {
         if enabled != self.enabled { gestures = HandGestures() }
@@ -385,12 +414,28 @@ struct HandTracking {
 
     mutating func interrupt() {
         valid = false
+        absentSince = nil
         gestures.interrupt()
     }
 
+    mutating func lostFace(at timestamp: TimeInterval) {
+        valid = false
+        let recent = lastStart.map { (0...0.13).contains(timestamp - $0.frame) } ?? false
+        if !recent { absentSince = nil }
+        gestures.interrupt(keepingSweep: recent)
+    }
+
+    var searching: Bool {
+        guard let lastStart, let absentSince else { return false }
+        return lastStart.frame - absentSince >= 0.6
+    }
+
     mutating func start(at timestamp: TimeInterval, now: TimeInterval) -> Bool {
-        guard enabled, pending == nil, (0...0.12).contains(now - timestamp) else { return false }
-        if let lastStart, timestamp - lastStart.frame < 0.048 || now - lastStart.clock < 0.042 { return false }
+        guard enabled, pending == nil, (0...0.15).contains(now - timestamp) else { return false }
+        if let lastStart {
+            guard timestamp - lastStart.frame >= 0.048,
+                  now - lastStart.clock >= 0.042 else { return false }
+        }
         lastStart = (timestamp, now)
         pending = timestamp
         valid = true
@@ -408,6 +453,11 @@ struct HandTracking {
         guard let observation else {
             configure(false)
             return .unavailable
+        }
+        if case .absent = observation.shape {
+            absentSince = absentSince ?? timestamp
+        } else {
+            absentSince = nil
         }
         return gestures.observe(observation, at: timestamp)
     }

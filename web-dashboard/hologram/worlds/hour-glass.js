@@ -29,17 +29,23 @@ export function hourGlass(kit,light,first) {
   field.renderOrder=8;
   const cells=[];
   const draw=[];
-  const transform=new THREE.Matrix4();
+  const transforms=field.instanceMatrix.array;
   let previous=-1;
   let direction=NaN;
+  let span=depth;
   function matrices() {
     const t=previous;
     let count=0;
     for (const cell of draw) {
       if(t<=cell.delay) continue;
       const fill=cell.height*THREE.MathUtils.smootherstep(t,cell.delay,cell.delay+.42);
-      transform.makeScale(width,.215+fill,depth).setPosition(cell.x,one?1.32:.66,cell.z);
-      field.setMatrixAt(count,transform);
+      const offset=count*16;
+      transforms[offset]=width;
+      transforms[offset+5]=.215+fill;
+      transforms[offset+10]=span;
+      transforms[offset+12]=cell.x;
+      transforms[offset+13]=one?1.32:.66;
+      transforms[offset+14]=cell.z;
       readings.setXYZW(count,cell.ratio,cell.focus,cell.state,cell.cached);
       field.userData.cells[count++]=cell.item;
     }
@@ -67,15 +73,29 @@ export function hourGlass(kit,light,first) {
     direction=NaN;
     matrices();
   }
-  kit.prepareView(eye=>{
-    if(mode==='map'||mode==='day') return;
+  let dx,dz;
+  function compare(a,b) {
+    return (a.x-b.x)*dx+(a.z-b.z)*dz;
+  }
+  function sort(eye) {
     const heading=Math.atan2(eye.x,eye.z-11.);
-    if(Math.abs(heading-direction)<.015) return;
+    const range=kit.phase.config?.seat;
+    const full=range&&mode==='dial'&&light.lift.value>0
+      ? 1.84+.34*THREE.MathUtils.smoothstep(Math.hypot(range.y,range.z),212,300) : depth;
+    if(Math.abs(heading-direction)<.015 && span===full) return;
+    const resized=full!==span;
+    span=full;
     direction=heading;
-    const x=Math.sin(heading),z=Math.cos(heading);
-    draw.sort((a,b)=>(a.x-b.x)*x+(a.z-b.z)*z);
-    matrices();
-  });
+    dx=Math.sin(heading);
+    dz=Math.cos(heading);
+    for (let i=1;i<draw.length;i++) {
+      if (compare(draw[i-1],draw[i])<=0) continue;
+      draw.sort(compare);
+      return matrices();
+    }
+    if (resized) matrices();
+  }
+  if (mode==='city') kit.prepareView(sort);
   kit.animate(t=>{
     if(t===previous) return;
     previous=t;
@@ -84,5 +104,5 @@ export function hourGlass(kit,light,first) {
   update(first);
   root.add(field);
   kit.pick(field,hit=>field.userData.cells[hit.instanceId]);
-  return {field,update,cells};
+  return {field,update,cells,sort};
 }

@@ -3,6 +3,34 @@ import Foundation
 import JavaScriptCore
 import Metal
 
+struct LandscapeSound: Sendable {
+    let kind: String?
+    let time: Double?
+    let pan: [Double]?
+    let levels: [Double]?
+
+    init(_ packet: JSValue) {
+        func channels(_ name: String, count: Int = 2) -> [Double]? {
+            guard let input = packet.forProperty(name), input.isArray,
+                  input.forProperty("length")?.toInt32() == Int32(count) else { return nil }
+            var values = [Double]()
+            for index in 0..<count {
+                guard let item = input.forProperty(String(index)), item.isNumber else { return nil }
+                let value = item.toDouble()
+                guard (-1...1).contains(value) else { return nil }
+                values.append(value)
+            }
+            return values
+        }
+        let place = packet.forProperty("soundKind")
+        let seconds = packet.forProperty("soundTime")
+        kind = place?.isString == true ? place?.toString() : nil
+        time = seconds?.isNumber == true && seconds?.toDouble().isFinite == true ? seconds?.toDouble() : nil
+        pan = channels("soundPan", count: kind == "columns" ? 4 : 2)
+        levels = channels("soundLevels")
+    }
+}
+
 struct LandscapePages: Decodable {
     let here: [String]
     let there: [String]
@@ -82,8 +110,8 @@ final class LandscapeScene {
         return result
     }
 
-    func set(_ json: String) throws {
-        let info = try call("set", [json]).toString() ?? ""
+    func set(_ json: String, inheriting pending: String = "") throws {
+        let info = try call("set", [json, pending]).toString() ?? ""
         pages = info.isEmpty ? nil : try JSONDecoder().decode(LandscapePages.self, from: Data(info.utf8))
     }
 
@@ -95,8 +123,12 @@ final class LandscapeScene {
         try call("crossing", [json]).toString()
     }
 
-    func capture(page: Bool = false) throws -> String? {
-        guard let state = try call("capture", [page]).toString(), !state.isEmpty else { return nil }
+    func depart(_ json: String) throws -> Double {
+        try call("depart", [json]).toDouble()
+    }
+
+    func capture(page: Bool = false, departing: Bool = false) throws -> String? {
+        guard let state = try call("capture", [page, departing]).toString(), !state.isEmpty else { return nil }
         return state
     }
 
@@ -108,15 +140,18 @@ final class LandscapeScene {
     func pose(time: Double, offset: SIMD3<Double>, valid: Bool, now: Double) throws {
         try call("pose", [time, offset.x, offset.y, offset.z, valid, now])
     }
-    func point(x: Double, y: Double) throws -> String {
-        try call("point", [x, y]).toString()
+    func pin(_ id: Int) throws { try call("pin", [id]) }
+
+    func point(x: Double, y: Double, frameID: Int? = nil) throws -> String {
+        if let frameID { return try call("point", [x, y, frameID]).toString() }
+        return try call("point", [x, y]).toString()
     }
 
-    func frame(_ input: LandscapeFrame, jitter: SIMD2<Float>, slot: Int) throws -> JSValue {
+    func frame(_ input: LandscapeFrame, jitter: SIMD2<Float>, slot: Int, frameID: Int = 0) throws -> JSValue {
         data.slot = slot
         let result = try call("frame", [
             input.width, input.height, input.outputWidth, input.outputHeight, input.quality,
-            jitter.x, jitter.y, input.progress, input.time, input.effects, input.delta, input.now, input.tracking
+            jitter.x, jitter.y, input.progress, input.time, input.effects, input.delta, input.now, input.tracking, frameID
         ])
         guard result.isObject else { throw LandscapeFailure.invalidFrame }
         return result

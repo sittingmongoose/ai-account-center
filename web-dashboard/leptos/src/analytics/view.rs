@@ -828,6 +828,7 @@ pub struct QRow {
     #[serde(deserialize_with = "nullable")]
     pub win: String,
     pub has_value: bool,
+    pub cached: bool,
     #[serde(deserialize_with = "nullable")]
     pub value_text: String,
     pub sev: i32,
@@ -961,6 +962,7 @@ pub struct Stop {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct StopRow {
+    pub cached: bool,
     #[serde(deserialize_with = "nullable")]
     pub name: String,
     #[serde(deserialize_with = "nullable")]

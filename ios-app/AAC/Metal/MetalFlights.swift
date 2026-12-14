@@ -7,6 +7,8 @@ nonisolated struct MetalFlightSnapshot: Sendable {
         let sequence: Int
         let gpu: Double
         let frame: Double
+        let began: Double
+        let gpuStart: Double
     }
 
     private static let history = 16
@@ -56,7 +58,7 @@ nonisolated struct MetalFlightSnapshot: Sendable {
             gpuSamples += 1
             let duration = began > 0 && began <= start ? (end - began) * 1000 : 0
             if timings.count == Self.history { timings.removeFirst() }
-            timings.append(Timing(sequence: gpuSamples, gpu: (end - start) * 1000, frame: duration))
+            timings.append(Timing(sequence: gpuSamples, gpu: (end - start) * 1000, frame: duration, began: began, gpuStart: start))
             if end >= gpuEndTime {
                 gpuStartTime = start
                 gpuEndTime = end
@@ -82,11 +84,33 @@ nonisolated struct MetalFlightSnapshot: Sendable {
     }
 }
 
+nonisolated struct PresentedFrames {
+    private var entries = Array(repeating: (time: 0.0, id: 0), count: 16)
+    private var next = 0
+
+    mutating func record(_ id: Int, at time: Double) {
+        guard id > 0, time.isFinite, time > 0 else { return }
+        entries[next] = (time, id)
+        next = (next + 1) % entries.count
+    }
+
+    func frame(at time: Double) -> Int {
+        var best = (time: 0.0, id: 0)
+        for entry in entries where entry.time <= time {
+            if entry.time > best.time || (entry.time == best.time && entry.id > best.id) {
+                best = entry
+            }
+        }
+        return best.id
+    }
+}
+
 nonisolated final class MetalFlightMetrics: Sendable {
     private struct State {
         var occupied = 0
         var next = 0
         var snapshot = MetalFlightSnapshot()
+        var frames = PresentedFrames()
     }
 
     private let state = Mutex(State())
@@ -128,13 +152,21 @@ nonisolated final class MetalFlightMetrics: Sendable {
         }
     }
 
-    fileprivate func present(_ time: Double) {
-        state.withLock { $0.snapshot.recordPresentation(time) }
+    func frame(at time: Double) -> Int {
+        state.withLock { $0.frames.frame(at: time) }
+    }
+
+    fileprivate func present(_ time: Double, id: Int) {
+        state.withLock {
+            $0.frames.record(id, at: time)
+            $0.snapshot.recordPresentation(time)
+        }
     }
 }
 
 nonisolated final class MetalFlight {
     fileprivate let began: Double
+    fileprivate(set) var committed = 0.0
     let slot: Int
     let commandBuffer: any MTL4CommandBuffer
     let residency: any MTLResidencySet
@@ -161,7 +193,8 @@ nonisolated final class MetalFlights {
 
     private struct Slot {
         let allocator: any MTL4CommandAllocator
-        let commandBuffer: any MTL4CommandBuffer
+        var commandBuffer: any MTL4CommandBuffer
+        var stale = false
         let residency: any MTLResidencySet
         var recording: MetalFlight?
 
@@ -209,12 +242,23 @@ nonisolated final class MetalFlights {
         metrics.snapshot()
     }
 
-    func begin(at start: Double = CACurrentMediaTime()) throws -> MetalFlight? {
+    func retireEffects() {
+        for slot in slots.indices { slots[slot].stale = true }
+    }
+
+    func begin(at start: Double = CACurrentMediaTime(), replacingEffects: Bool = false) throws -> MetalFlight? {
         guard let index = metrics.acquire() else { return nil }
+        if replacingEffects { retireEffects() }
+        if slots[index].stale {
+            guard let buffer = queue.device.makeCommandBuffer() else {
+                metrics.abort(index)
+                throw Failure.unavailable
+            }
+            slots[index].commandBuffer = buffer
+            slots[index].stale = false
+        }
         let slot = slots[index]
         slot.allocator.reset()
-        slot.residency.removeAllAllocations()
-        slot.residency.commit()
         slot.commandBuffer.beginCommandBuffer(allocator: slot.allocator)
         let flight = MetalFlight(began: start, slot: index, commandBuffer: slot.commandBuffer, residency: slot.residency)
         slots[index].recording = flight
@@ -231,7 +275,7 @@ nonisolated final class MetalFlights {
         metrics.abort(flight.slot)
     }
 
-    func submit(_ flight: MetalFlight, drawable: (any CAMetalDrawable)? = nil, presentedAt: Double = 0,
+    func submit(_ flight: MetalFlight, drawable: (any CAMetalDrawable)? = nil, frameID: Int = 0,
                 completed: (@Sendable (Bool) -> Void)? = nil) throws {
         let index = flight.slot
         guard slots[index].recording === flight else { throw Failure.invalidFlight }
@@ -249,7 +293,7 @@ nonisolated final class MetalFlights {
             }
             flight.keep(layerSet)
             flight.keep(drawable)
-            drawable.addPresentedHandler { [metrics] in metrics.present($0.presentedTime) }
+            drawable.addPresentedHandler { [metrics] in metrics.present($0.presentedTime, id: frameID) }
         }
         flight.residency.commit()
         flight.commandBuffer.useResidencySet(flight.residency)
@@ -268,14 +312,12 @@ nonisolated final class MetalFlights {
         }
         metrics.submit()
         if let drawable { queue.waitForDrawable(drawable) }
-        queue.commit([flight.commandBuffer], options: options)
+        let commands = [flight.commandBuffer]
+        flight.committed = CACurrentMediaTime()
+        queue.commit(commands, options: options)
         if let drawable {
             queue.signalDrawable(drawable)
-            if presentedAt.isFinite, presentedAt > 0 {
-                drawable.present(at: presentedAt)
-            } else {
-                drawable.present()
-            }
+            drawable.present()
         }
     }
 }

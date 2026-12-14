@@ -1,3 +1,5 @@
+import { calibrationModel } from '../../../ios-app/Renderer/instrument.js';
+import { tabletop } from '../../../ios-app/Renderer/tabletop.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -7,6 +9,7 @@ import { surfaceMap } from '../../../web-dashboard/hologram/worlds/textures.js';
 import { beacon } from '../../../web-dashboard/hologram/beacon.js';
 import { exhibit } from '../../../web-dashboard/tests/browser/optics/samples.js';
 import { programFor, drawStyle } from '../../../ios-app/Renderer/programs.js';
+import { stormResolver } from '../../../ios-app/Renderer/volume.js';
 
 const finishes = ['cinematic', 'sculpted', 'mechanical', 'holographic'];
 const worlds = ['skyline','columns','ribbon','ring','deck','stack','beams','heat'];
@@ -45,6 +48,10 @@ export function* examples(location) {
 }
 
 export function survey(collect) {
+  const instrument=calibrationModel();
+  instrument.scene.children.forEach(node=>collect(node));
+  instrument.dispose();
+  collect(tabletop().mesh);
   const reticles = new THREE.Group();
   beacon(reticles);
   const maps = new Map();
@@ -56,7 +63,11 @@ export function survey(collect) {
   };
   const sky = firmament(textures);
   const eye = new THREE.Vector3(0,260,350);
-  const visit = mesh => mesh.material && mesh.material.visible && collect(mesh);
+  const visit = mesh => {
+    if (!mesh.material?.visible) return;
+    collect(mesh);
+    if (mesh.name==='Supercell') collect(stormResolver(mesh));
+  };
   reticles.traverse(visit);
   for (const finish of finishes) {
     for (const location of worlds) {

@@ -11,9 +11,11 @@ export const finishes = `
     float mortar=max(bar(line.x-.5,.025,aa.x),bar(line.y-.5,.054,aa.y));
     vec3 tint=vec3(.102,.121,.137);
     if (style==1.) tint=vec3(.159,.142,.109);
-    if (style==2.) tint=vec3(.161,.091,.057);
+    if (style==2.) tint=vec3(.119,.082,.051);
     if (style==3.) tint=vec3(.074,.089,.113);
-    if (style==4.) tint=vec3(.111,.051,.029);
+    float kiln=.5+.5*sin(detail.z*2.38);
+    if (style==4.) tint=mix(vec3(.061,.038,.053),vec3(.19,.075,.039),kiln);
+    if (style==0.) tint=mix(vec3(.049,.113,.134),tint,kiln);
     float patina=mix(.65+.52*slab.x,.91,smoothstep(.06,.24,scale));
     float seam=1.-mortar*(.51-.22*brick)*(1.-smoothstep(.06,.21,scale));
     float damp=1.-.45*exp(-1.6*site.y);
@@ -43,18 +45,72 @@ export const finishes = `
       float fins=bar(fract(panel.y*7.)-.5,.16,aa.y*7.);
       color=metal*(.29+.74*fins)*(.51+.49*folded);
     } else if (kind==CORNICE) {
-      vec3 lamp=detail.y==1. ? vec3(.21,.49,.62) : vec3(.897,.398,.103);
+      vec3 lamp=detail.y==1. ? vec3(.93,.53,.184) : vec3(.897,.398,.103);
       float rim=bar(panel.y-.31,.097,aa.y)+.41*bar(panel.y-.87,.039,aa.y);
-      color=metal*.58+lamp*rim*(.36+.57*fract(seed));
+      color=metal*.84+lamp*rim*(.21+.61*fract(seed));
     } else if (kind==BEACON) {
       color=vec3(3.2,.082,.025)*pulse(seed);
     } else if (kind==ROOF) {
-      float seam=min(abs(fract(site.x*1.13)-.5),abs(fract(site.z*.58)-.5));
-      float edge=max(abs(panel.x),abs(panel.y));
-      float rim=bar(edge-.463,.019,max(aa.x,aa.y));
-      float sheen=smoothstep(.14,.48,edge)*(.76-panel.x+.41*panel.y);
-      color=(metal*.51+glass)*weather*(.64+.36*smoothstep(.003,.052,seam))*(.42+sheen);
-      color+=vec3(.115,.181,.24)*rim*(.28+sheen);
+      vec2 seam=abs(fract(site.xz*vec2(1.43,.59))-.5);
+      float joint=bar(seam.x,.043,aa.x*8.)+.46*bar(seam.y,.032,aa.y*5.);
+      vec2 p=abs(panel);
+      float eave=smoothstep(.27,.5,max(p.x,p.y));
+      vec3 deck=mix(vec3(.024,.032,.037),vec3(.058,.034,.021),fract(seed));
+      color=(deck*key+glass*.47)*weather*(.34+.86*eave+.32*joint);
+      if (detail.y==4. && detail.w==COPPER) {
+        float rooflight=bar(panel.y,.18+.17*fract(seed*.31),aa.y)*bar(panel.x,.283,aa.x);
+        float rafter=bar(fract(panel.y*8.)-.5,.065,8.*aa.y);
+        float lamps=.08+.92*smoothstep(.39,.64,fract(seed*.83));
+        vec3 enamel=mix(vec3(.019,.058,.074),vec3(.233,.109,.034),lamps);
+        color+=enamel*rooflight*(1.-rafter);
+      } else if(detail.w==ZINC) {
+        float bay=3.+floor(fract(seed)*4.);
+        float fin=bar(fract((panel.x+.5)*bay)-.5,.039,aa.x*bay);
+        float vent=bar(p.x,.33,aa.x)*bar(p.y,.326,aa.y);
+        float transom=bar(fract(panel.y*4.)-.5,.038,aa.y*4.);
+        vec3 slate=mix(vec3(.021,.069,.091),vec3(.139,.093,.052),fract(seed*.37));
+        color=slate*weather*(.23+.64*key+.86*fin)+glass;
+        color+=vent*(1.-fin)*(1.-transom)*mix(vec3(.073,.11,.159),vec3(.268,.123,.047),step(.71,fract(seed*.48)));
+        color+=brass*bar(p.y-.474,.009,aa.y)*(.21+fin);
+      }
+    } else if (kind==ZINC) {
+      float flute=bar(fract(panel.x*3.)-.5,.093,aa.x*3.);
+      float fold=bar(f.x-.5,.415,aa.x);
+      float strip=bar(f.x-.047,.026,aa.x);
+      float rise=smoothstep(.18,.98,panel.y);
+      color=(glass*1.24+metal*(.4+.9*fold+.65*flute))*weather;
+      float reveal=bar(panel.y-.24,.074,aa.y)*bar(f.x-.5,.393,aa.x);
+      vec3 suite=hash(vec2(floor(panel.x),seed));
+      color=mix(color,glass+brass*.49*step(.64,suite.x),reveal);
+      color+=vec3(.114,.193,.21)*(rise+.07)*strip+vec3(.64,.39,.17)*bar(panel.y-.065,.018,aa.y);
+    } else if (kind==ENAMEL) {
+      float glyph=floor(5.*panel.y);
+      vec2 p=vec2(panel.x,fract(5.*panel.y))-.5;
+      float pixel=max(aa.x,5.*aa.y);
+      float side=bar((glyph<2. ? -p.x : abs(p.x))-.27,.052,pixel);
+      float stem=glyph==2. ? bar(p.x,.052,pixel) : side;
+      float stroke=bar(p.y,.049,pixel);
+      float top=bar(p.y-.34,.049,pixel);
+      float foot=bar(p.y+.34,.049,pixel);
+      float arm=glyph==0. ? foot : glyph==1. ? max(stroke,max(top,foot)) :
+        glyph==2. ? top : glyph==3. ? max(top,foot) : stroke;
+      float letter=max(stem*bar(p.y,.37,pixel),arm*bar(p.x,.31,pixel));
+      color=vec3(.077,.011,.009)+vec3(1.64,.354,.103)*letter;
+    } else if (kind==GILT) {
+      float column=bar(f.x-.5,.118,aa.x);
+      float line=bar(f.y-.82,.036,aa.y);
+      float shine=.09+.54*pow(f.y,3.)+.43*line;
+      color=metal*weather+brass*(.083+.24*key+shine*column);
+    } else if (kind==GROVE) {
+      vec3 leaf=hash(floor(site.xz*8.)+floor(site.y*6.));
+      color=mix(vec3(.009,.028,.014),vec3(.076,.164,.046),leaf.y)*(.46+key);
+      color+=vec3(.53,.27,.063)*step(.972,leaf.x);
+    } else if (kind==ATRIUM) {
+      float frame=max(bar(f.x-.5,.046,aa.x),bar(abs(f.y-.5)-.49,.046,aa.y));
+      float lamp=bar(f.x-.24,.069,aa.x)*bar(f.y-.75,.088,aa.y);
+      float light=.11+.19*hash(vec2(floor(panel.x),seed)).x;
+      vec3 room=mix(vec3(.028,.088,.049),vec3(1.,.54,.176)*light,smoothstep(.0,.71,f.y));
+      color=mix(room+glass+brass*lamp,metal,frame);
     } else if (kind==PIER) {
       float edge=bar(abs(panel.x-.5)-.39,.066,aa.x);
       float fluting=.86+.14*cos(panel.x*41.)*(1.-smoothstep(.05,.16,aa.x));

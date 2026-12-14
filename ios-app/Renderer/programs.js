@@ -104,7 +104,7 @@ export function drawStyle(mesh, layout) {
     }
     return {location, size, instance: !!data.isInstancedBufferAttribute, bytes:byteFormat(data)};
   });
-  return { key: programFor(mesh).key, blend, attributes, depthTest:mat.depthTest, depthWrite:mat.depthWrite,
+  return { key: programFor(mesh).key, blend, attributes, volume:mesh.name==='Supercell' || undefined, depthTest:mat.depthTest, depthWrite:mat.depthWrite,
     depthFunc:mat.depthFunc, primitive:mesh.isPoints ? 'point' : mesh.isLineSegments ? 'line' : mesh.isLine ? 'strip' : 'triangle' };
 }
 

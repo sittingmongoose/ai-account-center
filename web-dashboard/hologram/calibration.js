@@ -1,11 +1,12 @@
 import { defaults } from './eye.js';
 import { clamp, nativeBridge } from './pose.js';
 
-const sliders = ['angle', 'hinge', 'stripMm', 'widthMm', 'heightMm', 'cameraMm', 'eyeX', 'eyeY', 'eyeZ'];
+const sliders = ['angle', 'hinge', 'stripMm', 'widthMm', 'heightMm', 'cameraMm', 'trim', 'rangeScale', 'eyeX', 'eyeY', 'eyeZ'];
 const fromScreen = () => ({
   width: window.innerWidth, height: window.innerHeight,
   angle: screen.orientation?.angle ?? window.orientation ?? 0,
 });
+const cameraDefaults = { camera: 'top', cameraMm: 33.5, mirror: false, trim: 0, rangeScale: 100, viewingEye: 'both' };
 let saved;
 
 export function sameScreen(a, b) {
@@ -28,7 +29,7 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
   const canFollow = () => Number.isFinite(nativeAngle) && nativeAngle >= 90 && nativeAngle <= 150
     && screenSize.width < screenSize.height && calibratedBounds(native, screenSize).hinge != null;
   const config = {
-    ...defaults, camera: 'top', cameraMm: 68, mirror: false, auto: Boolean(nativeBridge()),
+    ...defaults, ...cameraDefaults, auto: Boolean(nativeBridge()),
     ...calibratedBounds(window.aacNativeHinge, screenSize),
     ...sameScreen(saved?.size, screenSize) && saved.config,
     gestures: false,
@@ -38,36 +39,44 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
   function refresh() {
     if (config.auto) {
       config.mode = canFollow() ? 'duo' : 'flat';
-      if (canFollow()) Object.assign(config, calibratedBounds(native, screenSize), { angle: nativeAngle });
+      if (canFollow()) Object.assign(config, calibratedBounds(native, screenSize), { angle: clamp(nativeAngle + config.trim, 90, 150) });
     }
     const folded = config.mode === 'duo';
+    config.halfBendMm = folded && config.auto && native?.metal === 1 && native.halfBendMm > 0 && native.halfBendMm <= 4
+      ? native.halfBendMm : 0;
     dialog.dataset.mode = config.mode;
     dialog.style.setProperty('--hx-hinge', config.hinge * 100 + '%');
     dialog.style.setProperty('--hx-strip', config.stripMm / config.heightMm * 100 + '%');
     ui.modeLabel.textContent = folded ? 'Duo · ' + Math.round(config.angle) + '°' : 'Flat preview';
     choose(ui.mode, config.mode);
     choose(ui.camera, config.camera);
+    ui.nativeLens.hidden = !nativeBridge() || !folded;
+    ui.trim.disabled = !config.auto;
+    choose(ui.viewingEye, config.viewingEye);
+    ui.depthEye.textContent = ui.viewingEye.selectedOptions?.[0]?.textContent ?? 'Both eyes';
     ui.auto.parentElement.hidden = !nativeBridge();
     ui.auto.disabled = !available();
     ui.auto.checked = config.auto && available();
     ui.mirror.checked = config.mirror;
     ui.hingeHint.textContent = !available() ? 'Manual fold calibration'
-      : 'Hinge · ' + Math.round(nativeAngle) + '°' + (canFollow() ? '' : ' · Use portrait at 90–150° to follow.');
+      : canFollow() && config.halfBendMm && Number.isFinite(native.sensorDegrees)
+        ? 'Sensor ' + native.sensorDegrees.toFixed(1) + '° · Calibrated ' + config.angle.toFixed(1) + '°'
+        : 'Hinge · ' + Math.round(nativeAngle) + '°' + (canFollow() ? '' : ' · Use portrait at 90–150° to follow.');
     for (const key of sliders) {
       const input = ui[key];
       const value = key === 'hinge' ? config[key] * 100 : config[key];
       input.value = String(value);
-      const unit = key === 'angle' ? '°' : key === 'hinge' ? '%' : ' mm';
+      const unit = key === 'angle' || key === 'trim' ? '°' : key === 'hinge' || key === 'rangeScale' ? '%' : ' mm';
       input.nextElementSibling.textContent = +value.toFixed(1) + unit;
     }
     saved = { size: screenSize, config: { ...config } };
     invalidate();
   }
 
-  function center() {
-    Object.assign(config, { eyeX: defaults.eyeX, eyeY: defaults.eyeY, eyeZ: defaults.eyeZ });
-    recenter();
+  function center(centerSide = true) {
+    config.eyeX = defaults.eyeX;
     refresh();
+    recenter(centerSide);
   }
 
   function sizeChanged() {
@@ -86,11 +95,11 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
   ui.privacy.textContent = nativeBridge()
     ? 'ARKit and optional hand recognition run on this device. The dashboard receives relative head movement and, with gestures enabled, commands, pointer positions and hand separation. Camera images stay on this device.'
     : 'The front camera runs locally. Images stay on this device. The camera stops when you leave the scene.';
-  ui.center.onclick = center;
+  ui.center.onclick = () => center();
   ui.reset.onclick = () => {
     Object.assign(config, defaults, calibratedBounds(window.aacNativeHinge, screenSize),
-      { camera: 'top', cameraMm: 68, mirror: false, auto: Boolean(nativeBridge()) });
-    center();
+      { ...cameraDefaults, auto: Boolean(nativeBridge()) });
+    center(false);
   };
   for (const key of sliders) {
     const input = ui[key];
@@ -100,18 +109,23 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
         config.auto = false;
         config.mode = 'duo';
       }
-      if (['angle', 'hinge', 'cameraMm', 'widthMm', 'heightMm', 'eyeY', 'eyeZ'].includes(key)) recenter();
       refresh();
+      if (!['stripMm', 'eyeX'].includes(key)) recenter();
     };
   }
-  for (const key of ['mode', 'camera', 'auto', 'mirror']) {
+  for (const key of ['mode', 'camera', 'auto', 'mirror', 'viewingEye']) {
     ui[key].onchange = () => {
       config[key] = ui[key].type === 'checkbox' ? ui[key].checked : ui[key].value;
       if (key === 'mode') config.auto = false;
       refresh();
-      recenter();
+      recenter(false, key === 'viewingEye' || key === 'mirror');
     };
   }
+  ui.depthEye.onclick = () => {
+    const eye = ui.viewingEye;
+    eye.selectedIndex = (eye.selectedIndex + 1) % eye.options.length;
+    eye.onchange();
+  };
   window.addEventListener('aac-native-hinge', e => {
     const previous = config.mode;
     native = e.detail;
@@ -123,9 +137,12 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
   return {
     config, sizeChanged, center,
     drag(x, y) {
+      const measured = () => config.eyeY === defaults.eyeY && config.eyeZ === defaults.eyeZ;
+      const before = measured();
       config.eyeX = clamp(x, -70, 70);
       config.eyeY = clamp(y, 180, 380);
       refresh();
+      if (measured() !== before) recenter();
     },
   };
 }

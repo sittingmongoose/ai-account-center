@@ -173,6 +173,12 @@ struct PipelineChecks {
         ] {
             try draw([style(blend, test: false)], expecting: [pixel, pixel, pixel])
         }
+        for (blend, rgb) in [("alpha", Pixel(0.625, 0.375, 0.25, 0.75)),
+                             ("premultiplied", Pixel(1.125, 0.625, 0.375, 0.75))] {
+            var volume = style(blend, test: false)
+            volume.volume = true
+            try draw([volume], expecting: [rgb, rgb, rgb])
+        }
         let less = style("add", compare: 2)
         let twice = Pixel(1.25, 0.75, 0.5, 1.25)
         try draw([less, less], expecting: [added, clear, clear])

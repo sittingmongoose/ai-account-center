@@ -119,3 +119,26 @@ test('Single, paired and complete pages keep the same measured objects in the mi
     }
   }
 });
+
+test('the dark cladding, soil, fluted planters and leaves occupy distinct storey bands in all four designs',()=>{
+  for(let index=0;index<4;index++) {
+    const group=build(index);
+    const mesh=group.children[0];
+    const { baseY, roofY } = group.userData;
+    const storey = mesh.material.uniforms.storey.value;
+    const { position, normal, part: kinds } = mesh.geometry.attributes;
+    let planterSides = 0, transferSides = 0, planterLids = 0, leafVerts = 0;
+    for (let i = 0; i < position.count; i++) {
+      const y = position.getY(i), ny = normal.getY(i), kind = kinds.getX(i);
+      if (y <= baseY + storey * 1.5 || y >= roofY) continue;
+      const fp = ((y - baseY) / storey) % 1;
+      if (kind === part.basalt && Math.abs(ny) < .5) {
+        if (fp < .35) { assert.ok(fp < .2); planterSides++; }
+        else { assert.ok(fp > .84); transferSides++; }
+      }
+      if (kind === part.bronze && ny > .85 && fp > .05 && fp < .25) planterLids++;
+      if (kind === part.leaves) { assert.ok(fp >= .15 && fp <= .72); leafVerts++; }
+    }
+    assert.ok(planterSides > 0 && transferSides > 0 && planterLids > 0 && leafVerts > 0, `design ${index}`);
+  }
+});

@@ -4,8 +4,8 @@ use crate::analytics_stats::{
 };
 use crate::analytics_time::{self, H};
 use crate::analytics_usage::{PageRange, TYPES, page_range};
-use crate::analytics_usage_grids::{WD, daily_step, heat_cells, hour_lab};
-use crate::analytics_usage_head::{money_text, not_logged, rows_in, tokc, tokx};
+use crate::analytics_usage_grids::{daily_step, heat_cells};
+use crate::analytics_usage_head::{activity_in, money_text, not_logged, tokc, tokx};
 use crate::analytics_usage_models::{model_cost, models_shown};
 use crate::analytics_usage_sessions::recent_sessions;
 use aac_core::SessionKey;
@@ -54,8 +54,7 @@ pub(super) fn exhibits(
     (zone, style): (&Zone, intl::Style),
 ) -> Option<Vec<Exhibit>> {
     let range = page_range(page, data, view["range"]["now"].as_i64()?, zone).ok()?;
-    let mut activity = data.activity();
-    activity.hours = rows_in(data, &range, &page.prov);
+    let activity = activity_in(data, &range, &page.prov);
     let usage = Usage {
         view,
         data,
@@ -221,8 +220,7 @@ impl Usage<'_> {
                 let cost =
                     b.pc.iter()
                         .filter(|(p, _)| matches(p))
-                        .map(|(_, v)| v)
-                        .sum();
+                        .fold(0.0, |total, (_, v)| total + v);
                 let unknown = b.punk.iter().any(|p| matches(p));
                 let value = cost_value(cost, unknown, available);
                 total += value.unwrap_or_default();
@@ -414,7 +412,12 @@ impl Usage<'_> {
             )?;
         }
         let partial_savings = info["savePartial"].as_bool().unwrap_or_else(|| {
-            crate::analytics_usage_tokens::cache_savings(self.data, &self.activity.hours).1
+            crate::analytics_usage_tokens::cache_savings(
+                self.data,
+                &self.activity.hours,
+                &Default::default(),
+            )
+            .1
         });
         for (id, label, has, field) in [
             ("ccost", "Cache cost", "hasCcost", "ccostText"),
@@ -432,8 +435,8 @@ impl Usage<'_> {
                     } else {
                         "Unavailable"
                     },
-                    if id == "save" && partial_savings {
-                        "partial"
+                    if id == "save" {
+                        self.state(partial || partial_savings)
                     } else {
                         cost_state
                     },
@@ -441,7 +444,7 @@ impl Usage<'_> {
                 .note(if id == "save" && partial_savings {
                     "Partial savings estimate. Some cache reads lack model rates."
                 } else if id == "save" && info["hasSave"] == false && cost_ok && !partial {
-                    "No model rates are available for these cache reads."
+                    "No savings can be attributed to these cache reads at listed rates."
                 } else {
                     word(&info["note"])
                 }),
@@ -463,7 +466,6 @@ impl Usage<'_> {
             )
         };
         let hourly = self.data.available && self.data.resolution != "day";
-        let mut gaps = [[0; 24]; 7];
         let mut partial = [[false; 24]; 7];
         let mut boundaries: [[Option<String>; 24]; 7] = Default::default();
         if hourly {
@@ -471,14 +473,12 @@ impl Usage<'_> {
             while t < self.range.end {
                 let row = analytics_time::weekday(self.zone, t)? as usize;
                 let col = analytics_time::hour(self.zone, t)? as usize;
-                let (gap, missing) = analytics_stats::missing_in(
+                let (_, missing) = analytics_stats::missing_in(
                     self.activity.history.as_ref(),
                     t.max(self.range.a2) as f64,
                     (t + H).min(self.range.end) as f64,
+                    &self.activity.gap_tools,
                 );
-                if gap && t >= self.range.a2 {
-                    gaps[row][col] += 1;
-                }
                 partial[row][col] |= !missing.is_empty();
                 if t < self.range.a2 || t + H > self.range.end {
                     let from = crate::analytics_view::time_txt(
@@ -503,8 +503,8 @@ impl Usage<'_> {
         }
         for (row, hours) in cells.iter().enumerate() {
             for (col, cell) in hours.iter().enumerate() {
-                let label = format!("{} {}", WD[row], hour_lab(col as i64, self.style).ok()?);
-                let gap = gaps[row][col] > 0 && gaps[row][col] == cell.n && cell.value == Some(0.0);
+                let label = cell.name(row, col, self.style).ok()?;
+                let gap = hourly && cell.not_read();
                 let value = cell
                     .value
                     .filter(|v| hourly && !gap && !(cost && cell.unk && *v <= TINY));
@@ -541,6 +541,7 @@ impl Usage<'_> {
                         self.state(partial[row][col] || (cost && cell.unk)),
                     )
                     .position(row, col)
+                    .spans((!cell.whole_hours()).then(|| cell.spans(col)))
                     .note(note),
                 )?;
             }

@@ -121,7 +121,7 @@ const fragmentShader = `
     float wrap = smoothstep(-.39,.42,dot(N,sun))*(.15+.85*exposure);
     float bounce = max(0.,dot(N,vec3(.58,.05,.81)));
     vec3 ambient = vec3(.31,.346,.587)+sky*vec3(.26,.36,.44)+bounce*vec3(.081,.058,.036);
-    vec3 light = ambient + vec3(2.79,1.81,.85)*(direct+.187*wrap);
+    vec3 light = ambient + vec3(2.16,1.56,.81)*(direct+.187*wrap);
     vec3 color = rock*light + vec3(.032,.014,.027)*bounce;
     color += vec3(.019,.021,.055)*(1.-wrap)*(.46+.54*wash);
     color *= relief*ao*(.37+.63*smoothstep(0.,2.35,p.y))*(1.+.43*min(N.y,0.));
@@ -137,9 +137,15 @@ const fragmentShader = `
     } else if (finish==3.) {
       color = color*.32 + pigment*(.24+rim+sky*.26+.08*sin(p.y*28.));
     }
-    color += (.27*ledge+.13*bed.z)*pigment;
-    color += ledge*(vec3(.33,.15,.04)+bed.z*vec3(3.4,2.67,1.28));
-    color += bed.z*(.34*rim+.08)*vec3(1.,.68,.27);
+    color /= 1.+.19*max(color-vec3(.6,.32,.29),0.);
+    color += ledge*(.27*pigment+vec3(.33,.15,.04));
+    if (bed.z>.5) {
+      float glitter = pow(max(0.,dot(N,normalize(sun+V))),26.)*exposure;
+      float edge = (.56+.44*wash)*(.27+.44*sky+.45*wrap+.23*rim);
+      color *= vec3(1.22,.93,.59);
+      color += (.15+.74*rim+.32*wrap)*ao*vec3(.53,.24,.051);
+      color += (ledge*edge+glitter*(.26+.62*seam))*vec3(2.75,1.54,.34);
+    }
     gl_FragColor = vec4(color,1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

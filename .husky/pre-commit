@@ -34,6 +34,7 @@ else
   staged_dir=$(mktemp -d "${TMPDIR:-/tmp}/aac-ui-index.XXXXXX")
   trap 'rm -rf -- "$staged_dir"' EXIT
   staged_tree=$(git write-tree)
+  source_objects=$(git rev-parse --path-format=absolute --git-path objects)
   cargo_target=${CARGO_TARGET_DIR:-target}
   case "$cargo_target" in
     /*|?:/*|?:\\*) ;;
@@ -43,6 +44,10 @@ else
   (
     unset $git_local_env
     git clone --quiet --shared --no-checkout . "$staged_dir"
+    alternates="$staged_dir/.git/objects/info/alternates"
+    if ! grep -Fqx -- "$source_objects" "$alternates" 2>/dev/null; then
+      printf '%s\n' "$source_objects" >> "$alternates"
+    fi
     git -C "$staged_dir" read-tree "$staged_tree"
     git -C "$staged_dir" checkout-index --all --ignore-skip-worktree-bits
     mkdir -p "$staged_dir/dist"

@@ -1,8 +1,7 @@
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
-import { sunlight } from './cove-rainforest-map.js';
-import { rainforest } from './cove-rainforest.js';
-import { cascades } from './cove-cascades.js';
+import { foliageMap, sunlight } from './cove-rainforest-map.js';
+import { artwork } from './artwork.js';
 
 const { sin, cos, PI } = Math;
 
@@ -288,7 +287,7 @@ export function coveCliffs(kit,light) {
   let seed=89329;
   const random=()=> (seed=seed*16807%2147483647)/2147483647;
   const stone=batch(), forest=batch(), water=batch(), mist=batch();
-  const plants=rainforest(forest,random,kit);
+  const plants=artwork.rainforest(forest,random,foliageMap(kit,{}));
   let falls;
   const get=scenerySet('cliffs',()=>{
     headlands(stone,plants,random);
@@ -314,7 +313,7 @@ export function coveCliffs(kit,light) {
         plants.crown([px,y,z-.67],.92+.67*random(),false);
       }
     }
-    falls=cascades(water,mist,random,shelf);
+    falls=artwork.cascades(water,mist,random,shelf);
     canopy(plants,random,[
       [-27.8,15.7,-31,3.2,3],[-32.6,19.6,-25,3.9,4],[-37.8,17.4,-28,5.5,5],
       [-47.6,20.6,-24,5.8,7],[-54.8,15.1,-20,4.3,4],[-35.2,14.2,-19,3.9,3],
@@ -335,7 +334,7 @@ export function coveCliffs(kit,light) {
   mount(kit,light,'Cove rainforest',get(1),plants.shader,plants.maps);
   if (!falls) {
     const skip=()=>{};
-    falls=cascades({grid:skip,disc:skip},{point:skip},random,shelf);
+    falls=artwork.cascades({grid:skip,disc:skip},{point:skip},random,shelf);
   }
   mount(kit,light,'Cove stepped waterfalls',get(2),falls.water,{waves:map('northsea')},true);
   mount(kit,light,'Cove waterfall spray',get(3),falls.mist,{},true,true);

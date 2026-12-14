@@ -18,6 +18,7 @@ struct FlightChecks {
     static func main() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { fatalError("Metal 4 GPU required") }
         try rotation(device)
+        try effects(device)
         accounting()
         let load = try pressure(device)
         let teardown = try earlyTeardown(device)
@@ -53,6 +54,28 @@ struct FlightChecks {
         precondition(flights.snapshot().busy == 2 && flights.snapshot().submitted == 0)
     }
 
+    static func effects(_ device: any MTLDevice) throws {
+        let flights = try MetalFlights(device: device)
+        let base = try (0..<3).map { _ in try flights.begin()! }
+        flights.abort(base[1])
+        let next = try flights.begin(replacingEffects: true)!
+        precondition(next.slot == 1 && next.commandBuffer !== base[1].commandBuffer)
+        flights.abort(base[0])
+        flights.abort(base[2])
+        let second = try flights.begin()!
+        let third = try flights.begin()!
+        let refreshed = [next, second, third].sorted { $0.slot < $1.slot }
+        for flight in refreshed {
+            precondition(flight.commandBuffer !== base[flight.slot].commandBuffer)
+            flights.abort(flight)
+        }
+        for _ in 0..<3 {
+            let flight = try flights.begin()!
+            precondition(flight.commandBuffer === refreshed[flight.slot].commandBuffer)
+            flights.abort(flight)
+        }
+    }
+
     static func reject(_ flight: MetalFlight, by flights: MetalFlights) throws {
         do {
             try flights.submit(flight)
@@ -61,6 +84,20 @@ struct FlightChecks {
     }
 
     static func accounting() {
+        var frames = PresentedFrames()
+        frames.record(1, at: 1.0)
+        frames.record(3, at: 1.02)
+        frames.record(2, at: 1.01)
+        frames.record(4, at: 0)
+        frames.record(5, at: .nan)
+        precondition(frames.frame(at: 0.999) == 0)
+        precondition(frames.frame(at: 1.009) == 1)
+        precondition(frames.frame(at: 1.01) == 2)
+        precondition(frames.frame(at: 1.019) == 2)
+        precondition(frames.frame(at: 1.02) == 3)
+        precondition(frames.frame(at: 998) == 3)
+        for id in 6...21 { frames.record(id, at: Double(id)) }
+        precondition(frames.frame(at: 1.02) == 0 && frames.frame(at: 6) == 6)
         var sample = MetalFlightSnapshot()
         sample.recordSubmission()
         sample.recordCompletion(start: 1, end: 2, error: "failed")

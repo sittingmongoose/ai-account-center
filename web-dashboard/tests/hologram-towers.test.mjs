@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createProjection, defaults, landscapeScale } from '../hologram/projection.js';
-import { assembly } from '../hologram/stage.js';
+import { assembly, createWorld } from '../hologram/stage.js';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { exhibit } from './browser/optics/samples.js';
 import { tower } from '../hologram/worlds/towers.js';
 
 function build({index=1, value=74, max=100, height=34, style='cinematic', selected=true} = {}) {
@@ -181,6 +183,122 @@ test('Skyline keeps the complete 43% and 56% readings and their leaders clear of
       assert.ok(position.distanceTo(previous[i].position)<.3);
     });
     previous = current;
+  }
+});
+
+test('Seated tabletop towers keep the raised reading, its full nameplate and its matching hit on the upright pane',t=>{
+  const {check,leaders,cards,frame}=skylineView(t,[43,78,56]);
+  const eye={x:0,y:314,z:223};
+  frame(eye,{});
+  const initial=leaders.map(line=>line.geometry.attributes.position.getY(0));
+  for(const angle of [111.13,121.71,134.06]) for(const x of [-70,-30,0,30,70]) {
+    const labels=check({...eye,x},{tabletop:true,angle},true);
+    assert.deepEqual(labels.map(label=>label.panel),[0,0,0]);
+    for(const [index,line] of leaders.entries()) {
+      assert.ok(Math.abs(line.geometry.attributes.position.getY(0)-initial[index]*1.49)<.0001);
+      assert.ok(cards[index].getObjectByName('Rain glass').material.uniforms.opacity.value>.6);
+    }
+  }
+  frame(eye,{stripMm:0});
+  assert.deepEqual(leaders.map(line=>line.geometry.attributes.position.getY(0)),initial);
+});
+
+test('a seated lean reveals the tower sides while keeping the doorsteps, foundations and distant roofs fixed',t=>{
+  const chart=exhibit('skyline');
+  const {scene,stage,frame,size,display}=foldedWorld(t,chart,1);
+  const towers=[],plates=[];
+  scene.traverse(node=>{
+    if(node.userData.roofY) towers.push(node);
+    if(node.name==='Skyline reading') plates.push(node);
+  });
+  assert.equal(towers.length,3);
+  assert.equal(plates.length,3);
+  const district=scene.getObjectByName('Outer boroughs').material.uniforms;
+  const plaza=scene.getObjectByName('Rain garden').material.uniforms;
+  for(const seat of [{x:0,y:314,z:223},{x:0,y:420,z:208}]) {
+    const render=x=>frame({...seat,x},0,134.06,0,seat);
+    render(0);
+    const reference=district.viewer.value.clone();
+    const roofs=towers.map(t=>t.localToWorld(new THREE.Vector3(0,t.userData.roofY,0)));
+    const bases=towers.map(t=>t.getWorldPosition(new THREE.Vector3()));
+    const initial=roofs.map(display),feet=bases.map(display);
+    for(const x of [-90,-60,0,60,90]) {
+      render(x);
+      assert.ok(district.viewer.value.equals(reference));
+      for(const [i,tower] of towers.entries()) {
+        const {roofY,door}=tower.userData;
+        assert.equal(door,plaza.foundations.value[i].w);
+        const point=tower.localToWorld(new THREE.Vector3(0,roofY,0));
+        assert.ok(point.distanceTo(roofs[i])<1e-7);
+        assert.ok(Math.abs(display(bases[i])[0]-feet[i][0])<1e-7);
+        const slide=(initial[i][0]-display(point)[0])*size.width;
+        assert.ok(Math.abs(slide)<51);
+        if(i===1) assert.ok(Math.abs(slide)/size.width<.079);
+        if(x) assert.ok(slide*Math.sign(x)>15);
+        const plate=plates[i].getObjectByName('Rain glass').getWorldPosition(new THREE.Vector3());
+        assert.equal(stage.point(...display(plate))?.item,chart.items[i]);
+      }
+    }
+  }
+});
+
+test('At a low side angle every account and its window stay visible on separate tappable plates',t=>{
+  const items=['Studio','Personal','Work'].map((owner,i)=>({
+    id:'reading-'+i,owner,provider:['Claude','Codex','Gemini'][i],series:['5h','Weekly','Daily'][i],
+    state:'measured',value:[43,78,56][i],text:[43,78,56][i]+'%',label:owner,
+  }));
+  let scene,upper;
+  const stage=createWorld({
+    init(root){scene=root;},
+    textures:{acquire:()=>null,dispose(){}},
+    measure:()=>({width:1003,height:1426,bufferWidth:2006,bufferHeight:2852,top:112,bottom:1426}),
+    label:(_,w,h)=>new THREE.Mesh(new THREE.PlaneGeometry(w,h)),
+    begin(_,passes){upper=passes[0];},reflect(){},draw(){},present(){},dispose(){},
+  });
+  t.after(()=>stage.dispose());
+  stage.resize();
+  stage.set({id:'quota-skyline',kind:'skyline',max:100,items},items[1].id,'cinematic',true,'entry');
+  const cards=scene.getObjectsByProperty('name','Skyline reading');
+  assert.equal(cards.length,3);
+  let last;
+  for(let step=0;step<=120;step++){
+    const yaw=286+step*.01;
+    const config={...defaults,mode:'duo',angle:111.13,auto:true,bendRadius:3.1*360/(68.87*Math.PI),tabletop:true};
+    stage.frame(config,{x:-90,y:314,z:145},1,10,true,16,{angle:yaw*Math.PI/180});
+    const p=cards[1].getObjectByName('Rain glass').getWorldPosition(new THREE.Vector3()).project(upper.camera);
+    if(last) assert.ok(last.distanceTo(p)*502<2);
+    last=p;
+  }
+  const seats=[111.13,134.06].flatMap(angle=>[-90,0,90].map(x=>[angle,x,314,145]));
+  seats.push([111.13,-106,184,138],[134.06,-115,150,650],[90,115,600,120],[91,-115,650,120]);
+  const turns=Array.from({length:48},(_,i)=>i*7.5);
+  for(const [angle,x,y,z] of seats) for(const yaw of [...turns,...turns.map(a=>a+1.5)]) {
+    const beta=(180-angle)*Math.PI/360;
+    const config={...defaults,mode:'duo',angle,auto:true,bendRadius:3.1/beta,tabletop:true};
+    const seat={x:0,y,z};
+    stage.frame({...config,seat},{x,y,z},1,10,true,16,{angle:yaw*Math.PI/180});
+    const spans=[];
+    cards.forEach((card,i)=>{
+      assert.ok(card.visible);
+      const glass=card.getObjectByName('Rain glass');
+      const bounds=new THREE.Box3();
+      for(let j=0;j<4;j++){
+        const point=new THREE.Vector3().fromBufferAttribute(glass.geometry.attributes.position,j);
+        bounds.expandByPoint(glass.localToWorld(point).project(upper.camera));
+      }
+      const minimum=-1+2*3.1/(upper.farMm-upper.nearMm);
+      const maximum=1-2*config.heightMm*112/1426/(upper.farMm-upper.nearMm);
+      assert.ok(bounds.min.y>minimum && bounds.max.y<maximum,[angle,x,yaw,i,bounds.min.y,bounds.max.y].join('/'));
+      for(const other of spans) assert.ok(other.max.x<bounds.min.x || other.min.x>bounds.max.x || other.max.y<bounds.min.y || other.min.y>bounds.max.y,[angle,x,yaw,i].join('/'));
+      spans.push(bounds);
+      for(const node of card.children) {
+        const p=node.getWorldPosition(new THREE.Vector3()).project(upper.camera);
+        const start=config.bendRadius*(Math.tan(beta)-beta);
+        const h=upper.nearMm+(1+p.y)*.5*(upper.farMm-upper.nearMm)-start;
+        assert.ok(h>3.1 && h<config.heightMm*(.5-112/1426),[angle,x,yaw,i,h].join('/'));
+        assert.equal(stage.point(.5+p.x*upper.halfWidthMm/config.widthMm,.5-h/config.heightMm)?.item,items[i],[angle,x,yaw,i].join('/'));
+      }
+    });
   }
 });
 

@@ -15,11 +15,12 @@ struct LandscapeStyle: Decodable, Hashable {
     let depthWrite: Bool
     let depthFunc: Int
     let primitive: String
+    var volume = false
 }
 
 extension LandscapeStyle {
     private enum CodingKeys: CodingKey {
-        case key, attributes, blend, depthTest, depthWrite, depthFunc, primitive
+        case key, attributes, blend, depthTest, depthWrite, depthFunc, primitive, volume
     }
 
     init(from decoder: any Decoder) throws {
@@ -31,6 +32,7 @@ extension LandscapeStyle {
         depthWrite = try values.decode(Bool.self, forKey: .depthWrite)
         depthFunc = try values.decodeIfPresent(Int.self, forKey: .depthFunc) ?? 3
         primitive = try values.decode(String.self, forKey: .primitive)
+        volume = try values.decodeIfPresent(Bool.self, forKey: .volume) ?? false
     }
 }
 
@@ -38,6 +40,7 @@ struct LandscapePipeline {
     let state: any MTLRenderPipelineState
     let multisample: (any MTLRenderPipelineState)?
     let depth: any MTLDepthStencilState
+    let volume: Bool
 }
 
 final class LandscapePipelines {
@@ -50,6 +53,7 @@ final class LandscapePipelines {
         let attributes: [LandscapeAttribute]
         let blend: String
         let topology: MTLPrimitiveTopologyClass
+        let volume: Bool
         var samples = 1
     }
 
@@ -97,14 +101,14 @@ final class LandscapePipelines {
             throw Failure.depthFunc(descriptor.depthFunc)
         }
         let render = RenderKey(key: descriptor.key, attributes: descriptor.attributes,
-                               blend: descriptor.blend, topology: topology)
+                               blend: descriptor.blend, topology: topology, volume: descriptor.volume)
         let depth = DepthKey(compare: descriptor.depthTest ? Self.comparisons[descriptor.depthFunc] : .always,
                              write: descriptor.depthTest && descriptor.depthWrite)
         var multisample = render
         multisample.samples = samples
         return try LandscapePipeline(state: renderState(render),
                                      multisample: samples > 1 ? renderState(multisample) : nil,
-                                     depth: depthState(depth))
+                                     depth: depthState(depth), volume: descriptor.volume)
     }
 
     private func depthState(_ key: DepthKey) throws -> any MTLDepthStencilState {
@@ -138,7 +142,7 @@ final class LandscapePipelines {
             color.sourceRGBBlendFactor = key.blend == "alpha" || key.blend == "add" ? .sourceAlpha : .one
             color.destinationRGBBlendFactor = additive ? .one : .oneMinusSourceAlpha
             color.sourceAlphaBlendFactor = .one
-            color.destinationAlphaBlendFactor = additive ? .one : .oneMinusSourceAlpha
+            color.destinationAlphaBlendFactor = additive || key.volume ? .one : .oneMinusSourceAlpha
         default: throw Failure.blend(key.blend)
         }
         let state = try compiler.makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)

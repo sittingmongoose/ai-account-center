@@ -1,5 +1,5 @@
 import { tractorPose } from './farm-ground.js';
-import { glass, metal, tire } from './farm-mesh.js';
+import { glass, metal, tire } from './farm-materials.js';
 
 const rust = 0x944321, enamel = 0xd65623, iron = 0x504439, rim = 0xe7c994;
 const rubber = 0x292a29, brass = 0xffb754;

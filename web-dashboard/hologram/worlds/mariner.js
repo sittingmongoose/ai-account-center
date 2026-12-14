@@ -1,11 +1,11 @@
 import * as THREE from 'three';
+import { hourMark } from '../guides.js';
 import { hourPosition } from './hour-glass.js';
 
 const days=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
 function inscription(exhibit,item) {
-  const hour=item.col;
-  const time=days[item.row]+' '+(hour%12||12)+(hour<12?' AM':' PM');
+  const time=days[item.row]+' '+hourMark(item);
   const unavailable=item.state==='unavailable'||!Number.isFinite(item.value)||item.value<0;
   const amount=unavailable ? (item.value==null && item.text || 'Unavailable') :
     item.text+(exhibit.unit==='tokens'?' tokens':'');
@@ -107,7 +107,14 @@ export function mariner(kit,light,first) {
   const point=new THREE.Vector3(0,1.06,30.9);
   const pose=new THREE.Matrix4();
   const up=new THREE.Vector3(0,1,0);
-  let sign,selected,progress=1,range;
+  let sign,selected,progress=1;
+  let range;
+  function pointHand() {
+    const [x,z]=hourPosition('dial',light.hour.value*24-.5);
+    range=Math.hypot(x,z-12.8)-1.18;
+    hand.rotation.y=-Math.atan2(z-12.8,x);
+    place();
+  }
   function place() {
     hand.visible=progress>.22 && !kit.phase.expanded;
     reach.value=range*THREE.MathUtils.smootherstep(progress,.22,.56);
@@ -120,9 +127,6 @@ export function mariner(kit,light,first) {
       kit.retire(sign);
       sign=undefined;
     }
-    const [x,z]=hourPosition('dial',item.col,item.row);
-    range=Math.hypot(x,z-12.8)-1.18;
-    hand.rotation.y=-Math.atan2(z-12.8,x);
     if (typeof item.text==='string' && item.text) {
       sign=kit.label(...dialLabel(kit.exhibit,item));
       sign.userData.light=true;
@@ -139,11 +143,14 @@ export function mariner(kit,light,first) {
   kit.prepareView(eye=>{
     place();
     if (sign) {
+      kit.readout?.(point,up);
+      sign.position.copy(point);
       sign.scale.setScalar(kit.phase.folded ? 1.45 : 1);
       sign.quaternion.setFromRotationMatrix(pose.lookAt(eye,point,up));
     }
   });
   kit.animate(t=>{ progress=t; place(); });
+  pointHand();
   select(first);
-  return select;
+  return {select,pointHand};
 }

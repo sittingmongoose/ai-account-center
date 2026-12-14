@@ -51,6 +51,33 @@ pub fn window_shape(w: &QuotaWindow) -> Window {
     }
 }
 
+pub(crate) fn current(
+    account: &Account,
+    window: &QuotaWindow,
+    ctx: &Ctx,
+) -> (Option<f64>, bool, Option<i64>) {
+    let source = ctx
+        .dashboard
+        .and_then(|d| d["accounts"].as_array())
+        .and_then(|rows| rows.iter().find(|a| a["id"] == account.id))
+        .or(account.analytics.as_ref());
+    let status = source
+        .and_then(|a| a["status"].as_str())
+        .unwrap_or_default();
+    let window_status = window.raw["status"].as_str().unwrap_or_default();
+    let valid = !account.no_quota
+        && matches!(window_status, "" | "ok" | "cached")
+        && !matches!(status, "unavailable" | "error" | "needs_sign_in");
+    (
+        window.used.filter(|_| valid),
+        status == "cached" || window_status == "cached",
+        window.raw["sampledAt"]
+            .as_str()
+            .or_else(|| source.and_then(|s| s["sampledAt"].as_str()))
+            .and_then(|at| js::parse_date(at).ok().flatten()),
+    )
+}
+
 fn common_short(rows: &[Option<&QuotaWindow>]) -> String {
     let wins: Vec<&str> = rows
         .iter()
@@ -73,15 +100,17 @@ fn row_json(
     account: &Account,
     provider: &str,
     common: &str,
-    now: i64,
+    ctx: &Ctx,
     axis_t0: i64,
     range: (Option<i64>, Option<i64>),
     zone: &Zone,
     style: intl::Style,
-    open: &HashSet<String>,
 ) -> R<Value> {
+    let now = ctx.now;
     let w = account.main();
-    let used = w.and_then(|w| w.used);
+    let (used, cached, _) = w
+        .map(|window| current(account, window, ctx))
+        .unwrap_or_default();
     let next = account
         .meters()
         .filter(|w| w.reset_at.is_some_and(|at| at > now))
@@ -89,7 +118,11 @@ fn row_json(
     let series = analytics_accounts::series(account.analytics.as_ref());
     let spark = analytics_spark::spark_runs(
         provider,
-        w.map(window_shape).as_ref(),
+        w.map(|window| Window {
+            used,
+            ..window_shape(window)
+        })
+        .as_ref(),
         &series,
         axis_t0,
         now,
@@ -106,7 +139,7 @@ fn row_json(
         ),
         None => (String::new(), String::new()),
     };
-    Ok(json!({
+    let mut row = json!({
         "id": account.id,
         "provider": provider,
         "label": account.email,
@@ -124,7 +157,7 @@ fn row_json(
         "sev": analytics_quota::sev_rank(analytics_quota::sev(used)),
         "next": next_text,
         "nextTip": next_tip,
-        "open": open.contains(&account.id),
+        "open": ctx.open.contains(&account.id),
         "calmLine": spark.calm_line,
         "warnLine": spark.warn_line,
         "critLine": spark.crit_line,
@@ -140,7 +173,11 @@ fn row_json(
         } else {
             spark.na
         },
-    }))
+    });
+    if cached && used.is_some() {
+        row["cached"] = Value::Bool(true);
+    }
+    Ok(row)
 }
 
 /// `quotaView`: the quota history block (its subtitle, the shared axis' ticks, one group per provider with rows,
@@ -175,7 +212,7 @@ pub fn quota_view(payload: &Value, ctx: &Ctx, zone: &Zone, style: intl::Style) -
                 )?);
             }
             rows.push(row_json(
-                account, provider, &common, now, axis.t0, range, zone, style, ctx.open,
+                account, provider, &common, ctx, axis.t0, range, zone, style,
             )?);
         }
         let n = rows.len();

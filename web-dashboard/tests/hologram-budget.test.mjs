@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { frameBudget } from '../hologram/budget.js';
+import { frameTimer } from '../hologram/timing.js';
 
 function run(budget, frames, timings) {
   for (let i = 0; i < frames; i++) {
@@ -12,6 +13,181 @@ function run(budget, frames, timings) {
 const fast = { interval: 1000 / 120 };
 const capped = { interval: 1000 / 60, maximumHz: 120, nativeHz: 119.8 };
 const late = { interval: 1000 / 30 };
+
+function coldDraw(budget, i, cost = 11) {
+  const gpu = cost * budget.scale ** 2;
+  return { interval: gpu > fast.interval ? capped.interval : fast.interval, cpu: 1, gpu: i % 5 ? undefined : gpu };
+}
+
+test('a cold half-rate lock reaches the same measured 120 Hz as a cheap start', () => {
+  for (const [cost, scale] of [[9, 0.96], [11, 0.84], [15, 0.72]]) {
+    const budget = frameBudget();
+    run(budget, 1440, i => {
+      if (i >= 144) {
+        assert.equal(budget.target, 120);
+        assert.equal(budget.scale, scale);
+      }
+      return coldDraw(budget, i, cost);
+    });
+    run(budget, 960, i => coldDraw(budget, i, 4));
+    assert.equal(budget.scale, 1);
+    assert.equal(budget.target, 120);
+  }
+});
+
+test('a cold trial measures fixed GPU costs and ignores resize stalls before testing 120 Hz', () => {
+  for (const fixed of [0, 4, 5.4]) {
+    for (const stalls of [0, 3]) {
+      const budget = frameBudget();
+      let last = 1, delay = 0, trials = 0;
+      run(budget, 1440, i => {
+        if (last !== budget.scale) {
+          last = budget.scale;
+          delay = stalls;
+          if (i < 144) trials++;
+        }
+        const loading = delay-- > 0;
+        const gpu = fixed + (11 - fixed) * last ** 2;
+        const interval = !loading && gpu <= fast.interval ? fast.interval : capped.interval;
+        return { interval, gpu: i % 5 ? undefined : loading ? 15 : gpu, cpu: loading ? 9 : 1 };
+      });
+      assert.equal(budget.target, 120, 'fixed GPU cost ' + fixed + ', resize stalls ' + stalls);
+      assert.equal(budget.scale, fixed ? fixed === 4 ? .76 : .72 : .84);
+      assert.ok(trials <= 2);
+    }
+  }
+});
+
+test('GPU queries crossing resize draws retain their original scale and settling window', () => {
+  for (const lag of [1, 2, 3, 4, 5, 6]) {
+    for (const cap of [false, true]) {
+      const budget = frameBudget();
+      let draw, issued, cost, gpu, settling = 0, previous = 1;
+      const timer = frameTimer({
+        QUERY_RESULT_AVAILABLE: 1, QUERY_RESULT: 2,
+        getExtension: () => ({}),
+        createQuery: () => ({}),
+        getQueryParameter: (_, field) => field === 1 ? draw - issued >= lag : cost * 1e6,
+        getParameter: () => false,
+        beginQuery() { issued = draw; cost = gpu; },
+        endQuery() {},
+        deleteQuery() {},
+      });
+      run(budget, 2400, i => {
+        draw = i;
+        if (previous !== budget.scale) {
+          previous = budget.scale;
+          settling = 3;
+        }
+        const resizing = settling-- > 0;
+        gpu = resizing ? 15 : 4 + 7 * previous ** 2;
+        const elapsed = timer.begin(previous);
+        timer.end();
+        return {
+          interval: cap || gpu > fast.interval ? capped.interval : fast.interval,
+          gpu: elapsed, cpu: resizing ? 9 : 1,
+        };
+      });
+      assert.equal(budget.target, cap ? 60 : 120, 'delay ' + lag);
+      assert.equal(budget.scale, cap ? 1 : .76, 'delay ' + lag);
+      timer.dispose();
+    }
+  }
+});
+
+test('a second trial is bounded and requires evidence that the GPU cost fell but still missed 120', () => {
+  for (const mode of ['cap', 'fixed', 'missing']) {
+    const budget = frameBudget();
+    let reduced = 0;
+    run(budget, 2400, i => {
+      const probing = budget.scale < 1;
+      if (probing) reduced++;
+      const gpu = mode === 'missing' && probing ? undefined : mode === 'fixed' ? 11 : 4 + 7 * budget.scale ** 2;
+      return { interval: capped.interval, gpu: i % 5 ? undefined : gpu };
+    });
+    assert.equal(reduced, mode === 'cap' ? 48 : 24);
+    assert.equal(budget.scale, 1);
+    assert.equal(budget.target, 60);
+  }
+});
+
+test('a real browser cap restores full detail after one short cold trial', () => {
+  for (const hints of [{}, capped]) {
+    const budget = frameBudget();
+    let reduced = 0;
+    run(budget, 3600, i => {
+      assert.equal(budget.target, 60);
+      if (budget.scale < 1) reduced++;
+      if (i >= 144) assert.equal(budget.scale, 1);
+      return { ...coldDraw(budget, i), ...hints, interval: capped.interval };
+    });
+    assert.ok(reduced > 0 && reduced <= 24);
+    assert.equal(budget.scale, 1);
+  }
+});
+
+test('a short burst of fast submissions cannot validate a cold trial', () => {
+  const budget = frameBudget();
+  run(budget, 480, i => {
+    assert.equal(budget.target, 60);
+    if (i >= 144) assert.equal(budget.scale, 1);
+    const sample = coldDraw(budget, i);
+    return i % 3 ? { ...sample, interval: capped.interval } : sample;
+  });
+});
+
+test('a proven fast start relearns a later cap when scaling cannot reduce GPU cost', () => {
+  const budget = frameBudget();
+  run(budget, 144, i => coldDraw(budget, i));
+  assert.equal(budget.target, 120);
+  run(budget, 1440, i => {
+    if (i >= 240) {
+      assert.equal(budget.target, 60);
+      assert.equal(budget.scale, 1);
+    }
+    return { interval: capped.interval, gpu: i % 5 ? undefined : 11 };
+  });
+});
+
+test('cold probing requires sustained GPU evidence, CPU room and an unrestricted clock', () => {
+  for (const veto of [
+    { nativeHz: 60 }, { nativeHz: 80 }, { maximumHz: 60 }, { maximumHz: 90 },
+    { cpu: 8 }, { gpu: undefined }, { gpu: 4 }, { gpu: 18 }, { moving: false },
+  ]) {
+    const budget = frameBudget();
+    run(budget, 480, i => {
+      assert.equal(budget.scale, 1);
+      assert.equal(budget.target, 60);
+      return { ...coldDraw(budget, i), ...veto };
+    });
+  }
+  const budget = frameBudget();
+  run(budget, 480, i => {
+    assert.equal(budget.scale, 1);
+    return { interval: capped.interval, gpu: i % 48 < 24 ? 11 : 3 };
+  });
+  run(budget, 480, i => {
+    assert.equal(budget.scale, 1);
+    return { interval: capped.interval, gpu: i % 24 ? undefined : 11 };
+  });
+});
+
+test('idle, reset and clock changes cancel a cold trial without retaining a lower scale', () => {
+  for (const stop of [undefined, { moving: false }, { nativeHz: 60 }, { maximumHz: 60 }]) {
+    const budget = frameBudget();
+    for (let i = 0; i < 120 && budget.scale === 1; i++) run(budget, 1, coldDraw(budget, i));
+    assert.ok(budget.scale < 1);
+    if (stop) run(budget, 1, { interval: capped.interval, ...stop });
+    else budget.reset();
+    run(budget, 23, fast);
+    assert.equal(budget.scale, 1);
+    assert.equal(budget.target, 60);
+    budget.reset();
+    run(budget, 144, i => coldDraw(budget, i));
+    assert.equal(budget.target, 120);
+    assert.equal(budget.scale, 0.84);
+  }
+});
 
 test('the panel and native clock alone cannot establish fast web submissions', () => {
   const budget = frameBudget();

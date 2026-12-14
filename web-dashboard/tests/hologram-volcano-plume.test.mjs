@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, Group, Raycaster, Vector3 } from 'three';
+import { Box3, Group, Raycaster, RedFormat, RGFormat, Vector3 } from 'three';
 import { volcanoPlume } from '../hologram/worlds/volcano-plume.js';
+import { turbulenceField } from '../hologram/worlds/squall-field.js';
 
 function scene() {
   const root = new Group();
@@ -26,6 +27,67 @@ function occupied(mesh) {
   }
   return points;
 }
+
+test('accelerated ash and steam keep the full trilinear footprint of every occupied voxel',t=>{
+  const {root,release}=scene();
+  t.after(release);
+  for(const {material,name} of root.children.slice(0,2)){
+    const {low,shape}=material.uniforms;
+    const {data,width,height}=shape.value.image;
+    const parts=material.fragmentShader.match(/#ifdef STEAM\s+(vec3 a = [\s\S]*?)#else\s+(vec3 a = [\s\S]*?)#endif/);
+    const source=parts[material.defines.STEAM?1:2];
+    const vectors=Array.from(source.matchAll(/vec([34])\(([-.\d,]+)\)/g),([,n,values])=>{
+      const v=values.split(',').map(Number);
+      return v.length===1?Array(+n).fill(v[0]):v;
+    });
+    const [base,top]=vectors;
+    assert.equal(vectors.length,12);
+    const floor=base[1]/2;
+    assert.ok(floor*floor*(3-2*floor)<.005);
+    const planes=[[1,0,0],[0,1,0],[0,0,1]];
+    const lo=[...base],hi=[...top];
+    for(let i=2;i<vectors.length;i+=5){
+      const [x,y,z,minimum,maximum]=vectors.slice(i,i+5);
+      planes.push(...x.map((v,j)=>[v,y[j],z[j]]));
+      lo.push(...minimum);
+      hi.push(...maximum);
+    }
+    let filled=0;
+    for(let i=0;i<data.length;i++){
+      if(!data[i]) continue;
+      filled++;
+      const cx=low.value.x+i%width+.5;
+      const cy=low.value.y+Math.floor(i/width)%height+.5;
+      const cz=low.value.z+Math.floor(i/(width*height))+.5;
+      for(let j=0;j<planes.length;j++){
+        const [a,b,c]=planes[j];
+        const center=a*cx+c*cz;
+        const radius=Math.abs(a)+Math.abs(c);
+        const bottom=b*Math.max(base[1],cy-1),cap=b*(cy+1);
+        if(center-radius+Math.min(bottom,cap)<lo[j]-1e-7||center+radius+Math.max(bottom,cap)>hi[j]+1e-7)
+          assert.fail(name+' clips voxel '+i+' against plane '+j);
+      }
+    }
+    assert.ok(filled>1000);
+  }
+});
+
+test('The plume stores every red turbulence sample at full resolution without the unused noise channel',t=>{
+  const {root,release}=scene();
+  t.after(release);
+  const source=turbulenceField();
+  t.after(()=>source.dispose());
+  const field=root.children[0].material.uniforms.field.value;
+  assert.equal(source.format,RGFormat);
+  assert.equal(field.format,RedFormat);
+  for(const mesh of root.children) assert.equal(mesh.material.uniforms.field.value,field);
+  for(const k of ['wrapS','wrapT','wrapR','magFilter','minFilter']) assert.equal(field[k],source[k]);
+  for(const k of ['width','height','depth']) assert.equal(field.image[k],source.image[k]);
+  const {data,width,height,depth}=field.image;
+  assert.equal(data.length,width*height*depth);
+  assert.equal(source.image.data.length,data.length*2);
+  assert.ok(data.every((v,i)=>v===source.image.data[i*2]));
+});
 
 test('Ash rises behind the vent, with a high cap and a deep bank behind the lightning',()=>{
   const {root} = scene();

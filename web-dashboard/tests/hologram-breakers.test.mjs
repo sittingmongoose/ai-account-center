@@ -60,6 +60,39 @@ test('Surf uses at most four transparent draws and 16,000 triangles including th
   assert.equal(disposed,1);
 });
 
+test('The pre-impact spray launches from the animated lip of each swell before the reef fan takes over',()=>{
+  const {at,wave,drops,uniforms}=surf();
+  const {fold,position}=wave.geometry.attributes;
+  const {launch}=drops.geometry.attributes;
+  const shader=drops.material.vertexShader;
+  const [_,point,count,...lip]=shader.match(/waveAt\(s,([0-9]+)\.\/([0-9]+)\.,launch\.y,vec4\(([^,]+),([^,]+),([^,]+),([^)]+)\)/).map(Number);
+  assert.equal(drops.material.uniforms.swells,uniforms.swells);
+  for(const group of [0,1]) {
+    const points=[];
+    for(let i=0;i<position.count;i++) {
+      if(position.getY(i)!==group || Math.abs(position.getX(i)-point/count)>1e-6) continue;
+      for(let j=0;j<4;j++) assert.ok(Math.abs(fold.getComponent(i,j)-lip[j])<1e-6);
+      points.push(position.getZ(i));
+    }
+    assert.ok(Math.min(...points)<=-.69 && Math.max(...points)>=.69);
+    const crest=group?1.65:4.6;
+    for(const clock of [crest,crest+5.6,crest+5.6*259]) {
+      at(clock-.47);
+      const swell=uniforms.swells.value.getComponent(group);
+      assert.ok(Math.abs(swell+.47)<1e-9);
+      let alive=0;
+      for(let i=0;i<2400;i++) {
+        if(launch.getY(i)!==group) continue;
+        const t=swell+.19+.91*launch.getW(i);
+        if(t>.052 && t<.36) alive++;
+      }
+      assert.ok(alive>100);
+      at(clock+.01);
+      assert.ok(Math.abs(uniforms.impacts.value.getComponent(group)-.01)<1e-9);
+    }
+  }
+});
+
 test('The reduced draw keeps a broad high fan, lower seaward breaks and a falling curtain',()=>{
   const {drops,uniforms,at,detail} = surf();
   const {position,launch,velocity} = drops.geometry.attributes;

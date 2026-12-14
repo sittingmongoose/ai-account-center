@@ -228,3 +228,38 @@ test('wide fold fit covers all four corners at the far and low viewing limit', (
 		}
 	}
 });
+
+test('a tap on bent glass follows the physical panel normal through the fold, including seated viewpoints',()=>{
+	const projection=createProjection();
+	const radius=7.1;
+	for(const [eyeY,eyeZ] of [[177,123],[224,199],[234,199],[244,199],[314,223],[414,246]]) {
+		for(const angle of [90,108,121.71,150]) for(const stripMm of [0,1.5,6]) {
+			const half=(180-angle)*Math.PI/360;
+			const tangent=radius*Math.tan(half);
+			const config={...duo,eyeY,eyeZ,angle,stripMm,auto:true,bendRadius:radius,hinge:.477};
+			for(const eyeX of [-95,0,14.4,95]) {
+				const eye={x:eyeX,y:eyeY,z:eyeZ};
+				const passes=projection.update({...viewport,config,eye});
+				assert.equal(passes.length,2);
+				for(const [index,pass] of passes.entries()) {
+					const length=config.heightMm*(index?1-config.hinge:config.hinge);
+					const gap=stripMm/2;
+					for(const x of [-config.widthMm/2+.001,-34,0,34,config.widthMm/2-.001]) for(const d of [gap+.001,gap+.5,gap+1,gap+3.4,gap+6.1,length-.5]) {
+						const arc=Math.max(0,half-d/radius);
+						const outward=tangent-radius*Math.sin(arc)+Math.max(0,d-radius*half);
+						const height=radius*(1-Math.cos(arc));
+						const point=new Vector3(x,height,outward);
+						if(!index) point.set(x,outward,height).applyAxisAngle(new Vector3(1,0,0),(90-angle)*Math.PI/180);
+						const fraction=(d-gap)/(length-gap);
+						const px=(.5+x/config.widthMm)*viewport.width;
+						const row=viewport.bufferHeight-pass.y-pass.height*(index?1-fraction:fraction);
+						const hit=projection.cursor(px,row*viewport.height/viewport.bufferHeight,point);
+						assert.ok(hit.distanceTo(point)<1e-7);
+						const pixel=point.clone().project(pass.camera);
+						assert.ok(Math.abs(pixel.x)<=1 && Math.abs(pixel.y)<=1);
+					}
+				}
+			}
+		}
+	}
+});

@@ -291,3 +291,30 @@ test('Native boulevard preserves both traffic models, live spray, street lights 
     assert.deepEqual(loaded.root.children.map(mesh => mesh.layers.mask),result.root.children.map(mesh => mesh.layers.mask));
   }
 });
+
+test('Projector glare starts on the white lens of every near and distant car and stays clear of the body', () => {
+  const {root,cars} = scene();
+  const {part,position,pigment}=root.getObjectByName('Boulevard mist').geometry.attributes;
+  for(const name of ['Grand touring cars','Distant traffic']){
+    const fleet=root.getObjectByName(name);
+    const body=new THREE.Mesh(fleet.geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+    let checked=0;
+    for(let i=0;i<part.count;i+=4){
+      if(part.getY(i)!==5 || !part.getX(i) || pigment.getZ(i)<1) continue;
+      const index=part.getX(i)-1;
+      const {dx,dz}=cars[index];
+      fleet.getMatrixAt(index,body.matrix);
+      body.matrixWorld.copy(body.matrix);
+      const source=new THREE.Vector3().fromBufferAttribute(position,i);
+      const ray=new THREE.Raycaster(source,new THREE.Vector3(-dx,0,-dz));
+      const [hit]=ray.intersectObject(body);
+      assert.ok(hit && hit.distance<(name==='Grand touring cars'?.012:.05));
+      const {finish,paint}=fleet.geometry.attributes;
+      assert.equal(finish.getX(hit.face.a),5);
+      assert.ok(paint.getZ(hit.face.a)>.95);
+      checked++;
+    }
+    assert.equal(checked,cars.length*2);
+    body.material.dispose();
+  }
+});

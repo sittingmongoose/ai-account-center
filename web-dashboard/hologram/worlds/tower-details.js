@@ -33,9 +33,13 @@ export function garden(mesh,site,floor,y) {
   }
 }
 
+export function doorOffset(variant,width) {
+  return variant===2 ? -.052*width : 0;
+}
+
 export function entrance(mesh,site) {
   const {baseY,storey,width,depth,variant} = site;
-  const x = [0,0,-.052,0][variant]*width;
+  const x = doorOffset(variant,width);
   const span = [.43,.51,.52,.39][variant]*width;
   const front = depth*[.327,.351,.337,.286][variant];
   const h = storey*1.18;
@@ -67,12 +71,12 @@ export function crown(mesh,site,height) {
   const d = depth*[.175,.243,.272,.22][variant];
   mesh.volume(roof,ring(roofY+h*.088,floors,1.024),part.coping,part.basalt);
   const deck = roofY+h*.088;
-  mesh.box(x,deck,z,w,h*.41,d,part.louver,part.coping);
+  mesh.box(x,deck,z,w,h*.41,d,part.louver,part.skylight);
   if (variant === 0) {
-    for (const sign of [-1,1]) {
-      const peak = point(x+w*.51,deck+h*.78,z+sign*d*.34);
-      mesh.beam(point(x-w*.66,deck,z+sign*d*.71),peak,.11,.11,part.pier);
-      mesh.beam(point(x+w*.57,deck,z+sign*d*.71),peak,.13,.14,part.pier);
+    const crest = roof.map(p=>point(p.x,deck+h*(.45+.34*(p.x-x)/w),p.z));
+    for (const [i,p] of crest.entries()) {
+      mesh.beam(roof[i],p,.104,.104,part.bronze);
+      mesh.beam(p,crest[(i+1)%crest.length],.14,.09,part.pier);
     }
   } else if (variant === 1) {
     for (const sign of [-1,1]) {
@@ -83,10 +87,13 @@ export function crown(mesh,site,height) {
     mesh.box(x,deck+h*.41,z,w*.49,h*.24,d*.51,part.louver,part.coping);
   } else if (variant === 2) {
     for (const sign of [-1,1]) {
-      mesh.box(x+w*.49*sign,deck,z,.1,h*.687,d*1.3,part.pier);
+      mesh.box(x+w*.49*sign,deck,z,.1,h*.59,d*1.3,part.pier);
     }
     for (let i=-4; i<=4; i++) {
-      mesh.box(x,deck+h*.687,z+i*d*.147,w*1.23,.087,d*.068,part.coping);
+      for (const sign of [-1,1]) {
+        const p = point(x,deck+h*.8,z+i*d*.147);
+        mesh.beam(p,point(x+w*.635*sign,deck+h*.52,p.z),d*.072,.087,part.bronze);
+      }
     }
   } else {
     const bottom = ring(deck,floors,.89);

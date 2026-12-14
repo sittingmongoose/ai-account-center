@@ -1,4 +1,4 @@
-import { PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
+import { MathUtils, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
 import { defaultEye, defaults } from './eye.js';
 
 export { defaultEye, defaults };
@@ -41,7 +41,7 @@ const profiles = {
 	columns: [30, 31, 32, 38],
 	ring: [39.4, 9.5, 43, 52],
 	deck: [36, 33, 30, 39],
-	beams: [36, 4, 43, 47],
+	beams: [36, 4, 43, 50.7],
 	stack: [38, 35, 32, 41],
 	ribbon: [38, 40, 30, 38],
 	map: [36, 4, 45, 52],
@@ -51,7 +51,10 @@ const profiles = {
 };
 
 export function coastInset(config, model, angle = 0, spread = 0, detail = 0) {
-	if (config.mode !== 'duo' || model?.kind !== 'heat') return 0;
+	if (config.mode !== 'duo') return 0;
+	if (config.tabletop && model?.kind === 'ribbon') return 7.2 * (1 - Math.max(spread, detail));
+	if (config.tabletop && model?.kind === 'skyline') return 16.52 * (1 - Math.max(spread, detail));
+	if (model?.kind !== 'heat') return 0;
 	const inset = model.heatView === 'dial' ? 13 : 7;
 	const turn = Math.min(1, 2.25 * Math.abs(Math.sin(angle * .5)));
 	return inset * (1 - Math.max(turn, spread, detail));
@@ -75,7 +78,31 @@ export function landscapeScale(config, model, viewport, spread = 0, detail = 0, 
 	const upper = top * (180 * sin + 490 * cos) / (42 * 490 - 6 * 180 + top * (42 * sin + 6 * cos));
 	const overview = Math.min(1.36, across, floor, upper);
 	const base = Math.min(fit, floor);
-	return base + Math.max(0, overview - base) * (1 - Math.max(spread, detail));
+	const scale = base + Math.max(0, overview - base) * (1 - Math.max(spread, detail));
+	if (config.tabletop && model.kind==='deck') {
+		const near = Math.max(150, (config.seat?.y ?? config.eyeY ?? defaults.eyeY)-24);
+		const range = Math.max(120, (config.seat?.z ?? config.eyeZ ?? defaults.eyeZ)-24);
+		const view = (angle-90)*Math.PI/180;
+		const depth = Math.min(42/near,(42*Math.sin(view)+42*Math.cos(view))/(near*Math.sin(view)+range*Math.cos(view)));
+		return Math.min(scale, half / (35.6+(115+half)*depth));
+	}
+	if (!config.tabletop || model.kind !== 'columns' && model.kind !== 'ribbon') return scale;
+	const y = Math.max(150, (config.seat?.y ?? config.eyeY ?? defaults.eyeY) - 60);
+	if (model.kind === 'ribbon') {
+		const header = viewport?.top / viewport?.height || 0;
+		const ceiling = Math.max(1, heightMm * (hinge - header) - 1.5);
+		const base = Math.max(1, heightMm * (bottom - hinge) - 1);
+		const tilt = (angle - 90)*Math.PI/180;
+		const s = Math.sin(tilt), c = Math.cos(tilt);
+		const topFit = (height, range) => ceiling * (height*s + range*c)
+			/ (35.4*(range+ceiling*s) + (18+inset)*(height-ceiling*c));
+		return Math.min(scale, half / (42.75 + (115 + half) * 34.6 / y), topFit(150,120),
+			topFit(150,680), topFit(680,120), topFit(680,680), base / 50);
+	}
+	const z = config.seat?.z ?? config.eyeZ ?? defaults.eyeZ;
+	const rise = 11.48 * MathUtils.clamp((y - 100) / 120, 0, 1);
+	const heightLimit = 36.9 + rise + 9 * (1 - MathUtils.smoothstep(y / z, .15, .66));
+	return Math.min(scale, half / (30.4 + (115 + half) * heightLimit / y));
 }
 
 function preview(camera, eye, aspect, corner) {
@@ -197,6 +224,66 @@ function visible(hit) {
 	return (Array.isArray(material) ? material[hit.face?.materialIndex] : material)?.visible !== false;
 }
 
+function span(arc) {
+	if (!arc) return 1;
+	const sag = arc[0] * (1 - Math.cos(arc[1] / arc[0]));
+	return 1 + (1 + Math.abs(arc[4])) * sag / (arc[6] - sag);
+}
+
+function bentEdge(arc, position, pointer) {
+	const [radius, bend, length, start, focus, lateral, distance, sign] = arc;
+	const a = Math.max(0, bend - position) / radius;
+	const height = radius * (1 - Math.cos(a));
+	const flat = position + radius * (a - Math.sin(a));
+	const change = height / (distance - height);
+	const hinge = flat + change * (flat - lateral);
+	if (pointer) {
+		pointer.x = (pointer.x + (pointer.x - focus) * change) / span(arc);
+		pointer.y = sign * (2 * (hinge - start) / (length - start) - 1);
+	}
+	return hinge;
+}
+
+function bendPanel(values, radius, bend, length, eye, vertical, distance, sign) {
+	values[0] = radius;
+	values[1] = bend;
+	values[2] = length;
+	values[4] = eye;
+	values[5] = vertical;
+	values[6] = distance;
+	values[7] = sign;
+	values[3] = bentEdge(values, 0);
+	return values;
+}
+
+export function projectedPan(passes,source,screen) {
+	const upper=passes[0];
+	let pane=upper;
+	screen.copy(source).project(upper.camera);
+	if (screen.y < -1 && passes[1]) {
+		pane=passes[1];
+		screen.copy(source).project(pane.camera);
+	}
+	const arc=pane.arc;
+	let pan=screen.x;
+	if (arc) {
+		pan*=span(arc);
+		const [radius,bend,length,start,focus,,distance,sign]=arc;
+		const target=start+.5*(1+sign*screen.y)*(length-start);
+		if (target<bend) {
+			let low=0,high=bend;
+			for(let i=0;i<8;i++){
+				const middle=(low+high)*.5;
+				if (bentEdge(arc,middle)<target) low=middle;
+				else high=middle;
+			}
+			const height=radius*(1-Math.cos((bend-(low+high)*.5)/radius));
+			pan+=(focus-pan)*height/distance;
+		}
+	}
+	return Number.isFinite(pan) ? MathUtils.clamp(pan,-1,1) : 0;
+}
+
 export function createProjection() {
 	const upper = new PerspectiveCamera(45, 1, near, far);
 	const lower = new PerspectiveCamera(45, 1, near, far);
@@ -204,8 +291,9 @@ export function createProjection() {
 	const raycaster = new Raycaster();
 	const pointer = new Vector2();
 	const scratch = new Vector3();
+	const plate = new Float64Array(8), base = new Float64Array(8);
 	let passes = [];
-	let cssWidth, cssHeight, rows;
+	let cssWidth, cssHeight, rows, frameDistance;
 
 	function update({ width, height, bufferWidth, bufferHeight, config = {}, eye, framing } = {}) {
 		passes = [];
@@ -242,36 +330,60 @@ export function createProjection() {
 		const topRows = Math.round(rows * (hinge - halfGap / heightMm));
 		const floorRows = rows - Math.round(rows * (hinge + halfGap / heightMm));
 		if (topRows < 1 || floorRows < 1) return passes;
-		if (!panel(upper, eye, (90 - angle) * Math.PI / 180, widthMm, halfGap, upperMm)
-			|| !panel(lower, eye, -Math.PI / 2, widthMm, -lowerMm, -halfGap)) return passes;
+		const rotation = (90 - angle) * Math.PI / 180;
+		const radius = config.auto && angle >= 90 && angle <= 150 && config.bendRadius > 0 && config.bendRadius <= 12
+			? config.bendRadius : 0;
+		const beta = (180 - angle) * Math.PI / 360;
+		const extension = radius ? radius * (Math.tan(beta) - beta) : 0;
+		const start = halfGap + extension;
+		const top = upperMm + extension;
+		const floor = lowerMm + extension;
+		const bend = radius * beta - halfGap;
+		let wallArc, floorArc;
+		if (bend > 0 && Math.min(upperMm, lowerMm) > radius * beta) {
+			const horizontal = 2 * eye.x / widthMm;
+			const c = Math.cos(rotation), s = Math.sin(rotation);
+			wallArc = bendPanel(plate, radius, bend, upperMm - halfGap, horizontal,
+				eye.y * c + eye.z * s - start, eye.z * c - eye.y * s, 1);
+			floorArc = bendPanel(base, radius, bend, lowerMm - halfGap, horizontal, eye.z - start, eye.y, -1);
+		}
+		const topStart = start + (wallArc?.[3] ?? 0);
+		const floorStart = start + (floorArc?.[3] ?? 0);
+		const upperWidth = widthMm * span(wallArc), lowerWidth = widthMm * span(floorArc);
+		if (!panel(upper, eye, rotation, upperWidth, topStart, top)
+			|| !panel(lower, eye, -Math.PI / 2, lowerWidth, -floor, -floorStart)) return passes;
 		passes.push(
-			{ camera: upper, x: 0, y: rows - topRows, width: bufferWidth, height: topRows },
-			{ camera: lower, x: 0, y: 0, width: bufferWidth, height: floorRows },
+			{ camera: upper, arc: wallArc, halfWidthMm: upperWidth / 2, nearMm: topStart, farMm: top, x: 0, y: rows - topRows, width: bufferWidth, height: topRows },
+			{ camera: lower, arc: floorArc, halfWidthMm: lowerWidth / 2, nearMm: floorStart, farMm: floor, x: 0, y: 0, width: bufferWidth, height: floorRows },
 		);
 		return passes;
 	}
 
-	function aim(x, y) {
+	function aim(x, y, frame) {
+		const height = frame?.rows ?? rows;
 		if (!Number.isFinite(x) || !Number.isFinite(y)
 			|| x < 0 || x >= cssWidth || y < 0 || y >= cssHeight) return null;
-		const row = y / cssHeight * rows;
-		const pass = passes.find(p => row >= rows - p.y - p.height && row < rows - p.y);
+		const row = y / cssHeight * height;
+		const pass = (frame?.passes ?? passes).find(p => row >= height - p.y - p.height && row < height - p.y);
 		if (!pass) return null;
 		const { camera } = pass;
-		pointer.set(2 * x / cssWidth - 1, 2 * (rows - row - pass.y) / pass.height - 1);
+		pointer.set(2 * x / cssWidth - 1, 2 * (height - row - pass.y) / pass.height - 1);
+		if (pass.arc) bentEdge(pass.arc, (1 + pointer.y * pass.arc[7]) * pass.arc[2] * .5, pointer);
 		raycaster.setFromCamera(pointer, camera);
 		const depth = raycaster.ray.direction.dot(camera.getWorldDirection(scratch));
+		frameDistance = (pass.frameDepth?.(pass, pointer.x, pointer.y) ?? Infinity) / depth;
 		raycaster.near = near / depth;
 		raycaster.far = far / depth;
 		return raycaster.ray;
 	}
 
-	function pick(x, y, objects) {
-		if (!objects?.length || !aim(x, y)) return null;
-		for (const object of objects) object.updateWorldMatrix(true, true);
+	function pick(x, y, objects, frame) {
+		if (!objects?.length || !aim(x, y, frame)) return null;
+		if (!frame) for (const object of objects) object.updateWorldMatrix(true, true);
 		const hits = raycaster.intersectObjects(objects, true);
-		return hits.find(hit => hit.object.userData.overlay && visible(hit))
-			?? hits.find(visible) ?? null;
+		return hits.find(hit => hit.object.userData.readingId !== undefined && visible(hit))
+			?? hits.find(hit => hit.object.userData.overlay && visible(hit))
+			?? hits.find(hit => (hit.distance <= frameDistance || hit.object.material?.depthTest === false) && visible(hit)) ?? null;
 	}
 
 	function cursor(x, y, anchor) {

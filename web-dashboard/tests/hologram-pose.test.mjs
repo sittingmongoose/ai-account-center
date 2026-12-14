@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cameraDistance, createMotion } from '../hologram/pose.js';
-import { calibratedBounds, sameScreen } from '../hologram/calibration.js';
+import { calibrate, calibratedBounds, sameScreen } from '../hologram/calibration.js';
 import { defaults, defaultEye } from '../hologram/projection.js';
 
 function bridge(t) {
@@ -35,6 +35,32 @@ function bridge(t) {
   const sample = (delta = 60) => motion.sample(clock, delta, config);
   return { emit, sample, motion, messages, config, statuses, gestures, advance(ms) { clock += ms; } };
 }
+
+test('hand controls and their errors preserve a stationary tracked eye and fence obsolete hand replies', t => {
+  const r = bridge(t);
+  r.emit({});
+  for (let i=0;i<5;i++) r.sample();
+  const { eye }=r.sample();
+  for(const enabled of [true,false,true]){
+    const before=r.messages.at(-1);
+    r.config.gestures=enabled;
+    r.motion.hands();
+    const next=r.messages.at(-1);
+    assert.equal(next.handsOnly,true);
+    assert.equal(next.revision,before.revision+1);
+    assert.equal(next.gestures,enabled);
+    r.emit({revision:before.revision,gesture:'replay'});
+    assert.equal(r.gestures.length,0);
+    const aligned=r.sample();
+    assert.equal(aligned.valid,true);
+    assert.ok(Math.abs(aligned.eye.x-eye.x)<.05);
+  }
+  r.emit({gesture:'replay'});
+  assert.equal(r.gestures.length,1);
+  r.motion.recenter();
+  assert.ok(!r.messages.at(-1).handsOnly);
+  assert.equal(r.sample().valid,false);
+});
 
 test('hand control requires an opted-in recent face and current session, and transports a cancelled grip', t => {
   const r = bridge(t);
@@ -102,26 +128,178 @@ test('native eyes are already in lower-panel coordinates and age includes the br
   assert.equal(r.sample().valid, false);
 });
 
+test('a lost face guides the folded lens back to the seat without opening advice on brief misses', t => {
+  const r = bridge(t);
+  const absent = () => r.emit({valid: false});
+  r.config.angle=111.13;
+  absent();
+  r.advance(450);
+  absent();
+  assert.match(r.statuses.at(-1),/back toward 130/);
+  const count = r.statuses.length;
+  absent();
+  assert.equal(r.statuses.length,count);
+  r.config.angle=131;
+  absent();
+  assert.match(r.statuses.at(-1),/upper camera/);
+  r.emit({});
+  assert.match(r.statuses.at(-1),/tracking/);
+  const stable=r.statuses.length;
+  absent();
+  r.advance(200);
+  r.emit({});
+  assert.deepEqual(r.statuses.slice(stable),['Looking for a face','ARKit · tracking']);
+  r.config.angle=146;
+  absent();
+  r.advance(460);
+  absent();
+  assert.match(r.statuses.at(-1),/up toward 130/);
+  r.config.camera='floor';
+  absent();
+  assert.equal(r.statuses.at(-1),'Looking for a face');
+  r.motion.recenter();
+  r.emit({});
+  assert.match(r.statuses.at(-1),/tracking/);
+});
+
 test('late poses cannot undo native recentering or restart a stopped session', t => {
   const r = bridge(t);
   const original = r.messages[0];
   r.emit({});
-  assert.ok(r.sample().eye.x > 0);
+  const held = r.sample().eye;
+  assert.ok(held.x > 0);
   r.motion.recenter();
   assert.match(r.statuses.at(-1), /centering/);
   assert.equal(r.messages.at(-1).revision, original.revision + 1);
-  r.emit({ ...original, x: 70 });
-  assert.deepEqual(r.sample().eye, defaultEye(r.config));
+  r.emit({ ...original, x: 70, y: -60, z: 110 });
+  assert.deepEqual(r.sample().eye, {...held,x:0});
   r.emit({ x: -25 });
-  assert.ok(r.sample().eye.x < 0);
+  const stopped = r.sample().eye;
+  assert.ok(stopped.x < 0);
   r.motion.stop();
   r.emit({});
-  assert.deepEqual(r.sample().eye, defaultEye(r.config));
+  assert.deepEqual(r.sample().eye, stopped);
   r.motion.start(r.config);
   r.emit(original);
   assert.equal(r.sample().valid, false);
   r.emit({ status: 'suspended' });
   assert.equal(r.motion.running, false);
+});
+
+test('turning the camera off parks the measured eye through manual drag and the next registration', t=>{
+  const r=bridge(t);
+  const original=r.messages.at(-1);
+  for(let i=0;i<32;i++){
+    r.emit({x:38,y:54,z:-127});
+    r.sample();
+    r.advance(30);
+  }
+  const parked=r.sample().eye;
+  assert.ok(Math.abs(parked.x-38)<1e-5);
+  r.motion.stop();
+  r.advance(5000);
+  assert.deepEqual(r.sample().eye,parked);
+  r.config.eyeX=42;
+  assert.deepEqual(r.sample().eye,{x:42,y:314,z:223});
+  r.motion.start(r.config);
+  r.emit({...original,x:-24,y:15,z:25});
+  assert.deepEqual(r.sample().eye,{x:42,y:314,z:223});
+  r.emit({x:-20,y:38,z:-112});
+  const fresh=r.sample(8);
+  assert.equal(fresh.valid,true);
+  assert.ok(fresh.eye.x>39 && fresh.eye.x<42 && fresh.eye.y>312 && fresh.eye.z<225);
+  let last=fresh.eye;
+  const target={x:22,y:298,z:238};
+  for(let i=1;i<=60;i++){
+    r.advance(8);
+    if(i%4===0) r.emit({x:-20,y:38,z:-112});
+    const current=r.sample(8).eye;
+    for(const key of ['x','y','z']){
+      assert.ok(Math.abs(current[key]-last[key])<1.1);
+      assert.ok(Math.abs(current[key]-target[key])<=Math.abs(last[key]-target[key])+1e-9);
+    }
+    last=current;
+  }
+  for(const key of ['x','y','z']) assert.ok(Math.abs(last[key]-target[key])<.01);
+  r.motion.stop(false);
+  assert.deepEqual(r.sample().eye,defaultEye(r.config));
+});
+
+test('re-centering the manual preview after Stop retains the seat and the next live blend', t=>{
+  const r=bridge(t);
+  for(let i=0;i<32;i++){
+    r.emit({x:38,y:54,z:-127});
+    r.sample();
+    r.advance(30);
+  }
+  r.motion.stop();
+  r.config.eyeX=18;
+  r.sample();
+  r.config.eyeX=0;
+  r.motion.recenter(true);
+  const seat={x:0,y:314,z:223};
+  assert.deepEqual(r.sample().eye,seat);
+  r.motion.start(r.config);
+  assert.deepEqual(r.sample().eye,seat);
+  r.emit({x:-20,y:38,z:-112});
+  let previous=seat;
+  for(let i=1;i<=48;i++){
+    r.advance(8);
+    const current=r.sample(8).eye;
+    assert.ok(Math.abs(current.x-previous.x)<1.1);
+    previous=current;
+  }
+  assert.ok(Math.abs(previous.x+20)<.1);
+  r.motion.stop(false);
+});
+
+test('a stopped chart can recenter its parked native eye even when the Side control is already zero',t=>{
+  const r=bridge(t);
+  for(let i=0;i<32;i++) {
+    r.emit({x:38,y:54,z:-127});
+    r.sample(40);
+    r.advance(40);
+  }
+  assert.equal(r.config.eyeX,0);
+  r.motion.stop();
+  assert.equal(r.motion.manualCenter,false);
+  assert.ok(Math.abs(r.sample().eye.x-38)<.01);
+  r.motion.recenter(true);
+  assert.equal(r.motion.manualCenter,true);
+  assert.deepEqual(r.sample().eye,{x:0,y:314,z:223});
+  r.motion.start(r.config);
+  assert.equal(r.motion.manualCenter,false);
+  assert.deepEqual(r.sample().eye,{x:0,y:314,z:223});
+  r.motion.stop(false);
+});
+
+test('the dashboard holds measured height and distance through centering and missed poses',t=>{
+  const r=bridge(t);
+  const old=r.messages.at(-1);
+  for(let i=0;i<24;i++) {
+    r.emit({x:0,y:54,z:-127});
+    r.sample(48);
+    r.advance(48);
+  }
+  const seat={x:0,y:314,z:223};
+  assert.deepEqual(r.sample().eye,seat);
+  for(const center of [true,false]) {
+    r.motion.recenter(center);
+    for(let i=0;i<22;i++) {
+      r.emit({...old,y:0,z:0});
+      r.emit({valid:false});
+      r.advance(60);
+      const held=r.sample();
+      assert.equal(held.valid,false);
+      assert.deepEqual(held.eye,seat);
+    }
+    r.emit({x:0,y:54,z:-127});
+    assert.deepEqual(r.sample().eye,seat);
+  }
+  r.config.eyeY=300;
+  r.config.eyeZ=420;
+  r.motion.recenter();
+  assert.deepEqual(r.sample().eye,{x:0,y:300,z:420});
 });
 
 function replay(r, trace, ageMs, interval) {
@@ -252,6 +430,107 @@ test('loss and hinge recalibration discard velocity and ignore old revisions', t
   r.emit({ x: 0, y: 0, z: 0, ageMs: 16 });
   assert.deepEqual(r.sample().eye, defaultEye(r.config));
   assert.match(r.statuses.at(-1), /tracking/);
+});
+
+test('the Recenter button resets the lateral offset and keeps calibrated height and distance until Reset', t => {
+  const r=bridge(t);
+  const screen=Object.getOwnPropertyDescriptor(globalThis,'screen');
+  t.after(()=> {
+    if (screen) Object.defineProperty(globalThis,'screen',screen);
+    else delete globalThis.screen;
+  });
+  Object.defineProperty(globalThis,'screen',{configurable:true,value:{orientation:{angle:0}}});
+  Object.assign(window,{innerWidth:626,innerHeight:890,
+    aacNativeHinge:{angleDegrees:126,heightFraction:1,crease:.5,aspect:626/890}});
+  const ui=new Proxy({}, {get:(target,k)=>target[k]??={parentElement:{},nextElementSibling:{}}});
+  const dialog={dataset:{},style:{setProperty(){}}};
+  let calibration;
+  const recenter=(centerSide,viewpointOnly)=>{
+    Object.assign(r.config,calibration.config);
+    r.motion.recenter(centerSide,viewpointOnly);
+  };
+  calibration=calibrate({dialog,ui,choose(){}},new AbortController().signal,()=>{},recenter,()=>{});
+  for(const [k,v] of [['eyeX',23],['eyeY',300],['eyeZ',420]]) {
+    ui[k].value=String(v);
+    ui[k].oninput();
+  }
+  ui.center.onclick();
+  assert.equal(r.messages.at(-1).cameraMm,33.5);
+  assert.equal(r.messages.at(-1).centerSide,true);
+  assert.deepEqual(defaultEye(calibration.config),{x:0,y:300,z:420});
+  assert.equal(r.messages.at(-1).manualEye,true);
+  ui.trim.value='1.4';
+  ui.trim.oninput();
+  ui.rangeScale.value='108';
+  ui.rangeScale.oninput();
+  ui.viewingEye.value='right';
+  ui.viewingEye.onchange();
+  assert.equal(r.messages.at(-1).viewpointOnly,true);
+  ui.mirror.type='checkbox';
+  ui.mirror.checked=true;
+  ui.mirror.onchange();
+  assert.equal(calibration.config.angle,127.4);
+  const request=r.messages.at(-1);
+  assert.equal(request.angle,127.4);
+  assert.equal(request.trim,1.4);
+  assert.equal(request.rangeScale,108);
+  assert.equal(request.mirror,true);
+  assert.equal(request.viewpointOnly,true);
+  assert.equal(request.viewingEye,'right');
+  ui.reset.onclick();
+  const count=r.messages.length;
+  assert.equal(r.messages.at(-1).viewpointOnly,undefined);
+  calibration.drag(12,300);
+  assert.equal(r.messages.at(-1).manualEye,true);
+  calibration.drag(16,320);
+  assert.equal(r.messages.length,count+1);
+  calibration.drag(0,260);
+  assert.equal(r.messages.length,count+2);
+  assert.equal(r.messages.at(-1).manualEye,undefined);
+  assert.equal(r.messages.at(-1).centerSide,undefined);
+  assert.equal(r.messages.at(-1).trim,0);
+  assert.equal(r.messages.at(-1).rangeScale,100);
+  assert.equal(r.messages.at(-1).viewingEye,'both');
+  assert.deepEqual(defaultEye(calibration.config),defaultEye());
+  assert.equal(calibration.config.mode,'duo');
+  assert.equal(r.messages.at(-1).mode,calibration.config.mode);
+  assert.equal(r.messages.at(-1).angle,126);
+  const detail={...window.aacNativeHinge,metal:1,angleDegrees:111.13,sensorDegrees:112.774,halfBendMm:3.1};
+  const hinge=next=>window.dispatchEvent(Object.assign(new Event('aac-native-hinge'),{detail:next}));
+  hinge(detail);
+  assert.equal(calibration.config.halfBendMm,3.1);
+  assert.equal(calibration.config.angle,111.13);
+  assert.match(ui.hingeHint.textContent,/112\.8°.*111\.1°/);
+  ui.trim.value='1.4';
+  ui.trim.oninput();
+  assert.equal(r.messages.at(-1).angle,111.13+1.4);
+  assert.match(ui.hingeHint.textContent,/112\.8°.*112\.5°/);
+  ui.auto.type='checkbox';
+  ui.auto.checked=false;
+  ui.auto.onchange();
+  assert.equal(calibration.config.halfBendMm,0);
+  ui.reset.onclick();
+  assert.equal(calibration.config.angle,111.13);
+  assert.equal(calibration.config.halfBendMm,3.1);
+  hinge({...detail,metal:0});
+  assert.equal(calibration.config.halfBendMm,0);
+  assert.equal(r.messages.at(-1).auto,true);
+  assert.equal(r.messages.at(-1).manualEye,undefined);
+});
+
+test('automatic eye placement resumes when the manual eye sliders are cleared', t => {
+  const r = bridge(t);
+  assert.equal(r.messages[0].manualEye, undefined);
+  r.config.eyeZ = 407;
+  r.motion.recenter();
+  assert.equal(r.messages.at(-1).manualEye, true);
+  r.config.eyeZ = defaults.eyeZ;
+  r.config.eyeY = 207;
+  r.motion.recenter();
+  assert.equal(r.messages.at(-1).manualEye, true);
+  r.config.eyeY = defaults.eyeY;
+  r.motion.recenter();
+  assert.equal(r.messages.at(-1).manualEye, undefined);
 });
 
 test('a large first movement acquires promptly without amplifying noise on the other axes', t => {

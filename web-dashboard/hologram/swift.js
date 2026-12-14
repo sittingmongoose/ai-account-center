@@ -54,7 +54,7 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
   let disposed = false, lastPlan, lastInput, lastLayout, bounds, busy = false;
   let version = 0, chart, ticket = 0, suspended = false, pending, timeout;
   let accepted, signature, replay, epoch = 0;
-  let canPrepare = false, preparing, serial = 0;
+  let canPrepare = false, preparing, serial = 0, press;
   window.aacMetalSession = id;
   dialog.dataset.metal = 'true';
   ui.metalLoading.hidden = false;
@@ -83,12 +83,14 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
     if (!replace && preparing?.ready) releasePreparation();
   }
   function cancelPick() {
+    press = undefined;
     settlePick(null);
   }
   function enableScalers(capabilities = {}) {
     for (const option of ui.resolve.options) {
       if (option.value === 'spatial') option.disabled = !capabilities.metal4Spatial;
       if (option.value === 'temporal') option.disabled = !capabilities.metal4Temporal;
+      if (option.value === 'adaptiveTemporal') option.disabled = !capabilities.metal4AdaptiveTemporal;
       if (option.disabled && ui.resolve.value === option.value) ui.resolve.value = 'auto';
     }
   }
@@ -121,6 +123,7 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
       return;
     }
     if (detail.presented === true) {
+      delete dialog.dataset.filtering;
       ui.metalLoading.hidden = true;
       clearTimeout(timeout);
       return;
@@ -185,21 +188,30 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
       const supplied = reason === 'selection' && accepted
         && accepted.finish === finish && accepted.dark === dark && sameReadings(accepted.chart,chart);
       if (!supplied) accepted = undefined;
-      if (!accepted && signature?.reason === 'filter' && (reason === 'selection' || reason === 'refresh')) {
-        reason = 'filter';
+      if (!supplied && dialog.dataset.filtering === 'true') reason = 'filter';
+      if (reason === 'filter') {
+        dialog.dataset.filtering = 'true';
+        ui.metalLoading.hidden = false;
       }
-      signature = chart && {chart, finish, dark, reason};
+      signature = chart && {chart, finish, dark};
       const data = JSON.stringify(supplied ? {selected,reason,direction} : {chart, selected, finish, dark, reason, direction});
       if (new TextEncoder().encode(data).length > 6_291_456) throw Error('Scene exceeds native transport size');
       post('set', data);
       if (!suspended) deadline();
     },
-    point(x,y) {
-      if (!chart || disposed || suspended) return null;
+    press(x,y,stamp) {
+      if (!chart || disposed || suspended) return;
+      const pressedAt = press = (Date.now() - Math.max(0,performance.now()-stamp))/1000;
+      post('press', JSON.stringify({x,y,id:++ticket,pressedAt}));
+      return pressedAt;
+    },
+    point(x,y,pressedAt) {
+      if (!chart || disposed || suspended || (pressedAt != null && pressedAt !== press)) return null;
+      press = undefined;
       settlePick(null, true);
       return new Promise(resolve => {
         pending = {id: ++ticket, resolve};
-        post('point', JSON.stringify({x, y, id: ticket}));
+        post('point', JSON.stringify({x, y, id: ticket, pressedAt}));
       });
     },
     restart() {
@@ -247,6 +259,7 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
         post('stop');
       }
       disposed = true;
+      delete dialog.dataset.filtering;
       delete dialog.dataset.metal;
       ui.metalLoading.hidden = true;
     },

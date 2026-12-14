@@ -1,3 +1,4 @@
+import { artwork } from './artwork.js';
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
 
@@ -84,10 +85,10 @@ export function finishMaterial(kit,edition,extra={}) {
       clock: kit.phase?.time ?? {value:0},
       ...extra,
     },
-    side:THREE.DoubleSide,
+    side:edition==='COAST'?THREE.FrontSide:THREE.DoubleSide,
     forceSinglePass:true,
     defines:{[edition]:1},
-    vertexShader:`
+    vertexShader:edition==='COAST'?artwork.coast.beacon.vertexShader:`
       attribute vec3 paint, finish;
       varying vec3 loc, n, base, v, finishData;
       varying float opacity;
@@ -100,6 +101,9 @@ export function finishMaterial(kit,edition,extra={}) {
       #ifdef SNOW
         uniform float buildup;
         attribute vec2 layerData;
+      #endif
+      #ifdef PORT
+        uniform vec2 radar;
       #endif
       void main() {
         vec3 p=position;
@@ -125,23 +129,45 @@ export function finishMaterial(kit,edition,extra={}) {
         #ifdef SNOW
           p.y+=buildup*layerData.x;
         #endif
+        #ifdef PORT
+          if(p.y>2.18&&p.x>.18&&paint.r>.97) {
+            mat2 turn=mat2(radar,-radar.y,radar.x);
+            p.xz=turn*(p.xz-vec2(.295,0.))+vec2(.295,0.);
+            axis.xz=turn*axis.xz;
+            loc=p;
+          }
+        #endif
         vec4 world=modelMatrix*vec4(p,1.);
         vec3 normLength=vec3(dot(modelMatrix[0].xyz,modelMatrix[0].xyz),dot(modelMatrix[1].xyz,modelMatrix[1].xyz),dot(modelMatrix[2].xyz,modelMatrix[2].xyz));
-        n=normalize(mat3(modelMatrix)*(axis/normLength));
         v=cameraPosition-world.xyz;
+        #ifdef SNOW
+          n=normalize(axis);
+          v=(v*mat3(modelMatrix))/normLength;
+        #elif defined(PORT)
+          n=normalize(axis);
+          v=v*mat3(modelMatrix);
+        #else
+          n=normalize(mat3(modelMatrix)*(axis/normLength));
+        #endif
         gl_Position=projectionMatrix*viewMatrix*world;
       }
     `,
-    fragmentShader:`
+    fragmentShader:edition==='COAST'?artwork.coast.beacon.fragmentShader:`
       uniform sampler2D grain, sky;
-      #ifdef COAST
-        uniform float daylight, twilight, sweepAngle;
-        uniform vec3 coastSun;
-        uniform sampler2D polar, stoneColor, stoneRelief;
+      #ifdef SNOW
+        uniform float sunrise;
       #endif
       uniform float clock;
       varying vec3 loc, n, base, v, finishData;
       varying float opacity;
+      #ifdef PORT
+        uniform mat4 hullPose;
+        uniform vec2 radar;
+        float cabin(vec2 p,float x,vec2 size) {
+          vec2 d=abs(p-vec2(x,0.))-size;
+          return max(d.x,d.y);
+        }
+      #endif
       float hash(vec2 p) {
         vec3 a=fract(p.xyx*vec3(.11369,.11921,.13787));
         a+=dot(a,a.yzx+19.19);
@@ -153,17 +179,23 @@ export function finishMaterial(kit,edition,extra={}) {
           vec3 city=texture2D(sky,vec2(u*2.,clamp(r.y*.53+.295,.02,1.))).rgb;
           vec3 windows=vec3(1.65,.78,.23)*pow(max(0.,cos(11.24*r.x+6.43*r.z)),8.);
           return city*2.8+windows*smoothstep(-.12,.085,r.y)*(1.-smoothstep(.26,.62,r.y));
-        #elif defined(COAST)
-          vec2 uv=vec2(u,clamp(r.y+.26,0.,1.));
-          return mix(texture2D(polar,uv).rgb*1.83,texture2D(sky,uv).rgb,daylight);
         #else
           float h=clamp(asin(clamp(r.y,-1.,1.))*.76,0.,1.);
-          vec3 reflected=(exp2(texture2D(sky,vec2(u+.16,h)).rgb*8.)-1.)/16.;
+          #ifdef PORT
+            vec3 rx=dFdx(r),ry=dFdy(r);
+            vec2 g=vec2(-r.z,r.x)*(.159155/(dot(r.xz,r.xz)+1e-5));
+            vec3 reflected=(exp2(textureGrad(sky,vec2(u+.105,h),
+              vec2(dot(g,rx.xz),dFdx(h)),vec2(dot(g,ry.xz),dFdy(h))).rgb*8.)-1.)/16.;
+          #else
+            vec3 reflected=(exp2(texture2D(sky,vec2(u+.16,h)).rgb*8.)-1.)/16.;
+          #endif
           return mix(vec3(.05,.195,.21),reflected,smoothstep(-.07,.09,r.y));
         #endif
       }
       void main(){
-        if (opacity<1. && opacity<hash(floor(gl_FragCoord.xy))) discard;
+        #ifdef STREET
+          if (opacity<1. && opacity<hash(floor(gl_FragCoord.xy))) discard;
+        #endif
         int material=int(finishData.x+.5);
         vec3 V=normalize(v);
         vec3 N=normalize(n);
@@ -175,28 +207,39 @@ export function finishMaterial(kit,edition,extra={}) {
         float patina=texture2D(grain,tex*.39).g-.5;
         float polish=material==4?.95:material==2?.9:material==10?.57:material==1?.32:.046;
         float wear=material==6?.75:material==7?.67:material==1?.28:.11;
+        #ifdef PORT
+          float unit=1./length(hullPose[0].xyz);
+          mat3 harbor=transpose(mat3(hullPose))*unit;
+          float level=dot(harbor[1],loc)+hullPose[3].y*unit;
+          float wet=1.-smoothstep(0.,.24,level-max(0.,loc.x-.5)*.1-patina*.08);
+          vec2 paintUV=loc.xy*vec2(1.8,3.6), blur=fwidth(paintUV);
+          grainSample=grainSample.rgr*.24;
+          bool brass=(material==1&&base.g>.65&&base.b<.35) ||
+            (material==2&&abs(loc.y-.9)<.12&&abs(loc.x-.28)<.58);
+          if(brass) {
+            color=vec3(.82,.54,.18);
+            polish=.82;
+          } else if(material==1) {
+            vec2 cell=fract(paintUV+.5)-.5;
+            vec2 seam=1.-smoothstep(blur,blur*2.+.02,abs(cell));
+            wear=(1.-abs(N.y))*(1.-smoothstep(.1,.35,blur.x+blur.y));
+            grainSample.xy+=wear*(sin(paintUV*6.283185)*.03+cell*seam*1.8);
+            color*=1.+.2*patina-(seam.x+seam.y)*wear*.35;
+            polish=.54-.2*N.y;
+          } else if(material==3) {
+            color=color*1.5+.02;
+            polish=.24;
+          }
+          color*=1.-wet*.4;
+          polish=mix(polish,.9,wet);
+          if(material!=4) N=normalize(N+grainSample);
+          vec3 variation=fwidth(N);
+          float variance=min(1.,dot(variation,variation));
+        #else
         N=normalize(N+grainSample*wear*.37);
         color*=clamp(1.+wear*(grainSample.r*1.35+patina*.86),.49,1.35);
-        float ao=finishData.z/255.;
-        #ifdef COAST
-          if(material==7 && finishData.y>2.5){
-            float phi=atan(loc.x,loc.z);
-            vec2 masonry=vec2(.5+phi*.15915494,loc.y*.23+.15);
-            vec3 whitewash=texture2D(stoneColor,masonry).rgb;
-            vec3 relief=texture2D(stoneRelief,masonry).rgb*2.-1.;
-            vec3 tangent=normalize(vec3(n.z,0.,-n.x)+vec3(.00001));
-            vec3 bitangent=cross(N,tangent);
-            N=normalize(N+.67*(tangent*relief.x+bitangent*relief.y));
-            float stone=dot(whitewash,vec3(.25,.67,.08));
-            float rust=pow(max(0.,.748-stone),2.)*1.4;
-            float soot=smoothstep(4.14,4.77,loc.y);
-            float salts=1.-smoothstep(.17,.92,loc.y);
-            color=vec3(.948,.898,.836)*mix(.28,1.19,clamp((stone-.31)*1.96,.0,1.));
-            color*=vec3(1.-rust*.41,1.-rust,1.-rust*1.34)*(.98-.39*soot-.28*salts);
-            ao=max(.35,ao);
-            polish=.082;
-          }
         #endif
+        float ao=finishData.z/255.;
         float nv=max(0.,dot(N,V));
         float fresnel=pow(1.-nv,4.);
         vec3 R=reflect(-V,N);
@@ -206,21 +249,60 @@ export function finishMaterial(kit,edition,extra={}) {
           vec3 indirect=vec3(.114,.17,.28);
           float ground=clamp(loc.y*2.4,.07,1.);
         #elif defined(SNOW)
-          vec3 sun=normalize(vec3(-.76,.56,.38));
+          vec3 sun=${artwork.alps.sunriseDirection};
           vec3 direct=vec3(1.72,1.1,.65);
           vec3 indirect=vec3(.38,.53,.85);
           float ground=1.;
-        #elif defined(COAST)
-          vec3 sun=normalize(mix(vec3(-.62,.7,.33),coastSun,daylight));
-          vec3 direct=mix(vec3(.32,.51,.83),vec3(1.61,1.49,1.35),daylight)+twilight*vec3(1.41,.42,.04);
-          vec3 indirect=mix(vec3(.044,.076,.118),vec3(.557,.687,.822),daylight);
-          float ground=.66+.34*smoothstep(.0,.39,loc.y);
-        #else
-          vec3 sun=normalize(vec3(-.9,.48,.26));
-          vec3 direct=vec3(2.24,1.41,.83);
-          vec3 indirect=vec3(.24,.41,.58);
-          float ground=smoothstep(-.16,.72,loc.y)*.54+.46;
+        #elif defined(PORT)
+          vec3 sun=harbor*normalize(vec3(-.76,1.,-.68)), amber=vec3(1.,.54,.16);
+          float up=dot(N,harbor[1]),ground=smoothstep(-.16,.72,level)*.54+.46;
+          float glint=1./(1.+variance*2.);
+          vec3 indirect=mix(vec3(.093,.26,.31),vec3(.27,.335,.44),up*.5+.5)+amber*.245*(1.-abs(up));
+          vec2 slope=sun.xz/max(sun.y,.35);
+          float pilot=cabin(loc.xz,.28,vec2(.54)),house=cabin(loc.xz,.1,vec2(.9,.54));
+          float edge=1.;
+          if(loc.y>1.76) {
+            if(loc.y<1.9 && N.y>.5) {
+              vec2 toArm=loc.xz+slope*(2.225-loc.y)-vec2(.295,0.);
+              edge=cabin(toArm*mat2(radar,-radar.y,radar.x),0.,vec2(.05,.31));
+            }
+          } else if(loc.y>1.14) edge=cabin(loc.xz+slope*(1.76-loc.y),.28,vec2(.54))-.18;
+          else if(loc.y>.48) edge=cabin(loc.xz+slope*(1.14-loc.y),.1,vec2(.9,.54))-.12;
+          float shadow=.215+.785*smoothstep(-.05,.05,edge);
+          ao*=1.-.5*exp(-14.*min(abs(loc.y-1.18)+abs(pilot)*.7,abs(loc.y-.48)+abs(house)*.7));
+          vec3 direct=vec3(1.72,1.1,.65)*shadow,reflection=reflectSky(R*harbor);
+          fresnel*=glint;
+          float light=pow(max(0.,dot(N,normalize(sun+V))),mix(14.,118.,polish)/(1.+variance*14.))*glint;
+          float metal=float(material==2||brass);
+          vec3 diff=color*mix(1.,.24,metal)*(direct*max(0.,dot(sun,N))+indirect*(.5+.5*ao));
+          vec3 spec=(direct*light*(.11+polish*.72)+reflection*(.1+fresnel*.8)*polish)*mix(vec3(1.),color,metal*.72);
+          if(material==4) {
+            vec3 ray=normalize(-V-N*.35),p=loc-vec3(.28,1.48,0.),room=vec3(.04);
+            if(loc.y>1.2) {
+              vec3 side=mix(vec3(-1.),vec3(1.),step(0.,ray));
+              vec3 box=(vec3(.65,.28,.65)-p*side)/max(abs(ray),vec3(.00001));
+              float reach=max(.05,min(box.x,min(box.y,box.z)));
+              vec3 wall=p+ray*reach,crew=p+ray*clamp(dot(-p,ray),.05,reach);
+              crew.z-=.02*sin(clock);
+              room=mix(room,indirect*1.5,step(abs(wall.y-.08),.16)*step(abs(wall.x*wall.z),.24));
+              room+=amber*exp(-length(wall-vec3(.1,-.28,0.))*4.);
+              float head=length(crew-vec3(0.,.16,0.))-.06,body=length(crew*vec3(1.,.7,1.))-.1;
+              room=mix(room,vec3(.04)+amber*max(0.,crew.x*2.),smoothstep(-.02,.02,-min(body,head)));
+            } else room+=amber*exp(-length(ray.xy)*2.)*.48+vec3(.01,.064,.081);
+            fresnel=.05+.9*fresnel;
+            diff=room*(1.-fresnel)*(.5+.5*shadow);
+            spec=reflection*fresnel+direct*light;
+          }
+          float rim=fresnel*(.6+.4*shadow);
+          vec3 rgb=(diff+spec)*(.23+.77*ao)*ground;
+          rgb+=vec3(.08,.16,.18)*rim*(1.-abs(up));
+          rgb+=vec3(.075,.18,.24)*wet*(.13+rim);
+          rgb/=1.+.295*max(rgb.r,max(rgb.g,rgb.b));
+          vec3 nav=loc.z>0.?vec3(0.,1.,.4):vec3(1.,.1,0.);
+          rgb+=nav*exp(-length(vec3(loc.x-.65,loc.y-1.95,abs(loc.z)-.54))*6.)*.35;
+          if(material==5) rgb=color*(1.+2.*nv*nv)+amber*pow(nv,4.);
         #endif
+        #ifndef PORT
         float lambert=max(0.,dot(sun,N));
         float light=pow(max(0.,dot(N,normalize(sun+V))),mix(14.,118.,polish));
         vec3 ambient=indirect*(.64+.4*N.y)*ao;
@@ -237,29 +319,14 @@ export function finishMaterial(kit,edition,extra={}) {
           if(material==2) spec+=vec3(.78,.83,.9)*.35*pow(max(0.,N.y),.5);
         }
         vec3 rgb=(diff+spec)*(.18+.82*ao)*ground;
-        if(material==5) rgb=color*vec3(3.15,2.75,2.62);
-        #ifdef COAST
-          float warm=1.-.9*daylight;
-          vec3 amber=vec3(1.,.472,.137);
-          float balcony=exp(-3.8*abs(loc.y-5.37));
-          float doorstep=exp(-2.1*length(loc-vec3(-.64,.33,.81)));
-          float porch=exp(-1.45*length(loc-vec3(-2.55,.41,.96)));
-          float highWindow=dot(loc-vec3(.36,3.962,.548),loc-vec3(.36,3.962,.548));
-          float lowWindow=dot(loc-vec3(.424,1.94,.646),loc-vec3(.424,1.94,.646));
-          float spill=(.115/(highWindow+.032)+.098/(lowWindow+.026))*max(.0,1.-.91*abs(loc.x-.44));
-          vec3 porchLight=color*amber*warm*(1.19*balcony+2.1*doorstep+1.05*porch);
-          float right=clamp(.32+N.x*.8+N.z*.18,0.,1.);
-          float sheen=pow(max(0.,dot(R,normalize(vec3(.81,.51,-.31)))),32.);
-          rgb+=porchLight+amber*warm*(.8*color*spill+.14*right*balcony+polish*(.055*right+.94*sheen));
-          rgb+=vec3(.084,.17,.24)*fresnel*(.17+polish)*(.44+.56*ao);
-          if(material==1 || material==10) rgb+=vec3(.62,.275,.061)*warm*polish*(.046+pow(dot(N,normalize(vec3(.58,.82,.16)))*.5+.5,7.)*.64);
-          if(material==5) rgb=color*(5.4+1.17*warm)*(.016+.984*warm*warm);
-          if(finishData.y>.5 && material==5) {
-            float passing=dot(normalize(V.xz),vec2(cos(sweepAngle),sin(sweepAngle)));
-            rgb+=vec3(1.,.557,.179)*warm*(5.+22.*pow(max(.0,passing),21.));
-          }
+        if(material==5) {
+          rgb=color*vec3(3.15,2.75,2.62);
+          #ifdef STREET
+            if (loc.x>1.8 && color.b>.5) rgb*=.48;
+          #endif
+        }
         #endif
-        if(material==9) rgb+=vec3(.09,.131,.19)*ao;
+        ${edition==='SNOW' ? artwork.alps.snowRoof : 'if(material==9) rgb+=vec3(.09,.131,.19)*ao;'}
         gl_FragColor=vec4(rgb,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

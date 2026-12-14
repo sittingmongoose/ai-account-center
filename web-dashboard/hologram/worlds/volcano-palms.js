@@ -1,7 +1,6 @@
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
-import { understory } from './volcano-flora.js';
-import { cliff, canopy, surge } from './volcano-reef-light.js';
+import { artwork } from './artwork.js';
 import { sunlight } from './cove-rainforest-map.js';
 
 const { sin, cos, PI } = Math;
@@ -129,43 +128,45 @@ function palm(leaves, random, side, x, y, z, height, lean, depth) {
   const hero = height>18;
   const west = hero && side<0;
   const scale = hero ? 1 : Math.min(.91,height*.071);
-  const rows = hero ? 19:8;
+  const rows = hero ? 15:10;
   const phase = random()*6.28;
   function stem(t) {
     return [side*(x-lean*(1.62*t-.62*t*t)),y+height*t,z+depth*t+.42*sin(t*PI)];
   }
-  leaves.ring(hero ? 10:6,rows,(a,j)=>{
+  leaves.ring(hero ? 8:7,rows,(a,j)=>{
     const t = j/(rows-1), p = stem(t);
-    const r = scale*(.78-.36*t+.37*(1-t)**8+.21*t**18+.038*sin(5*a+j));
+    const r = scale*(.76-.34*t+.36*(1-t)**8+.22*t**18+.032*sin(5*a+j));
     leaves.point([p[0]+r*cos(a),p[1],p[2]+r*sin(a)],t*t*scale,0,phase,-1-t*height);
   });
   const [cx,cy,cz] = stem(1);
   for (let i=0; i<(hero ? 6:3); i++) {
     const a = i*2.4;
     leaves.ring(hero ? 5:4,4,(b,j)=>{
-      const r = (.09+.34*sin(PI*j/3))*scale;
-      leaves.point([cx+.68*scale*cos(a)+r*cos(b),cy+scale*(j*.34-1.03-.24*sin(a)),
-        cz+.68*scale*sin(a)+r*sin(b)],scale,0,phase,-.5);
+      const r = (.09+.33*sin(PI*j/3))*scale;
+      leaves.point([cx+.62*scale*cos(a)+r*cos(b),cy+scale*(j*.32-.98-.2*sin(a)),
+        cz+.62*scale*sin(a)+r*sin(b)],scale,0,phase,-.5);
     });
   }
-  const count = hero ? 15:9;
+  const count = hero ? 15:11, per = hero ? 5:4;
   for (let i=0; i<count; i++) {
-    const tier = Math.floor(i/5);
-    const a = (i%5)*1.257+tier*.59+(side>0 ? -.24:.02)+random()*.17+
+    const tier = Math.min(2,Math.floor(i/per));
+    const a = (i%per)*(2*PI/per)+tier*.62+(side>0 ? -.24:.02)+random()*.17+
       (hero ? .15*sin(i*2.71) : phase);
-    const reach = scale*(west ? 1.31 : 1)*(i===0 ? 9.48 : [8.9,8.3,5.2][tier]+random()*1.07);
+    const reach = Math.min(scale*(west ? 1.31 : 1)*(i===0 ? 9.48 : [8.9,8.3,5.2][tier]+random()*1.07),
+      hero || cos(a)<=.2 ? 99 : (Math.abs(cx)-28.6)/cos(a));
     const rise = scale*([4.62,9.15,west ? 10.5:12.1][tier]+random()*1.07);
     const fall = scale*([8.11,8.27,6.7][tier]+random()*1.33+.73*sin(3*a+phase));
-    const twist = (random()-.5)*(west ? 3.54 : 2)*scale;
-    const color = .25+random()*.65;
+    const twist = (random()-.5)*(west ? 3.4 : 1.85)*scale;
+    const color = .22+random()*.64;
+    const seat = cy+scale*.12*tier;
     function blade(t,lateral,drop) {
       const r = reach*t;
       const w = twist*t*t+lateral;
-      return [cx+side*(-cos(a)*r+sin(a)*w),cy+t*(rise-fall*t)-drop,cz+sin(a)*r+cos(a)*w];
+      return [cx+side*(-cos(a)*r+sin(a)*w),seat+t*(rise-fall*t)-drop,cz+sin(a)*r+cos(a)*w];
     }
-    const steps = hero ? 9:4;
+    const steps = hero ? 8:6;
     for (let j=0; j<=steps; j++) {
-      const t = j/steps, width = scale*(.21-.169*t);
+      const t = j/steps, width = scale*(.19-.155*t);
       const k = leaves.point(blade(t,-width,0),scale*(1+t),0,phase,.03);
       leaves.point(blade(t,0,-width),scale*(1+t),0,phase,.03);
       leaves.point(blade(t,width,0),scale*(1+t),0,phase,.03);
@@ -174,25 +175,25 @@ function palm(leaves, random, side, x, y, z, height, lean, depth) {
         leaves.bridge(k-2,k-1,k+1,k+2);
       }
     }
-    const pairs = hero ? 30:11;
+    const pairs = hero ? 25:16;
     for (const edge of [-1,1]) {
       for (let j=0; j<pairs; j++) {
-        const t = .094+.88*(j+random()*.55)/pairs;
+        const t = .09+.88*(j+random()*.52)/pairs;
         const notch = sin(j*.68+phase+edge)>.94 && j%2===0;
-        const span = scale*(.32+1.91*sin(PI*t)**.72)*(.82+.31*random())*(notch ? .66 : 1);
-        const sweep = (.34+.31*t+.22*random())*span/reach;
-        const droop = span*(.65+.27*random()+.29*edge*cos(a+3*t)+.15*sin(phase+t*9.));
-        const width = (.48+.23*random())/pairs;
+        const span = scale*(.28+1.88*sin(PI*t)**.74)*(.84+.28*random())*(notch ? .68 : 1);
+        const sweep = (.34+.32*t+.2*random())*span/reach;
+        const droop = span*(.62+.26*random()+.27*edge*cos(a+3*t)+.14*sin(phase+t*9.));
+        const width = (.44+.2*random())/pairs;
         const id = phase+random()*6.28;
         const tint = color+.1*random();
         function leaflet(u,offset) {
-          return leaves.point(blade(t+sweep*u+offset,edge*span*u*(1.29-.52*u),droop*u*(.23+.77*u)),
-            scale*(1+t+offset),u*span,id,tint,u,offset/width);
+          return leaves.point(blade(t+sweep*u+offset,edge*span*u*(1.28-.51*u),droop*u*(.24+.76*u)),
+            scale*(1+t+offset),u*span*.72,id,tint,u,offset/width);
         }
         const k = leaflet(0,-width);
         leaflet(0,width);
-        leaflet(.54,-width*.73);
-        leaflet(.54,width*.73);
+        leaflet(.54,-width*.72);
+        leaflet(.54,width*.72);
         leaflet(1,0);
         leaves.bridge(k,k+1,k+2,k+3);
         leaves.indices.push(k+2,k+3,k+4);
@@ -207,7 +208,7 @@ function grove(leaves,side,random) {
   else palm(leaves,random,side,42.8,4.36,5.74,19.93,10.05,-2.14);
   palm(leaves,random,side,38.5,4.4,-4,left ? 10.8:12.4,left ? 3.26:2.1,left ? -2.84:-1.62);
   palm(leaves,random,side,46.1,3.2,4.46,left ? 12.8:15.3,left ? -4.6:-2.9,left ? 1.87:1.14);
-  understory(leaves,side,random);
+  artwork.understory(leaves,side,random);
 }
 
 function coast() {
@@ -224,6 +225,7 @@ function coast() {
 }
 
 export function volcanoPalms(kit,light) {
+  const { cliff, canopy, surge } = artwork.reef;
   const get=scenerySet('palms',coast);
   mount(kit,light,'Volcano sea stacks',get(0),cliff,[['basalt','basalt'],['relief','basalt-relief']]);
   mount(kit,light,'Volcano coconut grove',get(1),canopy);

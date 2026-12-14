@@ -247,6 +247,58 @@ test('7d-open-compare keeps every account link and both 200-stop histories witho
   assert.equal(new Set(items(result).map(i => i.id)).size, items(result).length);
 });
 
+test('fallback history retains the status of each account in a comparison', () => {
+  const view = structuredClone(defaultView);
+  const id = quotaRows(view)[0].id;
+  const rows = [{name:'West', value:'no reading'}, {name:'East',value:'40%',cached:true}];
+  view.quota.focus = [{id, compare:true, stops:[{time:'Now',rows}, {time:'Later',rows,proj:true}]}];
+  const result = catalogue('analytics', {...view,spatial:undefined});
+  const [now,later] = byId(result, 'info-focus-' + id).items;
+  assert.equal(now.text,'West · no reading · East · 40% · Cached');
+  assert.equal(now.state,'cached');
+  assert.equal(later.state,'projected');
+  assert.equal(later.text,now.text);
+});
+
+test('quota details use the accepted account measurement and its freshness, even with a retained percent', () => {
+  const view = structuredClone(defaultView);
+  const row = byId(quotaRows(view), 'claude-1');
+  Object.assign(row, { hasValue: true, valueText: '75' });
+  for (const reading of [
+    { state: 'unavailable', value: null, text: 'No reading' },
+    { state: 'cached', value: 75, text: '75%', note: 'Sampled 4:20 PM' },
+    { state: 'over', value: 125, text: '125%', cached: true },
+    { state: 'measured', value: 0, text: '0%' },
+  ]) {
+    const quota = quotaChart(reading);
+    quota.max = Math.max(100, reading.value);
+    const block = spatial(quota);
+    assert.equal(validSpatial(block, accountsFor(view)), true);
+    const result = catalogue('analytics', { ...view, spatial: block });
+    const card = byId(result, 'info-quota').items.find(i => i.accountId === row.id);
+    assert.equal(card.text, reading.text);
+    assert.equal(card.state, reading.state);
+    assert.equal(card.cached, reading.cached);
+    if (reading.note) assert.ok(card.note.includes(reading.note));
+  }
+  row.cached = true;
+  const fallback = byId(catalogue('analytics', view), 'info-quota').items.find(i => i.accountId === row.id);
+  assert.equal(fallback.state, 'cached');
+  assert.equal(fallback.text, '75%');
+});
+
+test('an older unavailable activity payload cannot turn retained cache fields into measured dollars', () => {
+  const view = structuredClone(defaultView);
+  view.usage.available = false;
+  const cards = byId(catalogue('analytics', view), 'info-cache').items;
+  assert.equal(cards.length, 5);
+  for (const card of cards) {
+    assert.equal(card.text, 'Unavailable');
+    assert.equal(card.state, 'unavailable');
+    assert.doesNotMatch(card.note || '', /[$%]/);
+  }
+});
+
 test('partial cache savings carry their coverage note into the matching detail only', () => {
   const { cache } = defaultView.usage;
   const note = 'Partial savings estimate. Some cache reads lack model rates.';

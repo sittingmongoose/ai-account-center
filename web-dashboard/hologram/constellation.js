@@ -68,13 +68,13 @@ export function constellationFlight(previousExpandedGroup) {
   return flight.size ? flight : null;
 }
 
-function exchange(group, start, side, count, t, spread) {
+function exchange(group, start, side, count, t, spread, hanging) {
   const { position, scale } = group;
   if (!start) {
     const entrance = THREE.MathUtils.smoothstep(t, 0.08, 1);
-    position.x += side * 11 * (1 - entrance);
+    position.x += side * (hanging ? 3.8 : 11) * (1 - entrance);
     position.y -= 8 * (1 - entrance) * spread;
-    position.z += (38 - position.z) * (1 - entrance) * spread;
+    position.z += ((hanging ? 30 : 38) - position.z) * (1 - entrance) * spread;
     scale.multiplyScalar(entrance);
     return entrance;
   }
@@ -85,15 +85,16 @@ function exchange(group, start, side, count, t, spread) {
   scale.setScalar(start.scale + (scale.x - start.scale) * t);
   if (side && start.side && side !== start.side) {
     const overpass = sweep + (1 - sweep) * arc;
-    position.y += (38 - position.y) * overpass;
+    position.y += ((hanging ? 6 : 38) - position.y) * overpass;
     position.z += (11 - position.z) * arc;
     scale.multiplyScalar(1 - 0.68 * overpass);
   } else if (count === 2) {
-    position.y += ((side ? 17 : 33) - position.y) * sweep;
+    const level = hanging ? (side ? 25 : 11) : (side ? 17 : 33);
+    position.y += (level - position.y) * sweep;
     position.z += ((side ? 34 : 22) - position.z) * arc;
     scale.multiplyScalar(1 - 0.32 * sweep);
   } else {
-    const height = side ? 20.5 : count === 3 ? 22 : 28;
+    const height = side ? 20.5 : count === 3 ? 22 : hanging ? 16 : 28;
     position.y += (height - position.y) * arc;
     position.z += (side ? -2.8 : 2.8) * arc;
   }
@@ -109,6 +110,8 @@ function reading(kit, index, side) {
   root.add(group);
   pick(group, item);
   const words = lettering(group, label, item, exhibit);
+  const plate=words.find(word=>word.name==='Caption')??words[0];
+  group.pickInputs=[plate.position];
   const direction = new THREE.Vector3();
   const inverse = new THREE.Matrix4();
   const ray = new THREE.Ray();
@@ -117,7 +120,15 @@ function reading(kit, index, side) {
   group.raycast = (caster, hits) => {
     if (!group.visible || !group.userData.opacity) return;
     ray.copy(caster.ray).applyMatrix4(inverse.copy(group.matrixWorld).invert());
-    if (!ray.intersectPlane(plane, point) || Math.abs(point.x) > 10 || Math.abs(point.y) > 6.2) return;
+    plane.constant=-plate.position.z;
+    for(let i=0;i<3;i++){
+      if(!ray.intersectPlane(plane,point)) return;
+      const x=point.x-plate.position.x;
+      plane.constant=.009*x*x+.006*point.y*point.y-plate.position.z;
+    }
+    const dx=Math.max(0,Math.abs(point.x-plate.position.x)-8.9);
+    const dy=Math.max(0,Math.abs(point.y)-4.64);
+    if(dx*dx+dy*dy>1.55*1.55) return;
     point.applyMatrix4(group.matrixWorld);
     const distance = point.distanceTo(caster.ray.origin);
     if (distance >= caster.near && distance <= caster.far) hits.push({ distance, point: point.clone(), object: group });
@@ -133,14 +144,14 @@ function reading(kit, index, side) {
       const oblique = -side * eye.x / Math.hypot(eye.x, eye.z - 26);
       const clearance = 12.5 * THREE.MathUtils.smoothstep(oblique, .16, .67);
       group.position.x = side * spread * 25.6;
-      group.position.y += arch * 6 - spread * 2;
+      group.position.y += arch * (kit.phase.folded && kit.phase.config ? -6 : 6) - spread * 2;
       group.position.z += (clearance - 5) * spread - arch * 8;
     }
     let focus = +!side;
     let opacity = side ? THREE.MathUtils.smoothstep(spread, .6, .87) : 1;
     if (flight) {
       const start = flight.get(item.id);
-      const entrance = exchange(group, start, side, exhibit.items.length, t, spread);
+      const entrance = exchange(group, start, side, exhibit.items.length, t, spread, kit.phase.folded && kit.phase.config);
       if (start) {
         focus = start.focus + (focus - start.focus) * t;
         opacity = start.opacity + (opacity - start.opacity) * t;
@@ -156,7 +167,60 @@ function reading(kit, index, side) {
       word.material.opacity = opacity * (.84 + .16 * focus);
     }
   }
-  return { group, side, position };
+  return { group, side, position, ink:kit.color?.(item,index) ?? '#598dbb' };
+}
+
+function inPanel(root,phase,eye,local,objects,rise,spread,flight,t,corner) {
+  const frame=phase.config;
+  if(!phase.folded || !frame){
+    if(frame){
+      root.rotation.x=0;
+      root.scale.setScalar(1);
+      root.position.set(0,10,9);
+      eye=local.copy(eye).sub(root.position);
+    }
+    for(const item of objects) item.position(rise,spread,eye,flight,t);
+    return;
+  }
+  const world=phase.scale.value;
+  const tilt=(frame.angle-90)*Math.PI/180;
+  const c=Math.cos(tilt),s=Math.sin(tilt);
+  const b=(frame.stripMm||0)*.5+1;
+  const top=Math.max(b+6,frame.heightMm*frame.hinge-(phase.reservedTop||0)-1);
+  const half=frame.widthMm*.5-1;
+  const view=phase.passes[0].camera.position;
+  const h=frame.seat?.y??frame.eyeY??260, d=frame.seat?.z??frame.eyeZ??350;
+  const depth=h*s+d*c, normal=view.y*s+view.z*c;
+  const x=view.x, v=view.y*c-view.z*s;
+  const center=b+(top-b)*.792;
+  const n=Math.min(.06*depth,23,.12*normal);
+  const k=n/normal, limit=half*.15*(1-k);
+  const u=THREE.MathUtils.clamp(0,x*k-limit,x*k+limit);
+  const y=THREE.MathUtils.clamp(center+(h*c-d*s-center)*n/depth,
+    v*k+(center-.08*(top-b))*(1-k),v*k+(center+.05*(top-b))*(1-k));
+  let scale=Math.min(1.53,frame.widthMm*.01195,(top-b)/32);
+  const relief=1/Math.max(1,Math.hypot(x-u,v-y)/(.41*(normal-n)));
+  local.set((x-u)/scale,22+(v-y)/scale,26+(normal-n)/(scale*relief));
+  for(const item of objects){
+    item.position(rise,spread,local,flight,t);
+    const group=item.group;
+    if(!group.visible) continue;
+    for(let i=0;i<8;i++){
+      corner.set(i&1?10.52:-10.52,i&2?6.3:-6.3,i&4?1:-2.1);
+      corner.multiplyScalar(group.scale.x).applyQuaternion(group.quaternion).add(group.position);
+      const r=relief*(corner.z-26)/normal;
+      const dx=corner.x-x*r, dy=corner.y-22-v*r;
+      const right=dx+half*r, left=-dx+half*r, up=dy+top*r, down=-dy-b*r;
+      if(right>0) scale=Math.min(scale,(half*(1-k)-u+x*k)/right);
+      if(left>0) scale=Math.min(scale,(half*(1-k)+u-x*k)/left);
+      if(up>0) scale=Math.min(scale,(top*(1-k)-y+v*k)/up);
+      if(down>0) scale=Math.min(scale,(y-v*k-b*(1-k))/down);
+    }
+  }
+  root.rotation.x=-tilt;
+  root.scale.set(scale/world,scale/world,relief*scale/world);
+  root.position.set(u/world,(y*c+n*s-(22*c+26*s*relief)*scale)/world,
+    (-y*s+n*c-(26*c*relief-22*s)*scale)/world+eye.z-view.z/world);
 }
 
 export function constellation(kit) {
@@ -171,12 +235,13 @@ export function constellation(kit) {
   if (count > 2) objects.push(reading(kit, (index + count - 1) % count, -1));
   if (count > 1) objects.push(reading(kit, (index + 1) % count, 1));
   const field = lightField(root, objects, uniforms, style);
+  const local=new THREE.Vector3(), corner=new THREE.Vector3();
   return function update(expansion, spin, eye, flight, progress = 1) {
     const rise = THREE.MathUtils.smoothstep(expansion, 0, .82);
     const spread = THREE.MathUtils.smoothstep(expansion, .17, 1);
     uniforms.turn.value = spin;
     const t = phase.enabled && flight && progress < 1 ? THREE.MathUtils.smoothstep(progress, 0, 1) : 1;
-    for (const object of objects) object.position(rise, spread, eye, t < 1 ? flight : null, t);
+    inPanel(root,phase,eye,local,objects,rise,spread,t < 1 ? flight : null,t,corner);
     field(expansion, t, phase.enabled);
   };
 }

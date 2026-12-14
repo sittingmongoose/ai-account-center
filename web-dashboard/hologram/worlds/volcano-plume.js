@@ -1,14 +1,17 @@
 import * as THREE from 'three';
 import { imprint } from './scenery.js';
-import { turbulenceField } from './squall-field.js';
+import { turbulenceField, volumeJitter } from './squall-field.js';
+
+export const ventPosition = new THREE.Vector3(-20,42,-88);
+export const charge = new THREE.Vector3(38,23,-8);
 
 const ash = [
   [0,4,-6,4,7,4], [2,11,-8,5,8,6], [6,15,-10,8,7,7],
-  [10,20,-12,10,9,9], [5,24,-9,8,8,7], [2,30,-12,10,9,9],
-  [12,32,-15,12,10,10], [19,27,-10,11,9,8], [25,33,-17,14,10,13],
-  [33,27,-12,12,10,10], [41,32,-19,11,11,12], [51,30,-18,9,8,10],
-  [47,24,-12,9,7,8], [38,22,-19,12,9,11], [35,15,-23,10,8,8],
-  [28,14,-24,9,8,7], [20,15,-21,10,9,8], [13,12,-19,8,7,7],
+  [10,20,-12,9,8,9], [5,24,-9,7,8,7], [2,29,-12,9,8,9],
+  [12,33,-15,9,10,10], [17,26,-10,8,8,8], [26,29,-17,9,8,10],
+  [32,26,-12,8,7,9], [39,31,-19,9,9,10], [50,29,-19,8,5,8],
+  [47,22,-12,8,5,7], [38,22,-19,10,8,11], [35,16,-23,10,7,8],
+  [28,15,-24,8,7,7], [20,15,-21,7,7,8], [13,12,-19,7,7,6],
   [12,21,-5,5,5,4], [24,23,-6,6,5,5], [30,19,-8,5,4,4],
   [38,26,-6,6,7,5], [45,21,-7,5,5,4], [55,25,-13,6,5,6],
   [8,17,-5,4,4,3], [2,19,-7,4,5,4], [18,31,-4,6,6,4],
@@ -51,112 +54,178 @@ function envelope(lobes,low) {
 }
 
 const vertexShader = `
-  varying vec3 entry;
-  void main() {
-    entry = position;
-    gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.);
-  }
+varying vec3 entry;
+varying vec2 cap;
+void main() {
+  entry = position;
+  gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.);
+  cap = vec2(abs(viewMatrix[1].y)>.43?gl_Position.y:-gl_Position.w,gl_Position.w);
+}
 `;
 
 const fragmentShader = `
-  uniform highp sampler3D shape, field;
-  uniform vec3 low, span, origin, eye;
-  uniform float seconds, flare, flash, reveal, unit, phase;
-  varying vec3 entry;
+#define M mediump
+uniform highp sampler3D shape, field;
+varying vec2 cap;
+uniform float ceiling;
+uniform vec3 low, span, origin, eye, unit;
+uniform float seconds, flare, flash, reveal, phase;
+varying vec3 entry;
 
-  float mass(vec3 p) {
-    vec3 uv = (p-low)/span;
-    return textureLod(shape,uv,0.).r;
-  }
+M vec2 shadow(vec3 p,vec3 a,vec3 b,vec3 uv,vec3 s,M float swell,M float fold,M float depth) {
+  M float ridge = textureLod(field,uv+s,0.).r-.5;
+  M float local = textureLod(shape,p+a,0.).r;
+  M float nearMass = smoothstep(.11,.82,local+.92*ridge+.7*swell);
+  M float farMass = smoothstep(.24,.76,textureLod(shape,p+b,0.).r);
+  return vec2(exp(-depth*nearMass-1.95*farMass),clamp(.5+2.5*(fold-ridge),0.,1.));
+}
 
-  vec3 flow(vec3 p,out float swell) {
-    float t = seconds+phase;
-    float shear = smoothstep(3.,25.,p.y);
-    vec3 drift = vec3(1.35,2.8,-.46);
-    vec3 q = p-vec3(.19*p.y*shear,0.,0.);
-    vec2 roll = textureLod(field,(q-drift*t)/43.,0.).rg-.5;
-    swell = roll.x;
-    float turn = .39*q.y-.86*t+.18*q.x+roll.x*3.;
-    vec3 curl = vec3(roll.x+.21*cos(turn),.21*sin(turn)-roll.x*.65,roll.y*.16);
-    return (p-vec3(2.4,1.52,-.38)*t+curl*5.)/17.;
-  }
+void main() {
+  M float visible=reveal;
+  #ifndef STEAM
+    visible*=1.-smoothstep(ceiling-.159,ceiling,cap.x/cap.y);
+  #endif
+  if (visible<=0.) discard;
+  vec3 ray = normalize(entry-(eye-origin)/unit);
+  vec3 sgn = step(vec3(0.),ray), inv = (sgn*2.-1.)/max(abs(ray),vec3(1e-6));
+  vec3 d = abs(mix(low,low+span,sgn)-entry)*abs(inv);
+  float chord = min(d.x,min(d.y,d.z));
+  #ifdef STEAM
+    vec3 a = (vec3(-7.6,.08,-17.6)-entry)*inv, b = (vec3(63.6,41.6,13.6)-entry)*inv;
+    mat3x4 N = mat3x4(vec4(1.),vec4(1.,-1.,0.,0.),vec4(1.,0.,2.,-2.));
+    vec4 lo = vec4(-12.7,-24.2,-19.7,-20.7), hi = vec4(76.6,60.1,69.6,81.6);
+    mat3x4 N2 = mat3x4(vec4(1.,1.,0.,2.),vec4(1.,-2.,1.,-1.),vec4(-2.,-2.,-2.,2.));
+    vec4 lo2 = vec4(-19.1,-59.6,-19.6,-31.6), hi2 = vec4(97.1,73.6,62.6,125.6);
+  #else
+    vec3 a = (vec3(-10.7,.08,-34.6)-entry)*inv, b = (vec3(63.6,46.6,1.7)-entry)*inv;
+    mat3x4 N = mat3x4(vec4(1.),vec4(-2.,2.,0.,0.),vec4(0.,2.,2.,-2.));
+    vec4 lo = vec4(-85.6,-31.7,-51.6,-3.6), hi = vec4(28.7,107.6,49.6,114.6);
+    mat3x4 N2 = mat3x4(vec4(0.,1.,1.,0.),vec4(1.,2.,-2.,2.),vec4(-1.,0.,1.,1.));
+    vec4 lo2 = vec4(.5,-5.4,-105.1,-17.6), hi2 = vec4(70.1,130.6,15.1,83.6);
+  #endif
+  vec3 u = min(a,b), v = max(a,b);
+  float t0 = max(0.,max(u.x,max(u.y,u.z))), t1 = min(chord,min(v.x,min(v.y,v.z)));
+  if (t0>=t1) discard;
+  vec4 o = N*entry, r = N*ray, k = 1./mix(r,vec4(1e-9),lessThan(abs(r),vec4(1e-9)));
+  vec4 c = (lo-o)*k, e = (hi-o)*k, n = min(c,e), f = max(c,e);
+  t0 = max(t0,max(max(n.x,n.y),max(n.z,n.w)));
+  t1 = min(t1,min(min(f.x,f.y),min(f.z,f.w)));
+  if (t0>=t1) discard;
 
-  float shadow(vec3 p,vec3 direction,vec3 uv,float swell) {
-    vec3 s = direction*1.65;
-    float ridge = textureLod(field,uv+s/17.,0.).r-.5;
-    float nearMass = smoothstep(.26,.77,mass(p+s)+ridge*1.05+.56*swell);
-    float farMass = smoothstep(.26,.81,mass(p+s*3.7));
-    return exp(-2.6*nearMass-1.85*farMass);
-  }
+  vec4 o2 = N2*entry, r2v = N2*ray, k2 = 1./mix(r2v,vec4(1e-9),lessThan(abs(r2v),vec4(1e-9)));
+  vec4 c2 = (lo2-o2)*k2, e2 = (hi2-o2)*k2, n2 = min(c2,e2), f2 = max(c2,e2);
+  t0 = max(t0,max(max(n2.x,n2.y),max(n2.z,n2.w)));
+  t1 = min(t1,min(min(f2.x,f2.y),min(f2.z,f2.w)));
+  if (t0>=t1) discard;
 
-  vec4 scatter(vec3 p) {
-    float m = mass(p);
-    if (m<.025) return vec4(0.);
-    float swell;
-    vec3 uv = flow(p,swell);
-    vec2 folds = textureLod(field,uv,0.).rg-.5;
-    vec2 grit = textureLod(field,uv.zxy*2.63+seconds*.035,0.).rg-.5;
-    float textureBias = .75*swell+1.04*folds.r+.48*grit.r+.17*folds.g+.085*grit.g;
-    float edge = min(p.y,48.-p.y);
-    float density = smoothstep(.24,.72,m+textureBias)*smoothstep(.025,.32,m);
-    density *= smoothstep(0.,2.,edge);
-    if (density<.005) return vec4(0.);
-    vec3 sky = normalize(vec3(.58,.83,.23));
+  ${volumeJitter}
+  float stride = chord/float(STEPS), s0 = .257+.486*jitter;
+  int i0 = max(0,int(ceil(t0/stride-s0-1e-3))), i1 = min(STEPS,int(floor(t1/stride-s0+1e-3))+1);
+  if (i0>=i1) discard;
+
+  vec3 is = 1./span, os = -low*is, dp = ray*stride, p = entry+dp*(s0+float(i0));
+  float t = seconds+phase, t0y = -.72*t;
+  #ifdef STEAM
+    const float outerScale=48., rollScale=27.;
+  #else
+    const float outerScale=75., rollScale=37.;
+  #endif
+  vec3 t1v = vec3(1.1,2.25,-.34)*(t/outerScale), t2v = vec3(1.95,1.24,-.32)*(t/rollScale), t3v = vec3(-.02,.032,.014)*t;
+  const vec3 sky = normalize(vec3(-.62,.74,-.26)), skyS = sky*(2.35/rollScale);
+  vec3 skyA = (sky*2.35)*is, skyB = (sky*7.99)*is;
+  M float fl = flare, fh = flash;
+  #ifdef STEAM
     vec3 source = vec3(0.,3.,2.);
-    #ifndef STEAM
-      source = vec3(1.,9.+3.*flare,2.);
-    #endif
-    vec3 fire = source-p;
-    float range = max(.1,length(fire));
-    float light = shadow(p,fire/range,uv,swell);
-    float opening = shadow(p,sky,uv,swell);
-    float rim = (1.-density)*(.72+grit.r);
-    #ifdef STEAM
-      vec3 color = vec3(.076,.054,.094)+vec3(.54,.347,.292)*opening;
-      color += vec3(.31,.143,.088)*rim;
-      color += vec3(5.8,1.08,.085)*exp(-range*.055)*(.35+light)*(1.+.42*flare);
-      color += flash*vec3(.33,.23,.58)*(.15+opening);
-      return vec4(color,density*.24);
-    #else
-      vec3 color = vec3(.009,.006,.018)+vec3(.064,.038,.104)*opening;
-      color += vec3(.023,.051,.067)*rim*opening;
-      float heat = exp(-range*.125)*(1.+flare*1.65);
-      color += vec3(2.68,.199,.007)*heat*(.105+1.68*light+.35*rim);
-      color += vec3(1.54,.625,.018)*heat*heat*light;
-      vec3 bolt = vec3(38.,15.,-10.)-p;
-      float violet = exp(-.115*length(bolt));
-      color += vec3(.87,.29,1.46)*violet*(.045+flash*(.42+2.7*opening+rim));
-      return vec4(color,density*.54);
-    #endif
-  }
+    M float fS = 1.+.45*fl;
+  #else
+    vec3 source = vec3(2.,7.+2.4*flare,-9.5);
+    M float sd = max(.1,1.28-.96*dot(ray,sky)), hgSky = .55+.45*(.26*inversesqrt(sd)/sd);
+    M float fH = 1.+1.15*fl, fT = 1.+1.1*fl, fB = .68+.48*fl;
+  #endif
 
-  void main() {
-    if (reveal<=0.) discard;
-    vec3 ray = normalize(entry-(eye-origin)/unit);
-    vec3 end = mix(low,low+span,step(vec3(0.),ray));
-    vec3 distanceToExit = abs(end-entry)/max(abs(ray),vec3(.000001));
-    float chord = min(distanceToExit.x,min(distanceToExit.y,distanceToExit.z));
-    float jitter = textureLod(field,(entry+ray*chord*.5)*.047,0.).g;
-    float grain = fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-    float stride = chord/float(STEPS);
-    vec3 p = entry+ray*stride*(.488+.022*grain+.18*(jitter-.5));
-    vec4 volume = vec4(0.);
-    for (int i=0;i<STEPS;i++) {
-      vec4 cloud = scatter(p);
-      float weight = (1.-volume.a)*(1.-exp(-cloud.a*stride));
-      volume += vec4(cloud.rgb,1.)*weight;
-      if (volume.a>.988) break;
-      p += ray*stride;
+  vec4 volume = vec4(0.);
+  for (int i=i0;i<i1;i++) {
+    vec3 pu = p*is+os;
+    M float m = textureLod(shape,pu,0.).r;
+    if (m>=.025) {
+      float qx = p.x-.21*p.y*smoothstep(3.,24.,p.y);
+      M float swell = textureLod(field,vec3(qx,p.y,p.z)*(1./outerScale)-t1v,0.).r-.5;
+      float turn = .28*p.y+t0y+.13*qx+swell*4.4;
+      vec3 uv = p*(1./rollScale)-t2v+vec3(swell*1.25+.24*cos(turn),.24*sin(turn)-swell*.75,.16*cos(turn*.65-.12*p.z))*(5.8/rollScale);
+      M float fold = textureLod(field,uv,0.).r-.5, billow = 1.05*swell+1.25*fold;
+      if (m+billow>.135) {
+        M float detail = textureLod(field,uv.zxy*2.67+t3v,0.).r-.5;
+        #ifdef STEAM
+          M float edge = p.y;
+        #else
+          M float edge = min(p.y,48.-p.y);
+        #endif
+        M float density = smoothstep(.24,.61,m+billow+.24*detail)*smoothstep(.025,.28,m)*smoothstep(0.,2.,edge);
+        if (density>=.005) {
+          vec3 fire = source-p;
+          float r2 = dot(fire,fire), ir = inversesqrt(max(.01,r2));
+          M float range = max(.1,r2*ir);
+          vec3 fireDir = fire*ir, fA = (fireDir*2.35)*is;
+          M vec2 fireSh = shadow(pu,fA,fA*3.4,uv,fireDir*(2.35/rollScale),swell,fold,3.4);
+          M vec2 skySh = shadow(pu,skyA,skyB,uv,skyS,swell,fold,2.55);
+          M float dome = smoothstep(-.16,.15,fold+.5*swell), crevice = 1.-dome;
+          M float rim = (1.-density)*(.55+.45*smoothstep(-.15,.15,detail));
+          M float fireWrap = .65*fireSh.x+.35*fireSh.x*fireSh.x, skyWrap = .74*skySh.x+.26*sqrt(skySh.x);
+          M vec3 color;
+          M float alpha;
+          #ifdef STEAM
+            color = vec3(.048,.044,.082)+vec3(.44,.305,.31)*skyWrap*(.42+.58*skySh.y)+vec3(.28,.135,.105)*rim*(.35+.65*skySh.x);
+            color += vec3(4.6,1.02,.095)*exp(-range*.058)*(.25+fireWrap)*fS;
+            if (fh>0.) color += fh*vec3(.32,.25,.58)*(.18+skySh.x);
+            alpha = density*.25;
+          #else
+            M float fd = max(.1,1.38-1.14*dot(ray,fireDir)), hgFire = .22*inversesqrt(fd)/fd, topMask = smoothstep(9.,32.,p.y);
+            M float veil = clamp(.7+1.2*detail+.75*(swell-fold),.12,1.);
+            M float upward = (.2+.8*skySh.y)*skyWrap;
+            M float scatter = (.22+.78*skySh.y)*skyWrap;
+            color = vec3(.009,.010,.027)*(.93+.36*dome+.7*detail)+vec3(.126,.143,.325)*scatter*veil;
+            color += vec3(1.57,.61,.36)*topMask*upward*(.076+.78*rim+.45*dome)*veil+vec3(.44,.29,.57)*rim*hgSky*(.15+.85*skyWrap);
+            M float heat = exp(-range*.092)*fH, throat = exp(-range*.165)*fT;
+            M float darkFront = 1.-.58*dome*smoothstep(-10.,-2.,p.z), fireLit = fireWrap*(.32+.68*fireSh.y)*darkFront;
+            color += vec3(2.25,.23,.007)*heat*(.35*crevice*darkFront+1.9*fireLit+.54*rim*hgFire);
+            color += vec3(2.1,.86,.048)*throat*(.22*crevice+1.45*fireSh.x*darkFront+.38*rim*hgFire);
+            if (p.y<29. && p.x<46.) {
+              float sx = clamp(p.x,0.,32.);
+              M float sl = length((p-vec3(sx,10.5+.34*sx,-11.-.12*sx))*vec3(.78,1.1,.92));
+              M float belly = exp(-sl*.135)*(1.-smoothstep(14.,29.,p.y))*(1.-smoothstep(8.,46.,p.x))*fB;
+              M float inner = (.28+2.15*crevice*crevice)*(1.-.62*skySh.x)*darkFront;
+              color += vec3(1.7,.217,.008)*belly*(.35*fireLit+1.05*inner+.34*rim*hgFire);
+            }
+            vec3 bolt = vec3(${charge.toArray().map(x=>x.toFixed(1))})-p;
+            float b2 = dot(bolt,bolt);
+            if (fh>0. || b2<1225.) {
+              M float bLen = sqrt(b2), violet = exp(-.145*bLen);
+              if (fh>0.) {
+                M float arc = violet*violet, boltMask = (.12+1.75*crevice*crevice+.75*rim)*darkFront;
+                color += vec3(.66,.26,1.65)*violet*(.018+fh*(boltMask+.95*skySh.x*crevice))+vec3(1.55,1.25,2.75)*arc*fh*(.35+1.1*crevice+.65*rim);
+              } else {
+                color += vec3(.01188,.00468,.0297)*violet;
+              }
+            }
+            alpha = density*(.49-.34*smoothstep(26.,59.,p.x));
+          #endif
+          float weight = (1.-volume.a)*(1.-exp(-alpha*stride));
+          volume += vec4(color,1.)*weight;
+          if (volume.a>.988) break;
+        }
+      }
     }
-    if (volume.a<.002) discard;
-    gl_FragColor = vec4(volume.rgb/volume.a,volume.a*reveal);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
+    p += dp;
   }
+  if (volume.a<.002) discard;
+  gl_FragColor = vec4(volume.rgb/volume.a,volume.a*visible);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
 `;
 
 export function volcanoPlume(kit,light) {
-  const field = turbulenceField();
+  const field = turbulenceField(true);
   const vent = new THREE.Vector3(-14,0,-36);
   const shore = new THREE.Vector3(-12,0,-20);
   const column = envelope(ash,vent);
@@ -173,20 +242,23 @@ export function volcanoPlume(kit,light) {
       vertexShader, fragmentShader, transparent:true, depthWrite:false,
       defines:map===column ? {STEPS:24} : {STEAM:1,STEPS:20},
       uniforms:{
-        ...light, shape:{value:map}, field:{value:field}, span:{value:span},
-        origin:{value:origin}, unit:{value:unit}, low:{value:low}, phase:{value:phase},
+        ...light, ceiling:{value:2}, shape:{value:map}, field:{value:field}, span:{value:span},
+        origin:{value:origin}, unit:{value:null}, low:{value:low}, phase:{value:phase},
       },
     });
     const mesh = new THREE.Mesh(geometry,material);
     mesh.name = name;
     mesh.position.copy(origin);
     mesh.scale.setScalar(unit);
+    material.uniforms.unit.value=mesh.scale;
     mesh.userData.light = true;
     mesh.renderOrder = map===column ? -12 : -10;
     mesh.raycast = ()=>{};
     kit.root.add(mesh);
+    return mesh;
   }
-  add('Eruption column',new THREE.Vector3(-20,42,-88),1,0,vent,column);
+  const cloud=add('Eruption column',ventPosition,1,0,vent,column);
   add('Eastern steam',new THREE.Vector3(8,0,-27),.22,17,shore,vapor);
   add('Western steam',new THREE.Vector3(-40,0,-37),.194,43,shore,vapor);
+  return cloud;
 }

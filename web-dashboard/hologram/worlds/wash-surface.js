@@ -38,6 +38,7 @@ export const surfaceVertex = `
   varying vec2 shore;
   varying vec3 breaker;
   uniform vec3 boat, trim;
+  uniform vec4 portAxis;
   ${courseUniforms}
   uniform float clock;
   float seed(float x){
@@ -60,9 +61,11 @@ export const surfaceVertex = `
     float kind = washPart.z;
     mat2 basis = mat2(course.x,course.y,-course.y,course.x);
     float h = 0.;
-    shore = position.xz;
     breaker = vec3(0.);
-    if(abs(kind)==1.){
+    if(kind==0.){
+      float run=position.z<0. ? portAxis.z*(1.-.635*portAxis.w) : -position.z;
+      shore=portAxis.xy*run+vec2(-portAxis.y,portAxis.x)*position.x;
+    } else if(abs(kind)==1.){
       float s = uv.x*2.;
       vec2 hull = shoulder(s);
       float flow = 10.7*s-clock*5.7;
@@ -118,7 +121,7 @@ export const surfaceVertex = `
       shore = boat.xz+basis*point;
       breaker = vec3(h,1.,1.);
     }
-    gl_Position = projectionMatrix*modelViewMatrix*vec4(shore.x,h,shore.y,1.);
+    gl_Position = projectionMatrix*(modelViewMatrix*vec4(shore.x,h,shore.y,1.));
   }
 `;
 
@@ -126,7 +129,7 @@ export const wakeField = `
   float wake = 0.;
   float textureFoam = .46*wave.b+.72*chop.b+.91*ripple.b+.54*(bubbles.r-.5);
   float surge = .13*tide.b+.17*wave.b+.084*chop.b;
-  vec3 surfacePoint = vec3(p.x,breaker.x,p.y);
+  vec3 surfacePoint = vec3(shore.x,breaker.x,shore.y);
   vec3 face = cross(dFdx(surfacePoint),dFdy(surfacePoint));
   if(dot(offset,offset)<441.){
     vec4 path = wakePath(offset);

@@ -1,5 +1,6 @@
+import { measuredSide } from './eye.js';
 import { panel } from './panel.js';
-import { hourInterval, legend } from './guides.js';
+import { hourInterval, hourStart, legend } from './guides.js';
 import { calibrate } from './calibration.js';
 import { createMotion, nativeBridge } from './pose.js';
 import { createReadings, heatPeak } from './readings.js';
@@ -19,8 +20,22 @@ export async function prepare(audio, landscapes, scenery) {
   const [mixer, renderer, media] = await Promise.all([
     audio(), ...(nativeRenderer() ? [] : [landscapes(), scenery()]),
   ]);
-  if (typeof mixer.soundscape !== 'function') throw new Error('Missing scene audio.');
-  if (renderer) createStage = renderer.bindScenery(media);
+  if (typeof mixer.soundscape !== 'function') {
+    audio.discard?.(mixer);
+    throw new Error('Missing scene audio.');
+  }
+  if (renderer) {
+    if (typeof renderer.bindScenery !== 'function') {
+      landscapes.discard?.(renderer);
+      throw new Error('Missing landscape renderer.');
+    }
+    try {
+      createStage = renderer.bindScenery(media);
+    } catch (error) {
+      scenery.discard?.(media);
+      throw error;
+    }
+  }
   soundscape = mixer.soundscape;
 }
 
@@ -33,11 +48,11 @@ export function open(page, action) {
   const events = new AbortController();
   const { signal } = events;
   const dark = () => ui.style.value === 'cinematic' || getComputedStyle(document.documentElement).colorScheme === 'dark';
-  let inspecting=false;
-  let stage, animation, lastTime, pointer, signature, chart, selected, failed;
+  let inspecting=false, checking=false, raiseCount=0;
+  let stage, animation, idleTimer, lastTime, pointer, signature, chart, selected, failed;
   let elapsed = 0, duration = 1600;
   let status = '', target, suspended = false;
-  let clock = 0, lastAmbient = 0, lastAction = 0;
+  let clock = 0, soundAngle = 0, lastAmbient = 0, lastAction = 0;
   let tourTimer, tourStep = false, cameraManipulating = false, inMotion = false;
   const fingers = new Map();
   const metal = nativeRenderer();
@@ -63,16 +78,18 @@ export function open(page, action) {
   const zoomMessage = metal ? 'Return to 100% zoom to align the 3D view.' : 'Return to 100% zoom to align the fold.';
   const on = (element, key, fn) => element?.addEventListener(key, fn, { signal });
   const say = message => { ui.notice.textContent = aligned() ? message : zoomMessage; };
-  const sound = soundscape(controls, active, invalidate);
+  const scoreFor = show => show?.id === 'models' && show.kind === 'stack' ? 'beams' : show?.kind;
+  const sound = soundscape(controls, active, invalidate, () => readings.neighbors().map(scoreFor));
   const direct = manipulation({
     cue: sound.cue,
-    hit(x, y) {
+    cancelGestures: sound.cancelGestures,
+    hit(x, y, pressedAt) {
       if (inspecting) return setCloseup(false);
-      return stage?.point(x, y);
+      return stage?.point(x, y, pressedAt);
     },
     cancelPick: () => stage?.cancelPick?.(),
     picked(hit, x) {
-      if (!hit?.item || !active() || !aligned() || !ui.sheet.hidden) return;
+      if (checking || !hit?.item || !active() || !aligned() || !ui.sheet.hidden) return;
       if (hit.item.id === selected) sound.cue('tap', x - 0.5);
       readings.select(hit.item.id);
     },
@@ -81,10 +98,11 @@ export function open(page, action) {
   const motion = createMotion(invalidate, text => {
     status = text;
     say(text);
+    if (metal) trackingButton();
   }, hand);
-  const calibration = calibrate(controls, signal, invalidate, () => {
+  const calibration = calibrate(controls, signal, invalidate, (centerSide, viewpointOnly) => {
     direct.cancel(true);
-    motion.recenter();
+    motion.recenter(centerSide, viewpointOnly);
   }, say);
   const { config } = calibration;
   if (noMotion()) controls.choose(ui.fx, 'intro');
@@ -117,10 +135,10 @@ export function open(page, action) {
       ui.handError.hidden = false;
       ui.handError.textContent = error;
       direct.cancel();
-      motion.recenter();
+      motion.hands();
       return;
     }
-    if (!active() || !aligned() || !ui.sheet.hidden || pointer || !config.gestures) return;
+    if (checking || !active() || !aligned() || !ui.sheet.hidden || pointer || !config.gestures) return;
     if (data) {
       if (gesture !== 'release' && gesture !== 'cancel') stopTour();
       cameraManipulating = true;
@@ -155,9 +173,10 @@ export function open(page, action) {
     rate.release();
     resetMeter();
     budget.reset();
+    clearTimeout(idleTimer);
     if (animation != null) cancelAnimationFrame(animation);
     animation = lastTime = null;
-    motion.stop();
+    motion.stop(false);
     trackingButton();
   }
 
@@ -214,7 +233,36 @@ export function open(page, action) {
     invalidate();
   }
 
+  let depthAdjusted = false;
+  function depthMode(on) {
+    if (on === checking || on && (!metal || !aligned() || config.mode !== 'duo')) return;
+    if (on) sheet();
+    stopTour();
+    clearInput(false);
+    checking = on;
+    if (on) ++raiseCount;
+    dialog.dataset.depth = String(on);
+    ui.depth.hidden = !on;
+    ui.depthSide.value = String(config.eyeX);
+    depthAdjusted = false;
+    if (on) sound.pause();
+    trackingButton();
+    stage?.resize();
+    invalidate();
+    (on ? ui.depthReturn : ui.calibrate).focus({preventScroll:true});
+  }
+
   function trackingButton() {
+    if (checking) {
+      ui.depthSide.hidden = motion.running;
+      ui.depthTrace.hidden = !motion.running;
+      ui.depthMirror.disabled = !motion.running;
+      ui.depthMirror.setAttribute('aria-pressed', String(config.mirror));
+      const help = motion.running
+        ? 'Sit at your usual height and lean slowly. The base should stay still as the globe passes the stars.'
+        : 'Open the Duo to about 130° and tap Track, or use the slider to preview each side.';
+      if (ui.depthHelp.textContent !== help) ui.depthHelp.textContent = help;
+    }
     const label = motion.running ? 'Stop' : 'Track';
     ui.track.querySelector('span').textContent = label;
     ui.track.setAttribute('aria-label', label);
@@ -226,11 +274,13 @@ export function open(page, action) {
     animation = null;
     if (!active() || !stage) return;
     if (!aligned()) return invalidate();
-    const live = !!chart && ui.fx.value === 'live' && !noMotion() && ui.sheet.hidden;
-    const fast = motion.running || pointer || inMotion || stage.changing || elapsed < duration
-      || live && (ui.sustain.checked || now - lastAction < 3200);
+    if (checking && config.mode !== 'duo') depthMode(false);
+    const live = !checking && !!chart && ui.fx.value === 'live' && !noMotion() && ui.sheet.hidden;
+    const ambientFast = live && (ui.sustain.checked || now - lastAction < 3200);
+    const responsive = motion.running || !!pointer || stage.changing || ambientFast;
+    const fast = responsive || inMotion || elapsed < duration;
     rate.preferFast(fast, output.active);
-    if (live && !fast && now - lastAmbient < 31) return invalidate();
+    if (!metal && live && !fast && now - lastAmbient < 31) return invalidate();
     lastAmbient = now;
     const begin = performance.now();
     const delta = lastTime == null ? 0 : Math.max(0, now - lastTime);
@@ -238,6 +288,12 @@ export function open(page, action) {
     elapsed = noMotion() ? duration : Math.min(duration, elapsed + Math.min(delta, 65));
     if (!metal && (live || (ui.fx.value === 'intro' && elapsed < duration))) clock += Math.min(delta, 65) / 1000;
     const reading = motion.sample(begin, delta || 16, config);
+    if (checking && motion.running) {
+      ui.headDot.hidden = !reading.valid;
+      if (reading.valid) ui.depthSide.value = String(reading.eye.x);
+      const position = 50 + reading.eye.x * 50 / (config.auto ? measuredSide : 70);
+      ui.headDot.style.left = `clamp(7px, ${position}%, 100% - 7px)`;
+    }
     if (cameraManipulating && (!motion.running || !reading.valid || !config.gestures)) {
       direct.cancel();
       cameraManipulating = false;
@@ -245,14 +301,20 @@ export function open(page, action) {
     const manipulation = direct.sample(begin, delta, noMotion());
     if (inspecting && direct.expanded) setCloseup(false);
     manipulation.inspect=inspecting;
+    soundAngle=manipulation.angle*(1-manipulation.spread);
     inMotion = manipulation.active;
     controls.toggle('expand', direct.expanded);
     try {
       stage.resolution(budget.scale);
       output.adapt(rate.headroom, delta);
-      const plan = metal && {duration, replay: playID, fast: !!fast, live, ambience: ui.ambience.checked, intro: ui.fx.value === 'intro',
-        reduced: noMotion(), tracking: motion.running, dark: dark()};
-      if (!stage.frame(config, reading.eye, elapsed / duration, clock, ui.fx.value !== 'off', noMotion() ? 500 : delta, manipulation, output, plan)) {
+      const plan = metal && {duration, replay: playID, fast: responsive || inMotion || elapsed < duration, live, ambience: !checking && ui.ambience.checked, intro: !checking && ui.fx.value === 'intro',
+        reduced: noMotion(), tracking: motion.running, poseStatusOnly: !checking, dark: dark()};
+      if (checking) ui.depthRaise.hidden = noMotion() || ui.fx.value === 'off';
+      const chartView = metal && motion.manualCenter ? {...config,manualSide:true} : config;
+      const layout = checking ? {...config, instrument:true, grid:ui.grid.value, raise:ui.depthRaise.hidden ? 0 : raiseCount,
+        manualSide:!motion.running && (depthAdjusted || motion.manualCenter),eyeX:motion.running ? config.eyeX : Number(ui.depthSide.value)}
+        : metal && config.mode === 'duo' && ui.tabletop.checked ? {...chartView,tabletop:true,grid:ui.grid.value} : chartView;
+      if (!stage.frame(layout, reading.eye, elapsed / duration, clock, ui.fx.value !== 'off', noMotion() ? 500 : delta, manipulation, output, plan)) {
         stage.pause?.();
         output.suspend();
         rate.release();
@@ -269,13 +331,22 @@ export function open(page, action) {
       output.resume(stage.supportsExtended);
       if (ui.notice.textContent === 'Recalibrate to align both displays.') say('');
     }
-    if (!metal) sound.frame(clock, live || (!noMotion() && ui.fx.value === 'intro' && elapsed < duration), inspecting);
+    if (!metal) sound.frame(stage.soundTime ?? clock, live || (!noMotion() && ui.fx.value === 'intro' && elapsed < duration), inspecting, soundAngle, stage.soundPan, stage.soundLevels, stage.soundKind);
     const moving = elapsed < duration;
     const state = moving ? 'revealing' : stage.changing ? 'moving' : 'still';
     if (dialog.dataset.motion !== state) dialog.dataset.motion = state;
     if (motion.running) {
       const text = reading.valid ? status : reading.age == null ? status : 'Looking for a face';
       if (ui.notice.textContent !== text) say(text);
+    }
+    if (metal) {
+      clearTimeout(idleTimer);
+      if (moving || pointer || manipulation.active || (checking && motion.running)) return invalidate();
+      lastTime = null;
+      if (!motion.running && !stage.changing && !ui.sustain.checked && ambientFast) {
+        idleTimer = setTimeout(invalidate, Math.max(0, lastAction + 3200 - now));
+      }
+      return;
     }
     const running = moving || stage.changing || motion.running || live || pointer || manipulation.active || output.changing;
     const cpu = performance.now() - begin;
@@ -287,7 +358,7 @@ export function open(page, action) {
     budget.sample({ interval: delta, cpu, gpu: stage.gpu, moving: fast,
       maximumHz: window.aacNativeHinge?.maximumFramesPerSecond, nativeHz: rate.nativeHz });
     const report = meter.read(!running);
-    if (report && !metal) {
+    if (report) {
       const stats = [
         report.fps.toFixed(0) + ' fps submitted',
         report.p95.toFixed(1) + ' ms p95 interval',
@@ -316,7 +387,7 @@ export function open(page, action) {
     playID++;
     dialog.dataset.motion='revealing';
     clock = 0;
-    if (metal) sound.frame(0, false, inspecting);
+    if (metal) sound.pause();
     elapsed = 0;
     lastTime = null;
     lastAction = performance.now();
@@ -353,7 +424,7 @@ export function open(page, action) {
       day.setAttribute('aria-pressed',String(hour.row === row));
     }
     controls.choose(ui.hour, hour.id, next.items.filter(i => i.row === hour.row)
-      .sort((a,b) => a.col - b.col).map(i => [i.id, String(i.col).padStart(2, '0') + ':00']));
+      .sort((a,b) => a.col - b.col).map(i => [i.id, hourStart(i)]));
     controls.choose(ui.weekday, String(hour.row), weekdays.flatMap((day, row) =>
       next.items.some(i => i.row === row) ? [[String(row), day]] : []));
     ui.peak.disabled = !peak;
@@ -380,7 +451,7 @@ export function open(page, action) {
     dialog.dataset.style = ui.style.value;
     if (!next || ui.after.disabled || (reason !== 'refresh' && !tourStep)) stopTour();
     if (['entry', 'exhibit', 'filter'].includes(reason)) direct.cancel(true);
-    sound.place(next?.id === 'models' && next.kind === 'stack' ? 'beams' : next?.kind);
+    sound.place(scoreFor(next));
     ui.tour.disabled = !next || ui.after.disabled;
     ui.expand.disabled = !next;
     ui.closeup.hidden = !next;
@@ -456,7 +527,7 @@ export function open(page, action) {
           if (Number.isFinite(data.audioClock)) {
             if (data.audioClock < clock || !active()) return;
             clock = data.audioClock;
-            sound.frame(clock, data.playing === true && !noMotion() && ui.sheet.hidden, inspecting);
+            sound.frame(Number.isFinite(data.soundTime) ? data.soundTime : clock, !checking && data.playing === true && !noMotion() && ui.sheet.hidden, inspecting, soundAngle, data.soundPan, data.soundLevels, data.soundKind);
             return;
           }
           if (Number.isFinite(data.progress)) elapsed = Math.max(elapsed, data.progress * duration);
@@ -503,12 +574,13 @@ export function open(page, action) {
   });
   on(dialog, 'cancel', e => {
     e.preventDefault();
-    if (ui.sheet.hidden && inspecting) setCloseup(false);
+    if (checking) depthMode(false);
+    else if (ui.sheet.hidden && inspecting) setCloseup(false);
     else if (ui.sheet.hidden) dispatch('exit');
     else sheet();
   });
   on(dialog, 'keydown', e => {
-    if (!ui.sheet.hidden || e.target.tagName === 'SELECT') return;
+    if (checking || !ui.sheet.hidden || e.target.tagName === 'SELECT') return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       readings.step(e.key === 'ArrowLeft' ? -1 : 1);
@@ -519,7 +591,7 @@ export function open(page, action) {
   });
   let wheelDelta = 0, wheelAt = -Infinity, switchedAt = -Infinity;
   dialog.addEventListener('wheel', e => {
-    if (!ui.sheet.hidden || e.ctrlKey || e.metaKey || !active() || !aligned()) return;
+    if (checking || !ui.sheet.hidden || e.ctrlKey || e.metaKey || !active() || !aligned()) return;
     e.preventDefault();
     const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
     if (e.timeStamp - wheelAt > 150 || delta * wheelDelta < 0) wheelDelta = 0;
@@ -544,7 +616,7 @@ export function open(page, action) {
     direct.accept('pair', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span, time: performance.now() }, true);
   }
   on(canvas, 'pointerdown', e => {
-    if (e.button !== 0 || !active() || !aligned() || !ui.sheet.hidden || fingers.size >= 2) return;
+    if (checking || e.button !== 0 || !active() || !aligned() || !ui.sheet.hidden || fingers.size >= 2) return;
     if (!e.isPrimary && (e.pointerType !== 'touch' || fingers.size !== 1)) return;
     stopTour();
     cameraManipulating = false;
@@ -557,6 +629,7 @@ export function open(page, action) {
       return pair();
     }
     pointer = {id: e.pointerId, x: e.clientX, y: e.clientY, since: e.timeStamp, start, eyeX: config.eyeX, eyeY: config.eyeY};
+    if (!inspecting) start.pressedAt = stage?.press?.(start.x, start.y, e.timeStamp);
     invalidate();
   });
   on(canvas, 'pointermove', e => {
@@ -586,7 +659,7 @@ export function open(page, action) {
     const dy = e.clientY - pointer.y;
     if (pointer.drag === 'slide' && Math.abs(dy) > 40) readings.travel(dy < 0 ? 1 : -1);
     else if (pointer.drag === 'spin') direct.release(performance.now());
-    else if (!pointer.drag) direct.tap(finger(e), performance.now());
+    else if (!pointer.drag) direct.tap(pointer.start.pressedAt == null ? finger(e) : pointer.start, performance.now());
     pointer = null;
   });
   on(canvas, 'lostpointercapture', e => {
@@ -603,14 +676,15 @@ export function open(page, action) {
     ui.handError.hidden = true;
     config.gestures = ui.gestures.checked;
     direct.cancel();
-    motion.recenter();
+    motion.hands();
   };
   ui.track.onclick = () => {
     if (!active() || !aligned()) return;
     if (motion.running) {
+      depthAdjusted = false;
       motion.stop();
       status = '';
-      say('Manual view · drag to look around');
+      say(checking ? '' : 'Manual view · drag to look around');
     } else {
       motion.start(config);
     }
@@ -618,11 +692,30 @@ export function open(page, action) {
     invalidate();
   };
   ui.exit.onclick = () => dispatch('exit');
-  ui.calibrate.onclick = () => sheet('settings');
+  ui.depthCheck.onclick = () => depthMode(true);
+  ui.depthRaise.onclick = () => { ++raiseCount; invalidate(); };
+  ui.tabletop.onchange = invalidate;
+  ui.depthReturn.onclick = () => depthMode(false);
+  ui.depthCenter.onclick = () => {
+    depthAdjusted = true;
+    ui.depthSide.value = '0';
+    calibration.center();
+  };
+  ui.depthMirror.onclick = () => {
+    ui.mirror.checked = !ui.mirror.checked;
+    ui.mirror.onchange();
+    trackingButton();
+  };
+  ui.depthSide.oninput = () => { depthAdjusted = true; invalidate(); };
+  ui.calibrate.onclick = () => {
+    depthMode(false);
+    sheet('settings');
+  };
   ui.done.onclick = ui.curtain.onclick = () => sheet();
   function setCloseup(on) {
     if (on===inspecting) return;
     inspecting=on;
+    sound.focus(on);
     ui.closeup.setAttribute('aria-pressed',String(on));
     ui.closeup.title=on ? 'Return to overview' : 'Close-up';
     ui.closeup.setAttribute('aria-label',ui.closeup.title);
@@ -701,7 +794,7 @@ export function open(page, action) {
     ui.cadence.hidden = !ui.diagnostics.checked;
     invalidate();
   };
-  ui.grid.onchange = () => { dialog.dataset.grid = ui.grid.value; };
+  ui.grid.onchange = () => { dialog.dataset.grid = ui.grid.value; invalidate(); };
   dialog.dataset.grid = 'lines';
   return { update: readings.update, health: readings.health, show, dispose };
 }

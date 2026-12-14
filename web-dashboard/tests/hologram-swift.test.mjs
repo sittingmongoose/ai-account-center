@@ -19,7 +19,7 @@ function session(t) {
   };
   const ui = {
     canvas: { parentElement: dialog, getBoundingClientRect: () => ({ ...size, top: 0 }) },
-    style: { value: 'cinematic' }, resolve: { value: 'auto', options: ['auto','native','temporal','spatial'].map(value => ({value})) }, brilliance: { nextElementSibling: {} },
+    style: { value: 'cinematic' }, resolve: { value: 'auto', options: ['auto','native','temporal','spatial','adaptiveTemporal'].map(value => ({value})) }, brilliance: { nextElementSibling: {} },
     hdr: {}, hdrOptions: {}, hdrStatus: {}, nativeOptions: {}, nativeStatus: {}, metalLoading: {}, cadence: {}, stats: {},
   };
   const messages = [], reports = [], failures = [];
@@ -39,7 +39,7 @@ function session(t) {
     else globalThis.window = previous;
   });
   stage.set(chart, 'one', 'cinematic', true, 'entry');
-  return { messages, reports, failures, generation, emit, stage, ui, frame };
+  return { messages, reports, failures, generation, emit, stage, ui, frame, dialog };
 }
 
 test('a prepared refresh leaves the current plan and picking live until a matching reply',async t=>{
@@ -246,6 +246,29 @@ test('a ready native refresh commits after the latest in-flight tap, including a
   assert.equal(sent.chart.items[1].value,77);
 });
 
+test('a tap carries its original press time through delayed delivery and ignores an invalidated press', async t=>{
+  const {messages,stage,frame,emit}=session(t);
+  frame();
+  const pressTime=performance.now()-275;
+  const stamp=stage.press(.43,.51,pressTime);
+  const down=JSON.parse(messages.at(-1).payload);
+  assert.equal(messages.at(-1).operation,'press');
+  assert.equal(down.pressedAt,stamp);
+  assert.ok(Date.now()-1000*stamp>=274);
+  frame();
+  const tap=stage.point(.43,.51,stamp);
+  const up=JSON.parse(messages.at(-1).payload);
+  assert.ok(up.id>down.id);
+  assert.deepEqual(up,{...down,id:up.id});
+  emit({id:up.id,point:JSON.stringify({id:'two',point:{x:3,y:4,z:5}})});
+  assert.equal((await tap).item,chart.items[1]);
+  const stale=stage.press(.53,.54,performance.now());
+  stage.cancelPick();
+  const count=messages.length;
+  assert.equal(stage.point(.53,.54,stale),null);
+  assert.equal(messages.length,count);
+});
+
 test('Metal resolves only the current pick ticket against the active chart', async t => {
   const { messages, stage, frame, emit, generation } = session(t);
   frame();
@@ -279,11 +302,11 @@ test('Metal resolves only the current pick ticket against the active chart', asy
 
 test('Metal holds enhanced scaling until confirmed and recovers obsolete choices',async t=>{
   const {ui,stage,messages,frame,emit} = session(t);
-  assert.deepEqual(ui.resolve.options.filter(o=>o.disabled).map(o=>o.value),['temporal','spatial']);
+  assert.deepEqual(ui.resolve.options.filter(o=>o.disabled).map(o=>o.value),['temporal','spatial','adaptiveTemporal']);
   ui.resolve.value='temporal';
   emit({capabilities:{metal4Temporal:false,metal4Spatial:true}});
   assert.equal(ui.resolve.value,'auto');
-  assert.deepEqual(ui.resolve.options.filter(o=>o.disabled).map(o=>o.value),['temporal']);
+  assert.deepEqual(ui.resolve.options.filter(o=>o.disabled).map(o=>o.value),['temporal','adaptiveTemporal']);
   frame();
   assert.equal(JSON.parse(messages.at(-1).payload).resolution,'auto');
   const hit=stage.point(.3,.3);
@@ -291,6 +314,25 @@ test('Metal holds enhanced scaling until confirmed and recovers obsolete choices
   stage.cancelPick();
   emit({id,point:JSON.stringify({id:'one'})});
   assert.equal(await hit,null);
+});
+
+test('adaptive temporal needs a capable renderer and reports actual reconstruction and scale', t => {
+  const {ui,stage,messages,frame,emit} = session(t);
+  const choice = ui.resolve.options.find(o => o.value === 'adaptiveTemporal');
+  emit({capabilities:{metal4Temporal:true}});
+  assert.equal(choice.disabled,true);
+  emit({capabilities:{metal4Temporal:true,metal4AdaptiveTemporal:true}});
+  assert.equal(choice.disabled,false);
+  ui.resolve.value = choice.value;
+  frame();
+  assert.equal(JSON.parse(messages.at(-1).payload).resolution,choice.value);
+  for (const [method,ratio,label] of [['temporal',.76,'MetalFX Temporal · 76%'], ['spatial',.68,'MetalFX Spatial · 68%']]) {
+    emit({version:1,replay:timeline.replay,method,ratio});
+    assert.equal(ui.nativeStatus.textContent,'Metal 4 · '+label);
+  }
+  emit({capabilities:{metal4Temporal:true,metal4AdaptiveTemporal:false}});
+  assert.equal(ui.resolve.value,'auto');
+  stage.dispose();
 });
 
 test('only acknowledged native datasets accept compact selections', t=>{
@@ -311,6 +353,37 @@ test('only acknowledged native datasets accept compact selections', t=>{
   assert.deepEqual(change().chart,chart);
 });
 
+test('a filtered readout covers the prior account until a matching drawable actually presents', t => {
+  const { stage, ui, emit, dialog, frame } = session(t);
+  const present = (version, replay = 2) => emit({ version, replay, presented: true });
+  frame();
+  present(1);
+  assert.equal(ui.metalLoading.hidden, true);
+  const next = { ...chart, items: chart.items.map(item => ({ ...item, value: item.value + 1 })) };
+  stage.set(next, 'one', 'cinematic', true, 'filter');
+  assert.equal(ui.metalLoading.hidden, false);
+  assert.equal(dialog.dataset.filtering, 'true');
+  present(1);
+  frame();
+  emit({ version: 2, replay: 2, method: 'native', ratio: 1 });
+  stage.set(next, 'two', 'cinematic', true, 'selection');
+  frame();
+  present(2);
+  present(3, 1);
+  emit({ version: 3, replay: 2, method: 'native', ratio: 1 });
+  assert.equal(ui.metalLoading.hidden, false);
+  assert.equal(dialog.dataset.filtering, 'true');
+  present(3);
+  assert.equal(ui.metalLoading.hidden, true);
+  assert.equal(dialog.dataset.filtering, undefined);
+  stage.set(next, 'two', 'cinematic', true, 'refresh');
+  assert.equal(dialog.dataset.filtering, undefined);
+  stage.set(null, undefined, 'cinematic', true, 'filter');
+  assert.equal(dialog.dataset.filtering, 'true');
+  stage.dispose();
+  assert.equal(dialog.dataset.filtering, undefined);
+});
+
 test('unacknowledged filters survive a coalesced tap and clear the outgoing readings', t=>{
   const {stage, emit, messages, frame} = session(t);
   const payload=()=>JSON.parse(messages.at(-1).payload);
@@ -327,6 +400,28 @@ test('unacknowledged filters survive a coalesced tap and clear the outgoing read
   emit({version:5,replay:2,method:'native'});
   stage.set(next,'two','cinematic',true,'selection');
   assert.deepEqual(payload(),{selected:'two',reason:'selection',direction:1});
+});
+
+test('a pending filter survives an empty chart, navigation and a style change until presentation', t => {
+  const {stage, emit, frame, messages, dialog} = session(t);
+  const next = {...chart,kind:'deck',items:[{id:'new',value:50}]};
+  const payload = () => JSON.parse(messages.at(-1).payload);
+  frame();
+  stage.set(null, undefined, 'cinematic', true, 'filter');
+  stage.set(next, 'new', 'cinematic', true, 'exhibit');
+  assert.equal(payload().reason, 'filter');
+  assert.deepEqual(payload().chart, next);
+  frame();
+  emit({version:3, replay:2, method:'native'});
+  stage.set(next, 'new', 'glass', true, 'style');
+  assert.equal(payload().reason, 'filter');
+  frame();
+  emit({version:3, replay:2, presented:true});
+  assert.equal(dialog.dataset.filtering, 'true');
+  emit({version:4, replay:2, presented:true});
+  assert.equal(dialog.dataset.filtering, undefined);
+  stage.set(chart, 'one', 'glass', true, 'exhibit');
+  assert.equal(payload().reason, 'exhibit');
 });
 
 test('resizes and changed crease geometry invalidate queued native picks without disturbing a stable layout',async t=>{

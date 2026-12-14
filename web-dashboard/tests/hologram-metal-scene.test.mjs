@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
-import { PlaneGeometry, Mesh, MeshBasicMaterial, DataTexture } from 'three';
+import { PlaneGeometry, Mesh, MeshBasicMaterial, DataTexture, Vector3 } from 'three';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { nativeCaption } from '../../ios-app/Renderer/labels.js';
 import { assets } from '../../ios-app/Renderer/assets.js';
@@ -12,8 +13,39 @@ import { defaults } from '../hologram/projection.js';
 const lib=JSON.parse(gunzipSync(readFileSync(new URL('../../ios-app/Renderer/Landscapes.gz',import.meta.url))));
 const size = {width:626, height:890, bufferWidth:1252, bufferHeight:1780, outputWidth:1878, outputHeight:2670, top:80, bottom:745};
 
+test('draws keep 16-bit index streams compact and rebind 32-bit replacements without truncation',()=>{
+  const draws=new Map(), buffers=new Map();
+  const cache=assets(lib.layouts,(kind,id,text,array)=>{
+    if (kind===3) draws.set(id,JSON.parse(text));
+    if (kind===1) buffers.set(id,array);
+  });
+  const plane=new PlaneGeometry(), mesh=new Mesh(plane,new MeshBasicMaterial());
+  plane.setDrawRange(3,3);
+  const small=draws.get(cache.draw(mesh).id);
+  assert.equal(small.indexBytes,2);
+  assert.equal(buffers.get(small.index),plane.index.array);
+  assert.equal(buffers.get(small.index).byteLength,12);
+  cache.next();
+  const wide = new PlaneGeometry(1,1,256,256);
+  plane.setIndex(wide.index);
+  const large=draws.get(cache.draw(mesh).id);
+  assert.equal(large.indexBytes,4);
+  const indices=buffers.get(large.index);
+  assert.equal(indices,wide.index.array);
+  assert.ok(indices.some(x=>x>65535));
+  cache.next();
+  plane.setIndex(null);
+  const plain=draws.get(cache.draw(mesh).id);
+  assert.equal(plain.indexBytes,0);
+  assert.equal(plain.index,0);
+  cache.dispose();
+  plane.dispose();
+  mesh.material.dispose();
+  wide.dispose();
+});
+
 test('the Metal archive samples interpolated materials at a stable pixel center under MSAA',()=>{
-  assert.match(lib.metal,/float3 spike \[\[user\(locn0\)\]\]/);
+  assert.equal(lib.metal.match(/float2 spike \[\[user\(locn0\)\]\]/g)?.length,2);
   assert.doesNotMatch(lib.metal,/centroid_perspective|centroid_no_perspective/);
 });
 
@@ -145,6 +177,88 @@ test('a delayed first raster cannot block later caption uploads or force a secon
   assert.equal(live.size,0);
 });
 
+test('a staged entrance holds hidden lighthouse maps through the reveal and releases both scenes',async t=>{
+  await import('../../ios-app/Renderer/entry.js');
+  const saved={__aacBind:globalThis.__aacBind,__aacCaption:globalThis.__aacCaption};
+  globalThis.__aacCaption=key=>{
+    const {width,height}=JSON.parse(key);
+    return new Uint8Array(width*height*4);
+  };
+  const active=new Set();
+  const uploads=[];
+  const rasters=new Set();
+  const duplicates=[];
+  let switched=false;
+  const layout=JSON.stringify({size,config:{...defaults,mode:'duo',angle:134.06,tabletop:true}});
+  const payload=(name,reason='exhibit')=>{
+    const chart=exhibit(name);
+    return JSON.stringify({chart,selected:chart.items[0].id,finish:'cinematic',dark:true,reason,direction:-1});
+  };
+  function open(name) {
+    globalThis.__aacBind=(kind,id,text,bytes)=>{
+      const key=name+'/'+id;
+      if (kind) active.add(key);
+      else assert.ok(active.delete(key));
+      if (name==='heat' && kind===2) {
+        const asset=JSON.parse(text).name;
+        if (asset) uploads.push(asset);
+        if (bytes) {
+          if (switched && rasters.has(bytes)) duplicates.push(id);
+          rasters.add(bytes);
+        }
+      }
+    };
+    const world=globalThis.__aacOpen(lib.layouts);
+    world.configure(layout);
+    return world;
+  }
+  const prior=open('columns'), next=open('heat');
+  t.after(()=>{
+    prior.dispose();
+    next.dispose();
+    Object.assign(globalThis,saved);
+  });
+  const draw=(model,p,delta=8)=>model.frame(1252,1780,1878,2670,.68,0,0,p,4,true,delta,1000+p*1500,false);
+  prior.set(payload('columns','entry'));
+  draw(prior,1);
+  const json=payload('heat');
+  for(const reason of ['filter','refresh','selection']) assert.equal(prior.depart(payload('heat',reason)),0);
+  const cut=prior.depart(payload('deck'));
+  assert.equal(cut,.22);
+  draw(prior,.08);
+  assert.equal(prior.depart(json),cut);
+  assert.equal(prior.capture(),'');
+  next.set(json);
+  next.restore(prior.capture(false,true));
+  draw(next,1);
+  assert.ok(uploads.includes('lime-relief'));
+  const staged=uploads.slice();
+  assert.equal(draw(prior,.215).dissolve,-1);
+  assert.equal(prior.point(.5,.5),'null');
+  next.restore(prior.capture(false,true));
+  const choice=JSON.stringify({selected:'test-1',reason:'selection'});
+  prior.set(choice,json);
+  draw(prior,1);
+  assert.equal(JSON.parse(prior.capture()).config.angle,134.06);
+  prior.dispose();
+  for (const t of [cut,.226,.232,.248,.28,.5,.75,.93,1]) {
+    if(t===.226) {
+      switched=true;
+      next.set(choice);
+    }
+    const amount=draw(next,t).dissolve;
+    if (t<.337) assert.ok(Math.abs(amount-(1-(t-cut)/(1-cut)/.15))<1e-7);
+    else assert.equal(amount,undefined);
+  }
+  draw(next,1,500);
+  assert.ok(rasters.size>2);
+  assert.deepEqual(duplicates,[]);
+  assert.deepEqual(uploads,staged);
+  assert.equal(JSON.parse(next.capture()).config.angle,134.06);
+  next.dispose();
+  assert.equal(active.size,0);
+});
+
 test('a harbor preview preserves reveal timing and rejects a moving or replaced exhibit',async t=>{
   await import('../../ios-app/Renderer/entry.js');
   const saved={__aacBind:globalThis.__aacBind,__aacCaption:globalThis.__aacCaption};
@@ -251,6 +365,58 @@ test('native activation restores the last displayed inspection pose in both dire
   }
 });
 
+test('a Metal caption shares only its plane and compatible commands, never its measurement or pixel state', t => {
+  const prior=globalThis.__aacCaption;
+  t.after(()=>{
+    if(prior) globalThis.__aacCaption=prior;
+    else delete globalThis.__aacCaption;
+  });
+  globalThis.__aacCaption=key=>{
+    const {width,height}=JSON.parse(key);
+    return new Uint8Array(width*height*4);
+  };
+  const live=new Set();
+  const cache=assets(lib.layouts,(kind,id)=>{
+    if(kind) live.add(id);
+    else assert.equal(live.delete(id),true);
+  });
+  const first=nativeCaption('Reading 33',8,2);
+  const another=nativeCaption('Reading 72',8,2);
+  const wider=nativeCaption('Reading 74',9,2);
+  const taller=nativeCaption('Reading 75',8,3);
+  assert.equal(first.geometry,another.geometry);
+  assert.notEqual(first.material,another.material);
+  assert.notEqual(first.geometry,wider.geometry);
+  assert.notEqual(first.geometry,taller.geometry);
+  const draw=cache.draw(first);
+  assert.equal(cache.draw(another).id,draw.id);
+  assert.notEqual(cache.texture(first.material.map),cache.texture(another.material.map));
+  assert.notEqual(cache.draw(wider).id,draw.id);
+  assert.notEqual(cache.draw(taller).id,draw.id);
+  another.material.depthTest=false;
+  const overlay=cache.draw(another);
+  assert.notEqual(overlay.id,draw.id);
+  assert.equal(cache.draw(first).id,draw.id);
+  assert.equal(cache.draw(another).id,overlay.id);
+  another.material.depthTest=true;
+  assert.equal(cache.draw(another).id,draw.id);
+  first.geometry.dispose();
+  first.material.map.dispose();
+  assert.equal(cache.draw(another).id,draw.id);
+  for(let i=0;i<64;i++) nativeCaption('Reading 80',10+i/100,2);
+  const again=nativeCaption('Reading 33',8,2);
+  assert.notEqual(again.geometry,first.geometry);
+  cache.next();
+  cache.trim();
+  assert.ok(live.has(draw.id));
+  cache.next();
+  cache.trim();
+  assert.equal(live.size,0);
+  assert.notEqual(cache.draw(another).id,draw.id);
+  cache.dispose();
+  assert.equal(live.size,0);
+});
+
 test('native captions can reuse a live upload across refreshes with independent texture state',t=>{
   const previous=globalThis.__aacCaption;
   t.after(()=>{
@@ -292,6 +458,25 @@ test('native captions can reuse a live upload across refreshes with independent 
   assert.deepEqual(commands.filter(([kind])=>kind===0).map(c=>c[1]).sort(),commands.filter(([kind])=>kind===2).map(c=>c[1]).sort());
 });
 
+test('the Atlantic horizon clips before fragment shading and both lava flows keep full-precision speed',()=>{
+  const sources=(stage,...names)=>Object.entries(lib.layouts)
+    .filter(([,layout])=>names.every(name=>layout.textures.some(t=>t.name===name)))
+    .map(([key])=>lib.metal.split(`namespace aac_${key}_${stage} {`)[1].split('namespace aac_')[0]);
+  const [sea]=sources('v','polar','northsea');
+  assert.match(sea,/\[\[clip_distance\]\]/);
+  assert.doesNotMatch(sources('f','polar','northsea')[0],/discard_fragment\(/);
+  const cone=sources('f','basalt').find(source=>source.includes('in.path'));
+  const speeds=[...cone.matchAll(/\.seconds \* \(([.\d]+) \+ \(([.\d]+) \* in\.path\.y\)\)/g)];
+  assert.equal(speeds.length,2);
+  for(const [i,[,base,gain]] of speeds.entries()){
+    const [initial,rate]=i===0?[.62,1.26]:[.34,.74];
+    for(const seconds of [321,1200,3600]) for(const power of [.14721,.73647,.99833]){
+      const phase=seconds*(Number(base)+Number(gain)*power);
+      assert.ok(Math.abs(phase-seconds*(initial+rate*power))<.001);
+    }
+  }
+});
+
 test('the shipped storm shader integrates each view ray without borrowing opacity from another pixel', () => {
   const storms=Object.keys(lib.layouts).filter(key=>lib.layouts[key].textures.some(t=>t.name==='shadeMap'));
   assert.equal(storms.length,1);
@@ -311,10 +496,234 @@ function label(text,w,h,options) {
   return mesh;
 }
 
+test('only an exhibit or style borrows light from the departing world, never a changed filter',t=>{
+  const world=metalWorld(lib.layouts,label,()=>{});
+  t.after(()=>world.dispose());
+  const eye={x:0,y:314,z:223};
+  const config={...defaults,mode:'duo',tabletop:true,angle:134.06};
+  const show=(kind,reason)=>{
+    const chart=exhibit(kind);
+    world.set(chart,chart.items[0].id,'cinematic',true,reason);
+  };
+  const sample=(progress,effects=true)=>world.frame({size,config,eye,time:2,progress,delta:8,effects,control:{}});
+  const light=(progress,effects=true)=>sample(progress,effects).dissolve;
+  show('skyline','entry');
+  assert.equal(light(.15),undefined);
+  light(1);
+  for(const reason of ['style','exhibit']){
+    show('heat',reason);
+    assert.equal(light(.19),-1);
+    assert.equal(light(.22),1);
+    assert.ok(light(.26)>.6);
+    assert.equal(light(.28,false),undefined);
+    show('ring','filter');
+    assert.equal(light(.3),undefined);
+    assert.equal(light(1),undefined);
+  }
+  for(const interruption of [.22,.221,.25,.27265,.29,.32]){
+    show('columns','filter');
+    light(1);
+    show('skyline','exhibit');
+    assert.equal(light(.21),-1);
+    const previous=light(interruption);
+    assert.ok(previous>0);
+    show('ring','exhibit');
+    assert.equal(light(0),previous);
+    assert.equal(world.point(.5,.5),null);
+    let level=0;
+    for(const time of [.02,.055,.091,.104]){
+      const packet=sample(time);
+      assert.equal(packet.dissolve,previous);
+      assert.ok(packet.defocus>=level);
+      level=packet.defocus;
+      assert.equal(packet.retainField,undefined);
+    }
+    assert.equal(level,1);
+    const cut=sample(.105);
+    assert.equal(cut.dissolve,1);
+    assert.equal(!!cut.retainField,previous<.99);
+    assert.equal(sample(.106).retainField,undefined);
+    assert.equal(light(1),undefined);
+  }
+  for(const interruption of [.241,.278,.3]){
+    show('columns','filter');
+    light(1);
+    show('skyline','exhibit');
+    assert.equal(light(.19),-1);
+    light(interruption);
+    show('ring','exhibit');
+    const prior=light(.09);
+    show('heat','exhibit');
+    assert.equal(light(0),prior);
+    const further=light(.04);
+    show('deck','style');
+    assert.equal(light(0),further);
+    assert.equal(world.point(.5,.5),null);
+    assert.equal(light(.105),1);
+    assert.equal(light(1),undefined);
+  }
+  show('skyline','exhibit');
+  assert.equal(light(.16),-1);
+  world.restart();
+  assert.equal(light(.23),undefined);
+  show('skyline','refresh');
+  assert.equal(light(.25),undefined);
+});
+
+test('Harbor, Alpine, Lighthouse and Cove sounds follow the same folded coordinates on both renderers',t=>{
+  const seat={x:0,y:314,z:223};
+  const config={...defaults,mode:'duo',auto:true,tabletop:true,seat,angle:134.06,bendRadius:3.1*360/(Math.PI*45.94)};
+  for(const [kind,name] of [['beams','Harbor tug'],['ribbon','Glacier lift'],['heat','Western reef'],['ring','Eruption column']]){
+    const chart=exhibit(kind);
+    const {stage,scene,display,size:bounds}=foldedWorld(t,chart);
+    const native=metalWorld(lib.layouts,label,()=>{});
+    t.after(()=>native.dispose());
+    const surface={...size,...bounds};
+    native.set(chart,chart.items[0].id,'cinematic',true,'entry');
+    const mesh=scene.getObjectByName(name);
+    assert.ok(mesh,name);
+    for(const x of [-90,0,90]) for(const angle of [0,1.57,3.14,-1.57]) for(const time of [0,4.15,7.5,13.1,23.5]){
+      const eye={...seat,x};
+      stage.frame(config,eye,1,time,true,16,{angle});
+      const packet=native.frame({config,size:surface,eye,time,progress:1,effects:true,delta:16,control:{angle}});
+      assert.equal(packet.soundKind,kind);
+      assert.equal(packet.soundTime,time);
+      assert.deepEqual(packet.soundPan,stage.soundPan);
+      assert.deepEqual(packet.soundLevels,stage.soundLevels);
+      if(kind==='skyline' || kind==='heat'){
+        assert.equal(packet.soundLevels.length,2);
+        assert.ok(packet.soundLevels.every(v=>Number.isFinite(v) && Math.abs(v)<=1));
+        assert.notEqual(packet.soundLevels,stage.soundLevels);
+      } else assert.equal(packet.soundLevels,undefined);
+      const lift=mesh.material?.uniforms.tram?.value;
+      const anchors=kind==='heat' ? [[11.21,1,-6.62],[14.56,.42,-5.38]] :
+        kind==='ring' ? [[0,0,0],[38,23,-8]] :
+        lift ? [[lift.x,lift.y,lift.z],[lift.x,lift.y-3.15,lift.z]] : [[0,1.7,0],[-3.31/mesh.scale.x,0,0]];
+      for(const [i,xyz] of anchors.entries()){
+        const [u]=display(mesh.localToWorld(new Vector3(...xyz)));
+        assert.ok(Math.abs(Math.max(-1,Math.min(1,u*2-1))-packet.soundPan[i])<.0001);
+      }
+    }
+  }
+});
+
+test('both panes locate the braking coach, wheel spray, funnel, bell and rain chain through a seated turn',t=>{
+  const seat={x:0,y:314,z:223};
+  const config={...defaults,mode:'duo',auto:true,tabletop:true,seat,angle:134.06,bendRadius:3.1*360/(Math.PI*45.94)};
+  for (const kind of ['skyline','columns','deck']) {
+    const chart=exhibit(kind);
+    const {stage,scene,display,size:bounds}=foldedWorld(t,chart);
+    const native=metalWorld(lib.layouts,label,()=>{});
+    t.after(()=>native.dispose());
+    const surface={...size,...bounds};
+    native.set(chart,chart.items[0].id,'cinematic',true,'entry');
+    const house=scene.getObjectByName('Machiya and shoji');
+    const lip=new Vector3();
+    if(kind==='deck'){
+      const {position,surface}=house.geometry.attributes;
+      let count=0;
+      for(let i=0;i<position.count;i++){
+        const p=new Vector3().fromBufferAttribute(position,i);
+        if(surface.getX(i)===5 && p.x<-45 && p.x>-47 && p.z<-12 && p.z>-15 && Math.abs(p.y-12.61)<.001){
+          lip.add(p);
+          count++;
+        }
+      }
+      assert.equal(count,8);
+      lip.divideScalar(count);
+    }
+    for(const x of [-90,0,90]) for(const angle of [0,1.57,3.14,-1.57]) for(const time of [4.8,5.6,9.17,10.5,12.3]){
+      const eye={...seat,x};
+      stage.frame(config,eye,1,time,true,16,{angle});
+      const packet=native.frame({config,size:surface,eye,time,progress:1,effects:true,delta:16,control:{angle}});
+      assert.equal(packet.soundKind,kind);
+      assert.equal(packet.soundTime,time);
+      assert.deepEqual(packet.soundPan,stage.soundPan);
+      assert.deepEqual(packet.soundLevels,stage.soundLevels);
+      if(kind==='skyline' || kind==='heat'){
+        assert.equal(packet.soundLevels.length,2);
+        assert.ok(packet.soundLevels.every(v=>Number.isFinite(v) && Math.abs(v)<=1));
+        assert.notEqual(packet.soundLevels,stage.soundLevels);
+      } else assert.equal(packet.soundLevels,undefined);
+      const expect=(i,node,p)=>{
+        const [u]=display(node.localToWorld(p));
+        const target=Math.max(-1,Math.min(1,u*2-1));
+        assert.ok(Math.abs(target-packet.soundPan[i])<.0001,[kind,x,angle,time,i,target,packet.soundPan[i]].join());
+      };
+      if(kind==='skyline'){
+        const line=scene.getObjectByName('West Hall platforms').parent;
+        expect(0,line.children[3],new Vector3(0,1,0));
+        const street=scene.getObjectByName('Boulevard');
+        const cars=street.material.uniforms.traffic.value.slice(1,5);
+        const near=cars.reduce((a,b)=>Math.abs(a.x)<Math.abs(b.x)?a:b);
+        expect(1,street.parent,new Vector3(near.x,.08,near.y));
+      }else if(kind==='columns'){
+        const storm=scene.getObjectByName('Supercell');
+        const {data,width}=storm.material.uniforms.profile.value.image;
+        assert.equal(packet.soundPan.length,4);
+        expect(2,storm.parent,new Vector3(31.8,.88,-5));
+        expect(3,storm.parent,new Vector3(41.88,2.55,-5.6));
+        const lean=storm.material.uniforms.bank.value;
+        assert.equal(lean,scene.getObjectByName('Wind damage').material.uniforms.bank.value);
+        for(const [i,row] of [0,Math.round(.29*(width-1))].entries()){
+          const h=82*row/(width-1);
+          expect(i,storm.parent,new Vector3(4+28*data[row*4]/255,h,-36+8*data[row*4+1]/255).addScaledVector(lean,h));
+        }
+      }else{
+        const temple=scene.getObjectByName('Hillside temple');
+        const v=temple.material.uniforms.vista.value;
+        const p=temple.geometry.boundingBox.getCenter(new Vector3());
+        const advance=Math.max(0,v.x*p.x+v.y*p.z-v.w)*v.z;
+        if(!temple.visible) p.multiplyScalar(-32/(v.x*p.x*temple.scale.x+v.y*p.z));
+        expect(0,temple,p.addScaledVector(new Vector3(v.x,0,v.y),advance*v.w).divideScalar(1+advance));
+        const r=Math.max(0,v.x*lip.x+v.y*lip.z-v.w)*v.z;
+        expect(1,house,lip.clone().addScaledVector(new Vector3(v.x,0,v.y),r*v.w).divideScalar(1+r));
+      }
+    }
+  }
+});
+
+test('the native sound positions travel with the presented Canyon frame only',t=>{
+  const world=metalWorld(lib.layouts,label,()=>{});
+  t.after(()=>world.dispose());
+  const seat={x:0,y:314,z:223};
+  const config={...defaults,mode:'duo',auto:true,tabletop:true,seat,angle:134.06,bendRadius:3.1*360/(Math.PI*45.94)};
+  const frame=(turn,x)=>world.frame({size,config,eye:{...seat,x},time:.13,progress:1,delta:16,effects:true,
+    control:{angle:turn*Math.PI/180}});
+  const canyon=exhibit('stack');
+  world.set(canyon,canyon.items[0].id,'cinematic',true,'refresh');
+  const first=frame(-50,90);
+  const snapshot=[...first.soundPan];
+  assert.ok(snapshot[0]<0 && snapshot[1]>0);
+  assert.notDeepEqual(frame(50,-90).soundPan,first.soundPan);
+  assert.deepEqual(first.soundPan,snapshot);
+  const sky=exhibit('skyline');
+  world.set(sky,sky.items[0].id,'cinematic',true,'exhibit');
+  const during=(time,progress)=>world.frame({size,config,eye:seat,time,progress,delta:16,effects:true,control:{angle:0}});
+  const departure=during(.13,.05);
+  assert.equal(departure.soundKind,'stack');
+  assert.equal(departure.soundTime,.13);
+  assert.equal(departure.soundLevels,undefined);
+  const last=during(.39,.218);
+  assert.equal(last.soundKind,'stack');
+  assert.equal(last.soundTime,.39);
+  assert.equal(last.soundPan.length,2);
+  assert.equal(last.defocus,1);
+  const incoming=during(.4,.22);
+  assert.equal(incoming.soundKind,'skyline');
+  assert.equal(incoming.soundTime,.4);
+  assert.equal(incoming.soundLevels.length,2);
+  assert.equal(incoming.defocus,undefined);
+  const street=frame(0,0).soundPan;
+  assert.equal(street.length,2);
+  assert.notDeepEqual(street,snapshot);
+  assert.deepEqual(first.soundPan,snapshot);
+});
+
 function inspect(data,resources,folded) {
   const drawsSeen=[];
   const values=new Float32Array(data.buffer,data.byteOffset,data.length);
-  let start=4;
+  let start=data[3]&2 ? 20 : 4;
   assert.equal(data.length,data[1]);
   let stages=0, lastY=0;
   for(let i=0;i<data[0];i++) {
@@ -333,13 +742,18 @@ function inspect(data,resources,folded) {
     start+=24;
     for (let j=0;j<draws;j++) {
       const [id,first,count,instances,cull,flipped] = data.subarray(start,start+6);
-      const { style, buffers, index, slots, bytes } = resources.get(id);
+      const { style, buffers, index, indexBytes, slots, bytes } = resources.get(id);
       assert.ok(cull<3 && flipped<2 && count>0 && instances>0);
       const layout=lib.layouts[style.key];
       const images=[];
       drawsSeen.push({id,style,layout,images});
       assert.ok(lib.styles.some(s => JSON.stringify(s)===JSON.stringify(style)),style.key);
-      if (index) assert.ok(resources.get(index).length>=first+count);
+      if (index) {
+        const elements = resources.get(index);
+        assert.ok(elements instanceof Uint16Array || elements instanceof Uint32Array);
+        assert.equal(indexBytes,elements.BYTES_PER_ELEMENT);
+        assert.ok(elements.byteLength >= (first+count)*indexBytes);
+      } else assert.equal(indexBytes,0);
       for (let k=0;k<buffers.length;k++) {
         const attr=style.attributes[k];
         const stream=resources.get(buffers[k]);
@@ -382,7 +796,7 @@ for (const name of ['skyline','columns','ribbon','ring','deck','stack','beams','
     const world=metalWorld(lib.layouts,label,(kind,id,text,bytes)=>{
       if (!kind) assert.equal(resources.delete(id),true);
       else if (kind===1) {
-        assert.ok(bytes instanceof Uint32Array || bytes instanceof Float32Array ||
+        assert.ok(bytes instanceof Uint32Array || bytes instanceof Uint16Array || bytes instanceof Float32Array ||
           bytes instanceof Uint8Array || bytes instanceof Int8Array);
         resources.set(id,bytes);
       } else {
@@ -451,3 +865,155 @@ for(const mode of ['flat','duo']) {
     assert.equal(resources.size,0);
   });
 }
+
+test('the physical bend survives reflection, storm and ordinary draw packets and clears with the manual mount',async t=>{
+  await import('../../ios-app/Renderer/entry.js');
+  const saved={__aacBind:globalThis.__aacBind,__aacCaption:globalThis.__aacCaption};
+  t.after(()=>Object.assign(globalThis,saved));
+  const resources=new Map();
+  globalThis.__aacBind=(kind,id,text,bytes)=>{
+    if (kind) resources.set(id,kind===1 ? bytes : JSON.parse(text));
+    else assert.equal(resources.delete(id),true);
+  };
+  globalThis.__aacCaption=key=>{
+    const {width,height}=JSON.parse(key);
+    return new Uint8Array(width*height*4);
+  };
+  for(const [name,mirror,storm] of [['skyline',true,false],['columns',false,true],['stack',false,false]]) {
+    const scene=globalThis.__aacOpen(lib.layouts);
+    const chart=exhibit(name);
+    const config={...defaults,mode:'duo',eyeX:15,eyeY:224,eyeZ:200,halfBendMm:3.1};
+    scene.set(JSON.stringify({chart,selected:chart.items[0].id,finish:'cinematic',reason:'refresh',dark:true}));
+    for(const [angle,auto] of [[111.13,true],[121.71,true],[121.71,false],[150,true]]) {
+      scene.configure(JSON.stringify({size,config:{...config,auto,angle}}));
+      const data=scene.frame(1252,1780,1878,2670,1,.18,-.27,1,8,true,16,1000,false);
+      const start=auto?20:4;
+      assert.equal(data[3],Number(storm)+(auto?2:0));
+      assert.equal(data[0],mirror?3:2);
+      assert.equal(data[start],Number(mirror));
+      if(auto) {
+        const values=new Float32Array(data.buffer,data.byteOffset,data.length);
+        for(const offset of [4,12]) {
+          assert.ok(Math.abs(values[offset]-3.1*360/Math.PI/(180-angle))<1e-5);
+          assert.ok(Math.abs(values[offset+1]-3.1)<1e-5);
+          assert.ok(Math.abs(values[offset+2]-config.heightMm/2)<1e-5);
+          assert.ok(Math.abs(values[offset+4]-30/config.widthMm)<1e-5);
+          assert.ok(values[offset+6]>0);
+          assert.equal(values[offset+7],offset===4?1:-1);
+        }
+      }
+      let next=start;
+      for(let i=0;i<data[0];i++) {
+        const [from,to,end]=data.subarray(next+5,next+8);
+        if(from || to) assert.ok(storm && from>=next+24 && from<to && to<end);
+        assert.ok(end>next);
+        next=end;
+      }
+      assert.equal(next,data.length);
+      inspect(data,resources,true);
+    }
+    scene.dispose();
+    assert.equal(resources.size,0);
+  }
+});
+
+test('native preparation preserves the depth instrument while the mechanism is rising',async t=>{
+  await import('../../ios-app/Renderer/entry.js');
+  const saved={__aacBind:globalThis.__aacBind,__aacCaption:globalThis.__aacCaption};
+  t.after(()=>Object.assign(globalThis,saved));
+  globalThis.__aacBind=()=>{};
+  globalThis.__aacCaption=key=>{
+    const {width,height}=JSON.parse(key);
+    return new Uint8Array(width*height*4);
+  };
+  const chart=exhibit('columns');
+  const config={...defaults,mode:'duo',angle:125.28,eyeY:410,eyeZ:280};
+  const draw=(scene,delta)=>scene.frame(1252,1780,1878,2670,1,0,0,1,12,true,delta,1500,false).slice();
+  const show=(scene,raise)=>scene.configure(JSON.stringify({size,config:{...config,instrument:true,raise}}));
+  function open(){
+    const scene=globalThis.__aacOpen(lib.layouts);
+    t.after(()=>scene.dispose());
+    scene.configure(JSON.stringify({size,config}));
+    scene.set(JSON.stringify({chart,selected:chart.items[0].id,finish:'cinematic',reason:'refresh',dark:true}));
+    draw(scene,500);
+    show(scene,1);
+    return scene;
+  }
+  const first=open(),next=open();
+  assert.equal(draw(next,500)[2],0);
+  for(let i=0;i<14;i++) assert.equal(draw(first,60)[2],1);
+  const state=first.capture();
+  assert.equal(JSON.parse(state).rise.elapsed,840);
+  next.restore(state);
+  for(const step of [0,8,16,65]) {
+    assert.deepEqual(draw(next,step),draw(first,step));
+    assert.equal(JSON.parse(next.capture()).rise.elapsed,JSON.parse(first.capture()).rise.elapsed);
+  }
+  for(let i=0;i<19;i++) draw(next,60);
+  const spinning=draw(next,30);
+  assert.equal(spinning[2],1);
+  assert.notDeepEqual(draw(next,60),spinning);
+  for(let i=0;i<42;i++) draw(next,60);
+  const settled=draw(next,60);
+  assert.equal(settled[2],0);
+  assert.deepEqual(draw(next,60),settled);
+  show(next,2);
+  assert.equal(draw(next,0)[2],1);
+  assert.equal(JSON.parse(next.capture()).rise.elapsed,0);
+  show(next,0);
+  assert.equal(draw(next,0)[2],0);
+});
+
+test('stopping and restarting the seated camera leaves the floor and vault registered during manual drag',async t=>{
+  await import('../../ios-app/Renderer/entry.js');
+  const saved=globalThis.__aacBind;
+  t.after(()=>{globalThis.__aacBind=saved;});
+  globalThis.__aacBind=()=>{};
+  const config={...defaults,mode:'duo',instrument:true,auto:true,angle:121.71};
+  for(const [y,z] of [[224,199],[234,199],[244,199],[314,223],[414,246]]) {
+    const model=globalThis.__aacOpen(lib.layouts);
+    t.after(()=>model.dispose());
+    const set=(eyeX)=>model.configure(JSON.stringify({size,config:{...config,eyeX}}));
+    const draw=on=>model.frame(1252,1780,1878,2670,1,0,0,1,0,true,9,1000,on).slice();
+    set(0);
+    model.pose(974,0,y-260,z-350,true,1000);
+    draw(true);
+    const live=draw(true);
+    model.pose(1000,0,0,0,false,1001);
+    assert.deepEqual(draw(false),live);
+    set(42);
+    assert.notDeepEqual(draw(false),live);
+    set(0);
+    assert.deepEqual(draw(false),live);
+    model.recenter();
+    assert.deepEqual(draw(true),live);
+    model.pose(998,0,y-260,z-350,true,1003);
+    assert.deepEqual(draw(true),live);
+  }
+});
+
+test('a manual Duo preview uses the same seat as a measured view before the first pose',async t=>{
+  await import('../../ios-app/Renderer/entry.js');
+  const saved={__aacBind:globalThis.__aacBind,__aacCaption:globalThis.__aacCaption};
+  t.after(()=>Object.assign(globalThis,saved));
+  globalThis.__aacBind=()=>{};
+  globalThis.__aacCaption=key=>{
+    const {width,height}=JSON.parse(key);
+    return new Uint8Array(width*height*4);
+  };
+  const chart=exhibit('ribbon');
+  const config={...defaults,auto:true,mode:'duo',angle:130.78,tabletop:true,eyeX:34,eyeY:246,eyeZ:190,halfBendMm:3.1};
+  function preview(seat) {
+    const world=globalThis.__aacOpen(lib.layouts);
+    t.after(()=>world.dispose());
+    world.configure(JSON.stringify({size,config:{...config,seat}}));
+    world.set(JSON.stringify({chart,selected:chart.items[0].id,finish:'cinematic',dark:true,reason:'entry'}));
+    const packet=world.frame(1252,1780,1878,2670,1,0,0,1,12,true,8,1000,false).slice();
+    return {packet,seat:JSON.parse(world.capture()).config.seat};
+  }
+  const seat={x:0,y:246,z:190};
+  const manual=preview();
+  assert.deepEqual(manual.seat,seat);
+  assert.deepEqual(manual.packet,preview(seat).packet);
+  assert.deepEqual(preview({...seat,y:190}).seat,{...seat,y:190});
+});

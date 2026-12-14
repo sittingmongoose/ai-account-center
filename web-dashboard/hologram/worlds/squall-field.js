@@ -1,6 +1,14 @@
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
 
+export const volumeJitter = `uvec2 pixel=uvec2(gl_FragCoord.xy);
+    uint pair=(pixel.x>>1u)*1597334677u+(pixel.y>>1u)*3812015801u;
+    pair ^= pair>>16u;
+    pair *= 2246822519u;
+    pair ^= pair>>13u;
+    uint rank=((pixel.x^pixel.y)&1u)*2u+(pixel.y&1u);
+    float jitter=float((pair^(rank<<30u))>>8u)*(1./16777216.);`;
+
 const size = 64;
 const levels = 128;
 
@@ -61,9 +69,12 @@ function turbulence() {
   return { pixels, shadow, final: Uint32Array.of(seed) };
 }
 
-export function turbulenceField() {
-  const field = new THREE.Data3DTexture(fieldAsset('pixels'),size,size,size);
-  field.format = THREE.RGFormat;
+export function turbulenceField(single=false) {
+  const pixels = fieldAsset('pixels');
+  const data = single ? new Uint8Array(size ** 3) : pixels;
+  if (single) for (let i=0;i<data.length;i++) data[i]=pixels[2*i];
+  const field = new THREE.Data3DTexture(data,size,size,size);
+  field.format = single ? THREE.RedFormat : THREE.RGFormat;
   field.wrapS = field.wrapT = field.wrapR = THREE.RepeatWrapping;
   field.magFilter = field.minFilter = THREE.LinearFilter;
   field.needsUpdate = true;
@@ -95,7 +106,9 @@ export function squallField() {
       const bend = seconds*.24-h*4;
       const x = 24+6*Math.sin(h*5)-10*h+2.2*Math.sin(bend);
       const z = -32+3*Math.sin(bend*.7+h*6);
-      const angle = .12*y-.62*seconds+.37*Math.sin(.16*y-.34*seconds);
+      const twist = Math.min(1,Math.max(0,(y-12)/10))*Math.min(1,Math.max(0,(52-y)/12));
+      const angle = .12*y-.62*seconds+.37*Math.sin(.16*y-.34*seconds)
+        +.062*(32-y)*twist*twist*(3-2*twist);
       flow[i*4] = (x-4)*255/28;
       flow[i*4+1] = (z+36)*255/8;
       flow[i*4+2] = (1+Math.cos(angle))*127.5;

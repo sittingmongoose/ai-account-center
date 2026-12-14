@@ -1,5 +1,7 @@
+import { artwork } from './artwork.js';
 import * as THREE from 'three';
 import { fieldNoise } from './farm-light.js';
+import { towerNames } from './skyline.js';
 
 const alloys = [
   [.88,1.01,1.13,.21],
@@ -12,8 +14,8 @@ const alloys = [
 function enamel() {
   const face = new THREE.BufferGeometry();
   face.setAttribute('position', new THREE.Float32BufferAttribute([
-    -4.22,-1.94,0, 4.22,-1.94,0, 4.83,-1.38,0, 4.83,1.63,0,
-    4.56,1.91,0, -4.56,1.91,0, -4.83,1.63,0, -4.83,-1.38,0,
+    -4.22,-2.28,0, 4.22,-2.28,0, 4.83,-1.72,0, 4.83,1.97,0,
+    4.56,2.25,0, -4.56,2.25,0, -4.83,1.97,0, -4.83,-1.72,0,
   ],3));
   face.setIndex([0,1,2,0,2,3,0,3,4,0,4,5,0,5,6,0,6,7]);
   return face;
@@ -35,15 +37,16 @@ function nameplate(face,focused) {
       varying vec2 panel;
       void main(){
         float x=abs(panel.x), y=panel.y;
-        float edge=min(min(4.83-x,min(1.91-y,1.94+y)),min(6.47-x-y,6.17-x+y)*.71);
+        float edge=min(min(4.83-x,min(2.25-y,2.28+y)),min(6.81-x-y,6.51-x+y)*.71);
         float aa=max(.012,fwidth(y));
-        vec3 lacquer=mix(vec3(.026,.079,.103),vec3(.203,.044,.018),focused);
-        vec3 title=mix(vec3(.93,.77,.53),vec3(1.48,.637,.088),focused);
-        vec3 paint=mix(lacquer*(1.+.27*y),title,smoothstep(.16-aa,.16+aa,y));
-        vec3 trim=mix(vec3(.31,.203,.099),vec3(1.58,1.09,.51),smoothstep(.01,.092,edge));
+        vec3 lacquer=mix(vec3(.02,.06,.09),vec3(.2,.04,.014),focused);
+        vec3 title=mix(vec3(.8,.69,.51),vec3(.96,.68,.29),focused)*(.96+.06*y);
+        vec3 paint=mix(lacquer*(.94+.18*y),title,smoothstep(-.27-aa,-.27+aa,y));
+        vec3 trim=mix(vec3(.28,.18,.09),vec3(1.26,.87,.4),smoothstep(.01,.092,edge));
+        paint=mix(paint,trim*.8,(1.-smoothstep(.02,.02+aa,abs(y+.27)))*.7);
         vec3 color=mix(trim,paint,smoothstep(.126-aa,.126+aa,edge));
-        float rivet=length(vec2(x-4.32,y+.78));
-        color=mix(color,trim*(1.2+3.*(y+.78)),1.-smoothstep(.08,.13+aa,rivet));
+        float rivet=length(vec2(x-4.32,y+1.23));
+        color=mix(color,trim*(1.2+3.*(y+1.23)),1.-smoothstep(.08,.13+aa,rivet));
         gl_FragColor=vec4(color,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -124,107 +127,18 @@ function steelwork(style) {
   return geometry;
 }
 
-const vertexShader = `
-  attribute float surface;
-  uniform float signRise;
-  varying vec3 p, n;
-  varying float part;
-  void main(){
-    p = position;
-    n = normal;
-    part = surface;
-    if (part==6.) {
-      p.y += step(25.,p.y)*signRise;
-      part = 2.;
-    }
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.);
-  }
-`;
-
-const fragmentShader = fieldNoise+`
-  varying vec3 p, n;
-  varying float part;
-  uniform vec3 eye, tint;
-  uniform vec4 alloy;
-  uniform float level, limit, known, cached, focused, time, seed, finish;
-  float line(float x,float width,float aa){
-    return 1.-smoothstep(width,width+aa,abs(x));
-  }
-  void main(){
-    float y=p.y-1., x=abs(p.x);
-    float angle=atan(p.x,p.z+.00001);
-    vec2 sheet=vec2(angle*4.3+seed,p.y);
-    float patina=noise(sheet*vec2(5.,.6));
-    float speck=noise(sheet*27.);
-    float seam=abs(fract(y/2.6+.5)-.5);
-    float aa=max(.001,fwidth(p.y));
-    float ax=max(.001,fwidth(p.x));
-    float flute=sin(y*22.)*(1.-smoothstep(.062,.168,aa));
-    vec3 N=normalize(n);
-    if(part<.5) N=normalize(N+vec3(0.,.32*flute,0.));
-    vec3 V=normalize(eye-p);
-    vec3 R=reflect(-V,N);
-    vec3 sun=normalize(vec3(-.84,.44,-.56));
-    float edge=pow(1.-clamp(dot(N,V),0.,1.),3.);
-    float lit=max(0.,dot(N,sun));
-    vec3 gold=vec3(1.,.54,.19);
-    vec3 sky=mix(vec3(.29,.157,.067),vec3(.125,.21,.32),smoothstep(-.35,.42,R.y));
-    sky+=gold*pow(max(0.,dot(R,sun)),12.)*4.;
-    sky+=vec3(.55,.67,.76)*pow(max(0.,dot(R,normalize(vec3(-.8,.2,.62)))),8.);
-    vec3 steel=(sky+gold*(lit*1.35+edge*.56))*(.76+.27*patina+.15*speck);
-    steel*=alloy.rgb;
-    float rust=smoothstep(.65,.93,patina*.85+.2*speck+(.12+.24*alloy.w)*exp(-18.*seam));
-    vec3 rgb=mix(steel,vec3(.18,.054,.018)*(1.+lit),rust*(.46+.68*alloy.w));
-    if(part<.5){
-      rgb*=.85+.12*flute-.32*line(seam,.009,aa*.32);
-      rgb*=.61+.39*smoothstep(0.,1.5,min(y,23.3-y));
-      float rivet=length(vec2(fract(sheet.x*2.)-.5,seam*5.));
-      rgb+=vec3(.41)*line(rivet,.059,aa)*(1.-smoothstep(.06,.18,aa));
-      if(finish==1.) rgb=mix(rgb,rgb.bgr*.52+gold*.17,.62);
-      if(finish==2.) rgb*=vec3(.54,.64,.74);
-      if(finish==3.) rgb=rgb*.32+vec3(.03,.49,.72)*(.21+line(seam,.015,aa*.27)+edge);
-      if(p.z>0. && y>=0. && y<=20.8){
-        float pane=line(x,1.1,ax);
-        float tick=abs(fract(y/1.04+.5)-.5);
-        float major=line(abs(fract(y/5.2+.5)-.5),.012,aa*.17);
-        float graduations=line(tick,.028,aa*.46)*step(1.23,x)*(1.-step(1.49+.36*major,x));
-        rgb=mix(rgb,vec3(.98,.85,.61),graduations*.86);
-        vec3 glass=vec3(.013,.026,.037)+sky*.061;
-        vec3 grain=mix(vec3(1.,.45,.07),tint,.32);
-        if(finish==3.) grain=vec3(.05,.73,1.);
-        if(limit>=0. && y>limit) grain=vec3(1.24,.047,.014);
-        float bands=smoothstep(.42,.56,fract((p.y+p.x)*1.9));
-        if(known<.5) glass+=vec3(.067,.079,.09)*bands;
-        else if(level>0. && y<=level){
-          glass+=grain*(1.48+.58*speck+.37*focused)*(1.-.43*cached*bands);
-          glass+=vec3(3.,2.3,1.2)*line(level-y,.055,aa);
-        }
-        glass+=vec3(.23,.29,.32)*line(p.x+.88,.04,ax);
-        rgb=mix(rgb,glass,pane);
-        if(limit>=0. && x<2.13 && (limit<20.8 || x>1.1)){
-          float datum=line(y-limit,.048,aa*.6);
-          rgb=mix(rgb,vec3(2.6,2.1,1.6),datum*(x>1.1?1.:.55));
-        }
-      }
-    }else if(part<1.5) rgb=vec3(.33,.253,.16)*(.29+speck*.48+lit+patina*.3);
-    else if(part<2.5) rgb*=.46;
-    else if(part<3.5) rgb=mix(rgb,vec3(.38,.085,.028)*(lit+.47),.16+.48*alloy.w+.38*patina);
-    else if(part<4.5) rgb=gold*(.29+.94*lit+.25*speck);
-    else rgb=vec3(4.,.12,.018)*(.46+.42*sin(time*4.+seed)+focused);
-    gl_FragColor=vec4(rgb,1.);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }
-`;
-
 export function granary(kit, centers, grainMap) {
   const { exhibit, style, selected, root, phase } = kit;
   const structure = steelwork(style);
+  const {vertexShader}=artwork.elevator;
+  const position=artwork.elevator.signRack({Vector3:THREE.Vector3,Matrix4:THREE.Matrix4,MathUtils:THREE.MathUtils},kit,centers.length);
+  const fragmentShader=fieldNoise+artwork.elevator.fragmentShader;
   const face = enamel();
   const projection = new THREE.Matrix4(), crease = new THREE.Plane();
   const quota = exhibit.unit === '%';
   const valid = item => item.state !== 'unavailable' && Number.isFinite(item.value) && item.value >= 0;
   const max = Math.max(quota ? 100 : 0, exhibit.max || 0, ...exhibit.items.filter(valid).map(i => i.value)) || 1;
+  const names = towerNames(exhibit.items.map(i => i.label ? i : { ...i, label: '' }));
   exhibit.items.forEach((item, i) => {
     const silo = new THREE.Group();
     silo.name = 'Grain elevator';
@@ -238,6 +152,7 @@ export function granary(kit, centers, grainMap) {
     const over = quota && known && item.value > 100;
     const height = known ? item.value/max*20.8 : 0;
     const uniforms = {
+      mast:{value:new THREE.Vector3()},rail:{value:new THREE.Vector3()},
       signRise: { value: 0 }, grainMap, alloy: { value: new THREE.Vector4(...alloys[i%alloys.length]) },
       level: { value: height }, limit: { value: quota ? 100/max*20.8 : -1 },
       known: { value: +known }, cached: { value: +cached }, focused: { value: +focused },
@@ -250,24 +165,45 @@ export function granary(kit, centers, grainMap) {
     body.name = 'Galvanized bin';
     if (!structure.boundingSphere) structure.computeBoundingSphere();
     body.boundingSphere = structure.boundingSphere.clone();
+    artwork.elevator.postPicking(body,uniforms);
     const post = new THREE.Vector3();
     body.userData.unlit = true;
     silo.add(body);
     const board = new THREE.Group();
     board.position.set(0, 25.75, 5.61);
-    const title = kit.label(item.label, 9.04, 1.55, { weight: 710, size: .78, color: '#1d2428', fit: true });
+    const { name, window: secondary } = item.owner || item.accountId && item.label?.includes(' · ')
+      ? names[i] : { name:item.label };
+    const title = kit.label(name, 9.04, 2.38, {
+      weight: 780, size: secondary ? .98 : .74, color: '#0d1316', fit: true,
+      ...(secondary && { secondary, secondaryColor: '#21313a' }),
+    });
     const value = item.text || (known ? quota ? item.value+'%' : '$'+item.value : 'Unavailable');
     const prefix = cached ? 'Cached ' : item.state === 'partial' ? 'Partial ' : '';
-    const reading = kit.label(prefix+value, 8.04, 2, {
-      weight: 770, size: .83, fit: true,
+    const reading = kit.label(prefix+value, 7.9, 1.83, {
+      weight: 780, size: .95, fit: true,
       color: over ? '#ffae93' : cached ? '#ffda82' : known ? '#ffffff' : '#dae3ea',
     });
-    title.position.y = 1;
-    reading.position.y = -.82;
+    title.userData.inscription = reading.userData.inscription = true;
+    title.position.y = .97;
+    reading.position.y = -1.23;
     board.add(nameplate(face,uniforms.focused), title, reading);
     silo.add(board);
     kit.prepareView(eye => {
       const local = uniforms.eye.value.copy(eye).sub(silo.position);
+      body.scale.y=phase.towerHeight.value;
+      local.y/=body.scale.y;
+      if(phase.config?.tabletop && phase.folded) {
+        position(board,silo,uniforms);
+        body.boundingSphere.copy(structure.boundingSphere)
+          .expandByPoint(post.copy(uniforms.mast.value).sub(uniforms.rail.value))
+          .expandByPoint(post.copy(uniforms.mast.value).add(uniforms.rail.value));
+        body.boundingSphere.radius+=.12;
+        return;
+      }
+      uniforms.mast.value.set(0,0,0);
+      board.position.set(0,25.75,5.61);
+      board.rotation.set(0,0,0);
+      board.scale.set(1,.84,1);
       const slope = (local.y-21.8)/Math.max(1,local.z-4.3);
       board.position.y = 25.75+THREE.MathUtils.clamp(2.4*(slope-.76),0,2.4);
       board.rotation.x = -THREE.MathUtils.clamp(Math.atan(slope),-.3,.66);

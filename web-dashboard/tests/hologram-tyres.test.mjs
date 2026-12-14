@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { boulevard } from '../hologram/worlds/boulevard.js';
 import { plaza } from '../hologram/worlds/rain.js';
 import { reflections } from '../hologram/worlds/mirror.js';
-import { launch, roadWater, wake } from '../hologram/worlds/tyre-water.js';
+import { launch, roadWater, roadSound, axlePressure, wake } from '../hologram/worlds/tyre-water.js';
 
 function scene() {
   const root = new THREE.Group(), phase = {time:{value:0},enabled:true,closeup:0};
@@ -111,17 +111,46 @@ test('Both spray layers emerge from all four fastback wheels on every route and 
   }
 });
 
-test('Overview retains 39416 traffic triangles including reflections and one main-view point draw',()=>{
+test('Overview retains 39328 traffic triangles including reflections and one main-view point draw',()=>{
   const {street,root,drops} = scene();
   let triangles = 0;
   for (const mesh of street) for (const layer of [0,reflections]) {
     if (mesh.layers.isEnabled(layer)) triangles += mesh.geometry.index.count/3*(mesh.count??1);
   }
-  assert.equal(triangles,39416);
+  assert.equal(triangles,39328);
   assert.deepEqual(root.children.filter(n=>n.isPoints),[drops]);
   assert.ok(drops.layers.isEnabled(0) && !drops.layers.isEnabled(reflections));
   assert.ok(drops.material.transparent && !drops.material.depthWrite && drops.material.forceSinglePass);
   const hits = [];
   drops.raycast({},hits);
   assert.deepEqual(hits,[]);
+});
+
+test('visible wet wheel contacts set the energy and bearing of road spray',()=>{
+  const kit={phase:{},soundPoint(_,x){return {x:x*.01,y:0,z:x*.022};}};
+  const left={path:0,x:-15,z:12.4,dx:1,dz:0,fade:1};
+  const right={...left,x:15};
+  const measure=(cars,t)=>{
+    roadSound(kit,cars,t);
+    return [...kit.phase.soundLevels];
+  };
+  assert.deepEqual(measure([{...right,fade:0}],28),[0,0]);
+  assert.deepEqual(measure([{...right,x:110}],28),[0,0]);
+  const [west,force]=measure([left],28);
+  assert.ok(Math.abs(west+.33)<1e-8 && force>.45);
+  const [east,other]=measure([right],28);
+  assert.ok(Math.abs(east-.33)<1e-8 && other>.45);
+  const [pan,both]=measure([right,left],28);
+  assert.ok(Math.abs(pan-(west*force**2+east*other**2)/(force**2+other**2))<1e-8);
+  assert.ok(both>Math.max(force,other) && both<=1);
+  assert.ok(measure([right],0)[1]<other*.1);
+  const {cars,frame}=scene();
+  frame(10.125);
+  const passage=cars.find(c=>c.dx===1 && c.crossing===11.3);
+  assert.equal(passage.z,12.4);
+  assert.ok(Math.abs(passage.x-25.625)<1e-6);
+  assert.ok(axlePressure(passage,1,10.125)>1);
+  assert.ok(measure([passage],10.125)[1]>.19);
+  kit.soundPoint=()=>undefined;
+  assert.deepEqual(measure([left,right],28),[0,0]);
 });

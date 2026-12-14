@@ -61,8 +61,11 @@ final class Dashboard: NSObject, ObservableObject {
     private var permissionPending: TrackingRequest?
     private var tracker: FaceTracker?
     private var hingeAngle: Double?
+    private var measuredMount = false
+    private var opticalAngle: Double? { measuredMount ? hingeAngle.map(DuoGlass.opticalOpening) : hingeAngle }
     private var frame: WKFrameInfo?
     private var pendingPose: UUID?
+    private var poseFeedback = PoseFeedback()
     private var pendingControl = false
     private var cameraMount = CameraMount()
     private var gestures = false
@@ -104,7 +107,6 @@ final class Dashboard: NSObject, ObservableObject {
                 guard hinge.status != .unknown, hinge.angle.isFinite else { return nil }
                 return Double(hinge.angle) * 180 / .pi
             }
-            self?.tracker?.updateHinge(self?.hingeAngle)
             self?.deliverHinge()
         })
         view.load(URLRequest(url: origin.url))
@@ -160,8 +162,16 @@ final class Dashboard: NSObject, ObservableObject {
 
     private func deliverHinge() {
         guard trusted, active, let view = browser, let screen = view.window?.windowScene?.screen else { return }
+        let glass = hingeAngle == nil ? nil : DuoGlass(in: view)
+        measuredMount = glass?.cameraOnTop == true
+        let opening = opticalAngle
+        tracker?.updateHinge(opening)
         var detail = screen.displayHeadroom.detail
-        detail["angleDegrees"] = hingeAngle.map { $0 as Any } ?? NSNull()
+        detail["angleDegrees"] = opening.map { $0 as Any } ?? NSNull()
+        if measuredMount, let hingeAngle {
+            detail["sensorDegrees"] = hingeAngle
+            detail["halfBendMm"] = DuoGlass.halfBendMillimeters
+        }
         detail["maximumFramesPerSecond"] = screen.maximumFramesPerSecond
         detail["nativeScale"] = screen.nativeScale
         detail["metal"] = metal?.supported == true ? 1 : 0
@@ -170,7 +180,7 @@ final class Dashboard: NSObject, ObservableObject {
             let rect = view.convert(view.bounds, to: screen.coordinateSpace)
             if full.width < full.height, abs(rect.width - full.width) <= 1, rect.height > 0 {
                 detail["heightFraction"] = rect.height / full.height
-                detail["crease"] = (full.midY - rect.minY) / rect.height
+                detail["crease"] = ((glass?.crease ?? full.midY) - rect.minY) / rect.height
                 detail["aspect"] = rect.width / rect.height
             }
         }
@@ -221,6 +231,7 @@ final class Dashboard: NSObject, ObservableObject {
         session.stop()
         permissionPending = nil
         pendingPose = nil
+        poseFeedback = PoseFeedback()
         gestures = false
         frame = nil
         if case .camera = prompt { prompt = nil }
@@ -275,13 +286,18 @@ final class Dashboard: NSObject, ObservableObject {
         permissionPending = nil
         let tracker = FaceTracker()
         tracker.mount = cameraMount
-        tracker.updateHinge(hingeAngle)
+        tracker.updateHinge(opticalAngle)
         self.tracker = tracker
         cameraOn = true
-        tracker.start(in: browser, gestures: gestures) { [weak self] sample, milliseconds in
+        tracker.start(in: browser, gestures: gestures) { [weak self] sample, capture in
             guard let self, self.session.request == request, self.active else { return }
             guard self.trusted, self.browser?.window != nil else { return self.end() }
-            self.metal?.pose(sample, age: milliseconds)
+            let arrival = CACurrentMediaTime()
+            self.metal?.pose(sample, capture: capture, arrival: arrival)
+            let milliseconds = max(0, arrival - capture) * 1000
+            guard self.pendingPose == nil,
+                  self.poseFeedback.shouldSend(valid: sample != nil, at: arrival, age: milliseconds,
+                                               statusOnly: self.metal?.poseStatusOnly == true) else { return }
             let delta = sample ?? .zero
             self.send(["valid": sample != nil, "x": delta.x, "y": delta.y, "z": delta.z,
                        "ageMs": milliseconds, "sentAt": Date().timeIntervalSince1970 * 1000], pose: true)
@@ -336,11 +352,17 @@ extension Dashboard: WKScriptMessageHandler {
         case .recenter:
             guard session.request?.generation == command.generation, command.revision > revision else { return }
             revision = command.revision
-            cameraMount = command.mount
+            poseFeedback = PoseFeedback()
             gestures = command.gestures
+            if command.handsOnly {
+                tracker?.configureHands(gestures)
+                return
+            }
+            cameraMount = command.mount
             tracker?.mount = cameraMount
+            if command.viewpointOnly { return }
             metal?.recenter()
-            tracker?.recenter(gestures: gestures)
+            tracker?.recenter(gestures: gestures, registerHeight: cameraMount.measuredEye, centerSide: command.centerSide)
             send(["status": "centering"])
         }
     }

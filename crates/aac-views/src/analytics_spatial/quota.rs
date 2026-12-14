@@ -1,8 +1,8 @@
-use super::{Account, Ctx, Exhibit, HashSet, Item, MAX_EXHIBITS, Value, Zone, intl, key, word};
+use super::{Account, Ctx, Exhibit, HashSet, Item, MAX_EXHIBITS, Value, Zone, intl, key};
 use crate::analytics_accounts::{self, QuotaWindow};
 use crate::analytics_focus::{SeriesRef, focus_series};
 use crate::analytics_quota::{self, Sample};
-use crate::analytics_quota_view::window_shape;
+use crate::analytics_quota_view::{current, window_shape};
 use crate::analytics_time::{D, H};
 use crate::analytics_usage::provider_label;
 use crate::{analytics_view, js};
@@ -21,27 +21,6 @@ fn percent(value: Option<f64>) -> String {
     value
         .and_then(|v| js::nf2_any(v).ok())
         .map_or_else(|| "No reading".into(), |v| format!("{v}%"))
-}
-
-fn current(account: &Account, window: &QuotaWindow, ctx: &Ctx) -> (Option<f64>, bool, Option<i64>) {
-    let source = ctx
-        .dashboard
-        .and_then(|d| d["accounts"].as_array())
-        .and_then(|rows| rows.iter().find(|a| a["id"] == account.id))
-        .or(account.analytics.as_ref());
-    let status = source.map(|a| word(&a["status"])).unwrap_or_default();
-    let window_status = word(&window.raw["status"]);
-    let valid = !account.no_quota
-        && matches!(window_status, "" | "ok" | "cached")
-        && !matches!(status, "unavailable" | "error" | "needs_sign_in");
-    (
-        window.used.filter(|_| valid),
-        status == "cached" || window_status == "cached",
-        window.raw["sampledAt"]
-            .as_str()
-            .or_else(|| source.and_then(|s| s["sampledAt"].as_str()))
-            .and_then(|at| js::parse_date(at).ok().flatten()),
-    )
 }
 
 struct Focus<'a> {

@@ -1,7 +1,25 @@
 import * as THREE from 'three';
-import { towerGlass } from './tower-optics.js';
+import { artwork } from './artwork.js';
+import { nightSky } from './firmament.js';
 import { structure, envelope, part } from './tower-structure.js';
-import { entrance, garden, crown } from './tower-details.js';
+import { doorOffset, entrance, garden, crown } from './tower-details.js';
+
+let glazing;
+function towerGlass(kit,item,index,reading,storey) {
+  const {baseY,roofY,levelY,limitY,value} = reading;
+  const chosen = {value:Number(kit.selected===item.id)};
+  kit.onSelection?.(id=>{ chosen.value = Number(id === item.id); });
+  return new THREE.ShaderMaterial({
+    vertexShader:artwork.tower.vertex, fragmentShader:glazing ??= artwork.tower.fragment(nightSky,part),
+    uniforms: {
+      panorama: {value:kit.textures?.acquire('metropolitan') ?? null}, outlook: {value:.344}, design: {value:index%4},
+      baseY: {value:baseY}, roofY: {value:roofY}, limitY: {value:limitY}, levelY: {value:levelY ?? -1},
+      over: {value:Number(value>100)}, storey: {value:storey}, seed: {value:index*.731+.28},
+      time: kit.phase.time, reveal: {value:1}, chosen,
+      finish: {value:['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style)},
+    },
+  });
+}
 
 function posts(mesh,site,i,y,next) {
   const {variant,ring,section,garden,storey} = site;
@@ -44,6 +62,12 @@ function posts(mesh,site,i,y,next) {
         a.clone().addScaledVector(out,thickness*v).addScaledVector(along,weight*u*.5));
     };
     mesh.volume(end(low),end(high),style,part.coping,part.basalt);
+    if (variant===1 && !principal && next<site.roofY) {
+      const {x,z} = high[k];
+      for (let j=0;j<3;j++) {
+        mesh.box(x*(1-j*.046),next-storey,z*(1-j*.046),.22,storey*(1.29+j*.19),.22,part.bronze,part.coping);
+      }
+    }
   }
   if (variant===1) {
     for (const j of [4,14,24,34]) {
@@ -74,6 +98,27 @@ function architecture(site,height) {
     const panes = bays(variant===0 || variant===3 ? baseY : y,i,inset);
     mesh.wrap(ring(y,i,inset),ring(next,i,inset),i===0 ? part.lobby : part.glass,panes);
     posts(mesh,site,i,y,next);
+    if (variant===0 && i>0 && !terrace) {
+      const rim = ring(next-storey*.075,i,1.025);
+      for (const k of [2,3,4,10,11,12]) mesh.beam(rim[k],rim[k+1],.33,.075,part.bronze);
+    }
+    if (variant===2 && i>0 && !terrace) {
+      const rim = ring(y,i,1.015);
+      const side = Math.floor(i/2)%2;
+      for (const k of [0,8]) {
+        for (let j=0;j<5;j++) {
+          const {x,z} = rim[k+side].clone().lerp(rim[k+1-side],.044+j*.046);
+          mesh.box(x,y,z,.095,storey*.93,.23,part.bronze);
+        }
+      }
+      const bed = ring(y,i,.96);
+      const k = i%3===0 ? 8 : 0;
+      const {x,z} = bed[k+side].clone().lerp(bed[k+1-side],.77);
+      mesh.box(x,y,z,1.52,.24,.31,part.basalt,part.bronze);
+      for (let j=-2;j<=2;j++) {
+        mesh.box(x+j*.28,y+.24,z,.32,.24+.13*Math.cos(j*7.84+i),.35+.046*Math.sin(j*3.1+i),part.leaves);
+      }
+    }
     if (terrace) {
       garden(mesh,site,i,y);
       if (variant===2) {
@@ -107,7 +152,7 @@ export function tower(kit, {item,index,x,z,height,width,depth}) {
   const limitY = baseY+(roofY-baseY)*(100/max);
   const levelY = value === null ? null : baseY+(roofY-baseY)*(value/max);
   const floors = THREE.MathUtils.clamp(Math.round(height/1.62),10,30);
-  group.userData = { value, baseY, roofY, limitY, levelY };
+  group.userData = { value, baseY, roofY, limitY, levelY, door:doorOffset(index%4,width) };
   group.position.set(x,0,z);
   const material = towerGlass(kit,item,index,group.userData,(roofY-baseY)/floors);
   const mesh = new THREE.Mesh(architecture(envelope(index%4,width,depth,baseY,roofY,floors),height),material);

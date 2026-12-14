@@ -1,7 +1,7 @@
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
 import { gardens, banks } from './cove-tidepools.js';
-import { populateSchools, swim, scales } from './cove-fish.js';
+import { artwork } from './artwork.js';
 
 const { sin, cos, PI } = Math;
 const shared = `
@@ -268,11 +268,11 @@ function colonies() {
   for(const [x,z,u,v,color] of banks) {
     garden(reef,x,z,color,random,[u,v]);
   }
-  return [reef.build(),fish.build(populateSchools(fish,random))];
+  return [reef.build(),fish.build(artwork.fish.populateSchools(fish,random))];
 }
 
 export function coveCorals(kit,light) {
   const get=scenerySet('corals',colonies);
   mount(kit.root,light,'Cove coral gardens',get(0),current,polyps);
-  mount(kit.root,light,'Cove reef fish',get(1),swim,scales);
+  mount(kit.root,light,'Cove reef fish',get(1),artwork.fish.swim,artwork.fish.scales);
 }

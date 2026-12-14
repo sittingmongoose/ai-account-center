@@ -63,10 +63,61 @@ const diffusion = `
   }
 `;
 
+const soften = `
+  varying vec2 point;
+  uniform sampler2D image, outgoing;
+  uniform vec2 divide, oldDivide;
+  uniform vec3 grid;
+  uniform float dissolve, pixel, oldPixel;
+  uniform bool captured;
+  vec4 samplePane(sampler2D field, vec2 uv, vec2 bounds, float halfRow) {
+    float row=clamp(mix(bounds.x,bounds.y,uv.y),bounds.x+halfRow,bounds.y-halfRow);
+    return texture2D(field,vec2(uv.x,row));
+  }
+  void main() {
+    bool floorPanel=point.y<grid.z;
+    vec2 panel=floorPanel ? vec2(0.,grid.z) : vec2(grid.z,1.);
+    vec2 now=floorPanel ? vec2(0.,divide.x) : vec2(divide.y,1.);
+    vec2 old=floorPanel ? vec2(0.,oldDivide.x) : vec2(oldDivide.y,1.);
+    float height=panel.y-panel.x;
+    vec2 uv=vec2(point.x,(point.y-panel.x)/height);
+    float start=.225*(1.-mix(now.x,now.y,uv.y))+.085*abs(uv.x-.5);
+    float amount=dissolve>0. ? smoothstep(start,start+.53,1.-dissolve) : 1.;
+    vec4 field=captured ? samplePane(outgoing,uv,old,oldPixel) : vec4(0.);
+    vec4 sum=vec4(0.);
+    for(int i=0;i<16;i++){
+      vec2 d=(vec2(float(i&3),float(i>>2))-1.5)*.25;
+      vec2 p=uv+vec2(d.x+.31*d.y,d.y-.31*d.x)*vec2(grid.x,grid.y/height);
+      vec4 color=vec4(0.);
+      if(amount>0.) color+=samplePane(image,p,now,pixel)*amount;
+      if(amount<1.) color+=(captured ? field : samplePane(outgoing,p,old,oldPixel))*(1.-amount);
+      sum+=clamp(color,vec4(0.),vec4(4.,4.,4.,1.));
+    }
+    gl_FragColor=sum*.0625;
+  }
+`;
+
+const scatter = `
+  varying vec2 point;
+  uniform sampler2D image;
+  uniform vec3 grid;
+  void main(){
+    vec2 d=grid.xy*1.43;
+    vec2 pane=point.y<grid.z ? vec2(0.,grid.z) : vec2(grid.z,1.);
+    float a=max(pane.x+grid.y*.5,point.y-d.y);
+    float b=min(pane.y-grid.y*.5,point.y+d.y);
+    gl_FragColor=texture2D(image,point)*.5+.125*(
+      texture2D(image,vec2(point.x-d.x,a))+texture2D(image,vec2(point.x+d.x,a))
+      +texture2D(image,vec2(point.x-d.x,b))+texture2D(image,vec2(point.x+d.x,b)));
+  }
+`;
+
 const film = `
   varying vec2 point;
   uniform vec2 divide;
-  uniform sampler2D image, micro, localLight, airLight;
+  uniform sampler2D image, micro, localLight, airLight, haze;
+  uniform float dissolve, defocus;
+  uniform vec3 grid;
   uniform float intensity, contrast, limit, maximumCode, cinematic, reconstruction;
   uniform vec2 texel;
   vec4 restoreDetail(vec2 p) {
@@ -125,6 +176,18 @@ const film = `
     vec3 broad = texture2D(airLight,point).rgb;
     vec3 glare = (fine.rgb * 0.17 + middle.rgb * 0.36 + broad * 0.71) * intensity;
     vec3 direct = max(vec3(0.),src.rgb) * mix(1.,fine.a * 0.80 + middle.a * 0.20,contrast);
+    if (dissolve>0. || defocus>0.) {
+      bool floorPanel=point.y<divide.x;
+      vec2 panel=floorPanel ? vec2(0.,grid.z) : vec2(grid.z,1.);
+      float v=floorPanel ? point.y/max(divide.x,.0001) : (point.y-divide.y)/max(1.-divide.y,.0001);
+      float y=clamp(mix(panel.x,panel.y,v),panel.x+grid.y*.5,panel.y-grid.y*.5);
+      vec4 veil=texture2D(haze,vec2(point.x,y));
+      float row=1.-point.y;
+      float level=dissolve>0. ? max(defocus,1.-smoothstep(.19+.24*row,.69+.31*row,1.-dissolve)) : defocus;
+      direct=mix(direct,veil.rgb,level);
+      glare*=1.-level;
+      src.a=mix(clamp(src.a,0.,1.),veil.a,level);
+    }
     vec3 rgb = direct + glare;
     float alpha = clamp(src.a + max(glare.r,max(glare.g,glare.b)) * 1.3,0.,1.);
     float weight = max(rgb.r,max(rgb.g,rgb.b));
@@ -157,8 +220,8 @@ export function supportsHdr(renderer) {
 export function optics(renderer) {
   if (!supportsHdr(renderer)) return null;
   const hdr = { type: THREE.HalfFloatType, depthBuffer: false };
-  const depths = new THREE.DepthTexture(1, 1);
-  const negative = new THREE.WebGLRenderTarget(1, 1, { ...hdr, depthBuffer: true, depthTexture: depths });
+  const exposure = () => new THREE.WebGLRenderTarget(1, 1, { ...hdr, depthBuffer: true, depthTexture: new THREE.DepthTexture(1,1) });
+  let negative=exposure(), previous, departing=false;
   const micro = new THREE.WebGLRenderTarget(1, 1, hdr);
   const local = new THREE.WebGLRenderTarget(1, 1, hdr);
   const air = new THREE.WebGLRenderTarget(1, 1, hdr);
@@ -180,9 +243,15 @@ export function optics(renderer) {
       depthTest: false, depthWrite: false, blending: THREE.NoBlending,
     });
   }
-  const first = pass(prefilter, { image: negative.texture, depths, texel, topWorld, bottomWorld, divide, softness: 1, radius: 1 });
+  const first = pass(prefilter, { image: negative.texture, depths: negative.depthTexture, texel, topWorld, bottomWorld, divide, softness: 1, radius: 1 });
   const spread = pass(diffusion, { image: null, texel: new THREE.Vector2() });
+  const grid = new THREE.Vector3();
+  let frost = new THREE.WebGLRenderTarget(1,1,hdr);
+  const haze = new THREE.WebGLRenderTarget(1,1,hdr);
+  const blurField = pass(soften,{image:null, outgoing:null, captured:false, grid, divide, oldDivide:new THREE.Vector2(), oldPixel:0, pixel:0, dissolve:0});
+  const scatterField = pass(scatter,{image:frost.texture, grid});
   const final = pass(film, { image: negative.texture, micro: micro.texture, localLight: local.texture,
+    haze: haze.texture, grid, defocus:0, dissolve:0,
     airLight: air.texture, divide, texel, reconstruction: 0, cinematic: 0, intensity: 1, contrast: 1, limit: 0, maximumCode: 255 });
   function render(target, material) {
     quad.material = material;
@@ -196,7 +265,34 @@ export function optics(renderer) {
   }
   let division = 2, outputWidth, outputHeight;
   return {
-    begin(width, height, ratio, presentWidth = width, presentHeight = height) {
+    begin(width, height, ratio, presentWidth = width, presentHeight = height, dissolve = 0, defocus = 0, retainField = false) {
+      const parameters=blurField.uniforms;
+      if (dissolve<=0 || presentWidth!==outputWidth || presentHeight!==outputHeight) {
+        previous?.dispose();
+        previous=undefined;
+        parameters.captured.value=false;
+      } else if (retainField && previous) {
+        previous.dispose();
+        previous=frost;
+        parameters.oldDivide.value.set(grid.z,grid.z);
+        parameters.oldPixel.value=.5/previous.height;
+        parameters.captured.value=true;
+        frost=new THREE.WebGLRenderTarget(1,1,hdr);
+        scatterField.uniforms.image.value=frost.texture;
+      } else if (departing) {
+        parameters.captured.value=false;
+        previous=negative;
+        negative=exposure();
+        first.uniforms.image.value=final.uniforms.image.value=negative.texture;
+        first.uniforms.depths.value=negative.depthTexture;
+        parameters.oldDivide.value.copy(divide);
+        parameters.oldPixel.value=.5/previous.height;
+      }
+      departing=dissolve<0;
+      parameters.image.value=negative.texture;
+      parameters.outgoing.value=(previous??negative).texture;
+      final.uniforms.defocus.value=defocus;
+      parameters.dissolve.value=previous ? dissolve : 0;
       outputWidth = presentWidth;
       outputHeight = presentHeight;
       final.uniforms.reconstruction.value = outputWidth > width || outputHeight > height ? .92 : 0;
@@ -222,6 +318,14 @@ export function optics(renderer) {
       worldLookup(topWorld, upper, rows);
       worldLookup(bottomWorld, lower || upper, rows);
       divide.set((lower?.height || 0) / rows,upper.y / rows);
+      const field=blurField.uniforms;
+      if (previous && !!lower !== (field.oldDivide.value.x>0)) {
+        previous.dispose();
+        previous=undefined;
+        field.outgoing.value=negative.texture;
+        field.captured.value=false;
+        field.dissolve.value=0;
+      }
       first.uniforms.softness.value = quality >= 0.88 ? division * 0.76 : 0;
       first.uniforms.radius.value = 1 / (scale * scale * 42.25);
       final.uniforms.cinematic.value = Number(cinematic);
@@ -230,6 +334,19 @@ export function optics(renderer) {
       final.uniforms.limit.value = limit;
       if (limit > 0) final.uniforms.maximumCode.value = 255 * (1.055 * (limit / (1 + limit)) ** (1 / 2.4) - .055);
       renderer.setScissorTest(false);
+      final.uniforms.dissolve.value=field.dissolve.value;
+      if(field.dissolve.value || final.uniforms.defocus.value) {
+        const w=Math.min(150,Math.ceil(outputWidth*.5));
+        const span=n=>Math.max(1,Math.min(256,Math.round(n*w/negative.width)));
+        const floor=lower ? span(lower.height) : 0;
+        const h=floor+span(upper.height);
+        field.pixel.value=.5/rows;
+        grid.set(1/w,1/h,floor/h);
+        frost.setSize(w,h);
+        haze.setSize(w,h);
+        render(frost,blurField);
+        render(haze,scatterField);
+      }
       render(micro, first);
       blur(micro, local, 1.43);
       blur(local, air, 2.35);
@@ -241,7 +358,8 @@ export function optics(renderer) {
       render(null, final);
     },
     dispose() {
-      for (const resource of [first, spread, final, geometry, negative, micro, local, air]) resource.dispose();
+      previous?.dispose();
+      for (const resource of [first, spread, final, geometry, negative, micro, local, air, blurField, scatterField, frost, haze]) resource.dispose();
     },
   };
 }

@@ -27,7 +27,7 @@ function velocity(window, point) {
   return peak;
 }
 
-export function manipulation({ aim, hit, changed, cue, picked, cancelPick }) {
+export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cancelGestures }) {
   let interaction = 0;
   let hand, returnFlight, resting, lastTap = -Infinity, cooldown = -Infinity, flash;
   let angle = 0, targetAngle = 0, lift = 0, targetLift = 0, spread = 0, targetSpread = 0;
@@ -36,6 +36,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick }) {
     y: clamp(0.46 + (data.y - 0.47) * 1.64, 0.005, 0.995),
   };
   function rotate(speed, time) {
+    if (returnFlight?.flick) cancelGestures?.();
     const origin = angle;
     const dir = Math.sign(speed);
     const turns = Math.abs(speed) > 2.12 ? 2 : 1;
@@ -66,7 +67,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick }) {
     flash = { ...point, time };
     const revision = ++interaction;
     const current = flash;
-    const contact = hit(point.x, point.y);
+    const contact = hit(point.x, point.y, point.pressedAt);
     if (contact?.then) {
       contact.then(value => {
         if (revision !== interaction || !value) return;
@@ -110,6 +111,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick }) {
         && time - hand.start.time >= 150 && distance(hand.last, data) < 0.13 ? hand.pointer : null;
       if (hand) release(time, hand.kind === 'pair' || kind === 'pair');
       if (kind !== 'point') {
+        if (returnFlight?.flick) cancelGestures?.();
         resting = returnFlight = null;
         targetAngle = angle;
       }
@@ -144,6 +146,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick }) {
   function cancel(reset = false) {
     interaction++;
     cancelPick?.();
+    cancelGestures?.();
     hand = flash = returnFlight = resting = null;
     targetLift = targetAngle = 0;
     targetSpread = reset ? 0 : +(targetSpread >= 0.46);
@@ -153,6 +156,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick }) {
 
   function sample(time, delta, reduced) {
     if (hand && !hand.touch && time - hand.last.time > 365) release(time, true);
+    if (reduced && returnFlight?.flick) cancelGestures?.();
     if (reduced && !hand) {
       angle = targetAngle = 0;
       resting = returnFlight = null;

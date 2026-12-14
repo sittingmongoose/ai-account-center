@@ -62,6 +62,20 @@ export function panel(page) {
         ${button('calibrate', 'settings', 'Recalibrate')}
         ${button('exit', 'close', 'Exit')}
       </div>
+      <div class="hx-depth" data-ui="depth" hidden>
+        <div data-ui="depthHelp"></div>
+        <div class="hx-parallax">
+          <input data-ui="depthSide" type="range" aria-label="Preview eye position" min="-70" max="70" value="0">
+          <div data-ui="depthTrace" aria-hidden="true" hidden><i data-ui="headDot"></i></div>
+        </div>
+        <div>
+          <button data-ui="depthEye" aria-label="Change viewing eye">Both eyes</button>
+          <button data-ui="depthRaise">Raise</button>
+          <button data-ui="depthCenter">Recenter</button>
+          <button data-ui="depthMirror">Reverse</button>
+          <button data-ui="depthReturn">Back to chart</button>
+        </div>
+      </div>
       <div class="hx-title">
         <div class="hx-charts">
           ${button('before', 'back', 'Previous chart', true)}
@@ -120,6 +134,7 @@ export function panel(page) {
         <div class="hx-pair">${field('mode', 'Display', 'fold', [['flat','Flat preview'],['duo','Folded Duo']])}
           <button data-ui="center">Recenter</button>
         </div>
+        <button data-ui="depthCheck">Check depth on the fold</button>
         <fieldset class="hx-audio">
           <legend>Sound</legend>
           <label><input type="checkbox" data-ui="music"> Music</label>
@@ -147,6 +162,14 @@ export function panel(page) {
           ${slider('widthMm', 'Width', 80, 190, 0.1)}
           ${slider('heightMm', 'Height', 95, 220, 0.1)}
           ${slider('cameraMm', 'Lens to fold', 0, 130, 0.5)}
+          <div data-ui="nativeLens">
+            ${field('viewingEye', 'Viewing eye', '', [['auto','Auto eye'],['right','Right eye'],['left','Left eye'],['both','Both eyes']])}
+            <p>Start with Both eyes at your usual seated height. Auto follows a sustained wink.</p>
+            ${slider('trim', 'Hinge adjustment', -6, 6, 0.1)}
+            ${slider('rangeScale', 'Camera distance scale', 80, 120)}
+            <p>Leave this at 100% unless the measured distance from the lens to your eyes is off. It corrects all three axes.</p>
+            <p>The adjustment adds to the live hinge angle. Change camera range only if the measured eye distance is off.</p>
+          </div>
           <p>Viewpoint in millimetres from the middle of the crease. Positive side moves right, height is above the lower display and distance is toward you.</p>
           ${slider('eyeX', 'Side', -70, 70)}
           ${slider('eyeY', 'Height', 180, 380)}
@@ -165,9 +188,10 @@ export function panel(page) {
         </fieldset>
         <fieldset data-ui="nativeOptions" class="hx-audio hx-display" hidden>
           <legend>Metal rendering</legend>
-          ${field('resolve', 'Render resolution', '', [['auto', 'Adaptive'], ['native', 'Full resolution'], ['spatial', 'MetalFX Spatial'], ['temporal', 'MetalFX Temporal']])}
+          <label><input type="checkbox" data-ui="tabletop" checked> Frame the folded scene on the glass</label>
+          ${field('resolve', 'Render resolution', '', [['auto', 'Adaptive'], ['adaptiveTemporal', 'Adaptive + MetalFX Temporal'], ['native', 'Full resolution'], ['spatial', 'MetalFX Spatial · 75%'], ['temporal', 'MetalFX Temporal · 75%']])}
           <output data-ui="nativeStatus" role="status"></output>
-          <p>Adaptive starts at full resolution and adjusts with GPU load. MetalFX renders at 75% width and height, then reconstructs each panel separately.</p>
+          <p>Adaptive adjusts resolution with GPU load. Adaptive + MetalFX Temporal reconstructs each panel from its own recent frames. The two fixed MetalFX options render at 75% width and height.</p>
         </fieldset>
         <details><summary>Frame pacing</summary>
           <label><input type="checkbox" data-ui="sustain" checked> Keep Live FX at full speed</label>

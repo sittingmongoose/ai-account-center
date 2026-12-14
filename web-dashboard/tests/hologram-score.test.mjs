@@ -53,7 +53,7 @@ function schedule(kind) {
   const { context, sources } = orchestra();
   const bus = {};
   const bars = Array.from({ length: 17 }, (_, index) => {
-    const when = 3.125 + index * barSeconds;
+    const when = 3.125 + index * barSeconds(kind);
     const first = sources.length;
     scoreBar(context, bus, when, index, kind);
     return { when, voices: sources.slice(first) };
@@ -63,15 +63,15 @@ function schedule(kind) {
 
 for (const kind of kinds) {
   test(kind + ' each voice fades to silence on the supplied bus and releases its nodes', () => {
-    assert.equal(barSeconds, 6);
+    assert.equal(barSeconds(kind), {skyline:6,heat:5.6,columns:14/3,stack:5,beams:5.8,ribbon:7,deck:8.6,ring:6.6}[kind]);
     const { bars, bus } = schedule(kind);
     for (const { when, voices } of bars) {
       for (const source of voices) {
         const volume = source.output;
         const stereo = volume.output;
         assert.equal(stereo.output, bus);
-        assert.ok(source.startTime >= when && source.startTime < when + barSeconds);
-        assert.ok(source.stopTime <= when + barSeconds + 2);
+        assert.ok(source.startTime >= when && source.startTime < when + barSeconds(kind));
+        assert.ok(source.stopTime <= when + barSeconds(kind) + 2);
         assert.ok(source.frequency.value > 0 && Number.isFinite(source.frequency.value));
         for (const [param, limit] of [[source.detune, 25], [stereo.pan, 1]]) {
           assert.equal(param.events[0][1], source.startTime);
@@ -101,7 +101,7 @@ for (const kind of kinds) {
     assert.ok(bars.every(bar => bar.voices.length <= 12));
     assert.ok(new Set(sources.map(source => source.wave)).size <= 5);
     const chords = bars.map(({ voices, when }) => {
-      const pads = voices.filter(v => v.startTime === when && v.stopTime > when + barSeconds);
+      const pads = voices.filter(v => v.startTime === when && v.stopTime > when + barSeconds(kind));
       assert.ok(pads.length >= 4);
       const pans = pads.map(v => v.output.output.pan.events[0][0]);
       assert.ok(Math.min(...pans) < 0 && Math.max(...pans) > 0);
@@ -214,7 +214,7 @@ test('estimated channel RMS stays within one dB of the original score across a t
   for (const kind of kinds) {
     const { bars, sources } = schedule(kind);
     const powers = bars.slice(0, 16).map(({ when }) => sources.reduce((sum, source) =>
-      sum + meanSquare(source, when, when + barSeconds), 0));
+      sum + meanSquare(source, when, when + barSeconds(kind)), 0));
     assert.ok(withinDb(powers[0], 0.05705), kind);
     assert.ok(withinDb(powers.reduce((sum, value) => sum + value, 0) / 16, 0.0607), kind);
     assert.ok(powers.every(power => power > 0.05 ** 2 && power < 0.07 ** 2), kind);

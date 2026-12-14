@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { defaults } from '../hologram/projection.js';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { lanterns } from '../hologram/worlds/lanterns.js';
 import { focusTransition } from '../hologram/choreography.js';
 import { caption } from '../hologram/inscription.js';
@@ -26,6 +28,20 @@ function scene(selected,count=5,style='cinematic',label) {
   model.view = eye => views.forEach(fn => fn(eye));
   return model;
 }
+
+test('Kyoto umbrellas follow the same folding and depth transfer as the trees all the way up the lane',()=>{
+  const {root,phase,view}=scene(2);
+  phase.folded=true;
+  view(new THREE.Vector3(-70,180,240));
+  const crowd=root.getObjectByName('Evening promenade').material;
+  const pagoda=root.getObjectByName('Five storeys of Yasaka').material;
+  assert.equal(crowd.uniforms.vista,pagoda.uniforms.vista);
+  const transform=shader=>shader.match(/vec4 street\(vec3 p\)[^}]+}/)[0];
+  assert.equal(transform(crowd.vertexShader),transform(pagoda.vertexShader));
+  for(const shader of [crowd.vertexShader,pagoda.vertexShader]){
+    assert.match(shader,/projectionMatrix\*modelViewMatrix\*street\(p\);\s*gl_Position.z=mix\(gl_Position.z,gl_Position.w,.64\)/);
+  }
+});
 
 function check(model) {
   model.root.updateMatrixWorld(true);
@@ -136,6 +152,112 @@ test('the open brass handle joins the suspension and the high rope bows under th
     assert.ok(knot.distanceTo(sign.localToWorld(new THREE.Vector3(0,12,0)))<.00001);
   }
   assert.ok(anchors[2].y<Math.min(anchors[0].y,anchors[4].y)-.45);
+});
+
+test('the hanging lanterns swing below fixed anchors and share their moving glow with wet leaves and paving',()=>{
+  const model=scene(2);
+  const lamps=[...model.targets.keys()];
+  const ropes=model.root.getObjectByName('Braided hemp');
+  const leaves=model.root.getObjectByName('Fallen and drifting momiji');
+  const lights=model.root.getObjectByName('Rain polished flagstones').material.uniforms.lights.value;
+  assert.equal(leaves.material.uniforms.lights.value,lights);
+  assert.equal(leaves.material.uniforms.clock,model.phase.time);
+  assert.equal(leaves.count,486);
+  const wire=new THREE.Matrix4(),fixed=[],centers=[];
+  for(let frame=0;frame<=144;frame++){
+    const time=frame===144?0:frame/12;
+    model.phase.time.value=time;
+    model.tick(time);
+    model.view(new THREE.Vector3(0,115,115));
+    check(model);
+    for(const [i,lamp] of lamps.entries()){
+      ropes.getMatrixAt(i,wire);
+      const hook=new THREE.Vector3(0,-.5,0).applyMatrix4(wire);
+      const knot=new THREE.Vector3(0,.5,0).applyMatrix4(wire);
+      const center=lamp.getWorldPosition(new THREE.Vector3());
+      const arm=hook.distanceTo(center);
+      if(!frame) fixed.push({hook,arm,center});
+      assert.ok(hook.distanceTo(fixed[i].hook)<.00001);
+      assert.ok(Math.abs(arm-fixed[i].arm)<.00001);
+      assert.ok(knot.distanceTo(lamp.localToWorld(new THREE.Vector3(0,12,0)))<.00001);
+      assert.ok(Math.abs(lights[i].x-center.x)<1e-6 && Math.abs(lights[i].w-center.y)<1e-6);
+      if(!time) assert.ok(center.equals(fixed[i].center));
+      if(i===2) centers.push(center.x);
+    }
+  }
+  assert.ok(Math.max(...centers)-Math.min(...centers)>1.2);
+});
+
+test('The raised festival stand keeps the supplied readings legible through side turns and across the crease', t=>{
+  const view=foldedWorld(t,{kind:'deck',id:'info-kpis',items:data},2);
+  const {scene,stage,frame,display,size}=view;
+  const stand=scene.getObjectByName('Braided hemp');
+  const street=scene.getObjectByName('Rain polished flagstones');
+  const lamps=[];
+  scene.traverse(n=>{if(n.name==='Silk lantern') lamps.push(n);});
+  assert.equal(lamps.length,5);
+  const wire=new THREE.Matrix4();
+  const v=new THREE.Vector3();
+  for(const [y,z,angle] of [[314,223,134.06],[180,490,111.13],[150,120,134.06],[420,208,105],[680,120,90]]){
+    const seat={x:0,y,z};
+    for(const turn of [0,45,90,120,180,270,325]) for(const gap of [0,6]){
+      const bases=[];
+      for(const x of [-115,0,115]){
+        frame({x,y,z},turn,angle,gap,seat);
+        const posts=[];
+        for(const [i,lamp] of lamps.entries()){
+          const light=street.material.uniforms.lights.value[i];
+          const source=street.worldToLocal(lamp.getWorldPosition(v));
+          assert.ok(Math.abs(source.y-light.w)<1e-5);
+          assert.ok(Math.abs(Math.hypot(source.x-light.x,source.z-light.y)-1.4)<1e-5);
+          stand.getMatrixAt(i,wire);
+          const end=stand.localToWorld(v.set(0,.5,0).applyMatrix4(wire));
+          assert.ok(end.distanceTo(lamp.localToWorld(new THREE.Vector3(0,12,0)))<1e-4);
+          for(const text of lamp.children.slice(1)){
+            const center=display(text.getWorldPosition(v));
+            assert.equal(stage.point(...center)?.item.id,data[i].id);
+            const vertices=text.geometry.attributes.position;
+            for(let j=0;j<vertices.count;j++){
+              const [u,w]=display(text.localToWorld(v.fromBufferAttribute(vertices,j)));
+              assert.ok(u>0 && u<1 && w*size.height>size.top && w*size.height<size.bottom,JSON.stringify({x,y,z,turn,angle,gap,u,w}));
+              if(gap) assert.ok(w<.5-gap/(2*157.72));
+            }
+          }
+        }
+        for(const i of [stand.count-14,stand.count-7]){
+          stand.getMatrixAt(i,wire);
+          posts.push(stand.localToWorld(v.set(0,-.5,0).applyMatrix4(wire)).clone());
+        }
+        if(!bases.length) bases.push(...posts);
+        else posts.forEach((p,i)=>assert.ok(p.distanceTo(bases[i])<1e-5));
+      }
+    }
+  }
+});
+
+test('The whole Kyoto amount clears the upper lip while rising and zooming from every quarter', t=>{
+  const items=data.slice();
+  items[2]={...items[2],label:'Cost',text:'$184.20'};
+  const {scene,stage,frame,display,size}=foldedWorld(t,{kind:'deck',id:'info-kpis',items},2);
+  let amount;
+  scene.traverse(n=>{ if(n.userData.text===items[2].text) amount=n; });
+  assert.ok(amount);
+  const seat={x:0,y:314,z:223};
+  const config={...defaults,mode:'duo',auto:true,angle:134.06,stripMm:6,seat,tabletop:true,bendRadius:3.1*360/(45.94*Math.PI)};
+  const v=new THREE.Vector3();
+  for(const turn of [0,90,180,270]) for(const x of [-90,0,90]){
+    const eye={...seat,x};
+    frame(eye,turn,134.06,6,seat);
+    for(let i=0;i<58;i++){
+      const progress=Math.min(1,i/20);
+      stage.frame(config,eye,progress,i*.068,true,68,{angle:turn*Math.PI/180,inspect:i>20 && i<=41});
+      const vertices=amount.geometry.attributes.position;
+      for(let j=0;j<vertices.count;j++){
+        const [a,b]=display(amount.localToWorld(v.fromBufferAttribute(vertices,j)));
+        assert.ok(a>0 && a<1 && b*size.height>size.top && b<.5-3/157.72,JSON.stringify({i,a,b,x,turn}));
+      }
+    }
+  }
 });
 
 test('four finishes retain supplied text and fit the mobile draw and triangle budgets',t => {

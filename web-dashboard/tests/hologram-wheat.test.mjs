@@ -79,6 +79,16 @@ test('one stable shadow map grounds the nearest trunks and follows the sun acros
   const [x,z] = [...near].find(([x]) => x>0);
   assert.ok(at(x+6,z+3)>at(x-6,z-3)+90);
   assert.equal(at(0,0),0);
+  const safeCenter=38.5+.26*1.101;
+  const pitch=extent/width;
+  for(let j=0; j<height; j++){
+    const z=(j+.5-height/2)*pitch;
+    if(Math.abs(z)>=safeCenter+pitch) continue;
+    for(let i=0; i<width; i++){
+      const x=(i+.5-width/2)*pitch;
+      if(Math.abs(x)<safeCenter+pitch) assert.equal(data[j*width+i],0);
+    }
+  }
   const version = shade.version;
   tick(2.7);
   assert.equal(shade.version,version);

@@ -1,4 +1,4 @@
-import { glass, lantern, metal, shingle } from './farm-mesh.js';
+import { glass, hay, lantern, metal, shingle } from './farm-materials.js';
 
 const ivory = 0xffedc5, cedar = 0xb38752, oak = 0x67412d, coal = 0x261e1c;
 const zinc = 0x899797, iron = 0x353339, oxblood = 0xb3361d, vermilion = 0xd04421;
@@ -286,4 +286,40 @@ export function farmhouse(mesh) {
   }
   houseRoof(mesh);
   porch(mesh);
+  hayShed(mesh);
+}
+
+function hayShed({box,face,strip,panel,place}) {
+  const ry = z => 2.52-.25*(z+5.6);
+  for (const s of sides) {
+    const z = s<0 ? -8.6 : -5.6, h = s<0 ? 3.28 : 2.52;
+    for (const k of sides) box(42+k*1.35,h/2,z,.16,h,.16,oak);
+    box(42,h-.06,z,2.86,.14,.16,cedar);
+    box(42+s*1.05,2.18,-5.6,.64,.11,.11,cedar,-s*.78);
+  }
+  place(42,-7.1,Math.PI/2,() => {
+    for (let i=0; i<4; i++) {
+      const h = i<2 ? 1.6 : 2.84;
+      box(0,2.9,-1.35+i*.9,3.4,.12,.1,cedar,.245);
+      panel(-1.1+i*.7,h/2,1.38,.62,h,i%2 ? oxblood : cedar);
+    }
+  });
+  for (let i=0; i<4; i++) {
+    const y = .16+i*.12;
+    if (i<3) box(42,ry(-8.4+i*1.3)+.02,-8.4+i*1.3,2.9,.08,.1,oak);
+    box(40.7,y,-7,.24,.11,1.8,cedar,0,i>1 ? [40.7,y,-7,49+i] : 0);
+  }
+  for (const [x0,x1,dy,c,m,n] of [
+    [41.25,42.5,.085,zinc,[41.88,3.35,-8.6,48],4],[42.45,43.6,.08,shale,undefined,1],[42.45,43.6,.125,zinc,[43,3.01,-7.05,50],3],
+  ]) {
+    for (let i=0; i<n; i++) { const a = -8.8+3.5*i/n, b = a+3.5/n; face([[x0,ry(a)+dy,a],[x1,ry(a)+dy,a],[x1,ry(b)+dy,b],[x0,ry(b)+dy,b]],c,m,shingle); }
+  }
+  for (let q=-2; q<4; q++) {
+    const [x,z] = [[42.1,-7.2],[43.58,-3.24]][q+2] ?? [40.85,-3.65];
+    const r = t => [...(q<0 ? [] : [[x,.88,z+t]]),...Array.from({length:q<0 ? 10 : 4},(_,i) => {
+      const a = (q<0 ? i/5 : (q*3+i)/6)*Math.PI;
+      return [x+.88*Math.cos(a),.88+.88*Math.sin(a),z+t];
+    })];
+    strip(r(-.76),r(.76),q%2 ? 0xe2ae50 : 0xd59f3e,[x,.88,z,q<0 ? 0 : 100+q],hay,true);
+  }
 }

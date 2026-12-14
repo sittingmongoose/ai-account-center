@@ -147,7 +147,8 @@ struct MapChecks {
             }
         }
         try generate(atlas + [noise, color, stack])
-        for texture in atlas {
+        for (file, texture) in zip(files, atlas) {
+            checkImage(texture, file: file, channels: 4, flip: true)
             precondition(read(texture, 4, level: texture.mipmapLevelCount - 1)[3] == 255)
         }
         let average = read(noise, 2, level: 2)

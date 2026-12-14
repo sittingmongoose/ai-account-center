@@ -11,7 +11,7 @@ export const farmGround = `
     float tire = length(vec2(min(abs(local.x+1.487),abs(local.x-1.03)),abs(local.y)-.889));
     float chassis = length(max(abs(local-vec2(-.171,0.))-vec2(1.57,.66),vec2(0.)));
     float tractor = 1.-smoothstep(.05,.73,chassis);
-    float building = length(max(abs(p-vec2(33.93,-10.))-vec2(5.94,2.97),vec2(0.)));
+    float building = min(length(max(abs(p-vec2(33.93,-10.))-vec2(5.94,2.97),vec2(0.))),length(p-vec2(42.,-7.1))-1.4);
     float house = 1.-smoothstep(.01,1.17,building);
     float posts = length(vec2(max(0.,abs(p.x-32.92)-6.92),p.y+5.92));
     float fence = 1.-smoothstep(.01,.33,posts);
@@ -22,7 +22,9 @@ export const farmGround = `
     shade = max(shade,1.-smoothstep(.09,1.8,lee));
     float tree = min(length(p-vec2(37.58,-14.28)),min(length(p-vec2(41.01,-11.82)),length(p-vec2(28.27,-14.576))));
     float roots = 1.-smoothstep(.19,1.18,tree);
-    return (1.-.56*roots)*(1.-.43*shade)*(1.-.48*max(house,tractor))*(1.-.48*(1.-smoothstep(.087,.417,tire)))*(1.-.31*fence);
+    vec4 b = baleAt(seconds);
+    float bale = 1.-smoothstep(.45,1.2,min(length(p-vec2(43.58,-3.24)),length(p-b.xy)/max(.01,b.w)));
+    return (1.-.56*roots)*(1.-.43*shade)*(1.-.48*max(house,tractor))*(1.-.48*(1.-smoothstep(.087,.417,tire)))*(1.-.31*fence)*(1.-.46*bale);
   }
   float tread(vec2 p,float grit) {
     float path = p.y-.051*pow(max(0.,p.x-1.),2.);

@@ -4,7 +4,12 @@ import * as THREE from 'three';
 const width=384,height=512;
 const project=([x,y,z])=>[(x+.52*y+64)*3,(z-.49*y+141)*3,y*4];
 
-export const lighting=`
+const samples=`    vec2 t=(floor(uv-.5)+.5)/size;
+    vec2 d=1./size;
+    vec4 h=vec4(texture2D(shadowHeights,t).r,texture2D(shadowHeights,t+vec2(d.x,0.)).r,
+                texture2D(shadowHeights,t+vec2(0.,d.y)).r,texture2D(shadowHeights,t+d).r)*63.75;`;
+
+const illumination=heights=>`
   uniform sampler2D relief,shadowHeights;
   vec4 fleck(vec2 p){
     return texture2D(relief,p/128.);
@@ -12,16 +17,21 @@ export const lighting=`
   float exposure(vec3 p){
     vec2 uv=(p.xz+vec2(.52,-.49)*p.y+vec2(64.,141.))*3.;
     vec2 size=vec2(${width}.,${height}.);
-    vec2 t=(floor(uv-.5)+.5)/size;
-    vec2 d=1./size;
-    vec4 h=vec4(texture2D(shadowHeights,t).r,texture2D(shadowHeights,t+vec2(d.x,0.)).r,
-                texture2D(shadowHeights,t+vec2(0.,d.y)).r,texture2D(shadowHeights,t+d).r)*63.75;
+${heights}
     vec4 occlusion=smoothstep(vec4(p.y+.55),vec4(p.y+2.4),h);
     vec2 f=fract(uv-.5);
     vec2 edge=min(uv,size-uv);
     return 1.-smoothstep(0.,4.,min(edge.x,edge.y))*mix(mix(occlusion.x,occlusion.y,f.x),mix(occlusion.z,occlusion.w,f.x),f.y);
   }
 `;
+
+export const lighting=illumination(samples);
+export const pavingLight=illumination(`
+    #ifdef AAC_METAL
+    vec4 h=textureGather(shadowHeights,(floor(uv-.5)+1.)/size).wzxy*63.75;
+    #else
+${samples}
+    #endif`);
 
 export function streetLight(uniforms){
   let seed=7133;

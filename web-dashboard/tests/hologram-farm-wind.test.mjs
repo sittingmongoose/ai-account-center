@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Group, Mesh, Raycaster, Vector3 } from 'three';
 import { tractorPose } from '../hologram/worlds/farm-ground.js';
-import { lantern, leaves, metal, shingle, tire } from '../hologram/worlds/farm-mesh.js';
+import { lantern, leaves, metal, shingle, tire, plank, hay } from '../hologram/worlds/farm-mesh.js';
 import { prairieWind } from '../hologram/worlds/farm-wind.js';
 import { twister } from '../hologram/worlds/twister.js';
 import { wheat } from '../hologram/worlds/wheat.js';
@@ -103,7 +103,16 @@ test('all four tires touch the road, the barn opens to a lit recess and every sh
   for (let i=0; i<position.count; i++) {
     const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
     if (finish.getX(i)===lantern && x>37 && y>2) porch++;
-    if (motion.getW(i)>0 && motion.getY(i)>0) assert.equal(surface.getW(i),shingle.relief);
+    const move=motion.getW(i);
+    if (move>0 && motion.getY(i)>0) {
+      const cover=move<=48 || move===50;
+      assert.equal(finish.getX(i),cover?metal:plank);
+      assert.equal(surface.getW(i),cover?shingle.relief:move>=100?hay.relief:0);
+    }
+    if(finish.getX(i)===plank && surface.getW(i)===hay.relief){
+      assert.ok(y>=0 && y<1.83 && x>39 && x<45);
+      continue;
+    }
     if (surface.getW(i)!==tire.relief) continue;
     assert.equal(finish.getX(i),metal);
     const [u,v] = onRoad(x,z);

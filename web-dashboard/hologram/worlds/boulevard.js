@@ -5,19 +5,14 @@ import { artwork } from './artwork.js';
 import { carvedGeometry, finishMaterial } from './sculpture.js';
 import { distantFastback } from './boulevard-distance.js';
 import { reflections } from './mirror.js';
-import { launch, sheets } from './tyre-water.js';
+import { launch, sheets, roadSound } from './tyre-water.js';
+import { routes } from './traffic-routes.js';
 
-const routes = [
-  [1, 0, 12.4, [-.65, 6.4, 11.3, 18.2]],
-  [-1, 0, 9.6, [.5, 5.3, 12.6, 17.4]],
-  [0, 1, 30.1, [3, 15]],
-  [0, -1, 32.9, [9, 21]],
-];
-
-const vertexShader = `
+const vertexShader = lit => `
   attribute vec3 pigment;
   attribute vec2 part;
   ${launch}
+  ${lit ? `varying vec2 paving;` : ''}
   varying vec3 ink, eye;
   varying float fade, category;
   varying vec2 coord;
@@ -42,7 +37,20 @@ const vertexShader = `
     vec4 view = modelViewMatrix * vec4(p,1.);
     if (kind == 5.) view.xy += uv * length(modelViewMatrix[0].xyz);
     eye = view.xyz;
-    gl_Position = projectionMatrix * view;
+    ${lit ? `paving=p.xz;
+    if (kind == 5. || kind > 7.) {
+      vec2 f = vec2(1.,0.);
+      if (part.x > 0.) f = normalize(velocity[int(part.x)])*sign(dot(position.xz,velocity[int(part.x)]));
+      vec3 sight = (cameraPosition-(modelMatrix*vec4(p,1.)).xyz)*mat3(modelMatrix)/dot(modelMatrix[0].xyz,modelMatrix[0].xyz);
+      eye = vec3(dot(sight.xz,f),sight.y,dot(sight.xz,vec2(-f.y,f.x)));
+      if (kind == 5. && part.x > 0.) {
+        float facing = normalize(eye).x;
+        float clearance = smoothstep(-.12,.36,facing);
+        ink *= (.3+1.15*smoothstep(-.3,.62,facing))*(.49+.51*clearance);
+        view.xyz *= 1.-min(.16,.25*clearance*length(modelViewMatrix[0].xyz)/max(.001,-view.z));
+      }
+    }` : ''}
+    gl_Position = kind != 7. && fade <= 0. ? vec4(2.,2.,2.,1.) : projectionMatrix * view;
   }
 `;
 
@@ -67,17 +75,77 @@ const surface = `
   gl_FragColor = vec4(rgb,1.);
 `;
 
-const haze = `
+const glints = `
+  uniform sampler2D grain;
+  varying vec2 paving;
+  float sheen(vec3 l,vec3 v,float wet) {
+    vec3 h = normalize(normalize(l)+v);
+    vec2 t = h.xz/max(h.y,.1);
+    vec2 toward = normalize(v.xz+vec2(.0001,0.));
+    float a = dot(t,toward), b = t.x*toward.y-t.y*toward.x;
+    return exp(-a*a*mix(3.,15.,wet)-b*b*mix(9.,170.,wet))*(.18+.82*wet);
+  }
+  vec2 headlamps(vec2 c,vec3 v,float rear,float wet) {
+    vec2 lit = vec2(0.);
+    float start = smoothstep(.10,.42,c.x);
+    float end = 1.-smoothstep(mix(5.2,2.1,rear),mix(9.6,5.4,rear),c.x);
+    float bound = mix(1.065+.326*c.x,1.025+.235*c.x,rear);
+    float edge = 1.-smoothstep(.63*bound,bound,abs(c.y));
+    float spread = mix(.26,.39,rear)+.19*c.x;
+    for (int i = 0; i < 2; i++) {
+      vec3 l = vec3(-c.x,.56,(i == 0 ? .58 : -.58)-c.y);
+      float beam = l.z/spread;
+      float cone = exp(-beam*beam);
+      float reach = mix(.295,1.26,rear);
+      lit += vec2(cone*exp(-reach*c.x)*(.43+.35*smoothstep(.28,2.,c.x)),sheen(l,v,wet)*(.052+.73*cone));
+    }
+    return lit*start*end*edge;
+  }
+`;
+
+const haze = lit => `
+  vec3 tint = ink;
   float a = max(0.,1.-dot(coord,coord));
   float alpha = a*a*a;
-  if (kind == 5.) alpha = exp(-length(coord)*6.)*a;
+  ${lit ? `vec2 dx = dFdx(coord), dy = dFdy(coord);
+  vec2 road = paving*vec2(.116,.11);
+  vec2 rx = dFdx(road), ry = dFdy(road);
+  if (kind == 5.) {
+    vec2 variance = (dx*dx+dy*dy)/12.;
+    vec2 sharp = vec2(70.,224.);
+    vec2 focus = 1./(1.+2.*sharp*variance);
+    float w = max(.001,sqrt(3.*variance.y)*34.);
+    float y = 34.*abs(coord.y);
+    float line = (1.-exp(-abs(y-w)))*sign(w-y)+1.-exp(-y-w);
+    float center = exp(-dot(coord*coord,sharp*focus))*sqrt(focus.x*focus.y);
+    float core = exp(-7.*sqrt(dot(coord,coord)+dot(variance,vec2(.6))));
+    float streak = line*(.5/w)*exp(-2.4*abs(coord.x));
+    alpha = 1.;
+    tint = ink*vec3(.88,.95,1.1)*(.57*core+.26*streak)*a
+      +(ink+max(ink.r,ink.g))*1.31*center;
+  }
+  if (kind > 7.) {
+    vec3 v = normalize(eye);
+    float wet = smoothstep(1.,28.,clock);
+    vec2 lit;
+    if (kind == 9.) {
+      float r2 = dot(coord,coord);
+      float edge = max(0.,1.-r2/28.1);
+      float rain = 1.+.12*wet*(sin(dot(coord,vec2(6.1,2.3))+clock*7.3)+sin(dot(coord,vec2(-2.9,5.3))-clock*5.9));
+      lit = vec2(pow(18.1/(18.1+r2),3.)*edge,sheen(vec3(-coord.x,4.25,-coord.y),v,wet)*rain*.216)*edge;
+    } else lit = headlamps(coord,v,step(9.5,kind),wet);
+    alpha = 1.;
+    vec2 grains = textureGrad(grain,road,rx,ry).rg-.5;
+    float shimmer = clamp(1.+grains.x*1.52+grains.y*.71,.38,1.85);
+    tint = ink*(lit.x*(1.-.32*wet)*shimmer+lit.y*5.2*shimmer*shimmer);
+  }` : ''}
   if (kind == 7.) {
     float lip = smoothstep(.71,.96,coord.y)*(1.-smoothstep(.96,1.,coord.y));
     float breakup = sin((clock-coord.x*.39)*76.+coord.y*5.);
     float veil = smoothstep(.0,.26,coord.y)*(1.-smoothstep(.75,1.,coord.y));
     alpha = (.15*veil+.42*lip)*(.78+.22*breakup)*(1.-smoothstep(.43,1.,coord.x));
   }
-  gl_FragColor = vec4(ink,alpha*fade);
+  gl_FragColor = vec4(tint,alpha*fade);
 `;
 
 function batch() {
@@ -149,9 +217,9 @@ export function boulevard(kit) {
     traffic:{value:traffic}, velocity:{value:velocity}, moving:{value:1},
     grain:{value:kit.textures?.acquire('grain') ?? null}, clock:kit.phase.time,
   };
-  for (const [dx,dz,lane,times] of routes) {
+  for (const [path,[dx,dz,lane,times]] of routes.entries()) {
     for (const crossing of times) {
-      const car = { dx,dz,lane,crossing,x:0,z:0,fade:0 };
+      const car = { dx,dz,lane,crossing,path,x:0,z:0,fade:0 };
       cars.push(car);
       traffic.push(new THREE.Vector3());
       velocity.push(new THREE.Vector2(dx*5,dz*3.5));
@@ -162,7 +230,7 @@ export function boulevard(kit) {
     streetscape(solids.face,lights.face,contacts.face,null,distant.face);
     cars.forEach((car,i) => {
       automobile((id,kind,...args) => {
-        if (kind<6) lights.face(id,kind,...args);
+        if (kind!==6 && kind!==7) lights.face(id,kind,...args);
       },contacts.face,i+1,car);
       sheets(lights.face,i+1);
     });
@@ -171,16 +239,17 @@ export function boulevard(kit) {
   function mount(index,name,transparent,additive = false) {
     const material = new THREE.ShaderMaterial({
       uniforms,
-      vertexShader, side: THREE.DoubleSide, transparent, depthWrite: !transparent,
+      vertexShader: vertexShader(additive), side: THREE.DoubleSide, transparent, depthWrite: !transparent,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
       fragmentShader: `
         uniform float clock;
         varying vec3 ink, eye;
         varying float fade, category;
         varying vec2 coord;
+        ${additive ? glints : ''}
         void main() {
           float kind = floor(category+.5);
-          ${transparent ? haze : surface}
+          ${transparent ? haze(additive) : surface}
           ${finish}
         }
       `,
@@ -238,5 +307,14 @@ export function boulevard(kit) {
   }
   drive(0);
   kit.tick(drive);
+  kit.prepareView?.(() => {
+    if (!kit.soundAt) return;
+    let closest = cars[0];
+    for (let i = 1; i < routes[0][3].length; i++) {
+      if (Math.abs(cars[i].x) < Math.abs(closest.x)) closest = cars[i];
+    }
+    kit.soundAt(1,kit.root,closest.x,.08,closest.z);
+    if (kit.soundPoint) roadSound(kit,cars,kit.phase.time.value);
+  });
   return { cars, lamps:streetLamps(), uniforms };
 }

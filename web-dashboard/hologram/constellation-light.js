@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { crystal } from './reading-crystal.js';
 
 const vertexShader = `
   attribute vec3 engraving;
@@ -74,7 +75,7 @@ function engraving(style) {
 
 export function lightField(root, objects, uniforms, style) {
   const geometry = engraving(style);
-  const layers = objects.map(({ group }) => {
+  const layers = objects.map(({ group,ink }) => {
     const local = {
       ...uniforms, focus: { value: 0 }, opacity: { value: 0 }, bearing: { value: 0 },
     };
@@ -86,12 +87,13 @@ export function lightField(root, objects, uniforms, style) {
     marks.renderOrder = 58;
     marks.raycast = () => {};
     group.add(marks);
-    return { group, marks, local };
+    return { group, marks, local, tilt:crystal(group,local,ink) };
   });
   return (expansion, t, enabled) => {
     uniforms.motion.value = +enabled;
     uniforms.scan.value = enabled ? t < 1 ? t : expansion : 1;
-    for (const { group, marks, local } of layers) {
+    for (const { group, marks, local, tilt } of layers) {
+      tilt.value = group.rotation.x;
       local.focus.value = group.userData.focus;
       local.opacity.value = group.userData.opacity;
       local.bearing.value = group.rotation.y;

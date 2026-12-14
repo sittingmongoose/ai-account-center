@@ -4,17 +4,49 @@ import QuartzCore
 
 struct DisplayPose: Sendable {
     let time: Double
+    let arrival: Double
     let offset: SIMD3<Double>
     let valid: Bool
+}
+
+struct DisplayPoses: Sendable {
+    private var history: [DisplayPose] = []
+    private var newest: DisplayPose?
+    private var loss: DisplayPose?
+
+    mutating func append(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) {
+        guard capture.isFinite, arrival.isFinite else { return }
+        let time = capture * 1000
+        if let last = newest ?? loss, time <= last.time { return }
+        guard let delta else {
+            history.removeAll(keepingCapacity: true)
+            newest = nil
+            loss = DisplayPose(time: time, arrival: arrival * 1000, offset: .zero, valid: false)
+            return
+        }
+        if let newest {
+            if history.count == 4 { history.removeFirst() }
+            history.append(newest)
+        }
+        newest = DisplayPose(time: time, arrival: arrival * 1000, offset: SIMD3<Double>(delta), valid: true)
+    }
+
+    func forEach(_ body: (DisplayPose) throws -> Void) rethrows {
+        if let loss { try body(loss) }
+        for pose in history { try body(pose) }
+        if let newest { try body(newest) }
+    }
 }
 
 struct LandscapeUpdates: Sendable {
     var layout: String?
     var control: String?
-    var pose: DisplayPose?
+    var poses = DisplayPoses()
     var recenter = false
     var restart = false
     var reset = false
+    var press: (time: Double, stamp: Double)?
+    var pointTime = 0.0
     var point: LandscapePoint?
 }
 
@@ -30,7 +62,7 @@ struct PresentedFrame: Sendable {
     let headroom: Double
     let maximumFPS: Int
     let thermal: ProcessInfo.ThermalState
-    let presentedAudio: @MainActor @Sendable (Double, Double, Double) -> Void
+    let presentedAudio: @MainActor @Sendable (Double, Double, Double, LandscapeSound) -> Void
 }
 
 struct LandscapeReport: Sendable {
@@ -50,7 +82,7 @@ struct LandscapeReport: Sendable {
 extension DisplayBudget {
     mutating func sample(_ metrics: MetalFlightSnapshot, fps: Int, thermal: ProcessInfo.ThermalState) {
         for entry in metrics.completions(after: measured) {
-            sample(entry.sequence, entry.gpu, frameMs: entry.frame, fps: fps, thermal: thermal)
+            sample(entry.sequence, entry.gpu, frameMs: entry.frame, began: entry.began, fps: fps, thermal: thermal)
         }
     }
 }
@@ -61,8 +93,6 @@ actor DisplayEngine {
     private var clock = LandscapeClock()
     private var highlights = DisplayHighlightLimit()
     private var reset = true
-    private var resolution: DisplayPlan.Resolution?
-    private var previousFPS = 0
     private var sequence = 0
     private var prepared: (json: String, scene: LandscapeScene)?
 
@@ -99,7 +129,7 @@ actor DisplayEngine {
             reset = true
             return
         }
-        try renderer.set(json)
+        try renderer.navigate(json)
         reset = true
     }
 
@@ -107,30 +137,35 @@ actor DisplayEngine {
         guard let renderer else { throw LandscapeFailure.unavailable }
         let start = CACurrentMediaTime()
         let updates = frame.updates
+        if updates.restart { renderer.restart() }
         let scene = renderer.scene
         let plan = frame.plan
         let stats = renderer.metrics
-        let contact = try updates.point.map { try scene.point(x: $0.x, y: $0.y) }
+        let press = updates.press
+        if let press, press.time == updates.point?.pressedAt {
+            try renderer.pin(press.time, at: press.stamp)
+        }
+        let contact = try updates.point.map {
+            try renderer.point(x: $0.x, y: $0.y, at: updates.pointTime, press: $0.pressedAt)
+        }
+        if let press, press.time != updates.point?.pressedAt {
+            try renderer.pin(press.time, at: press.stamp)
+        }
         if let layout = updates.layout { try scene.configure(layout) }
         if let control = updates.control { try scene.control(control) }
         if updates.recenter { try scene.recenter() }
-        if let pose = updates.pose {
-            try scene.pose(time: pose.time, offset: pose.offset, valid: pose.valid, now: start * 1000)
+        try updates.poses.forEach { pose in
+            try scene.pose(time: pose.time, offset: pose.offset, valid: pose.valid, now: pose.arrival)
         }
-        if updates.restart { try scene.restart() }
         let fps = plan.fast ? frame.maximumFPS : 30
-        if resolution != plan.resolution || fps != previousFPS {
-            resolution = plan.resolution
-            previousFPS = fps
-            budget = DisplayBudget(after: stats.gpuSamples)
-        }
+        budget.configure(plan.resolution, fps: fps, after: stats.gpuSamples, at: start)
         let method: LandscapeResolve
         let ratio: Double
         switch plan.resolution {
-        case .auto:
+        case .auto, .adaptiveTemporal:
             budget.sample(stats, fps: fps, thermal: frame.thermal)
             ratio = budget.ratio
-            method = .native
+            method = plan.resolution == .adaptiveTemporal ? .temporal : .native
         case .spatial: (method, ratio) = (.spatial, 0.75)
         case .temporal: (method, ratio) = (.temporal, 0.75)
         case .native: (method, ratio) = (.native, 1)
@@ -149,23 +184,21 @@ actor DisplayEngine {
         input.reset = resetting
         input.limit = Float(highlights.value)
         input.resolve = method
+        input.adaptiveTemporal = plan.resolution == .adaptiveTemporal
         input.cinematic = plan.cinematic
         input.effects = plan.effects
+        var audio: (@MainActor @Sendable (Double, LandscapeSound) -> Void)?
         if plan.ambience == true {
             let deliver = frame.presentedAudio
             let progress = clock.progress
             let time = clock.clock
-            frame.surface.drawable.addPresentedHandler { drawable in
-                let timestamp = drawable.presentedTime
-                guard timestamp > 0 else { return }
-                Task { @MainActor in deliver(timestamp, time, progress) }
-            }
+            audio = { stamp, sound in deliver(stamp, time, progress, sound) }
         }
-        let result = try renderer.render(input, into: texture, drawable: frame.surface.drawable, presentedAt: frame.target, began: start)
+        let result = try renderer.render(input, into: texture, drawable: frame.surface.drawable, began: start, audio: audio)
         reset = result == nil && resetting
         return LandscapeReport(before: stats, metrics: renderer.metrics, result: result, limit: highlights.value, quality: ratio,
                                pointID: updates.point?.id, contact: contact,
-                               changing: result?.changing != false || highlights.changing || clock.progress < 1,
+                               changing: result?.changing == true || highlights.changing || clock.progress < 1,
                                clock: clock.clock, progress: clock.progress, cpu: (CACurrentMediaTime() - start) * 1000)
     }
 }

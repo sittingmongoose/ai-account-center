@@ -8,12 +8,12 @@
 
 use crate::analytics_charts::{Scale, cost_scale, dashed_rect};
 use crate::analytics_stats::{
-    Activity, BlockRange, Bucket, Provider, buckets, date_label, own_series,
+    BlockRange, Bucket, Provider, as_f64, buckets, date_label, own_series,
 };
 use crate::analytics_time::{self, D, H, WEEK};
 use crate::analytics_usage::step_word;
 use crate::analytics_usage::{ActivityData, PageRange, PageState, by_provider_order};
-use crate::analytics_usage_head::{and_list, money_text, not_logged, rows_in, tokc};
+use crate::analytics_usage_head::{activity_in, and_list, money_text, not_logged, rows_in, tokc};
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::{civil, intl};
@@ -36,6 +36,15 @@ pub(crate) fn hour_lab(hour: i64, style: intl::Style) -> R<String> {
     analytics_view::hour_txt(&utc_window(), style, at).ok_or(js::Decline("locale"))
 }
 
+fn wall_lab(minute: i64, style: intl::Style) -> R<String> {
+    let minute = minute.rem_euclid(24 * 60);
+    if minute % 60 == 0 {
+        return hour_lab(minute / 60, style);
+    }
+    let at = 1_767_225_600_000_i64 + minute * 60_000;
+    analytics_view::clock_txt(&utc_window(), style, at).ok_or(js::Decline("locale"))
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Cell {
     pub(crate) value: Option<f64>,
@@ -43,6 +52,64 @@ pub(crate) struct Cell {
     tok: f64,
     cost: f64,
     pub(crate) unk: bool,
+    starts: u64,
+    logged: bool,
+    unread: i64,
+}
+
+fn wall_starts(starts: u64, hour: usize) -> impl Iterator<Item = i64> {
+    (0..60_i64)
+        .filter(move |m| starts & (1_u64 << *m) != 0)
+        .map(move |m| hour as i64 * 60 + m)
+}
+
+impl Cell {
+    fn start_at(&mut self, minute: i64) {
+        if (0..60).contains(&minute) {
+            self.starts |= 1_u64 << minute;
+        }
+    }
+
+    pub(crate) fn whole_hours(&self) -> bool {
+        self.starts & !1_u64 == 0
+    }
+
+    pub(crate) fn spans(&self, hour: usize) -> Vec<[i64; 2]> {
+        wall_starts(self.starts, hour)
+            .map(|from| [from, from + 60])
+            .collect()
+    }
+
+    pub(crate) fn not_read(&self) -> bool {
+        self.unread > 0 && self.unread == self.n && !self.logged
+    }
+
+    pub(crate) fn name(&self, day: usize, hour: usize, style: intl::Style) -> R<String> {
+        if self.whole_hours() {
+            return Ok(format!("{} {}", WD[day], hour_lab(hour as i64, style)?));
+        }
+        let mut parts = Vec::new();
+        for [from, to] in self.spans(hour) {
+            let end = if to >= 24 * 60 {
+                format!("{} {}", WD[(day + 1) % 7], wall_lab(to, style)?)
+            } else {
+                wall_lab(to, style)?
+            };
+            parts.push(format!("{} to {end}", wall_lab(from, style)?));
+        }
+        Ok(format!("{} {}", WD[day], parts.join(" and ")))
+    }
+}
+
+fn start_words(starts: u64) -> Option<String> {
+    if starts & !1_u64 == 0 {
+        return None;
+    }
+    let minutes: Vec<String> = (0..60_u32)
+        .filter(|m| starts & (1_u64 << *m) != 0)
+        .map(|m| format!(":{m:02}"))
+        .collect();
+    Some(minutes.join(" or "))
 }
 
 pub(crate) fn heat_cells(
@@ -54,33 +121,42 @@ pub(crate) fn heat_cells(
     let mut cells = [[Cell::default(); 24]; 7];
     let day_rows = data.resolution == "day";
     let available = data.available && !day_rows;
+    let history = data.history_view();
+    let tools = data.gap_tools(&state.prov);
     #[allow(clippy::cast_precision_loss)]
     let start = (range.a2 as f64 / H as f64).ceil() as i64 * H;
     if available {
         let mut t = start;
         while t < range.end {
-            if let (Some(weekday), Some(hour)) = (
+            if let (Some(weekday), Some(part)) = (
                 analytics_time::weekday(zone, t),
-                analytics_time::hour(zone, t),
+                analytics_time::parts(zone, t),
             ) {
-                let cell = &mut cells[weekday as usize][hour as usize];
+                let cell = &mut cells[weekday as usize][part.hour as usize];
                 if cell.value.is_none() {
                     cell.value = Some(0.0);
                 }
                 cell.n += 1;
+                cell.start_at(part.minute);
+                let (from, to) = (as_f64(t), as_f64((t + H).min(range.end)));
+                if crate::analytics_stats::unread_for(history.as_ref(), from, to, &tools) {
+                    cell.unread += 1;
+                }
             }
             t += H;
         }
     }
     for row in rows_in(data, range, &state.prov) {
-        if let (Some(weekday), Some(hour)) = (
+        if let (Some(weekday), Some(part)) = (
             analytics_time::weekday(zone, row.t),
-            analytics_time::hour(zone, row.t),
+            analytics_time::parts(zone, row.t),
         ) {
-            let cell = &mut cells[weekday as usize][hour as usize];
+            let cell = &mut cells[weekday as usize][part.hour as usize];
             if cell.value.is_none() {
                 cell.value = Some(0.0);
             }
+            cell.start_at(part.minute);
+            cell.logged = true;
             cell.tok += row.input + row.output + row.cache_write;
             cell.cost += row.cost;
             if row.unk {
@@ -89,9 +165,19 @@ pub(crate) fn heat_cells(
         }
     }
     let by_cost = state.heat != "tokens" && !data.cost_missing;
-    for cell in cells.iter_mut().flatten() {
-        if cell.value.is_some() {
-            cell.value = Some(if by_cost { cell.cost } else { cell.tok });
+    let starts = cells.iter().flatten().fold(0_u64, |all, c| all | c.starts);
+    let columns: [u64; 24] = std::array::from_fn(|h| {
+        let ticks = cells.iter().fold(0_u64, |all, row| all | row[h].starts);
+        if ticks == 0 { starts } else { ticks }
+    });
+    for row in &mut cells {
+        for (cell, ticks) in row.iter_mut().zip(columns) {
+            if cell.starts == 0 {
+                cell.starts = ticks;
+            }
+            if cell.value.is_some() {
+                cell.value = Some(if by_cost { cell.cost } else { cell.tok });
+            }
         }
     }
     (cells, by_cost)
@@ -132,13 +218,18 @@ pub fn heat_view(
         24.0_f64.min((grid_w - 32.0 - 46.0) / 24.0).floor()
     });
     let mut out: Vec<Value> = Vec::new();
+    let starts = cells.iter().flatten().fold(0_u64, |all, c| all | c.starts);
     for (i, row) in cells.iter().enumerate() {
         for (h, cell) in row.iter().enumerate() {
-            let name = format!("{} {}", WD[i], hour_lab(h as i64, style)?);
+            let name = cell.name(i, h, style)?;
             let Some(value) = cell.value else {
                 out.push(json!({ "state": 0, "k": 0, "tip": format!("{name} · outside the logs in this range") }));
                 continue;
             };
+            if cell.not_read() {
+                out.push(json!({ "state": 0, "k": 0, "tip": format!("{name} · not read: no logs cover this time") }));
+                continue;
+            }
             let what = if value != 0.0 {
                 format!(
                     "{}{}",
@@ -162,7 +253,7 @@ pub fn heat_view(
             .to_owned()
     } else {
         format!(
-            "{} per hour, local time · {}",
+            "{} per hour{}, local time · {}",
             if by_cost {
                 if partial {
                     "Estimated cost, partial,"
@@ -172,15 +263,24 @@ pub fn heat_view(
             } else {
                 "Tokens without cache reads"
             },
+            start_words(starts).map_or_else(String::new, |at| format!(" starting at {at}")),
             date_label(zone, style, range.a2, range.b, range.now).ok_or(js::Decline("locale"))?
         )
     };
+    let mut hours = vec![String::new(); 24];
+    for h in (0..24).step_by(3) {
+        let ticks = cells.iter().fold(0_u64, |all, row| all | row[h].starts);
+        hours[h] = wall_starts(ticks.max(1), h)
+            .map(|from| wall_lab(from, style))
+            .collect::<R<Vec<_>>>()?
+            .join("\n");
+    }
     Ok(json!({
         "mode": if by_cost { "cost" } else { "tokens" },
         "sub": sub,
         "cells": out,
         "days": WD,
-        "hours": (0..24).map(|h| if h % 3 == 0 { hour_lab(h, style).unwrap_or_default() } else { String::new() }).collect::<Vec<_>>(),
+        "hours": hours,
         "busiest": if max > 0.0 { value_text(max)? } else { "none".to_owned() },
         "dash": dashed_rect(cell_w.max(4.0), height.unwrap_or(24.0), 4.0),
     }))
@@ -206,7 +306,7 @@ pub fn daily_view(
     style: intl::Style,
 ) -> R<Value> {
     let step = daily_step(range);
-    let activity = filtered_activity(data, range, &state.prov);
+    let activity = activity_in(data, range, &state.prov);
     let list: Vec<Bucket> = if data.available {
         buckets(
             zone,
@@ -503,12 +603,6 @@ pub fn daily_view(
         "otherLabel": other_label,
         "otherHue": if !picked.is_empty() && !own_series(picked) { picked } else { "" },
     }))
-}
-
-fn filtered_activity(data: &ActivityData, range: &PageRange, provider: &str) -> Activity {
-    let mut activity = data.activity();
-    activity.hours = rows_in(data, range, provider);
-    activity
 }
 
 /// `calendarView`: the custom range's month grid of whole local days (the page always uses the month grid).

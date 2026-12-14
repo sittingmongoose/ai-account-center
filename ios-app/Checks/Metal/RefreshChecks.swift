@@ -56,11 +56,43 @@ enum RefreshChecks {
                 frame.now += 9
                 guard try renderer.render(frame, into: outputs[index]) != nil else { throw LandscapeFailure.invalidFrame }
             }
-            precondition(renderer.metrics.inFlight == 3)
+            let busy = try renderer.render(frame, into: outputs[0])
+            precondition(busy == nil && renderer.metrics.inFlight == 3)
             precondition(assets.isDisjoint(with: renderer.scene.data.namedImages.keys))
             precondition(witness.sampler != nil)
         }
         drain(renderer)
+        try renderer.set(json(samples["columns"]!))
+        for _ in 0..<3 { try draw(renderer, frame, outputs[0]) }
+        let occupied = renderer.auxiliarySurfaces.map(ObjectIdentifier.init)
+        precondition(Set(occupied).count == 3)
+        for _ in 0..<3 { try draw(renderer, frame, outputs[0]) }
+        precondition(renderer.auxiliarySurfaces.map(ObjectIdentifier.init) == occupied)
+        final class Atlas {
+            weak var surface: LandscapeSurface?
+            init(_ surface: LandscapeSurface) { self.surface = surface }
+        }
+        let atlases = renderer.auxiliarySurfaces.map(Atlas.init)
+        try autoreleasepool {
+            queue.waitForEvent(gate, value: 2)
+            defer { gate.signaledValue = 2 }
+            for index in 0..<2 {
+                frame.now += 9
+                guard try renderer.render(frame, into: outputs[index]) != nil else { throw LandscapeFailure.invalidFrame }
+            }
+            try renderer.set(json(samples["ribbon"]!))
+            frame.now += 9
+            guard try renderer.render(frame, into: outputs[2]) != nil else { throw LandscapeFailure.invalidFrame }
+            precondition(renderer.auxiliarySurfaces.isEmpty)
+            precondition(atlases.compactMap(\.surface).count == 2)
+        }
+        drain(renderer)
+        let until = CACurrentMediaTime() + 1
+        while atlases.contains(where: { $0.surface != nil }) && CACurrentMediaTime() < until {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        precondition(atlases.allSatisfy { $0.surface == nil })
+        print("One Alpine frame retired the idle storm texture, and both gated atlases lived until GPU completion")
         print("In-flight Deck asset retirement and three submissions across a refresh passed")
     }
 
@@ -191,6 +223,327 @@ enum RefreshChecks {
         print("Harbor matched", samples, "frames including reveal, wrap, reversal, two tap flashes and filter,", 713 * samples, "picks")
     }
 
+    static func refinement(_ renderer: LandscapeRenderer, _ sample: Any, _ texture: any MTLTexture) throws {
+        try renderer.set(json(sample))
+        var now = 2000.0
+        for ratio in [0.76, 1.0, 0.76] {
+            var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: ratio, hinge: 0.5)
+            frame.delta = 1000 / (ratio == 1 ? 30.0 : 120.0)
+            frame.resolve = .temporal
+            frame.adaptiveTemporal = true
+            for index in 0..<10 {
+                now += frame.delta
+                frame.now = now
+                let began = CACurrentMediaTime()
+                guard let result = try renderer.render(frame, into: texture, began: began)
+                    else { throw LandscapeFailure.invalidFrame }
+                drain(renderer)
+                let stats = renderer.metrics
+                let event = stats.completions(after: stats.gpuSamples - 1).first!
+                precondition(event.began == began && result.committed >= began && event.gpuStart >= result.committed)
+                precondition(result.resolve == .temporal && result.refining == (index < 7))
+                if ratio == 1 { precondition(!result.changing) }
+            }
+        }
+        for ratio in [0.56, 0.53, 0.56, 0.76] {
+            var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: ratio, hinge: 0.5)
+            frame.delta = 1000 / 30.0
+            frame.resolve = .temporal
+            frame.adaptiveTemporal = true
+            for index in 0..<9 {
+                now += frame.delta
+                frame.now = now
+                guard let result = try renderer.render(frame, into: texture) else { throw LandscapeFailure.invalidFrame }
+                drain(renderer)
+                precondition(result.resolve == (ratio < 0.6 ? .spatial : .temporal))
+                precondition(!result.changing && result.refining == (ratio > 0.6 && index < 7))
+            }
+        }
+        print("Variable temporal recovered from three spatial layouts without restarting motion")
+        print("Adaptive temporal settled on 8 samples at each size without requesting fast cadence")
+    }
+
+    static func busyEntrance(_ renderer: LandscapeRenderer, queue: any MTL4CommandQueue, descriptor: MTLTextureDescriptor,
+                             sample: Any) async throws {
+        let device = queue.device
+        guard let gate = device.makeSharedEvent() else { throw LandscapeFailure.unavailable }
+        let outputs = (0..<3).map { _ in device.makeTexture(descriptor: descriptor)! }
+        var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: 0.68, hinge: 0.5)
+        frame.delta = 1000 / 120
+        frame.now = 32000
+        var chart = sample as! [String: Any]
+        chart["reason"] = "filter"
+        try renderer.navigate(json(chart))
+        try draw(renderer, frame, outputs[0])
+        for value in 1...2 {
+            let original = ObjectIdentifier(renderer.scene)
+            let inherited = renderer.scene.data.namedImages.filter { $0.key.contains("\"lime") }
+            precondition(inherited.count == 2)
+            chart["reason"] = "style"
+            chart["finish"] = value == 1 ? "mechanical" : "cinematic"
+            try renderer.navigate(json(chart))
+            let start = CACurrentMediaTime()
+            while !renderer.entryReady && CACurrentMediaTime() - start < 5 {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            precondition(renderer.entryReady)
+            try autoreleasepool {
+                queue.waitForEvent(gate, value: UInt64(value))
+                defer { gate.signaledValue = UInt64(value) }
+                for (index, progress) in [0.12, 0.2136, 0.2182].enumerated() {
+                    frame.progress = progress
+                    frame.now += 9
+                    guard try renderer.render(frame, into: outputs[index]) != nil else { throw LandscapeFailure.invalidFrame }
+                }
+                precondition(renderer.scene.data.namedImages.keys.allSatisfy { inherited[$0] == nil })
+                if value == 2 { renderer.restart() }
+                frame.progress = value == 1 ? 0.221 : 0
+                let blocked = try renderer.render(frame, into: outputs[0])
+                precondition(blocked == nil && original == ObjectIdentifier(renderer.scene) && renderer.entryReady)
+                for y in 1..<12 {
+                    for x in 1..<10 {
+                        let result = try renderer.point(x: Double(x)/10, y: Double(y)/12)
+                        precondition(result == "null")
+                    }
+                }
+            }
+            drain(renderer)
+            frame.now += 9
+            try draw(renderer, frame, outputs[0])
+            precondition(original != ObjectIdentifier(renderer.scene))
+            for (key, image) in inherited {
+                precondition(renderer.scene.data.namedImages[key]?.texture === image.texture)
+            }
+            let first = try picks(renderer.scene)
+            precondition(first.allSatisfy { $0 == "null" })
+            frame.progress = 1
+            frame.now += 1500
+            try draw(renderer, frame, outputs[1])
+            let settled = try picks(renderer.scene)
+            precondition(settled.contains { $0 != "null" })
+        }
+        print("Three occupied slots held the cut and Replay, missed taps and preserved both limestone maps")
+        chart["reason"] = "style"
+        chart["finish"] = "mechanical"
+        try renderer.navigate(json(chart))
+        frame.progress = 0.218
+        frame.now += 300
+        try draw(renderer, frame, outputs[0])
+        final class Record {
+            weak var image: MetalFinish.Exposure?
+        }
+        let recorded = Record()
+        recorded.image = renderer.outgoing
+        precondition(recorded.image != nil)
+        try autoreleasepool {
+            queue.waitForEvent(gate, value: 3)
+            defer { gate.signaledValue = 3 }
+            for (index, progress) in [0.222, 0.29, 0.31].enumerated() {
+                if index == 2 {
+                    chart["reason"] = "filter"
+                    try renderer.navigate(json(chart))
+                }
+                frame.progress = progress
+                frame.now += 40
+                guard try renderer.render(frame, into: outputs[index]) != nil else { throw LandscapeFailure.invalidFrame }
+                if index < 2 { precondition(renderer.outgoing === recorded.image) }
+            }
+            precondition(renderer.outgoing == nil && recorded.image != nil)
+        }
+        drain(renderer)
+        let deadline = CACurrentMediaTime() + 1
+        while recorded.image != nil && CACurrentMediaTime() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        precondition(recorded.image == nil)
+        print("A filter canceled the outgoing light immediately and both pending readers retained it through completion")
+    }
+
+    static func redirectedEntrance(_ renderer: LandscapeRenderer, texture: any MTLTexture,
+                                   samples: [String: Any]) async throws {
+        var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: 0.68, hinge: 0.5)
+        frame.delta = 1000 / 120
+        frame.now = 42000
+        for (kind, turn) in [("columns", 0.14), ("columns", 0.2182), ("heat", 0.2182)] {
+            var current = samples[kind] as! [String: Any]
+            current["reason"] = "filter"
+            try renderer.navigate(json(current))
+            frame.progress = 1
+            for _ in 0..<2 {
+                frame.now += 9
+                try draw(renderer, frame, texture)
+            }
+            let original = ObjectIdentifier(renderer.scene)
+            let shared = renderer.scene.data.namedImages.filter { $0.key.contains("\"lime") }
+            precondition(shared.count == (kind == "heat" ? 2 : 0))
+            var change = samples[kind == "heat" ? "heat" : "deck"] as! [String: Any]
+            change["reason"] = kind == "heat" ? "style" : "exhibit"
+            change["finish"] = "mechanical"
+            try renderer.navigate(json(change))
+            for t in [0.14, 0.2136, 0.2182] where t <= turn {
+                frame.progress = t
+                frame.now += 9
+                try draw(renderer, frame, texture)
+            }
+            precondition(renderer.scene.data.namedImages.keys.allSatisfy { shared[$0] == nil })
+            var final = samples["heat"] as! [String: Any]
+            final["reason"] = change["reason"]
+            final["finish"] = "cinematic"
+            try renderer.navigate(json(final))
+            let start = CACurrentMediaTime()
+            while !renderer.entryReady && CACurrentMediaTime() - start < 5 {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            precondition(renderer.entryReady)
+            frame.progress = 0.221
+            frame.now += 9
+            try draw(renderer, frame, texture)
+            precondition(original != ObjectIdentifier(renderer.scene))
+            let maps = renderer.scene.data.namedImages.filter { $0.key.contains("\"lime") }
+            precondition(maps.count == 2)
+            for (key, image) in shared { precondition(maps[key]?.texture === image.texture) }
+            frame.progress = 1
+            frame.now += 1200
+            try draw(renderer, frame, texture)
+            for (key, image) in maps { precondition(renderer.scene.data.namedImages[key]?.texture === image.texture) }
+        }
+        print("Three superseding entrances had both limestone maps at the cut and kept them through the reveal")
+        for (name, reason, samplesAt) in [
+            ("columns", "filter", [1.0]),
+            ("skyline", "exhibit", [0.19, 0.218, 0.221])
+        ] {
+            var change = samples[name] as! [String: Any]
+            change["reason"] = reason
+            try renderer.navigate(json(change))
+            for t in samplesAt {
+                frame.progress = t
+                frame.now += 9
+                try draw(renderer, frame, texture)
+            }
+        }
+        guard let field = renderer.outgoing else { throw LandscapeFailure.invalidFrame }
+        var island = samples["ring"] as! [String: Any]
+        island["reason"] = "exhibit"
+        try renderer.navigate(json(island))
+        for t in [0.0, 0.03, 0.10, 0.105, 0.16, 1] {
+            frame.progress = t
+            frame.now += 9
+            try draw(renderer, frame, texture)
+            if t < 1 {
+                precondition(renderer.outgoing === field)
+            } else {
+                precondition(renderer.outgoing == nil)
+            }
+        }
+        print("The first Skyline frame redirected to Crater Cove without flashing through the retained Prairie exposure")
+        for (name, reason, steps) in [
+            ("columns", "filter", [1.0]),
+            ("skyline", "exhibit", [0.19, 0.218, 0.27265]),
+            ("ring", "exhibit", [0.0, 0.044, 0.104]),
+            ("heat", "exhibit", [0.0, 0.104, 0.105, 0.11, 0.13, 0.16]),
+            ("deck", "style", [0.0, 0.104, 0.105, 0.11, 0.15, 1.0])
+        ] {
+            var destination = samples[name] as! [String: Any]
+            destination["reason"] = reason
+            try renderer.navigate(json(destination))
+            for t in steps {
+                frame.progress = t
+                frame.now += 9
+                let old = renderer.outgoing
+                try draw(renderer, frame, texture)
+                if t == 0.105 {
+                    guard let mixed = renderer.outgoing else { throw LandscapeFailure.invalidFrame }
+                    precondition(mixed !== old && mixed.fields.count == frame.regions.count)
+                    for index in mixed.fields.indices where old?.fields.isEmpty == false {
+                        precondition(mixed.fields[index] !== old?.fields[index])
+                    }
+                } else if t == 1 {
+                    precondition(renderer.outgoing == nil)
+                } else if name != "skyline" {
+                    precondition(renderer.outgoing === old)
+                }
+            }
+        }
+        print("Partial Skyline light survived two redirects and slot reuse with separate fields per pane")
+    }
+
+    static func entrances(_ renderer: LandscapeRenderer, control: LandscapeRenderer, texture: any MTLTexture,
+                          samples: [String: Any], names: [String]) async throws {
+        let folded = """
+        {"config":{"mode":"duo","widthMm":110.93,"heightMm":157.72,"angle":134.06,"hinge":0.5,
+        "tabletop":true,"halfBendMm":3.1,"auto":true},"size":{"width":626,"height":890,"top":104,"bottom":748}}
+        """
+        var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: 0.68, hinge: 0.5)
+        frame.progress = 1
+        frame.now = 2000
+        frame.delta = 1000 / 120
+        frame.time = 4
+        frame.tracking = true
+        frame.limit = 1.6
+        for view in [renderer, control] {
+            try view.scene.configure(folded)
+            try view.scene.pose(time: frame.now, offset: SIMD3(22,-80,-170), valid: true, now: frame.now)
+            try view.set(json(samples[names.last!]!))
+            try draw(view, frame, texture)
+        }
+        var count = 0
+        for (i, name) in names.enumerated() {
+            var change = samples[name] as! [String: Any]
+            change["reason"] = "exhibit"
+            change["direction"] = i % 2 == 0 ? 1 : -1
+            let payload = try json(change)
+            if i == 2 {
+                var skipped = samples[names[(i + 3) % names.count]] as! [String: Any]
+                skipped["reason"] = "exhibit"
+                skipped["direction"] = -1
+                let superseded = try json(skipped)
+                try renderer.navigate(superseded)
+                try control.set(superseded)
+                let began = CACurrentMediaTime()
+                while !renderer.entryReady && CACurrentMediaTime() - began < 5 {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+                precondition(renderer.entryReady)
+            }
+            let prior = ObjectIdentifier(renderer.scene)
+            let start = CACurrentMediaTime()
+            try renderer.navigate(payload)
+            let launched = CACurrentMediaTime()
+            try control.set(payload)
+            let direct = "{\"angle\":0.53,\"lift\":0.17}"
+            for view in [renderer, control] { try view.scene.control(direct) }
+            for progress in [0.0, 0.14, 0.219, 0.221, 0.229, 0.248, 0.32, 0.86, 1] {
+                frame.progress = progress
+                frame.now += 100
+                frame.time = progress * 1.5
+                if progress == 0.221 {
+                    while !renderer.entryReady && CACurrentMediaTime() - start < 5 {
+                        try await Task.sleep(for: .milliseconds(1))
+                    }
+                    precondition(renderer.entryReady)
+                }
+                for view in [renderer, control] {
+                    try view.scene.pose(time: frame.now, offset: SIMD3(22,-80,-170), valid: true, now: frame.now)
+                }
+                let before = CACurrentMediaTime()
+                try draw(renderer, frame, texture)
+                if progress == 0.221 {
+                    precondition(prior != ObjectIdentifier(renderer.scene))
+                    print(name, "dispatch", (launched-start)*1000, "cut plus GPU", (CACurrentMediaTime()-before)*1000)
+                }
+                let actual = pixels(texture)
+                let hits = try picks(renderer.scene)
+                try draw(control, frame, texture)
+                let expected = pixels(texture)
+                let reference = try picks(control.scene)
+                guard actual == expected && hits == reference else {
+                    print("Mismatch", name, progress, delta(actual, expected), "hits", zip(hits,reference).filter { $0 != $1 }.count)
+                    throw LandscapeFailure.invalidFrame
+                }
+                count += 1
+            }
+        }
+        print("Staged entrances matched", count, "frames and", 713*count, "picks")
+    }
+
     static func timings() {
         var stats = MetalFlightSnapshot()
         var measurements = DisplayMetrics()
@@ -231,6 +584,19 @@ enum RefreshChecks {
         precondition(stats.completions(after: 73).isEmpty)
         let next = measurements.collect(report(stats), force: true, now: 2.6)!
         precondition(next["render"] == nil && next["interval"] == nil)
+        var policy = DisplayBudget()
+        policy.configure(.temporal, fps: 120, after: 0, at: 1)
+        policy.configure(.auto, fps: 120, after: stats.gpuSamples, at: 4)
+        for t in [3.998, 3.999, 4.0, 3.997, 4.001] {
+            stats.recordSubmission()
+            stats.recordCompletion(start: t+0.001, end: t+0.013, error: nil, began: t)
+        }
+        policy.sample(stats, fps: 120, thermal: .nominal)
+        precondition(policy.ratio == 1 && policy.measured == stats.gpuSamples)
+        stats.recordSubmission()
+        stats.recordCompletion(start: 4.02, end: 4.032, error: nil, began: 4.01)
+        policy.sample(stats, fps: 120, thermal: .nominal)
+        precondition(policy.ratio == 0.76)
         print("Grouped timing, p95, presentation order and adaptive resolution passed")
     }
 
@@ -260,6 +626,17 @@ enum RefreshChecks {
         let rest = Int(ProcessInfo.processInfo.environment["BETWEEN"] ?? "") ?? 30
         precondition(repeats > 0 && rest >= 0)
         try renderer.scene.configure(layout)
+        if ProcessInfo.processInfo.environment["ENTRANCES"] == "1" {
+            let control = try LandscapeRenderer(device: device, library: library, resources: root, samples: renderer.samples)
+            try await entrances(renderer, control: control, texture: texture, samples: samples, names: names)
+            try await busyEntrance(renderer, queue: queue, descriptor: descriptor, sample: samples["heat"]!)
+            try await redirectedEntrance(renderer, texture: texture, samples: samples)
+            return
+        }
+        if ProcessInfo.processInfo.environment["REFINEMENT"] == "1" {
+            try refinement(renderer, samples["skyline"]!, texture)
+            return
+        }
         if ProcessInfo.processInfo.environment["PAGES"] == "1" {
             let control = try LandscapeRenderer(device: device, library: library, resources: root, samples: renderer.samples)
             try pages(renderer, control: control, texture: texture, initial: samples["beams"]!, update: changes[0]["beams"]!)
@@ -305,7 +682,7 @@ enum RefreshChecks {
                                             offset: SIMD3(62 * sin(t), 35 * sin(t * 0.5), 26 * sin(t * 0.75)),
                                             valid: true, now: frame.now)
                 }
-                guard try renderer.render(frame, into: texture) != nil else { throw LandscapeFailure.invalidFrame }
+                guard try renderer.render(frame, into: texture, began: start) != nil else { throw LandscapeFailure.invalidFrame }
                 let submitted = CACurrentMediaTime()
                 drain(renderer)
                 let metrics = renderer.metrics

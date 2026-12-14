@@ -1,8 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { displayRate, frameMeter } from '../hologram/cadence.js';
-import { focusTransition } from '../hologram/choreography.js';
+import { focusTransition, poseModel } from '../hologram/choreography.js';
 import { Group } from 'three';
+
+test('the full exhibit comes to rest before the cut at each display cadence', () => {
+  for (const kind of ['ring','columns','deck','stack','heat','beams','ribbon','skyline']) {
+    const model={kind,root:new Group(),phase:{sweep:{}},frame() {}};
+    for (const direction of [-1,1]) {
+      const pose=t=>{
+        poseModel(model,t,direction,true);
+        return model.stance;
+      };
+      const stop=pose(0);
+      assert.ok(stop.width>=.69 && stop.width<.8);
+      for(const hz of [30,60,90,120]) {
+        const interval=1/(hz*1.8*.22);
+        const last=pose(interval);
+        const prior=pose(2*interval);
+        assert.ok(Math.abs(last.width-stop.width)<.0018*(120/hz)**2,kind+' '+hz+' Hz');
+        assert.ok(last.width-stop.width<prior.width-last.width);
+        assert.ok(Math.abs(last.turn-stop.turn)<Math.abs(prior.turn-last.turn));
+      }
+      for(let i=1;i<=96;i++) {
+        const {turn,width}=pose(i/96);
+        assert.ok(width>=stop.width && width<=1);
+        if(kind!=='ring') assert.ok(width*(22*Math.cos(turn)+40*Math.abs(Math.sin(turn)))<=22.000001);
+      }
+    }
+  }
+});
 
 test('the display request is scoped to active motion and recovers with a new ticket', () => {
   const events = new AbortController();

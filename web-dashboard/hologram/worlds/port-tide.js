@@ -1,25 +1,21 @@
 import * as THREE from 'three';
 
-const radius = 4.65, straight = 12.8, half = straight+Math.PI*radius;
-const segments = 9, spacing = 1.66, stern = 3.31;
+import { radius, tugArc, tugHeave, channel } from './tug-clock.js';
 
-function channel(point,arc) {
-  const travel = THREE.MathUtils.euclideanModulo(arc,2*half);
-  const side = travel<half ? 1 : -1;
-  const distance = travel%half;
-  const turn = Math.max(0,distance-straight)/radius;
-  point.set(-21.63+side*(Math.min(distance,straight)-straight/2+radius*Math.sin(turn)),
-    35.95-side*radius*Math.cos(turn));
-}
+const segments = 9, spacing = 1.66, stern = 3.31;
 
 export function pilot(kit,tug) {
   const eye = new THREE.Vector3(0,100,70);
-  kit.prepareView(viewer=>eye.copy(viewer));
+  kit.prepareView(viewer=>{
+    eye.copy(viewer);
+    kit.soundAt?.(0,tug,0,1.7,0);
+    kit.soundAt?.(1,tug,-stern/tug.scale.x,0,0);
+  });
   const course = new THREE.Vector2(), trim = new THREE.Vector3();
   const center = new THREE.Vector2(), ahead = new THREE.Vector2(), astern = new THREE.Vector2();
   const trail = Array.from({length:segments+1},()=>new THREE.Vector2());
   kit.tick(t=>{
-    const arc = t*1.89+5;
+    const arc = tugArc(t);
     channel(center,arc);
     for(let i=0;i<trail.length;i++) {
       const station = arc-spacing*i;
@@ -30,7 +26,7 @@ export function pilot(kit,tug) {
       trail[i].addScaledVector(axis,-stern).sub(center);
       if(!i) course.copy(axis);
     }
-    const heave = .044*Math.sin(2.07*t)+.023*Math.sin(3.43*t+.47);
+    const heave = tugHeave(t);
     const roll = .038*Math.sin(1.71*t)+.013*Math.cos(2.81*t);
     const pitch = .019*Math.cos(2.07*t)+.008*Math.cos(3.43*t+.47);
     channel(ahead,arc+.85);

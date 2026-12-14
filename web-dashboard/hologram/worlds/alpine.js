@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { glacier } from './alpine-ice.js';
-import { rockAndIce } from './alpine-optics.js';
+import { artwork } from './artwork.js';
 import { illuminate } from './alpine-trace.js';
 
 const { smoothstep } = THREE.MathUtils;
@@ -50,10 +50,26 @@ function timeline({ items, max, unit }) {
   });
 }
 
+function rockAndIce(kit, ink, limit, focus, growth, depth) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: true, shadowSide: THREE.DoubleSide,
+    uniforms: {
+      iceSlant: { value:kit.iceSlant },
+      focus, growth, viewer: { value: kit.terrainEye }, depth: { value: depth }, seconds: kit.phase.time, limit: { value: limit },
+      granite: { value:kit.textures?.acquire?.('strata') ?? null },
+      graniteRelief: { value:kit.textures?.acquire?.('strata-relief') ?? null },
+      tint: { value: new THREE.Color(ink) },
+      finish: { value: ['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style) },
+    },
+    ...artwork.alps.ice,
+  });
+}
+
 function range(kit, lane, budget) {
   const { index, limit } = lane;
   const ink = kit.color({ ...lane.points[0].item, state: 'measured' }, index);
   const { geometry, rest, lines, pick, reveal } = glacier(lane,budget);
+  geometry.boundingSphere.radius *= 1.06;
   const focus = { value: 1 };
   const growth = { value: 1 };
   const mountain = new THREE.Mesh(geometry, rockAndIce(kit,ink,limit,focus,growth,lane.z));
@@ -64,9 +80,10 @@ function range(kit, lane, budget) {
   kit.pick(mountain,pick);
   const trace = illuminate(kit,lane,lines,ink,focus,growth);
   const delay = .065*index;
-  const rise = x => smoothstep(replay - .59 * Math.max(0,(x+35)/70), 0, .38);
+  const rise = x => smoothstep((kit.vertexMotion ? growth.value : replay) - .59 * Math.max(0,(x+35)/70), 0, .38);
   let replay = 1, previous;
   if (kit.vertexMotion) {
+    mountain.pickInputs=[growth];
     const hits = geometry.attributes.position;
     geometry.setAttribute('position',new THREE.BufferAttribute(rest,3));
     mountain.getVertexPosition = (index,point) => point.fromBufferAttribute(hits,index);
@@ -90,6 +107,21 @@ function range(kit, lane, budget) {
 export function alpine(kit) {
   const lanes = timeline(kit.exhibit);
   const group = new THREE.Group(), terrain = new THREE.Group(), overlays = new THREE.Group();
+  const terrainEye = new THREE.Vector3(0,28,100);
+  const iceSlant = new THREE.Vector4(0,0,0,1);
+  terrain.matrixAutoUpdate = false;
+  kit.prepareView(view => {
+    const {folded,config}=kit.phase;
+    const rake = folded && config?.tabletop ? (config.seat ? -0.105 : -.203) : 0;
+    const e = terrain.matrix.elements;
+    e[4] = rake;
+    e[5] = 1 - .45 * rake;
+    e[6] = -.424 * rake;
+    iceSlant.set(e[4],e[5]-1,e[6],1/e[5]);
+    terrain.matrixWorldNeedsUpdate = true;
+    const y = view.y/e[5];
+    terrainEye.set(view.x-y*e[4],y,view.z-y*e[6]);
+  });
   kit.root.add(group);
   group.add(terrain,overlays);
   group.raycast = (caster, hits) => {
@@ -100,5 +132,5 @@ export function alpine(kit) {
     else caster.intersectObjects(terrain.children,true,hits);
     return false;
   };
-  for (const lane of lanes) range({ ...kit, terrain, overlays },lane,Math.floor(42000/lanes.length));
+  for (const lane of lanes) range({ ...kit, terrain, terrainEye, iceSlant, overlays },lane,Math.floor(42000/lanes.length));
 }

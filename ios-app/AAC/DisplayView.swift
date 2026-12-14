@@ -47,6 +47,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private var serial = 0
     private var updates = LandscapeUpdates()
     private var plan: DisplayPlan?
+    var poseStatusOnly: Bool { engine != nil && active && !paused && plan?.tracking == true && plan?.poseStatusOnly == true }
     private var version = 0
     private var presentation = PresentationEpoch()
     private var idle: Task<Void, Never>?
@@ -80,7 +81,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
             surface.drawableSize = pixels
             updates.reset = true
             updates.recenter = true
-            updates.pose = nil
+            updates.poses = DisplayPoses()
         }
         CATransaction.commit()
         refresh()
@@ -94,16 +95,15 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         } else { suspend() }
     }
 
-    func pose(_ delta: SIMD3<Float>?, age: Double) {
-        guard engine != nil, active, !paused, age.isFinite else { return }
-        updates.pose = DisplayPose(time: CACurrentMediaTime() * 1000 - max(0, age),
-                                   offset: SIMD3<Double>(delta ?? .zero), valid: delta != nil)
+    func pose(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) {
+        guard engine != nil, active, !paused else { return }
+        updates.poses.append(delta, capture: capture, arrival: arrival)
         refresh()
     }
 
     func recenter() {
         guard engine != nil else { return }
-        updates.pose = nil
+        updates.poses = DisplayPoses()
         updates.recenter = true
         refresh()
     }
@@ -160,14 +160,21 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
             updates.restart = false
             version += 1
         case .control: updates.control = command.data
-        case .point:
+        case .press, .point:
             guard let point = command.point else { return }
             guard presentation.visible, active, !paused else {
-                miss(point)
+                if command.action == .point { miss(point) }
                 return
             }
-            if let pending = updates.point { miss(pending) }
-            updates.point = point
+            let age = point.pressedAt.map { max(0, Date().timeIntervalSince1970 - $0) } ?? 0
+            let stamp = CACurrentMediaTime() - age
+            if command.action == .press, let time = point.pressedAt {
+                updates.press = (time, stamp)
+            } else {
+                if let pending = updates.point { miss(pending) }
+                updates.point = point
+                updates.pointTime = stamp
+            }
         case .restart:
             invalidatePresentation()
             updates.restart = true
@@ -258,6 +265,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         presentation.invalidate()
         if let pending = updates.point { miss(pending) }
         updates.point = nil
+        updates.press = nil
     }
 
     private func suspend() {
@@ -274,7 +282,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         isHidden = true
         updates.reset = true
         updates.recenter = true
-        updates.pose = nil
+        updates.poses = DisplayPoses()
         sample = DisplayMetrics()
         soundClock = LandscapeAudioClock()
         surface?.wantsExtendedDynamicRangeContent = false
@@ -334,12 +342,17 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         let frame = PresentedFrame(surface: PresentationSurface(drawable: update.drawable),
                                    target: update.targetPresentationTimestamp, plan: plan, updates: updates,
                                    headroom: headroom, maximumFPS: screen.maximumFramesPerSecond,
-                                   thermal: ProcessInfo.processInfo.thermalState) { [weak self] stamp, time, progress in
+                                   thermal: ProcessInfo.processInfo.thermalState) { [weak self] stamp, time, progress, sound in
             guard let self, self.active, !self.paused, self.presentation.token == revision,
                   let playing = self.soundClock.presented(plan, current: self.plan, at: stamp,
-                                                         clock: time, progress: progress) else { return }
-            self.send(["audioClock": time, "playing": playing, "version": plan.version,
-                       "epoch": plan.epoch ?? 0, "replay": plan.replay])
+                                                         clock: time, progress: progress, levels: sound.levels, kind: sound.kind) else { return }
+            var fields: [String: Any] = ["audioClock": time, "playing": playing, "version": plan.version,
+                                         "epoch": plan.epoch ?? 0, "replay": plan.replay]
+            fields["soundKind"] = sound.kind
+            fields["soundTime"] = sound.time
+            fields["soundPan"] = sound.pan
+            fields["soundLevels"] = sound.levels
+            self.send(fields)
         }
         updates = LandscapeUpdates()
         Task(priority: .userInitiated) { [weak self] in
@@ -359,10 +372,11 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
 
     private func report(_ report: LandscapeReport, plan: DisplayPlan) {
         if let id = report.pointID, let point = report.contact { send(["point": point, "id": id]) }
-        if report.result != nil { isHidden = false }
+        guard let result = report.result else { return }
+        isHidden = false
         let running = presentation.needsFrame(changing: report.changing, live: plan.live,
-                                               tracking: plan.tracking, pending: pending)
-        let started = !wasVisible && report.result != nil
+                                               tracking: plan.tracking, pending: pending, refining: result.refining)
+        let started = !wasVisible
         let changed = started || report.changing != moving
         moving = report.changing
         if started { wasVisible = true }
@@ -396,11 +410,12 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
 @MainActor
 final class DisplayView: UIView {
     let supported = false
+    let poseStatusOnly = false
     var emit: (([String: Any]) -> Void)?
     func receive(_ message: LandscapeMessage) {}
     func shutdown() {}
     func setActive(_ value: Bool) {}
     func recenter() {}
-    func pose(_ delta: SIMD3<Float>?, age: Double) {}
+    func pose(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) {}
 }
 #endif

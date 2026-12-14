@@ -5,8 +5,7 @@ import { powderGeometry, powderCloud } from './powder-cloud.js';
 import * as THREE from 'three';
 import { carvedGeometry, finishMaterial, surfaceDetail } from './sculpture.js';
 import { artwork } from './artwork.js';
-import { forest, planting, spruce } from './forest.js';
-import { cabinX, cabinZ, clearance, snowfield, shadows, valleyFinish, valleyUniforms } from './snow-valley.js';
+import { cabinX, cabinZ, clearance, snowfield, shadows, valleyUniforms } from './snow-valley.js';
 
 const { cos, min, max, hypot } = Math;
 const clamp = value => max(0,min(1,value));
@@ -99,27 +98,13 @@ function lodge(textures) {
   };
 }
 
-const grain = `
-  float hash(vec2 p) {
-    vec3 q = fract(p.xyx*vec3(.1031,.103,.0973));
-    q += dot(q,q.yzx+33.33);
-    return fract((q.x+q.y)*q.z);
-  }
-  float noiseAt(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f*f*(3.-2.*f);
-    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
-               mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
-  }
-`;
-
 function surface(uniforms,terrain=false) {
   return new THREE.ShaderMaterial({
     side: THREE.DoubleSide, uniforms,
     vertexShader: `
       uniform float buildup;
       ${terrain ? '' : boughMotion}
-      ${terrain ? 'varying float accumulation;' : 'uniform float clock; attribute vec4 flex, pigment; varying vec4 finish;'}
+      ${terrain ? 'varying float accumulation;' : 'uniform float clock; attribute vec4 flex, pigment; varying vec4 finish; varying vec3 view;'}
       attribute vec2 layerData;
       varying vec3 p, n;
       varying float shade;
@@ -133,24 +118,25 @@ function surface(uniforms,terrain=false) {
         finish = pigment;
         float shed = shedFraction(clock,flex);
         p = bent(position,layerData.x,flex,clock,buildup,shed);
+        view = (cameraPosition-(modelMatrix*vec4(p,1.)).xyz)*mat3(modelMatrix);
         finish.a *= (.84+.16*buildup)*(1.-.89*shed);
         `}
-        gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.);
+        gl_Position = projectionMatrix*(modelViewMatrix*vec4(p,1.));
       }
     `,
     fragmentShader: `
       varying vec3 p, n;
       varying float shade, accumulation;
       uniform float buildup, sunrise;
-      ${grain}
-      ${valleyFinish}
+      ${artwork.alps.grain}
+      ${artwork.alps.valleyFinish(cabinX,cabinZ)}
       void main() {
-        vec3 up = normalize(n+vec3(0.,.0001,0.));
-        if (up.y<0.) up = -up;
-        vec2 uv = p.xz+p.y*vec2(.24,.71);
-        float crystal = hash(floor(uv*46.));
-        vec3 sun = normalize(vec3(-.85,.36+.05*sunrise,.33+.06*sunrise));
-        vec3 color = valley(up,sun,sunrise,crystal);
+        mediump vec3 mn = n;
+        mediump vec3 up = normalize(mn+vec3(0.,.0001,0.));
+        up = up.y<0. ? -up : up;
+        mediump vec3 sun = ${artwork.alps.sunriseDirection};
+        mediump float rise = sunrise;
+        mediump vec3 color = valley(up,sun,rise);
         gl_FragColor = vec4(color,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -267,6 +253,13 @@ function weather(uniforms,g) {
           size *= vec2(.21+slide,.16+.49*slide);
           opacity = .22*sin(slide*3.14159)*smoothstep(.1,.64,buildup);
         }
+        if (kind<.5) {
+          float plane = sin(spin+seed*49.);
+          size.x *= .49+.57*abs(plane);
+          size.y *= .75+.49*seed;
+          opacity *= .76+.19*abs(plane);
+          color += .28*pow(abs(plane),16.);
+        }
         vapor = vec4(color,opacity*reveal);
         vec4 view = modelViewMatrix*vec4(p,1.);
         view.xy += coord*size*length(modelViewMatrix[0].xyz);
@@ -277,15 +270,15 @@ function weather(uniforms,g) {
       varying vec2 coord;
       varying vec4 vapor;
       varying float kind, spin;
-      ${grain}
+      ${artwork.alps.grain}
       void main() {
         float r = dot(coord,coord);
         float density;
         if (kind<.5) {
           vec2 p = mat2(cos(spin),sin(spin),-sin(spin),cos(spin))*coord;
-          float arms = max(abs(p.x),max(abs(.5*p.x+.866*p.y),abs(.5*p.x-.866*p.y)));
-          float spokes = smoothstep(.963,.999,arms*inversesqrt(r+.0001));
-          density = min(1.,exp(-2.26*r)+.45*spokes);
+          float edge = max(abs(p.x),max(abs(.5*p.x+.866*p.y),abs(.5*p.x-.866*p.y)));
+          float flake = 1.-smoothstep(.11,.59,edge+.08*p.y);
+          density = min(1.,.66*exp(-3.5*r)+.57*flake+.11*(1.-abs(p.y)));
         } else {
           vec2 p = coord*vec2(3.4,2.8)+spin*vec2(-.36,.18);
           density = .33+.58*noiseAt(p)+.23*noiseAt(p*2.8);
@@ -313,8 +306,8 @@ function landscape(textures) {
     const random = () => (state = (Math.imul(state,1664525)+1013904223)>>>0)/4294967296;
     const field = batch(), branches = batch(true);
     const ground = snowfield(field);
-    trees = planting(random,ground);
-    forest(branches,trees,ground,random);
+    trees = artwork.alps.planting(random,ground);
+    artwork.alps.forest(branches,trees,ground,random);
     const grove = branches.geometry();
     return {
       field:field.geometry(), branches:grove, powder:powderGeometry(grove,branches.tips,ground),
@@ -334,9 +327,13 @@ export function snowfall(kit) {
   const map = shapes.shadows.clone();
   kit.release?.(()=>map.dispose());
   const uniforms = {clock:{value:0}, buildup:{value:0}, reveal:{value:1}, sunrise:{value:0}};
-  const terrain = surface({...uniforms,...valleyUniforms(kit),shadowField:{value:map}},true);
+  const cable = artwork.alps.tramway({
+    Vector4:THREE.Vector4, BufferGeometry:THREE.BufferGeometry, Float32BufferAttribute:THREE.Float32BufferAttribute,
+    Mesh:THREE.Mesh, ShaderMaterial:THREE.ShaderMaterial, DoubleSide:THREE.DoubleSide,
+  },uniforms);
+  const terrain = surface({...uniforms,tram:cable.tram,...valleyUniforms(kit),shadowField:{value:map}},true);
   const material = surface(uniforms);
-  spruce(material);
+  artwork.alps.spruce(material);
   const group = new THREE.Group();
   function add(name,node) {
     node.name = name;
@@ -351,14 +348,20 @@ export function snowfall(kit) {
   add('Chalet',new THREE.Mesh(cabin,finishMaterial(kit,'SNOW',uniforms)));
   add('Spindrift',weather(uniforms,shapes.weather.clone()));
   add('Bough powder',powderCloud(uniforms,shapes.powder.clone()));
+  surfaceDetail(kit,cable.mesh.geometry);
+  add('Glacier lift',cable.mesh);
   kit.root.add(group);
   kit.prepareView?.(eye=>{
     const limit = min(1,.99*eye.y/max(1,clearance(eye.x,eye.z)));
     const inspection = THREE.MathUtils.smoothstep(kit.phase?.closeup ?? 0,.12,.77);
     group.scale.y = limit + (1-limit)*inspection;
+    const tram=cable.tram.value;
+    kit.soundAt?.(0,cable.mesh,tram.x,tram.y,tram.z);
+    kit.soundAt?.(1,cable.mesh,tram.x,tram.y-3.15,tram.z);
   });
   kit.tick(seconds=>{
     uniforms.clock.value = seconds;
+    cable.update(seconds);
     uniforms.sunrise.value = .5-.5*cos(seconds*.056);
     uniforms.buildup.value = clamp(seconds/32);
   });

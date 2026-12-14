@@ -4,7 +4,7 @@ const point = (x,y,z) => new THREE.Vector3(x,y,z);
 
 export const part = {
   glass:0, basalt:1, coping:2, pier:3, louver:4, fan:5, beacon:6,
-  bronze:7, soffit:8, leaves:9, lobby:10, rail:11, door:12, lantern:13,
+  bronze:7, soffit:8, leaves:9, lobby:10, rail:11, door:12, lantern:13, skylight:14,
 };
 
 export function structure() {

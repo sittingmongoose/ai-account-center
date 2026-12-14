@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import JavaScriptCore
 import Metal
 import QuartzCore
 
@@ -62,8 +63,8 @@ struct ScenesChecks {
         precondition(renderer.metrics.failed == 0, renderer.metrics.lastError ?? "GPU error")
     }
 
-    struct Reel: Decodable {
-        struct Shot: Decodable {
+    struct Reel: Codable {
+        struct Shot: Codable {
             let kind: String
             let clock: Double
             let turn: Double
@@ -71,13 +72,32 @@ struct ScenesChecks {
             let spread: Bool?
             let select: Int?
             let tap: Double?
+            let approach: Double?
+            let returnAt: Double?
         }
         let seconds: Int
         let scenes: [Shot]
     }
 
+    struct SoundTrace: Encodable {
+        struct Moment: Encodable {
+            let kind: String?
+            let clock: Double?
+            let pan: [Double]?
+            let levels: [Double]?
+        }
+        let reel: Reel
+        let rate: Int
+        var moments = [Moment]()
+    }
+
     static func export(_ reel: Reel, rate: Int, renderer: LandscapeRenderer, samples: [String:Any],
                        texture: any MTLTexture, input: LandscapeFrame, witness: FoldedWitness?) throws {
+        let audioFile = ProcessInfo.processInfo.environment["AUDIO_TRACE"]
+        var trace = SoundTrace(reel: reel, rate: rate)
+        let record: ((LandscapeSound) -> Void)? = audioFile == nil ? nil : { sound in
+            trace.moments.append(.init(kind: sound.kind, clock: sound.time, pan: sound.pan, levels: sound.levels))
+        }
         let output = witness?.image ?? texture
         let width = output.width, height = output.height
         var raw = [UInt16](repeating: 0, count: width * height * 4)
@@ -112,13 +132,14 @@ struct ScenesChecks {
                         return c * c * c * (10 + c * (-15 + 6 * c))
                     }
                     let orbit = shot.turn * sin(.pi * progress) * sin(2 * .pi * progress)
-                    let inspect = shot.detail == true && time >= 3.24 && time < 6.58
-                    let spread = shot.spread == true ? ease((time - 4.1) / 0.8) * ease((7.42 - time) / 0.78) : 0
+                    let inspect = shot.detail == true && time >= (shot.approach ?? 3.24) && time < (shot.returnAt ?? 6.58)
+                    let spread = shot.spread == true ? ease((time - (shot.approach ?? 4.1)) / 0.8)
+                        * ease(((shot.returnAt ?? 6.64) + 0.78 - time) / 0.78) : 0
                     try renderer.scene.control(#"{"angle":\#(orbit),"inspect":\#(inspect),"spread":\#(spread)}"#)
                     if let witness {
                         try renderer.scene.configure(witness.layout(frame.now * .pi / 4000))
                     }
-                    let result = try renderer.render(frame, into: texture)
+                    let result = try renderer.render(frame, into: texture, recordedSound: record)
                     precondition(result != nil)
                     waitForGPU(renderer)
                     try witness?.capture()
@@ -143,6 +164,147 @@ struct ScenesChecks {
             }
             FileHandle.standardError.write(Data("Completed \(shot.kind), \(frames) frames\n".utf8))
         }
+        if let audioFile {
+            precondition(trace.moments.count == rate * reel.seconds * reel.scenes.count)
+            try JSONEncoder().encode(trace).write(to: URL(fileURLWithPath: audioFile), options: .atomic)
+        }
+    }
+
+    static func checkPoseDelivery() {
+        var poses = DisplayPoses()
+        func append(_ t: Int, valid: Bool = true, lag: Int = 40) {
+            let eye = SIMD3(Float(t), Float(-t), 1)
+            poses.append(valid ? eye : nil, capture: Double(t) / 1000, arrival: Double(t + lag) / 1000)
+        }
+        func times(_ source: DisplayPoses) -> [Int] {
+            var samples = [Int]()
+            source.forEach { sample in
+                let time = Int(sample.time.rounded())
+                if sample.valid {
+                    precondition(sample.offset == SIMD3(Double(time), Double(-time), 1))
+                } else {
+                    precondition(sample.offset == .zero)
+                }
+                precondition(Int(sample.arrival.rounded()) == time + (time == 115 ? 48 : 40))
+                samples.append(sample.valid ? time : -time)
+            }
+            return samples
+        }
+        append(100)
+        let submitted = poses
+        append(115, lag: 48)
+        append(115)
+        append(114)
+        append(134)
+        precondition(times(submitted) == [100] && times(poses) == [100, 115, 134])
+        for t in [151, 167, 184, 200] { append(t) }
+        precondition(times(poses) == [134, 151, 167, 184, 200])
+        append(217, valid: false)
+        append(250)
+        precondition(times(poses) == [-217, 250])
+        for t in [267, 284, 300, 317] { append(t) }
+        precondition(times(poses) == [-217, 250, 267, 284, 300, 317])
+        append(334)
+        precondition(times(poses) == [-217, 267, 284, 300, 317, 334])
+        append(351, valid: false)
+        append(368, valid: false)
+        append(368)
+        append(350)
+        precondition(times(poses) == [-368])
+        append(385)
+        precondition(times(poses) == [-368, 385])
+        poses = DisplayPoses()
+        poses.append(nil, capture: .nan, arrival: 1)
+        precondition(times(poses).isEmpty)
+    }
+
+    static func checkSceneUploads(_ device: any MTLDevice, _ library: any MTLLibrary, _ root: URL) throws {
+        let data = try LandscapeData(device: device, pipelines: LandscapePipelines(device: device, library: library), resources: root)
+        let context = JSContext()!
+        data.install(in: context)
+        let queue = try MetalFlights(device: device)
+        func start(_ id: Int, _ value: Int, linear: Bool = true) throws {
+            let code = #"""
+            __aacBind(2,\#(id),'{"width":128,"height":1,"channels":4,"srgb":false,"flip":false,"mips":false,"linear":\#(linear),"repeatX":false,"repeatY":false,"repeatZ":false,"anisotropy":1}',new Uint8Array(516).fill(\#(value),4).subarray(4))
+            """#
+            context.evaluateScript(code)
+            precondition(context.exception == nil)
+            try data.check()
+        }
+        func release(_ id: Int) throws {
+            context.evaluateScript("__aacBind(0,\(id),'',null)")
+            try data.check()
+        }
+        func sample(_ id: Int, _ value: UInt8, _ flight: MetalFlight) throws -> ObjectIdentifier {
+            let texture = try data.image(id, flight: flight).texture
+            var pixels = [UInt8](repeating: 0, count: 512)
+            pixels.withUnsafeMutableBytes {
+                texture.getBytes($0.baseAddress!, bytesPerRow: 512, from: MTLRegionMake2D(0, 0, 128, 1), mipmapLevel: 0)
+            }
+            precondition(pixels.allSatisfy { $0 == value })
+            return ObjectIdentifier(texture)
+        }
+        let a = try queue.begin()!
+        let b = try queue.begin()!
+        try start(1, 25)
+        let first = try sample(1, 25, a)
+        let held = try data.image(1, flight: b).texture
+        try release(1)
+        queue.abort(a)
+        try start(2, 42)
+        let second = try sample(2, 42, b)
+        let other = try data.image(2, flight: b).texture
+        precondition(second != first)
+        try start(3, 63, linear: false)
+        let third = try sample(3, 63, b)
+        precondition(third != first && third != second)
+        try release(2)
+        try release(3)
+        queue.abort(b)
+        var known = Set<ObjectIdentifier>()
+        for i in 4...18 {
+            let flight = try queue.begin()!
+            try start(i, i)
+            let id = try sample(i, UInt8(i), flight)
+            if i > 4 {
+                let prior = try sample(i-1, UInt8(i-1), flight)
+                precondition(prior != id)
+                try release(i-1)
+            }
+            known.insert(id)
+            queue.abort(flight)
+        }
+        withExtendedLifetime((held, other)) {
+            precondition(known == [first,second])
+        }
+        var source = Array(repeating: UInt8(0), count: 512)
+        func vertex(_ step: Int, _ extent: Int?, _ count: Int = 512) throws {
+            let flight = try queue.begin()!
+            data.slot = flight.slot
+            if let extent {
+                let checked = abs(extent) < count && extent != 0 && count == source.count
+                let start = checked && extent < 0 ? count + extent : 0
+                let end = checked && extent > 0 ? extent : count
+                if count != source.count { source = [UInt8](repeating: 0, count: count) }
+                for i in start..<end { source[i] = UInt8(step) }
+                context.evaluateScript("globalThis.v=new Uint8Array([\(source.map(String.init).joined(separator: ","))]); __aacBind(1,123,'\(extent)',v)")
+                precondition(context.exception == nil)
+                try data.check()
+            }
+            let out = try data.buffer(123, flight: flight)
+            let bytes = UnsafeRawBufferPointer(start: out.contents(), count: out.length)
+            precondition(bytes.elementsEqual(source))
+            queue.abort(flight)
+        }
+        let extents: [Int?] = [0, -20, -16, -28, -20, nil, nil, -12, -14, -4, -28, nil, 40, 20, nil, nil, 20, 0, -10, 600, nil]
+        for (step, extent) in extents.enumerated() {
+            try vertex(step, extent)
+        }
+        try vertex(22, 80, 1024)
+        try vertex(23, -12)
+        try vertex(24, nil)
+        try vertex(25, nil)
+        try vertex(26, nil)
     }
 
     static func run() throws {
@@ -151,6 +313,8 @@ struct ScenesChecks {
         let output = URL(filePath: CommandLine.arguments[2], directoryHint: .isDirectory)
         let device = MTLCreateSystemDefaultDevice()!
         let library = try device.makeLibrary(URL: resources.appendingPathComponent("default.metallib"))
+        checkPoseDelivery()
+        try checkSceneUploads(device, library, resources)
         let started = CACurrentMediaTime()
         let renderer = try LandscapeRenderer(device: device, library: library, resources: resources, samples: Int(env["MSAA"] ?? "") ?? 4)
         if env["REEL"] == nil {
@@ -160,6 +324,8 @@ struct ScenesChecks {
         let sway = env["SWAY"] == "1"
         let entrance = env["ENTRANCE"] == "1"
         let adaptive = env["AUTO"] == "1"
+        let paced = env["PACED"] == "1"
+        if paced && (env["NO_SHOTS"] == nil || env["REEL"] != nil) { throw LandscapeFailure.invalidFrame }
         if sway && eyeSide == nil { throw LandscapeFailure.invalidFrame }
         let folded = env["FOLD"] == "1" || eyeSide != nil
         let name = env["MODE"] ?? "native"
@@ -170,18 +336,28 @@ struct ScenesChecks {
         let repetitions = Int(env["COUNT"] ?? "") ?? 2
         let seconds = Double(env["TIME"] ?? "") ?? 12.54
         let close = env["CLOSE"] == "1"
+        guard let yaw = Double(env["YAW"] ?? "0"), yaw.isFinite,
+              let spread = Double(env["SPREAD"] ?? "0"), (0...1).contains(spread) else { throw LandscapeFailure.invalidFrame }
         let selectionInterval = Int(env["SELECT"] ?? "") ?? 0
         let refreshInterval = Int(env["REFRESH"] ?? "") ?? 0
         let tracking = env["TRACKING"] == "1"
         if tracking && (sway || env["NO_SHOTS"] == nil) { throw LandscapeFailure.invalidFrame }
+        let profiling = env["TIMESTAMPS"] == "1"
+        if profiling && paced { throw LandscapeFailure.invalidFrame }
         let exerciseScaling = env["RESIZE"] == "1"
-        if adaptive && (method != .native || exerciseScaling) { throw LandscapeFailure.invalidFrame }
+        if adaptive && (method == .spatial || exerciseScaling) { throw LandscapeFailure.invalidFrame }
         let limit = Float(env["HDR"] ?? "") ?? 1
         let input = try LandscapeFrame(width: width, height: height, ratio: ratio, hinge: folded ? 0.5 : nil)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
-        descriptor.storageMode = .shared
+        descriptor.storageMode = paced ? .private : .shared
         descriptor.usage = eyeSide == nil ? .renderTarget : [.renderTarget, .shaderRead]
         let texture = device.makeTexture(descriptor: descriptor)!
+        let outputs = [texture] + (paced ? (0..<2).map { _ in device.makeTexture(descriptor: descriptor)! } : [])
+        let timestampDescription = MTL4CounterHeapDescriptor()
+        timestampDescription.count = 5
+        timestampDescription.type = .timestamp
+        let heap = try profiling ? device.makeCounterHeap(descriptor: timestampDescription) : nil
+        let frequency = profiling ? Double(device.queryTimestampFrequency()) : 0
         let witness = try eyeSide.map { try FoldedWitness(source: texture, side: $0) }
         guard witness == nil || !exerciseScaling else { throw LandscapeFailure.invalidFrame }
         let setup = """
@@ -210,6 +386,7 @@ struct ScenesChecks {
         if numeric && updates.isEmpty { throw LandscapeFailure.invalidFrame }
         let tasks = CommandLine.arguments.count > 3 ? Array(CommandLine.arguments.dropFirst(3)) : samples.keys.sorted()
         for title in tasks {
+            var passes = [[Double]](repeating: [], count: 4)
             let startMemory = device.currentAllocatedSize
             let selection = try JSONSerialization.data(withJSONObject: samples[title]!)
             let chart = (samples[title] as! [String: Any])["chart"] as! [String: Any]
@@ -219,14 +396,59 @@ struct ScenesChecks {
             if tracking { try renderer.scene.recenter() }
             let setupStart = CACurrentMediaTime()
             try renderer.set(String(decoding: selection, as: UTF8.self))
-            try renderer.scene.control(close ? #"{"inspect":true}"# : "{}")
+            try renderer.scene.control(#"{"inspect":\#(close),"angle":\#(yaw),"spread":\#(spread)}"#)
             var cpu = [Double](), gpu = [Double](), frameTimes = [Double]()
             var budget = DisplayBudget(after: renderer.metrics.gpuSamples)
             var scales = [Int: Int]()
             var changes = 0
             var submitted: LandscapeResult?
+            var pending = [Double:(slot: Int, index: Int, change: Bool, committed: Double)]()
+            var sequence = renderer.metrics.gpuSamples
+            var missed = 0, peak = 0
+            var waits = [Double]()
+            var due = CACurrentMediaTime()
+            let period = 1.0 / 120
+            let cold = min(5, repetitions-1)
+            func collect() {
+                let metrics = renderer.metrics
+                precondition(metrics.failed == 0, metrics.lastError ?? "GPU error")
+                for sample in metrics.completions(after: sequence) {
+                    sequence = sample.sequence
+                    guard let entry = pending.removeValue(forKey: sample.began) else {
+                        preconditionFailure("Missing submission for completion")
+                    }
+                    if entry.index < cold { continue }
+                    precondition(sample.frame >= sample.gpu && sample.gpu > 0)
+                    gpu.append(sample.gpu)
+                    frameTimes.append(sample.frame)
+                    if entry.change { changedFrames.append(sample.frame) }
+                    precondition(entry.committed >= sample.began && sample.gpuStart >= entry.committed)
+                    waits.append((sample.gpuStart - entry.committed) * 1000)
+                }
+            }
+            func slot(_ index: Int) -> Int {
+                if !paced { return 0 }
+                let deadline = CACurrentMediaTime() + 15
+                while CACurrentMediaTime() < deadline {
+                    let now = CACurrentMediaTime()
+                    if now > due + period {
+                        let skipped = Int((now - due) / period)
+                        if index >= cold { missed += skipped }
+                        due += period * Double(skipped)
+                    }
+                    if due > now { Thread.sleep(forTimeInterval: due - now) }
+                    due += period
+                    collect()
+                    if let vacant = outputs.indices.first(where: { i in !pending.values.contains { $0.slot == i } }) {
+                        return vacant
+                    }
+                    if index >= cold { missed += 1 }
+                }
+                preconditionFailure("No offscreen Metal target completed")
+            }
             for i in 0..<repetitions {
                 try autoreleasepool {
+                    let current = slot(i)
                     let frameStart = CACurrentMediaTime()
                     let select = selectionInterval > 0 && i > 0 && i % selectionInterval == 0
                     let refresh = refreshInterval > 0 && i > 0 && i % refreshInterval == 0
@@ -270,6 +492,7 @@ struct ScenesChecks {
                         frame = try LandscapeFrame(width: width, height: height, ratio: budget.ratio, hinge: folded ? 0.5 : nil)
                     }
                     frame.resolve = method
+                    frame.adaptiveTemporal = adaptive && method == .temporal
                     frame.reset = i == 0 || select || refresh
                     if exerciseScaling {
                         let step = i / 10
@@ -301,30 +524,49 @@ struct ScenesChecks {
                     }
                     frame.delta = close && i < 3 ? 500 : 1000 / 120
                     frame.limit = limit
+                    heap?.invalidateCounterRange(0..<5)
                     let begin = CACurrentMediaTime()
-                    submitted = try renderer.render(frame, into: texture)
-                    let elapsed = CACurrentMediaTime() - begin
+                    submitted = try renderer.render(frame, into: outputs[current], began: frameStart, timestamps: heap)
+                    let sent = CACurrentMediaTime()
+                    let elapsed = sent - begin
                     precondition(submitted != nil)
+                    if frame.adaptiveTemporal { precondition(submitted?.resolve == .temporal) }
                     if exerciseScaling && submitted?.resolve == .temporal && i % 10 < 7 {
-                        precondition(submitted!.changing)
+                        precondition(submitted!.refining)
                     }
-                    waitForGPU(renderer)
                     if i == 0 { print(title,"initial ms",Int((begin-setupStart+elapsed)*1000)) }
-                    if i >= min(5, repetitions-1) {
-                        cpu.append(elapsed * 1000)
-                        let metrics = renderer.metrics
-                        gpu.append(metrics.gpuMilliseconds)
-                        if metrics.gpuEndTime >= frameStart && metrics.gpuEndTime <= CACurrentMediaTime() {
-                            let duration = (metrics.gpuEndTime-frameStart) * 1000
-                            if select || refresh { changedFrames.append(duration) }
-                            frameTimes.append(duration)
+                    pending[frameStart] = (current, i, select || refresh, submitted!.committed)
+                    peak = max(peak, pending.count)
+                    if i >= cold { cpu.append(elapsed * 1000) }
+                    if !paced {
+                        waitForGPU(renderer)
+                        collect()
+                        if let heap, i >= cold {
+                            guard let bytes = try heap.resolveCounterRange(0..<5), bytes.count == 40, frequency > 0
+                                else { throw LandscapeFailure.invalidFrame }
+                            let stamps = bytes.withUnsafeBytes { raw in
+                                (0..<5).map { raw.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self) }
+                            }
+                            for j in passes.indices {
+                                precondition(stamps[j] <= stamps[j+1] && stamps[j+1] < UInt64.max)
+                                passes[j].append(Double(stamps[j+1] - stamps[j]) * 1000 / frequency)
+                            }
                         }
                     }
                 }
             }
+            waitForGPU(renderer)
+            collect()
+            precondition(pending.isEmpty && frameTimes.count == cpu.count && cpu.count == repetitions - cold)
             func stats(_ values: [Double]) -> String {
                 let sorted = values.sorted()
                 return String(format: "%.3f/%.3f", sorted[sorted.count/2], sorted[Int(Double(sorted.count)*0.95)])
+            }
+            if paced {
+                print(title,"paced targets",peak,"missed ticks",missed,"submit to GPU start median/p95 ms",stats(waits))
+            }
+            if profiling {
+                print(title, "GPU markers, uploads and mirror, main, scaling, finish median/p95 ms", passes.map(stats).joined(separator: " "))
             }
             if adoptedPages > 0 { print(title,"page adoptions",adoptedPages) }
             if !selections.isEmpty { print(title, "selection ms", stats(selections)) }

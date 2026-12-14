@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { surface } from './port-light.js';
+import { beam as waterBeam, ribs, outbound } from './port-current.js';
+export { anchorage } from './port-current.js';
 
 const bone = 0xf9e4c1, blue = 0x123349, boot = 0xbc3519, deck = 0x4b6962, black = 0x14212a;
 const sodium = new THREE.Color(4.8,2.42,.88);
 const boxes = [0x15455a,0xaf3622,0xc88d32,0x939388,0x213b52,0x207571,0xd4522b,0x21455e];
-export const anchorage = [[18,-113,-.09,.9,true],[-22,-117,.14,.8,false]];
-export const outbound = [-23,53,-.45,.82];
 const stations = [
   [-15,.61],[-14.65,.88],[-13.4,.99],[-12,1],[-9,1],[-5,1],
   [0,1],[5,1],[9,.99],[11,.92],[12.8,.78],[14,.56],[15.1,.26],[15.5,.012],
@@ -13,41 +13,59 @@ const stations = [
 
 export function freighter(box,x,z,yaw,scale,tanker) {
   const c = Math.cos(yaw)*scale, s = Math.sin(yaw)*scale;
-  function part(a,y,w,h,d,tint,left=1,right=1) {
-    box(x+a*c,y*scale,z-a*s,w*scale,h*scale,d*scale,tint,0,yaw,0,surface.horizon,left,right);
+  const place = ([a,y,b])=>[x+a*c+b*s,y*scale,z-a*s+b*c];
+  function part(a,y,b,w,h,d,tint,roll=0,angle=0,pitch=0,kind=surface.steel,left=1,right=1) {
+    box(...place([a,y,b]),w*scale,h*scale,d*scale,tint,roll,yaw+angle,pitch,surface.horizon,kind===surface.hull?left:-(kind+1),right);
   }
-  part(-2,-.026,28,.81,6.23,boot);
-  part(-2,1.3,28,1.84,6.23,blue);
-  part(-2,2.24,28,.11,6.29,0xa7a58a);
-  part(14,.025,4.03,.91,6.23,boot,1,.15);
-  part(14,1.46,4,2.04,6.23,blue,1,.15);
-  part(13.86,2.54,4.34,.15,6.3,bone,1,.16);
-  part(-11.88,5.17,4.32,.17,6.3,bone);
-  part(-11.4,6.34,2.36,.46,1.48,0x82817c);
-  part(-12.05,3.71,3.41,3.29,4.69,0xa99d86);
-  part(-11.98,5.56,3.97,.76,6.06,black);
-  part(-12.01,6.03,4.28,.24,6.22,bone);
-  part(-14.56,4.28,1.11,4.36,1.28,boot);
-  part(-14.56,6.65,1.27,.57,1.36,black);
-  part(-11.42,7.1,.18,2.19,.19,black);
-  part(-11.42,7.72,.19,.15,2.69,black);
-  part(-11.42,8.24,.34,.31,.34,sodium);
-  part(13.78,3.44,.16,2.97,.18,black);
-  part(13.78,5.04,.34,.31,.34,sodium);
+  function rail(a,b,w,h,color) {
+    const u=b[0]-a[0],v=b[1]-a[1],d=b[2]-a[2];
+    part((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2,
+      Math.hypot(u,v,d),w,h,color,Math.atan2(v,Math.hypot(u,d)),Math.atan2(-d,u));
+  }
+  const enamel = tanker?0x0e605e:blue;
+  for(let i=1;i<ribs.length;i++) {
+    const [a,left]=ribs[i-1], [b,right]=ribs[i], mid=(a+b)*.5;
+    const section = (y,h,d,tint)=>part(mid,y,0,b-a,h,d,tint,0,0,0,surface.hull,left,right);
+    section(-.186,.84,waterBeam,boot);
+    section(1.02,1.6,6.24,enamel);
+    section(1.76,.085,6.32,bone);
+    section(1.84,.085,6.18,deck);
+    for(const side of [-3,3]) {
+      rail([a,2.21,left*side],[b,2.21,right*side],.068,.086,bone);
+      part(a,2.04,left*side,.073,.4,.091,bone);
+    }
+  }
+  for(const side of [-1,1]) {
+    for(let i=-13;i<13;i+=2) {
+      part(i,1.31,3.066*side,.49,.17,.08,black);
+      part(i,2.03,2.97*side,.064,.42,.07,bone);
+    }
+    part(-.63,.42,3.076*side,26.76,.06,.054,0xcb5535);
+    part(12.13,1.22,3.073*side,.44,.61,.106,black);
+    part(13.26,2.08,side,1.22,.34,.84,black);
+    rail([11.4,1.84,side*2],[13.91,4.31,0],.073,.073,bone);
+  }
+  part(13.91,3.42,0,.15,3.2,.15,black);
+  part(13.91,4.33,0,.185,.17,1.95,bone);
+  part(13.91,5.09,0,.26,.24,.26,sodium);
+  bridge(part,rail);
   if(tanker) {
-    part(.74,2.49,21.66,.34,1.12,0x776459);
-    part(.74,2.47,21.66,.26,.25,bone);
-    for(let j=0;j<4;j++) {
-      const a = -7.61+j*5.48;
-      part(a,3.96,.34,3.19,.37,black);
-      part(a+.97,5.46,2.39,.28,.42,black);
+    part(1.41,1.97,0,20.63,.25,5.47,0x774132);
+    for(const side of [-1,1]) {
+      for(let j=0;j<6;j++) {
+        const a=-6.6+j*3.17;
+        part(a,2.26,1.52*side,2.67,.39,1.53,0x395d60);
+        part(a,2.48,1.52*side,1.35,.14,1.35,bone,0,.71);
+        part(a,2.77,0,.19,.21,3.96,0x95554a);
+      }
+      for(let j=0;j<3;j++) part(1.24,2.86,.19*side*(1+1.21*j),21.29,.156,.148,j===1?boot:bone);
+      for(const a of [-4.3,5.21]) {
+        part(a,3.47,side*1.85,.35,2.96,.38,0xe79928);
+        rail([a,4.71,side*1.85],[a+2.44,3.98,side*2.01],.26,.31,bone);
+        rail([a,5.01,side*1.85],[a+2.44,3.98,side*2.01],.061,.069,black);
+      }
     }
-  } else {
-    for(let j=0;j<6;j++) {
-      const h = [3.21,4.11,3.12,3.08,3.8,1.83][j];
-      part(-8.17+3.56*j,2.11+h*.5,3.47,h,5.67,boxes[j]);
-    }
-  }
+  } else hold(part,3);
 }
 
 function hull(box,beam) {
@@ -86,12 +104,12 @@ function hull(box,beam) {
 }
 
 function bridge(box,beam) {
-  box(-10.45,2.71,0,3.38,1.79,4.79,bone);
+  box(-10.45,2.71,0,3.38,1.79,4.79,bone,0,0,0,surface.house);
   for(let i=0;i<3;i++) {
     const y = 3.6+i*.78;
     const width = i===2?5.68:4.65;
     box(-10.45,y,0,3.49,.114,width+.39,bone);
-    box(-10.45,y+.39,0,3.17,.74,width,i===2?0x142933:bone);
+    box(-10.45,y+.39,0,3.17,.74,width,i===2?0x142933:bone,0,0,0,i===2?surface.bridge:surface.house);
     for(const side of [-1,1]) {
       if(i<2) {
         for(let j=0;j<4;j++) box(-11.56+j*.74,y+.36,side*width*.504,.39,.31,.09,black);
@@ -104,20 +122,20 @@ function bridge(box,beam) {
       }
     }
   }
-  box(-10.45,6,0,3.53,.18,6.14,bone);
+  box(-10.45,6,0,3.53,.18,6.14,bone,0,0,0,surface.roof);
   box(-10.67,6.22,-.48,1.09,.26,1.32,0xb9ab94);
   box(-9.81,7.31,.11,.18,2.55,.17,bone);
-  box(-9.81,7.81,.11,.13,.14,2.16,black);
+  box(-9.81,7.81,.11,.13,.14,2.16,black,0,0,0,surface.radar);
   box(-9.81,8.61,.11,.21,.21,.19,sodium);
   for(const s of [-1,1]) {
     beam([-11.44,6.07,s*1.56],[-9.81,7.76,.11],.083,.093,black);
     box(-11.35,6.39,s*1.94,.21,.67,.21,black);
     box(-11.35,6.83,s*1.94,.48,.38,.48,bone);
-    box(-12.98,3.58,s*1.22,1.14,3.67,1.12,boot,.093);
-    box(-13.13,5.12,s*1.22,1.18,.81,1.14,black,.093);
+    box(-12.98,3.58,s*1.22,1.14,3.67,1.12,boot,.093,0,0,surface.funnel);
+    box(-13.13,5.12,s*1.22,1.18,.81,1.14,black,.093,0,0,surface.stack);
     box(-13.21,5.71,s*1.22,.76,.46,.81,0x17191c,.093);
     box(-13.21,5.94,s*1.22,.61,.047,.67,0x090f14,.093);
-    box(-11.26,3.21,s*2.62,1.72,.65,.67,0xff6816);
+    box(-11.26,3.21,s*2.62,1.72,.65,.67,0xff6816,0,0,0,surface.tender);
     for(const x of [-11.98,-10.47]) {
       beam([x,2.44,s*2.24],[x,3.76,s*2.98],.082,.084,0x695c51);
       box(x,3.74,s*2.71,.12,.11,.65,bone);
@@ -129,19 +147,23 @@ function bridge(box,beam) {
   }
 }
 
-function vessel(box,beam) {
-  hull(box,beam);
-  bridge(box,beam);
+function hold(box,phase) {
   for(let i=0;i<5;i++) {
     const x = -6.36+3.71*i;
     box(x,1.91,0,3.61,.18,5.51,black);
     for(let j=0;j<4;j++) {
-      const count = [2,1,2,2,1][i]+(j===1&&i===1?1:0);
+      const count = (phase?[3,2,3,2,1]:[2,1,2,2,1])[i]+(j===1&&i===1?1:0);
       for(let k=0;k<count;k++) {
-        box(x,2.58+1.19*k,(j-1.5)*1.34,3.54,1.15,1.26,boxes[(i*5+j*3+k*7)%boxes.length],0,0,0,surface.cargo);
+        box(x,2.58+1.19*k,(j-1.5)*1.34,3.54,1.15,1.26,boxes[(i*5+j*3+k*7+phase)%boxes.length],0,0,0,surface.cargo);
       }
     }
   }
+}
+
+function vessel(box,beam) {
+  hull(box,beam);
+  bridge(box,beam);
+  hold(box,0);
   for(const side of [-1,1]) {
     box(12.02,2.06,side*.57,1.66,.47,.82,0x635343);
     box(12.01,2.49,side*.57,.78,.47,.56,black);

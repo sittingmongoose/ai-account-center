@@ -156,26 +156,63 @@ fn recorded_pages_preserve_domains_local_labels_and_comparisons() {
 }
 
 fn block(payload: &Value, page: &PageState) -> Value {
+    composed(payload, page).1
+}
+
+fn composed(payload: &Value, page: &PageState) -> (Value, Value) {
+    let (view, frame, _) = all_views(payload, page);
+    (view, frame)
+}
+
+fn all_views(payload: &Value, page: &PageState) -> (Value, Value, Value) {
+    views_open(payload, page, &HashSet::new(), &HashSet::new())
+}
+
+fn views_open(
+    payload: &Value,
+    page: &PageState,
+    open: &HashSet<String>,
+    compare: &HashSet<String>,
+) -> (Value, Value, Value) {
     let now = aac_num::ecma::parse_instant("2026-11-30T00:00:00Z").expect("clock");
     let zone = Zone::proven(now - 6000 * D, now + 100 * D, &[[now - 6000 * D, 0]]).expect("zone");
+    views_at(payload, page, open, compare, now, "UTC", &zone)
+}
+
+fn views_at(
+    payload: &Value,
+    page: &PageState,
+    open: &HashSet<String>,
+    compare: &HashSet<String>,
+    now: i64,
+    label: &str,
+    zone: &Zone,
+) -> (Value, Value, Value) {
     let style = intl::STYLES[0];
     let (view, _, data) =
-        usage_view_with_data(payload, page, now, "UTC", &zone, style, &Sizes::default())
+        usage_view_with_data(payload, page, now, label, zone, style, &Sizes::default())
             .expect("usage");
     let empty = HashSet::new();
     let ctx = Ctx {
         now,
         dashboard: None,
         hidden: None,
-        open: &empty,
+        open,
         collapsed: &empty,
-        compare: &empty,
+        compare,
         focus_width: None,
         focus_height: None,
     };
     let accounts = accounts(payload, None, None, now).expect("accounts");
-    spatial(&view, payload, &data, page, &accounts, &ctx, (&zone, style)).expect("spatial")
+    let frame =
+        spatial(&view, payload, &data, page, &accounts, &ctx, (zone, style)).expect("spatial");
+    let quota = crate::analytics_quota_view::quota_view(payload, &ctx, zone, style)
+        .expect("ordinary quota");
+    (view, frame, quota)
 }
+
+mod hours;
+mod savings;
 
 fn usage() -> Value {
     let mut row = json!({"provider":"claude", "hour":"2026-11-29T20:00:00Z",
@@ -197,6 +234,173 @@ fn usage() -> Value {
                 "gaps":[["2026-11-29T21:00:00Z","2026-11-29T22:00:00Z"]]}]}
         }
     })
+}
+
+#[test]
+fn cache_savings_cover_only_reads_with_a_listed_rate() {
+    let mut page = PageState {
+        range: "24h".into(),
+        prov: "claude".into(),
+        ..Default::default()
+    };
+    let mut payload = usage();
+    let mut hour = json!({
+        "provider":"claude", "hour":"2026-11-29T20:00:00Z", "inputTokens":0, "outputTokens":0,
+        "cacheCreationTokens":0, "cacheReadTokens":1_000_000, "estimatedCostUsd":1.0, "fallbackCostUsd":0
+    });
+    let mut known = hour.clone();
+    known["model"] = json!("listed");
+    known["cacheReadTokens"] = json!(100_000);
+    known["estimatedCostUsd"] = json!(0.1);
+    known["rates"] = json!({"source":"static", "inputPerMillion":11, "outputPerMillion":12,
+        "cacheCreationPerMillion":11, "cacheReadPerMillion":1});
+    let mut unknown = hour.clone();
+    unknown["model"] = json!("no-price");
+    unknown["cacheReadTokens"] = json!(900_000);
+    unknown["rates"] = Value::Null;
+    payload["activity"]["totals"] = hour.clone();
+    payload["activity"]["byHour"] = json!([hour]);
+    for models in [json!([known, unknown]), json!([known])] {
+        payload["activity"]["models"] = models;
+        let (view, frame) = composed(&payload, &page);
+        assert_eq!(view["cache"]["saveText"], "$1.00");
+        assert_eq!(view["cache"]["savePartial"], true);
+        assert_eq!(view["cache"]["hasSave"], true);
+        let save = &items(&frame, "cache-cost")[1];
+        assert_eq!(save["value"], 1.0);
+        assert_eq!(save["text"], "$1.00");
+        assert_eq!(save["state"], "partial");
+    }
+    let mut narrow = payload.clone();
+    narrow["activity"]["models"] = json!([known, unknown]);
+    narrow["activity"]["byHour"][0]["cacheReadTokens"] = json!(900_000);
+    let mut earlier = hour.clone();
+    earlier["cacheReadTokens"] = json!(100_000);
+    earlier["hour"] = json!("2026-11-28T19:00:00Z");
+    narrow["range"]["from"] = earlier["hour"].clone();
+    narrow["activity"]["byHour"]
+        .as_array_mut()
+        .expect("hourly rows")
+        .push(earlier);
+    let (narrowed, _) = composed(&narrow, &page);
+    assert_eq!(narrowed["cache"]["hasSave"], false);
+    assert_eq!(narrowed["cache"]["saveText"], "Unavailable");
+    payload["activity"]["models"] = json!([unknown]);
+    let (view, _) = composed(&payload, &page);
+    assert_eq!(view["cache"]["hasSave"], false);
+    assert_eq!(view["cache"]["saveText"], "Unavailable");
+    hour["cacheReadTokens"] = json!(100_000);
+    payload["activity"]["byHour"] = json!([hour]);
+    payload["activity"]["models"] = json!([known]);
+    let (view, _) = composed(&payload, &page);
+    assert_eq!(view["cache"]["saveText"], "$1.00");
+    assert_eq!(view["cache"]["savePartial"], false);
+    page.prov = "codex".into();
+    let (view, _) = composed(&payload, &page);
+    assert_eq!(view["cache"]["saveText"], "$0.00");
+    assert_eq!(view["cache"]["hasSave"], true);
+}
+
+#[test]
+fn selected_cache_savings_use_the_local_day_model_mix_and_require_reconciled_counts() {
+    let from = aac_num::ecma::parse_instant("2026-11-29T00:00:00Z").expect("date");
+    let page = PageState {
+        range: "custom".into(),
+        from: Some(from),
+        to: Some(from + D),
+        prov: "claude".into(),
+        ..Default::default()
+    };
+    let priced = |date: &str, name: &str, input: i64| {
+        json!({
+            "provider":"claude", "date":date, "hour":format!("{date}T20:00:00Z"), "model":name,
+            "inputTokens":0, "outputTokens":0, "cacheCreationTokens":0, "cacheReadTokens":100_000,
+            "estimatedCostUsd":0.1, "fallbackCostUsd":0,
+            "rates":{"source":"static","inputPerMillion":input,"outputPerMillion":12,
+                "cacheCreationPerMillion":11,"cacheReadPerMillion":1}
+        })
+    };
+    let a = priced("2026-11-28", "before", 11);
+    let b = priced("2026-11-29", "included", 1);
+    let mut payload = usage();
+    payload["range"] = json!({"preset":"7d","from":"2026-11-23T00:00:00Z"});
+    let act = &mut payload["activity"];
+    act["timezone"] = json!("UTC");
+    act["totals"] = a.clone();
+    act["totals"]["cacheReadTokens"] = json!(200_000);
+    act["models"] = json!([a, b]);
+    act["byHour"] = json!([a, b]);
+    act["byDayModel"] = json!([a, b]);
+    let (view, frame) = composed(&payload, &page);
+    assert_eq!(view["cache"]["saveText"], "$0.00");
+    assert_eq!(view["cache"]["hasSave"], true);
+    assert_eq!(items(&frame, "cache-cost")[1]["value"], 0.0);
+    let earlier = PageState {
+        from: Some(from - D),
+        to: Some(from),
+        ..page.clone()
+    };
+    let (view, frame) = composed(&payload, &earlier);
+    assert_eq!(view["cache"]["saveText"], "$1.00");
+    assert_eq!(items(&frame, "cache-cost")[1]["value"], 1.0);
+    let mut local = payload.clone();
+    local["activity"]["timezone"] = json!("America/New_York");
+    local["activity"]["byHour"][0]["hour"] = json!("2026-11-29T01:00:00Z");
+    let now = from + D;
+    let ny =
+        Zone::proven(now - 1000 * D, now + 100 * D, &[[now - 1000 * D, -300]]).expect("New York");
+    let local_day = PageState {
+        from: Some(from + 5 * H),
+        to: Some(now + 5 * H),
+        ..page.clone()
+    };
+    let report = |p: &Value| {
+        usage_view_with_data(
+            p,
+            &local_day,
+            now,
+            "EST",
+            &ny,
+            intl::STYLES[0],
+            &Sizes::default(),
+        )
+        .expect("local day")
+        .0
+    };
+    assert_eq!(report(&local)["cache"]["saveText"], "$0.00");
+    local["activity"]["byDayModel"][0]["date"] = json!("2026-11-29");
+    assert_eq!(report(&local)["cache"]["hasSave"], false);
+    for bad in [Value::Null, json!([a, a]), json!([a, b, b])] {
+        payload["activity"]["byDayModel"] = bad;
+        let (view, frame) = composed(&payload, &page);
+        assert_eq!(view["cache"]["hasSave"], false);
+        assert_eq!(items(&frame, "cache-cost")[1]["value"], Value::Null);
+    }
+}
+
+#[test]
+fn unavailable_cache_amounts_do_not_reappear_as_measured_zero_in_details() {
+    let page = PageState {
+        range: "24h".into(),
+        ..Default::default()
+    };
+    let (view, frame) = composed(&json!({"activity":{"status":"unavailable"}}), &page);
+    let cache = &view["cache"];
+    for key in ["hasSave", "hasCcost", "savePartial", "hasHit"] {
+        assert_eq!(cache[key], false, "{key}");
+    }
+    for key in ["saveText", "ccostText", "hitText"] {
+        assert_eq!(cache[key], "Unavailable", "{key}");
+    }
+    for side in ["reads", "writes"] {
+        assert_eq!(cache[side]["cost"], "Unavailable");
+        assert_eq!(cache[side]["tok"], "Unavailable");
+    }
+    assert!(
+        items(&frame, "cache-cost")
+            .iter()
+            .all(|i| i["value"].is_null() && i["text"] == "Unavailable")
+    );
 }
 
 #[test]
@@ -391,6 +595,77 @@ fn focus_keeps_live_and_forecast_selection_as_time_and_projection_length_change(
     assert_eq!(a[6]["id"], b[6]["id"]);
     assert_ne!(a[6]["at"], b[6]["at"]);
     assert_eq!(b[6]["value"], 100.0);
+}
+
+#[test]
+fn quota_details_preserve_availability_without_the_numeric_extension() {
+    let page = PageState {
+        range: "24h".into(),
+        ..Default::default()
+    };
+    for (status, window, valid, cached) in [
+        ("ok", "ok", true, false),
+        ("cached", "ok", true, true),
+        ("ok", "cached", true, true),
+        ("unavailable", "ok", false, false),
+        ("ok", "unavailable", false, false),
+        ("needs_sign_in", "cached", false, false),
+    ] {
+        let payload = json!({"accounts":[{"id":"one", "provider":"claude","status":status,
+            "windows":[{"key":"seven_day","windowMinutes":10080,"usedPercent":75,"status":window}]}]});
+        let (_, frame, quota) = all_views(&payload, &page);
+        let row = &quota["groups"][0]["rows"][0];
+        let meter = &items(&frame, "quota")[0];
+        assert_eq!(row["hasValue"], valid);
+        assert_eq!(row["cached"] == true, cached);
+        assert_eq!(meter["value"].is_number(), valid);
+        assert_eq!(meter["state"] == "cached", cached);
+        assert_eq!(row["valueText"], if valid { "75" } else { "" });
+    }
+}
+
+#[test]
+fn focus_stops_use_each_accounts_current_status_even_in_comparisons() {
+    let row = |name: &str, status: &str, used: i64| {
+        json!({
+            "id":name, "provider":"claude", "status":status, "label":name,
+            "windows":[{"key":"seven_day","windowMinutes":10080,"usedPercent":used,
+                "resetAt":"2026-12-02T00:00:00Z"}]
+        })
+    };
+    let payload = json!({"accounts":[row("one","unavailable",75),row("two","cached",40)]});
+    let open = HashSet::from(["one".to_owned(), "two".to_owned()]);
+    for compare in [HashSet::new(), HashSet::from(["one".to_owned()])] {
+        let (_, _, q) = views_open(&payload, &PageState::default(), &open, &compare);
+        let charts = q["focus"].as_array().expect("charts");
+        assert_eq!(charts.len(), 2);
+        for chart in charts {
+            let stops = chart["stops"].as_array().expect("stops");
+            assert!(!stops.is_empty());
+            let observed = stops.iter().find(|s| s["proj"] == false).expect("observed");
+            let rows = observed["rows"].as_array().expect("rows");
+            let first = chart["id"] == "one";
+            let peer = first && !compare.is_empty();
+            assert_eq!(rows.len(), if peer { 2 } else { 1 });
+            assert_eq!(rows.iter().any(|r| r["value"] == "no reading"), first);
+            assert_eq!(
+                rows.iter()
+                    .any(|r| r["value"] == "40%" && r["cached"] == true),
+                !first || peer
+            );
+            assert!(!stops.iter().any(|s| {
+                s["rows"]
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .any(|r| r["value"] == "75%")
+            }));
+            if first && !peer {
+                assert_eq!(observed["dotY"], -1.0);
+                assert!(chart["dots"].as_array().expect("dots").is_empty());
+            }
+        }
+    }
 }
 
 #[test]

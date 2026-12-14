@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { shaderPair } from '../../scripts/hologram/metal/shaders-glsl.mjs';
 import { lagoonWater } from '../hologram/worlds/cove-water.js';
 import { gardens, banks } from '../hologram/worlds/cove-tidepools.js';
 import { coveCorals } from '../hologram/worlds/cove-corals.js';
@@ -46,6 +47,23 @@ test('contact shadows and reef color line up with all colonies in both projectio
   assert.deepEqual(sample(0,0,2),[0,0]);
   assert.deepEqual(sample(43,44,0),[0,0]);
   assert.deepEqual(sample(43,44,2),[255,255]);
+});
+
+test('Cove keeps Metal mirror orientation and filters light and reef textures across shore and horizon edges',()=>{
+  const {bed,water}=pool();
+  const {frag}=shaderPair(water.material);
+  assert.equal(frag.match(/aacMirror\(planar,/g)?.length,1);
+  assert.match(frag,/1\.0 - uv\.y/);
+  const {fragmentShader:surface}=water.material;
+  const gate=surface.indexOf('if(horizonLine<1.)');
+  for(const term of ['swell(p*','dFdx(vec3(bearings','dFdy(reefUV)','dFdx(outside.xy)']) {
+    const before=surface.indexOf(term);
+    assert.ok(before>=0&&before<gate,term);
+  }
+  assert.match(surface,/textureGrad\(shoals,reefUV,reefX,reefY\)/);
+  const {fragmentShader:sand}=bed.material;
+  assert.match(sand,/dFdx\(lens\)\*exp2\(-\.42\).*dFdy\(lens\)\*exp2\(-\.42\)/);
+  assert.match(sand,/textureGrad\(caustic,lens,lensX,lensY\)/);
 });
 
 test('surface and bed share one shelf, clock and projection within the water budget',()=>{

@@ -125,7 +125,7 @@ function arbor() {
   }
   return [
     ...[-49,-23,-18,-6,2,13,19,39,45].map(x => tree(x,5.34)),
-    ...[-47,-25,-17,16,22,40,49].map(x => tree(x,x < -40 ? 20 : 17.53)),
+    ...[-47,-25,-17,16,22,40,49].map(x => tree(x,x < -40 ? 21.51 : 17.53)),
   ];
 }
 
@@ -176,6 +176,9 @@ function effects(light) {
     },
     pool(x,z,length,width,color) {
       light(4,color,corners.map(([u,v]) => [x+length*u,.025,z+width*v]),corners);
+    },
+    spill(kind,x,z,shape,color) {
+      light(kind,color,shape.map(([u,v]) => [x+u,.025,z+v]),kind === 9 ? shape : shape.map(([u,v]) => [Math.abs(u),Math.sign(u)*v]));
     },
   };
 }
@@ -238,13 +241,12 @@ export function streetscape(solid,light,contact,lamps,distantSolid) {
   scenery(solid,false);
   if (distantSolid) scenery(distantSolid,true);
   const shadow = effects((...args) => contact(0,...args));
-  const { halo,pool } = effects((...args) => light(0,...args));
+  const { halo,pool,spill } = effects((...args) => light(0,...args));
   for (const [i,[x,z]] of posts.entries()) {
     const {x:a,y,z:b} = lanterns[i];
     shadow.pool(x,z,.73,.73,night);
     halo([a,y,b],1.51,[2.19,.84+.15*warmth[i],.201]);
-    pool(a,b,4.45,4.45,[.14+.028*warmth[i],.069,.019]);
-    pool(a,b,1.85,1.85,[.137,.058+.017*warmth[i],.015]);
+    spill(9,a,b,corners.map(([u,v]) => [5.3*u,5.3*v]),[.216+.028*warmth[i],.097+.017*warmth[i],.032]);
   }
   for (const {x,z} of plantings) {
     shadow.pool(x,z,2.1,1.84,night);
@@ -257,13 +259,13 @@ export function automobile(light,contact,id,{dx,dz}) {
   const mist = (kind,color,points,uv) => light(id,kind,color,points.map(transform),uv);
   const shadow = effects((kind,color,points,uv) => contact(id,kind,color,points.map(transform),uv));
   shadow.pool(0,0,3.34,1.64,night);
-  const { halo,pool } = effects(mist);
+  const { halo,spill } = effects(mist);
+  spill(8,1.83,0,[[.1,-1.1],[9.6,-4.2],[9.6,4.2],[.1,1.1]],[.257,.28,.306]);
+  spill(10,-1.89,0,[[-.1,-1.05],[-5.4,-2.3],[-5.4,2.3],[-.1,1.05]],[.15,.006,.002]);
   for (const s of [-1,1]) {
     for (const x of [-1.14,1.15]) shadow.pool(x,s*.65,.56,.32,night);
-    halo([1.83,.53,.56*s],.91,[1.28,1.247,1.12]);
+    halo([1.856,.494,.497*s],.91,[1.28,1.247,1.12]);
     halo([-1.89,.62,.57*s],.59,[1.1,.023,.003]);
-    pool(4.23,s*.64,2.96,.91,[.212,.199,.166]);
-    pool(-2.12,s*.61,1.14,.43,[.116,.003,.001]);
     for (let i = 0; i < 22; i++) {
       const drop = [-2.92-i*.038,.12+.34*((i*13)%23)/23,s*(1.27+.54*((i*7)%19)/19)];
       mist(7,[.49,.44,.36],[drop,drop,drop,drop],corners);

@@ -1,14 +1,17 @@
-export const finish = {
-  office:0, lobby:1, trim:2, louver:3, cornice:4, beacon:5, roof:6,
-  door:7, pier:8, canvas:9, valance:10, brass:11, hedge:12, lantern:13,
-  copper:14, tank:15, fanlight:16, planter:17,
-};
+import { finish } from './district-palette.js';
+
+export { finish };
 
 const unit = [[0,0],[1,0],[1,1],[0,1]];
 const {lobby,trim,door,pier,canvas,valance,brass,hedge,lantern,fanlight,planter} = finish;
 
 export function plan(x,z,w,d,cut) {
   const a = w/2, b = d/2;
+  if (cut<0) {
+    const radius=Math.min(a*.94,d*.83,-cut);
+    return [[a,b-radius],[a,-b],[-a,-b],[-a,b-radius],[-a+.36*radius,b-.29*radius],
+      [-a+radius,b],[a-radius,b],[a-.36*radius,b-.29*radius]].map(([u,v])=>[x+u,z+v]);
+  }
   const corners = cut ? [
     [a,b-cut],[a,-b+cut],[a-cut,-b],[-a+cut,-b],
     [-a,-b+cut],[-a,b-cut],[-a+cut,b],[a-cut,b],
@@ -44,10 +47,15 @@ export function shopfront(solid,glow,lot) {
   let tenants=0;
   for (let i=0;i<walls.length;i++) {
     const tenant = landmark ? 1 : Math.floor(((seed*.71+Math.floor(i/2)*.37)%1)*4);
-    const {length,point,face,band} = frontage(solid,walls[i],walls[(i+1)%8],style,seed+i*.23,tenant);
+    const {length,point,face,band,block} = frontage(solid,walls[i],walls[(i+1)%8],style,seed+i*.23,tenant);
     if (i%2) {
       const recess = .18;
       band(door,0,length,0,-recess,base,-recess);
+      if (i===7 && !landmark && (style===1 || style===4)) {
+        block(brass,length/2,base-.36,-.05,length+.17,.25,.52);
+        band(finish.cornice,.01,length-.01,base-.34,.48,base-.12,.48);
+        band(trim,-.085,length+.085,base-.36,-.05,base-.36,.47);
+      }
       band(trim,0,length,.068,.025,.068,-recess);
       for (const u of [0,length]) {
         const offsets = u===0 ? [0,-recess] : [-recess,0];
@@ -55,7 +63,7 @@ export function shopfront(solid,glow,lot) {
       }
     } else {
       tenants+=tenant*2**i;
-      const bays = Math.round(length/(tenant===1 ? 2.12 : 1.69));
+      const bays = Math.max(2,Math.round(length/(tenant===1 ? 2.12 : 1.69)));
       band(lobby,0,length,0,0,base,0,bays);
       for (const u of [.16,length-.16]) {
         const q = [[u-.16,0],[u-.106,.14],[u+.106,.14],[u+.16,0]];
@@ -197,5 +205,32 @@ export function cistern(solid,x,z,y,style,seed) {
     const base=at([.39,.83]), top=at([1.86,.83]);
     solid.polygon([...base,...top.reverse()],unit,[finish.tank,style,seed,1]);
     solid.polygon([...at([1.86,.94]),point(i,2.45,0)],unit,[finish.copper,style,seed,1]);
+  }
+}
+
+export function hotelSign(solid,lot,width,depth,cut,bottom,height) {
+  const {x,z,style,seed}=lot;
+  const walls=plan(x,z,width,depth,cut);
+  const index=x<0 ? 6 : 4;
+  const {length,block,band}=frontage(solid,walls[index],walls[index+1],style,seed,1);
+  const u=length*.5;
+  const h=Math.min(height-bottom,5.7);
+  block(brass,u,bottom,0,1.06,h,.27);
+  band(finish.enamel,u-.46,u+.46,bottom+.09,.282,bottom+h-.09,.282);
+}
+
+export function conservatory(solid,lot,x,z,y,w,d,h) {
+  const {seed,style}=lot;
+  const panes=Math.round(w*1.3);
+  const section=[[-.5,0],[-.5,.51],[-.33,.84],[0,1],[.33,.84],[.5,.51],[.5,0]];
+  const point=(s,[r,t])=>[x+w*s,y+t*h,z+r*d];
+  for (const s of [-.5,.5]) {
+    const edge=s>0 ? section : section.slice().reverse();
+    solid.polygon(edge.map(p=>point(s,p)),edge.map(([r,t])=>[(r+.5)*4,t]),[finish.atrium,style,seed,1]);
+  }
+  for (let i=0;i<6;i++) {
+    const a=section[i],b=section[i+1];
+    solid.polygon([point(-.5,a),point(-.5,b),point(.5,b),point(.5,a)],
+      [[0,0],[0,1],[panes,1],[panes,0]],[finish.atrium,style,seed,i]);
   }
 }

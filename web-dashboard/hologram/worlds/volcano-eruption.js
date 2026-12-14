@@ -1,10 +1,8 @@
+import { charge, ventPosition } from './volcano-plume.js';
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
+import { bursts, cycle, strikes, storm, thunderAge } from './eruption-clock.js';
 
-const bursts = [0, .78, 1.34, 2.45, 3.06, 4.19, 5.02, 5.64];
-const cycle = 6.6;
-const strikes = [12.3, 37.6, 55.4];
-const storm = 86;
 const turn = Math.PI*2;
 
 export function eruptionLight(seconds) {
@@ -13,11 +11,9 @@ export function eruptionLight(seconds) {
     const age = THREE.MathUtils.euclideanModulo(seconds-start+.03+cycle/2,cycle)-cycle/2;
     flare += (.42+.095*Math.cos(start*4.5))*Math.exp(-12*age**2);
   }
-  let flash = 0;
-  for (const start of strikes) {
-    const age = THREE.MathUtils.euclideanModulo(seconds-start,storm);
-    flash += .78*THREE.MathUtils.smoothstep(age,0,.24)*(1-THREE.MathUtils.smoothstep(age,.24,1.03));
-  }
+  const age=thunderAge(seconds);
+  const cloud=.94*(1-THREE.MathUtils.smoothstep(age,.24,.53))+.06*(1-THREE.MathUtils.smoothstep(age,.25,1.03));
+  const flash=.78*THREE.MathUtils.smoothstep(age,0,.24)*cloud;
   return {flare: Math.min(1,flare),flash};
 }
 
@@ -31,8 +27,8 @@ const common = `
     return fract((p.x+p.y)*p.z);
   }
   vec3 lava(float heat) {
-    return mix(vec3(1.8,.045,.002), vec3(3.67,.81,.002), smoothstep(.05,.75,heat))
-      +vec3(.77,.44,.024)*smoothstep(.72,1.,heat);
+    return mix(vec3(.78,.022,.002), vec3(3.45,.82,.014), smoothstep(.04,.74,heat))
+      +vec3(2.15,1.82,.34)*smoothstep(.64,1.,heat);
   }
 `;
 
@@ -54,10 +50,10 @@ const fountain = `
     float stretch = age*4.905/up;
     strength = smoothstep(0.,.075,elapsed-along*lengthTime)*(1.-smoothstep(.72,1.13,stretch));
     strength *= 1.-smoothstep(6.12,6.6,elapsed);
-    float thread = .5+.5*sin(17.*age+grain.x+sin(age*31.+grain.x)-along*23.);
-    radius = grain.z*(.64+.46*thread+.95*exp(-along*along*380.))
-      *(.34+.66*exp(-age*1.8))*strength;
-    heat = clamp(.98-.64*stretch+.09*thread-.17*along,0.,1.);
+    float thread = .5+.5*sin(19.*age+grain.x+sin(age*29.+grain.x)-along*27.);
+    radius = grain.z*(.56+.58*thread+1.05*exp(-along*along*260.))
+      *(.32+.68*exp(-age*1.9))*strength;
+    heat = clamp(1.02-.74*stretch+.12*thread-.22*along,0.,1.);
     tangent = normalize(outward*speed+vec3(0.,up-9.81*age,0.));
     return vent + outward*(grain.w+speed*age) + vec3(0.,age*(up-4.905*age),0.);
   }
@@ -70,7 +66,7 @@ const strands = `
     vec3 side = normalize(cross(tangent,vec3(0.,1.,0.)));
     vec3 n = side*position.x+cross(side,tangent)*position.y;
     p += radius*n;
-    radiance = lava(heat)*strength*(.68+.32*flare)*(.78+.22*n.y);
+    radiance = lava(heat)*strength*(.68+.32*flare)*(.74+.26*n.y)*(.76+.24*heat);
     gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.);
   }
 `;
@@ -83,8 +79,10 @@ const bombs = `
     vec3 q = vec3(position.x*.82,position.y*1.38,position.z);
     q.xy = mat2(cos(spin),sin(spin),-sin(spin),cos(spin))*q.xy;
     p += q*grain.z*strength;
-    float crust = smoothstep(.05,.64,age)*smoothstep(-.8,.4,sin(dot(position,vec3(7.,13.,3.))+grain.x));
-    radiance = mix(lava(heat-.14),vec3(.29,.018,.002),crust*.94)*strength;
+    float skin = sin(dot(position,vec3(7.,13.,3.))+grain.x);
+    float crust = smoothstep(.04,.58,age)*smoothstep(-.32,.48,skin);
+    float crack = 1.-smoothstep(.04,.24,abs(skin-.08));
+    radiance = (mix(lava(heat-.1),vec3(.028,.007,.009),crust*.96)+lava(heat)*crack*.45)*strength;
     gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.);
   }
 `;
@@ -99,8 +97,8 @@ const sparks = `
     halo = position.y;
     if (halo>.5) {
       p = flight(position.x);
-      size = radius*11.+.27;
-      radiance = vec3(.87,.071,.002)*strength*(.128+.089*flare);
+      size = radius*10.5+.24;
+      radiance = vec3(1.02,.15,.008)*strength*(.105+.092*flare)*(1.-.42*position.x);
     } else {
       float t = mod(seconds-launch.x,grain.y);
       float id = floor((seconds-launch.x)/grain.y)*19.+grain.x;
@@ -118,7 +116,7 @@ const sparks = `
       float fade = smoothstep(0.,.1,t)*(1.-smoothstep(.63,1.,life))*smoothstep(-.8,.6,p.y-ground);
       float glint = pow(.5+.5*sin(t*7.+grain.x+sin(t*3.+a)),6.);
       size = grain.z*(1.+glint*.55);
-      radiance = lava(.91-life*.93-position.x*.35)*fade*(.21+.71*glint);
+      radiance = lava(.94-life*.98-position.x*.32)*fade*(.16+.82*glint);
     }
     gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.);
     float diameter = size*.5*pixels*projectionMatrix[1][1]/max(1.,gl_Position.w);
@@ -191,6 +189,7 @@ function fountainGeometry(random) {
 
 const discharge = `
   attribute vec4 channel;
+  uniform vec3 chargeOffset;
   uniform float pixels;
   varying float halo;
   void main() {
@@ -205,8 +204,13 @@ const discharge = `
     float id = floor(seconds/${storm}.)*3.+step(${strikes[1]},t)+step(${strikes[2]},t);
     float start = t<${strikes[1]} ? ${strikes[0]} : (t<${strikes[2]} ? ${strikes[1]} : ${strikes[2]});
     float along = channel.w;
-    float energy = flash*smoothstep(along*.17,along*.17+.085,t-start);
-    vec3 p = position;
+    float dt = max(0.,t-start);
+    float leader = smoothstep(.113+.076*along,.142+.076*along,dt);
+    vec3 pulses=max(vec3(0.),dt-vec3(.199,.289,.374));
+    vec3 stroke=smoothstep(vec3(.186,.277,.363),vec3(.199,.289,.374),vec3(dt))*exp(-pulses*vec3(24.,28.,35.));
+    float energy=flash*leader*(.18+dot(stroke,vec3(2.18,1.34,.92)));
+    float crackle=1.+.13*sin(dt*34.+id*5.)*exp(-2.8*dt);
+    vec3 p = position+chargeOffset*(1.-along);
     p.xz += sin(along*vec2(14.,19.)+id*3.)*sin(along*3.14159)*1.4;
     p.x += (hash(id+3.)-.5)*along*8.;
     p += channel.xyz;
@@ -215,9 +219,9 @@ const discharge = `
     #ifdef AUREOLE
       float diameter = 2.1*pixels*projectionMatrix[1][1]/max(1.,gl_Position.w);
       gl_PointSize = clamp(diameter,2.,58.);
-      radiance = vec3(.26,.064,.36)*energy;
+      radiance = mix(vec3(.42,.13,.66),vec3(.21,.052,.34),along)*energy*crackle;
     #else
-      radiance = vec3(4.3,2.07,5.7)*energy;
+      radiance = mix(vec3(5.6,3.8,6.8),vec3(3.1,1.35,5.3),along)*energy*crackle;
     #endif
   }
 `;
@@ -257,7 +261,7 @@ function lightning(random) {
     }
     return path;
   }
-  const trunk = fork(new THREE.Vector3(18,57,-96),new THREE.Vector3(10,23,-92),64,.092,0);
+  const trunk = fork(ventPosition.clone().add(charge),new THREE.Vector3(10,23,-92),64,.092,0);
   for (let j=0;j<8;j++) {
     const i = 4+j*6, sign = j%2 ? -1 : 1;
     const end = trunk[i].clone().add(new THREE.Vector3(sign*(4+random()*10),-3-random()*8,random()*6-3));
@@ -275,7 +279,7 @@ export function volcanoEruption(kit,light) {
   }
   const pixels = {value:900}, viewport = new THREE.Vector4();
   const uniforms = {...light,pixels};
-  const lightningUniforms = {...uniforms,flash:{
+  const lightningUniforms = {...uniforms,chargeOffset:light.chargeOffset??{value:new THREE.Vector3()},flash:{
     get value() { return kit.phase?.enabled===false ? 0 : light.flash.value; },
   }};
   function add(name,geo,shader,points=false,bolt=false) {
@@ -290,7 +294,7 @@ export function volcanoEruption(kit,light) {
           varying float halo;
         #endif
         void main() {
-          vec3 color = radiance*reveal*vec3(.73,.615,.52);
+          vec3 color = radiance*reveal*vec3(.78,.72,.68);
           #ifdef AUREOLE
             vec2 uv = gl_PointCoord*2.-1.;
             float r = dot(uv,uv);
