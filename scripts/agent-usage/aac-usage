@@ -28,8 +28,611 @@ import os
 import sys
 from pathlib import Path
 
-BEGIN = "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->"
-END = "<!-- aac-usage rules: end -->"
+RULE_SHARED_BEGIN = "top26-shared-3c7d5cd87af33bc077ba64f921c0b5f289a9fa5d177d7f8013166f689918001e-begin"
+import hashlib
+import json
+import os
+import re
+import stat
+from pathlib import Path
+
+RULE_LAYOUT = {"key":"agent-sections-v1","opening":"<!-- agent-sections: v1 start -->","closing":"<!-- agent-sections: v1 end -->","starts":{"t3-rules":"<!-- t3-rules: start (global rules for agents running in T3 Code; edit in ~/.claude-t3/CLAUDE.md, then run t3-rules-sync) -->","pm-mail rules":"<!-- pm-mail rules: start (managed by `pm-mail install-rules`; edits inside are overwritten) -->","aac-usage rules":"<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->","agent-rules":"<!-- agent-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->","browser-check":"<!-- browser-check: start (managed by browser-check/install.py) -->","review-rules":"<!-- review-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->","status-reports":"<!-- status-reports: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->","code-rules":"<!-- code-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->"},"history":".agent-rules-history-v1","verbs":["install","adopt","undo"],"sequence":"00000000000000000001","backup":"backup.json","done":"done","cancelled":"cancelled","lock":"writing"}
+RULE_STARTS = RULE_LAYOUT["starts"]
+RULE_ENDS = {name: "<!-- " + name + ": end -->" for name in RULE_STARTS}
+RULE_VERSION = RULE_LAYOUT["key"]
+RULE_OPENING = RULE_LAYOUT["opening"]
+RULE_CLOSING = RULE_LAYOUT["closing"]
+RULE_NAMES = tuple(RULE_STARTS)
+RULE_EOL = re.compile(r"\r\n|\n|\r")
+RULE_FOLD = r"[ \t\r\n_\-]*"
+RULE_STEMS = {name: RULE_FOLD.join(ch for ch in name if ch not in " -") for name in
+              (*RULE_NAMES, "agent-sections", "agent-core", "pm-instructions")}
+RULE_RESERVED = re.compile(
+    r"<!--[ \t\r\n]*(?:" + "|".join(RULE_STEMS.values()) + r")(?=[: \t\r\n>\-]|\Z)", re.I | re.ASCII)
+RULE_BOUNDARY = re.compile(
+    r"<!--[ \t\r\n]*" + RULE_STEMS["agent-sections"] + r"(?=[: \t\r\n>\-]|\Z)", re.I | re.ASCII)
+RULE_GUIDE = re.compile(r"<!--\s*(?:agent-core|pm-instructions)(?=[\s:>\-]|$)", re.I)
+RULE_STARTER = re.compile(r"<!-- (agent-core|pm-instructions): ([A-Za-z0-9][A-Za-z0-9._+-]*)( start)? -->")
+
+
+def rule_require(test, reason):
+    if not test:
+        raise ValueError(reason)
+
+
+def rule_sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def rule_utf8(raw):
+    rule_require(type(raw) is bytes and b"\x00" not in raw, "Expected a UTF-8 rules file without NUL")
+    return raw.decode("utf-8")
+
+
+def rule_lines(data):
+    start = 0
+    for end in RULE_EOL.finditer(data):
+        yield data[start:end.start()], start, end.end(), end.group()
+        start = end.end()
+    if start < len(data):
+        yield data[start:], start, len(data), ""
+
+
+def rule_header(text):
+    rule_utf8(text.encode("utf-8"))
+    offset = int(text.startswith("\ufeff"))
+    lines = rule_lines(text[offset:])
+    first = next(lines, None)
+    eol = first[3] if first and first[3] else "\n"
+    if not first or first[0].rstrip(" \t") != "---":
+        return text[:offset], text[offset:], eol
+    for line, _, end, terminator in lines:
+        if line.rstrip(" \t") in ("---", "..."):
+            position = offset + end
+            header = text[:position]
+            rule_require(not RULE_RESERVED.search(header), "Managed marker inside a YAML header")
+            return header, text[position:], eol
+    raise ValueError("Unclosed YAML front matter")
+
+
+def rule_route(text):
+    if not RULE_GUIDE.search(text):
+        return None
+    lines = [line for line, *_ in rule_lines(text.removeprefix("\ufeff"))]
+    match = RULE_STARTER.fullmatch(lines[0])
+    rule_require(match and len(RULE_GUIDE.findall(text)) == 2, "Incomplete or misplaced guide markers")
+    kind, version, start = match.groups()
+    project = kind == "pm-instructions"
+    closing = f"<!-- {kind}: {version} end -->"
+    rule_require(bool(start) == project and closing in lines[1:] and (not project or lines[-1] == closing),
+                 "Mismatched guide markers")
+    if project:
+        return "routed to Puppet Master guides"
+    return "routed to local agent guides"
+
+
+def rule_block(name, content, eol):
+    rule_require(name in RULE_STARTS and eol in ("\n", "\r", "\r\n"), "Unknown slot or line ending")
+    rule_require(type(content) is str and content.strip(" \t\r\n") and "<!--" not in content and "\x00" not in content,
+                 "Invalid managed body")
+    body = RULE_EOL.sub(lambda _: eol, content)
+    if not body.endswith(eol):
+        body += eol
+    return RULE_STARTS[name] + eol + body + RULE_ENDS[name] + eol
+
+
+def rule_section(slots, eol):
+    if not slots:
+        return ""
+    rule_require(slots.keys() <= RULE_STARTS.keys(), "Unknown slot")
+    return (RULE_OPENING + eol + "".join(slots[name] for name in RULE_NAMES if name in slots)
+            + RULE_CLOSING + eol + eol)
+
+
+def rule_split(text):
+    header, remainder, eol = rule_header(text)
+    slots = {}
+    if not remainder.startswith(RULE_OPENING):
+        rule_require(not RULE_BOUNDARY.search(remainder), "Stray agent-sections delimiter")
+        return header, slots, remainder, eol
+    lines = rule_lines(remainder)
+    opening, _, _, eol = next(lines)
+    rule_require(opening == RULE_OPENING and eol, "Damaged section opening")
+    starts = {value: key for key, value in RULE_STARTS.items()}
+    for line, begin, past_line, sep in lines:
+        rule_require(sep == eol, "Damaged section line ending")
+        if line == RULE_CLOSING:
+            rule_require(slots and remainder.startswith(eol, past_line), "Damaged section closing")
+            past_line += len(eol)
+            suffix = remainder[past_line:]
+            rule_require(not RULE_BOUNDARY.search(suffix), "Stray agent-sections delimiter")
+            rule_require(rule_section(slots, eol) == remainder[:past_line], "Managed section in the wrong order")
+            return header, slots, suffix, eol
+        name = starts.get(line)
+        rule_require(name and name not in slots, "Unknown or duplicate managed slot")
+        nonblank = False
+        for row, _, end, body_eol in lines:
+            rule_require(body_eol == eol, "Damaged slot line ending")
+            if row == RULE_ENDS[name]:
+                rule_require(nonblank, "Empty managed body")
+                slots[name] = remainder[begin:end]
+                break
+            rule_require("<!--" not in row, "Stray delimiter inside a managed slot")
+            nonblank |= bool(row.strip(" \t"))
+        else:
+            raise ValueError("Incomplete managed slot")
+    raise ValueError("Unclosed managed section")
+
+
+def rule_join(header, slots, suffix, eol):
+    if slots and header not in ("", "\ufeff") and not header.endswith(("\n", "\r")):
+        header += eol
+    result = header + rule_section(slots, eol) + suffix
+    parsed = rule_split(result)
+    rule_require(parsed[:3] == (header, slots, suffix), "Assembly did not preserve all file boundaries")
+    return result
+
+
+def rule_authorized(text, prior=None):
+    header, slots, suffix, eol = rule_split(text)
+    if prior is None:
+        old_slots, old_suffix = {}, None
+    else:
+        _, old_slots, old_suffix, _ = rule_split(prior)
+    rule_require(slots == old_slots, "Unowned or edited managed section. Check agent-rules history and recover")
+    rule_require(not RULE_RESERVED.search(suffix) or (slots and suffix == old_suffix),
+                 "Unverified legacy marker. Review the exact file and ranges with agent-rules adopt")
+    return header, slots, suffix, eol
+
+
+def rule_edit(text, edits, prior=None):
+    rule_require(edits and edits.keys() <= RULE_STARTS.keys(), "Missing or unknown slot")
+    header, slots, suffix, eol = rule_authorized(text, prior)
+    for name, body in edits.items():
+        if body is None:
+            slots.pop(name, None)
+        else:
+            slots[name] = rule_block(name, body, eol)
+    new = rule_join(header, slots, suffix, eol)
+    if not slots and RULE_RESERVED.search(suffix):
+        raise ValueError("Removal would leave ambiguous examples. Review the legacy file")
+    return new
+
+
+import contextlib
+
+
+def rule_private_windows(path):
+    raise ValueError("Private Windows history not yet verified")
+
+
+def rule_meta(info):
+    return info.st_dev, info.st_ino, info.st_nlink, stat.S_IMODE(info.st_mode)
+
+
+def rule_link(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def rule_direct(path):
+    rule_require(type(path) is type(Path()) and path.is_absolute() and ".." not in path.parts,
+                 "Use an absolute profile destination")
+    rule_require(path.resolve() == path, f"Profile destination changed at {path}")
+    for part in (path, *path.parents):
+        try:
+            state = part.lstat()
+        except FileNotFoundError:
+            continue
+        rule_require(not rule_link(state), f"Expected a direct location at {part}")
+
+
+def rule_private(path, directory):
+    state = path.lstat()
+    expected = stat.S_ISDIR(state.st_mode) if directory else stat.S_ISREG(state.st_mode) and state.st_nlink == 1
+    rule_require(expected and state.st_ino and not rule_link(state), f"Unverified history item at {path}")
+    if os.name == "nt":
+        rule_private_windows(path)
+    else:
+        rule_require(state.st_uid == os.geteuid() and not stat.S_IMODE(state.st_mode) & 0o077,
+                     f"History must be private to its owner at {path}")
+    return rule_meta(state)[:2] if directory else rule_meta(state)
+
+
+def rule_sync_folder(path):
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def rule_profile_state(path):
+    rule_direct(path)
+    try:
+        state = path.lstat()
+    except FileNotFoundError:
+        return None
+    rule_require(stat.S_ISREG(state.st_mode) and state.st_ino and state.st_nlink >= 1 and not rule_link(state),
+                 f"Use a regular profile at {path}")
+    return rule_meta(state)
+
+
+def rule_bound(path, stream, expected):
+    current = rule_profile_state(path)
+    opened = rule_meta(os.fstat(stream.fileno()))
+    rule_require(current and current == expected and current[1:3] == opened[1:3] and
+                 (os.name == "nt" or current[0] == opened[0]), f"Opened file differs at {path}")
+
+
+def rule_snapshot(path):
+    status = rule_profile_state(path)
+    if status is None:
+        return None, None
+    with path.open("rb") as stream:
+        rule_bound(path, stream, status)
+        data = stream.read()
+        rule_bound(path, stream, status)
+    return status, data
+
+
+def rule_directory(path):
+    path.mkdir(mode=0o700)
+    rule_sync_folder(path.parent)
+    return rule_private(path, True)
+
+
+def rule_private_read(path):
+    rule_direct(path)
+    meta = rule_private(path, False)
+    result = rule_snapshot(path)
+    rule_require(meta == result[0] == rule_private(path, False), "History changed while reading")
+    return result[1]
+
+
+def rule_private_write(path, data):
+    rule_direct(path)
+    rule_private(path.parent, True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "r+b") as stream:
+        meta = rule_private(path, False)
+        rule_bound(path, stream, meta)
+        rule_require(stream.write(data) == len(data), "Short history write")
+        stream.flush()
+        os.fsync(stream.fileno())
+        rule_bound(path, stream, meta)
+    rule_sync_folder(path.parent)
+    rule_require(rule_private_read(path) == data, "Incomplete history copy")
+
+
+def rule_inverse(rows):
+    return [[name, after, before] for name, before, after in rows]
+
+
+def rule_rows(rows):
+    rule_require(type(rows) is list and rows, "Empty transaction")
+    seen = set()
+    for row in rows:
+        rule_require(type(row) is list and len(row) == 3, "Malformed transaction member")
+        name, before, after = row
+        rule_require(type(name) is str and "\x00" not in name, "Malformed member name")
+        path = Path(name)
+        rule_require(path.is_absolute() and str(path) == name and ".." not in path.parts and path not in seen,
+                     "Duplicate or ambiguous member")
+        seen.add(path)
+        for value in (before, after):
+            rule_require(value is None or type(value) is str, "Expected exact backup text or absence")
+            if value is not None:
+                rule_utf8(value.encode("utf-8"))
+        rule_require(before != after, "Empty change in transaction")
+
+
+def rule_install_check(before, after, prior):
+    rule_require(after is not None, "Only undo can remove a profile")
+    header, _, suffix, eol = rule_authorized(before or "", prior)
+    _, slots, _, _ = rule_split(after)
+    rule_require(rule_join(header, slots, suffix, eol) == after, "Unmanaged bytes changed")
+
+
+def rule_decode_record(payload):
+    obj = json.loads(rule_utf8(payload))
+    rule_require(type(obj) is list and len(obj) == 3 and obj[0] == RULE_VERSION and
+                 obj[1] in RULE_LAYOUT["verbs"], "Unknown history format")
+    rule_rows(obj[2])
+    return obj[1], obj[2]
+
+
+class RuleHistory:
+    def __init__(self, home, held=None, pending=False):
+        self.home = Path(home).resolve(strict=True)
+        self.root = self.home / RULE_LAYOUT["history"]
+        self.head = 0
+        self.installed = {}
+        self.active = []
+        self.pending = None
+        self.pins = []
+        rule_direct(self.root)
+        try:
+            self.root.lstat()
+        except FileNotFoundError:
+            rule_require(held is None, "Missing history")
+            return
+        self.identity = rule_private(self.root, True)
+        children = sorted(self.root.iterdir())
+        if held is not None:
+            held()
+            children.remove(self.root / RULE_LAYOUT["lock"])
+        else:
+            rule_require(self.root / RULE_LAYOUT["lock"] not in children, "Another profile writer holds the lock")
+        for child in children:
+            self.head += 1
+            rule_require(child.name == f"{self.head:020d}", "Rules history busy, interrupted or out of sequence")
+            rule_private(child, True)
+            members = {p.name for p in child.iterdir()}
+            backup = RULE_LAYOUT["backup"]
+            rule_require(backup in members, "Missing backup. Check agent-rules recover")
+            payload = rule_private_read(child / backup)
+            command, rows = rule_decode_record(payload)
+            if members == {backup} and pending and child == children[-1]:
+                if command == "undo":
+                    rule_require(self.active and rows == rule_inverse(self.active[-1][1]), "Unexpected pending undo")
+                elif command == "install":
+                    for name, before, after in rows:
+                        rule_install_check(before, after, self.installed.get(Path(name)))
+                else:
+                    for _, before, after in rows:
+                        rule_require(before is not None and after is not None and not rule_split(before)[1]
+                                     and rule_split(after)[1], "Invalid pending adoption")
+                self.pending = child, payload, rows
+                continue
+            signs = members - {backup}
+            rule_require(signs in ({"done"},{"cancelled"}), "Incomplete history. Check agent-rules recover")
+            status = next(iter(signs))
+            rule_require(rule_private_read(child / status) == payload, "History receipts disagree")
+            self.pins.append((rule_sha(payload), status))
+            if status == "cancelled":
+                continue
+            if command == "undo":
+                rule_require(self.active and rule_inverse(self.active[-1][1]) == rows, "Undo history mismatch")
+                self.active.pop()
+            else:
+                for name, before, after in rows:
+                    rule_require(after is not None, "Only undo may remove a profile")
+                    if command == "install":
+                        rule_install_check(before, after, self.installed.get(Path(name)))
+                    else:
+                        rule_require(before is not None and not rule_split(before)[1] and rule_split(after)[1],
+                                     "Malformed adoption record")
+                self.active.append((rule_sha(payload), rows))
+            for name, _, after in rows:
+                self.installed[Path(name)] = after
+        rule_require(rule_private(self.root, True) == self.identity, "History root moved")
+        if held is not None:
+            held()
+
+    def prior(self, path):
+        return self.installed.get(path)
+
+    def check(self, held, pending=False):
+        reread = RuleHistory(self.home, held, pending)
+        rule_require(self.pins == reread.pins and self.pending == reread.pending, "History changed since preflight")
+
+    @contextlib.contextmanager
+    def lock(self):
+        rule_direct(self.root)
+        try:
+            root_id = rule_directory(self.root)
+        except FileExistsError:
+            root_id = rule_private(self.root, True)
+        lock = self.root / RULE_LAYOUT["lock"]
+        lock_id = rule_directory(lock)
+        def held():
+            rule_require(rule_private(self.root, True) == root_id and rule_private(lock, True) == lock_id,
+                         "Rules history ownership changed")
+        try:
+            self.check(held, self.pending is not None)
+            yield held
+        finally:
+            held()
+            lock.rmdir()
+            rule_sync_folder(self.root)
+
+    def undo_rows(self, expected):
+        rule_require(self.active and self.active[-1][0] == expected, "Confirm the latest active transaction first")
+        return rule_inverse(self.active[-1][1])
+
+
+def rule_bytes(value):
+    return value.encode("utf-8") if value is not None else None
+
+
+def rule_classify(rows, recovering=False):
+    rule_rows(rows)
+    buckets = {}
+    for name, before, after in rows:
+        path = Path(name)
+        pin, data = rule_snapshot(path)
+        allowed = [rule_bytes(before)]
+        if recovering:
+            allowed.append(rule_bytes(after))
+        rule_require(data in allowed, f"Edits pending at {path}")
+        if pin is None:
+            parent = path.parent
+            while not parent.exists():
+                parent = parent.parent
+            rule_require(parent.is_dir() and os.access(parent, os.W_OK), f"Cannot create {path}")
+        else:
+            rule_require(pin[3] & 0o222 and os.access(path, os.W_OK), f"Profile is not writable at {path}")
+        key = path if pin is None else pin[:2]
+        batch = buckets.setdefault(key, [])
+        batch.append((path, pin, data, rule_bytes(before), rule_bytes(after)))
+    result = []
+    for batch in buckets.values():
+        path, pin, data, before, after = batch[0]
+        rule_require((pin is None and len(batch) == 1) or (pin and pin[2] == len(batch)),
+                     f"Unaccounted profile links at {path}")
+        rule_require(all(item[1:] == batch[0][1:] for item in batch), f"Inconsistent alias state at {path}")
+        rule_require(after is not None and before is not None or len(batch) == 1,
+                     f"Cannot recreate hard links by writing at {path}")
+        result.append((tuple(item[0] for item in batch), pin, data, before, after))
+    return result
+
+
+def rule_recheck(paths, pin, data):
+    for path in paths:
+        rule_require(rule_snapshot(path) == (pin, data), f"Profile changed at {path}")
+
+
+def rule_write_once(paths, pin, data, goal):
+    path = paths[0]
+    rule_recheck(paths, pin, data)
+    if data == goal:
+        return pin
+    if goal is None:
+        rule_require(pin is not None and pin[2] == 1, f"Cannot remove linked destination at {path}")
+        path.unlink()
+        rule_sync_folder(path.parent)
+        rule_recheck(paths, None, None)
+        return None
+    if pin is None:
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        rule_direct(path)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        stream = os.fdopen(fd, "r+b")
+    else:
+        stream = path.open("r+b")
+    with stream:
+        live = pin if pin is not None else rule_profile_state(path)
+        rule_bound(path, stream, live)
+        rule_require(live[2] == len(paths) and stream.read() == (data or b""), f"Profile changed at {path}")
+        rule_bound(path, stream, live)
+        stream.seek(0)
+        rule_require(stream.write(goal) == len(goal), f"Short write at {path}")
+        stream.truncate()
+        stream.flush()
+        os.fsync(stream.fileno())
+        rule_bound(path, stream, live)
+    if pin is None:
+        rule_sync_folder(path.parent)
+    rule_recheck(paths, live, goal)
+    return live
+
+
+def rule_deposit(root, directory, name, payload, held):
+    held()
+    temporary = root / RULE_LAYOUT["lock"] / name
+    final = directory / name
+    rule_require(not os.path.lexists(final), f"Receipt already exists at {final}")
+    rule_private(directory, True)
+    rule_private_write(temporary, payload)
+    held()
+    rule_require(not os.path.lexists(final), "Receipt appeared during transaction")
+    os.replace(temporary, final)
+    rule_sync_folder(directory)
+    rule_sync_folder(temporary.parent)
+    held()
+    rule_require(rule_private_read(final) == payload, "Incomplete receipt")
+
+
+def rule_restore(groups, held):
+    for paths, pin, data, before, _ in reversed(groups):
+        held()
+        rule_write_once(paths, pin, data, before)
+    for paths, _, _, before, _ in groups:
+        live, data = rule_snapshot(paths[0])
+        rule_require(data == before, f"Incomplete rollback at {paths[0]}")
+        rule_recheck(paths, live, before)
+
+
+def rule_recover(history, expected, validate):
+    rule_require(history.pending and rule_sha(history.pending[1]) == expected,
+                 "Confirm the exact pending transaction before recovery")
+    child, payload, rows = history.pending
+    for name, _, _ in rows:
+        rule_require(not Path(name).is_relative_to(history.root), "The history cannot be a recovery target")
+    validate()
+    groups = rule_classify(rows, True)
+    with history.lock() as held:
+        validate()
+        rule_require(groups == rule_classify(rows, True), "Recovery inputs changed")
+        rule_restore(groups, held)
+        rule_deposit(history.root, child, "cancelled", payload, held)
+
+
+def rule_apply(history, command, rows, validate, prepare=None):
+    rule_require(history.pending is None, "An unfinished transaction needs recovery first")
+    if not rows:
+        validate()
+        if prepare:
+            prepare()
+        return None
+    payload = (json.dumps([RULE_VERSION, command, rows], ensure_ascii=False, separators=(",",":")) + "\n").encode()
+    rule_decode_record(payload)
+    if command == "undo":
+        rule_require(history.active and rule_inverse(history.active[-1][1]) == rows, "Wrong transaction to undo")
+    else:
+        for name, before, after in rows:
+            path = Path(name)
+            rule_require(after is not None, "Missing output file")
+            if command == "adopt":
+                rule_require(before is not None and not rule_split(before)[1] and rule_split(after)[1],
+                             "Invalid adoption")
+                previous = history.prior(path)
+                rule_require(previous is None or not rule_split(previous)[1], "Managed profile already recorded")
+            else:
+                rule_install_check(before, after, history.prior(path))
+    for name, _, _ in rows:
+        rule_require(not Path(name).is_relative_to(history.root), "The history cannot be a target")
+    validate()
+    groups = rule_classify(rows)
+    with history.lock() as held:
+        validate()
+        rule_require(groups == rule_classify(rows), "Files changed since preflight")
+        child = history.root / f"{history.head + 1:020d}"
+        identifier = rule_directory(child)
+        rule_deposit(history.root, child, "backup.json", payload, held)
+        def current():
+            held()
+            rule_require(rule_private(child, True) == identifier and
+                         rule_private_read(child / "backup.json") == payload, "Transaction backup changed")
+        attempted = []
+        try:
+            current()
+            if prepare:
+                prepare()
+            validate()
+            rule_require(groups == rule_classify(rows), "Files changed before first write")
+            wrote = []
+            for paths, pin, data, _, after in groups:
+                current()
+                rule_recheck(paths, pin, data)
+                attempted.extend(row for row in rows if Path(row[0]) in paths)
+                live = rule_write_once(paths, pin, data, after)
+                wrote.append((paths, live, after))
+            current()
+            for paths, live, after in wrote:
+                rule_recheck(paths, live, after)
+            rule_deposit(history.root, child, "done", payload, held)
+        except BaseException as cause:
+            try:
+                current()
+                if os.path.lexists(child / "done"):
+                    raise RuntimeError("The commit marker needs verification")
+                latest = rule_classify(attempted, True) if attempted else []
+                for paths, pin, data, before, after in latest:
+                    prior = next((i for i in groups if i[0] == paths), None)
+                    rule_require(prior and (pin is None or prior[1] is None or prior[1] == pin),
+                                 "Alias set changed during apply")
+                rule_restore(latest, current)
+                rule_deposit(history.root, child, "cancelled", payload, held)
+            except BaseException as recovery:
+                raise RuntimeError(f"Check agent-rules recover before another write. {recovery}") from cause
+            raise RuntimeError(f"No changes retained. Rolled back profile writes. {cause}") from cause
+    return rule_sha(payload)
+RULE_SHARED_END = "top26-shared-3c7d5cd87af33bc077ba64f921c0b5f289a9fa5d177d7f8013166f689918001e-end"
+BEGIN = RULE_STARTS["aac-usage rules"]
+END = RULE_ENDS["aac-usage rules"]
+
 
 API_CREDITS_KEY = "api_credits"
 PROVIDERS = {
@@ -739,16 +1342,6 @@ def _is_link_path(path):
     return False
 
 
-def _within_root(path, root):
-    if root is None:
-        return True
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
-
-
 def _link_walk(path, root=None):
     current = path
     while True:
@@ -763,134 +1356,18 @@ def _link_walk(path, root=None):
         current = parent
 
 
-def _check_link_path(path, root=None):
-    for current in _link_walk(path, root):
-        if _is_link_path(current):
-            raise ValueError("%s is a link; edit by hand or paste `aac-usage rules`" % path)
-
-
-def _file_identity(path):
-    try:
-        info = path.lstat()
-    except OSError:
-        return None
-    return (info.st_dev, info.st_ino)
-
-
-def _link_count(path):
-    try:
-        return path.lstat().st_nlink
-    except OSError:
-        return None
-
-
-def _check_write(path, accounted, root=None):
-    _check_link_path(path, root)
-    identity = _file_identity(path)
-    if identity is None:
-        return
-    count = _link_count(path)
-    if count is not None and count > accounted.get(identity, 1):
-        raise ValueError(
-            "%s has an unaccounted hard link; edit by hand or paste `aac-usage rules`" % path
-        )
-
-
-def _resolved_identity(path):
-    try:
-        info = path.stat()
-    except OSError:
-        return None
-    return (info.st_dev, info.st_ino)
-
-
-def _accounted_groups(paths, root=None):
-    groups = {}
-    for candidate in paths:
-        try:
-            _check_link_path(candidate, root)
-        except ValueError:
-            continue
-        identity = _file_identity(candidate)
-        if identity is not None:
-            groups[identity] = groups.get(identity, 0) + 1
-    return groups
-
-
-def _read_through(path):
-    try:
-        with open(path, "r", encoding="utf-8", newline="") as handle:
-            return handle.read()
-    except (OSError, UnicodeError):
-        return None
-
-
-def _pre_status(path, root, targets, accounted):
-    if not _is_link_path(path) and not _has_linked_ancestor(path, root):
-        return None, ""
-    if not path.is_file():
-        return None, ""
-    old = _read_through(path)
-    if old is None:
-        return None, ""
-    if "<!-- agent-core:" in old:
-        return "managed", old
-    identity = _resolved_identity(path)
-    if identity is not None and targets is not None:
-        for other in targets:
-            if _is_link_path(other) or _has_linked_ancestor(other, root):
-                continue
-            if _resolved_identity(other) == identity:
-                try:
-                    _check_write(other, accounted, root)
-                except ValueError:
-                    continue
-                return "linked", old
-    return None, old
-
-
 def _has_linked_ancestor(path, root):
     return any(_is_link_path(current) for current in _link_walk(path.parent, root))
 
 
-def install_block(path, text, accounted=None, root=None, targets=None):
-    accounted = accounted or {}
-    status, old = _pre_status(path, root, targets, accounted)
-    if status is not None:
-        return status
-    _check_write(path, accounted, root)
-    if not old:
-        old = ""
-        if path.exists():
-            with open(path, "r", encoding="utf-8", newline="") as handle:
-                old = handle.read()
-    if "<!-- agent-core:" in old:
-        return "managed"
-    eol = "\r\n" if "\r\n" in old else "\n"
-    block = ("%s\n%s%s\n" % (BEGIN, text.replace("\r\n", "\n"), END)).replace("\n", eol)
-    if BEGIN in old:
-        start = old.index(BEGIN)
-        after_begin = old[start + len(BEGIN):]
-        if END not in after_begin:
-            raise ValueError("an aac-usage rules block has no end marker; fix it by hand")
-        end_at = start + len(BEGIN) + after_begin.index(END) + len(END)
-        suffix_at = end_at
-        if old[suffix_at:suffix_at + 2] == "\r\n":
-            suffix_at += 2
-        elif old[suffix_at:suffix_at + 1] in ("\r", "\n"):
-            suffix_at += 1
-        new = old[:start] + block + old[suffix_at:]
-    else:
-        if old and not old.endswith("\n") and not old.endswith("\r"):
-            new = old + eol + block
-        else:
-            new = old + block
-    if new == old:
-        return "unchanged"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.write(new)
-    return "updated"
+def _error_text(error):
+    if isinstance(error, OSError) and error.errno and os.name != "nt":
+        return "%s (os error %d)" % (os.strerror(error.errno), error.errno)
+    return str(error)
+
+
+ROUTED_NOTE = " (migrated home without a managed block; run t3-rules-sync or restore the original)"
+SLOT = "aac-usage rules"
 
 
 def rules_targets(home):
@@ -911,26 +1388,214 @@ def rules_targets(home):
     return targets
 
 
-def cmd_install_rules(args):
-    home = Path.home()
-    explicit = getattr(args, "dir", None)
-    targets = rules_targets(home)
-    actionable = []
-    for root, path, kind, create in targets:
+def _enrollment(home):
+    try:
+        return rule_meta((home / ".agent-guides" / "receipt.json").lstat())
+    except FileNotFoundError:
+        return None
+
+
+def _route_status(text, enrolled):
+    route = rule_route(text)
+    if route is not None:
+        if "Puppet Master" in route:
+            return "routed", " (%s)" % route
+        return "managed", ""
+    if enrolled is not None:
+        _, slots, suffix, _ = rule_split(text)
+        if SLOT not in slots and not RULE_RESERVED.search(suffix):
+            return "routed", ROUTED_NOTE
+    return None, ""
+
+
+def _install_phase(home, explicit):
+    enrolled = _enrollment(home)
+    report = []
+    entries = []
+    for root, path, kind, create in rules_targets(home):
         if not (home / root).is_dir():
-            print("skip      %s (no %s here)" % (path, root))
+            report.append(("skip", path, "(no %s here)" % root))
             continue
         if not create and not path.is_file():
             continue
-        actionable.append((root, path, kind))
-    target_paths = [path for _, path, _ in actionable]
-    accounted = _accounted_groups(target_paths, home)
-    for root, path, kind in actionable:
+        linked = _is_link_path(path) or _has_linked_ancestor(path, home)
+        entries.append({"listed": path, "kind": kind, "linked": linked, "dest": path.resolve()})
+        report.append(("target", entries[-1], ""))
+    by_dest = {}
+    for entry in entries:
+        by_dest.setdefault(entry["dest"], []).append(entry)
+    groups = []
+    for dest, members in by_dest.items():
+        groups.append({"names": [dest], "members": list(members), "meta": None, "data": None,
+                       "status": None, "note": "", "error": None, "body": None, "new": None})
+    for group in groups:
+        dest = group["names"][0]
         try:
-            print("%-9s %s" % (install_block(path, rules_text(kind, explicit), accounted, home, target_paths), path))
+            group["meta"], group["data"] = rule_snapshot(dest)
         except (OSError, ValueError) as error:
-            print("error     %s (%s)" % (path, error))
+            group["error"] = _error_text(error)
+    merged = []
+    by_inode = {}
+    for group in groups:
+        key = group["meta"][:2] if group["meta"] is not None else None
+        if key is not None and key in by_inode:
+            keep = by_inode[key]
+            keep["names"].extend(group["names"])
+            keep["members"].extend(group["members"])
+            if keep["error"] is None and group["error"] is not None:
+                keep["error"] = group["error"]
+        else:
+            if key is not None:
+                by_inode[key] = group
+            merged.append(group)
+    for group in merged:
+        group["names"] = sorted(set(group["names"]), key=str)
+        direct = [entry for entry in group["members"] if not entry["linked"]]
+        group["direct_names"] = sorted({entry["dest"] for entry in direct}, key=str)
+        for entry in group["members"]:
+            entry["group"] = group
+        if group["error"] is not None:
+            group["status"] = "error"
+            continue
+        if not direct:
+            group["status"] = "error"
+            group["error"] = "%s is a link; edit by hand or paste `aac-usage rules`" % group["members"][0]["listed"]
+            continue
+        try:
+            bodies = {rules_text(entry["kind"], explicit) for entry in direct}
+            rule_require(len(bodies) == 1, "Account history disagrees at %s" % group["names"][0])
+            group["body"] = bodies.pop()
+            if group["data"] is None:
+                if enrolled is not None:
+                    group["status"] = "routed"
+                    group["note"] = ROUTED_NOTE
+                else:
+                    group["status"] = "direct"
+                continue
+            text = rule_utf8(group["data"])
+            group["old"] = text
+            status, note = _route_status(text, enrolled)
+            if status is not None:
+                group["status"] = status
+                group["note"] = note
+            else:
+                group["status"] = "direct"
+        except (OSError, ValueError) as error:
+            group["status"] = "error"
+            group["error"] = _error_text(error)
+    fingerprint = (
+        enrolled,
+        tuple((kind, str(item["listed"] if kind == "target" else item), extra) for kind, item, extra in report),
+        tuple((tuple(str(name) for name in group["names"]), group["meta"], group["data"],
+               group["status"], group["note"], group["error"], group["body"],
+               tuple((str(entry["listed"]), entry["linked"], str(entry["dest"])) for entry in group["members"]))
+              for group in merged),
+    )
+    return {"enrolled": enrolled, "report": report, "groups": merged, "fingerprint": fingerprint}
+
+
+def _install_rows(plan, history):
+    rows = []
+    for group in plan["groups"]:
+        if group["status"] != "direct":
+            continue
+        try:
+            meta = group["meta"]
+            rule_require(meta is None or meta[2] == len(group["direct_names"]),
+                         "%s has an unaccounted hard link; edit by hand or paste `aac-usage rules`" % group["names"][0])
+            old = group.get("old")
+            outputs = {rule_edit(old or "", {SLOT: group["body"]}, history.prior(name)) for name in group["direct_names"]}
+            rule_require(len(outputs) == 1, "Account history disagrees at %s" % group["names"][0])
+            group["new"] = outputs.pop()
+            if group["new"] != (old or ""):
+                rows.extend([str(name), old, group["new"]] for name in group["direct_names"])
+        except (OSError, ValueError) as error:
+            group["status"] = "error"
+            group["error"] = _error_text(error)
+    return rows
+
+
+def _print_install(plan, applied, blocked_note):
+    lines = []
+    seen_direct = set()
+    for kind, item, extra in plan["report"]:
+        if kind == "skip":
+            lines.append("%-9s %s %s" % ("skip", item, extra))
+            continue
+        group = item["group"]
+        status = group["status"]
+        if status in ("managed", "routed"):
+            lines.append("%-9s %s%s" % (status, item["listed"], group["note"]))
+        elif status == "error":
+            lines.append("error     %s (%s)" % (item["listed"], group["error"]))
+        else:
+            primary = not item["linked"] and id(group) not in seen_direct
+            if primary:
+                seen_direct.add(id(group))
+            if not primary:
+                lines.append("%-9s %s" % ("linked", item["listed"]))
+            elif group["new"] is not None and group["new"] == (group.get("old") or ""):
+                lines.append("%-9s %s" % ("unchanged", item["listed"]))
+            elif applied:
+                lines.append("%-9s %s" % ("updated", item["listed"]))
+            else:
+                lines.append("error     %s (%s)" % (item["listed"], blocked_note))
+    return lines
+
+
+def cmd_install_rules(args):
+    home = Path.home().resolve()
+    explicit = getattr(args, "dir", None)
+    failed = False
+    digest = None
+    applied = False
+    blocked_note = "not written"
+    try:
+        plan = _install_phase(home, explicit)
+    except (OSError, ValueError) as error:
+        print("error     %s (%s)" % (home, _error_text(error)))
+        print("Cursor keeps user rules in its settings: paste `aac-usage rules` into Settings > Rules > User Rules.")
+        return True
+    errors = [group for group in plan["groups"] if group["status"] == "error"]
+    history = None
+    rows = []
+    if errors:
+        failed = True
+        blocked_note = "not written: preflight failed at %s" % errors[0]["names"][0]
+    else:
+        try:
+            if os.name == "nt" and os.path.lexists(home / RULE_LAYOUT["history"]):
+                raise ValueError("cannot verify private history on Windows yet; nothing written")
+            history = RuleHistory(home)
+            rows = _install_rows(plan, history)
+            errors = [group for group in plan["groups"] if group["status"] == "error"]
+            if errors:
+                raise ValueError("not written: preflight failed at %s" % errors[0]["names"][0])
+            if os.name == "nt" and rows:
+                raise ValueError("cannot verify private history on Windows yet; nothing written")
+        except (OSError, ValueError) as error:
+            failed = True
+            blocked_note = _error_text(error)
+            rows = []
+    if not failed:
+        fingerprint = plan["fingerprint"]
+
+        def validate():
+            rule_require(_install_phase(home, explicit)["fingerprint"] == fingerprint,
+                         "Targets, guides or notes changed since preflight")
+
+        try:
+            digest = rule_apply(history, "install", rows, validate)
+            applied = True
+        except (OSError, ValueError, RuntimeError) as error:
+            failed = True
+            blocked_note = _error_text(error)
+    for line in _print_install(plan, applied, blocked_note):
+        print(line)
+    if digest:
+        print("Receipt %s" % digest)
     print("Cursor keeps user rules in its settings: paste `aac-usage rules` into Settings > Rules > User Rules.")
+    return failed
 
 
 def main(argv=None):
@@ -973,7 +1638,8 @@ def main(argv=None):
     elif args.cmd == "rules":
         print(rules_text(args.kind, args.dir), end="")
     elif args.cmd == "install-rules":
-        cmd_install_rules(args)
+        if cmd_install_rules(args):
+            raise SystemExit(1)
     elif args.cmd == "signins":
         cmd_signins(args)
     elif args.cmd == "machines":
