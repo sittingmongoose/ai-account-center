@@ -1,4 +1,5 @@
 import { pigment } from './layout.js';
+import { clockShift, hourSpan } from './catalog.js';
 
 const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const windows = [
@@ -14,21 +15,36 @@ const clock = minute => {
   return wall(minute) % 60 ? hour + ':' + String(wall(minute) % 60).padStart(2, '0') : String(hour);
 };
 
+const length = minutes => {
+  const hours = Math.floor(Math.abs(minutes) / 60);
+  const rest = Math.abs(minutes) % 60;
+  const unit = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+  return [hours && unit(hours, 'hour'), rest && unit(rest, 'minute')].filter(Boolean).join(' ');
+};
+const change = span => {
+  const shift = clockShift(span);
+  return shift ? ' (clocks went ' + (shift > 0 ? 'forward ' : 'back ') + length(shift) + ')' : '';
+};
+const moves = spans => [...new Set(spans.map(clockShift).filter(Boolean).map(Math.sign))];
+const unique = list => [...new Set(list)];
+
 export function hourSpans(item) {
   const hour = item.col;
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) return [];
-  const spans = Array.isArray(item.spans) ? item.spans.filter(span => Array.isArray(span) && span.length === 2
-    && Number.isInteger(span[0]) && span[0] >= hour*60 && span[0] < hour*60+60 && span[1] === span[0]+60) : [];
+  const spans = Array.isArray(item.spans) ? item.spans.filter(span => hourSpan(span, hour)) : [];
   return spans.length ? spans : [[hour*60, hour*60+60]];
 }
 
 export function hourStart(item) {
-  return hourSpans(item).map(([from]) => String(Math.floor(from/60)).padStart(2, '0') + ':'
-    + String(from % 60).padStart(2, '0')).join(' / ');
+  return unique(hourSpans(item).map(([from]) => String(Math.floor(from/60)).padStart(2, '0') + ':'
+    + String(from % 60).padStart(2, '0'))).join(' / ');
 }
 
 export function hourMark(item) {
-  return hourSpans(item).map(([from]) => clock(from) + ' ' + period(from)).join(' / ');
+  const spans = hourSpans(item);
+  const shifts = moves(spans).map(sign => sign > 0 ? 'clocks went forward' : 'clocks went back');
+  return unique(spans.map(([from]) => clock(from) + ' ' + period(from))).join(' / ')
+    + (shifts.length ? ' (' + shifts.join(', ') + ')' : '');
 }
 
 export function hourTick(items, col) {
@@ -44,9 +60,11 @@ export function hourInterval(item) {
   const spans = hourSpans(item);
   if (!days[item.row] || !spans.length) return item.label;
   const next = days[(item.row+1) % 7];
+  const previous = days[(item.row+6) % 7];
   return days[item.row] + 's, ' + spans.map(([from, to]) => {
-    const boundary = period(from) === period(to) && to <= dayMinutes ? '' : ' '+period(from);
-    return clock(from) + boundary + '–' + clock(to) + ' ' + period(to) + (to > dayMinutes ? ' ' + next : '');
+    const boundary = period(from) === period(to) && to <= dayMinutes && to >= 0 ? '' : ' '+period(from);
+    const day = to > dayMinutes ? ' ' + next : to < 0 ? ' ' + previous : '';
+    return clock(from) + boundary + '–' + clock(to) + ' ' + period(to) + day + change([from, to]);
   }).join(' and ');
 }
 

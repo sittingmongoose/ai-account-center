@@ -2884,6 +2884,18 @@
       ]
     },
     {
+      "file": "crates/aac-views/src/analytics_spatial/tests/hours.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-views/src/analytics_spatial/tests/savings.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/analytics_stats.rs",
       "kind": "internal",
       "evidence": [],
@@ -4724,13 +4736,37 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-aerostats.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-alpine-relief.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-alpine-tram.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-alpine.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-articulation.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-atlantic.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4790,7 +4826,19 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-canyon-flight.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-canyon-rock.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-canyon-supports.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4857,6 +4905,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-district-neighborhoods.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-district.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -4888,6 +4942,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-farm.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-fountain.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4929,7 +4989,25 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-hour-spans.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-inspection.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-kyoto-light.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-kyoto-neighborhood.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4965,7 +5043,43 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-marina-gardens.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-marina.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-metal-compile.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-metal-eye.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-metal-fields.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-metal-instrument.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-metal-picks.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4978,6 +5092,18 @@
     },
     {
       "file": "web-dashboard/tests/hologram-metal-scenery.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-metal-sky.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-metal-volume.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -5007,7 +5133,31 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-phrasing.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-port-city.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-port-current.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-port-motion.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-port-water.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -5037,6 +5187,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-promenade.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-raster.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -5050,7 +5206,25 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/hologram-score-space.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-score.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-seated-relief.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-seated-sky.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -5063,6 +5237,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-selection.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-skyline-faces.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -5093,6 +5273,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-tower-architecture.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-tower-night.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -5153,6 +5339,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-wash.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-wet-light.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

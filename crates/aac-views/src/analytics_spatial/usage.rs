@@ -4,7 +4,7 @@ use crate::analytics_stats::{
 };
 use crate::analytics_time::{self, H};
 use crate::analytics_usage::{PageRange, TYPES, page_range};
-use crate::analytics_usage_grids::{daily_step, heat_cells};
+use crate::analytics_usage_grids::{daily_step, heat_cells, shift_fits};
 use crate::analytics_usage_head::{activity_in, money_text, not_logged, tokc, tokx};
 use crate::analytics_usage_models::{model_cost, models_shown};
 use crate::analytics_usage_sessions::recent_sessions;
@@ -504,6 +504,14 @@ impl Usage<'_> {
         for (row, hours) in cells.iter().enumerate() {
             for (col, cell) in hours.iter().enumerate() {
                 let label = cell.name(row, col, self.style).ok()?;
+                let spans = (!cell.whole_hours()).then(|| cell.spans(col));
+                if spans
+                    .iter()
+                    .flatten()
+                    .any(|[from, to]| !shift_fits(to - from - 60))
+                {
+                    return None;
+                }
                 let gap = hourly && cell.not_read();
                 let value = cell
                     .value
@@ -541,7 +549,7 @@ impl Usage<'_> {
                         self.state(partial[row][col] || (cost && cell.unk)),
                     )
                     .position(row, col)
-                    .spans((!cell.whole_hours()).then(|| cell.spans(col)))
+                    .spans(spans)
                     .note(note),
                 )?;
             }

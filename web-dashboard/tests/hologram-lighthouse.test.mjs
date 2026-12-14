@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { captionKey } from '../../ios-app/Renderer/labels.js';
 import { createProjection, defaults } from '../hologram/projection.js';
 import { readingTitle } from '../hologram/readings.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
@@ -140,14 +141,25 @@ test('even the shortest readings stay clear of the headland, its plants, seawall
   }
 });
 
-test('the lifted clock labels fit through a full turn at both lateral limits, even with the dock hidden', t=>{
+const starts=[[0],[30],[45],[0,30]];
+
+function clockHours(items,minutes){
+  return items.map(item=>{
+    const start=60*item.col+minutes[item.row%minutes.length];
+    return start%60?{...item,spans:[[start,start+60]]}:item;
+  });
+}
+
+for(const minutes of starts){
+test('the lifted clock labels fit through a full turn at both lateral limits, even with the dock hidden at minute '+minutes, t=>{
   let passes;
   const labels=[];
   const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:0,bottom:890};
   const stage=createWorld({
     init(){}, textures:{acquire:()=>null,dispose(){}},measure:()=>size,
-    label:(word,w,h)=>{
+    label:(word,w,h,options)=>{
       const mesh=new THREE.Mesh(new THREE.PlaneGeometry(w,h));
+      mesh.userData.caption=JSON.parse(captionKey(word,w,h,options));
       mesh.name=word;
       labels.push(mesh);
       return mesh;
@@ -155,9 +167,17 @@ test('the lifted clock labels fit through a full turn at both lateral limits, ev
     begin(_,views){passes=views;},draw(){},reflect(){},present(){},dispose(){},
   });
   t.after(()=>stage.dispose());
-  const items=week.map(item=>({...item,text:'$2.14'}));
+  const items=clockHours(week,minutes).map(item=>({...item,text:'$2.14'}));
   stage.set({kind:'heat',id:'heat',heatView:'dial',items,max:200,unit:'USD'},items[20].id,'cinematic',true,'entry');
-  assert.ok(labels.some(mesh=>mesh.name==='6 AM'));
+  for(const [hour,period] of [[12,'AM'],[6,'AM'],[12,'PM'],[6,'PM']]){
+    const lines=minutes.map(m=>hour+(m?':'+m:'')+' '+period);
+    const dial=labels.find(mesh=>mesh.name===lines.join('\n'));
+    assert.ok(dial,lines.join(', '));
+    const spec=dial.userData.caption;
+    assert.deepEqual(spec.lines,lines);
+    assert.equal(spec.fit,true);
+    assert.ok(spec.width/spec.height*lines.length>=2.39);
+  }
   for(const bottom of [748,890]){
     size.bottom=bottom;
     stage.resize();
@@ -184,6 +204,7 @@ test('the lifted clock labels fit through a full turn at both lateral limits, ev
     }
   }
 });
+}
 
 test('The folded clock raises the readings, hand and sign together without moving the feet or measuring a new value', t => {
   const items = week.map(value => ({...value,text:'$2.14'}));
@@ -355,14 +376,17 @@ test('the seated light holds its apparent height and footing and its lantern and
   }
 });
 
-test('Midnight keeps its place on the raised dial without covering the lantern or a full glass',t=>{
+for(const minutes of starts){
+test('Midnight keeps its place on the raised dial without covering the lantern or a full glass at minute '+minutes,t=>{
   const chart=exhibit('heat');
+  chart.items=clockHours(chart.items,minutes);
   for(const item of chart.items) item.value=chart.max;
   const {scene,frame,display,stage}=foldedWorld(t,chart);
   const field=scene.getObjectByName('Day clock');
   const lamp=scene.getObjectByName('Fresnel beam');
   let label;
-  scene.traverse(n=>{if(n.userData.text==='12 AM') label=n;});
+  const midnight=minutes.map(m=>m?'12:'+m+' AM':'12 AM').join('\n');
+  scene.traverse(n=>{if(n.userData.text===midnight) label=n;});
   assert.ok(label);
   const m=new THREE.Matrix4();
   const p=new THREE.Vector3();
@@ -391,6 +415,7 @@ test('Midnight keeps its place on the raised dial without covering the lantern o
     }
   }
 });
+}
 
 test('Offshore hulls and wakes share world routes and clock while the light and sea keep the same waterline', t => {
   const {rig,root,light} = scene(t,'dial');

@@ -303,3 +303,164 @@ fn a_selected_provider_gap_is_a_partial_zero_in_the_trend_and_daily_bars_when_an
         assert_eq!(view["daily"]["bars"][1]["gap"], false);
     }
 }
+
+fn logged(now: &str, from: &str, hours: &[&str]) -> Value {
+    let rows: Vec<Value> = hours
+        .iter()
+        .map(|hour| {
+            json!({"provider":"claude", "hour":hour, "inputTokens":10, "outputTokens":4,
+                "cacheCreationTokens":0, "cacheReadTokens":0, "estimatedCostUsd":1.0, "fallbackCostUsd":0.0})
+        })
+        .collect();
+    let mut model = rows[0].clone();
+    model["model"] = json!("test");
+    json!({
+        "range":{"from":from, "preset":"24h"},
+        "activity": {"totals":rows[0], "byHour":rows, "models":[model],
+            "status":"ok", "fetchedAt":now,
+            "history":{"computers":[{"host":"test", "oldestAt":from, "gaps":[]}]}
+        }
+    })
+}
+
+fn around(now: &str, before: i64, change: &str, after: i64) -> Zone {
+    let now = instant(now);
+    Zone::proven(
+        now - 400 * D,
+        now + 100 * D,
+        &[[now - 400 * D, before], [instant(change), after]],
+    )
+    .expect("fixture zone")
+}
+
+fn hours_around(payload: &Value, range: &str, now: &str, zone: &Zone) -> (Value, Value) {
+    let page = PageState {
+        range: range.into(),
+        ..Default::default()
+    };
+    let empty = HashSet::new();
+    let (view, frame, _) = views_at(
+        payload,
+        &page,
+        &empty,
+        &empty,
+        instant(now),
+        "Fixture",
+        zone,
+    );
+    (view, frame)
+}
+
+#[test]
+fn an_hour_across_a_forward_clock_change_names_its_real_local_end() {
+    let now = "2026-10-04T00:00:00Z";
+    let zone = around(now, 570, "2026-10-03T16:30:00Z", 630);
+    let payload = logged(now, "2026-10-03T00:00:00Z", &["2026-10-03T16:00:00Z"]);
+    let (view, frame) = hours_around(&payload, "24h", now, &zone);
+    let jump = cell(&frame, 6, 1);
+    assert_eq!(
+        jump["label"],
+        "Sun 1:30 AM to 3:30 AM (clocks went forward 1 hour)"
+    );
+    assert_eq!(jump["spans"], json!([[90, 210]]));
+    assert_eq!(jump["value"], 1.0);
+    assert!(
+        tip(&view, 6, 1).starts_with("Sun 1:30 AM to 3:30 AM (clocks went forward 1 hour) · $1.00")
+    );
+    let after = cell(&frame, 6, 3);
+    assert_eq!(after["label"], "Sun 3:30 AM to 4:30 AM");
+    assert_eq!(after["spans"], json!([[210, 270]]));
+    assert_eq!(cell(&frame, 6, 0)["spans"], json!([[30, 90]]));
+    assert_eq!(view["heat"]["hours"][0], "12:30 AM");
+
+    let zone = around(now, 630, "2026-10-03T15:30:00Z", 660);
+    let payload = logged(now, "2026-10-03T00:00:00Z", &["2026-10-03T15:00:00Z"]);
+    let (_, frame) = hours_around(&payload, "24h", now, &zone);
+    let half = cell(&frame, 6, 1);
+    assert_eq!(
+        half["label"],
+        "Sun 1:30 AM to 3 AM (clocks went forward 30 minutes)"
+    );
+    assert_eq!(half["spans"], json!([[90, 180]]));
+}
+
+#[test]
+fn an_hour_across_a_backward_clock_change_says_the_clock_repeated() {
+    let now = "2026-04-05T00:00:00Z";
+    let zone = around(now, 630, "2026-04-04T16:30:00Z", 570);
+    let payload = logged(
+        now,
+        "2026-04-04T00:00:00Z",
+        &[
+            "2026-04-04T15:00:00Z",
+            "2026-04-04T16:00:00Z",
+            "2026-04-04T17:00:00Z",
+        ],
+    );
+    let (view, frame) = hours_around(&payload, "24h", now, &zone);
+    let repeated = cell(&frame, 6, 2);
+    assert_eq!(
+        repeated["label"],
+        "Sun 2:30 AM to 2:30 AM (clocks went back 1 hour) and 2:30 AM to 3:30 AM"
+    );
+    assert_eq!(repeated["spans"], json!([[150, 150], [150, 210]]));
+    assert_eq!(repeated["value"], 2.0);
+    assert!(tip(&view, 6, 2).contains(" · 2 hours in range"));
+    assert_eq!(cell(&frame, 6, 1)["label"], "Sun 1:30 AM to 2:30 AM");
+    assert_eq!(cell(&frame, 6, 1)["spans"], json!([[90, 150]]));
+}
+
+#[test]
+fn mixed_sundays_keep_the_same_start_with_each_real_end() {
+    let now = "2026-10-05T00:00:00Z";
+    let zone = around(now, 570, "2026-10-03T16:30:00Z", 630);
+    let mut payload = logged(
+        now,
+        "2026-09-05T00:00:00Z",
+        &["2026-09-26T16:00:00Z", "2026-10-03T16:00:00Z"],
+    );
+    payload["range"]["preset"] = json!("30d");
+    let (view, frame) = hours_around(&payload, "30d", now, &zone);
+    let mixed = cell(&frame, 6, 1);
+    assert_eq!(
+        mixed["label"],
+        "Sun 1:30 AM to 2:30 AM and 1:30 AM to 3:30 AM (clocks went forward 1 hour)"
+    );
+    assert_eq!(mixed["spans"], json!([[90, 150], [90, 210]]));
+    assert_eq!(mixed["value"], 2.0);
+    assert!(tip(&view, 6, 1).contains(" · 5 hours in range"));
+    assert_eq!(cell(&frame, 5, 1)["spans"], json!([[90, 150]]));
+    assert!(word(&view["heat"]["sub"]).contains(" per hour starting at :30, local time · "));
+}
+
+#[test]
+fn whole_hour_zones_change_clocks_on_the_hour_and_keep_whole_hours() {
+    let now = "2026-03-09T00:00:00Z";
+    let zone = around(now, -300, "2026-03-08T07:00:00Z", -240);
+    let payload = logged(now, "2026-03-08T00:00:00Z", &["2026-03-08T06:00:00Z"]);
+    let (view, frame) = hours_around(&payload, "24h", now, &zone);
+    let before = cell(&frame, 6, 1);
+    assert_eq!(before["label"], "Sun 1 AM");
+    assert!(before.get("spans").is_none());
+    assert_eq!(before["value"], 1.0);
+    assert!(
+        items(&frame, "heat")
+            .iter()
+            .all(|i| i.get("spans").is_none())
+    );
+    assert!(word(&view["heat"]["sub"]).contains(" per hour, local time · "));
+
+    let now = "2026-11-02T00:00:00Z";
+    let zone = around(now, -240, "2026-11-01T06:00:00Z", -300);
+    let payload = logged(
+        now,
+        "2026-11-01T00:00:00Z",
+        &["2026-11-01T05:00:00Z", "2026-11-01T06:00:00Z"],
+    );
+    let (view, frame) = hours_around(&payload, "24h", now, &zone);
+    let twice = cell(&frame, 6, 1);
+    assert_eq!(twice["label"], "Sun 1 AM");
+    assert!(twice.get("spans").is_none());
+    assert_eq!(twice["value"], 2.0);
+    assert!(tip(&view, 6, 1).contains(" · 2 hours in range"));
+}

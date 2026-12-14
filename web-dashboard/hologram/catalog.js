@@ -286,10 +286,15 @@ function record(value, allowed) {
 const word = value => typeof value === 'string' && value.length <= 256 && value.trim().length > 0;
 const time = value => Number.isSafeInteger(value) && Math.abs(value) <= 8640000000000000;
 const index = (value, size) => Number.isInteger(value) && value >= 0 && value < size;
-const validSpans = (spans, hour) => Array.isArray(spans) && spans.length > 0 && spans.length <= 60
-  && spans.every((span, i) => Array.isArray(span) && span.length === 2 && Number.isInteger(span[0])
-    && span[0] >= hour * 60 && span[0] < hour * 60 + 60 && span[1] === span[0] + 60
-    && (i === 0 || span[0] > spans[i - 1][0]));
+const maxClockShift = 180;
+export const clockShift = span => span[1] - span[0] - 60;
+export const hourSpan = (span, hour) => Array.isArray(span) && span.length === 2
+  && Number.isInteger(span[0]) && Number.isInteger(span[1]) && Number.isInteger(hour)
+  && span[0] >= hour * 60 && span[0] < hour * 60 + 60
+  && clockShift(span) % 15 === 0 && Math.abs(clockShift(span)) <= maxClockShift;
+const validSpans = (spans, hour) => Array.isArray(spans) && spans.length > 0 && spans.length <= 120
+  && spans.every((span, i) => hourSpan(span, hour)
+    && (i === 0 || span[0] > spans[i - 1][0] || (span[0] === spans[i - 1][0] && span[1] > spans[i - 1][1])));
 
 function named(value, ids) {
   if (typeof value.id !== 'string' || !/^[a-z0-9-]{1,96}$/.test(value.id) || ids.has(value.id)

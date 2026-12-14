@@ -20,8 +20,8 @@ function subtitles(kit,mode) {
   const center=new THREE.Vector3(0,mode==='dial'?11.5:13,0);
   const up=new THREE.Vector3(0,1,0);
   const viewUp=new THREE.Vector3();
-  function text(word,w,h,x,y,z) {
-    const mesh=kit.label(word,w,h,{color:'#f5fdff',background:mode==='dial'?'rgba(5,17,26,.7)':undefined,weight:710,size:.84,shadow:true,readout:true});
+  function text(word,w,h,x,y,z,rows=1) {
+    const mesh=kit.label(word,w,rows>1?h*1.6:h,{color:'#f5fdff',background:mode==='dial'?'rgba(5,17,26,.7)':undefined,weight:710,size:.84,shadow:true,readout:true,fit:true});
     mesh.userData.light=true;
     mesh.raycast=()=>{};
     mesh.position.set(x,y,z);
@@ -42,7 +42,9 @@ function subtitles(kit,mode) {
       [x+(i===0?1.44:0),.91,mode==='day'?20.4:23.82];
     const height=dial ? [2.42,1.79,1.22,1.79][i] : 1.98;
     const aspect=dial ? [2.52,2.4,3.51,2.4][i] : 3.51;
-    text(word,height*aspect,height,...anchor);
+    const lines=word.split('\n');
+    const width=dial ? aspect : Math.max(aspect,...lines.map(line=>line.length*.48));
+    text(word,height*width,height,...anchor,lines.length);
   }
   kit.prepareView(eye=>{
     viewUp.setFromMatrixColumn(orientation.lookAt(eye,center,up),1);
