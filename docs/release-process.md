@@ -46,7 +46,36 @@ are retired.
 
 [Push CI](../.github/workflows/push-ci.yml) validates current product source and
 pinned Leptos inputs on every push to `main`, on trusted pull requests and on
-demand through `workflow_dispatch` for any branch. Trusted-PR checks and read-only token restrictions remain;
+demand through `workflow_dispatch` for any branch. To check a branch before
+landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/ci-request.yml)
+runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
+with the workflow token, so the pre-land checks are triggered by the bot rather
+than by a personal token. The request job needs Actions write access to dispatch
+those two workflows. GitHub never counts a check from a `workflow_dispatch` run
+toward required checks
+([troubleshooting required status checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)),
+so each dispatched gate posts a commit status on the commit it checked:
+`Land gate: Push CI` from the last step of the CI Gate job, which runs no
+repository code, and `Land gate: docs parity` from a separate publisher job that
+runs only after the docs parity job succeeds and never checks out or runs the
+candidate. Only those two jobs may write commit statuses, and only on
+`workflow_dispatch`; every other job, including the docs parity job that builds
+the candidate, keeps read-only access. Main requires both statuses, set by the GitHub Actions app, on the exact
+commit being landed; a status posted with a personal token does not count. The
+lander requires both dispatched runs (Push CI and docs parity, event
+`workflow_dispatch`) to succeed on that exact SHA, matched by workflow, event and
+head SHA, never by branch or by the request run's success, and both statuses to be
+`success` on that SHA, and then fast-forwards main to exactly that commit. If the candidate changes, check the new head the same
+way. For an unchanged SHA, re-check by pushing it to a fresh `ci/<name>` ref; a
+same-ref push of the same SHA is a no-op and starts no new runs. Use at most 2
+fresh `ci/` refs per SHA; after that the lander mails tools-lead and stops. If
+either dispatched run is missing on the land SHA 10 minutes after the push, push
+the same SHA to a fresh `ci/<name>` ref (within that bound). A `ci/` branch must
+never back an open PR, because a PR sync starts runs under the pushing account.
+A re-check is never `gh run rerun`, because a rerun makes the person rerunning the
+triggering actor. Keep the ref until both dispatched runs finish, and delete a
+`ci/` branch only after both runs finish.
+Trusted-PR checks and read-only token restrictions remain;
 build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
 `windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
 no workflow needs a self-hosted machine.

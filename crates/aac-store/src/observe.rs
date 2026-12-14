@@ -113,7 +113,7 @@ fn opt_number(value: Option<f64>) -> Value {
 pub fn analytics_window(value: &Value) -> Option<Map<String, Value>> {
     let window = object(value)?;
     let key = text(window.get("key"), 64)?;
-    if key == "api_credits" {
+    if key == crate::usage::API_CREDITS_KEY {
         return None;
     }
     let label = text(window.get("label"), 80)?;

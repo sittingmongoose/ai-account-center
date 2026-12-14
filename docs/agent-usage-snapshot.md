@@ -96,5 +96,8 @@ every agent rules file on that computer: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS
 `~/.omp/agent/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.zcode/AGENTS.md`,
 `~/.claude-t3/CLAUDE.md` and the T3 account files that exist (`~/.claude-t3/*/CLAUDE.md`,
 `~/.codex-t3/AGENTS.override.md`, `~/.codex-t3/*/AGENTS.override.md`). It rewrites the block in
-place, so hard-linked files stay linked. Cursor keeps user rules in its settings:
+place, so hard-linked files stay linked. Files containing an agent core (`<!-- agent-core:`)
+report `managed` and are left alone; a link to another target in the same run reports `linked`
+and is not written through; any other linked path or extra hard link is refused with an error
+naming the path. Cursor keeps user rules in its settings:
 `aac-usage rules` prints the block to paste there.

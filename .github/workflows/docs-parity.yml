@@ -51,7 +51,7 @@ concurrency:
 
 jobs:
   docs-parity:
-    name: Assert documentation parity and freshness
+    name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'Assert documentation parity and freshness (untrusted fork, not run)' || 'Assert documentation parity and freshness' }}
     if: >-
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
       || github.event_name != 'pull_request'
@@ -73,3 +73,22 @@ jobs:
 
       - name: Validate documentation pointers and relative links
         run: cargo run --locked -p aac-xtask -- check docs
+
+  docs-parity-land-gate:
+    name: Record the docs parity land gate
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: [docs-parity]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Record the land gate on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA"
+          -f state=success
+          -f context="Land gate: docs parity"
+          -f description="Documentation parity and freshness passed on this commit"
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

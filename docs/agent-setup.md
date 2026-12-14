@@ -66,7 +66,7 @@ python3 /path/to/shared/aac-usage/aac-usage install-rules   # on each computer t
 ```
 
 `install-rules` adds a short managed block to each agent's global instructions, so every agent knows to check quota
-before long or parallel runs. Re-running is safe.
+before long or parallel runs. Re-running is safe. A file an agent core manages is left as it is.
 
 ## 6. T3 Code usage hub (you, then the person pastes one key)
 

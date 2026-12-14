@@ -634,18 +634,22 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
     let (collected_since, history) = match history_mode {
         HistoryMode::Typed => {
             let rows = store.history_typed(history_query)?;
-            let since = match rows.first() {
-                Some(row) => json!(row.sampled_at),
-                None => json!(iso(now)?),
-            };
+            let since = rows
+                .iter()
+                .find(|row| !row.windows.is_empty())
+                .map_or(Value::Null, |row| json!(row.sampled_at));
             (since, History::Typed(rows))
         }
         HistoryMode::Json => {
             let value = store.history_records(history_query)?;
-            let since = match arr(&value)?.first().and_then(|r| r.get("sampledAt")) {
-                Some(value @ Value::String(_)) => value.clone(),
-                _ => json!(iso(now)?),
-            };
+            let since = arr(&value)?
+                .iter()
+                .find(|row| {
+                    row["windows"]
+                        .as_array()
+                        .is_some_and(|windows| !windows.is_empty())
+                })
+                .map_or(Value::Null, |row| row["sampledAt"].clone());
             (since, History::Json(value))
         }
     };

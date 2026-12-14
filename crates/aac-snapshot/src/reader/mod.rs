@@ -1,6 +1,7 @@
 //! Offline snapshot reader. No provider or dashboard requests are made here.
 mod render;
-mod rules;
+/// Agent rules block installation.
+pub mod rules;
 use crate::js;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -219,7 +220,8 @@ pub fn run(o: &Options, now: i64) -> Result<String, String> {
             let series = rows(&v, "series")
                 .iter()
                 .filter(|r| {
-                    matches(r, o, "accountId")
+                    r["window"] != aac_store::usage::API_CREDITS_KEY
+                        && matches(r, o, "accountId")
                         && o.window
                             .as_ref()
                             .is_none_or(|w| s(r, "window").to_lowercase().contains(w))

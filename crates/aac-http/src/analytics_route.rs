@@ -150,6 +150,9 @@ fn dashboard_entries(dashboard: &Value) -> Result<Map<String, Value>, Decline> {
             if key == "windows" {
                 let mut lists = Vec::with_capacity(windows.len());
                 for window in windows {
+                    if window["key"] == aac_store::usage::API_CREDITS_KEY {
+                        continue;
+                    }
                     let window = window.as_object().ok_or(Decline::Shape)?;
                     lists.push(Value::Array(
                         window

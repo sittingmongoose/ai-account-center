@@ -8,6 +8,12 @@
 use crate::home::{AmountView, MeterView, js_number, nullable};
 use serde::{Deserialize, Serialize};
 
+/// The exact window key reserved for the Details-only API balance.
+pub const API_CREDITS_KEY: &str = "api_credits";
+
+/// The display label carried by legacy agenda rows that predate window keys.
+pub const API_CREDITS_LABEL: &str = "API credits";
+
 /// One label/value line (`{label, value, mono}`), the shape the page's fact tables draw.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

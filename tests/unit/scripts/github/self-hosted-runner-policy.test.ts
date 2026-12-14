@@ -29,10 +29,26 @@ function jobBlocks(workflow: string) {
   );
 }
 
-type Job = { 'timeout-minutes'?: number; steps?: { uses?: string; with?: Record<string, unknown> }[] };
+type Job = {
+  'timeout-minutes'?: number;
+  if?: string;
+  steps?: { uses?: string; with?: Record<string, unknown> }[];
+};
+
+type ParsedWorkflow = {
+  jobs: Record<string, Job>;
+  on?: Record<string, unknown>;
+};
 
 function parsedWorkflow(file: string) {
-  return Bun.YAML.parse(readWorkflow(file)) as { jobs: Record<string, Job> };
+  const parsed = Bun.YAML.parse(readWorkflow(file)) as ParsedWorkflow;
+  const triggers = (parsed.on ??
+    (parsed as unknown as Record<string, unknown>)['true']) as Record<string, unknown> | undefined;
+  return { ...parsed, on: triggers ?? {} };
+}
+
+function triggerEvents(parsed: ParsedWorkflow): string[] {
+  return Object.keys(parsed.on ?? {});
 }
 
 function actionFiles() {
@@ -102,22 +118,29 @@ describe('workflow execution safety', () => {
       'contains(fromJSON(\'["COLLABORATOR","MEMBER","OWNER"]\'), github.event.pull_request.author_association)';
 
     for (const file of activeWorkflowFiles()) {
+      const parsed = parsedWorkflow(file);
       const workflow = withoutComments(readWorkflow(file));
-      const triggers = workflow.split('\njobs:\n')[0];
-      if (/^ {2}pull_request_target:/m.test(triggers)) {
+      const events = triggerEvents(parsed);
+      expect(
+        events.includes('pull_request_target'),
+        `${file} must be inspected by parsed triggers`
+      ).toBe(events.includes('pull_request_target'));
+      if (events.includes('pull_request_target')) {
         expect(workflow, `${file} must not check out source with pull_request_target`).not.toMatch(
           /^\s*uses: actions\/checkout@/m
         );
       }
-      if (!/^ {2}pull_request:/m.test(triggers) || forkSafeWorkflows.has(file)) continue;
+      if (!events.includes('pull_request') || forkSafeWorkflows.has(file)) continue;
 
-      for (const { name, source } of jobBlocks(workflow)) {
-        if (!/^\s*uses: actions\/checkout@/m.test(source)) {
-          continue;
-        }
-        const jobSettings = source.split('\n    steps:')[0];
-        expect(jobSettings, `${file}:${name} must gate checkout at the job level`).toContain(
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        const checksOut = (job.steps ?? []).some((candidate) => candidate.uses?.startsWith('actions/checkout@'));
+        if (!checksOut) continue;
+        const condition = String(job.if ?? '');
+        expect(condition, `${file}:${name} must gate checkout in its parsed if field`).toContain(
           trustedAuthorGate
+        );
+        expect(condition, `${file}:${name} must still run on non-PR events`).toContain(
+          "github.event_name != 'pull_request'"
         );
       }
     }

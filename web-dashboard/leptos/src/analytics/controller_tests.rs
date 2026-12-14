@@ -320,6 +320,75 @@ fn seeded() -> (Rc<World>, Analytics) {
 }
 
 #[test]
+fn api_credits_are_removed_before_the_first_offline_draw_of_a_legacy_view() {
+    let (w, c) = make();
+    let mut old = answer("7d", T0, &["fixture"]);
+    old["view"]["agenda"] = json!({"empty":false,"a":[
+        {"kind":"day","i":0,"day":"Today"},
+        {"kind":"line","i":1,"provider":"claude","who":"Fixture","what":"API credits expires","now":[{"text":"$42.00"}]}],
+        "b":[{"kind":"day","i":2,"day":"Tomorrow"},
+        {"kind":"line","i":3,"provider":"claude","who":"Fixture","what":"Balance expires","now":[{"text":"$9.00"}]},
+        {"kind":"line","i":4,"provider":"claude","who":"Fixture","what":"Credits expires","now":[{"text":"3 credits"}]}]});
+    let saved = json!({"v":2,"platform":"mac","views":{"7d":old},"dashboard":{"schemaVersion":1,"accounts":[
+        {"id":"fixture","provider":"claude","label":"Fixture","windows":[
+            {"key":"api_credits","kind":"balance","label":"API credits","unit":"USD","remaining":42},
+            {"key":"balance","kind":"balance","label":"Balance","unit":"USD","remaining":9},
+            {"key":"credits","kind":"balance","label":"Credits","unit":"credits","remaining":3}
+        ]}]}}).to_string();
+    w.storage
+        .borrow_mut()
+        .insert(ANALYTICS_SAVED_KEY.into(), saved.clone());
+    assert!(c.restore());
+    let state = c.0.st.borrow();
+    let windows = state.dashboard.as_ref().expect("saved dashboard")["accounts"][0]["windows"]
+        .as_array()
+        .expect("balances");
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0]["key"], "balance");
+    assert_eq!(windows[1]["key"], "credits");
+    drop(state);
+    c.render("static");
+    let first = w.last("analytics").expect("offline view");
+    assert_eq!(first["usage"], old["view"]["usage"]);
+    assert_eq!(first["rows"], old["view"]["rows"]);
+    let agenda = &first["agenda"];
+    let rows = agenda["a"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(agenda["b"].as_array().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["day"], "Tomorrow");
+    assert_eq!(rows[1]["what"], "Balance expires");
+    assert_eq!(rows[2]["what"], "Credits expires");
+    assert_eq!(rows[2]["i"], 2);
+    assert_eq!(agenda["empty"], false);
+    assert_eq!(w.load_kept(), saved);
+}
+
+#[test]
+fn api_credits_restore_handles_a_missing_dashboard_and_preserves_unrelated_expiries() {
+    let (w, c) = make();
+    let mut old = answer("7d", T0, &["fixture"]);
+    old["view"]["agenda"] = json!({"empty":false,"a":[
+        {"kind":"day","i":0,"day":"Today"},
+        {"kind":"line","i":1,"what":"API credits expires","now":[{"text":"$42.00"}]},
+        {"kind":"line","i":2,"what":"API credits expires","window":"balance","now":[{"text":"$9.00"}]}],"b":[]});
+    let saved = json!({"v":2,"platform":"mac","views":{"7d":old}}).to_string();
+    w.storage
+        .borrow_mut()
+        .insert(ANALYTICS_SAVED_KEY.into(), saved);
+    assert!(c.restore());
+    c.render("static");
+    let first = w.last("analytics").expect("offline view");
+    let rows = first["agenda"]["a"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["window"], "balance");
+    assert_eq!(rows[1]["now"][0]["text"], "$9.00");
+}
+
+#[test]
 fn a_kept_answer_is_drawn_at_once_and_said_to_be_older() {
     let (w, c) = seeded();
     c.show();
@@ -1065,6 +1134,11 @@ fn restoring_optional_exhibits_never_decides_whether_the_page_can_load() {
         let (w, c) = make();
         let mut kept = answer("7d", T0, &["codex:a"]);
         kept["view"]["spatial"] = spatial.clone();
+        kept["view"]["agenda"] = json!({"empty":false, "a":[
+            {"kind":"day","i":0,"day":"Today"},
+            {"kind":"line","i":1,"what":"API credits expires","now":[{"text":"$42.00"}]},
+            {"kind":"line","i":2,"what":"API credits expires","window":"balance","now":[{"text":"$9.00"}]}
+        ], "b":[]});
         w.storage.borrow_mut().insert(
             ANALYTICS_SAVED_KEY.into(),
             json!({"v": 2, "platform": "mac", "views": {"7d": kept}}).to_string(),
@@ -1074,6 +1148,10 @@ fn restoring_optional_exhibits_never_decides_whether_the_page_can_load() {
         let view = &st.answer.as_ref().unwrap()["view"];
         assert_eq!(view["version"], 7);
         assert_eq!(view.get("spatial"), accepted.then_some(&spatial));
+        let rows = view["agenda"]["a"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["window"], "balance");
+        assert_eq!(rows[1]["i"], 1);
     }
 }
 
@@ -1082,7 +1160,9 @@ fn a_save_keeps_the_current_scene_when_trimming_the_older_one_is_enough() {
     for field in ["spatial", "ordinary"] {
         let (w, c) = make();
         let mut previous = answer("30d", T0, &["codex:a"]);
-        previous["view"][field] = json!({"exhibits": ["x".repeat(SAVED_MAX_CHARS)]});
+        previous["view"][field] = json!({
+            "version": 1, "snapshot": "a".repeat(64), "exhibits": ["x".repeat(SAVED_MAX_CHARS)]
+        });
         w.storage.borrow_mut().insert(
             ANALYTICS_SAVED_KEY.into(),
             json!({"v": 2, "platform": "mac", "views": {"30d": previous}}).to_string(),
@@ -1095,5 +1175,9 @@ fn a_save_keeps_the_current_scene_when_trimming_the_older_one_is_enough() {
         let record: Value = serde_json::from_str(&w.load_kept()).unwrap();
         assert_eq!(record["views"]["7d"]["view"]["spatial"], scene);
         assert_eq!(record["views"].get("30d").is_some(), field == "spatial");
+        if field == "spatial" {
+            assert!(record["views"]["30d"]["view"].get("spatial").is_none());
+            assert_eq!(record["views"]["30d"]["view"]["version"], 7);
+        }
     }
 }

@@ -561,6 +561,7 @@ fn account_series(
         );
         out_windows.push(out.into_value());
     }
+    selected.retain(|(_, windows)| !windows.is_empty());
     let first = selected.first().map(|(r, _)| r.sampled_at.clone());
     let last = selected.last().map(|(r, _)| r.sampled_at.clone());
     let mut out = account.value.clone();
@@ -737,6 +738,9 @@ pub(crate) fn compose_with_records(
 
     let mut latest: HashMap<String, (String, f64)> = HashMap::new();
     for record in record_list {
+        if record.windows.is_empty() {
+            continue;
+        }
         let Some(sampled) = parse_time(ctx, Some(&json!(record.sampled_at)))? else {
             continue;
         };
@@ -1308,6 +1312,7 @@ fn typed_account_series(
         );
         out_windows.push(out.into_value());
     }
+    selected.retain(|(_, windows)| !windows.is_empty());
     let first = selected.first().map(|(r, _)| r.sampled_at.clone());
     let last = selected.last().map(|(r, _)| r.sampled_at.clone());
     let mut out = account.value.clone();
@@ -1483,6 +1488,9 @@ pub(crate) fn compose_with_history(
 
     let mut latest: HashMap<String, (String, f64)> = HashMap::new();
     for record in &records {
+        if record.windows.is_empty() {
+            continue;
+        }
         #[allow(clippy::cast_precision_loss)]
         let sampled = record.sampled_at_ms as f64;
         if sampled < range.from || sampled > range.to {

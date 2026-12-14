@@ -1182,6 +1182,52 @@ mod tests {
     }
 
     #[test]
+    fn api_credits_are_filtered_before_the_hosted_record_digest_and_append() -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let dir = root.path().join("store");
+        let host = StoreHost::new(boot(dir.clone()));
+        host.open_at_boot();
+        let t = 1_790_000_000_000u64;
+        let mut args: Value = serde_json::from_str(&observation(t)).expect("mixed sample");
+        let sample = &mut args["observations"][0];
+        let credit = json!({"identity":"credit-id","key":"api_credits","label":"API credits","kind":"balance","remaining":42,"unit":"USD"});
+        sample["windows"]
+            .as_array_mut()
+            .expect("windows")
+            .push(credit.clone());
+        let call = |method: &str, body: &Value| -> Result<Value, String> {
+            serde_json::from_str(&host.call_blocking(method, &body.to_string())?)
+                .map_err(|e| e.to_string())
+        };
+        let mut only = args.clone();
+        only["observations"][0]["windows"] = json!([credit]);
+        assert_eq!(call("record", &only)?["skipped"], 1);
+        assert_eq!(call("record", &args)?["sampled"], 1);
+        args["observations"][0]["windows"][1]["remaining"] = json!(40);
+        assert_eq!(call("record", &args)?["skipped"], 1);
+        assert_eq!(call("counts", &json!({}))?["reading"], 1);
+        host.close_engine()?;
+        let (readings, _) = aac_store::log::Log::open(&dir.join("log/readings"), "readings", "r")
+            .expect("readings");
+        let mut windows = Vec::new();
+        readings
+            .read_after(None, |event| {
+                if event.event_type == "usage.sampled" {
+                    let payload = aac_store::msgpack::to_json(&event.payload);
+                    for row in payload["observations"].as_array().expect("observations") {
+                        for window in row["windows"].as_array().expect("windows") {
+                            windows.push(window["key"].clone());
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .expect("read events");
+        assert_eq!(windows, vec![json!("five_hour")]);
+        Ok(())
+    }
+
+    #[test]
     fn the_host_opens_once_and_answers_the_method_contract() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let dir = root.path().join("store");

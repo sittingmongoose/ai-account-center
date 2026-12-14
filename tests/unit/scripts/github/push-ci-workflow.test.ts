@@ -56,8 +56,11 @@ type Step = {
   env?: Record<string, string>;
 };
 type Job = {
+  name?: string;
   if?: string;
   needs?: string[];
+  permissions?: string | Record<string, string>;
+  'continue-on-error'?: boolean;
   'runs-on': string;
   'timeout-minutes'?: number;
   env?: Record<string, string>;
@@ -73,9 +76,18 @@ type Workflow = {
 type ExprContext = Record<string, string | boolean>;
 
 
-function truthy(value: string | boolean): boolean {
+function truthy(value: unknown): boolean {
   if (typeof value === 'boolean') return value;
-  return value.length > 0;
+  if (typeof value === 'string') return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return value !== null && value !== undefined;
+}
+
+function actionsEqual(left: unknown, right: unknown): boolean {
+  if (typeof left === 'string' && typeof right === 'string') {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+  return left === right;
 }
 
 function tokenizeExpr(expr: string): string[] {
@@ -93,7 +105,7 @@ function tokenizeExpr(expr: string): string[] {
       index += 2;
       continue;
     }
-    if (ch === '(' || ch === ')' || ch === '!') {
+    if (ch === '(' || ch === ')' || ch === '!' || ch === ',') {
       tokens.push(ch);
       index += 1;
       continue;
@@ -114,7 +126,7 @@ function tokenizeExpr(expr: string): string[] {
   return tokens;
 }
 
-function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
+function evalActionsExpr(expr: string, context: ExprContext): unknown {
   const tokens = tokenizeExpr(expr);
   let cursor = 0;
 
@@ -122,7 +134,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return tokens[cursor];
   }
 
-  function parseOr(): string | boolean {
+  function parseOr(): unknown {
     let left = parseAnd();
     while (peek() === '||') {
       cursor += 1;
@@ -132,7 +144,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return left;
   }
 
-  function parseAnd(): string | boolean {
+  function parseAnd(): unknown {
     let left = parseEquality();
     while (peek() === '&&') {
       cursor += 1;
@@ -142,17 +154,17 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return left;
   }
 
-  function parseEquality(): string | boolean {
+  function parseEquality(): unknown {
     let left = parseUnary();
     while (peek() === '==' || peek() === '!=') {
       const op = tokens[cursor++];
       const right = parseUnary();
-      left = op === '==' ? left === right : left !== right;
+      left = op === '==' ? actionsEqual(left, right) : !actionsEqual(left, right);
     }
     return left;
   }
 
-  function parseUnary(): string | boolean {
+  function parseUnary(): unknown {
     if (peek() === '!') {
       cursor += 1;
       return !truthy(parseUnary());
@@ -160,13 +172,39 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
     return parsePrimary();
   }
 
-  function parsePrimary(): string | boolean {
+  function parsePrimary(): unknown {
     const token = tokens[cursor++];
     if (!token) throw new Error(`Unexpected end of expression: ${expr}`);
     if (token === '(') {
       const inner = parseOr();
       if (tokens[cursor++] !== ')') throw new Error(`Missing closing parenthesis in: ${expr}`);
       return inner;
+    }
+    if (token === 'contains' || token === 'contains(' || token === 'fromJSON' || token === 'fromJSON(') {
+      if (peek() === '(') cursor += 1;
+      const args: unknown[] = [];
+      if (peek() !== ')') {
+        args.push(parseOr());
+        while (peek() === ',') {
+          cursor += 1;
+          args.push(parseOr());
+        }
+      }
+      if (tokens[cursor++] !== ')') throw new Error(`Missing closing parenthesis in: ${expr}`);
+      if (token.startsWith('fromJSON')) {
+        const raw = args[0];
+        if (typeof raw !== 'string') throw new Error(`fromJSON argument must be a string in expression: ${expr}`);
+        return JSON.parse(raw) as unknown;
+      }
+      const [haystack, needle] = args;
+      if (Array.isArray(haystack)) {
+        return haystack.some((entry) => actionsEqual(entry, needle));
+      }
+      if (typeof haystack === 'string') {
+        if (typeof needle !== 'string') throw new Error(`contains needle must be a string for a string haystack in expression: ${expr}`);
+        return haystack.toLowerCase().includes(needle.toLowerCase());
+      }
+      throw new Error(`contains requires an array or string haystack in expression: ${expr}`);
     }
     if (token.startsWith("'") && token.endsWith("'")) {
       return token.slice(1, -1);
@@ -186,7 +224,7 @@ function evalActionsExpr(expr: string, context: ExprContext): string | boolean {
   return value;
 }
 
-function evalActionsTemplate(template: string | boolean, context: ExprContext): string | boolean {
+function evalActionsTemplate(template: string | boolean, context: ExprContext): unknown {
   if (typeof template === 'boolean') return template;
   const full = /^\$\{\{([\s\S]+)\}\}$/.exec(template.trim());
   if (full && !template.slice(3, -2).includes('${{')) {
@@ -514,7 +552,15 @@ describe('push ci workflow policy', () => {
   test('runs on hosted runners, reads only, and publishes nothing', () => {
     expect(source).not.toContain('self-hosted');
     expect(workflow.permissions).toEqual({ contents: 'read' });
-    expect(source).not.toMatch(/^\s*[\w-]+:\s*write\s*$/m);
+    expect(
+      source
+        .split('\n')
+        .filter((line) => /^\s*[\w-]+:\s*write\s*$/.test(line))
+        .map((line) => line.trim())
+    ).toEqual(['statuses: write']);
+    for (const [name, job] of Object.entries(jobs)) {
+      expect(job.permissions, `${name} permissions`).toEqual(name === 'ci-gate' ? { statuses: 'write' } : undefined);
+    }
     expect(source).not.toMatch(
       /npm publish|semantic-release|gh release|docker\/build-push-action|action-gh-release/
     );
@@ -1111,5 +1157,812 @@ describe('push ci workflow coverage', () => {
     expect(windows['runs-on']).toBe('windows-latest');
     expect(commandsOf(windows)).toContain('cargo test --locked --lib -p aac-http');
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
+  });
+});
+
+describe('ci request workflow policy', () => {
+  const requestSource = fs.readFileSync(path.join(workflowDirectory, 'ci-request.yml'), 'utf8');
+  const requestWorkflow = Bun.YAML.parse(requestSource) as Workflow;
+  const requestJobs = Object.entries(requestWorkflow.jobs);
+  const pushDispatchCommand =
+    'gh workflow run push-ci.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"';
+  const docsDispatchCommand =
+    'gh workflow run docs-parity.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"';
+  const stubRefName = 'ci/example';
+  const stubRepository = 'sittingmongoose/ai-account-center';
+  const pushDispatchArgs = ['workflow', 'run', 'push-ci.yml', '--ref', stubRefName, '--repo', stubRepository];
+  const docsDispatchArgs = ['workflow', 'run', 'docs-parity.yml', '--ref', stubRefName, '--repo', stubRepository];
+
+  const ghCommandLinesOf = (run: string) =>
+    run
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => /(^|[\s;&|(!])gh(\s|$)/.test(line));
+
+  const withExtraHelpArgument = (run: string) =>
+    run.replace('--repo "$GITHUB_REPOSITORY"; then', '--repo "$GITHUB_REPOSITORY" --help; then');
+
+  const parsedWorkflows = (): [string, Workflow][] =>
+    fs
+      .readdirSync(workflowDirectory)
+      .filter((file) => /\.ya?ml$/.test(file))
+      .sort()
+      .map((file) => [
+        file,
+        Bun.YAML.parse(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')) as Workflow,
+      ]);
+
+  const continueOnErrorCarriers = (workflows: [string, Workflow][]) => {
+    const carriers: string[] = [];
+    for (const [file, parsed] of workflows) {
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        if ('continue-on-error' in job) carriers.push(`${file}:${name}`);
+        (job.steps ?? []).forEach((candidate, index) => {
+          if ('continue-on-error' in candidate) carriers.push(`${file}:${name}:steps[${index}]`);
+        });
+      }
+    }
+    return carriers;
+  };
+
+  type DispatchScenario = { name: string; pushCi: number[]; docs: number[] };
+  type DispatchRun = {
+    statuses: number[];
+    details: string[];
+    invocations: string[][];
+    summary: string[];
+    annotations: string[][];
+  };
+
+  const runDispatchSteps = async (
+    runs: [string, string],
+    scenario: DispatchScenario
+  ): Promise<DispatchRun> => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-ci-request-stub-'));
+    try {
+      const binDirectory = path.join(directory, 'bin');
+      fs.mkdirSync(binDirectory);
+      fs.writeFileSync(path.join(binDirectory, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const callLog = path.join(directory, 'calls.txt');
+      fs.writeFileSync(
+        path.join(binDirectory, 'gh'),
+        [
+          '#!/bin/sh',
+          `{ printf 'gh\\037'; for argument in "$@"; do printf '%s\\037' "$argument"; done; printf '\\n'; } >> ${JSON.stringify(callLog)}`,
+          'case "$3" in',
+          `  push-ci.yml) outcomes='${scenario.pushCi.join(' ')}' ;;`,
+          `  docs-parity.yml) outcomes='${scenario.docs.join(' ')}' ;;`,
+          '  *) echo "unexpected workflow: $*" >&2; exit 9 ;;',
+          'esac',
+          'count_file="$GH_STUB_DIR/$3.count"',
+          'count=0',
+          '[ -f "$count_file" ] && count=$(cat "$count_file")',
+          'count=$((count + 1))',
+          'printf %s "$count" > "$count_file"',
+          'rest=$outcomes',
+          'i=1',
+          'while [ "$i" -lt "$count" ]; do',
+          '  rest=${rest#* }',
+          '  i=$((i + 1))',
+          'done',
+          'code=${rest%% *}',
+          '[ -n "$code" ] || code=0',
+          'exit "$code"',
+          '',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+
+      const summaryPath = path.join(directory, 'summary.md');
+      const env = {
+        PATH: `${binDirectory}:${process.env.PATH ?? ''}`,
+        GH_TOKEN: 'test-token',
+        GITHUB_REF_NAME: stubRefName,
+        GITHUB_REPOSITORY: stubRepository,
+        GITHUB_STEP_SUMMARY: summaryPath,
+        GH_STUB_DIR: directory,
+      };
+      const statuses: number[] = [];
+      const details: string[] = [];
+      const annotations: string[][] = [];
+      for (const [index, run] of runs.entries()) {
+        const result = await runChecked('bash', ['-c', run], {
+          cwd: directory,
+          env,
+          allowFailure: true,
+          timeoutMs: 20_000,
+          label: `ci-request stub ${scenario.name} dispatch ${index + 1}`,
+        });
+        statuses.push(result.status);
+        details.push(result.detail);
+        annotations.push(result.stdout.split('\n').filter((line) => line.startsWith('::')));
+      }
+      const invocations = fs.existsSync(callLog)
+        ? fs
+            .readFileSync(callLog, 'utf8')
+            .split('\n')
+            .filter((line) => line.length > 0)
+            .map((line) => line.split('\x1f').slice(1, -1))
+        : [];
+      const summary = fs.existsSync(summaryPath)
+        ? fs.readFileSync(summaryPath, 'utf8').split('\n').filter((line) => line.length > 0)
+        : [];
+      return { statuses, details, invocations, summary, annotations };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  test('dispatches exactly the Push CI and docs parity workflows on the pushed ref', () => {
+    expect(Object.keys(requestWorkflow.on).sort()).toEqual(['push']);
+    expect(requestWorkflow.on.push).toEqual({ branches: ['ci/**'] });
+    expect(requestWorkflow.permissions).toEqual({ actions: 'write', contents: 'read' });
+    expect(requestWorkflow.concurrency).toBeDefined();
+    expect(String(requestWorkflow.concurrency!.group)).toContain('github.ref');
+
+    expect(requestJobs).toHaveLength(1);
+    expect(requestJobs[0][1]['timeout-minutes']).toBe(5);
+    expect(requestJobs[0][1]['runs-on']).toMatch(/^(ubuntu|windows)-latest$/);
+    expect(
+      requestJobs[0][1].steps.some((candidate) => candidate.uses?.startsWith('actions/checkout@'))
+    ).toBe(false);
+
+    const runs = requestJobs[0][1].steps.map((candidate) => candidate.run ?? '');
+    expect(runs).toHaveLength(2);
+    expect(ghCommandLinesOf(runs[0])).toEqual([`if ${pushDispatchCommand}; then`]);
+    expect(ghCommandLinesOf(runs[1])).toEqual([`if ${docsDispatchCommand}; then`]);
+    expect(runs.flatMap((run) => run.match(/gh workflow run \S+/g) ?? [])).toEqual([
+      'gh workflow run push-ci.yml',
+      'gh workflow run docs-parity.yml',
+    ]);
+    for (const dispatchStep of requestJobs[0][1].steps) {
+      expect(dispatchStep.env?.GH_TOKEN).toBe('${{ github.token }}');
+    }
+    expect(requestSource).not.toContain('secrets.');
+  });
+
+  test('an extra argument on either dispatch fails the command check and the recorded invocations', async () => {
+    const runs = requestJobs[0][1].steps.map((candidate) => candidate.run ?? '') as [string, string];
+    const intended = [`if ${pushDispatchCommand}; then`, `if ${docsDispatchCommand}; then`];
+    const intendedArgs = [pushDispatchArgs, docsDispatchArgs];
+    for (const index of [0, 1]) {
+      const mutated = withExtraHelpArgument(runs[index]);
+      expect(mutated).not.toBe(runs[index]);
+      expect(ghCommandLinesOf(mutated)).not.toEqual([intended[index]]);
+      const mutatedRuns: [string, string] = index === 0 ? [mutated, runs[1]] : [runs[0], mutated];
+      const recorded = await runDispatchSteps(mutatedRuns, {
+        name: `extra argument on dispatch ${index + 1}`,
+        pushCi: [0],
+        docs: [0],
+      });
+      const expectedMutated = intendedArgs.map((args, position) =>
+        position === index ? [...args, '--help'] : args
+      );
+      expect(recorded.invocations).toEqual(expectedMutated);
+      expect(recorded.invocations).not.toEqual(intendedArgs);
+    }
+  });
+
+  test('a failed dispatch cannot fail the personal request run, and the second dispatch still runs', () => {
+    const job = requestJobs[0][1] as Job & { permissions?: unknown };
+    expect(job['continue-on-error']).toBe(true);
+    expect(job.permissions).toBeUndefined();
+    expect(job.if).toBeUndefined();
+    const [first, second] = job.steps;
+    expect(first.if).toBeUndefined();
+    expect(second.if).toBe('${{ !cancelled() }}');
+    for (const dispatchStep of job.steps) {
+      const run = dispatchStep.run ?? '';
+      expect(run).toContain('while [ "$attempt" -le 3 ]');
+      expect(run).toContain('sleep 5');
+      expect(run).toContain('sleep 15');
+      expect(run).toContain('$GITHUB_STEP_SUMMARY');
+      expect(run).toContain('::warning::');
+      expect(run).toContain('::notice::');
+      expect(run).not.toContain('sleep 45');
+    }
+    expect(requestWorkflow.concurrency!['cancel-in-progress']).toBe(false);
+  });
+
+  test('no other workflow job or step carries continue-on-error', () => {
+    const workflows = parsedWorkflows();
+    for (const [file, parsed] of workflows) {
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        expect(job['continue-on-error'], `${file}:${name} must be true only on the request job`).not.toBe(
+          false
+        );
+      }
+    }
+    expect(continueOnErrorCarriers(workflows)).toEqual(['ci-request.yml:request']);
+  });
+
+  test('a step-level continue-on-error is caught on the required checks and on the request job', () => {
+    const targets: [string, string, 'first' | 'last'][] = [
+      ['push-ci.yml', 'ci-gate', 'last'],
+      ['docs-parity.yml', 'docs-parity', 'last'],
+      ['docs-parity.yml', 'docs-parity-land-gate', 'last'],
+      ['ci-request.yml', 'request', 'first'],
+    ];
+    for (const [file, jobKey, which] of targets) {
+      const workflows = parsedWorkflows();
+      const job = workflows.find(([candidate]) => candidate === file)![1].jobs[jobKey];
+      expect(job, `${file}:${jobKey} must exist`).toBeDefined();
+      const index = which === 'first' ? 0 : job.steps.length - 1;
+      job.steps[index]['continue-on-error'] = true;
+      const added = `${file}:${jobKey}:steps[${index}]`;
+      expect(continueOnErrorCarriers(workflows)).toEqual(['ci-request.yml:request', added]);
+    }
+  });
+
+  test('the dispatch steps retry a stubbed gh failure and report every outcome in both channels', async () => {
+    const job = requestJobs[0][1];
+    const runs = job.steps.map((candidate) => candidate.run ?? '') as [string, string];
+    const repeat = (args: string[], times: number) => Array.from({ length: times }, () => args);
+    const scenarios: (DispatchScenario & { expectedSummary: string[]; expectedAnnotations: string[][] })[] = [
+      {
+        name: 'success',
+        pushCi: [0],
+        docs: [0],
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 succeeded',
+          'Push CI dispatch: dispatched',
+          'Docs parity dispatch: attempt 1 succeeded',
+          'Docs parity dispatch: dispatched',
+        ],
+        expectedAnnotations: [
+          ['::notice::Push CI dispatch succeeded on attempt 1'],
+          ['::notice::Docs parity dispatch succeeded on attempt 1'],
+        ],
+      },
+      {
+        name: 'first call fails then succeeds',
+        pushCi: [1, 0],
+        docs: [1, 0],
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 failed',
+          'Push CI dispatch: attempt 2 succeeded',
+          'Push CI dispatch: dispatched',
+          'Docs parity dispatch: attempt 1 failed',
+          'Docs parity dispatch: attempt 2 succeeded',
+          'Docs parity dispatch: dispatched',
+        ],
+        expectedAnnotations: [
+          ['::warning::Push CI dispatch attempt 1 failed', '::notice::Push CI dispatch succeeded on attempt 2'],
+          [
+            '::warning::Docs parity dispatch attempt 1 failed',
+            '::notice::Docs parity dispatch succeeded on attempt 2',
+          ],
+        ],
+      },
+      {
+        name: 'all attempts fail',
+        pushCi: [1, 1, 1],
+        docs: [1, 1, 1],
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 failed',
+          'Push CI dispatch: attempt 2 failed',
+          'Push CI dispatch: attempt 3 failed',
+          'Push CI dispatch: failed after 3 attempts',
+          'Docs parity dispatch: attempt 1 failed',
+          'Docs parity dispatch: attempt 2 failed',
+          'Docs parity dispatch: attempt 3 failed',
+          'Docs parity dispatch: failed after 3 attempts',
+        ],
+        expectedAnnotations: [
+          [
+            '::warning::Push CI dispatch attempt 1 failed',
+            '::warning::Push CI dispatch attempt 2 failed',
+            '::warning::Push CI dispatch attempt 3 failed',
+            '::warning::Push CI dispatch failed after 3 attempts',
+          ],
+          [
+            '::warning::Docs parity dispatch attempt 1 failed',
+            '::warning::Docs parity dispatch attempt 2 failed',
+            '::warning::Docs parity dispatch attempt 3 failed',
+            '::warning::Docs parity dispatch failed after 3 attempts',
+          ],
+        ],
+      },
+      {
+        name: 'push exhausts and docs recovers on the third attempt',
+        pushCi: [1, 1, 1],
+        docs: [1, 1, 0],
+        expectedSummary: [
+          'Push CI dispatch: attempt 1 failed',
+          'Push CI dispatch: attempt 2 failed',
+          'Push CI dispatch: attempt 3 failed',
+          'Push CI dispatch: failed after 3 attempts',
+          'Docs parity dispatch: attempt 1 failed',
+          'Docs parity dispatch: attempt 2 failed',
+          'Docs parity dispatch: attempt 3 succeeded',
+          'Docs parity dispatch: dispatched',
+        ],
+        expectedAnnotations: [
+          [
+            '::warning::Push CI dispatch attempt 1 failed',
+            '::warning::Push CI dispatch attempt 2 failed',
+            '::warning::Push CI dispatch attempt 3 failed',
+            '::warning::Push CI dispatch failed after 3 attempts',
+          ],
+          [
+            '::warning::Docs parity dispatch attempt 1 failed',
+            '::warning::Docs parity dispatch attempt 2 failed',
+            '::notice::Docs parity dispatch succeeded on attempt 3',
+          ],
+        ],
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const recorded = await runDispatchSteps(runs, scenario);
+      expect(recorded.statuses, `${scenario.name} step exits: ${recorded.details.join(' | ')}`).toEqual([0, 0]);
+      expect(recorded.invocations, `${scenario.name} gh invocations`).toEqual([
+        ...repeat(pushDispatchArgs, scenario.pushCi.length),
+        ...repeat(docsDispatchArgs, scenario.docs.length),
+      ]);
+      expect(recorded.summary, `${scenario.name} step summary`).toEqual(scenario.expectedSummary);
+      expect(recorded.annotations, `${scenario.name} annotations`).toEqual(scenario.expectedAnnotations);
+    }
+  });
+
+  test('both dispatched workflows keep manual dispatch', () => {
+    for (const file of ['push-ci.yml', 'docs-parity.yml']) {
+      const parsed = Bun.YAML.parse(
+        fs.readFileSync(path.join(workflowDirectory, file), 'utf8')
+      ) as Workflow;
+      expect(Object.keys(parsed.on), `${file} must keep workflow_dispatch`).toContain('workflow_dispatch');
+    }
+  });
+
+  test('the request job carries no extra permissions gate and the workflow never cancels', () => {
+    const job = requestJobs[0][1] as Job & { permissions?: unknown; 'continue-on-error'?: unknown };
+    expect(job.permissions).toBeUndefined();
+    expect(job.if).toBeUndefined();
+    expect(job['continue-on-error']).toBe(true);
+    expect(requestWorkflow.concurrency!['cancel-in-progress']).toBe(false);
+  });
+
+  test('the release process bounds re-pushes and mails the tools lead after two fresh refs', () => {
+    const releaseProcess = fs.readFileSync(path.join(repoRoot, 'docs/release-process.md'), 'utf8');
+    expect(releaseProcess).toContain('at most 2\nfresh `ci/` refs per SHA');
+    expect(releaseProcess).toContain('mails tools-lead');
+    expect(releaseProcess).toContain('10 minutes after the push');
+    expect(releaseProcess).toContain('same SHA to a fresh `ci/<name>` ref');
+  });
+});
+
+describe('required check names', () => {
+  const docsParitySource = fs.readFileSync(path.join(workflowDirectory, 'docs-parity.yml'), 'utf8');
+  const docsParityWorkflow = Bun.YAML.parse(docsParitySource) as Workflow;
+  const docsParityJob = docsParityWorkflow.jobs['docs-parity'];
+  const gateTrustedExpression = String(step('ci-gate', 'Verify every applicable job succeeded').env!.TRUSTED);
+  const trustedAssociations = ['COLLABORATOR', 'MEMBER', 'OWNER'];
+  const untrustedAssociations = [
+    'CONTRIBUTOR',
+    'FIRST_TIME_CONTRIBUTOR',
+    'FIRST_TIMER',
+    'NONE',
+    'MANNEQUIN',
+  ];
+  const eventCases: { eventName: string; authorAssociation: string }[] = [
+    { eventName: 'push', authorAssociation: '' },
+    { eventName: 'workflow_dispatch', authorAssociation: '' },
+    ...[...trustedAssociations, ...untrustedAssociations].map((authorAssociation) => ({
+      eventName: 'pull_request',
+      authorAssociation,
+    })),
+  ];
+
+  function trustedAssociationsOf(expression: string, label: string): string[] {
+    const match =
+      /contains\s*\(\s*fromJSON\s*\(\s*'([^']*)'\s*\)\s*,\s*github\.event\.pull_request\.author_association\s*\)/.exec(
+        expression
+      );
+    if (!match) throw new Error(`${label} carries no trusted author association list: ${expression}`);
+    const parsed = JSON.parse(match[1]) as unknown;
+    if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== 'string')) {
+      throw new Error(`${label} trusted author association list must be an array of strings: ${expression}`);
+    }
+    return [...(parsed as string[])].sort();
+  }
+
+  function evalCondition(
+    expression: string,
+    eventName: string,
+    authorAssociation: string
+  ): boolean {
+    const context = nameContext(eventName, authorAssociation);
+    const trimmed = expression.trim();
+    return trimmed.startsWith('${{')
+      ? truthy(evalActionsTemplate(trimmed, context))
+      : truthy(evalActionsExpr(trimmed, context));
+  }
+
+  function nameContext(eventName: string, authorAssociation: string): ExprContext {
+    return {
+      'github.event_name': eventName,
+      'github.event.pull_request.author_association': authorAssociation,
+    };
+  }
+
+  function jobName(job: Job, eventName: string, authorAssociation: string): string {
+    expect(job.name, 'job must carry an expression name').toBeDefined();
+    return String(evalActionsTemplate(job.name as string, nameContext(eventName, authorAssociation)));
+  }
+
+  test('the gate job is named exactly CI Gate in every trusted case', () => {
+    for (const [eventName, author] of [
+      ['push', ''],
+      ['workflow_dispatch', ''],
+      ['pull_request', 'OWNER'],
+      ['pull_request', 'MEMBER'],
+      ['pull_request', 'COLLABORATOR'],
+    ] as [string, string][]) {
+      expect(jobName(jobs['ci-gate'], eventName, author), `${eventName}/${author}`).toBe('CI Gate');
+    }
+  });
+
+  test('an untrusted fork pull request never produces the CI Gate check name', () => {
+    expect(jobName(jobs['ci-gate'], 'pull_request', 'NONE')).toBe('CI Gate (untrusted fork, not run)');
+    expect(jobName(jobs['ci-gate'], 'pull_request', 'CONTRIBUTOR')).toBe('CI Gate (untrusted fork, not run)');
+  });
+
+  test('the docs parity job is named exactly Assert documentation parity and freshness in every trusted case', () => {
+    for (const [eventName, author] of [
+      ['push', ''],
+      ['workflow_dispatch', ''],
+      ['pull_request', 'OWNER'],
+      ['pull_request', 'MEMBER'],
+      ['pull_request', 'COLLABORATOR'],
+    ] as [string, string][]) {
+      expect(
+        jobName(docsParityJob, eventName, author),
+        `${eventName}/${author}`
+      ).toBe('Assert documentation parity and freshness');
+    }
+  });
+
+  test('an untrusted fork pull request never produces the docs parity check name', () => {
+    expect(jobName(docsParityJob, 'pull_request', 'NONE')).toBe(
+      'Assert documentation parity and freshness (untrusted fork, not run)'
+    );
+  });
+
+  test('the docs parity job condition stays true on manual dispatch', () => {
+    expect(docsParityJob.if).toBeDefined();
+    expect(
+      Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('workflow_dispatch', '')))
+    ).toBe(true);
+  });
+
+  test('the docs parity job condition stays false only for untrusted pull requests', () => {
+    expect(
+      Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('pull_request', 'NONE')))
+    ).toBe(false);
+    expect(
+      Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('pull_request', 'OWNER')))
+    ).toBe(true);
+    expect(Boolean(evalActionsExpr(docsParityJob.if as string, nameContext('push', '')))).toBe(true);
+  });
+
+  test('the gate and docs names, docs condition, source conditions, and gate trust agree for every association and event', () => {
+    const sourceConditions = sourceJobs.map(
+      ([name, job]) => [`push-ci:${name}`, String(job.if)] as const
+    );
+    expect(sourceConditions.length).toBeGreaterThan(0);
+    expect(docsParityJob.if, 'docs parity must gate on its parsed if field').toBeDefined();
+
+    for (const { eventName, authorAssociation } of eventCases) {
+      const label = `${eventName}/${authorAssociation || 'no-pr'}`;
+      const gateName = jobName(jobs['ci-gate'], eventName, authorAssociation);
+      const docsName = jobName(docsParityJob, eventName, authorAssociation);
+      const gateTrusted = evalCondition(gateTrustedExpression, eventName, authorAssociation);
+      const docsRuns = evalCondition(String(docsParityJob.if), eventName, authorAssociation);
+      const trustedCase = gateTrusted;
+
+      expect(gateName === 'CI Gate', `${label} gate required name exactly when trusted`).toBe(trustedCase);
+      expect(
+        docsName === 'Assert documentation parity and freshness',
+        `${label} docs required name exactly when trusted`
+      ).toBe(trustedCase);
+      expect(docsRuns, `${label} docs condition agrees with gate trust`).toBe(trustedCase);
+      for (const [conditionLabel, condition] of sourceConditions) {
+        expect(
+          evalCondition(condition, eventName, authorAssociation),
+          `${label} ${conditionLabel} agrees with gate trust`
+        ).toBe(trustedCase);
+      }
+      if (eventName === 'pull_request' && trustedCase) {
+        expect(trustedAssociations, `${label} must be a trusted association`).toContain(authorAssociation);
+      }
+      if (eventName === 'pull_request' && !trustedCase) {
+        expect(untrustedAssociations, `${label} must be an untrusted association`).toContain(authorAssociation);
+      }
+    }
+  });
+
+  test('the trusted association list is identical in both names, the docs condition, every source condition, and the gate trust expression', () => {
+    const expressions: [string, string][] = [
+      ['push-ci:ci-gate name', String(jobs['ci-gate'].name)],
+      ['docs-parity:docs-parity name', String(docsParityJob.name)],
+      ['docs-parity:docs-parity if', String(docsParityJob.if)],
+      ['push-ci:ci-gate TRUSTED', gateTrustedExpression],
+      ...sourceJobs.map(([name, job]) => [`push-ci:${name} if`, String(job.if)] as [string, string]),
+    ];
+    const expected = [...trustedAssociations].sort();
+    for (const [label, expression] of expressions) {
+      expect(trustedAssociationsOf(expression, label), `${label} trusted list`).toEqual(expected);
+    }
+  });
+
+  test('a docs condition narrowed to OWNER alone fails the parsed-if contract', () => {
+    const narrowed =
+      "contains(fromJSON('[\"OWNER\"]'), github.event.pull_request.author_association) || github.event_name != 'pull_request'";
+    expect(trustedAssociationsOf(narrowed, 'narrowed docs condition')).not.toEqual(
+      [...trustedAssociations].sort()
+    );
+    for (const authorAssociation of ['MEMBER', 'COLLABORATOR']) {
+      expect(
+        evalCondition(narrowed, 'pull_request', authorAssociation),
+        `${authorAssociation} would be skipped by an OWNER-only docs condition`
+      ).toBe(false);
+      expect(
+        evalCondition(String(docsParityJob.if), 'pull_request', authorAssociation),
+        `${authorAssociation} must still run the docs parity job`
+      ).toBe(true);
+    }
+  });
+
+  test('malformed fromJSON and the gate association array fail evaluation', () => {
+    const context = nameContext('pull_request', 'OWNER');
+    expect(() =>
+      evalActionsExpr(
+        "contains(fromJSON('[\"COLLABORATOR\" \"MEMBER\",\"OWNER\"]'), github.event.pull_request.author_association)",
+        context
+      )
+    ).toThrow();
+    expect(() => evalActionsExpr("fromJSON('not json')", context)).toThrow();
+    expect(() =>
+      trustedAssociationsOf(
+        "contains(fromJSON('[\"COLLABORATOR\" \"MEMBER\",\"OWNER\"]'), github.event.pull_request.author_association)",
+        'malformed gate array'
+      )
+    ).toThrow();
+    const gateName = String(jobs['ci-gate'].name);
+    const commaRemoved = gateName.replace('["COLLABORATOR","MEMBER"', '["COLLABORATOR" "MEMBER"');
+    expect(commaRemoved).not.toBe(gateName);
+    expect(() => evalActionsTemplate(commaRemoved, context)).toThrow();
+  });
+
+  test('contains distinguishes array membership from string search and compares case-insensitively', () => {
+    const context = nameContext('pull_request', 'owner');
+    expect(
+      evalActionsExpr(
+        "contains(fromJSON('[\"OWNER\"]'), github.event.pull_request.author_association)",
+        context
+      )
+    ).toBe(true);
+    expect(
+      evalActionsExpr(
+        "contains(fromJSON('[\"OWNER\"]'), github.event.pull_request.author_association)",
+        nameContext('pull_request', 'OWN')
+      )
+    ).toBe(false);
+    expect(evalActionsExpr("contains('xxownerxx', 'OWNER')", {})).toBe(true);
+    expect(evalActionsExpr("contains('xxownerxx', 'own')", {})).toBe(true);
+  });
+});
+
+describe('land gate statuses', () => {
+  const recordStepName = 'Record the land gate on this commit';
+  const dispatchOnly = "${{ github.event_name == 'workflow_dispatch' }}";
+  const landGates: {
+    file: string;
+    jobKey: string;
+    context: string;
+    description: string;
+    stepNames: string[];
+    dispatchGate: 'job' | 'step';
+    needs?: string[];
+  }[] = [
+    {
+      file: 'push-ci.yml',
+      jobKey: 'ci-gate',
+      context: 'Land gate: Push CI',
+      description: 'Every Push CI job succeeded on this commit',
+      stepNames: ['Verify every applicable job succeeded', recordStepName],
+      dispatchGate: 'step',
+    },
+    {
+      file: 'docs-parity.yml',
+      jobKey: 'docs-parity-land-gate',
+      context: 'Land gate: docs parity',
+      description: 'Documentation parity and freshness passed on this commit',
+      stepNames: [recordStepName],
+      dispatchGate: 'job',
+      needs: ['docs-parity'],
+    },
+  ];
+  const parsedWorkflow = (file: string) =>
+    Bun.YAML.parse(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')) as Workflow;
+  const dispatchConditionOf = (gate: (typeof landGates)[number]) => {
+    const job = parsedWorkflow(gate.file).jobs[gate.jobKey];
+    return gate.dispatchGate === 'job' ? job.if : job.steps[job.steps.length - 1].if;
+  };
+
+  test('each gate job records its status last, only on dispatch, with the workflow token', () => {
+    for (const gate of landGates) {
+      const parsed = parsedWorkflow(gate.file);
+      expect(parsed.permissions, `${gate.file} workflow permissions`).toEqual({ contents: 'read' });
+      const job = parsed.jobs[gate.jobKey];
+      expect(job, `${gate.file}:${gate.jobKey} must exist`).toBeDefined();
+      expect(job.permissions, `${gate.file}:${gate.jobKey} permissions`).toEqual({ statuses: 'write' });
+      expect(job['runs-on'], `${gate.file}:${gate.jobKey} runner`).toBe('ubuntu-latest');
+      const steps = job.steps;
+      expect(steps.map((candidate) => candidate.name)).toEqual(gate.stepNames);
+      const record = steps[steps.length - 1];
+      expect(record.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
+      expect(record.run).not.toContain('${{');
+      expect(steps.filter((candidate) => (candidate.run ?? '').includes('statuses/'))).toEqual([record]);
+      const condition = dispatchConditionOf(gate);
+      expect(condition).toBe(dispatchOnly);
+      expect(condition).not.toMatch(/\b(?:success|failure|always|cancelled)\(\)/);
+      if (gate.dispatchGate === 'job') expect(record.if).toBeUndefined();
+      for (const event of ['push', 'pull_request', 'pull_request_target', 'schedule', 'workflow_run', 'workflow_dispatch']) {
+        const runs = truthy(evalActionsTemplate(condition!, { 'github.event_name': event }));
+        expect(runs, `${gate.file} record on ${event}`).toBe(event === 'workflow_dispatch');
+      }
+    }
+  });
+
+  test('no status writer checks out, runs an action, or runs repository code', () => {
+    for (const gate of landGates) {
+      const job = parsedWorkflow(gate.file).jobs[gate.jobKey];
+      for (const [index, candidate] of job.steps.entries()) {
+        expect(candidate.uses, `${gate.file}:${gate.jobKey}:steps[${index}] uses`).toBeUndefined();
+        expect(candidate.with, `${gate.file}:${gate.jobKey}:steps[${index}] with`).toBeUndefined();
+        expect(candidate.run ?? '', `${gate.file}:${gate.jobKey}:steps[${index}] run`).not.toMatch(
+          /\b(?:cargo|bun|bunx|npm|npx|node|pnpm|yarn|python\d*|make|git)\b|\.\/|actions\/(?:checkout|download-artifact|cache)/
+        );
+      }
+      expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
+        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests']
+      );
+    }
+    const docs = parsedWorkflow('docs-parity.yml');
+    expect(Object.keys(docs.jobs)).toEqual(['docs-parity', 'docs-parity-land-gate']);
+    expect(docs.jobs['docs-parity'].permissions).toBeUndefined();
+    expect(JSON.stringify(docs.jobs['docs-parity'])).not.toContain('statuses');
+    expect(JSON.stringify(docs.jobs['docs-parity'])).not.toContain('github.token');
+  });
+
+  test('no other workflow, job or step can write commit statuses', () => {
+    const files = fs.readdirSync(workflowDirectory).filter((file) => /\.ya?ml$/.test(file)).sort();
+    const writers: string[] = [];
+    const posters: string[] = [];
+    for (const file of files) {
+      const parsed = parsedWorkflow(file);
+      if (JSON.stringify(parsed.permissions ?? {}).includes('statuses')) writers.push(file);
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        const jobPermissions = job.permissions;
+        if (jobPermissions === 'write-all' || JSON.stringify(jobPermissions ?? {}).includes('statuses')) {
+          writers.push(`${file}:${name}`);
+        }
+        (job.steps ?? []).forEach((candidate, index) => {
+          if (/statuses\/|\/statuses\b/.test(candidate.run ?? '')) posters.push(`${file}:${name}:steps[${index}]`);
+        });
+      }
+      expect(fs.readFileSync(path.join(workflowDirectory, file), 'utf8')).not.toContain('write-all');
+    }
+    expect(writers).toEqual(['docs-parity.yml:docs-parity-land-gate', 'push-ci.yml:ci-gate']);
+    expect(posters).toEqual([
+      'docs-parity.yml:docs-parity-land-gate:steps[0]',
+      `push-ci.yml:ci-gate:steps[${parsedWorkflow('push-ci.yml').jobs['ci-gate'].steps.length - 1}]`,
+    ]);
+  });
+
+  test('the record step posts exactly one success status for the checked commit', async () => {
+    for (const gate of landGates) {
+      const job = parsedWorkflow(gate.file).jobs[gate.jobKey];
+      const run = job.steps[job.steps.length - 1].run!;
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-land-gate-stub-'));
+      try {
+        const binDirectory = path.join(directory, 'bin');
+        fs.mkdirSync(binDirectory);
+        const callLog = path.join(directory, 'calls.txt');
+        fs.writeFileSync(
+          path.join(binDirectory, 'gh'),
+          [
+            '#!/bin/sh',
+            `{ printf 'gh\\037'; for argument in "$@"; do printf '%s\\037' "$argument"; done; printf '\\n'; } >> ${JSON.stringify(callLog)}`,
+            'exit 0',
+            '',
+          ].join('\n'),
+          { mode: 0o755 }
+        );
+        const result = await runChecked('bash', ['-e', '-c', run], {
+          cwd: directory,
+          env: {
+            PATH: `${binDirectory}:${process.env.PATH ?? ''}`,
+            GH_TOKEN: 'test-token',
+            GITHUB_REPOSITORY: 'sittingmongoose/ai-account-center',
+            GITHUB_SHA: 'b2684dd9ccc0f2e2a2098ba1a70dcd780f234225',
+            GITHUB_SERVER_URL: 'https://github.com',
+            GITHUB_RUN_ID: '4242',
+          },
+          allowFailure: true,
+          timeoutMs: 20_000,
+          label: `${gate.file} land gate record step`,
+        });
+        expect(result.status, result.detail).toBe(0);
+        const invocations = fs
+          .readFileSync(callLog, 'utf8')
+          .split('\n')
+          .filter((line) => line.length > 0)
+          .map((line) => line.split('\x1f').slice(1, -1));
+        expect(invocations).toEqual([
+          [
+            'api',
+            'repos/sittingmongoose/ai-account-center/statuses/b2684dd9ccc0f2e2a2098ba1a70dcd780f234225',
+            '-f',
+            'state=success',
+            '-f',
+            `context=${gate.context}`,
+            '-f',
+            `description=${gate.description}`,
+            '-f',
+            'target_url=https://github.com/sittingmongoose/ai-account-center/actions/runs/4242',
+          ],
+        ]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('a failing gate never reaches the record step', () => {
+    const job = parsedWorkflow('push-ci.yml').jobs['ci-gate'];
+    const verifyIndex = job.steps.findIndex((candidate) => candidate.name === 'Verify every applicable job succeeded');
+    expect(verifyIndex).toBe(0);
+    expect(job.steps[verifyIndex]['continue-on-error']).toBeUndefined();
+    const record = job.steps[job.steps.length - 1];
+    for (const priorFailed of [false, true]) {
+      const context: ExprContext = {
+        'github.event_name': 'workflow_dispatch',
+        'success()': !priorFailed,
+        'failure()': priorFailed,
+        'always()': true,
+        'cancelled()': false,
+      };
+      const reached = Boolean(context['success()']) && truthy(evalActionsTemplate(record.if!, context));
+      expect(reached, `record step after a ${priorFailed ? 'failed' : 'passing'} gate`).toBe(!priorFailed);
+    }
+  });
+
+  test('the docs publisher runs only after the docs job succeeds', () => {
+    const docs = parsedWorkflow('docs-parity.yml');
+    const publisher = docs.jobs['docs-parity-land-gate'];
+    expect(publisher['continue-on-error']).toBeUndefined();
+    expect(docs.jobs['docs-parity']['continue-on-error']).toBeUndefined();
+    for (const [index, candidate] of docs.jobs['docs-parity'].steps.entries()) {
+      expect(candidate['continue-on-error'], `docs-parity:steps[${index}]`).toBeUndefined();
+    }
+    for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+      const context: ExprContext = {
+        'github.event_name': 'workflow_dispatch',
+        'needs.docs-parity.result': result,
+        'success()': result === 'success',
+        'failure()': result === 'failure',
+        'always()': true,
+        'cancelled()': result === 'cancelled',
+      };
+      const reached = Boolean(context['success()']) && truthy(evalActionsTemplate(publisher.if!, context));
+      expect(reached, `docs publisher after a ${result} docs job`).toBe(result === 'success');
+    }
+  });
+
+  test('the landing docs name both land gate contexts', () => {
+    const docs = fs.readFileSync(path.join(repoRoot, 'docs/release-process.md'), 'utf8');
+    for (const gate of landGates) expect(docs).toContain(`\`${gate.context}\``);
   });
 });
