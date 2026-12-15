@@ -1976,13 +1976,17 @@ fn private_write(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().unwrap_or(path);
     rule_private(parent, true)?;
     #[cfg(windows)]
-    let mut file = {
-        aac_files::windows_acl::create_owner_only(path).map_err(io_string)?;
-        std::fs::OpenOptions::new()
+    let (mut file, created_pin) = {
+        let created = aac_files::windows_acl::create_owner_only(path).map_err(io_string)?;
+        let state = std::fs::symlink_metadata(path).map_err(io_string)?;
+        let created_pin = pin_opened(&created, &state)?;
+        drop(created);
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(path)
-            .map_err(io_string)?
+            .map_err(io_string)?;
+        (file, created_pin)
     };
     #[cfg(not(windows))]
     let mut file = {
@@ -1999,7 +2003,12 @@ fn private_write(path: &Path, data: &[u8]) -> Result<(), String> {
         #[cfg(windows)]
         {
             let state = std::fs::symlink_metadata(path).map_err(io_string)?;
-            pin_opened(&file, &state)?
+            let pin = pin_opened(&file, &state)?;
+            require(
+                pin == created_pin,
+                format!("Opened file differs at {}", path_text(path)),
+            )?;
+            pin
         }
         #[cfg(not(windows))]
         {
