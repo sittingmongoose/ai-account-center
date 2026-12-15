@@ -209,11 +209,11 @@ fn active_scope_size(scope: &Map<String, Value>) -> usize {
 }
 
 fn release_76_view(job: &Job) -> Job {
-    view_without(job, &[SINCE_RELEASE_77, SINCE_RELEASE_80])
+    view_without(job, &[&SINCE_RELEASE_77, &SINCE_RELEASE_80])
 }
 
 fn release_77_view(job: &Job) -> Job {
-    view_without(job, &[SINCE_RELEASE_80])
+    view_without(job, &[&SINCE_RELEASE_80])
 }
 
 fn view_without(job: &Job, excluded: &[&[&str]]) -> Job {
