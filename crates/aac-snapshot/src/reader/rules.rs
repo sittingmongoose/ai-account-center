@@ -410,6 +410,20 @@ fn pin_links(links: u64) -> Result<u32, String> {
     u32::try_from(links).map_err(|_| "File link count is out of range".to_string())
 }
 
+#[cfg(windows)]
+fn pin_opened(file: &std::fs::File, meta: &std::fs::Metadata) -> Result<Pin, String> {
+    let (volume, index, link_count) = aac_files::opened_identity(file).map_err(io_string)?;
+    let links = pin_links(link_count)?;
+    let mode = if meta.is_dir() {
+        0o777
+    } else if meta.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    };
+    Ok((volume, index, links, mode))
+}
+
 fn meta_pin(path: &Path, meta: &std::fs::Metadata) -> Result<Pin, String> {
     #[cfg(unix)]
     {
@@ -425,16 +439,7 @@ fn meta_pin(path: &Path, meta: &std::fs::Metadata) -> Result<Pin, String> {
     #[cfg(windows)]
     {
         let file = aac_files::open_no_follow(path, meta.is_dir()).map_err(io_string)?;
-        let (volume, index, link_count) = aac_files::opened_identity(&file).map_err(io_string)?;
-        let links = pin_links(link_count)?;
-        let mode = if meta.is_dir() {
-            0o777
-        } else if meta.permissions().readonly() {
-            0o444
-        } else {
-            0o666
-        };
-        Ok((volume, index, links, mode))
+        pin_opened(&file, meta)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -1971,7 +1976,14 @@ fn private_write(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().unwrap_or(path);
     rule_private(parent, true)?;
     #[cfg(windows)]
-    let mut file = aac_files::windows_acl::create_owner_only(path).map_err(io_string)?;
+    let mut file = {
+        aac_files::windows_acl::create_owner_only(path).map_err(io_string)?;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(io_string)?
+    };
     #[cfg(not(windows))]
     let mut file = {
         let mut options = std::fs::OpenOptions::new();
@@ -1983,11 +1995,16 @@ fn private_write(path: &Path, data: &[u8]) -> Result<(), String> {
         }
         options.open(path).map_err(io_string)?
     };
-    let meta = if cfg!(windows) {
-        let state = std::fs::symlink_metadata(path).map_err(io_string)?;
-        meta_pin(path, &state)?
-    } else {
-        rule_private(path, false)?
+    let meta = {
+        #[cfg(windows)]
+        {
+            let state = std::fs::symlink_metadata(path).map_err(io_string)?;
+            pin_opened(&file, &state)?
+        }
+        #[cfg(not(windows))]
+        {
+            rule_private(path, false)?
+        }
     };
     let written = (|| -> Result<(), String> {
         bound(path, &file, meta)?;
