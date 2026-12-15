@@ -1798,16 +1798,15 @@ fn private_windows(path: &Path, directory: bool, _meta: &std::fs::Metadata) -> R
 
 fn rule_private(path: &Path, directory: bool) -> Result<Pin, String> {
     let meta = std::fs::symlink_metadata(path).map_err(io_string)?;
-    let pin = meta_pin(path, &meta)?;
+    let unverified = format!("Unverified history item at {}", path_text(path));
     let expected = if directory {
         meta.is_dir()
     } else {
-        meta.is_file() && pin.2 == 1
+        meta.is_file()
     };
-    require(
-        expected && pin.1 != 0 && !is_link_meta(&meta),
-        format!("Unverified history item at {}", path_text(path)),
-    )?;
+    require(expected && !is_link_meta(&meta), unverified.clone())?;
+    let pin = meta_pin(path, &meta)?;
+    require(pin.1 != 0 && (directory || pin.2 == 1), unverified)?;
     if cfg!(windows) {
         private_windows(path, directory, &meta)?;
     } else {
@@ -1849,9 +1848,13 @@ fn profile_state(path: &Path) -> Result<Option<Pin>, String> {
     let Some(meta) = lstat(path)? else {
         return Ok(None);
     };
+    require(
+        meta.is_file() && !is_link_meta(&meta),
+        format!("Use a regular profile at {}", path_text(path)),
+    )?;
     let pin = meta_pin(path, &meta)?;
     require(
-        meta.is_file() && pin.1 != 0 && pin.2 >= 1 && !is_link_meta(&meta),
+        pin.1 != 0 && pin.2 >= 1,
         format!("Use a regular profile at {}", path_text(path)),
     )?;
     Ok(Some(pin))
