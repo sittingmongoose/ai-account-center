@@ -3,11 +3,11 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -145,9 +145,14 @@ class TestInstall(CliCase):
         self.assertTrue(codex.read_bytes().decode().startswith(OPENING))
         self.assertEqual(self.history_dirs(), ["%020d" % 1])
         txn = self.home / HISTORY / ("%020d" % 1)
-        self.assertEqual(stat.S_IMODE((self.home / HISTORY).lstat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(txn.lstat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((txn / "backup.json").lstat().st_mode), 0o600)
+        if os.name == "nt":
+            self.assertTrue(LIB["rule_private"](self.home / HISTORY, True)[1])
+            self.assertTrue(LIB["rule_private"](txn, True)[1])
+            self.assertTrue(LIB["rule_private"](txn / "backup.json", False)[1])
+        else:
+            self.assertEqual(stat.S_IMODE((self.home / HISTORY).lstat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(txn.lstat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((txn / "backup.json").lstat().st_mode), 0o600)
         self.assertEqual((txn / "done").read_bytes(), (txn / "backup.json").read_bytes())
         rows = json.loads((txn / "backup.json").read_bytes())[2]
         self.assertEqual({row[0] for row in rows}, {str(claude), str(codex)})
@@ -190,7 +195,7 @@ class TestInstall(CliCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(sectioned)
             proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
-                                  env={**self.env, "HOME": str(home)}, capture_output=True, timeout=60)
+                                  env={**self.env, "HOME": str(home), "USERPROFILE": str(home)}, capture_output=True, timeout=60)
             self.assertEqual(proc.returncode, 1, proc.stdout.decode() + proc.stderr.decode())
             self.assertIn("agent-rules", proc.stdout.decode())
             self.assertFalse((home / HISTORY).exists())
@@ -209,7 +214,7 @@ class TestInstall(CliCase):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(data)
                 proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
-                                      env={**self.env, "HOME": str(home)}, capture_output=True, timeout=60)
+                                      env={**self.env, "HOME": str(home), "USERPROFILE": str(home)}, capture_output=True, timeout=60)
                 self.assertEqual(proc.returncode, 1, proc.stdout.decode() + proc.stderr.decode())
                 self.assertEqual(path.read_bytes(), data)
                 self.assertFalse((home / HISTORY).exists())
@@ -263,7 +268,7 @@ class TestInstall(CliCase):
             good.parent.mkdir(parents=True)
             good.write_bytes(b"# Good\n")
             proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
-                                  env={**self.env, "HOME": str(home)}, capture_output=True, timeout=60)
+                                  env={**self.env, "HOME": str(home), "USERPROFILE": str(home)}, capture_output=True, timeout=60)
             self.assertEqual(proc.returncode, 1, proc.stdout.decode() + proc.stderr.decode())
             self.assertEqual(outside.read_bytes(), b"# Outside\n")
             self.assertEqual(good.read_bytes(), b"# Good\n")
@@ -322,28 +327,12 @@ class TestInstall(CliCase):
         (self.home / HISTORY / "junk").mkdir()
         self.cli(refuse=True)
 
-    def test_windows_guard_refuses_to_store_history(self):
-        self.write(".claude/CLAUDE.md", b"# Mine\n")
-        lib = load_writer()
-        fake_os = types.ModuleType("os")
-        fake_os.__dict__.update(os.__dict__)
-        fake_os.name = "nt"
-        lib["os"] = fake_os
-        old_home = os.environ.get("HOME")
-        stream = io.StringIO()
-        try:
-            os.environ["HOME"] = str(self.home)
-            with contextlib.redirect_stdout(stream):
-                failed = lib["cmd_install_rules"](SimpleNamespace(dir=None))
-        finally:
-            if old_home is None:
-                os.environ.pop("HOME", None)
-            else:
-                os.environ["HOME"] = old_home
-        self.assertTrue(failed)
-        self.assertIn("cannot verify private history", stream.getvalue())
-        self.assertEqual((self.home / ".claude/CLAUDE.md").read_bytes(), b"# Mine\n")
-        self.assertFalse((self.home / HISTORY).exists())
+    def test_windows_verifier_binding(self):
+        self.assertNotIn("cannot verify private history on Windows yet", WRITER.read_text())
+        if os.name == "nt":
+            self.assertEqual(LIB["rule_private_windows"].__name__, "_windows_rule_private")
+            self.assertTrue(callable(LIB["_win_admit_owner_only"]))
+            self.assertTrue(callable(LIB["_win_create_owner_only"]))
 
     def test_second_write_failure_rolls_back(self):
         claude = self.write(".claude/CLAUDE.md", b"# Mine\n")
@@ -360,9 +349,11 @@ class TestInstall(CliCase):
 
         lib["rule_write_once"] = wrapped
         old_home = os.environ.get("HOME")
+        old_userprofile = os.environ.get("USERPROFILE")
         stream = io.StringIO()
         try:
             os.environ["HOME"] = str(self.home)
+            os.environ["USERPROFILE"] = str(self.home)
             with contextlib.redirect_stdout(stream):
                 failed = lib["cmd_install_rules"](SimpleNamespace(dir=None))
         finally:
@@ -370,6 +361,10 @@ class TestInstall(CliCase):
                 os.environ.pop("HOME", None)
             else:
                 os.environ["HOME"] = old_home
+            if old_userprofile is None:
+                os.environ.pop("USERPROFILE", None)
+            else:
+                os.environ["USERPROFILE"] = old_userprofile
         self.assertTrue(failed, stream.getvalue())
         self.assertEqual(claude.read_bytes(), b"# Mine\n")
         self.assertEqual(codex.read_bytes(), b"# Theirs\n")
@@ -394,6 +389,198 @@ class TestInstall(CliCase):
         self.assertTrue(claude.read_bytes().decode().endswith(before))
         claude.write_bytes(claude.read_bytes() + b"edited note\n")
         self.cli(refuse=True)
+
+
+def exact_tree(home):
+    found = {}
+    for path in sorted(home.rglob("*")):
+        rel = str(path.relative_to(home))
+        info = path.lstat()
+        attrs = getattr(info, "st_file_attributes", 0)
+        if attrs & 0x400:
+            data = ("reparse",)
+        elif path.is_symlink():
+            data = ("link", os.readlink(path))
+        elif stat.S_ISREG(info.st_mode):
+            data = ("file", path.read_bytes())
+        elif stat.S_ISDIR(info.st_mode):
+            data = ("dir",)
+        else:
+            data = ("other",)
+        found[rel] = (attrs, info.st_nlink, data)
+    return found
+
+
+class TestWindows(CliCase):
+    def install_history(self):
+        self.write(".claude/CLAUDE.md", b"# Mine\r\n")
+        out = self.cli()
+        self.assertIn("updated", out)
+        backup = self.home / HISTORY / "00000000000000000001" / "backup.json"
+        self.assertTrue(backup.is_file())
+        return backup
+
+    def icacls(self, *args, require=True):
+        proc = subprocess.run(["icacls", *(str(arg) for arg in args)], capture_output=True, timeout=30)
+        if require:
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc
+
+    def refuse_unchanged(self):
+        before = exact_tree(self.home)
+        proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"], env=self.env,
+                              capture_output=True, timeout=60)
+        out = proc.stdout.decode()
+        err = proc.stderr.decode()
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(proc.returncode, 1, out + err)
+        self.assertEqual(exact_tree(self.home), before, out + err)
+        return out
+
+    def test_windows_acceptance_owner_only_and_native_journal_parity(self):
+        if os.name != "nt":
+            return
+        native_value = os.environ.get("AAC_NATIVE_USAGE")
+        self.assertTrue(native_value, "AAC_NATIVE_USAGE is required on Windows")
+        native = Path(native_value)
+        self.assertTrue(native.is_file())
+        home = self.home / "parity"
+
+        def setup():
+            shutil.rmtree(home, ignore_errors=True)
+            (home / ".claude").mkdir(parents=True)
+            (home / ".codex").mkdir(parents=True)
+            (home / ".claude" / "CLAUDE.md").write_bytes(b"# Mine\r\n- keep\r\n")
+            (home / ".codex" / "AGENTS.md").write_bytes(b"# Theirs\r\n")
+
+        def run(cmd):
+            env = {"USERPROFILE": str(home), "HOME": str(home), "PATH": os.environ.get("PATH", os.defpath)}
+            return subprocess.run(cmd, env=env, capture_output=True, timeout=60)
+
+        def collect(proc):
+            txn = home / HISTORY / "00000000000000000001"
+            return {"rc": proc.returncode, "stderr": proc.stderr,
+                    "backup": (txn / "backup.json").read_bytes() if (txn / "backup.json").exists() else None,
+                    "done": (txn / "done").read_bytes() if (txn / "done").exists() else None,
+                    "claude": (home / ".claude" / "CLAUDE.md").read_bytes(),
+                    "codex": (home / ".codex" / "AGENTS.md").read_bytes()}
+
+        setup()
+        python_result = collect(run([sys.executable, "-IB", str(WRITER), "install-rules"]))
+        setup()
+        native_result = collect(run([str(native), "install-rules"]))
+        self.assertEqual(python_result["rc"], 0, python_result["stderr"])
+        self.assertEqual(native_result["rc"], 0, native_result["stderr"])
+        self.assertEqual(python_result["stderr"], native_result["stderr"])
+        for key in ("backup", "done", "claude", "codex"):
+            self.assertEqual(python_result[key], native_result[key], key)
+        self.assertEqual(python_result["backup"], python_result["done"])
+        backup = home / HISTORY / "00000000000000000001" / "backup.json"
+        self.assertTrue(LIB["rule_private"](backup, False)[1])
+
+    def test_windows_extra_everyone_ace_refuses_without_changes(self):
+        if os.name != "nt":
+            return
+        backup = self.install_history()
+        self.icacls(backup, "/grant", "*S-1-1-0:R")
+        out = self.refuse_unchanged()
+        self.assertIn("History must be private to its owner", out)
+
+    def test_windows_inherited_non_equivalent_acl_refuses_without_changes(self):
+        if os.name != "nt":
+            return
+        backup = self.install_history()
+        self.icacls(backup.parent, "/grant", "*S-1-1-0:(OI)(CI)(R)")
+        self.icacls(backup, "/inheritance:e")
+        out = self.refuse_unchanged()
+        self.assertIn("History must be private to its owner", out)
+
+    def test_windows_wrong_owner_refuses_without_changes_when_constructible(self):
+        if os.name != "nt":
+            return
+        backup = self.install_history()
+        constructed = False
+        for sid in ("*S-1-5-32-544", "*S-1-5-18"):
+            if self.icacls(backup, "/setowner", sid, require=False).returncode == 0:
+                constructed = True
+                break
+        if constructed:
+            out = self.refuse_unchanged()
+            self.assertIn("History must be private to its owner", out)
+            return
+        import ctypes
+        user, user_data = LIB["_win_current_user_sid"]()
+        _, keepalive = LIB["_win_owner_only_security_attributes"]()
+        acl_pointer = ctypes.cast(keepalive[1], ctypes.c_void_p).value
+        everyone = ctypes.create_string_buffer(b"\x01\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00")
+        foreign = ctypes.cast(everyone, ctypes.c_void_p).value
+        self.assertTrue(LIB["_win_admit_descriptor"](user, user, acl_pointer))
+        self.assertFalse(LIB["_win_admit_descriptor"](user, foreign, acl_pointer))
+
+    def test_windows_hardlinked_history_item_refuses_without_changes(self):
+        if os.name != "nt":
+            return
+        backup = self.install_history()
+        os.link(backup, self.home / "backup-alias")
+        out = self.refuse_unchanged()
+        self.assertIn("Unverified history item", out)
+
+    def test_windows_reparse_history_item_refuses_without_changes(self):
+        if os.name != "nt":
+            return
+        backup = self.install_history()
+        txn = backup.parent
+        real = self.home / "txn-real"
+        os.rename(txn, real)
+        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(txn), str(real)], capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        out = self.refuse_unchanged()
+        self.assertIn("Unverified history item", out)
+        txn.rmdir()
+        os.rename(real, txn)
+
+    def test_windows_recovery_at_four_interruption_points(self):
+        if os.name != "nt":
+            return
+        for completed in range(4):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                lib = load_writer()
+                ordinary = root / "ordinary"
+                one = root / "one"
+                two = root / "two"
+                new = root / "new" / "home"
+                paths = [ordinary, one, two, new]
+                ordinary.write_bytes(b"\xef\xbb\xbf---\r\nx: y\r\n...\r\n  text   \r\n")
+                one.write_bytes(b"note\n\n")
+                os.link(one, two)
+                history = lib["RuleHistory"](root)
+                rows = []
+                for path in paths:
+                    old = path.read_bytes().decode() if path.exists() else None
+                    new_text = lib["rule_edit"](old or "", {"aac-usage rules": "copy"}, history.prior(path))
+                    if old != new_text:
+                        rows.append([str(path), old, new_text])
+                payload = (json.dumps([lib["RULE_VERSION"], "install", rows], ensure_ascii=False,
+                                      separators=(",", ":")) + "\n").encode()
+                before = [path.read_bytes() if path.exists() else None for path in paths]
+                groups = lib["rule_classify"](rows)
+                with history.lock() as held:
+                    child = history.root / "00000000000000000001"
+                    lib["rule_directory"](child)
+                    lib["rule_deposit"](history.root, child, "backup.json", payload, held)
+                    for aliases, pin, data, _, after in groups[:completed]:
+                        lib["rule_write_once"](aliases, pin, data, after)
+                with self.assertRaises((OSError, ValueError, RuntimeError)):
+                    lib["RuleHistory"](root)
+                saved = lib["RuleHistory"](root, pending=True)
+                with self.assertRaises((OSError, ValueError, RuntimeError)):
+                    lib["rule_recover"](saved, "bad", lambda: None)
+                lib["rule_recover"](saved, hashlib.sha256(payload).hexdigest(), lambda: None)
+                after = [path.read_bytes() if path.exists() else None for path in paths]
+                self.assertEqual(after, before)
+                self.assertTrue(one.samefile(two))
+                self.assertFalse(lib["RuleHistory"](root).active)
 
 
 if __name__ == "__main__":

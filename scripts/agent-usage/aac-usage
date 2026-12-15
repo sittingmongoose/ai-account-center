@@ -630,6 +630,260 @@ def rule_apply(history, command, rows, validate, prepare=None):
             raise RuntimeError(f"No changes retained. Rolled back profile writes. {cause}") from cause
     return rule_sha(payload)
 RULE_SHARED_END = "top26-shared-3c7d5cd87af33bc077ba64f921c0b5f289a9fa5d177d7f8013166f689918001e-end"
+
+
+if os.name == "nt":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _WINDOWS_REAL_OS = os
+    _WIN_TOKEN_QUERY = 0x0008
+    _WIN_ERROR_SUCCESS = 0
+    _WIN_SE_FILE_OBJECT = 1
+    _WIN_OWNER_SECURITY_INFORMATION = 0x00000001
+    _WIN_DACL_SECURITY_INFORMATION = 0x00000004
+    _WIN_ACCESS_ALLOWED_ACE_TYPE = 0
+    _WIN_ACCESS_DENIED_ACE_TYPE = 1
+    _WIN_ACL_REVISION = 2
+    _WIN_SECURITY_DESCRIPTOR_REVISION = 1
+    _WIN_SE_DACL_PROTECTED = 0x1000
+    _WIN_FILE_ALL_ACCESS = 0x1F01FF
+    _WIN_GENERIC_WRITE = 0x40000000
+    _WIN_CREATE_NEW = 1
+    _WIN_FILE_ATTRIBUTE_NORMAL = 0x80
+    _WIN_SECURITY_MAX_SID_SIZE = 68
+    _WIN_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class _WIN_SECURITY_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p),
+                    ("bInheritHandle", wintypes.BOOL)]
+
+    class _WIN_ACL(ctypes.Structure):
+        _fields_ = [("AclRevision", ctypes.c_ubyte), ("Sbz1", ctypes.c_ubyte),
+                    ("AclSize", ctypes.c_ushort), ("AceCount", ctypes.c_ushort),
+                    ("Sbz2", ctypes.c_ushort)]
+
+    class _WIN_ACCESS_ALLOWED_ACE(ctypes.Structure):
+        _fields_ = [("AceType", ctypes.c_ubyte), ("AceFlags", ctypes.c_ubyte),
+                    ("AceSize", ctypes.c_ushort), ("Mask", wintypes.DWORD),
+                    ("SidStart", wintypes.DWORD)]
+
+    class _WIN_SID_AND_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class _WIN_TOKEN_USER(ctypes.Structure):
+        _fields_ = [("User", _WIN_SID_AND_ATTRIBUTES)]
+
+    class _WIN_SECURITY_DESCRIPTOR(ctypes.Structure):
+        _fields_ = [("Revision", ctypes.c_ubyte), ("Sbz1", ctypes.c_ubyte),
+                    ("Control", ctypes.c_ushort), ("Owner", ctypes.c_void_p),
+                    ("Group", ctypes.c_void_p), ("Sacl", ctypes.c_void_p),
+                    ("Dacl", ctypes.c_void_p)]
+
+    _win_advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    _win_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _win_advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, wintypes.DWORD,
+                                                ctypes.POINTER(ctypes.c_void_p)]
+    _win_advapi32.OpenProcessToken.restype = wintypes.BOOL
+    _win_advapi32.GetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                                   wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    _win_advapi32.GetTokenInformation.restype = wintypes.BOOL
+    _win_advapi32.GetSecurityInfo.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.DWORD,
+                                               ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.POINTER(ctypes.c_void_p)]
+    _win_advapi32.GetSecurityInfo.restype = wintypes.DWORD
+    _win_advapi32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _win_advapi32.EqualSid.restype = wintypes.BOOL
+    _win_advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    _win_advapi32.GetAce.restype = wintypes.BOOL
+    _win_advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
+    _win_advapi32.GetLengthSid.restype = wintypes.DWORD
+    _win_advapi32.InitializeAcl.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
+    _win_advapi32.InitializeAcl.restype = wintypes.BOOL
+    _win_advapi32.AddAccessAllowedAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                                   ctypes.c_void_p]
+    _win_advapi32.AddAccessAllowedAce.restype = wintypes.BOOL
+    _win_advapi32.InitializeSecurityDescriptor.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    _win_advapi32.InitializeSecurityDescriptor.restype = wintypes.BOOL
+    _win_advapi32.SetSecurityDescriptorOwner.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL]
+    _win_advapi32.SetSecurityDescriptorOwner.restype = wintypes.BOOL
+    _win_advapi32.SetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, wintypes.BOOL, ctypes.c_void_p,
+                                                         wintypes.BOOL]
+    _win_advapi32.SetSecurityDescriptorDacl.restype = wintypes.BOOL
+    _win_advapi32.SetSecurityDescriptorControl.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
+    _win_advapi32.SetSecurityDescriptorControl.restype = wintypes.BOOL
+    _win_kernel32.GetCurrentProcess.argtypes = []
+    _win_kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    _win_kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    _win_kernel32.CloseHandle.restype = wintypes.BOOL
+    _win_kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    _win_kernel32.LocalFree.restype = ctypes.c_void_p
+    _win_kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                           ctypes.POINTER(_WIN_SECURITY_ATTRIBUTES), wintypes.DWORD,
+                                           wintypes.DWORD, ctypes.c_void_p]
+    _win_kernel32.CreateFileW.restype = ctypes.c_void_p
+
+    def _win_last_error():
+        return ctypes.WinError(ctypes.get_last_error())
+
+    def _win_current_user_sid():
+        token = ctypes.c_void_p()
+        if not _win_advapi32.OpenProcessToken(_win_kernel32.GetCurrentProcess(), _WIN_TOKEN_QUERY,
+                                              ctypes.byref(token)):
+            raise _win_last_error()
+        try:
+            size = ctypes.sizeof(_WIN_TOKEN_USER) + _WIN_SECURITY_MAX_SID_SIZE
+            data = ctypes.create_string_buffer(size)
+            written = wintypes.DWORD()
+            if not _win_advapi32.GetTokenInformation(token, 1, data, size, ctypes.byref(written)):
+                raise _win_last_error()
+            user = ctypes.cast(data, ctypes.POINTER(_WIN_TOKEN_USER)).contents.User
+            return user.Sid, data
+        finally:
+            _win_kernel32.CloseHandle(token)
+
+    def _win_owner_only_security_attributes():
+        user, user_data = _win_current_user_sid()
+        acl_size = (ctypes.sizeof(_WIN_ACL) + ctypes.sizeof(_WIN_ACCESS_ALLOWED_ACE)
+                    - ctypes.sizeof(wintypes.DWORD) + _win_advapi32.GetLengthSid(ctypes.c_void_p(user)))
+        acl = ctypes.create_string_buffer(acl_size)
+        acl_pointer = ctypes.cast(acl, ctypes.c_void_p)
+        if not _win_advapi32.InitializeAcl(acl_pointer, acl_size, _WIN_ACL_REVISION):
+            raise _win_last_error()
+        if not _win_advapi32.AddAccessAllowedAce(acl_pointer, _WIN_ACL_REVISION, _WIN_FILE_ALL_ACCESS,
+                                                  ctypes.c_void_p(user)):
+            raise _win_last_error()
+        descriptor = _WIN_SECURITY_DESCRIPTOR()
+        descriptor_pointer = ctypes.cast(ctypes.byref(descriptor), ctypes.c_void_p)
+        if not _win_advapi32.InitializeSecurityDescriptor(descriptor_pointer, _WIN_SECURITY_DESCRIPTOR_REVISION):
+            raise _win_last_error()
+        if not _win_advapi32.SetSecurityDescriptorOwner(descriptor_pointer, ctypes.c_void_p(user), False):
+            raise _win_last_error()
+        if not _win_advapi32.SetSecurityDescriptorDacl(descriptor_pointer, True, acl_pointer, False):
+            raise _win_last_error()
+        if not _win_advapi32.SetSecurityDescriptorControl(descriptor_pointer, _WIN_SE_DACL_PROTECTED,
+                                                           _WIN_SE_DACL_PROTECTED):
+            raise _win_last_error()
+        attributes = _WIN_SECURITY_ATTRIBUTES(ctypes.sizeof(_WIN_SECURITY_ATTRIBUTES), descriptor_pointer, False)
+        return attributes, (descriptor, acl, user_data)
+
+    def _win_create_owner_only(path):
+        path = Path(path)
+        full = str(path.parent.resolve() / path.name)
+        attributes, keepalive = _win_owner_only_security_attributes()
+        handle = _win_kernel32.CreateFileW(full, _WIN_GENERIC_WRITE, 0, ctypes.byref(attributes),
+                                           _WIN_CREATE_NEW, _WIN_FILE_ATTRIBUTE_NORMAL, None)
+        if handle in (None, _WIN_INVALID_HANDLE_VALUE):
+            raise _win_last_error()
+        try:
+            return msvcrt.open_osfhandle(handle, _WINDOWS_REAL_OS.O_WRONLY | _WINDOWS_REAL_OS.O_BINARY)
+        except BaseException:
+            _win_kernel32.CloseHandle(ctypes.c_void_p(handle))
+            raise
+
+    def _win_create_history_file(path):
+        created_fd = _win_create_owner_only(path)
+        try:
+            created = _WINDOWS_REAL_OS.fstat(created_fd)
+        finally:
+            _WINDOWS_REAL_OS.close(created_fd)
+        reopened = _WINDOWS_REAL_OS.open(path, _WINDOWS_REAL_OS.O_RDWR | _WINDOWS_REAL_OS.O_BINARY)
+        try:
+            opened = _WINDOWS_REAL_OS.fstat(reopened)
+            same = (created.st_dev, created.st_ino, created.st_nlink) == (opened.st_dev, opened.st_ino, opened.st_nlink)
+            if not same:
+                raise OSError("Opened file differs at %s" % path)
+            return reopened
+        except BaseException:
+            _WINDOWS_REAL_OS.close(reopened)
+            raise
+
+    def _win_history_creation(path, flags, mode, dir_fd):
+        required = (_WINDOWS_REAL_OS.O_RDWR | _WINDOWS_REAL_OS.O_CREAT | _WINDOWS_REAL_OS.O_EXCL
+                    | _WINDOWS_REAL_OS.O_BINARY)
+        if flags != required or mode != 0o600 or dir_fd is not None:
+            return False
+        try:
+            item = Path(path)
+        except TypeError:
+            return False
+        return (item.name in (RULE_LAYOUT["backup"], RULE_LAYOUT["done"], RULE_LAYOUT["cancelled"])
+                and item.parent.name == RULE_LAYOUT["lock"]
+                and item.parent.parent.name == RULE_LAYOUT["history"])
+
+    def _win_admit_descriptor(user, owner, dacl):
+        if not user or not owner or not dacl:
+            return False
+        if not _win_advapi32.EqualSid(ctypes.c_void_p(user), ctypes.c_void_p(owner)):
+            return False
+        count = ctypes.c_ushort.from_address(dacl + 4).value
+        for index in range(count):
+            entry = ctypes.c_void_p()
+            if not _win_advapi32.GetAce(ctypes.c_void_p(dacl), index, ctypes.byref(entry)) or not entry.value:
+                return False
+            kind = ctypes.c_ubyte.from_address(entry.value).value
+            if kind == _WIN_ACCESS_DENIED_ACE_TYPE:
+                continue
+            if kind != _WIN_ACCESS_ALLOWED_ACE_TYPE:
+                return False
+            grantee = ctypes.c_void_p(entry.value + 8)
+            if not _win_advapi32.EqualSid(grantee, ctypes.c_void_p(user)):
+                return False
+        return True
+
+    def _win_admit_owner_only(handle):
+        owner = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        descriptor = ctypes.c_void_p()
+        status = _win_advapi32.GetSecurityInfo(ctypes.c_void_p(handle), _WIN_SE_FILE_OBJECT,
+                                                _WIN_OWNER_SECURITY_INFORMATION | _WIN_DACL_SECURITY_INFORMATION,
+                                                ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                                ctypes.byref(descriptor))
+        if status != _WIN_ERROR_SUCCESS:
+            raise ctypes.WinError(status)
+        try:
+            if not owner.value or not dacl.value:
+                return False
+            user, user_data = _win_current_user_sid()
+            return _win_admit_descriptor(user, owner.value, dacl.value)
+        finally:
+            _win_kernel32.LocalFree(descriptor)
+
+    def _windows_rule_private(path):
+        try:
+            state = path.lstat()
+            if stat.S_ISDIR(state.st_mode):
+                return
+            fd = _WINDOWS_REAL_OS.open(path, _WINDOWS_REAL_OS.O_RDONLY | _WINDOWS_REAL_OS.O_BINARY)
+            try:
+                admitted = _win_admit_owner_only(msvcrt.get_osfhandle(fd))
+            finally:
+                _WINDOWS_REAL_OS.close(fd)
+        except (OSError, TypeError, ValueError):
+            raise ValueError("History must be private to its owner at %s" % path) from None
+        if not admitted:
+            raise ValueError("History must be private to its owner at %s" % path)
+
+    class _WindowsOs:
+        def __init__(self, base):
+            self._base = base
+
+        def __getattr__(self, name):
+            return getattr(self._base, name)
+
+        def open(self, path, flags, mode=0o777, *, dir_fd=None):
+            if _win_history_creation(path, flags, mode, dir_fd):
+                return _win_create_history_file(path)
+            if dir_fd is None:
+                return self._base.open(path, flags, mode)
+            return self._base.open(path, flags, mode, dir_fd=dir_fd)
+
+    rule_private_windows = _windows_rule_private
+    os = _WindowsOs(_WINDOWS_REAL_OS)
 BEGIN = RULE_STARTS["aac-usage rules"]
 END = RULE_ENDS["aac-usage rules"]
 
@@ -1564,15 +1818,11 @@ def cmd_install_rules(args):
         blocked_note = "not written: preflight failed at %s" % errors[0]["names"][0]
     else:
         try:
-            if os.name == "nt" and os.path.lexists(home / RULE_LAYOUT["history"]):
-                raise ValueError("cannot verify private history on Windows yet; nothing written")
             history = RuleHistory(home)
             rows = _install_rows(plan, history)
             errors = [group for group in plan["groups"] if group["status"] == "error"]
             if errors:
                 raise ValueError("not written: preflight failed at %s" % errors[0]["names"][0])
-            if os.name == "nt" and rows:
-                raise ValueError("cannot verify private history on Windows yet; nothing written")
         except (OSError, ValueError) as error:
             failed = True
             blocked_note = _error_text(error)
