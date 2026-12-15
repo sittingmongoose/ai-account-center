@@ -10,7 +10,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
-    ptr::{addr_of, null_mut},
+    ptr::{addr_of, addr_of_mut, null_mut},
 };
 use windows_sys::{
     Wdk::{
@@ -22,8 +22,8 @@ use windows_sys::{
     },
     Win32::{
         Foundation::{
-            ERROR_SUCCESS, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree, OBJ_CASE_INSENSITIVE,
-            RtlNtStatusToDosError, UNICODE_STRING,
+            ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+            OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING,
         },
         Security::{
             ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAce,
@@ -40,9 +40,10 @@ use windows_sys::{
             CREATE_NEW, CreateFileW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
             FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle,
+            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfo, FileIdInfo, FileRenameInfo,
+            GetFileInformationByHandleEx, OPEN_EXISTING, SYNCHRONIZE, SetFileInformationByHandle,
         },
         System::{
             IO::IO_STATUS_BLOCK,
@@ -420,6 +421,129 @@ pub(crate) fn create_owner_only_file_at(dir: &File, name: &std::ffi::OsStr) -> i
         FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
         false,
     )
+}
+
+fn encode_path(path: &Path) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// An exclusive live handle claim on one directory, able to rename that directory by handle.
+pub struct DirectoryClaim(File);
+
+impl DirectoryClaim {
+    fn acquire_handle(directory: &Path, exclusive: bool) -> io::Result<File> {
+        let wide = encode_path(directory)?;
+        let access = if exclusive {
+            DELETE | FILE_READ_ATTRIBUTES
+        } else {
+            FILE_READ_ATTRIBUTES
+        };
+        let share =
+            FILE_SHARE_READ | FILE_SHARE_WRITE | if exclusive { 0 } else { FILE_SHARE_DELETE };
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                access,
+                share,
+                null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    /// Claim `directory` exclusively, denying delete access to later opens while this handle lives.
+    pub fn acquire(directory: &Path) -> io::Result<Self> {
+        Self::acquire_handle(directory, true).map(Self)
+    }
+
+    fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+        let mut identity = FILE_ID_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                addr_of_mut!(identity).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if identity.FileId.Identifier.iter().all(|byte| *byte == 0) {
+            return Err(io::Error::other("Writer directory has no file identity"));
+        }
+        Ok((identity.VolumeSerialNumber, identity.FileId.Identifier))
+    }
+
+    /// Verify that this handle still names `directory` and remains its only delete-capable claim.
+    pub fn check(&self, directory: &Path) -> io::Result<()> {
+        let private = open_dir(directory)?;
+        if let Err(error) = admit_owner_only(&private) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{error:?}"),
+            ));
+        }
+        drop(private);
+        let observed = Self::acquire_handle(directory, false)?;
+        if Self::identity(&self.0)? != Self::identity(&observed)? {
+            return Err(io::Error::other("Writer directory changed"));
+        }
+        drop(observed);
+        match Self::acquire_handle(directory, true) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::Error::other("Directory claim is not exclusive")),
+        }
+    }
+
+    /// Rename the claimed directory from `source` to `destination` without replacing `destination`.
+    pub fn rename(&self, source: &Path, destination: &Path) -> io::Result<()> {
+        self.check(source)?;
+        let wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let byte_len = wide.len().saturating_mul(2);
+        let allocation = size_of::<FILE_RENAME_INFO>().saturating_add(byte_len);
+        let units = allocation.div_ceil(size_of::<usize>());
+        let mut raw = vec![0usize; units];
+        let mut info = FILE_RENAME_INFO::default();
+        info.Anonymous.Flags = 0;
+        info.RootDirectory = null_mut();
+        info.FileNameLength = u32::try_from(byte_len).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let base = raw.as_mut_ptr().cast::<u8>();
+        unsafe {
+            std::ptr::write(base.cast::<FILE_RENAME_INFO>(), info);
+            let name = base.add(std::mem::offset_of!(FILE_RENAME_INFO, FileName));
+            for (index, unit) in wide.iter().enumerate() {
+                let bytes = unit.to_le_bytes();
+                *name.add(index * 2) = bytes[0];
+                *name.add(index * 2 + 1) = bytes[1];
+            }
+            if SetFileInformationByHandle(
+                self.0.as_raw_handle(),
+                FileRenameInfo,
+                base.cast(),
+                u32::try_from(allocation).map_err(|_| io::ErrorKind::InvalidInput)?,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        self.check(destination)
+    }
 }
 
 pub(crate) fn mark_delete_on_close(file: &File) -> io::Result<()> {

@@ -13,6 +13,7 @@ const RULE_BACKUP: &str = "backup.json";
 const RULE_DONE: &str = "done";
 const RULE_CANCELLED: &str = "cancelled";
 const RULE_LOCK: &str = "writing";
+const RULE_WRITER: &str = "writer-v1";
 const RULE_VERBS: [&str; 3] = ["install", "adopt", "undo"];
 const RULE_MIRROR: &str = "initialize-t3-mirror";
 const SLOT: &str = "aac-usage rules";
@@ -2035,6 +2036,274 @@ fn private_write(path: &Path, data: &[u8]) -> Result<(), String> {
     require(private_read(path)? == data, "Incomplete history copy")
 }
 
+fn random_token() -> Result<Vec<u8>, String> {
+    let nonce = aac_files::profile_writes::random_hex(32).map_err(io_string)?;
+    Ok(format!("rule-guard-v1 {nonce}\n").into_bytes())
+}
+
+fn valid_writer_token(value: &[u8]) -> bool {
+    value.len() == 79
+        && value.starts_with(b"rule-guard-v1 ")
+        && value.ends_with(b"\n")
+        && value[14..78]
+            .iter()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+#[cfg(unix)]
+fn prove_process_lock(path: &Path) -> Result<(), String> {
+    let competing = aac_files::open_no_follow_read_write(path, false).map_err(io_string)?;
+    match aac_files::FileLease::try_hold(competing) {
+        Ok(_) => Err("Process lock cannot be confirmed on this volume".to_string()),
+        Err((_, error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(())
+        }
+        Err((_, error)) => Err(io_string(error)),
+    }
+}
+
+struct OwnerClaim {
+    pin: Pin,
+    token: Vec<u8>,
+    #[cfg(unix)]
+    file: std::fs::File,
+    #[cfg(unix)]
+    _lease: aac_files::FileLease,
+    #[cfg(windows)]
+    lease: aac_files::windows_acl::DirectoryClaim,
+}
+
+impl OwnerClaim {
+    #[cfg(unix)]
+    fn acquire(directory: &Path, new: bool, token: Vec<u8>) -> Result<Self, String> {
+        let marker = directory.join(RULE_WRITER);
+        if !new {
+            rule_private(&marker, false)?;
+        }
+        let file = aac_files::open_no_follow_read_write(&marker, new).map_err(io_string)?;
+        let mut validation = file.try_clone().map_err(io_string)?;
+        let pin = rule_private(&marker, false)?;
+        bound(&marker, &file, pin)?;
+        let lease = aac_files::FileLease::try_hold(file).map_err(|(_, error)| io_string(error))?;
+        prove_process_lock(&marker)?;
+        if new {
+            bound(&marker, &validation, pin)?;
+            validation.write_all(&token).map_err(io_string)?;
+            validation.flush().map_err(io_string)?;
+            validation.sync_all().map_err(io_string)?;
+            bound(&marker, &validation, pin)?;
+            sync_folder(directory)?;
+        }
+        let token = if new { token } else { private_read(&marker)? };
+        require(valid_writer_token(&token), "Unknown interrupted writer")?;
+        let owner = Self {
+            pin,
+            token,
+            file: validation,
+            _lease: lease,
+        };
+        owner.validate(directory)?;
+        Ok(owner)
+    }
+
+    #[cfg(windows)]
+    fn acquire(directory: &Path, new: bool, token: Vec<u8>) -> Result<Self, String> {
+        let marker = directory.join(RULE_WRITER);
+        if !new {
+            rule_private(&marker, false)?;
+        }
+        let lease =
+            aac_files::windows_acl::DirectoryClaim::acquire(directory).map_err(io_string)?;
+        rule_private(directory, true)?;
+        lease.check(directory).map_err(io_string)?;
+        if new {
+            private_write(&marker, &token)?;
+        }
+        let pin = rule_private(&marker, false)?;
+        let token = if new { token } else { private_read(&marker)? };
+        require(valid_writer_token(&token), "Unknown interrupted writer")?;
+        let owner = Self { pin, token, lease };
+        owner.validate(directory)?;
+        Ok(owner)
+    }
+
+    fn validate(&self, folder: &Path) -> Result<(), String> {
+        let path = folder.join(RULE_WRITER);
+        #[cfg(unix)]
+        bound(&path, &self.file, self.pin)?;
+        #[cfg(windows)]
+        {
+            rule_private(folder, true)?;
+            self.lease.check(folder).map_err(io_string)?;
+        }
+        require(
+            rule_private(&path, false)? == self.pin && private_read(&path)? == self.token,
+            "The writer marker changed",
+        )
+    }
+
+    #[cfg(windows)]
+    fn rename_directory(&self, source: &Path, destination: &Path) -> Result<(), String> {
+        self.lease.rename(source, destination).map_err(io_string)
+    }
+}
+
+struct WriterGuard {
+    root: PathBuf,
+    lock: PathBuf,
+    stage: PathBuf,
+    root_id: (u64, u64),
+    directory_id: (u64, u64),
+    owner: OwnerClaim,
+    retired: bool,
+}
+
+impl WriterGuard {
+    fn claim(root: &Path) -> Result<Self, String> {
+        rule_direct(root)?;
+        let root_id = private_id(root)?;
+        let nonce = aac_files::profile_writes::random_hex(24).map_err(io_string)?;
+        let stage = root.with_file_name(format!(".agent-rules-slot-{nonce}"));
+        let directory_id = make_directory(&stage)?;
+        let token = random_token()?;
+        let owner = match OwnerClaim::acquire(&stage, true, token) {
+            Ok(owner) => owner,
+            Err(error) => {
+                let _ = discard_empty_stage(root, root_id, &stage, directory_id);
+                return Err(error);
+            }
+        };
+        let lock = root.join(RULE_LOCK);
+        let guard = Self {
+            root: root.to_path_buf(),
+            lock,
+            stage,
+            root_id,
+            directory_id,
+            owner,
+            retired: false,
+        };
+        if let Err(error) = guard.move_directory(&guard.stage.clone(), &guard.lock.clone(), true) {
+            let cleanup = guard.discard_owned_stage();
+            return Err(cleanup.err().unwrap_or(error));
+        }
+        guard.held()?;
+        Ok(guard)
+    }
+
+    fn verify_location(&self, directory: &Path) -> Result<(), String> {
+        rule_direct(directory)?;
+        require(
+            private_id(&self.root)? == self.root_id && private_id(directory)? == self.directory_id,
+            "The writer directory moved",
+        )
+    }
+
+    fn inspect(&self, directory: &Path) -> Result<(), String> {
+        self.verify_location(directory)?;
+        self.owner.validate(directory)
+    }
+
+    fn held(&self) -> Result<(), String> {
+        self.inspect(&self.lock)
+    }
+
+    fn marker_only(&self, directory: &Path) -> Result<(), String> {
+        let names = member_names(directory)?;
+        require(
+            names.len() == 1 && names.iter().any(|name| name == RULE_WRITER),
+            "Inspect interrupted staging before another write",
+        )
+    }
+
+    fn move_directory(
+        &self,
+        source: &Path,
+        destination: &Path,
+        marker_only: bool,
+    ) -> Result<(), String> {
+        self.inspect(source)?;
+        if marker_only {
+            self.marker_only(source)?;
+        }
+        #[cfg(unix)]
+        aac_files::rename_no_replace(source, destination).map_err(io_string)?;
+        #[cfg(windows)]
+        self.owner.rename_directory(source, destination)?;
+        #[cfg(not(any(unix, windows)))]
+        return Err("Exclusive publication is not verified on this platform".to_string());
+        sync_folder(destination.parent().unwrap_or(destination))?;
+        sync_folder(source.parent().unwrap_or(source))?;
+        self.inspect(destination)
+    }
+
+    fn discard_owned_stage(&self) -> Result<(), String> {
+        self.verify_location(&self.stage)?;
+        let marker = self.stage.join(RULE_WRITER);
+        let names = member_names(&self.stage)?;
+        require(
+            names.len() == 1 && names.iter().any(|name| name == RULE_WRITER),
+            "Unexpected staging contents",
+        )?;
+        require(
+            private_read(&marker)? == self.owner.token,
+            "Unexpected staging contents",
+        )?;
+        self.owner.validate(&self.stage)?;
+        std::fs::remove_file(&marker).map_err(io_string)?;
+        std::fs::remove_dir(&self.stage).map_err(io_string)?;
+        sync_folder(self.stage.parent().unwrap_or(&self.stage))
+    }
+
+    fn retire(&mut self) -> Result<(), String> {
+        if self.retired {
+            return Ok(());
+        }
+        self.move_directory(&self.lock.clone(), &self.stage.clone(), true)?;
+        self.discard_owned_stage()?;
+        self.retired = true;
+        Ok(())
+    }
+}
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        if self.retired {
+            return;
+        }
+        if self
+            .move_directory(&self.lock.clone(), &self.stage.clone(), true)
+            .is_ok()
+        {
+            let _ = self.discard_owned_stage();
+        }
+    }
+}
+
+fn discard_empty_stage(
+    root: &Path,
+    root_id: (u64, u64),
+    stage: &Path,
+    directory_id: (u64, u64),
+) -> Result<(), String> {
+    rule_direct(stage)?;
+    require(
+        private_id(root)? == root_id && private_id(stage)? == directory_id,
+        "The writer directory moved",
+    )?;
+    require(
+        member_names(stage)?.is_empty(),
+        "Unexpected staging contents",
+    )?;
+    std::fs::remove_dir(stage).map_err(io_string)?;
+    sync_folder(stage.parent().unwrap_or(stage))
+}
+
 struct History {
     home: PathBuf,
     root: PathBuf,
@@ -2284,35 +2553,23 @@ impl History {
 
     fn with_lock<T>(&self, body: impl FnOnce(Held<'_>) -> Result<T, String>) -> Result<T, String> {
         rule_direct(&self.root)?;
-        let root_id = match make_directory(&self.root) {
-            Ok(id) => id,
+        match make_directory(&self.root) {
+            Ok(_) => {}
             Err(error) => {
                 if lexists(&self.root) {
-                    private_id(&self.root)?
+                    private_id(&self.root)?;
                 } else {
                     return Err(error);
                 }
             }
+        }
+        let mut guard = WriterGuard::claim(&self.root)?;
+        let result = {
+            let held = || guard.held();
+            self.check(&held, self.pending.is_some())
+                .and_then(|_| body(&held))
         };
-        let lock = self.root.join(RULE_LOCK);
-        let lock_id = make_directory(&lock)?;
-        let root = self.root.clone();
-        let lock_path = lock.clone();
-        let held = move || -> Result<(), String> {
-            require(
-                private_id(&root)? == root_id && private_id(&lock_path)? == lock_id,
-                "Rules history ownership changed",
-            )
-        };
-        let result = (|| -> Result<T, String> {
-            self.check(&held, self.pending.is_some())?;
-            body(&held)
-        })();
-        let finish = (|| -> Result<(), String> {
-            held()?;
-            std::fs::remove_dir(&lock).map_err(io_string)?;
-            sync_folder(&self.root)
-        })();
+        let finish = guard.retire();
         match (result, finish) {
             (Ok(value), Ok(())) => Ok(value),
             (_, Err(error)) => Err(error),
@@ -2615,7 +2872,7 @@ fn deposit(
     private_write(&temporary, payload)?;
     held()?;
     require(!lexists(&target), "Receipt appeared during transaction")?;
-    std::fs::rename(&temporary, &target).map_err(io_string)?;
+    aac_files::rename_no_replace(&temporary, &target).map_err(io_string)?;
     sync_folder(directory)?;
     sync_folder(&root.join(RULE_LOCK))?;
     held()?;
@@ -4029,6 +4286,479 @@ mod tests {
                 .expect("fixture")
                 .starts_with(RULE_OPENING)
         );
+    }
+
+    #[cfg(unix)]
+    const PYTHON_HOLDER: &str = r#"
+import sys
+import time
+from pathlib import Path
+home = Path(sys.argv[1]).resolve()
+ready = Path(sys.argv[2])
+release = Path(sys.argv[3])
+writer = Path(sys.argv[4])
+namespace = {"__file__": str(writer), "__name__": "aac_usage_holder", "__doc__": ""}
+exec(compile(writer.read_bytes(), str(writer), "exec"), namespace)
+history = namespace["RuleHistory"](home)
+with history.lock() as held:
+    held()
+    ready.write_text("ready\n")
+    deadline = time.monotonic() + 30
+    while not release.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+print("released")
+"#;
+
+    #[cfg(unix)]
+    const PYTHON_PROBE: &str = r#"
+import errno
+import fcntl
+import os
+import re
+import sys
+from pathlib import Path
+home = Path(sys.argv[1]).resolve()
+marker = home / ".agent-rules-history-v1" / "writing" / "writer-v1"
+raw = marker.read_bytes() if marker.exists() else b""
+print("valid" if re.fullmatch(rb"rule-guard-v1 [a-f0-9]{64}\n", raw) else "invalid")
+try:
+    fd = os.open(marker, os.O_RDWR | os.O_NOFOLLOW)
+except OSError:
+    print("open-error")
+    raise SystemExit(2)
+try:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        print("busy" if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES) else "error")
+    else:
+        print("free")
+finally:
+    os.close(fd)
+"#;
+
+    #[cfg(unix)]
+    fn python_writer() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage")
+            .canonicalize()
+            .expect("python rules writer fixture")
+    }
+
+    #[cfg(unix)]
+    fn python_install(home: &Path) -> std::process::Output {
+        std::process::Command::new("timeout")
+            .arg("10")
+            .arg("python3")
+            .arg("-IB")
+            .arg(python_writer())
+            .arg("install-rules")
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .output()
+            .expect("python writer process completes")
+    }
+
+    #[cfg(unix)]
+    fn python_probe(home: &Path) -> std::process::Output {
+        std::process::Command::new("timeout")
+            .arg("10")
+            .arg("python3")
+            .arg("-IB")
+            .arg("-c")
+            .arg(PYTHON_PROBE)
+            .arg(home)
+            .output()
+            .expect("python lock probe completes")
+    }
+
+    #[cfg(unix)]
+    fn spawn_python_holder(home: &Path, control: &Path) -> std::process::Child {
+        std::process::Command::new("python3")
+            .arg("-IB")
+            .arg("-c")
+            .arg(PYTHON_HOLDER)
+            .arg(home)
+            .arg(control.join("ready"))
+            .arg(control.join("release"))
+            .arg(python_writer())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("python lock holder starts")
+    }
+
+    #[cfg(unix)]
+    fn wait_for_path(path: &Path, message: &str) {
+        let started = std::time::Instant::now();
+        while !path.exists() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "{message}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn finish_child(child: &mut std::process::Child, message: &str) -> std::process::ExitStatus {
+        let started = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status,
+                Ok(None) => {}
+                Err(error) => panic!("{message}: {error}"),
+            }
+            if started.elapsed() >= std::time::Duration::from_secs(10) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{message}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    struct ReleaseSender(std::sync::mpsc::Sender<()>);
+
+    #[cfg(unix)]
+    impl Drop for ReleaseSender {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    #[cfg(unix)]
+    struct ReleaseFile(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for ReleaseFile {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, b"release\n");
+        }
+    }
+
+    #[cfg(unix)]
+    fn stage_entries(home: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(home)
+            .expect("valid offline rules fixture")
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(".agent-rules-slot-") {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    #[cfg(unix)]
+    fn output_text(output: &std::process::Output) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_writer_claim_excludes_python_and_releases_cleanly() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let history = History::load(&home, None, false).expect("empty history");
+        let (ready_send, ready) = std::sync::mpsc::channel();
+        let (release_send, release) = std::sync::mpsc::channel();
+        let (done_send, done) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = history.with_lock(|held| {
+                held()?;
+                ready_send
+                    .send(())
+                    .map_err(|_| "native holder readiness failed".to_string())?;
+                release
+                    .recv()
+                    .map_err(|_| "native holder release failed".to_string())?;
+                held()
+            });
+            done_send.send(result).expect("native holder result sends");
+        });
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("native holder became ready");
+        let release_once = ReleaseSender(release_send);
+        let active = tree(&home);
+        let refusal = python_install(&home);
+        let probe = python_probe(&home);
+        let after_refusal = tree(&home);
+        drop(release_once);
+        let result = done
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("native holder finished");
+        worker.join().expect("native holder joined");
+        assert!(result.is_ok(), "native holder result: {result:?}");
+        assert_eq!(active, after_refusal);
+        assert!(!refusal.status.success(), "{}", output_text(&refusal));
+        let probe_text = output_text(&probe);
+        assert!(probe_text.contains("valid"), "{probe_text}");
+        assert!(probe_text.contains("busy"), "{probe_text}");
+        assert_eq!(std::fs::read(&claude).expect("fixture"), b"# Mine\n");
+        assert!(stage_entries(&home).is_empty());
+        assert!(!home.join(RULE_HISTORY).join(RULE_LOCK).exists());
+        let installed = python_install(&home);
+        assert!(installed.status.success(), "{}", output_text(&installed));
+        assert!(
+            std::fs::read_to_string(&claude)
+                .expect("fixture")
+                .starts_with(RULE_OPENING)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn python_writer_claim_excludes_native_and_releases_cleanly() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let control = tempfile::tempdir().expect("control fixture");
+        let mut child = spawn_python_holder(&home, control.path());
+        let release_once = ReleaseFile(control.path().join("release"));
+        wait_for_path(&control.path().join("ready"), "python holder became ready");
+        let active = tree(&home);
+        let (native_out, native_failed) = run_at(&home);
+        let direct_claim = WriterGuard::claim(&home.join(RULE_HISTORY));
+        let probe = python_probe(&home);
+        let after_refusal = tree(&home);
+        drop(release_once);
+        let status = finish_child(&mut child, "python holder finished");
+        assert!(status.success());
+        assert!(native_failed, "{native_out}");
+        assert!(direct_claim.is_err());
+        assert_eq!(active, after_refusal);
+        let probe_text = output_text(&probe);
+        assert!(probe_text.contains("valid"), "{probe_text}");
+        assert!(probe_text.contains("busy"), "{probe_text}");
+        assert_eq!(std::fs::read(&claude).expect("fixture"), b"# Mine\n");
+        assert!(!home.join(RULE_HISTORY).join(RULE_LOCK).exists());
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(
+            std::fs::read_to_string(&claude)
+                .expect("fixture")
+                .starts_with(RULE_OPENING)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_interrupted_owner_fixture() {
+        let Some(home) = std::env::var_os("AAC_AR46_HOLDER_HOME").map(PathBuf::from) else {
+            return;
+        };
+        let Some(ready) = std::env::var_os("AAC_AR46_HOLDER_READY").map(PathBuf::from) else {
+            return;
+        };
+        let history = History::load(&home, None, false).expect("empty history");
+        let result: Result<(), String> = history.with_lock(move |held| {
+            held()?;
+            std::fs::write(&ready, b"ready\n").map_err(io_string)?;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        });
+        result.expect("native interrupted holder fixture");
+    }
+
+    #[cfg(unix)]
+    fn spawn_native_holder(home: &Path, control: &Path) -> std::process::Child {
+        let current = std::env::current_exe().expect("current test binary");
+        std::process::Command::new(current)
+            .arg("--exact")
+            .arg("reader::rules::tests::native_interrupted_owner_fixture")
+            .env("AAC_AR46_HOLDER_HOME", home)
+            .env("AAC_AR46_HOLDER_READY", control.join("ready"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("native lock holder starts")
+    }
+
+    #[cfg(unix)]
+    fn interrupted_lock_proof(home: &Path) {
+        let probe = python_probe(home);
+        let before = tree(home);
+        let (native_out, native_failed) = run_at(home);
+        let python_refusal = python_install(home);
+        let after = tree(home);
+        assert!(native_failed, "{native_out}");
+        assert!(
+            !python_refusal.status.success(),
+            "{}",
+            output_text(&python_refusal)
+        );
+        assert_eq!(before, after);
+        let probe_text = output_text(&probe);
+        assert!(probe_text.contains("valid"), "{probe_text}");
+        assert!(probe_text.contains("free"), "{probe_text}");
+        let entries = member_names(&home.join(RULE_HISTORY).join(RULE_LOCK)).expect("lock entries");
+        assert_eq!(entries, vec![RULE_WRITER.to_string()]);
+        assert!(stage_entries(home).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_python_owner_releases_claim_without_takeover() {
+        let home = temp_home();
+        put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let control = tempfile::tempdir().expect("control fixture");
+        let mut child = spawn_python_holder(&home, control.path());
+        wait_for_path(&control.path().join("ready"), "python holder became ready");
+        child.kill().expect("python holder interrupted");
+        finish_child(&mut child, "python holder stopped");
+        interrupted_lock_proof(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_native_owner_releases_claim_without_takeover() {
+        let home = temp_home();
+        put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let control = tempfile::tempdir().expect("control fixture");
+        let mut child = spawn_native_holder(&home, control.path());
+        wait_for_path(&control.path().join("ready"), "native holder became ready");
+        child.kill().expect("native holder interrupted");
+        finish_child(&mut child, "native holder stopped");
+        interrupted_lock_proof(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moving_writer_directory_breaks_owner_validation_without_cleanup() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let history = History::load(&home, None, false).expect("empty history");
+        let (ready_send, ready) = std::sync::mpsc::channel();
+        let (release_send, release) = std::sync::mpsc::channel();
+        let (done_send, done) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result: Result<(), String> = history.with_lock(|held| {
+                held()?;
+                ready_send
+                    .send(())
+                    .map_err(|_| "moved-lock holder readiness failed".to_string())?;
+                release
+                    .recv()
+                    .map_err(|_| "moved-lock holder release failed".to_string())?;
+                held()
+            });
+            done_send.send(result).expect("moved-lock result sends");
+        });
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("moved-lock holder became ready");
+        let release_once = ReleaseSender(release_send);
+        std::fs::rename(
+            home.join(RULE_HISTORY).join(RULE_LOCK),
+            home.join(RULE_HISTORY).join("moved-writing"),
+        )
+        .expect("fixture");
+        drop(release_once);
+        let result = done
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("moved-lock holder finished");
+        worker.join().expect("moved-lock holder joined");
+        assert!(result.is_err(), "moved writer unexpectedly remained valid");
+        assert_eq!(std::fs::read(&claude).expect("fixture"), b"# Mine\n");
+        let moved_marker = std::fs::read(
+            home.join(RULE_HISTORY)
+                .join("moved-writing")
+                .join(RULE_WRITER),
+        )
+        .expect("fixture");
+        assert!(valid_writer_token(&moved_marker));
+        assert!(!home.join(RULE_HISTORY).join(RULE_LOCK).exists());
+        assert!(stage_entries(&home).is_empty());
+    }
+
+    #[cfg(unix)]
+    fn private_lock_fixture(home: &Path, marker: Option<&[u8]>, open_permissions: bool) {
+        let root = home.join(RULE_HISTORY);
+        let lock = root.join(RULE_LOCK);
+        std::fs::create_dir_all(&lock).expect("fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+                .expect("fixture");
+            std::fs::set_permissions(
+                &lock,
+                std::fs::Permissions::from_mode(if open_permissions { 0o777 } else { 0o700 }),
+            )
+            .expect("fixture");
+        }
+        if let Some(bytes) = marker {
+            let path = lock.join(RULE_WRITER);
+            std::fs::write(&path, bytes).expect("fixture");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    &path,
+                    std::fs::Permissions::from_mode(if open_permissions { 0o666 } else { 0o600 }),
+                )
+                .expect("fixture");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn abandoned_tokenless_unknown_moved_and_differently_owned_locks_refuse() {
+        let valid = format!("rule-guard-v1 {}\n", "a".repeat(64)).into_bytes();
+        for shape in ["tokenless", "unknown", "stale", "differently-owned"] {
+            let home = temp_home();
+            put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+            match shape {
+                "tokenless" => private_lock_fixture(&home, None, false),
+                "unknown" => private_lock_fixture(&home, Some(b"unknown\n"), false),
+                "stale" => private_lock_fixture(&home, Some(&valid), false),
+                _ => private_lock_fixture(&home, Some(&valid), true),
+            }
+            let before = tree(&home);
+            let (out, failed) = run_at(&home);
+            let guard = WriterGuard::claim(&home.join(RULE_HISTORY));
+            assert!(failed, "{shape}: {out}");
+            assert!(guard.is_err(), "{shape}");
+            assert_eq!(tree(&home), before, "{shape}");
+            assert!(stage_entries(&home).is_empty(), "{shape}");
+        }
+        let home = temp_home();
+        put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        private_lock_fixture(&home, Some(&valid), false);
+        std::fs::rename(
+            home.join(RULE_HISTORY).join(RULE_LOCK),
+            home.join(RULE_HISTORY).join("moved-writing"),
+        )
+        .expect("fixture");
+        let target = home.join(".claude/CLAUDE.md");
+        let target_before = std::fs::read(&target).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+        assert_eq!(std::fs::read(&target).expect("fixture"), target_before);
+        assert_eq!(
+            std::fs::read(
+                home.join(RULE_HISTORY)
+                    .join("moved-writing")
+                    .join(RULE_WRITER)
+            )
+            .expect("fixture"),
+            valid
+        );
+        assert_eq!(
+            member_names(&home.join(RULE_HISTORY)).expect("fixture"),
+            vec!["moved-writing".to_string()]
+        );
+        assert!(stage_entries(&home).is_empty());
     }
 
     #[test]
