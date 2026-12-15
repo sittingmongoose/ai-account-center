@@ -388,13 +388,7 @@ impl Job {
             self.fill(host, "failed", message);
             self.host_done(host);
         } else {
-            self.finish_host(
-                host,
-                call.event(),
-                call.timed_out(),
-                older_grok,
-                older_vibe,
-            );
+            self.finish_host(host, call.event(), call.timed_out(), older_grok, older_vibe);
         }
     }
 

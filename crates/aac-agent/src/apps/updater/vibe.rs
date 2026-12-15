@@ -62,9 +62,7 @@ impl AppUpdater for Vibe {
             };
             match cx.system.processes(cx.platform).await {
                 Ok(table) if running_from_bin(&table, &bin) => {
-                    cx.record(|record| {
-                        record.blame(FailureCause::InUse, Some("vibe_running"))
-                    });
+                    cx.record(|record| record.blame(FailureCause::InUse, Some("vibe_running")));
                     Err((Status::ActionRequired, "in_use"))
                 }
                 Ok(_) => Ok(()),
@@ -99,7 +97,11 @@ fn registry_root(cx: &Context) -> PathBuf {
 fn in_registry(cx: &Context, path: &Path) -> bool {
     let root = registry_root(cx);
     crate::apps::within(path, &root, cx.platform)
-        || crate::apps::within(&crate::apps::real(path), &crate::apps::real(&root), cx.platform)
+        || crate::apps::within(
+            &crate::apps::real(path),
+            &crate::apps::real(&root),
+            cx.platform,
+        )
 }
 
 fn folded(path: &Path) -> String {
@@ -130,7 +132,11 @@ fn same_path(cx: &Context, left: &Path, right: &Path) -> bool {
 fn inside_bin(cx: &Context, path: &Path, bin: &Path) -> bool {
     path.parent()
         .is_some_and(|parent| same_folder(cx, parent, bin))
-        || crate::apps::within(&crate::apps::real(path), &crate::apps::real(bin), cx.platform)
+        || crate::apps::within(
+            &crate::apps::real(path),
+            &crate::apps::real(bin),
+            cx.platform,
+        )
 }
 
 fn copy_names(cx: &Context) -> Vec<String> {
@@ -625,11 +631,7 @@ async fn newest(cx: &Context, deadline: Instant) -> Option<String> {
         .then_some(found)
 }
 
-async fn upgrade_once(
-    cx: &Context,
-    uv: &Path,
-    deadline: Instant,
-) -> Result<(), UpdateFailure> {
+async fn upgrade_once(cx: &Context, uv: &Path, deadline: Instant) -> Result<(), UpdateFailure> {
     run_uv(
         cx,
         uv,
@@ -878,8 +880,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-                .expect("mode");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
         }
     }
 
@@ -898,12 +899,7 @@ mod tests {
         let acp = bin.join(if windows { "vibe-acp.exe" } else { "vibe-acp" });
         executable(&acp);
         executable(&bin.join(if windows { "vibe.exe" } else { "vibe" }));
-        Rig {
-            uv,
-            bin,
-            acp,
-            home,
-        }
+        Rig { uv, bin, acp, home }
     }
 
     fn uv_system(rig: &Rig, plan: Arc<Mutex<Plan>>) -> Arc<FakeSystem> {
@@ -979,7 +975,11 @@ mod tests {
                 }
                 panic!("unexpected uv call: {argv:?}");
             }
-            assert_eq!(argv.last().map(String::as_str), Some("--version"), "{argv:?}");
+            assert_eq!(
+                argv.last().map(String::as_str),
+                Some("--version"),
+                "{argv:?}"
+            );
             let plan = plan.lock().expect("plan");
             match plan.stray_versions.get(Path::new(&spec.argv[0])) {
                 Some(version) => Ok(CommandOutput {
@@ -1082,7 +1082,13 @@ mod tests {
                     row["version"].as_str(),
                     row["manager"].as_str(),
                 ),
-                (Some(status), Some(code), Some(listed), Some(after), Some("uv")),
+                (
+                    Some(status),
+                    Some(code),
+                    Some(listed),
+                    Some(after),
+                    Some("uv")
+                ),
                 "{listed}"
             );
             assert_eq!(row["updateAttempted"], true);
@@ -1106,12 +1112,7 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let rig = rig(root.path(), Platform::Ubuntu, true);
         let system = uv_system(&rig, plan(Some(NEW))).with_fetch(pypi(NEW));
-        let cx = context_with(
-            root.path(),
-            Platform::Ubuntu,
-            vec![rig.bin.clone()],
-            system,
-        );
+        let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(
             (row["status"].as_str(), row["version"].as_str()),
@@ -1169,12 +1170,7 @@ mod tests {
             let plan = plan(Some(listed));
             plan.lock().expect("plan").upgrade_to = upgraded_to.map(str::to_owned);
             let system = uv_system(&rig, plan).with_fetch(pypi(NEW));
-            let cx = context_with(
-                root.path(),
-                Platform::Ubuntu,
-                vec![rig.bin.clone()],
-                system,
-            );
+            let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
             let row = attempt(vibe_updater(), &cx).await.to_value();
             assert_eq!(
                 (
@@ -1196,12 +1192,7 @@ mod tests {
         let plan = plan(Some(OLD));
         plan.lock().expect("plan").upgrade_failures = 2;
         let system = uv_system(&rig, plan.clone()).with_fetch(pypi(NEW));
-        let cx = context_with(
-            root.path(),
-            Platform::Ubuntu,
-            vec![rig.bin.clone()],
-            system,
-        );
+        let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(
             (row["status"].as_str(), row["messageCode"].as_str()),
@@ -1234,12 +1225,7 @@ mod tests {
         let plan = plan(Some(OLD));
         plan.lock().expect("plan").upgrade_timeout = true;
         let system = uv_system(&rig, plan.clone()).with_fetch(pypi(NEW));
-        let cx = context_with(
-            root.path(),
-            Platform::Ubuntu,
-            vec![rig.bin.clone()],
-            system,
-        );
+        let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(
             (row["status"].as_str(), row["messageCode"].as_str()),
@@ -1264,12 +1250,7 @@ mod tests {
         let plan = plan(Some(OLD));
         plan.lock().expect("plan").after_raw = Some("mistral-vibe vbanana\n- vibe\n".into());
         let system = uv_system(&rig, plan).with_fetch(pypi(NEW));
-        let cx = context_with(
-            root.path(),
-            Platform::Ubuntu,
-            vec![rig.bin.clone()],
-            system,
-        );
+        let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(
             (row["status"].as_str(), row["messageCode"].as_str()),
@@ -1289,12 +1270,7 @@ mod tests {
             } else {
                 system
             };
-            let cx = context_with(
-                root.path(),
-                Platform::Ubuntu,
-                vec![rig.bin.clone()],
-                system,
-            );
+            let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
             let row = attempt(vibe_updater(), &cx).await.to_value();
             assert_eq!(
                 (
@@ -1318,9 +1294,7 @@ mod tests {
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(row["status"], "not_installed");
         assert!(
-            tails(&system)
-                .iter()
-                .all(|tail| !tail.contains("upgrade")),
+            tails(&system).iter().all(|tail| !tail.contains("upgrade")),
             "{:?}",
             tails(&system)
         );
@@ -1342,11 +1316,7 @@ mod tests {
             (row["status"].as_str(), row["messageCode"].as_str()),
             (Some("unknown"), Some("readiness_unknown"))
         );
-        assert_eq!(
-            row["diagnostics"]["reason"],
-            "vibe_acp_missing",
-            "{row}"
-        );
+        assert_eq!(row["diagnostics"]["reason"], "vibe_acp_missing", "{row}");
     }
 
     #[tokio::test]
@@ -1384,9 +1354,7 @@ mod tests {
                 shared::display_path(&cx.host, &copy)
             );
             assert!(
-                tails(&system)
-                    .iter()
-                    .all(|tail| !tail.contains("upgrade")),
+                tails(&system).iter().all(|tail| !tail.contains("upgrade")),
                 "{:?}",
                 tails(&system)
             );
@@ -1481,9 +1449,7 @@ mod tests {
         );
         assert_eq!(row["diagnostics"]["cause"], "in_use");
         assert!(
-            tails(&system)
-                .iter()
-                .all(|tail| !tail.contains("upgrade")),
+            tails(&system).iter().all(|tail| !tail.contains("upgrade")),
             "{:?}",
             tails(&system)
         );
@@ -1534,7 +1500,9 @@ mod tests {
     async fn t3_running_another_vibe_copy_is_named_in_the_details_only() {
         let root = tempfile::tempdir().expect("root");
         let rig = rig(root.path(), Platform::Ubuntu, false);
-        let registry_acp = root.path().join("home/.t3/tools/mistral-vibe/3.2.1/vibe-acp");
+        let registry_acp = root
+            .path()
+            .join("home/.t3/tools/mistral-vibe/3.2.1/vibe-acp");
         executable(&registry_acp);
         write_settings(
             &rig,
@@ -1547,22 +1515,14 @@ mod tests {
             }),
         );
         let system = uv_system(&rig, plan(Some(NEW))).with_fetch(pypi(NEW));
-        let cx = context_with(
-            root.path(),
-            Platform::Ubuntu,
-            vec![rig.bin.clone()],
-            system,
-        );
+        let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(row["status"], "current", "{row}");
         assert_eq!(
             row["diagnostics"]["owner"]["t3Executable"],
             shared::display_path(&cx.host, &registry_acp)
         );
-        assert_eq!(
-            row["diagnostics"]["notes"],
-            json!(["t3_runs_another_copy"])
-        );
+        assert_eq!(row["diagnostics"]["notes"], json!(["t3_runs_another_copy"]));
 
         let root = tempfile::tempdir().expect("root");
         let rig = rig(root.path(), Platform::Ubuntu, false);
@@ -1577,12 +1537,7 @@ mod tests {
             }),
         );
         let system = uv_system(&rig, plan(Some(NEW))).with_fetch(pypi(NEW));
-        let cx = context_with(
-            root.path(),
-            Platform::Ubuntu,
-            vec![rig.bin.clone()],
-            system,
-        );
+        let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(row["status"], "current", "{row}");
         assert!(
@@ -1619,7 +1574,3 @@ mod tests {
         );
     }
 }
-
-
-
-

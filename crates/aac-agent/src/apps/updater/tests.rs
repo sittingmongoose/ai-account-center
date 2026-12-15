@@ -98,10 +98,11 @@ impl System for FakeSystem {
         timeout: Duration,
     ) -> BoxFuture<'a, Result<Vec<u8>, UpdateFailure>> {
         Box::pin(async move {
-            self.fetches
-                .lock()
-                .expect("fetches")
-                .push((url.to_owned(), maximum, timeout.as_secs()));
+            self.fetches.lock().expect("fetches").push((
+                url.to_owned(),
+                maximum,
+                timeout.as_secs(),
+            ));
             match self.fetched.lock().expect("fetched").clone() {
                 Some(answer) => answer,
                 None => Err(UpdateFailure::failed()),

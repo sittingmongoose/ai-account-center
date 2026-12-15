@@ -257,7 +257,11 @@ pub(super) async fn vibe(host: &Host, probe: &impl Probe) -> Option<Install> {
     match list.output().map(vibe_list) {
         Some(VibeList::Found(found)) => {
             let dir = probe
-                .run(&uv, &args(&["--color", "never", "tool", "dir", "--bin"]), 20)
+                .run(
+                    &uv,
+                    &args(&["--color", "never", "tool", "dir", "--bin"]),
+                    20,
+                )
                 .await;
             let bin = dir
                 .output()
@@ -273,9 +277,7 @@ pub(super) async fn vibe(host: &Host, probe: &impl Probe) -> Option<Install> {
                 .unwrap_or_default();
             Some(Install::new("uv", current))
         }
-        Some(VibeList::Absent) => {
-            vibe_elsewhere(host).map(|_| Install::new("unsupported", None))
-        }
+        Some(VibeList::Absent) => vibe_elsewhere(host).map(|_| Install::new("unsupported", None)),
         Some(VibeList::Unreadable) => Some(Install::new("uv", None)),
         None => vibe_acp_in(&fallback, windows).map(|_| Install::new("uv", None)),
     }

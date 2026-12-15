@@ -369,7 +369,13 @@ fn mistral_vibe_rows_normalize_and_restore() {
         row["message"],
         "Mistral Vibe is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed."
     );
-    let mut older = vibe_row(host, "older_copy_first", "action_required", "3.2.4", "3.2.4");
+    let mut older = vibe_row(
+        host,
+        "older_copy_first",
+        "action_required",
+        "3.2.4",
+        "3.2.4",
+    );
     older["strays"] = json!([{"location": "homebrew", "version": "3.2.0", "shadows": true}]);
     let row = rows::normalize(host, "mistral-vibe", &older).expect("older copy row");
     let message = row["message"].as_str().expect("message");
@@ -568,7 +574,10 @@ fn an_agent_from_before_grok_build_owes_its_own_update_on_those_rows_only() {
     };
     job.finish_host(host, Some(&event), false, true, true);
     assert_eq!(job.results.len(), 13);
-    for (app, label) in [("grok-build", "Grok Build"), ("mistral-vibe", "Mistral Vibe")] {
+    for (app, label) in [
+        ("grok-build", "Grok Build"),
+        ("mistral-vibe", "Mistral Vibe"),
+    ] {
         let at = job.has(host, app).expect("newer app keeps its row");
         let row = &job.results[at];
         assert_eq!(
@@ -1584,7 +1593,10 @@ fn a_mistral_vibe_retry_record_keeps_release_76_and_77_views_and_loads_whole() {
     assert_eq!(loaded.expected_results, Some(3));
     assert_eq!(loaded.results.len(), 3);
     let scope = retry_scope(&loaded).expect("every row is retryable");
-    assert_eq!(scope["alexis"], json!(["omp", "grok-build", "mistral-vibe"]));
+    assert_eq!(
+        scope["alexis"],
+        json!(["omp", "grok-build", "mistral-vibe"])
+    );
 }
 
 #[test]

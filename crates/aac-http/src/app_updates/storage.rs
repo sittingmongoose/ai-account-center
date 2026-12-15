@@ -592,23 +592,22 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         .filter(owns_host)
         .find(|host| raw["activePlatform"] == host.id)
         .map(|host| host.id.into());
-    let scope =
-        if matches!(origin, Origin::Release77 | Origin::Release80)
-            && full_scope.is_some()
-            && scoped_results == catalog_results
-        {
-            None
-        } else {
-            scope.map(|mut active| {
-                active.retain(|_, apps| {
-                    apps.as_array_mut().is_some_and(|apps| {
-                        apps.retain(|app| app != RETIRED_APP_UPDATE);
-                        !apps.is_empty()
-                    })
-                });
-                active
-            })
-        };
+    let scope = if matches!(origin, Origin::Release77 | Origin::Release80)
+        && full_scope.is_some()
+        && scoped_results == catalog_results
+    {
+        None
+    } else {
+        scope.map(|mut active| {
+            active.retain(|_, apps| {
+                apps.as_array_mut().is_some_and(|apps| {
+                    apps.retain(|app| app != RETIRED_APP_UPDATE);
+                    !apps.is_empty()
+                })
+            });
+            active
+        })
+    };
     let job = Job {
         id: id.into(),
         state: state.into(),
