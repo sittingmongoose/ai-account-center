@@ -405,26 +405,28 @@ fn is_link_path(path: &Path) -> bool {
 
 type Pin = (u64, u64, u32, u32);
 
-fn meta_pin(path: &Path, meta: &std::fs::Metadata) -> Pin {
+#[cfg(windows)]
+fn pin_links(links: u64) -> Result<u32, String> {
+    u32::try_from(links).map_err(|_| "File link count is out of range".to_string())
+}
+
+fn meta_pin(path: &Path, meta: &std::fs::Metadata) -> Result<Pin, String> {
     #[cfg(unix)]
     {
         let _ = path;
         use std::os::unix::fs::MetadataExt;
-        (
+        Ok((
             meta.dev(),
             meta.ino(),
             u32::try_from(meta.nlink()).unwrap_or(u32::MAX),
             meta.mode() & 0o7777,
-        )
+        ))
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        let links = if meta.is_dir() {
-            1
-        } else {
-            aac_files::link_count(path).unwrap_or(1)
-        };
+        let file = aac_files::open_no_follow(path, meta.is_dir()).map_err(io_string)?;
+        let (volume, index, link_count) = aac_files::opened_identity(&file).map_err(io_string)?;
+        let links = pin_links(link_count)?;
         let mode = if meta.is_dir() {
             0o777
         } else if meta.permissions().readonly() {
@@ -432,17 +434,12 @@ fn meta_pin(path: &Path, meta: &std::fs::Metadata) -> Pin {
         } else {
             0o666
         };
-        (
-            u64::from(meta.volume_serial_number().unwrap_or(0)),
-            meta.file_index().unwrap_or(0),
-            links,
-            mode,
-        )
+        Ok((volume, index, links, mode))
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, meta);
-        (0, 0, 1, 0o666)
+        Ok((0, 0, 1, 0o666))
     }
 }
 
@@ -1801,7 +1798,7 @@ fn private_windows(path: &Path, directory: bool, meta: &std::fs::Metadata) -> Re
 
 fn rule_private(path: &Path, directory: bool) -> Result<Pin, String> {
     let meta = std::fs::symlink_metadata(path).map_err(io_string)?;
-    let pin = meta_pin(path, &meta);
+    let pin = meta_pin(path, &meta)?;
     let expected = if directory {
         meta.is_dir()
     } else {
@@ -1852,7 +1849,7 @@ fn profile_state(path: &Path) -> Result<Option<Pin>, String> {
     let Some(meta) = lstat(path)? else {
         return Ok(None);
     };
-    let pin = meta_pin(path, &meta);
+    let pin = meta_pin(path, &meta)?;
     require(
         meta.is_file() && pin.1 != 0 && pin.2 >= 1 && !is_link_meta(&meta),
         format!("Use a regular profile at {}", path_text(path)),
@@ -1860,15 +1857,34 @@ fn profile_state(path: &Path) -> Result<Option<Pin>, String> {
     Ok(Some(pin))
 }
 
+fn opened_key(file: &std::fs::File) -> Result<(u64, u64, u32), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().map_err(io_string)?;
+        Ok((
+            meta.dev(),
+            meta.ino(),
+            u32::try_from(meta.nlink()).unwrap_or(u32::MAX),
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let (volume, index, links) = aac_files::opened_identity(file).map_err(io_string)?;
+        Ok((volume, index, pin_links(links)?))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        Ok((0, 0, 1))
+    }
+}
+
 fn bound(path: &Path, file: &std::fs::File, expected: Pin) -> Result<(), String> {
     let current = profile_state(path)?;
-    let opened_meta = file.metadata().map_err(io_string)?;
-    let opened = meta_pin(path, &opened_meta);
+    let (opened_volume, opened_index, opened_links) = opened_key(file)?;
     let ok = current.is_some_and(|pin| {
-        pin == expected
-            && pin.1 == opened.1
-            && pin.2 == opened.2
-            && (cfg!(windows) || pin.0 == opened.0)
+        pin == expected && pin.0 == opened_volume && pin.1 == opened_index && pin.2 == opened_links
     });
     require(ok, format!("Opened file differs at {}", path_text(path)))
 }
@@ -1962,7 +1978,7 @@ fn private_write(path: &Path, data: &[u8]) -> Result<(), String> {
     };
     let meta = if cfg!(windows) {
         let state = std::fs::symlink_metadata(path).map_err(io_string)?;
-        meta_pin(path, &state)
+        meta_pin(path, &state)?
     } else {
         rule_private(path, false)?
     };
@@ -2858,7 +2874,7 @@ fn rules_targets(home: &Path) -> Result<Vec<(String, PathBuf, String, bool)>, St
 fn enrollment(home: &Path) -> Result<Option<Pin>, String> {
     let path = home.join(".agent-guides/receipt.json");
     match std::fs::symlink_metadata(&path) {
-        Ok(meta) => Ok(Some(meta_pin(&path, &meta))),
+        Ok(meta) => Ok(Some(meta_pin(&path, &meta)?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io_string(error)),
     }
@@ -3774,6 +3790,77 @@ mod tests {
         put(&other, ".agent-guides/receipt.json", b"{}\n");
         let (out, failed) = run_at(&other);
         assert!(failed, "{out}");
+    }
+
+    #[cfg(windows)]
+    fn windows_pin(path: &Path) -> Pin {
+        let meta = std::fs::symlink_metadata(path).expect("valid offline rules fixture");
+        meta_pin(path, &meta).expect("windows identity")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_directory_pin_is_nonzero() {
+        let home = temp_home();
+        let directory = home.join("real-directory");
+        std::fs::create_dir(&directory).expect("valid offline rules fixture");
+        let pin = windows_pin(&directory);
+        assert_ne!(pin.0, 0);
+        assert_ne!(pin.1, 0);
+        assert_ne!(pin.2, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_single_link_files_have_distinct_identities() {
+        let home = temp_home();
+        let first = put(&home, "first.md", b"first\n");
+        let second = put(&home, "second.md", b"second\n");
+        let first_pin = windows_pin(&first);
+        let second_pin = windows_pin(&second);
+        assert_ne!((first_pin.0, first_pin.1), (second_pin.0, second_pin.1));
+        assert_eq!(first_pin.2, 1);
+        assert_eq!(second_pin.2, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_hardlinked_names_share_identity_and_links() {
+        let home = temp_home();
+        let first = put(&home, "first.md", b"same\n");
+        let second = home.join("second.md");
+        std::fs::hard_link(&first, &second).expect("valid offline rules fixture");
+        let first_pin = windows_pin(&first);
+        let second_pin = windows_pin(&second);
+        assert_eq!((first_pin.0, first_pin.1), (second_pin.0, second_pin.1));
+        assert_eq!(first_pin.2, 2);
+        assert_eq!(second_pin.2, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_missing_identity_refuses() {
+        let home = temp_home();
+        let missing = home.join("missing.md");
+        assert!(aac_files::open_no_follow(&missing, false).is_err());
+        assert!(rule_private(&missing, false).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_replacement_fails_bound() {
+        let home = temp_home();
+        let path = put(&home, "profile.toml", b"before\n");
+        let original = windows_pin(&path);
+        let file = std::fs::File::open(&path).expect("valid offline rules fixture");
+        let moved = home.join("moved.toml");
+        std::fs::rename(&path, &moved).expect("valid offline rules fixture");
+        std::fs::write(&path, b"replacement\n").expect("valid offline rules fixture");
+        assert!(bound(&path, &file, original).is_err());
+        let current = profile_state(&path)
+            .expect("replacement identity")
+            .expect("replacement exists");
+        assert!(bound(&path, &file, current).is_err());
     }
 
     #[cfg(unix)]

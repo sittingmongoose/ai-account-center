@@ -1430,6 +1430,16 @@ fn private_cache_metadata(meta: &fs::Metadata, directory: bool, single: bool) ->
         }
 }
 
+/// Open a file or directory without following its final link.
+pub fn open_no_follow(path: &Path, directory: bool) -> io::Result<File> {
+    profile_writes::open_leaf(path, directory)
+}
+
+/// Return the volume, file index, and link count of an opened file or directory.
+pub fn opened_identity(file: &File) -> io::Result<(u64, u64, u64)> {
+    profile_writes::file_key(file)
+}
+
 /// The platform's link count for one path, or `None` when it cannot be read.
 pub fn link_count(path: &Path) -> Option<u32> {
     #[cfg(unix)]
