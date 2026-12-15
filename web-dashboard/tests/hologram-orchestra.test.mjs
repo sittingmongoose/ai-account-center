@@ -280,6 +280,60 @@ test('Environment waits for the presented landscape after a muted trip, replay a
   assert.deepEqual(fields(),['skyline','ribbon','ribbon','ribbon']);
 });
 
+test('a departure only moves a playing environment and cannot reopen a bank after re-enabling',async t=>{
+  const {mixer,ui,recent,requests,choose}=openFirst(t);
+  ui.sound.onclick();
+  await tick();
+  const {buffers}=recent[0];
+  const fields=()=>requests.filter(r=>r.key==='ambience').map(r=>r.kind);
+  const sky=()=>buffers.filter(x=>x.buffer.url===reels.ambience.skyline.url);
+  const started=sky().length;
+  assert.ok(started>0);
+  choose('ambience');
+  mixer.place('ribbon');
+  mixer.pause(true);
+  choose('ambience');
+  mixer.frame(6.55,true,false,0,[.5,.1],[.3,.2],'skyline');
+  await tick();
+  assert.deepEqual(fields(),['skyline']);
+  assert.equal(sky().length,started);
+  mixer.place('heat');
+  mixer.frame(.15,true,false,0,[],[],'ribbon');
+  mixer.frame(6.6,true,false,0,[],[],'skyline');
+  await tick();
+  assert.deepEqual(fields(),['skyline']);
+  mixer.frame(.23,true,false,0,[],[],'heat');
+  await tick();
+  assert.deepEqual(fields(),['skyline','heat']);
+  mixer.frame(.27,true,false,0,[],[],'ribbon');
+  mixer.frame(6.7,true,false,0,[],[],'skyline');
+  await tick();
+  assert.deepEqual(fields(),['skyline','heat']);
+  assert.equal(sky().length,started);
+});
+
+test('a late environment decode cannot give ownership to a scene that never played',async t=>{
+  const {mixer,recent,requests,choose}=openFirst(t,true);
+  choose('ambience');
+  const abandoned=requests[0];
+  assert.equal(abandoned.kind,'skyline');
+  mixer.place('ribbon');
+  mixer.frame(.3,true,false,0,[],[],'skyline');
+  abandoned.ready();
+  await tick();
+  assert.equal(recent[0].buffers.length,0);
+  assert.ok(abandoned.signal.aborted);
+  assert.equal(requests.length,1);
+  mixer.frame(.5,true,false,0,[],[],'ribbon');
+  await tick();
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].kind,'ribbon');
+  requests[1].ready();
+  await tick();
+  assert.ok(recent[0].buffers.length>0);
+  assert.ok(recent[0].buffers.every(b=>b.buffer.url===reels.ambience.ribbon.url));
+});
+
 test('a stalled environment fades the departed world on presentation and retries without stopping music',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {mixer,ui,recent,requests,choose}=openFirst(t,true);
@@ -304,6 +358,10 @@ test('a stalled environment fades the departed world on presentation and retries
   assert.equal(stalled.key,'ambience');
   assert.equal(stalled.kind,'ribbon');
   assert.equal(original.gain.value,0);
+  mixer.frame(6.23,true,false,0,[],[],'skyline');
+  await tick();
+  assert.equal(requests.at(-1),stalled);
+  assert.ok(!stalled.signal.aborted);
   t.mock.timers.tick(1250);
   assert.ok(original.off);
   assert.ok(buffers.filter(x=>x.buffer.url===reels.ambience.skyline.url).every(x=>x.off));

@@ -63,11 +63,15 @@ async function tune(t, kind) {
     leads.length > 0 && leads.every(seconds => seconds <= .25));
 }
 
-async function signal(t, label, sustained = false) {
-  const after = sustained ? await t.page.evaluate(() => {
+function nextWindow(t) {
+  return t.page.evaluate(() => {
     const ctx = window.hologramContexts.at(-1);
     return ctx.currentTime + ctx.meter.fftSize / ctx.sampleRate;
-  }) : 0;
+  });
+}
+
+async function signal(t, label, sustained = false) {
+  const after = sustained ? await nextWindow(t) : 0;
   await t.until(label, start => {
     const ctx = window.hologramContexts.at(-1);
     if (ctx?.state !== 'running' || ctx.currentTime < start) return false;
@@ -77,10 +81,10 @@ async function signal(t, label, sustained = false) {
 }
 
 async function quiet(t, label) {
-  await t.until(label, () => {
+  await t.until(label, start => {
     const ctx = window.hologramContexts.at(-1);
-    return ctx.state === 'running' && Math.max(...ctx.levels()) < 0.00001;
-  }, null, { timeout: 6000, hard: true });
+    return ctx.state === 'running' && ctx.currentTime >= start && Math.max(...ctx.levels()) < 0.00001;
+  }, await nextWindow(t), { timeout: 6000, hard: true });
 }
 
 async function closed(t, label, count) {
@@ -139,7 +143,11 @@ export const tests = {
     await quiet(t, 'An old native clock cannot restart the coast in the mountains');
     await t.equal('No old or future field was opened before a matching clock', requests.join(), reels.ambience.heat.url);
     await t.equal('No stale looping source restarted', await loops(), first);
-    await emit(mountain);
+    await emit({ ...mountain, soundKind: 'heat', audioClock: 8.1, soundTime: 7.2 });
+    await quiet(t, 'A current clock can still describe the outgoing coast and must leave it muted');
+    await t.equal('A departing field must already be playing to keep receiving clocks', requests.join(), reels.ambience.heat.url);
+    await t.equal('No outgoing field started on re-enable', await loops(), first);
+    await emit({ ...mountain, audioClock: 8.4 });
     await signal(t, 'The matching Alpine clock starts its mountain bed', true);
     await t.check('Only the new field started', requests.join() === [reels.ambience.heat.url, reels.ambience.ribbon.url].join() && await loops() > first);
     await t.page.evaluate(url => {
@@ -159,8 +167,10 @@ export const tests = {
     try {
       await select(t, 'exhibit', 'heat');
       const next = await environmentFrame(t, 'heat');
-      await signal(t, 'Sound follows the outgoing picture through the change');
-      await emit(next);
+      await emit({ ...next, soundKind: 'ribbon', audioClock: 9.2, soundTime: 8.6 });
+      await signal(t, 'Sound follows the outgoing picture through the change', true);
+      await emit({ ...next, audioClock: 9.6 });
+      await emit({ ...next, soundKind: 'ribbon', audioClock: 10, soundTime: 8.8 });
       await quiet(t, 'Alpine fades after the new presentation even while its coast download stalls');
       await t.until('The incoming field is still waiting', () => window.coastWaiting && !window.coastRequest.aborted, null, { hard: true });
       await t.until('The stalled channel offers a retry without closing the active graph', () => {
@@ -174,6 +184,7 @@ export const tests = {
       await emit({ ...next, audioClock: 24.7 });
       await signal(t, 'The coast recovers in the same graph', true);
       const restarted = await loops();
+      await emit({ ...next, soundKind: 'ribbon', audioClock: 25, soundTime: 9 });
       await t.page.evaluate(() => window.releaseCoast());
       await signal(t, 'Late audio cannot interrupt the retry', true);
       await t.equal('The overdue field did not start another loop', await loops(), restarted);

@@ -279,7 +279,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     if (current) {
       current.transition = undefined;
       cancelCues(current.sounds);
-      if (!kind) current.latest=undefined;
+      if (!kind || !current.ambience) current.latest = undefined;
       update(current);
     }
   }
@@ -300,7 +300,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
 
   function frame(clock, live, closeup, turn, pan, levels, place=kind) {
     if (!kind) return;
-    if (place !== kind && (!current || !enabled('ambience'))) return;
+    if (place !== kind && current?.ambience?.place !== place) return;
     const latest=scene??={};
     try {
       focus(closeup,clock,live && enabled('ambience') && place===kind);
