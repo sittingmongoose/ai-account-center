@@ -649,6 +649,8 @@ if os.name == "nt":
     _WIN_SECURITY_DESCRIPTOR_REVISION = 1
     _WIN_SE_DACL_PROTECTED = 0x1000
     _WIN_FILE_ALL_ACCESS = 0x1F01FF
+    _WIN_OBJECT_INHERIT_ACE = 0x01
+    _WIN_CONTAINER_INHERIT_ACE = 0x02
     _WIN_GENERIC_WRITE = 0x40000000
     _WIN_CREATE_NEW = 1
     _WIN_FILE_ATTRIBUTE_NORMAL = 0x80
@@ -707,6 +709,9 @@ if os.name == "nt":
     _win_advapi32.AddAccessAllowedAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
                                                    ctypes.c_void_p]
     _win_advapi32.AddAccessAllowedAce.restype = wintypes.BOOL
+    _win_advapi32.AddAccessAllowedAceEx.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                                     wintypes.DWORD, ctypes.c_void_p]
+    _win_advapi32.AddAccessAllowedAceEx.restype = wintypes.BOOL
     _win_advapi32.InitializeSecurityDescriptor.argtypes = [ctypes.c_void_p, wintypes.DWORD]
     _win_advapi32.InitializeSecurityDescriptor.restype = wintypes.BOOL
     _win_advapi32.SetSecurityDescriptorOwner.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL]
@@ -746,7 +751,7 @@ if os.name == "nt":
         finally:
             _win_kernel32.CloseHandle(token)
 
-    def _win_owner_only_security_attributes():
+    def _win_owner_only_security_attributes(inherit=False):
         user, user_data = _win_current_user_sid()
         acl_size = (ctypes.sizeof(_WIN_ACL) + ctypes.sizeof(_WIN_ACCESS_ALLOWED_ACE)
                     - ctypes.sizeof(wintypes.DWORD) + _win_advapi32.GetLengthSid(ctypes.c_void_p(user)))
@@ -754,8 +759,14 @@ if os.name == "nt":
         acl_pointer = ctypes.cast(acl, ctypes.c_void_p)
         if not _win_advapi32.InitializeAcl(acl_pointer, acl_size, _WIN_ACL_REVISION):
             raise _win_last_error()
-        if not _win_advapi32.AddAccessAllowedAce(acl_pointer, _WIN_ACL_REVISION, _WIN_FILE_ALL_ACCESS,
-                                                  ctypes.c_void_p(user)):
+        if inherit:
+            added = _win_advapi32.AddAccessAllowedAceEx(
+                acl_pointer, _WIN_ACL_REVISION, _WIN_OBJECT_INHERIT_ACE | _WIN_CONTAINER_INHERIT_ACE,
+                _WIN_FILE_ALL_ACCESS, ctypes.c_void_p(user))
+        else:
+            added = _win_advapi32.AddAccessAllowedAce(acl_pointer, _WIN_ACL_REVISION, _WIN_FILE_ALL_ACCESS,
+                                                       ctypes.c_void_p(user))
+        if not added:
             raise _win_last_error()
         descriptor = _WIN_SECURITY_DESCRIPTOR()
         descriptor_pointer = ctypes.cast(ctypes.byref(descriptor), ctypes.c_void_p)

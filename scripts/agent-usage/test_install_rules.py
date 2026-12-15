@@ -519,6 +519,76 @@ class TestWindows(CliCase):
         out = self.refuse_unchanged()
         self.assertIn("History must be private to its owner", out)
 
+    def test_windows_inherited_equivalent_acl_is_accepted(self):
+        if os.name != "nt":
+            return
+        import ctypes
+        from ctypes import wintypes
+        backup = self.install_history()
+        txn = backup.parent
+        backup_data = backup.read_bytes()
+        done_data = (txn / "done").read_bytes()
+        original = self.home / "txn-original"
+        os.rename(txn, original)
+        attributes, keepalive = LIB["_win_owner_only_security_attributes"](True)
+        create_dir = LIB["_win_kernel32"].CreateDirectoryW
+        create_dir.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(LIB["_WIN_SECURITY_ATTRIBUTES"])]
+        create_dir.restype = wintypes.BOOL
+        self.assertTrue(create_dir(str(txn), ctypes.byref(attributes)))
+        for name, data in (("backup.json", backup_data), ("done", done_data)):
+            path = txn / name
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_BINARY, 0o600)
+            try:
+                self.assertEqual(os.write(fd, data), len(data))
+            finally:
+                os.close(fd)
+        user, user_data = LIB["_win_current_user_sid"]()
+        set_named = LIB["_win_advapi32"].SetNamedSecurityInfoW
+        set_named.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
+                              ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        set_named.restype = wintypes.DWORD
+        for name in ("backup.json", "done"):
+            status = set_named(str(txn / name), LIB["_WIN_SE_FILE_OBJECT"], LIB["_WIN_OWNER_SECURITY_INFORMATION"],
+                               ctypes.c_void_p(user), None, None, None)
+            self.assertEqual(status, 0)
+
+        def inherited_user_ace(path):
+            fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+            try:
+                owner = ctypes.c_void_p()
+                dacl = ctypes.c_void_p()
+                descriptor = ctypes.c_void_p()
+                status = LIB["_win_advapi32"].GetSecurityInfo(
+                    ctypes.c_void_p(__import__("msvcrt").get_osfhandle(fd)), LIB["_WIN_SE_FILE_OBJECT"],
+                    LIB["_WIN_OWNER_SECURITY_INFORMATION"] | LIB["_WIN_DACL_SECURITY_INFORMATION"],
+                    ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor))
+                self.assertEqual(status, 0)
+                try:
+                    count = ctypes.c_ushort.from_address(dacl.value + 4).value
+                    for index in range(count):
+                        entry = ctypes.c_void_p()
+                        self.assertTrue(LIB["_win_advapi32"].GetAce(dacl, index, ctypes.byref(entry)))
+                        kind = ctypes.c_ubyte.from_address(entry.value).value
+                        flags = ctypes.c_ubyte.from_address(entry.value + 1).value
+                        grantee = ctypes.c_void_p(entry.value + 8)
+                        if (kind == LIB["_WIN_ACCESS_ALLOWED_ACE_TYPE"] and flags & 0x10
+                                and LIB["_win_advapi32"].EqualSid(grantee, ctypes.c_void_p(user))):
+                            return True
+                finally:
+                    LIB["_win_kernel32"].LocalFree(descriptor)
+            finally:
+                os.close(fd)
+            return False
+
+        self.assertTrue(inherited_user_ace(txn / "backup.json"))
+        self.assertTrue(inherited_user_ace(txn / "done"))
+        shutil.rmtree(original)
+        out = self.cli()
+        self.assertIn("unchanged", out)
+        self.assertNotIn("Receipt ", out)
+        self.assertEqual((txn / "backup.json").read_bytes(), backup_data)
+        self.assertEqual((txn / "done").read_bytes(), done_data)
+
     def test_windows_inherited_non_equivalent_acl_refuses_without_changes(self):
         if os.name != "nt":
             return
