@@ -387,7 +387,7 @@ export function open(page, action) {
     playID++;
     dialog.dataset.motion='revealing';
     clock = 0;
-    if (metal) sound.pause();
+    if (metal) sound.pause(true);
     elapsed = 0;
     lastTime = null;
     lastAction = performance.now();

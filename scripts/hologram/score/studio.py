@@ -96,7 +96,7 @@ def measure(mix):
     energies=[]
     for at in range(0,mix.shape[1]-n+1,n):
         x=mix[:,at:at+n]
-        if not at: state=signal.sosfilt_zi(stages)[:,None,:]*np.zeros((1,2,1),dtype='f')
+        if not at: state=signal.sosfilt_zi(stages)[:,None,:]*np.zeros((1,2,1),dtype=stages.dtype)
         y,state=signal.sosfilt(stages,x,zi=state,axis=1)
         energies.append((y*y).sum()/n)
     win=np.convolve(energies,[.25]*4,'valid')

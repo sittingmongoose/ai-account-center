@@ -232,6 +232,11 @@ pub fn staged_app_files(crate_dir: &Path, id: &str) -> Result<BTreeMap<String, V
     render_app(crate_dir, id, bundle_hologram)
 }
 
+pub(crate) fn runtime_first(page: &str, id: &str) -> bool {
+    page.split_once("/pkg/")
+        .is_some_and(|(_, path)| path.starts_with(&format!("{id}/aac_web.js")))
+}
+
 fn render_app(
     crate_dir: &Path,
     id: &str,
@@ -281,6 +286,9 @@ fn render_app(
             html = html.replace(&token, &format!("/{path}"));
             map.insert(path, bytes);
         }
+    }
+    if html.contains("{{PAGE_ID}}") && !runtime_first(&html, id) {
+        return Err("Older tabs need the runtime as the first package URL on the page.".into());
     }
     html = html.replace("{{PAGE_ID}}", &sha(html.as_bytes())[..12]);
     map.insert("app/index.html".into(), html.into_bytes());

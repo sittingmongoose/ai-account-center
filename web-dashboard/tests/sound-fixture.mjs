@@ -6,10 +6,14 @@ export const allPlaces = ['skyline', 'ribbon', 'stack', 'columns', 'deck', 'heat
 
 export function fixtureBank(reel, rate = 44100, trim = 0) {
   const length = Math.ceil((reel.frames + trim) / 44100 * rate);
+  const channels = new Array(reel.channels);
   return recordingBank(reel, {
     url: reel.url, sampleRate: rate, numberOfChannels: reel.channels,
     length, duration: length / rate,
-    getChannelData() { return new Proxy({}, { get: () => 0 }); },
+    getChannelData(index) {
+      assert.ok(Number.isInteger(index) && index >= 0 && index < reel.channels);
+      return channels[index] ??= new Float32Array(length);
+    },
   });
 }
 

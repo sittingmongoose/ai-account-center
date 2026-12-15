@@ -319,15 +319,16 @@ fn warm_offline_copies() {
 }
 
 pub fn build_id(html_or_href: &str) -> Option<String> {
-    let at = html_or_href.find("/pkg/")? + 5;
-    let rest = &html_or_href[at..];
-    let end = rest.find('/')?;
-    let id = &rest[..end];
-    (!id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-    .then(|| id.to_string())
+    html_or_href.split("/pkg/").skip(1).find_map(|path| {
+        let (id, file) = path.split_once('/')?;
+        let name = file.split(['"', '\'', '?', '#', ' ', '>']).next()?;
+        (name == "aac_web.js"
+            && !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .then(|| id.to_string())
+    })
 }
 
 fn page_version(html: &str) -> Option<(String, String)> {
@@ -959,6 +960,20 @@ mod tests {
         assert!(!should_offer(&served, &served));
         let legacy = page_version("/pkg/c965f1a909c2/aac_web.js").unwrap();
         assert_eq!(legacy.0, legacy.1);
+    }
+
+    #[test]
+    fn the_runtime_version_ignores_earlier_assets_on_the_same_page() {
+        let assets = r#"<meta name="aac-landscape-recordings" content='["/pkg/195b59a74928/score-skyline.mp3","/pkg/faf416037bae/field-skyline.mp3"]'><link href="/pkg/087345115641/aac_web.js.map">"#;
+        let link = r#"<link rel="modulepreload" href="/pkg/1689300d6da1/aac_web.js" data-aac-page="2eaacf2b6c65">"#;
+        let running = page_version(link).unwrap();
+        let page = format!("{assets}{link}");
+        assert_eq!(page_version(&page), Some(running.clone()));
+        assert_eq!(page_version(assets), None);
+        let (warm, next) = page_version(&page.replace("2eaacf2b6c65", "37789789faba")).unwrap();
+        assert_eq!(warm, running.0);
+        assert!(should_offer(&next, &running.1));
+        assert!(!should_offer(&next, &next));
     }
 
     #[test]

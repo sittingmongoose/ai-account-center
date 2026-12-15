@@ -67,12 +67,14 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
   function stop() {
     const session = current;
     current = null;
+    scene = undefined;
     waiting.clear();
     gestures.clear();
     sync();
     if (!session) return;
     for (const job of session.jobs.values()) job.controller.abort();
     session.jobs.clear();
+    for (const timer of Object.values(session.deadlines)) clearTimeout(timer);
     clearTimeout(session.timeout);
     const { context } = session;
     context.onstatechange = null;
@@ -96,6 +98,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
   function missing(session, key) {
     session.jobs.delete(key);
     session.failures.add(key);
+    if (key === 'ambience') scene = session.latest = undefined;
     if (!channels.some(enabled)) return unavailable();
     route(session, key);
     ui[key].checked = false;
@@ -164,7 +167,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     bus.connect(mix);
     const track = session[key] = { bus, place, key, start: now };
     for (const retired of session.tracks) {
-      if (retired.key === key && retired !== old) retire(session, retired, .014);
+      if (retired.key === key && retired !== old && retired !== session.leaving) retire(session, retired, .014);
     }
     session.tracks.add(track);
     if (key === 'music') {
@@ -185,9 +188,11 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
       session.transition = undefined;
       if (pending?.expires >= performance.now()) cue(pending.name, pending.direction);
     }
-    if (old) retire(session, old, key === 'music' ? scoreRelease : .106, track.start);
+    const crossing = old || (key === 'ambience' && session.leaving?.player);
+    if (old) retire(session, old, scoreRelease, track.start);
+    if (key === 'ambience') session.leaving = undefined;
     const level = levels[key] * (track.focus ?? 1);
-    bus.gain.setTargetAtTime(level, track.start, old ? .133 : key === 'sounds' ? .004 : .046);
+    bus.gain.setTargetAtTime(level, track.start, crossing ? .133 : key === 'sounds' ? .004 : .046);
   }
 
   function route(session, key) {
@@ -202,7 +207,8 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     }
     if (!requested) {
       if (key === 'sounds') session.transition = undefined;
-      if (!track) return;
+      if (!track && !(key === 'ambience' && session.leaving)) return;
+      if (key === 'ambience') session.leaving = undefined;
       if (key === 'sounds') cancelCues(track);
       const now = session.context.currentTime;
       if (key === 'music') {
@@ -214,6 +220,11 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
       return;
     }
     if (track?.place === place) return;
+    if (key === 'ambience' && track) {
+      retire(session, track, .106);
+      session.leaving = track;
+      session.ambience = undefined;
+    }
     if (track?.tail && track.start > session.context.currentTime) {
       session[key] = audible(session, track);
       if (session[key].place === place) return;
@@ -224,7 +235,12 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     const load = async () => {
       if (signal.aborted) return;
       try {
-        const bank = await open(session.context, key, place, signal);
+        const bank = await Promise.race([
+          open(session.context, key, place, signal),
+          new Promise((_, reject) => {
+            session.deadlines[key] = setTimeout(() => reject(new Error('Recording timed out')), 15_000);
+          }),
+        ]);
         if (signal.aborted || current !== session) return;
         if (!active()) return stop();
         session.jobs.delete(key);
@@ -234,7 +250,13 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
           unavailable();
         }
       } catch {
-        if (!signal.aborted && current === session) missing(session, key);
+        if (!signal.aborted && current === session) {
+          request.controller.abort();
+          missing(session, key);
+        }
+      } finally {
+        clearTimeout(session.deadlines[key]);
+        delete session.deadlines[key];
       }
     };
     session.pendingReads[key] = session.pendingReads[key]?.then(load, load) ?? load();
@@ -253,7 +275,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
   function place(next) {
     if (next === kind) return;
     kind = next;
-    if (!kind) scene = undefined;
+    scene = undefined;
     if (current) {
       current.transition = undefined;
       cancelCues(current.sounds);
@@ -278,6 +300,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
 
   function frame(clock, live, closeup, turn, pan, levels, place=kind) {
     if (!kind) return;
+    if (place !== kind && (!current || !enabled('ambience'))) return;
     const latest=scene??={};
     try {
       focus(closeup,clock,live && enabled('ambience') && place===kind);
@@ -299,21 +322,22 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     }
   }
 
-  function pause() {
-    const last=scene;
-    if(last) frame(last.clock,false,last.closeup,last.turn,last.pan,last.levels,last.place);
+  function pause(reset = false) {
+    const last = scene ?? current?.latest;
+    if (last) frame(last.clock, false, last.closeup, last.turn, last.pan, last.levels, last.place);
+    if (reset) scene = undefined;
   }
 
   function listen(settings) {
     if (!active() || !channels.some(key => settings[key])) return stop();
     previous = settings;
-    if (current && !settings.ambience) current.latest=undefined;
+    if (!settings.ambience) scene = undefined;
     if (current && !settings.sounds) current.transition=undefined;
     const acknowledge = settings.sounds && !current?.sounds;
     try {
       if (!current) {
         const context = new AudioContext({ latencyHint: 'interactive' });
-        const session = current = { context, tracks: new Set(), jobs: new Map(), pendingReads: {}, positions: new Map(), failures: new Set() };
+        const session = current = { context, tracks: new Set(), jobs: new Map(), pendingReads: {}, deadlines: {}, positions: new Map(), failures: new Set() };
         session.mix = soundtrackOutput(context);
         context.onstatechange = () => {
           if (current === session && context.state !== 'running' && session.started) unavailable();
@@ -321,7 +345,8 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
       }
       const session = current;
       const { context } = session;
-      session.latest = settings.ambience ? scene : undefined;
+      if (!settings.ambience) session.latest = undefined;
+      else if (scene) session.latest = scene;
       session.failures.clear();
       sync(settings);
       clearTimeout(session.timeout);

@@ -61,6 +61,41 @@ for(const rate of [32000,44100,48000,96000]){
   });
 }
 
+test('the first guard samples repeat the repaired start if WebKit crosses the exclusive end', () => {
+  let loops = 0, extended = 0;
+  for (const reel of [...Object.values(reels.music), ...Object.values(reels.ambience)]) {
+    const clips = Object.values(reel.clips).sort((a,b) => a[0] - b[0]);
+    assert.equal(reel.loopPadding, 3087);
+    for (let i=0;i<clips.length;i++) {
+      const [first, count, loop] = clips[i];
+      if (!loop) continue;
+      loops++;
+      const next = clips[i+1] ?? [reel.frames];
+      assert.ok(first + count + reel.loopPadding <= next[0] - (next[2] ? reel.loopPadding : 0));
+      for (const hz of [44100,48000]) {
+        const start = Math.round(first / 44100 * hz);
+        const frames = Math.round(count / 44100 * hz);
+        if ((start / hz + frames / hz) * hz > start + frames) extended++;
+      }
+    }
+  }
+  assert.equal(loops, 47);
+  assert.ok(extended > 0);
+  for (const hz of [32000,44100,48000,96000]) {
+    const {reel,input} = fixture(hz);
+    const end = hz + hz / 10;
+    const start = hz / 10;
+    for(let c=0;c<2;c++) input.getChannelData(c).fill(-.99,end,end+13);
+    recordingBank({...reel,loopPadding:3087},input);
+    for(let c=0;c<2;c++) {
+      const data=input.getChannelData(c);
+      assert.deepEqual(data.slice(end,end+12),data.slice(start,start+12));
+      assert.equal(data[end-1],data[end]);
+      assert.equal(data[end+12],Math.fround(-.99));
+    }
+  }
+});
+
 test('an untrimmed MP3 counts encoder and decoder delay once and rejects damaged or short reels',()=>{
   const {reel}=fixture(44100);
   const longer=fake(44100,2,reel.frames+1874);

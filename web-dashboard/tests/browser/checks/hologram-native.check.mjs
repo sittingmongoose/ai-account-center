@@ -6,7 +6,7 @@ const control = (t, key) => t.page.locator(field(key));
 const tap = (t, key) => control(t, key).tap();
 const emit = (t, detail) => t.page.evaluate(data => window.metalTest.emit(data), detail);
 
-function installBridge(folded) {
+export function installBridge(folded) {
   const calls = [], gpu = [];
   for (const surface of [HTMLCanvasElement, OffscreenCanvas]) {
     const original = surface.prototype.getContext;
@@ -51,7 +51,7 @@ function installBridge(folded) {
   };
 }
 
-async function waitPlan(t, label, expected) {
+export async function waitPlan(t, label, expected) {
   await t.until(label, fields => {
     const plan = window.metalTest.last('plan');
     return plan && Object.entries(fields).every(([k, v]) => plan[k] === v);

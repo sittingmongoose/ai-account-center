@@ -24,6 +24,9 @@ for(const kind of allPlaces) {
         assert.ok(Math.abs(next-clock)<1e-7,'land on an imminent downbeat');
         const later=scoreChange(song,clock+.01);
         assert.ok(later>=clock+.022 && later<clock+.27);
+        const justOutside = clock - .256;
+        const edge = scoreChange(song, justOutside);
+        assert.ok(edge >= justOutside + .012 && edge <= justOutside + .25);
         beats++;
       }
     }

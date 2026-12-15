@@ -79,7 +79,7 @@ def write_reel(directory, name, clips, channels=1):
     digest = hashlib.sha256(audio).hexdigest()
     print(name, len(audio), len(points), round(len(data) / stride / rate, 2), flush=True)
     return dict(url=f'/pkg/{digest[:12]}/{name}.mp3', bytes=len(audio), frames=len(data) // stride,
-                channels=channels, clips=points)
+                channels=channels, loopPadding=guard if any(clip[2] for clip in points.values()) else 0, clips=points)
 
 
 def produce(source):

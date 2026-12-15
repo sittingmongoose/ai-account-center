@@ -260,7 +260,7 @@ pub fn verify(dir: &Path) -> Result<Value> {
     )?;
     let page = fs::read_to_string(dir.join("app/index.html"))?;
     require(
-        page.contains(&format!("/pkg/{id}/aac_web.js"))
+        ui::runtime_first(&page, id)
             && page.contains(&format!("/pkg/{id}/aac_web_bg.wasm"))
             && !page.contains("{{PKG}}")
             && !ui::HOLOGRAM_MODULES

@@ -42,7 +42,7 @@ async function recording(reel, signal) {
   }
 }
 
-function closeSeam(buffer, offset, frames) {
+function closeSeam(buffer, offset, frames, padding) {
   const n = Math.round(buffer.sampleRate * .012);
   if (offset < n || frames < n || !n) throw new Error('Invalid recording cue');
   for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
@@ -61,6 +61,7 @@ function closeSeam(buffer, offset, frames) {
       data[end - 1 - i] += step;
       data[offset + i] -= step;
     }
+    if (padding) data.copyWithin(end, offset, offset + Math.min(padding, bridge));
   }
 }
 
@@ -70,12 +71,16 @@ export function recordingBank(reel, buffer) {
     throw new Error('Incorrect recording format');
   }
   const delay = extra > .022 ? 1105 / rate : 0;
+  const padding = Math.round((reel.loopPadding ?? 0) / rate * buffer.sampleRate);
   const clips = new Map();
   for (const [name, [first, length, loop]] of Object.entries(reel.clips)) {
     const offset = Math.round((first / rate + delay) * buffer.sampleRate);
     const frames = Math.round(length / rate * buffer.sampleRate);
     if (offset < 0 || frames < 1 || offset + frames > buffer.length) throw new Error('Invalid recording cue');
-    if (loop) closeSeam(buffer, offset, frames);
+    if (loop) {
+      if (padding < 0 || offset < padding || offset + frames + padding > buffer.length) throw new Error('Invalid loop padding');
+      closeSeam(buffer, offset, frames, padding);
+    }
     const start = offset / buffer.sampleRate;
     const duration = frames / buffer.sampleRate;
     clips.set(name, {

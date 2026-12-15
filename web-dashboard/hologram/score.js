@@ -1,3 +1,5 @@
+const schedulingLead = .012;
+
 function phraseTime(elapsed, duration) {
   const phase = elapsed % duration;
   return duration - phase <= Number.EPSILON * 2 * elapsed ? 0 : phase;
@@ -11,7 +13,7 @@ function beatDistance(song, time) {
     if (position < bar) {
       const step = beat / Math.ceil(beat / .22);
       const toBeat = beat - position % beat;
-      return toBeat < .25 ? toBeat : step - position % step;
+      return toBeat < .25 - schedulingLead ? toBeat : step - position % step;
     }
     position -= bar;
   }
@@ -19,7 +21,7 @@ function beatDistance(song, time) {
 }
 
 export function scoreChange(song, now) {
-  const ready = now + .012;
+  const ready = now + schedulingLead;
   return song ? ready + beatDistance(song, ready) : ready;
 }
 

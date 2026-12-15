@@ -34,7 +34,11 @@ export function stampPriorRenderer(dir) {
   if (stamp(page) !== pageId || !page.includes(original) || !precache.includes(original)) {
     throw new Error('Expected a content-stamped page and precached Hologram renderer');
   }
-  const changed = page.replace(original, prior);
+  const recordings = /<meta name="aac-landscape-recordings"[^>]+>/.exec(page)?.[0];
+  if (!recordings?.includes('/score-skyline.mp3')) throw new Error('Missing scene recordings');
+  const changed = page.replace(original, prior).replace(recordings, '')
+    .replace('<link rel="modulepreload"', recordings +
+      '\n    <meta name="test-map" content="/pkg/0123456789ab/aac_web.js.map" />\n    <link rel="modulepreload"');
   mkdirSync(dirname(join(dir, prior)), { recursive: true });
   writeFileSync(join(dir, prior), source);
   unlinkSync(join(dir, original));

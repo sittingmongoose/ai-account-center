@@ -441,6 +441,15 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
     };
     let original = build();
     assert_eq!(build(), original);
+    let index = "web-dashboard/leptos/index.html";
+    let page = fs::read_to_string(root.join(index)).expect("template");
+    let meta = r#"<meta name="aac-landscape-recordings" content='{{RECORDINGS}}' />"#;
+    let reordered = format!("{meta}{}", page.replace(meta, ""));
+    write(root, index, reordered);
+    let error = ui::package_ui(root).expect_err("the music must not replace the runtime ID");
+    assert!(error.to_string().contains("first package URL"), "{error}");
+    bundle::verify(&output).expect("rejected page keeps working package");
+    write(root, index, page);
     let path = &addresses[0][1..];
     let music = fs::read(output.join(path)).expect("packaged song");
     write(&output, path, vec![0; music.len()]);

@@ -1,4 +1,5 @@
 import { fixture, enter, settled, field, click, select } from './hologram.check.mjs';
+import { installBridge, waitPlan } from './hologram-native.check.mjs';
 import { reels } from '../../../hologram/recordings.js';
 
 export const audio = true;
@@ -33,6 +34,7 @@ function monitorAudio() {
         channels: this.buffer.numberOfChannels,
         duration: this.loopEnd - this.loopStart,
         time: args[0] ?? 0,
+        lead: (args[0] ?? 0) - this.context.currentTime,
       });
     }
     return result;
@@ -55,6 +57,10 @@ async function tune(t, kind) {
       && Math.abs(voice.duration - duration) < .001 && voice.time < context.currentTime)
       && document.querySelector('.hx[open] [data-ui="audioError"]')?.hidden;
   }, song.clips[kind][1] / 44100, { timeout: 10000, hard: true });
+  const leads = await t.page.evaluate(() => window.hologramContexts.at(-1).recordings
+    .filter(voice => voice.channels === 2 && voice.duration > 1).map(voice => voice.lead));
+  await t.check('Each decoded song through ' + song.title + ' starts within 250 ms',
+    leads.length > 0 && leads.every(seconds => seconds <= .25));
 }
 
 async function signal(t, label, sustained = false) {
@@ -82,7 +88,102 @@ async function closed(t, label, count) {
     && window.hologramContexts.every(ctx => ctx.state === 'closed'), count, { hard: true });
 }
 
+async function environmentFrame(t, kind) {
+  await t.until('Metal queues ' + kind, name => {
+    const bridge = window.metalTest;
+    return bridge.last('set')?.chart?.kind === name && bridge.last('plan')?.version === bridge.messages('set').length;
+  }, kind, { hard: true, timeout: 6000 });
+  return t.page.evaluate(soundKind => {
+    const { version, epoch, replay } = window.metalTest.last('plan');
+    window.metalTest.emit({ version, epoch, replay, presented: true });
+    return { version, epoch, replay, soundKind, audioClock: 6.55, playing: true };
+  }, kind);
+}
+
 export const tests = {
+  async 'Hologram audio follows presented native frames after a muted visit and a stalled load'(t) {
+    await fixture(t, 'analytics');
+    await t.page.evaluate(monitorAudio);
+    await t.page.evaluate(installBridge, true);
+    const requests = [];
+    t.page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.includes('/field-') && path.endsWith('.mp3')) requests.push(path);
+    });
+    await enter(t);
+    await waitPlan(t, 'The first plan keeps Environment silent', { version: 1, ambience: false });
+    await select(t, 'exhibit', 'heat');
+    const heat = await environmentFrame(t, 'heat');
+    const emit = data => t.page.evaluate(detail => window.metalTest.emit(detail), data);
+    const set = async (key, enabled) => {
+      await click(t, 'calibrate');
+      await t.page.locator(field(key)).setChecked(enabled);
+      await click(t, 'done');
+    };
+    const loops = () => t.page.evaluate(() => window.hologramContexts.at(-1).recordings
+      .filter(voice => voice.channels === 1 && voice.duration > 1).length);
+    await t.page.locator(field('sound')).tap();
+    await waitPlan(t, 'Environment listens for the first presented clock', { ambience: true });
+    await emit(heat);
+    await tune(t, 'heat');
+    await set('music', false);
+    await signal(t, 'Atlantic Light plays its coast without music', true);
+    const first = await loops();
+    await t.check('Shore recordings started', first > 0);
+    await set('ambience', false);
+    await select(t, 'exhibit', 'trend');
+    const mountain = await environmentFrame(t, 'ribbon');
+    await set('ambience', true);
+    await waitPlan(t, 'Alpine requests sound from the next presentation', { version: mountain.version, ambience: true });
+    await emit({ ...heat, audioClock: 8 });
+    await quiet(t, 'An old native clock cannot restart the coast in the mountains');
+    await t.equal('No old or future field was opened before a matching clock', requests.join(), reels.ambience.heat.url);
+    await t.equal('No stale looping source restarted', await loops(), first);
+    await emit(mountain);
+    await signal(t, 'The matching Alpine clock starts its mountain bed', true);
+    await t.check('Only the new field started', requests.join() === [reels.ambience.heat.url, reels.ambience.ribbon.url].join() && await loops() > first);
+    await t.page.evaluate(url => {
+      const original = window.fetch;
+      const hold = new Promise(resolve => { window.releaseCoast = resolve; });
+      window.fetch = async function(input, options) {
+        if (input !== url) return original.call(this, input, options);
+        window.fetch = original;
+        window.coastRequest = options.signal;
+        const response = await original.call(this, input, options);
+        const bytes = await response.arrayBuffer();
+        window.coastWaiting = true;
+        await hold;
+        return new Response(bytes, { headers: response.headers });
+      };
+    }, reels.ambience.heat.url);
+    try {
+      await select(t, 'exhibit', 'heat');
+      const next = await environmentFrame(t, 'heat');
+      await signal(t, 'Sound follows the outgoing picture through the change');
+      await emit(next);
+      await quiet(t, 'Alpine fades after the new presentation even while its coast download stalls');
+      await t.until('The incoming field is still waiting', () => window.coastWaiting && !window.coastRequest.aborted, null, { hard: true });
+      await t.until('The stalled channel offers a retry without closing the active graph', () => {
+        const item = key => document.querySelector('.hx[open] [data-ui="' + key + '"]');
+        return !item('ambience').checked && item('audioError').textContent.startsWith('Environment unavailable')
+          && item('sounds').checked && window.hologramContexts.at(-1).state === 'running';
+      }, null, { hard: true, timeout: 18000 });
+      await t.check('The field read was canceled at its deadline', await t.page.evaluate(() => window.coastRequest.aborted));
+      await set('ambience', true);
+      await waitPlan(t, 'Retry listens for the current presentation', { ambience: true });
+      await emit({ ...next, audioClock: 24.7 });
+      await signal(t, 'The coast recovers in the same graph', true);
+      const restarted = await loops();
+      await t.page.evaluate(() => window.releaseCoast());
+      await signal(t, 'Late audio cannot interrupt the retry', true);
+      await t.equal('The overdue field did not start another loop', await loops(), restarted);
+    } finally {
+      await t.page.evaluate(() => window.releaseCoast());
+    }
+    await click(t, 'exit');
+    await closed(t, 'The repaired native audio graph closes', 1);
+  },
+
   async 'Hologram audio starts silent, separates music and cues, mutes in one tap and stops on exit'(t) {
     await fixture(t, 'home', { width: 390, height: 844 });
     const recordings = [];

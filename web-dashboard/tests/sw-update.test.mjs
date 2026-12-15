@@ -79,7 +79,7 @@ function fakeCaches() {
 function response(status, contentType, { redirected = false, body = '' } = {}) {
 	const headers = new Headers();
 	if (contentType !== undefined) headers.set('content-type', contentType);
-	return { status, type: 'basic', redirected, headers, text: async () => body, clone() { return this; } };
+	return { status, type: 'basic', redirected, headers, text: async () => body, arrayBuffer: async () => Uint8Array.from(body).buffer, clone() { return this; } };
 }
 
 const served = (address) =>
@@ -206,7 +206,7 @@ function hologramRelease(storage, id, modules, loaders = modules.size === 2 ? 'a
 	const worker = fetch => loadWorker(fetch, storage, precache, id);
 	const install = async () => {
 		const active = worker(async path => {
-			if (modules.has(path)) return response(200, 'text/javascript', { body: modules.get(path) });
+			if (modules.has(path)) return response(200, path.endsWith('.mp3') ? 'audio/mpeg' : 'text/javascript', { body: modules.get(path) });
 			if (!PAGE_ADDRESSES.includes(path)) return served(path);
 			const body = await served(path).text() + loaders + JSON.stringify([...modules.keys()]);
 			return response(200, 'text/html', { body });
@@ -231,6 +231,78 @@ function packagedModules(tag) {
 		return [`/pkg/${hash(body)}/${name}`, body];
 	}));
 }
+
+function withRecordings() {
+	const ui = new URL('../../dist/ui/', import.meta.url);
+	const html = fs.readFileSync(new URL('app/index.html', ui), 'utf8');
+	const modules = packagedModules();
+	const paths = html.split(/['"]/).filter(p => p.startsWith('/pkg/') && p.endsWith('.mp3'));
+	assert.equal(paths.length, 17);
+	for (const path of paths) {
+		const bytes = fs.readFileSync(new URL(path.slice(1), ui));
+		assert.ok(path.startsWith('/pkg/' + hash(bytes) + '/'));
+		modules.set(path, bytes);
+	}
+	return modules;
+}
+
+const recordedLoaders = splitLoaders + ' aac-landscape-recordings';
+
+test('a short or substituted song with successful status cannot evict the previous offline app', async () => {
+	const modules = withRecordings();
+	const path = [...modules.keys()].find(p => p.endsWith('/score-heat.mp3'));
+	const song = modules.get(path);
+	const switched = Buffer.from(song);
+	switched[switched.length - 1] ^= 1;
+	for (const bad of [song.subarray(0, -1024), switched]) {
+		const storage = fakeCaches();
+		const old = await oldCopy(storage);
+		const release = hologramRelease(storage, NEW_ID, new Map(modules).set(path, bad), recordedLoaders);
+		await assert.rejects(release.install(), { message: 'The new app copy is incomplete: ' + path + '.' });
+		assert.deepEqual(await storage.keys(), [OLD]);
+		assert.ok(await old.match('/'));
+	}
+});
+
+test('recordings from the deferred tab survive takeover and a damaged copy is repaired only from verified bytes', async () => {
+	const modules = withRecordings();
+	const path = [...modules.keys()].find(p => p.endsWith('/score-heat.mp3'));
+	const song = modules.get(path);
+	const oldSong = [...modules.entries()].find(([p]) => p.endsWith('/score-ribbon.mp3'))[1];
+	const priorPath = '/pkg/' + hash(oldSong) + '/score-heat.mp3';
+	const prior = new Map(modules);
+	prior.delete(path);
+	prior.set(priorPath, oldSong);
+	const storage = fakeCaches();
+	const previous = hologramRelease(storage, '000000000001', prior, recordedLoaders);
+	const release = hologramRelease(storage, NEW_ID, modules, recordedLoaders);
+	await lifecycle((await previous.install()).handlers, 'activate');
+	await lifecycle((await release.install()).handlers, 'activate');
+	assert.deepEqual(await storage.keys(), [release.name]);
+	const cache = await storage.open(release.name);
+	const offline = release.worker(async () => { throw new Error('offline'); });
+	const check = async (worker, name, expected) => {
+		const result = await navigate(worker.handlers, name, 'cors');
+		assert.deepEqual(Buffer.from(await result.arrayBuffer()), expected);
+	};
+	await check(offline, priorPath, oldSong);
+	await check(offline, path, song);
+	const short = song.subarray(0, -1024);
+	await cache.put(path, response(200, 'audio/mpeg', { body: short }));
+	const reads = [];
+	let body = oldSong;
+	const repair = release.worker(async (p, request) => {
+		reads.push([p, request.cache]);
+		return response(200, 'audio/mpeg', { body });
+	});
+	await assert.rejects(navigate(repair.handlers, path, 'cors'), /incomplete/);
+	assert.equal((await (await cache.match(path)).arrayBuffer()).byteLength, short.length);
+	body = song;
+	await check(repair, path, song);
+	assert.deepEqual(reads, [[path, 'reload'], [path, 'reload']]);
+	await check(offline, path, song);
+	await check(offline, priorPath, oldSong);
+});
 
 test('Later in one tab, Reload in another: the new worker serves exactly one prior set of five packaged modules', async () => {
 	const storage = fakeCaches();

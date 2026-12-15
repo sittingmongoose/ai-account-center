@@ -195,7 +195,7 @@ async function checkDeferredTab(t, tab, opened, prior, current) {
     const verified = [];
     for (const path of recordings) if (await matches(path)) verified.push(path);
     return {
-      unused, recordings: verified.length,
+      unused, recordings: verified.length, offer: !!document.querySelector('.new-build'),
       artwork: (await Promise.all(extra.map(matches))).every(Boolean),
       offline: !navigator.onLine,
       page: document.querySelector('link[rel="modulepreload"]').dataset.aacPage,
@@ -205,10 +205,69 @@ async function checkDeferredTab(t, tab, opened, prior, current) {
   }, { ...prior, cache: current.cache });
   await t.check('the deferred tab first loads all five modules offline after takeover', state.unused && state.offline &&
     state.page === prior.page && state.renderer && state.detector && state.artwork, JSON.stringify(state));
+  await t.check('The other tab keeps Later after the new worker takes over', !state.offer);
   await t.equal('all seventeen recordings keep their content hashes and audio type offline after takeover', state.recordings, 17);
 }
 
+async function checkSongRepair(t, build) {
+  const path = build.recordings.find(p => p.endsWith('/score-heat.mp3'));
+  const state = await t.page.evaluate(async ({ name, path }) => {
+    const cache = await caches.open(name);
+    const original = await (await cache.match(path)).arrayBuffer();
+    const digest = async data => new Uint8Array(await crypto.subtle.digest('SHA-256', data)).toHex();
+    const expected = await digest(original);
+    const damaged = original.slice(0, -1024);
+    await cache.put(path, new Response(damaged, { headers: { 'Content-Type': 'audio/mpeg' } }));
+    const before = await digest(await (await cache.match(path)).arrayBuffer());
+    const fresh = await fetch(path);
+    const repaired = await digest(await (await cache.match(path)).arrayBuffer());
+    return fresh.ok && path.includes(expected.slice(0, 12)) && before !== expected &&
+      await digest(await fresh.arrayBuffer()) === expected && repaired === expected;
+  }, { name: build.cache, path });
+  await t.check('A damaged Atlantic Light song is replaced with the verified original on the next online play', state);
+}
+
 export const tests = {
+  async 'Hologram retains the prior shell when an entire download is one kilobyte short'(t) {
+    await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
+    await t.goto('/__upgrade/ready');
+    await t.app.signIn();
+    const { builds } = await t.app.control({
+      uiVersion: 'priorRenderer', oldWorker: false, delayClassicMs: 0, failPath: null, shortSong: false, homeFixture: false,
+    });
+    const prior = rendererBuild(builds.priorRenderer);
+    const current = rendererBuild(builds.current);
+    const path = current.recordings.find(p => p.endsWith('/score-heat.mp3'));
+    const expected = readFileSync(join(builds.current.dir, path)).length;
+    const url = new URL(path, t.page.url()).href;
+    try {
+      await t.goto('/app/home');
+      await checkRenderedHome(t, 'Home opens before the damaged update', { timeout: 30000, hard: true });
+      await t.until('the working shell is complete', onlyInstalledShell, prior.cache, { timeout: 45000, hard: true });
+      await t.app.leavePage(() => t.goto('/__upgrade/ready'));
+      await t.app.control({ uiVersion: 'current', shortSong: true });
+      const [response, outcome] = await Promise.all([
+        t.context.waitForEvent('response', {
+          predicate: res => res.url() === url && res.status() === 200 && !!res.request().serviceWorker(),
+          timeout: 45000,
+        }),
+        interruptedUpdate(t.page),
+      ]);
+      await t.equal('The worker received an HTTP success with a shortened body', Number(response.headers()['content-length']), expected - 1024);
+      await t.equal('An incomplete score blocks installation', outcome, 'redundant');
+      await t.until('the prior app is the only installed copy', onlyInstalledShell, prior.cache, { timeout: 15000, hard: true });
+      const whole = await t.page.evaluate(async ({ name, path }) => {
+        const bytes = await (await caches.match(path, { cacheName: name })).arrayBuffer();
+        return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
+      }, { name: prior.cache, path });
+      await t.equal('Atlantic Light keeps the original music after a failed update', whole, sha256(readFileSync(join(builds.current.dir, path))));
+      await t.app.control({ shortSong: false });
+      await t.equal('A repaired update finishes downloading', await interruptedUpdate(t.page), 'installed');
+    } finally {
+      await t.app.control({ uiVersion: 'current', shortSong: false });
+    }
+  },
+
   async 'Hologram-only update is offered to an open tab, dismissed, reloaded and retried offline'(t) {
     await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
     await t.goto('/__upgrade/ready');
@@ -231,7 +290,12 @@ export const tests = {
       await checkRenderedHome(t, 'Home opens with the prior renderer', { timeout: 30000, hard: true });
       await t.until('the prior shell controls Home', onlyInstalledShell, prior.cache, { timeout: 45000, hard: true });
       await checkRenderer(t, 'The original tab', prior, true);
+      await t.check('Both the Skyline recording and a runtime lookalike precede the initial preload', await t.page.evaluate(() => {
+        const beforeRuntime = document.head.innerHTML.split('<link rel="modulepreload"')[0];
+        return beforeRuntime.includes('/score-skyline.mp3') && beforeRuntime.includes('/aac_web.js.map');
+      }));
       await t.page.waitForTimeout(5500);
+      await t.check('The unchanged package stays quiet through the initial update check', !(await t.page.$('.new-build')));
       const opened = await t.page.evaluate(() => performance.timeOrigin);
       await t.app.control({ uiVersion: 'current' });
       await resumeWhileEditing(t.page, current);
@@ -251,6 +315,9 @@ export const tests = {
       await t.check('another check of the dismissed version keeps the offer closed', !(await t.page.$('.new-build')));
       await t.equal('the offer and dismissal keep the original document open', await t.page.evaluate(() => performance.timeOrigin), opened);
       await checkRenderer(t, 'After Later', prior, true);
+      await resumeWhileEditing(t.page, current);
+      await checkRenderer(t, 'After a second resume', prior, true);
+      await t.check('Later still hides this version after two resumes', !(await t.page.$('.new-build')));
 
       deferred = await t.context.newPage();
       t.run.watch(deferred);
@@ -273,6 +340,7 @@ export const tests = {
       await checkRenderedHome(t, 'Reload keeps the signed-in session', { hard: true });
       await checkRenderer(t, 'After Reload', current, false);
       await t.until('only the updated worker and shell remain', onlyInstalledShell, current.cache, { hard: true });
+      await checkSongRepair(t, current);
       const home = t.page.url();
       await t.app.leavePage(() => t.page.goto('about:blank'));
       await t.app.offline(async () => {

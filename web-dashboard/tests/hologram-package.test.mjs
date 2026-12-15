@@ -12,6 +12,7 @@ const assets = [...html.matchAll(/'(\/pkg\/[a-f0-9]{12}\/(?:hologram|detector|la
 
 test('the offline shell, player and manifest reference the same seventeen complete recordings', () => {
   const manifest = JSON.parse(readFileSync(new URL('ui-build-manifest.json', ui), 'utf8'));
+  assert.equal(html.match(/\/pkg\/[^/]+\//)?.[0], `/pkg/${manifest.buildId}/`, 'Older tabs use the first package ID');
   const files = manifest.files.filter(({path}) => path.endsWith('.mp3'));
   const index = [...html.matchAll(/<meta name="aac-landscape-recordings" content='([^']+)'/g)];
   assert.equal(index.length, 1);

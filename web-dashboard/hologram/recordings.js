@@ -5,6 +5,7 @@ export const reels = {
       "bytes": 2469974,
       "frames": 5542848,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "skyline": [
           5292,
@@ -78,6 +79,7 @@ export const reels = {
       "bytes": 2534822,
       "frames": 5451840,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "columns": [
           5292,
@@ -147,6 +149,7 @@ export const reels = {
       "bytes": 2483367,
       "frames": 5372352,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "ribbon": [
           5292,
@@ -236,6 +239,7 @@ export const reels = {
       "bytes": 2515650,
       "frames": 5344704,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "heat": [
           5292,
@@ -297,6 +301,7 @@ export const reels = {
       "bytes": 2433581,
       "frames": 5347008,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "stack": [
           5292,
@@ -346,6 +351,7 @@ export const reels = {
       "bytes": 2372756,
       "frames": 5389632,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "deck": [
           5292,
@@ -407,6 +413,7 @@ export const reels = {
       "bytes": 2824146,
       "frames": 5740992,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "ring": [
           5292,
@@ -476,6 +483,7 @@ export const reels = {
       "bytes": 2276662,
       "frames": 5193792,
       "channels": 2,
+      "loopPadding": 3087,
       "clips": {
         "beams": [
           5292,
@@ -583,6 +591,7 @@ export const reels = {
       "bytes": 685179,
       "frames": 2926656,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "brakes": [
           2205,
@@ -636,6 +645,7 @@ export const reels = {
       "bytes": 557679,
       "frames": 2652480,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "barnTimber": [
           5292,
@@ -684,6 +694,7 @@ export const reels = {
       "bytes": 636322,
       "frames": 3084480,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "arrival": [
           2205,
@@ -727,6 +738,7 @@ export const reels = {
       "bytes": 740502,
       "frames": 2965824,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "breakerCrash": [
           5292,
@@ -770,6 +782,7 @@ export const reels = {
       "bytes": 623542,
       "frames": 2687040,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "archFlute": [
           5292,
@@ -813,6 +826,7 @@ export const reels = {
       "bytes": 776496,
       "frames": 2943936,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "alleyStill": [
           5292,
@@ -851,6 +865,7 @@ export const reels = {
       "bytes": 544318,
       "frames": 2039616,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "basaltCrackle": [
           5292,
@@ -889,6 +904,7 @@ export const reels = {
       "bytes": 601080,
       "frames": 2837952,
       "channels": 1,
+      "loopPadding": 3087,
       "clips": {
         "container": [
           2205,
@@ -933,6 +949,7 @@ export const reels = {
     "bytes": 698194,
     "frames": 2600640,
     "channels": 1,
+    "loopPadding": 0,
     "clips": {
       "skyline-on": [
         2205,

@@ -153,6 +153,20 @@ fn precacheable(address: &str, response: &JsValue) -> bool {
     )
 }
 
+async fn recording_matches(address: &str, response: &Response) -> JsResult<bool> {
+    if !address.ends_with(".mp3") || !policy::hologram_asset(address) {
+        return Ok(true);
+    }
+    let bytes = wait(response.clone()?.array_buffer()?).await?;
+    let digest = scope()
+        .crypto()?
+        .subtle()
+        .digest_with_str_and_buffer_source("SHA-256", bytes.unchecked_ref())?;
+    let hash = js_sys::Uint8Array::new(&wait(digest).await?);
+    let id = (0..6).fold(0_u64, |n, i| n << 8 | u64::from(hash.get_index(i)));
+    Ok(u64::from_str_radix(&address[5..17], 16) == Ok(id))
+}
+
 fn facts<'a>(method: &'a str, url: &Url, pathname: &'a str) -> RequestFacts<'a> {
     RequestFacts {
         method,
@@ -273,7 +287,9 @@ impl Worker {
         }
         if let Some(previous) = self.retained_copy().await? {
             for (path, response) in previous.modules {
-                if !self.precache.contains(&path) {
+                if !self.precache.contains(&path)
+                    && recording_matches(&path, &response).await.unwrap_or(false)
+                {
                     wait(cache.put_with_str(&path, &response)).await?;
                 }
             }
@@ -547,22 +563,32 @@ impl Worker {
         event: &ExtendableEvent,
         request: &Request,
     ) -> JsResult<JsValue> {
-        let cached = self.match_cached(&Key::Request(request), false).await?;
-        if truthy(&cached) {
-            return Ok(cached);
-        }
         let url = Url::new(&request.url())?;
-        if policy::hologram_asset(&url.pathname())
+        let path = url.pathname();
+        let mut cached = self.match_cached(&Key::Request(request), false).await?;
+        if !truthy(&cached)
+            && policy::hologram_asset(&path)
             && url
                 .search()
                 .strip_prefix("?retry=")
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         {
-            let canonical = on_origin(&url.pathname(), &url)?;
-            let saved = self.match_cached(&Key::Address(&canonical), false).await?;
-            if truthy(&saved) {
-                return Ok(saved);
+            let canonical = on_origin(&path, &url)?;
+            cached = self.match_cached(&Key::Address(&canonical), false).await?;
+        }
+        if truthy(&cached) {
+            if !path.ends_with(".mp3")
+                || !policy::hologram_asset(&path)
+                || (precacheable(&path, &cached)
+                    && recording_matches(&path, cached.unchecked_ref())
+                        .await
+                        .unwrap_or(false))
+            {
+                return Ok(cached);
             }
+            let cache: Cache = wait(self.launch_cache()).await?.unchecked_into();
+            self.precache_one(cache.clone(), path.clone()).await?;
+            return wait(cache.match_with_str(&path)).await;
         }
         let response: Response = wait(scope().fetch_with_request(request))
             .await?
@@ -598,7 +624,7 @@ impl Worker {
 
     async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
         let init = RequestInit::new();
-        let cache_mode = if policy::is_script_address(&address) {
+        let cache_mode = if policy::is_script_address(&address) || address.ends_with(".mp3") {
             RequestCache::Reload
         } else {
             RequestCache::NoCache
@@ -606,7 +632,9 @@ impl Worker {
         init.set_cache(cache_mode);
         let request = Request::new_with_str_and_init(&address, &init)?;
         let response = wait(scope().fetch_with_request(&request)).await?;
-        if !precacheable(&address, &response) {
+        if !precacheable(&address, &response)
+            || !recording_matches(&address, response.unchecked_ref()).await?
+        {
             return Err(error(&policy::incomplete_copy(&address)));
         }
         let typed: Response = response.unchecked_into();

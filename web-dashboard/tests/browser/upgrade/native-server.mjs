@@ -290,7 +290,7 @@ for (const [name, envKey] of [
 await Promise.all(started.map(({ name, child, port: p }) => waitForHealth(name, child, p)));
 
 const homeReads = homeSubstitutes(JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/home-view.json'), 'utf8')));
-const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, homeFixture: false };
+const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, shortSong: false, homeFixture: false };
 const isApiPath = (pathname) => /^\/(?:api|v0)(?:\/|$)|^\/ws$/i.test(pathname);
 
 function readJsonBody(req) {
@@ -415,6 +415,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const body = await readJsonBody(req);
         if (typeof body.oldWorker === 'boolean') state.oldWorker = body.oldWorker;
+        if (typeof body.shortSong === 'boolean') state.shortSong = body.shortSong;
         if (typeof body.homeFixture === 'boolean') state.homeFixture = body.homeFixture;
         if (typeof body.uiVersion === 'string') state.uiVersion = body.uiVersion;
         if (typeof body.delayClassicMs === 'number' && Number.isFinite(body.delayClassicMs) && body.delayClassicMs >= 0) {
@@ -432,6 +433,14 @@ const server = http.createServer(async (req, res) => {
       }
       return;
     }
+  }
+
+  if (state.shortSong && req.method === 'GET' && /^\/pkg\/[a-f0-9]{12}\/score-heat\.mp3$/.test(pathname) &&
+      currentManifest.files.some(file => '/' + file.path === pathname)) {
+    const bytes = fs.readFileSync(path.join(uiDir, pathname)).subarray(0, -1024);
+    res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': bytes.length, 'cache-control': 'no-store' });
+    res.end(bytes);
+    return;
   }
 
   if (state.failPath && pathname === state.failPath) {
