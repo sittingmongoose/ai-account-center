@@ -976,12 +976,12 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     let release_76: Vec<&str> = catalog
         .iter()
         .copied()
-        .filter(|app| *app != "grok-build")
+        .filter(|app| *app != "grok-build" && *app != "mistral-vibe")
         .chain([aac_providers::RETIRED_APP_UPDATE])
         .collect();
     assert_eq!(
         (catalog.len(), dashboard.len(), release_76.len()),
-        (12, 11, 12)
+        (13, 12, 12)
     );
     let mut release_79 = dashboard.clone();
     release_79.push(aac_providers::RETIRED_APP_UPDATE);
@@ -994,7 +994,7 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     journal(Some(dashboard.clone()), &dashboard, &[], "ubuntu");
     assert!(
         finished_agent_job(root.path(), job_id).is_some(),
-        "the current dashboard's eleven apps"
+        "the current dashboard's twelve apps"
     );
     assert!(finished_agent_job(root.path(), other).is_none());
 
@@ -1012,7 +1012,7 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     journal(None, &catalog, &[], "ubuntu");
     assert!(
         finished_agent_job(root.path(), job_id).is_none(),
-        "a release 76 journal never holds Grok Build"
+        "a release 76 journal never holds Grok Build or Mistral Vibe"
     );
 
     let mut short = dashboard.clone();

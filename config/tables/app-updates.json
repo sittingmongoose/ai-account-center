@@ -10,7 +10,8 @@
     "zcode": "ZCode",
     "t3-acp-adapters": "T3 ACP adapters",
     "t3-code": "T3 Code",
-    "grok-build": "Grok Build"
+    "grok-build": "Grok Build",
+    "mistral-vibe": "Mistral Vibe"
   },
   "legacyApps": [
     "antigravity-cli",
@@ -75,6 +76,7 @@
     "mac_gui_unavailable": "The Mac login session is unavailable. Sign in to the Mac desktop, then run Update apps again.",
     "mac_gui_cleanup_failed": "The Mac GUI update worker could not be stopped. Check the Mac before running Update apps again.",
     "grok_updated": "Updated Grok Build. Running agents keep their version until they are started again.",
+    "vibe_updated": "Updated Mistral Vibe. Running sessions keep their version until they are started again.",
     "wrong_prefix": "npm reported success, but it changed a copy T3 does not run; the copy T3 uses is unchanged. The details name both folders.",
     "registry_mismatch": "npm installed a version other than the newest published one (an older or mirrored registry?), so the update did not complete. The details list each copy's version.",
     "prefix_not_writable": "The adapters T3 runs are in a folder this account cannot change, so nothing was installed. Update them as that folder's owner, or reinstall them in a folder you own.",
@@ -141,6 +143,8 @@
     "systemctl",
     "systemd-run",
     "t3",
+    "uv",
+    "vibe",
     "winget",
     "wt",
     "zcode",

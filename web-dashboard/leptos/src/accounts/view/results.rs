@@ -27,6 +27,7 @@ fn app_name(id: &str) -> &str {
         "t3-acp-adapters" => "T3 ACP adapters",
         "t3-code" => "T3 Code",
         "grok-build" => "Grok Build",
+        "mistral-vibe" => "Mistral Vibe",
         _ => "",
     }
 }
@@ -839,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_eleven_apps() {
+    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_twelve_apps() {
         let job = json!({
             "state": "running", "startedAt": "2026-12-04T12:00:00Z",
             "results": [
@@ -856,7 +857,7 @@ mod tests {
         });
         let view = update_results(&job, &clock(1_763_121_600_000.0));
         assert!(
-            view.head_runs[1].text.contains("2 of 77 done"),
+            view.head_runs[1].text.contains("2 of 84 done"),
             "{}",
             view.head_runs[1].text
         );
@@ -869,6 +870,29 @@ mod tests {
         assert_eq!(ubuntu.items[1].result, "Not installed");
         assert_eq!(ubuntu.items[2].key, "ubuntu|current");
         assert_eq!(ubuntu.items[2].app, "Grok Build");
+    }
+
+    #[test]
+    fn mistral_vibe_rows_show_their_plain_name_like_grok_build() {
+        let job = json!({
+            "state": "running", "startedAt": "2026-12-15T12:00:00Z",
+            "results": [
+                { "platform": "ubuntu", "appId": "mistral-vibe", "appLabel": "Mistral Vibe", "status": "updated",
+                  "previousVersion": "3.2.3", "version": "3.2.4",
+                  "message": "Updated Mistral Vibe. Running sessions keep their version until they are started again." }
+            ],
+            "hosts": {
+                "ubuntu": { "state": "running", "currentApp": "mistral-vibe", "phase": "updating",
+                            "phaseSince": "2026-12-15T11:45:00Z" }
+            }
+        });
+        let view = update_results(&job, &clock(1_763_121_600_000.0));
+        let ubuntu = view.hosts.iter().find(|host| host.id == "ubuntu").unwrap();
+        assert_eq!(ubuntu.items[0].key, "ubuntu|mistral-vibe");
+        assert_eq!(ubuntu.items[0].app, "Mistral Vibe");
+        assert_eq!(ubuntu.items[0].result, "Updated to 3.2.4");
+        assert_eq!(ubuntu.items[1].key, "ubuntu|current");
+        assert_eq!(ubuntu.items[1].app, "Mistral Vibe");
     }
 
     #[test]

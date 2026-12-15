@@ -115,9 +115,12 @@ struct Job {
     scope: Option<Map<String, Value>>,
     #[serde(skip)]
     newer_agents: HashSet<&'static str>,
+    #[serde(skip)]
+    vibe_agents: HashSet<&'static str>,
 }
 
 const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
+const SINCE_RELEASE_80: [&str; 1] = ["mistral-vibe"];
 const RETIRED_SINCE_RELEASE_77: [&str; 1] = ["cursor-cli"];
 const ANTIGRAVITY_CLI: &str = "antigravity-cli";
 
@@ -139,6 +142,7 @@ impl Job {
             expected_results: Some(expected_results()),
             scope: None,
             newer_agents: HashSet::new(),
+            vibe_agents: HashSet::new(),
         }
     }
 
@@ -165,6 +169,7 @@ impl Job {
             expected_results: Some(expected),
             scope: Some(scope),
             newer_agents: HashSet::new(),
+            vibe_agents: HashSet::new(),
         }
     }
 
@@ -240,6 +245,13 @@ impl Job {
                 {
                     self.newer_agents.insert(host.id);
                 }
+                if id
+                    .as_str()
+                    .is_some_and(|app| SINCE_RELEASE_80.contains(&app))
+                {
+                    self.newer_agents.insert(host.id);
+                    self.vibe_agents.insert(host.id);
+                }
                 if let Some(state) = self.owned_host(host) {
                     if state["currentApp"] != *id || state["phase"] != data["phase"] {
                         state["phaseSince"] = json!(clock());
@@ -281,11 +293,24 @@ impl Job {
 
     fn has_newer_agent(&self, host: Host, terminal: Option<&Event>) -> bool {
         self.newer_agents.contains(host.id)
-            || matches!(terminal, Some(Event::Result { value, .. }) if value["supportsGrokBuild"] == true)
+            || matches!(terminal, Some(Event::Result { value, .. }) if value["supportsGrokBuild"] == true || value["supportsMistralVibe"] == true)
     }
 
-    fn finish_host(&mut self, host: Host, terminal: Option<&Event>, timeout: bool, older: bool) {
-        let older = older && !self.has_newer_agent(host, terminal);
+    fn has_vibe_agent(&self, host: Host, terminal: Option<&Event>) -> bool {
+        self.vibe_agents.contains(host.id)
+            || matches!(terminal, Some(Event::Result { value, .. }) if value["supportsMistralVibe"] == true)
+    }
+
+    fn finish_host(
+        &mut self,
+        host: Host,
+        terminal: Option<&Event>,
+        timeout: bool,
+        older_grok: bool,
+        older_vibe: bool,
+    ) {
+        let older_grok = older_grok && !self.has_newer_agent(host, terminal);
+        let older_vibe = older_vibe && !self.has_vibe_agent(host, terminal);
         match terminal {
             Some(Event::Result { value, .. }) if value["fallback"] == "python" => {
                 self.fill(host, "failed", "host_unavailable")
@@ -315,7 +340,9 @@ impl Job {
                     } else if app == RETIRED_APP_UPDATE {
                         self.results.extend(valid);
                     } else {
-                        let code = if older && SINCE_RELEASE_77.contains(&app) {
+                        let code = if (older_grok && SINCE_RELEASE_77.contains(&app))
+                            || (older_vibe && SINCE_RELEASE_80.contains(&app))
+                        {
                             "agent_update_required"
                         } else {
                             "helper_invalid"
@@ -344,11 +371,13 @@ impl Job {
         self.host_done(host);
     }
 
-    fn finish_call(&mut self, host: Host, call: &HostCall, older: bool) {
+    fn finish_call(&mut self, host: Host, call: &HostCall, older_grok: bool, older_vibe: bool) {
         let newer = self.has_newer_agent(host, call.event());
-        let older = older && !newer;
-        if older {
-            self.owe_agent_update(host);
+        let vibe_ready = self.has_vibe_agent(host, call.event());
+        let older_grok = older_grok && !newer;
+        let older_vibe = older_vibe && !vibe_ready;
+        if older_grok || older_vibe {
+            self.owe_agent_update(host, older_grok, older_vibe);
         }
         if let Some(message) = call.setup_message() {
             let message = if newer && call.refused("invalid app update request") {
@@ -359,13 +388,21 @@ impl Job {
             self.fill(host, "failed", message);
             self.host_done(host);
         } else {
-            self.finish_host(host, call.event(), call.timed_out(), older);
+            self.finish_host(
+                host,
+                call.event(),
+                call.timed_out(),
+                older_grok,
+                older_vibe,
+            );
         }
     }
 
-    fn owe_agent_update(&mut self, host: Host) {
+    fn owe_agent_update(&mut self, host: Host, older_grok: bool, older_vibe: bool) {
         for app in self.apps(host) {
-            if SINCE_RELEASE_77.contains(&app) {
+            if (older_grok && SINCE_RELEASE_77.contains(&app))
+                || (older_vibe && SINCE_RELEASE_80.contains(&app))
+            {
                 self.owe_app_agent_update(host, app);
             }
         }
@@ -795,7 +832,7 @@ impl AppUpdates {
                 })
                 .collect::<Vec<_>>();
             for host in missing {
-                active.job.finish_host(host, None, false, false);
+                active.job.finish_host(host, None, false, false, false);
             }
             active.job.finish();
             if active.save_checkpoint() {
@@ -862,8 +899,44 @@ impl AppUpdates {
             return;
         }
         let mut call = self.call_host(host, &id, &cancel, started, &wanted).await;
-        let older = call.refused("invalid app update request")
-            && wanted
+        let mut asked = wanted.clone();
+        let mut older_vibe = false;
+        let mut older_grok = false;
+        if call.refused("invalid app update request")
+            && asked
+                .iter()
+                .any(|app| SINCE_RELEASE_80.contains(&app.as_str()))
+            && !self
+                .active
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|active| active.job.has_vibe_agent(host, call.event()))
+        {
+            older_vibe = true;
+            let retained: Vec<String> = asked
+                .iter()
+                .filter(|app| !SINCE_RELEASE_80.contains(&app.as_str()))
+                .cloned()
+                .collect();
+            if retained.is_empty() || cancel.is_cancelled() {
+                let cancelled = cancel.is_cancelled();
+                self.change(|job| {
+                    if cancelled {
+                        job.fill(host, "skipped", "skipped_cancelled");
+                    } else {
+                        job.fill(host, "failed", "agent_update_required");
+                    }
+                    job.host_done(host);
+                })
+                .await;
+                return;
+            }
+            asked = retained;
+            call = self.call_host(host, &id, &cancel, started, &asked).await;
+        }
+        if call.refused("invalid app update request")
+            && asked
                 .iter()
                 .any(|app| SINCE_RELEASE_77.contains(&app.as_str()))
             && !self
@@ -871,9 +944,10 @@ impl AppUpdates {
                 .lock()
                 .await
                 .as_ref()
-                .is_some_and(|active| active.job.has_newer_agent(host, call.event()));
-        if older {
-            let retained: Vec<String> = wanted
+                .is_some_and(|active| active.job.has_newer_agent(host, call.event()))
+        {
+            older_grok = true;
+            let retained: Vec<String> = asked
                 .iter()
                 .filter(|app| !SINCE_RELEASE_77.contains(&app.as_str()))
                 .cloned()
@@ -908,7 +982,7 @@ impl AppUpdates {
             if cli_guard == Ok(false) && call.admitted {
                 job.owe_app_agent_update(host, ANTIGRAVITY_CLI);
             }
-            job.finish_call(host, &call, older);
+            job.finish_call(host, &call, older_grok, older_vibe);
         })
         .await;
     }

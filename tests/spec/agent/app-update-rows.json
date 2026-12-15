@@ -735,5 +735,217 @@
       },
       "restartTargets": []
     }
+  },
+  {
+    "host": "ubuntu",
+    "app": "mistral-vibe",
+    "row": {
+      "appId": "mistral-vibe",
+      "platform": "ubuntu",
+      "status": "updated",
+      "messageCode": "vibe_updated",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "previousVersion": "3.2.3",
+      "version": "3.2.4",
+      "manager": "uv",
+      "diagnostics": {
+        "cause": "none",
+        "tool": "uv",
+        "exitCode": 0,
+        "phases": {
+          "checking": 31,
+          "updating": 2100
+        },
+        "owner": {
+          "manager": "uv",
+          "executable": "~/.local/bin/vibe-acp",
+          "onPath": true,
+          "copies": 1
+        }
+      }
+    },
+    "expected": {
+      "appId": "mistral-vibe",
+      "appLabel": "Mistral Vibe",
+      "platform": "ubuntu",
+      "status": "updated",
+      "previousVersion": "3.2.3",
+      "version": "3.2.4",
+      "manager": "uv",
+      "message": "Updated Mistral Vibe. Running sessions keep their version until they are started again.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "restartTargets": [],
+      "diagnostics": {
+        "cause": "none",
+        "tool": "uv",
+        "exitCode": 0,
+        "phases": {
+          "checking": 31,
+          "updating": 2100
+        },
+        "owner": {
+          "manager": "uv",
+          "executable": "~/.local/bin/vibe-acp",
+          "onPath": true,
+          "copies": 1
+        }
+      }
+    }
+  },
+  {
+    "host": "mac",
+    "app": "mistral-vibe",
+    "row": {
+      "appId": "mistral-vibe",
+      "platform": "mac",
+      "status": "current",
+      "messageCode": "current",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "previousVersion": "3.2.4",
+      "version": "3.2.4",
+      "manager": "uv"
+    },
+    "expected": {
+      "appId": "mistral-vibe",
+      "appLabel": "Mistral Vibe",
+      "platform": "mac",
+      "status": "current",
+      "previousVersion": "3.2.4",
+      "version": "3.2.4",
+      "manager": "uv",
+      "message": "Already current; its processes were left running.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "restartTargets": []
+    }
+  },
+  {
+    "host": "windows",
+    "app": "mistral-vibe",
+    "row": {
+      "appId": "mistral-vibe",
+      "platform": "windows",
+      "status": "not_installed",
+      "messageCode": "not_installed",
+      "updateAttempted": false,
+      "restartedProcesses": 0,
+      "diagnostics": {
+        "cause": "none"
+      }
+    },
+    "expected": {
+      "appId": "mistral-vibe",
+      "appLabel": "Mistral Vibe",
+      "platform": "windows",
+      "status": "not_installed",
+      "previousVersion": null,
+      "version": null,
+      "manager": null,
+      "message": "This app is not installed on this computer.",
+      "updateAttempted": false,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "restartTargets": [],
+      "diagnostics": {
+        "cause": "none"
+      }
+    }
+  },
+  {
+    "host": "nas1",
+    "app": "mistral-vibe",
+    "row": {
+      "appId": "mistral-vibe",
+      "platform": "ubuntu",
+      "status": "failed",
+      "messageCode": "update_failed",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "previousVersion": "3.2.3",
+      "version": "3.2.3",
+      "manager": "uv",
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "uv",
+        "exitCode": 1,
+        "phases": {
+          "updating": 2100
+        },
+        "output": "error: could not reach the package index"
+      }
+    },
+    "expected": {
+      "appId": "mistral-vibe",
+      "appLabel": "Mistral Vibe",
+      "platform": "nas1",
+      "status": "failed",
+      "previousVersion": "3.2.3",
+      "version": "3.2.3",
+      "manager": "uv",
+      "message": "The app update failed; check its supported installer.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "restartTargets": [],
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "uv",
+        "exitCode": 1,
+        "phases": {
+          "updating": 2100
+        },
+        "output": "error: could not reach the package index"
+      }
+    }
+  },
+  {
+    "host": "odroid",
+    "app": "mistral-vibe",
+    "row": {
+      "appId": "mistral-vibe",
+      "platform": "ubuntu",
+      "status": "failed",
+      "messageCode": "version_went_down",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "previousVersion": "3.2.4",
+      "version": "3.2.3",
+      "manager": "uv",
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "uv",
+        "exitCode": 0,
+        "phases": {
+          "updating": 905
+        }
+      }
+    },
+    "expected": {
+      "appId": "mistral-vibe",
+      "appLabel": "Mistral Vibe",
+      "platform": "odroid",
+      "status": "failed",
+      "previousVersion": "3.2.4",
+      "version": "3.2.3",
+      "manager": "uv",
+      "message": "The installed version decreased; the update could not be verified as an upgrade.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "restartTargets": [],
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "uv",
+        "exitCode": 0,
+        "phases": {
+          "updating": 905
+        }
+      }
+    }
   }
 ]

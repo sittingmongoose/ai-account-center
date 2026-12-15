@@ -340,6 +340,68 @@ impl GrokInstall {
     }
 }
 
+static VIBE_RELEASE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\z")
+        .expect("Mistral Vibe release pattern")
+});
+
+fn vibe_version_ok(value: &str) -> bool {
+    value.len() <= 32 && VIBE_RELEASE.is_match(value)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum VibeList {
+    Absent,
+    Unreadable,
+    Found(String),
+}
+
+fn vibe_list(text: &str) -> VibeList {
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("mistral-vibe") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some(token) = rest.split_whitespace().next() else {
+            return VibeList::Unreadable;
+        };
+        let token = token.strip_prefix('v').unwrap_or(token);
+        return if vibe_version_ok(token) {
+            VibeList::Found(token.to_owned())
+        } else {
+            VibeList::Unreadable
+        };
+    }
+    VibeList::Absent
+}
+
+fn uv_per_user(home: &Path, windows: bool) -> PathBuf {
+    home.join(".local/bin")
+        .join(if windows { "uv.exe" } else { "uv" })
+}
+
+fn vibe_acp_in(bin: &Path, windows: bool) -> Option<PathBuf> {
+    let names: &[&str] = if windows {
+        &["vibe-acp.exe", "vibe-acp"]
+    } else {
+        &["vibe-acp"]
+    };
+    names
+        .iter()
+        .map(|name| bin.join(name))
+        .find(|path| path.is_file())
+}
+
+fn vibe_uv(host: &Host) -> Option<PathBuf> {
+    host.which("uv").or_else(|| {
+        let candidate = uv_per_user(&host.home, host.platform == Platform::Windows);
+        candidate.is_file().then_some(candidate)
+    })
+}
+
 #[derive(Default)]
 struct Install {
     manager: Option<&'static str>,
@@ -493,6 +555,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         t3,
         cursor,
         grok,
+        vibe,
     ) = tokio::join!(
         cli::detect(host, probe, "agy"),
         cli::detect(host, probe, "muse"),
@@ -506,6 +569,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         packages::t3(host, probe),
         async { None::<Install> },
         cli::grok(host, probe),
+        cli::vibe(host, probe),
     );
     let apps: Vec<_> = aac_providers::app_inventory()
         .zip([
@@ -521,6 +585,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
             t3,
             cursor,
             grok,
+            vibe,
         ])
         .map(|(id, install)| row(id, install))
         .collect();

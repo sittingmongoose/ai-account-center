@@ -554,6 +554,7 @@ fn manager(platform: Platform, app: &str) -> &'static str {
             Platform::Ubuntu => "apt",
         },
         "zcode" | T3_CODE => "official-download",
+        "mistral-vibe" => "uv",
         _ => "native",
     }
 }
@@ -694,7 +695,7 @@ impl Journal {
             .into_iter()
             .filter(|app| match recorded {
                 Some(apps) => apps.iter().any(|saved| saved.as_str() == *app),
-                None => !SINCE_RELEASE_77.contains(app),
+                None => !SINCE_RELEASE_77.contains(app) && !SINCE_RELEASE_80.contains(app),
             })
             .collect()
     }
@@ -754,12 +755,13 @@ impl Journal {
             .filter_map(|app| self.results.get(app).cloned())
             .chain(archived)
             .collect();
-        json!({"results": results, "supportsGrokBuild": true})
+        json!({"results": results, "supportsGrokBuild": true, "supportsMistralVibe": true})
     }
 }
 
 const RETIRED: [&str; 1] = ["cursor-cli"];
 const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
+const SINCE_RELEASE_80: [&str; 1] = ["mistral-vibe"];
 
 pub(crate) fn finished_ubuntu_job(raw: &[u8]) -> Option<String> {
     let journal = serde_json::from_slice::<Journal>(raw).ok()?;
@@ -795,7 +797,7 @@ fn retired_acp_reply(platform: Platform, row: Option<&Value>) -> Value {
     let row = row
         .map(wire_legacy_row)
         .unwrap_or_else(|| retired_row(platform, RETIRED_APP_UPDATE));
-    json!({"results":[row],"supportsGrokBuild":true})
+    json!({"results":[row],"supportsGrokBuild":true,"supportsMistralVibe":true})
 }
 
 fn retired_row(platform: Platform, app: &str) -> Value {
@@ -954,6 +956,7 @@ mod tests {
         assert_eq!(payload["results"].as_array().expect("rows").len(), 1);
         assert_eq!(payload["results"][0]["messageCode"], "updated");
         assert_eq!(payload["supportsGrokBuild"], true);
+        assert_eq!(payload["supportsMistralVibe"], true);
         let journal: Journal = serde_json::from_slice(
             &std::fs::read(root.join("fixture-journal.json")).expect("saved journal"),
         )
@@ -990,6 +993,7 @@ mod tests {
         );
         let apps = scope(&app_ids).expect("dashboard scope");
         assert!(apps.contains(&"grok-build"));
+        assert!(apps.contains(&"mistral-vibe"));
         assert!(!apps.contains(&"cursor-cli"));
         let worker = Worker {
             root: root.to_path_buf(),
@@ -1074,7 +1078,7 @@ mod tests {
         });
         assert_eq!(
             payload,
-            json!({"results": [fixed], "supportsGrokBuild": true})
+            json!({"results": [fixed], "supportsGrokBuild": true, "supportsMistralVibe": true})
         );
         let frames: Vec<Value> = String::from_utf8(sink)
             .expect("frames are UTF-8")

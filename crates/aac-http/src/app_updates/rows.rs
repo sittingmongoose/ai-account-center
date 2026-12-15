@@ -149,6 +149,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
             "msix",
             "apt",
             "official-download",
+            "uv",
         ]
         .contains(manager)
     });
@@ -163,7 +164,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         "claude-code",
     ]
     .contains(&app);
-    let supports_strays = ["codex-cli", "claude-code"].contains(&app);
+    let supports_strays = ["codex-cli", "claude-code", "mistral-vibe"].contains(&app);
     let windows = host.os == "windows";
     let reopens = windows && ["codex-desktop", "claude-desktop", "zcode"].contains(&app);
     let targets: Vec<_> = array(&row["restartTargets"])
@@ -228,6 +229,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
             app == "muse-code" && matches!(status, "failed" | "restart_failed")
         }
         "grok_updated" => app == "grok-build" && status == "updated",
+        "vibe_updated" => app == "mistral-vibe" && status == "updated",
         "mac_keychain_locked" | "mac_gui_unavailable" | "mac_gui_cleanup_failed" => {
             host.os == "mac"
                 && ["muse-code", "grok-build"].contains(&app)
@@ -533,7 +535,7 @@ fn owner(value: &Value) -> Option<Value> {
             owner.insert(key.into(), json!(value));
         }
     }
-    for field in ["executable", "firstOnPath"] {
+    for field in ["executable", "firstOnPath", "t3Executable"] {
         if let Some(path) = display_path(&value[field]) {
             owner.insert(field.into(), json!(path));
         }

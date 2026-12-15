@@ -521,7 +521,8 @@ mod tests {
                 "t3-acp-adapters",
                 "t3-code",
                 "cursor-cli",
-                "grok-build"
+                "grok-build",
+                "mistral-vibe"
             ]
         );
         assert_eq!(

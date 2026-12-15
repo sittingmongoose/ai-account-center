@@ -14,6 +14,7 @@ mod desktop;
 mod grok;
 mod retired;
 mod t3;
+mod vibe;
 mod zcode;
 
 #[cfg(test)]
@@ -95,6 +96,7 @@ pub(crate) fn updater(app: &str) -> Option<&'static dyn AppUpdater> {
         "t3-code" => &t3::T3,
         "cursor-cli" => &retired::CURSOR_CLI,
         "grok-build" => &grok::GROK,
+        "mistral-vibe" => &vibe::VIBE,
         _ => return None,
     })
 }

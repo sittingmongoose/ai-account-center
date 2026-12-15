@@ -653,7 +653,7 @@ mod tests {
                 running: true,
                 done: false,
                 count: 2,
-                total: 77,
+                total: 84,
                 tip: "Updating apps on Mac · running apps may restart".into(),
                 summary: "2 results".into(),
             }
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(update_words(Some(&running), false).total, 32);
         let done = job(r#"{"state":"completed","expectedResults":24,"results":[]}"#);
         assert_eq!(update_words(Some(&done), false).total, 24);
-        assert_eq!(update_words(None, false).total, 77);
+        assert_eq!(update_words(None, false).total, 84);
     }
 
     #[test]
@@ -730,7 +730,7 @@ mod tests {
             .as_object_mut()
             .expect("job")
             .remove("expectedResults");
-        assert_eq!(update_words(Some(&saved), false).total, 77);
+        assert_eq!(update_words(Some(&saved), false).total, 84);
     }
 
     #[test]

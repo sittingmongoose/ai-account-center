@@ -1,6 +1,6 @@
 use super::{
-    Job, RETIRED_APP_UPDATE, RETIRED_SINCE_RELEASE_77, SINCE_RELEASE_77, clock, expected_results,
-    host_progress, hosts,
+    Job, RETIRED_APP_UPDATE, RETIRED_SINCE_RELEASE_77, SINCE_RELEASE_77, SINCE_RELEASE_80, clock,
+    expected_results, host_progress, hosts,
     lease::{self, Activity, Lease},
     rows,
 };
@@ -104,7 +104,8 @@ impl Writer {
             "previousLegacyDigest": previous,
             "fullScope": full_scope,
             "job": release_76_view(&recorded),
-            RELEASE_77: {"job": recorded},
+            RELEASE_77: {"job": release_77_view(&recorded)},
+            RELEASE_80: {"job": recorded},
         }))?;
         if bytes.len() > LEGACY_CAP || expanded.len() > EXPANDED_CAP {
             return Err(Failure::new(
@@ -174,6 +175,7 @@ fn legacy_projection(job: &Job) -> Job {
 }
 
 const RELEASE_77: &str = "release77";
+const RELEASE_80: &str = "release80";
 
 fn legacy_projection_app(app: &str) -> bool {
     rows::legacy(app) && rows::app_known(app)
@@ -207,7 +209,15 @@ fn active_scope_size(scope: &Map<String, Value>) -> usize {
 }
 
 fn release_76_view(job: &Job) -> Job {
-    let newer = |app: &str| SINCE_RELEASE_77.contains(&app);
+    view_without(job, &[SINCE_RELEASE_77, SINCE_RELEASE_80])
+}
+
+fn release_77_view(job: &Job) -> Job {
+    view_without(job, &[SINCE_RELEASE_80])
+}
+
+fn view_without(job: &Job, excluded: &[&[&str]]) -> Job {
+    let newer = |app: &str| excluded.iter().any(|apps| apps.contains(&app));
     let mut view = job.clone();
     view.results
         .retain(|row| row["appId"].as_str().is_none_or(|app| !newer(app)));
@@ -325,21 +335,25 @@ fn valid_digest(value: &Value) -> Option<&str> {
 }
 
 fn decode_expanded(expanded: Value) -> Option<(Job, bool)> {
-    let id = &expanded["job"]["id"];
-    expanded
-        .get(RELEASE_77)
-        .filter(|newer| newer["job"]["id"] == *id)
-        .and_then(|newer| {
-            let recovered = expanded
-                .get("fullScope")
-                .filter(|scope| !scope.is_null())
-                .and_then(|scope| {
-                    let mut with_scope = newer.clone();
-                    with_scope["fullScope"] = scope.clone();
-                    decode(with_scope, Origin::Release77)
-                });
-            recovered.or_else(|| decode(newer.clone(), Origin::Release77))
-        })
+    let id = expanded["job"]["id"].clone();
+    let tier = |key: &str, origin: Origin| {
+        expanded
+            .get(key)
+            .filter(|newer| newer["job"]["id"] == id)
+            .and_then(|newer| {
+                let recovered = expanded
+                    .get("fullScope")
+                    .filter(|scope| !scope.is_null())
+                    .and_then(|scope| {
+                        let mut with_scope = newer.clone();
+                        with_scope["fullScope"] = scope.clone();
+                        decode(with_scope, origin)
+                    });
+                recovered.or_else(|| decode(newer.clone(), origin))
+            })
+    };
+    tier(RELEASE_80, Origin::Release80)
+        .or_else(|| tier(RELEASE_77, Origin::Release77))
         .or_else(|| decode(expanded, Origin::Release76))
 }
 
@@ -432,6 +446,7 @@ pub(super) fn load_with_checkpoint(root: &Path, mut checkpoint: impl FnMut()) ->
 
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
+    Release80,
     Release77,
     Release76,
     Legacy,
@@ -442,7 +457,11 @@ fn release_76_scope(raw: &Value, origin: Origin) -> Option<Map<String, Value>> {
     let saved_hosts = raw["hosts"].as_object();
     let apps = json!(
         rows::app_ids()
-            .filter(|app| !SINCE_RELEASE_77.contains(app) && (!legacy || rows::legacy(app)))
+            .filter(|app| {
+                !SINCE_RELEASE_77.contains(app)
+                    && !SINCE_RELEASE_80.contains(app)
+                    && (!legacy || rows::legacy(app))
+            })
             .chain((!legacy).then_some(RETIRED_APP_UPDATE))
             .collect::<Vec<_>>()
     );
@@ -497,7 +516,9 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
             (Some(scope), retired, true)
         }
         (None, None, None) if empty => (Some(Map::new()), 0, false),
-        (None, None, None) if origin == Origin::Release77 => (None, 0, false),
+        (None, None, None) if matches!(origin, Origin::Release77 | Origin::Release80) => {
+            (None, 0, false)
+        }
         (None, None, None) => (Some(release_76_scope(raw, origin)?), 0, true),
         _ => return None,
     };
@@ -572,7 +593,9 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         .find(|host| raw["activePlatform"] == host.id)
         .map(|host| host.id.into());
     let scope =
-        if origin == Origin::Release77 && full_scope.is_some() && scoped_results == catalog_results
+        if matches!(origin, Origin::Release77 | Origin::Release80)
+            && full_scope.is_some()
+            && scoped_results == catalog_results
         {
             None
         } else {
@@ -598,6 +621,7 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         expected_results,
         scope,
         newer_agents: Default::default(),
+        vibe_agents: Default::default(),
     };
     Some((job, has_recorded_scope))
 }

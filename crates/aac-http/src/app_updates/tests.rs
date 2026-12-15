@@ -225,7 +225,7 @@ fn a_valid_legacy_progress_result_survives_a_cut_short_older_agent_reply() {
             }
         }),
     );
-    job.finish_host(host, None, false, false);
+    job.finish_host(host, None, false, false, false);
     let archived = recorded_row(&job, host, RETIRED_APP_UPDATE);
     assert_eq!(archived["status"], "failed");
     assert_eq!(archived["appLabel"], "Antigravity ACP (T3)");
@@ -263,8 +263,8 @@ fn completed_rows_survive_connection_loss_and_malformed_terminal_replacements() 
             {"appId":"codex-desktop","platform":"windows","status":"unknown","messageCode":"host_timeout"}
         ]}),
     };
-    job.finish_host(host, Some(&final_), false, false);
-    assert_eq!(job.results.len(), 11);
+    job.finish_host(host, Some(&final_), false, false, false);
+    assert_eq!(job.results.len(), 12);
     assert_eq!(job.results[0]["status"], "updated");
     job.finish();
     assert_eq!(job.state, "failed");
@@ -281,6 +281,113 @@ fn grok_row(host: Host, code: &str, status: &str, before: &str, after: &str) -> 
             "output": "Error: couldn't reach a Grok update source:"});
     }
     row
+}
+
+fn vibe_row(host: Host, code: &str, status: &str, before: &str, after: &str) -> Value {
+    let mut row = json!({
+        "appId": "mistral-vibe", "platform": host.os, "status": status, "messageCode": code,
+        "previousVersion": before, "version": after, "manager": "uv", "updateAttempted": true,
+    });
+    if code == "update_failed" {
+        row["diagnostics"] = json!({"cause": "installer_failed", "tool": "uv", "exitCode": 1,
+            "phases": {"update": 1840},
+            "owner": {"manager": "uv", "executable": "~/.local/bin/vibe-acp", "onPath": true, "copies": 1},
+            "output": "error: could not reach the package index"});
+    }
+    row
+}
+
+#[test]
+fn mistral_vibe_rows_normalize_and_restore() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    for (code, status, before, after, message) in [
+        (
+            "vibe_updated",
+            "updated",
+            "3.2.3",
+            "3.2.4",
+            "Updated Mistral Vibe. Running sessions keep their version until they are started again.",
+        ),
+        (
+            "current",
+            "current",
+            "3.2.4",
+            "3.2.4",
+            "Already current; its processes were left running.",
+        ),
+        (
+            "version_went_down",
+            "failed",
+            "3.2.4",
+            "3.2.3",
+            "The installed version decreased; the update could not be verified as an upgrade.",
+        ),
+        (
+            "update_failed",
+            "failed",
+            "3.2.3",
+            "3.2.3",
+            "The app update failed; check its supported installer.",
+        ),
+        (
+            "version_unknown",
+            "failed",
+            "3.2.3",
+            "3.2.3",
+            "The installed version could not be verified after the update.",
+        ),
+        (
+            "unsupported",
+            "failed",
+            "3.2.3",
+            "3.2.3",
+            "This installation has no supported unattended updater.",
+        ),
+    ] {
+        let input = vibe_row(host, code, status, before, after);
+        let row = rows::normalize(host, "mistral-vibe", &input)
+            .unwrap_or_else(|| rows::blank(host, "mistral-vibe", "failed", "helper_invalid"));
+        assert_eq!(row["appLabel"], "Mistral Vibe", "{code}");
+        assert_eq!(
+            (row["status"].as_str(), row["message"].as_str()),
+            (Some(status), Some(message)),
+            "{code}"
+        );
+        assert_eq!(row["manager"], "uv", "{code}");
+        assert_eq!(rows::restore(host, "mistral-vibe", &row), row, "{code}");
+    }
+    let input = vibe_row(host, "update_failed", "failed", "3.2.3", "3.2.3");
+    let row = rows::normalize(host, "mistral-vibe", &input).expect("failed row");
+    assert_eq!(row["diagnostics"]["tool"], "uv");
+    assert_eq!(
+        row["diagnostics"]["owner"]["executable"],
+        "~/.local/bin/vibe-acp"
+    );
+    let in_use = vibe_row(host, "in_use", "action_required", "3.2.4", "3.2.4");
+    let row = rows::normalize(host, "mistral-vibe", &in_use).expect("in use row");
+    assert_eq!(
+        row["message"],
+        "Mistral Vibe is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed."
+    );
+    let mut older = vibe_row(host, "older_copy_first", "action_required", "3.2.4", "3.2.4");
+    older["strays"] = json!([{"location": "homebrew", "version": "3.2.0", "shadows": true}]);
+    let row = rows::normalize(host, "mistral-vibe", &older).expect("older copy row");
+    let message = row["message"].as_str().expect("message");
+    assert!(
+        message.contains("An older Mistral Vibe copy (3.2.0)"),
+        "{message}"
+    );
+    assert_eq!(row["strays"][0]["location"], "homebrew");
+}
+
+#[test]
+fn mistral_vibe_update_words_stay_with_mistral_vibe_and_its_updated_rows() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut other_app = vibe_row(host, "vibe_updated", "updated", "3.2.3", "3.2.4");
+    other_app["appId"] = json!("grok-build");
+    assert!(rows::normalize(host, "grok-build", &other_app).is_none());
+    let not_updated = vibe_row(host, "vibe_updated", "current", "3.2.4", "3.2.4");
+    assert!(rows::normalize(host, "mistral-vibe", &not_updated).is_none());
 }
 
 #[test]
@@ -372,19 +479,21 @@ fn grok_build_update_words_stay_with_grok_build_and_its_updated_rows() {
 }
 
 #[test]
-fn a_new_job_counts_grok_build_on_every_computer() {
-    let job = Job::new("grok-build-counts".into(), clock());
-    assert_eq!(rows::app_ids().count(), 11);
-    assert_eq!(job.expected_results, Some(hosts().count() * 11));
+fn a_new_job_counts_grok_build_and_mistral_vibe_on_every_computer() {
+    let job = Job::new("grok-vibe-counts".into(), clock());
+    assert_eq!(rows::app_ids().count(), 12);
+    assert_eq!(job.expected_results, Some(hosts().count() * 12));
     for host in hosts() {
-        assert_eq!(
-            job.apps(host)
-                .iter()
-                .filter(|app| **app == "grok-build")
-                .count(),
-            1
-        );
+        for app in ["grok-build", "mistral-vibe"] {
+            assert_eq!(
+                job.apps(host).iter().filter(|found| **found == app).count(),
+                1,
+                "{app} on {}",
+                host.id
+            );
+        }
     }
+    assert!(!rows::legacy("mistral-vibe"));
 }
 
 const RELEASE_76_APPS: [&str; 12] = [
@@ -404,7 +513,7 @@ const RELEASE_76_APPS: [&str; 12] = [
 
 const RETIRED_CURSOR_CLI_ROW: &str = r#"{"appId":"cursor-cli","status":"not_installed","messageCode":"not_installed","updateAttempted":false,"restartedProcesses":0,"diagnostics":{"cause":"none"}}"#;
 
-fn release_77_results(host: Host) -> Vec<Value> {
+fn current_agent_results(host: Host) -> Vec<Value> {
     let mut results: Vec<Value> = RELEASE_76_APPS
         .iter()
         .filter(|app| **app != "cursor-cli")
@@ -414,6 +523,7 @@ fn release_77_results(host: Host) -> Vec<Value> {
         })
         .collect();
     results.push(grok_row(host, "current", "current", "2.0.9", "2.0.9"));
+    results.push(vibe_row(host, "current", "current", "3.2.4", "3.2.4"));
     let mut retired: Value = serde_json::from_str(RETIRED_CURSOR_CLI_ROW).expect("row");
     retired["platform"] = json!(host.os);
     results.push(retired);
@@ -441,8 +551,14 @@ fn release_76_retained_results(host: Host) -> Vec<Value> {
         .collect()
 }
 
+fn release_77_retained_results(host: Host) -> Vec<Value> {
+    let mut results = release_76_retained_results(host);
+    results.push(grok_row(host, "current", "current", "2.0.9", "2.0.9"));
+    results
+}
+
 #[test]
-fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
+fn an_agent_from_before_grok_build_owes_its_own_update_on_those_rows_only() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     let mut job = Job::new("grok-older-agent".into(), clock());
     let event = Event::Result {
@@ -450,20 +566,23 @@ fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
         id: "release-76-agent".into(),
         value: json!({"results": release_76_retained_results(host)}),
     };
-    job.finish_host(host, Some(&event), false, true);
-    assert_eq!(job.results.len(), 12);
-    let at = job
-        .has(host, "grok-build")
-        .expect("Grok Build keeps its row");
-    let row = &job.results[at];
-    assert_eq!(
-        (row["status"].as_str(), row["appLabel"].as_str()),
-        (Some("failed"), Some("Grok Build"))
-    );
-    assert_eq!(
-        row["message"],
-        "This computer's AAC agent needs an update before Update apps can run here."
-    );
+    job.finish_host(host, Some(&event), false, true, true);
+    assert_eq!(job.results.len(), 13);
+    for (app, label) in [("grok-build", "Grok Build"), ("mistral-vibe", "Mistral Vibe")] {
+        let at = job.has(host, app).expect("newer app keeps its row");
+        let row = &job.results[at];
+        assert_eq!(
+            (row["status"].as_str(), row["appLabel"].as_str()),
+            (Some("failed"), Some(label)),
+            "{app}"
+        );
+        assert_eq!(
+            row["message"],
+            "This computer's AAC agent needs an update before Update apps can run here.",
+            "{app}"
+        );
+        assert_eq!(row["updateAttempted"], false, "{app}");
+    }
     assert_eq!(
         job.results
             .iter()
@@ -473,8 +592,80 @@ fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
     );
     job.finish();
     assert_eq!(job.state, "failed");
-    let scope = retry_scope(&job).expect("only Grok Build is retried");
-    assert_eq!(scope[host.id], json!(["grok-build"]));
+    let scope = retry_scope(&job).expect("only the newer apps are retried");
+    assert_eq!(scope[host.id], json!(["grok-build", "mistral-vibe"]));
+}
+
+#[test]
+fn an_agent_from_before_mistral_vibe_owes_its_own_update_on_that_row_only() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("vibe-older-agent".into(), clock());
+    let event = Event::Result {
+        protocol: 1,
+        id: "release-77-agent".into(),
+        value: json!({"results": release_77_retained_results(host)}),
+    };
+    job.finish_host(host, Some(&event), false, false, true);
+    assert_eq!(job.results.len(), 13);
+    let at = job
+        .has(host, "mistral-vibe")
+        .expect("Mistral Vibe keeps its row");
+    let row = &job.results[at];
+    assert_eq!(
+        (row["status"].as_str(), row["appLabel"].as_str()),
+        (Some("failed"), Some("Mistral Vibe"))
+    );
+    assert_eq!(
+        row["message"],
+        "This computer's AAC agent needs an update before Update apps can run here."
+    );
+    assert_eq!(row["updateAttempted"], false);
+    let grok = job.has(host, "grok-build").expect("Grok Build row");
+    assert_eq!(job.results[grok]["status"], "current");
+    assert_eq!(
+        job.results
+            .iter()
+            .filter(|row| row["status"] == "current")
+            .count(),
+        12
+    );
+    job.finish();
+    assert_eq!(job.state, "failed");
+    let scope = retry_scope(&job).expect("only Mistral Vibe is retried");
+    assert_eq!(scope[host.id], json!(["mistral-vibe"]));
+}
+
+#[test]
+fn a_result_without_mistral_vibe_owes_an_agent_update_only_after_the_agent_refused_it() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("vibe-not-refused".into(), clock());
+    let event = Event::Result {
+        protocol: 1,
+        id: "terminal".into(),
+        value: json!({"results": release_77_retained_results(host)}),
+    };
+    job.finish_host(host, Some(&event), false, false, false);
+    assert_eq!(message_of(&job, host, "mistral-vibe"), UNSUPPORTED_RESULT);
+    let mut job = Job::new("vibe-capability".into(), clock());
+    let event = Event::Result {
+        protocol: 1,
+        id: "terminal".into(),
+        value: json!({"results": release_77_retained_results(host), "supportsMistralVibe": true}),
+    };
+    job.finish_host(host, Some(&event), false, false, true);
+    assert_eq!(message_of(&job, host, "mistral-vibe"), UNSUPPORTED_RESULT);
+    let mut job = Job::new("vibe-progress".into(), clock());
+    job.event(
+        host,
+        &json!({"event":"app","appId":"mistral-vibe","phase":"checking"}),
+    );
+    let event = Event::Result {
+        protocol: 1,
+        id: "terminal".into(),
+        value: json!({"results": release_77_retained_results(host)}),
+    };
+    job.finish_host(host, Some(&event), false, false, true);
+    assert_eq!(message_of(&job, host, "mistral-vibe"), UNSUPPORTED_RESULT);
 }
 
 #[test]
@@ -488,7 +679,7 @@ fn a_result_that_names_only_some_apps_stays_an_unsupported_result() {
             {"appId":"omp","platform":host.os,"status":"current","messageCode":"current","version":"1.2.3","manager":"native"}
         ]}),
     };
-    job.finish_host(host, Some(&event), false, false);
+    job.finish_host(host, Some(&event), false, false, false);
     let at = job.has(host, "grok-build").expect("row");
     assert_eq!(
         job.results[at]["message"],
@@ -508,7 +699,7 @@ fn finished_by(job: &mut Job, host: Host, results: Vec<Value>, older: bool) {
         id: "terminal".into(),
         value: json!({ "results": results }),
     };
-    job.finish_host(host, Some(&event), false, older);
+    job.finish_host(host, Some(&event), false, older, older);
 }
 
 fn message_of(job: &Job, host: Host, app: &str) -> Value {
@@ -522,7 +713,7 @@ const UNSUPPORTED_RESULT: &str = "The update helper returned an unsupported resu
 fn a_duplicate_row_in_a_newer_result_stays_an_unsupported_result() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     let mut job = Job::new("grok-duplicate-omp".into(), clock());
-    let mut results = release_77_results(host);
+    let mut results = current_agent_results(host);
     let omp = results
         .iter()
         .find(|row| row["appId"] == "omp")
@@ -606,7 +797,7 @@ fn a_terminal_app_catalog_disqualifies_the_legacy_fallback_without_progress() {
         id: "terminal".into(),
         value: json!({"results": release_76_retained_results(host), "supportsGrokBuild": true}),
     };
-    job.finish_host(host, Some(&event), false, true);
+    job.finish_host(host, Some(&event), false, true, true);
     assert_eq!(message_of(&job, host, "grok-build"), UNSUPPORTED_RESULT);
 }
 
@@ -626,15 +817,15 @@ fn a_release_76_agent_keeps_its_cursor_cli_row_out_of_the_job() {
             .iter()
             .filter(|row| row["status"] == "current")
             .count(),
-        rows::app_ids().count()
+        RELEASE_76_APPS.len() - 1
     );
 }
 
 #[test]
-fn a_release_77_agent_retired_cursor_cli_row_is_dropped_and_the_job_completes() {
+fn a_current_agent_retired_cursor_cli_row_is_dropped_and_the_job_completes() {
     let mut job = Job::new("r77-agent-cursor".into(), clock());
     for host in hosts() {
-        finished(&mut job, host, release_77_results(host));
+        finished(&mut job, host, current_agent_results(host));
         assert!(job.has(host, "cursor-cli").is_none(), "{}", host.id);
         let grok = job.has(host, "grok-build").expect("Grok Build row");
         assert_eq!(job.results[grok]["status"], "current", "{}", host.id);
@@ -651,8 +842,9 @@ fn a_release_77_agent_retired_cursor_cli_row_is_dropped_and_the_job_completes() 
 #[test]
 fn the_update_apps_catalog_has_no_cursor_cli() {
     assert!(!rows::app_known("cursor-cli"));
-    assert_eq!(rows::app_ids().count(), 11);
+    assert_eq!(rows::app_ids().count(), 12);
     assert!(rows::app_ids().any(|app| app == "grok-build"));
+    assert!(rows::app_ids().any(|app| app == "mistral-vibe"));
 }
 
 #[test]
@@ -1362,6 +1554,53 @@ fn a_release_77_retry_record_keeps_a_release_76_view_and_loads_whole() {
     assert_eq!(loaded.results.len(), 2);
     let scope = retry_scope(&loaded).expect("both rows are retryable");
     assert_eq!(scope["alexis"], json!(["omp", "grok-build"]));
+}
+
+#[test]
+fn a_mistral_vibe_retry_record_keeps_release_76_and_77_views_and_loads_whole() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let saved = saved_release_77_retry(
+        &root,
+        json!({"alexis": ["omp", "grok-build", "mistral-vibe"]}),
+    );
+    assert_eq!(saved["job"]["scope"], json!({"alexis": ["omp"]}));
+    assert_eq!(
+        saved["release77"]["job"]["scope"],
+        json!({"alexis": ["omp", "grok-build"]})
+    );
+    assert_eq!(
+        saved["release80"]["job"]["scope"],
+        json!({"alexis": ["omp", "grok-build", "mistral-vibe"]})
+    );
+    for (key, expected) in [("job", 1usize), ("release77", 2)] {
+        assert_eq!(
+            saved[key]["results"].as_array().expect("rows").len(),
+            expected,
+            "{key}"
+        );
+    }
+    let loaded = storage::load(&root).expect("current code loads its own record");
+    assert_eq!(loaded.expected_results, Some(3));
+    assert_eq!(loaded.results.len(), 3);
+    let scope = retry_scope(&loaded).expect("every row is retryable");
+    assert_eq!(scope["alexis"], json!(["omp", "grok-build", "mistral-vibe"]));
+}
+
+#[test]
+fn a_mistral_vibe_only_retry_shows_older_releases_nothing_to_do() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let saved = saved_release_77_retry(&root, json!({"alexis": ["mistral-vibe"]}));
+    for key in ["job", "release77"] {
+        let view = &saved[key]["job"];
+        assert!(view.get("scope").is_none(), "{key}: {view}");
+        assert_eq!(view["expectedResults"], 0, "{key}");
+        assert_eq!(view["results"], json!([]), "{key}");
+    }
+    let loaded = storage::load(&root).expect("current code loads its own record");
+    assert_eq!(loaded.results.len(), 1);
+    assert_eq!(loaded.expected_results, Some(1));
 }
 
 #[test]
