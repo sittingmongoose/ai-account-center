@@ -651,8 +651,14 @@ if os.name == "nt":
     _WIN_FILE_ALL_ACCESS = 0x1F01FF
     _WIN_OBJECT_INHERIT_ACE = 0x01
     _WIN_CONTAINER_INHERIT_ACE = 0x02
+    _WIN_GENERIC_READ = 0x80000000
     _WIN_GENERIC_WRITE = 0x40000000
+    _WIN_FILE_SHARE_READ = 0x00000001
+    _WIN_FILE_SHARE_WRITE = 0x00000002
+    _WIN_FILE_SHARE_DELETE = 0x00000004
     _WIN_CREATE_NEW = 1
+    _WIN_OPEN_EXISTING = 3
+    _WIN_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
     _WIN_FILE_ATTRIBUTE_NORMAL = 0x80
     _WIN_SECURITY_MAX_SID_SIZE = 68
     _WIN_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
@@ -805,7 +811,8 @@ if os.name == "nt":
         reopened = _WINDOWS_REAL_OS.open(path, _WINDOWS_REAL_OS.O_RDWR | _WINDOWS_REAL_OS.O_BINARY)
         try:
             opened = _WINDOWS_REAL_OS.fstat(reopened)
-            same = (created.st_dev, created.st_ino, created.st_nlink) == (opened.st_dev, opened.st_ino, opened.st_nlink)
+            same = ((created.st_dev, created.st_ino, created.st_nlink, created.st_mode & 0o7777)
+                    == (opened.st_dev, opened.st_ino, opened.st_nlink, opened.st_mode & 0o7777))
             if not same:
                 raise OSError("Opened file differs at %s" % path)
             return reopened
@@ -825,6 +832,19 @@ if os.name == "nt":
         return (item.name in (RULE_LAYOUT["backup"], RULE_LAYOUT["done"], RULE_LAYOUT["cancelled"])
                 and item.parent.name == RULE_LAYOUT["lock"]
                 and item.parent.parent.name == RULE_LAYOUT["history"])
+
+    def _win_open_read_no_follow(path):
+        share = _WIN_FILE_SHARE_READ | _WIN_FILE_SHARE_WRITE | _WIN_FILE_SHARE_DELETE
+        handle = _win_kernel32.CreateFileW(str(path), _WIN_GENERIC_READ, share, None,
+                                           _WIN_OPEN_EXISTING,
+                                           _WIN_FILE_ATTRIBUTE_NORMAL | _WIN_FILE_FLAG_OPEN_REPARSE_POINT, None)
+        if handle in (None, _WIN_INVALID_HANDLE_VALUE):
+            raise _win_last_error()
+        try:
+            return msvcrt.open_osfhandle(handle, _WINDOWS_REAL_OS.O_RDONLY | _WINDOWS_REAL_OS.O_BINARY)
+        except BaseException:
+            _win_kernel32.CloseHandle(ctypes.c_void_p(handle))
+            raise
 
     def _win_admit_descriptor(user, owner, dacl):
         if not user or not owner or not dacl:
@@ -869,8 +889,11 @@ if os.name == "nt":
             state = path.lstat()
             if stat.S_ISDIR(state.st_mode):
                 return
-            fd = _WINDOWS_REAL_OS.open(path, _WINDOWS_REAL_OS.O_RDONLY | _WINDOWS_REAL_OS.O_BINARY)
+            fd = _win_open_read_no_follow(path)
             try:
+                opened = _WINDOWS_REAL_OS.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode) or getattr(opened, "st_file_attributes", 0) & 0x400:
+                    raise ValueError("History must be private to its owner at %s" % path)
                 admitted = _win_admit_owner_only(msvcrt.get_osfhandle(fd))
             finally:
                 _WINDOWS_REAL_OS.close(fd)

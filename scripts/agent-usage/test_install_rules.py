@@ -467,7 +467,8 @@ class TestWindows(CliCase):
                     "backup": (txn / "backup.json").read_bytes() if (txn / "backup.json").exists() else None,
                     "done": (txn / "done").read_bytes() if (txn / "done").exists() else None,
                     "claude": (home / ".claude" / "CLAUDE.md").read_bytes(),
-                    "codex": (home / ".codex" / "AGENTS.md").read_bytes()}
+                    "codex": (home / ".codex" / "AGENTS.md").read_bytes(),
+                    "tree": exact_tree(home)}
 
         setup()
         python_result = collect(run([sys.executable, "-IB", str(WRITER), "install-rules"]))
@@ -477,7 +478,7 @@ class TestWindows(CliCase):
         self.assertEqual(native_result["rc"], 0, native_result["stderr"])
         self.assertEqual(python_result["stdout"], native_result["stdout"])
         self.assertEqual(python_result["stderr"], native_result["stderr"])
-        for key in ("backup", "done", "claude", "codex"):
+        for key in ("backup", "done", "claude", "codex", "tree"):
             self.assertEqual(python_result[key], native_result[key], key)
         self.assertEqual(python_result["backup"], python_result["done"])
         backup = home / HISTORY / "00000000000000000001" / "backup.json"
