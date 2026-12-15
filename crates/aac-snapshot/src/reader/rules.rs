@@ -1508,12 +1508,13 @@ fn pure_normalized(points: &[u32]) -> Vec<u32> {
             && named[0].len() == 2
             && named[0][1] == u32::from(':')
             && points.get(2).is_some_and(|p| is_sep(*p));
+        let root_only = rooted && named.len() == 1;
         for (index, part) in named.drain(..).enumerate() {
             if index > 0 {
                 out.push(sep);
             }
             out.extend(part);
-            if index == 0 && rooted {
+            if index == 0 && root_only {
                 out.push(sep);
             }
         }
