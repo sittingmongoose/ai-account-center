@@ -4,6 +4,8 @@ import test from 'node:test';
 import {gzipSync} from 'node:zlib';
 import {Group,Mesh,Raycaster,Vector3} from 'three';
 import {architecture} from '../hologram/worlds/architecture.js';
+import {jets as jetProgram,pool as poolProgram} from '../hologram/worlds/fountain-show.js';
+import {worlds} from '../hologram/landscape-worlds.js';
 import {fountain} from '../hologram/worlds/fountain.js';
 
 function scene() {
@@ -124,7 +126,7 @@ test('The splash flecks and drifting beads fall back within the inner wall',()=>
   }
 });
 
-const helper=readFileSync(new URL('../hologram/worlds/fountain-show.js',import.meta.url),'utf8');
+const helper=jetProgram+poolProgram;
 const stagger=Number(helper.match(/seconds\+seed\*([\d.]+)/)[1]);
 const cadence=Number(helper.match(/seed\*[\d.]+,([\d.]+)\)/)[1]);
 const shaderFlights=[...helper.match(/mix\(mix\(([\d.]+),([\d.]+)/).slice(1),
@@ -167,6 +169,23 @@ test('The still view shows illuminated water at different points along the arcs'
   assert.ok(Math.max(...streams.map(s=>Math.max(...s.path.map(p=>p.center.y))))>5.5);
   const peaks=streams.slice(0,8).map(s=>Math.max(...s.path.map(p=>p.center.y)));
   for(let i=0;i<8;i+=2) assert.ok(peaks[i]>peaks[i+1]+.4);
+});
+
+test('All twelve visible impacts start a fresh rise in the fountain recording on both sides of the loop',()=>{
+  const streams=streamsOf(scene().jets);
+  assert.equal(streams.length,12);
+  let gain;
+  const layer=name=>value=>{if(name==='fountain') gain=value;};
+  const play=worlds.skyline(layer,()=>{},x=>x,layer);
+  const level=t=>{play(t,1,0,t);return gain;};
+  const acceleration=t=>level(t+.004)-2*level(t)+level(t-.004);
+  for(const {seed,flight} of streams) {
+    const at=(flight-seed*stagger+2*cadence)%cadence;
+    const onset=acceleration(at+.005)-acceleration(at-.005);
+    assert.ok(onset>.00001,'missing splash for jet '+seed+' at '+at);
+  }
+  play(1.4,0,1,1.4);
+  assert.equal(gain,0);
 });
 
 test('Each jet lights the pool only after its water completes the arc',()=>{

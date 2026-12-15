@@ -167,6 +167,14 @@ async fn recording_matches(address: &str, response: &Response) -> JsResult<bool>
     Ok(u64::from_str_radix(&address[5..17], 16) == Ok(id))
 }
 
+async fn usable_recording(path: &str, saved: &JsValue) -> bool {
+    truthy(saved)
+        && precacheable(path, saved)
+        && recording_matches(path, saved.unchecked_ref())
+            .await
+            .unwrap_or(false)
+}
+
 fn facts<'a>(method: &'a str, url: &Url, pathname: &'a str) -> RequestFacts<'a> {
     RequestFacts {
         method,
@@ -558,6 +566,51 @@ impl Worker {
         }
     }
 
+    async fn forget_empty_launch(&self) {
+        let Some(latest) = self.selected.borrow().clone() else {
+            return;
+        };
+        if wait(latest.clone())
+            .await
+            .is_ok_and(|cache| !truthy(&cache))
+            && self
+                .selected
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| Object::is(p, &latest))
+        {
+            self.selected.borrow_mut().take();
+        }
+    }
+
+    async fn installed_recording(self: &Shared, path: &str) -> JsResult<JsValue> {
+        let owner = self.open(&self.cache).await?;
+        let saved = wait(owner.match_with_str(path)).await?;
+        if usable_recording(path, &saved).await {
+            return Ok(saved);
+        }
+
+        let selected = wait(self.launch_cache()).await?;
+        let fallback = if truthy(&selected) {
+            wait(selected.unchecked_ref::<Cache>().match_with_str(path)).await?
+        } else {
+            JsValue::UNDEFINED
+        };
+        let recording = if usable_recording(path, &fallback).await {
+            fallback.unchecked_into::<Response>()
+        } else {
+            self.fetch_verified(path).await?
+        };
+        if wait(owner.put_with_str(path, &recording.clone()?))
+            .await
+            .is_ok()
+            && !truthy(&selected)
+        {
+            self.forget_empty_launch().await;
+        }
+        Ok(recording.into())
+    }
+
     async fn cache_first(
         self: &Shared,
         event: &ExtendableEvent,
@@ -565,24 +618,30 @@ impl Worker {
     ) -> JsResult<JsValue> {
         let url = Url::new(&request.url())?;
         let path = url.pathname();
-        let mut cached = self.match_cached(&Key::Request(request), false).await?;
-        if !truthy(&cached)
-            && policy::hologram_asset(&path)
-            && url
-                .search()
+        let query = url.search();
+        let retry = policy::hologram_asset(&path)
+            && query
                 .strip_prefix("?retry=")
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if no_store(request) && path.ends_with(".mp3") && policy::hologram_asset(&path) {
+            return wait(scope().fetch_with_request(request)).await;
+        }
+        if path.ends_with(".mp3")
+            && (query.is_empty() || retry)
+            && policy::hologram_asset(&path)
+            && self.precache.contains(&path)
         {
+            return self.installed_recording(&path).await;
+        }
+        let mut cached = self.match_cached(&Key::Request(request), false).await?;
+        if !truthy(&cached) && retry {
             let canonical = on_origin(&path, &url)?;
             cached = self.match_cached(&Key::Address(&canonical), false).await?;
         }
         if truthy(&cached) {
             if !path.ends_with(".mp3")
                 || !policy::hologram_asset(&path)
-                || (precacheable(&path, &cached)
-                    && recording_matches(&path, cached.unchecked_ref())
-                        .await
-                        .unwrap_or(false))
+                || usable_recording(&path, &cached).await
             {
                 return Ok(cached);
             }
@@ -622,23 +681,23 @@ impl Worker {
         let _ = event.respond_with(&answer);
     }
 
-    async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
+    async fn fetch_verified(&self, address: &str) -> JsResult<Response> {
         let init = RequestInit::new();
-        let cache_mode = if policy::is_script_address(&address) || address.ends_with(".mp3") {
+        let cache_mode = if policy::is_script_address(address) || address.ends_with(".mp3") {
             RequestCache::Reload
         } else {
             RequestCache::NoCache
         };
         init.set_cache(cache_mode);
-        let request = Request::new_with_str_and_init(&address, &init)?;
+        let request = Request::new_with_str_and_init(address, &init)?;
         let response = wait(scope().fetch_with_request(&request)).await?;
-        if !precacheable(&address, &response)
-            || !recording_matches(&address, response.unchecked_ref()).await?
+        if !precacheable(address, &response)
+            || !recording_matches(address, response.unchecked_ref()).await?
         {
-            return Err(error(&policy::incomplete_copy(&address)));
+            return Err(error(&policy::incomplete_copy(address)));
         }
         let typed: Response = response.unchecked_into();
-        if policy::is_page_address(&address) {
+        if policy::is_page_address(address) {
             let html = wait(typed.clone()?.text()?)
                 .await?
                 .as_string()
@@ -648,12 +707,17 @@ impl Worker {
                 self.runtime.as_deref(),
                 self.stylesheet.as_deref(),
             ) {
-                return Err(error(&mismatch.message(&address)));
+                return Err(error(&mismatch.message(address)));
             }
             if !policy::hologram_matches_copy(&html, &self.precache) {
-                return Err(error(&policy::incomplete_copy(&address)));
+                return Err(error(&policy::incomplete_copy(address)));
             }
         }
+        Ok(typed)
+    }
+
+    async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
+        let typed = self.fetch_verified(&address).await?;
         wait(cache.put_with_str(&address, &typed)).await
     }
 

@@ -1,4 +1,5 @@
 import { gustCycle, sheetTear, fenceHit, railHit, roofHit } from './worlds/farm-clock.js';
+import { nozzles, fountainPeriod } from './worlds/fountain-show.js';
 import { servicePeriod, brakingAt, openingAt, closingAt, departingAt } from './worlds/metro-clock.js';
 import { tramCycle, tramTrip, tramOffset, cabinTrip, haulSpeed } from './worlds/lift-clock.js';
 import { HERO_LEAVES } from './worlds/kyoto-maples.js';
@@ -50,12 +51,11 @@ function skyline(layer, call, locate, focus) {
     const drift = live * sin(1.4 * t + 11 * .17);
     const surge = live * (.5 + .5 * sin(.73 * t + .9));
     let sprayGain = 0;
-    for (let i = 0; i < 9; i++) {
-      const flight = i === 8 ? 1.532 : i % 2 ? 1.366 : 1.544;
-      const intensity = i === 8 ? .9 + .1 * sin(.5 * t + 1) : .66 + .34 * sin(.8 * t - .7853982 * i);
-      sprayGain += intensity * burst(cycle(t + i * .37 - flight, 3.2), .16, .46);
+    for (const { seed, inner, flight, advance } of nozzles) {
+      const intensity = inner ? .9 + .1 * sin(.5 * t + 1) : .66 + .34 * sin(.8 * t - .7853982 * seed);
+      sprayGain += intensity * burst(cycle(t + advance - flight, fountainPeriod), .16, .46);
     }
-    jets(live * (.032 + (.027 + near * .024) * sprayGain), locate(.02, .715));
+    jets(live * (.032 + (.019 + near * .017) * sprayGain), locate(.02, .715));
     hum(.122 + live * .013 * sin(.43 * t));
     rain(.141 + near * .014 + .016 * drift);
     gutter(.107 + .022 * surge);

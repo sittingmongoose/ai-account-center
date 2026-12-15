@@ -264,6 +264,149 @@ test('a short or substituted song with successful status cannot evict the previo
 	}
 });
 
+test('a missing recording is restored at its verified canonical address on play or retry, including after worker restart', async () => {
+	const modules = withRecordings();
+	const path = [...modules.keys()].find(p => p.endsWith('/score-heat.mp3'));
+	const song = modules.get(path);
+	const substituted = Buffer.from(song);
+	substituted[substituted.length - 1] ^= 1;
+	const offline = async () => { throw new Error('offline'); };
+	for (const [suffix, restarted] of [['', false], ['?retry=2', true]]) {
+		const storage = fakeCaches();
+		const release = hologramRelease(storage, NEW_ID, modules, recordedLoaders);
+		await lifecycle((await release.install()).handlers, 'activate');
+		const cache = await storage.open(release.name);
+		const reads = [];
+		let body = substituted;
+		const { handlers } = release.worker(async (key, request) => {
+			if (key !== path) return offline();
+			reads.push([key, request.cache]);
+			return response(200, 'audio/mpeg', { body });
+		});
+		if (!restarted) assert.equal((await navigate(handlers, path, 'cors')).status, 200);
+		assert.equal(await cache.delete(path), true);
+		if (restarted) assert.equal((await navigate(handlers, '/')).status, 503);
+		await assert.rejects(navigate(handlers, path + '?retry=2&extra=1', 'cors'), /offline/);
+		await assert.rejects(navigate(handlers, path + suffix, 'cors'), /incomplete/);
+		assert.equal(await cache.match(path), undefined);
+		body = song;
+		const result = await navigate(handlers, path + suffix, 'cors');
+		assert.deepEqual(Buffer.from(await result.arrayBuffer()), song);
+		assert.deepEqual(reads, [[path, 'reload'], [path, 'reload']]);
+		assert.equal(await cache.match(path + '?retry=2'), undefined);
+		assert.deepEqual(Buffer.from(await (await cache.match(path)).arrayBuffer()), song);
+		for (const worker of [handlers, release.worker(offline).handlers]) {
+			assert.equal((await navigate(worker, '/')).status, 200);
+			const cached = await navigate(worker, path, 'cors');
+			assert.deepEqual(Buffer.from(await cached.arrayBuffer()), song);
+		}
+		assert.equal(reads.length, 2);
+	}
+});
+
+test('recording repairs never write a new song into the fallback copy or cache unknown songs', async () => {
+	const modules = withRecordings();
+	const path = [...modules.keys()].find(p => p.endsWith('/score-heat.mp3'));
+	const song = modules.get(path);
+	const storage = fakeCaches();
+	const old = await oldCopy(storage);
+	const release = hologramRelease(storage, NEW_ID, modules, recordedLoaders);
+	await release.install();
+	const cache = await storage.open(release.name);
+	await cache.delete(path);
+	const { handlers } = release.worker(async key => {
+		if (!key.endsWith('.mp3')) throw new Error('offline');
+		return response(200, 'audio/mpeg', { body: song });
+	});
+	const home = async () => (await navigate(handlers, '/')).text();
+	assert.match(await home(), /000000000001/);
+	const reply = await navigate(handlers, path + '?retry=6', 'cors');
+	assert.deepEqual(Buffer.from(await reply.arrayBuffer()), song);
+	assert.ok(await cache.match(path));
+	assert.equal(await old.match(path), undefined);
+	assert.match(await home(), /000000000001/);
+	const other = path.replace('score-heat', 'field-ring');
+	assert.ok(!modules.has(other));
+	await navigate(handlers, other, 'cors');
+	assert.equal(await storage.match(other), undefined);
+});
+
+test('overlapping repairs clear a fresh offline miss between the song and environment downloads', async () => {
+	const modules = withRecordings();
+	const paths = [...modules.keys()].filter(p => /\/(field|score)-heat\.mp3$/.test(p));
+	assert.equal(paths.length, 2);
+	const storage = fakeCaches();
+	const release = hologramRelease(storage, NEW_ID, modules, recordedLoaders);
+	await lifecycle((await release.install()).handlers, 'activate');
+	const cache = await storage.open(release.name);
+	for (const path of paths) assert.ok(await cache.delete(path));
+	const started = Promise.withResolvers();
+	const held = Promise.withResolvers();
+	const { handlers } = release.worker(async key => {
+		if (!paths.includes(key)) throw new Error('offline');
+		if (key === paths[0]) {
+			started.resolve();
+			await held.promise;
+		}
+		return response(200, 'audio/mpeg', { body: modules.get(key) });
+	});
+	const launch = async () => (await navigate(handlers, '/')).status;
+	const first = navigate(handlers, paths[0], 'cors');
+	await started.promise;
+	assert.equal(await launch(), 503);
+	assert.equal((await navigate(handlers, paths[1], 'cors')).status, 200);
+	assert.equal(await launch(), 503);
+	held.resolve();
+	assert.equal((await first).status, 200);
+	assert.equal(await launch(), 200);
+});
+
+test('a matching prior recording can refill the installed copy offline without changing the active shell', async () => {
+	const modules = withRecordings();
+	const path = [...modules.keys()].find(p => p.endsWith('/score-heat.mp3'));
+	const storage = fakeCaches();
+	const previous = hologramRelease(storage, '000000000001', modules, recordedLoaders);
+	await lifecycle((await previous.install()).handlers, 'activate');
+	const release = hologramRelease(storage, NEW_ID, modules, recordedLoaders);
+	await release.install();
+	const owner = await storage.open(release.name);
+	assert.equal(await owner.delete(path), true);
+	const { handlers } = release.worker(async () => { throw new Error('offline'); });
+	const recovered = await navigate(handlers, path, 'cors');
+	assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), modules.get(path));
+	for (const name of [previous.name, release.name]) {
+		const hit = await (await storage.open(name)).match(path);
+		assert.deepEqual(Buffer.from(await hit.arrayBuffer()), modules.get(path));
+	}
+});
+
+test('no-store skips song repair and a full cache still lets verified music play online', async () => {
+	const modules = withRecordings();
+	const path = [...modules.keys()].find(p => p.endsWith('/score-heat.mp3'));
+	const storage = fakeCaches();
+	const release = hologramRelease(storage, NEW_ID, modules, recordedLoaders);
+	await lifecycle((await release.install()).handlers, 'activate');
+	const cache = await storage.open(release.name);
+	const reads = [];
+	const { handlers } = release.worker(async (key, request) => {
+		reads.push([key, request.cache]);
+		return response(200, 'audio/mpeg', { body: modules.get(path) });
+	});
+	const request = new FakeRequest(path, { cache: 'no-store' });
+	const bypass = { request, respondWith(p) { this.promise = p; } };
+	handlers.fetch(bypass);
+	assert.equal((await bypass.promise).status, 200);
+	assert.deepEqual(reads, [[path, 'no-store']]);
+	assert.equal(await cache.delete(path), true);
+	const writes = [];
+	cache.put = async key => { writes.push(key); throw new Error('full'); };
+	const reply = await navigate(handlers, path + '?retry=7', 'cors');
+	assert.deepEqual(Buffer.from(await reply.arrayBuffer()), modules.get(path));
+	assert.deepEqual(reads.at(-1), [path, 'reload']);
+	assert.deepEqual(writes, [path]);
+	assert.equal(await cache.match(path), undefined);
+});
+
 test('recordings from the deferred tab survive takeover and a damaged copy is repaired only from verified bytes', async () => {
 	const modules = withRecordings();
 	const path = [...modules.keys()].find(p => p.endsWith('/score-heat.mp3'));

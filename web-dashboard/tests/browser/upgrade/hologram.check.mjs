@@ -225,6 +225,23 @@ async function checkSongRepair(t, build) {
       await digest(await fresh.arrayBuffer()) === expected && repaired === expected;
   }, { name: build.cache, path });
   await t.check('A damaged Atlantic Light song is replaced with the verified original on the next online play', state);
+  for (const suffix of ['', '?retry=2']) {
+    const result = await t.page.evaluate(async ({ name, path, suffix }) => {
+      const cache = await caches.open(name);
+      const digest = async res => res?.ok && new Uint8Array(await crypto.subtle.digest('SHA-256', await res.arrayBuffer())).toHex();
+      const expected = await digest(await cache.match(path));
+      if (!expected || !await cache.delete(path)) throw new Error('The original recording is missing');
+      const delivered = await digest(await fetch(path + suffix));
+      const repaired = await digest(await cache.match(path));
+      return {
+        delivered: delivered === expected,
+        restored: repaired === expected,
+        canonical: !await cache.match(path + '?retry=2'),
+      };
+    }, { name: build.cache, path, suffix });
+    await t.check('A missing Atlantic Light song recovers its offline copy on ' + (suffix ? 'retry' : 'first play'),
+      Object.values(result).every(Boolean), JSON.stringify(result), { hard: true });
+  }
 }
 
 export const tests = {

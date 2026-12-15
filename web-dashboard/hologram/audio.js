@@ -101,6 +101,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     if (key === 'ambience') scene = session.latest = undefined;
     if (!channels.some(enabled)) return unavailable();
     route(session, key);
+    if (key === 'ambience') focus(close);
     ui[key].checked = false;
     const names = { music: 'Music', sounds: 'Interactions', ambience: 'Environment' };
     const failed = Array.from(session.failures, name => names[name]).join(', ');
@@ -154,6 +155,14 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     return tail;
   }
 
+  function musicLevel(session, place) {
+    const field = session.ambience;
+    const frame = session.latest;
+    const audibleStorm = enabled('ambience') && field?.place === place && field.player
+      && frame?.place === place && frame.live;
+    return scoreLevel(place, frame?.clock ?? 0, audibleStorm, close);
+  }
+
   function install(session, key, place, bank) {
     const { context, mix } = session;
     const now = context.currentTime;
@@ -172,7 +181,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     session.tracks.add(track);
     if (key === 'music') {
       track.start = scoreChange(old?.player, now);
-      track.focus = scoreLevel(place, session.latest?.clock ?? 0, enabled('ambience') && session.latest?.live, close);
+      track.focus = musicLevel(session, place);
       track.player = score(context, bus, bank, place, track.start, session.positions.get(place) ?? 0);
       if (old) {
         session.positions.set(old.place, old.player.position(track.start));
@@ -182,6 +191,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     } else if (key === 'ambience') {
       track.player = landscapeMix(context, bus, place, bank);
       playFrame(track, session.latest);
+      focus(close);
     } else {
       track.bank = bank;
       const pending = session.transition;
@@ -267,6 +277,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     if (!active()) return stop();
     try {
       for (const key of channels) route(session, key);
+      focus(close);
     } catch {
       unavailable();
     }
@@ -284,11 +295,11 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     }
   }
 
-  function focus(closeup, clock=0, live=false) {
+  function focus(closeup) {
     close=!!closeup;
     const track=current?.music;
-    if (!track || track.place !== kind) return;
-    const level=scoreLevel(kind,clock,live,close);
+    if (!track) return;
+    const level=musicLevel(current,track.place);
     if (track.focus===level) return;
     track.bus.gain.setTargetAtTime(levels.music*level, Math.max(track.start, track.bus.context.currentTime), level<.6 ? .022 : .15);
     track.focus=level;
@@ -303,8 +314,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     if (place !== kind && current?.ambience?.place !== place) return;
     const latest=scene??={};
     try {
-      focus(closeup,clock,live && enabled('ambience') && place===kind);
-      if (!place) return;
+      if (!place) return focus(closeup);
       latest.place=place;
       latest.clock=clock;
       latest.live=!!live;
@@ -312,9 +322,9 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
       latest.turn=turn;
       latest.pan=pan;
       latest.levels=levels;
-      if (!current || !enabled('ambience')) return;
-      current.latest=latest;
-      if (!current.started) return;
+      if (current && enabled('ambience')) current.latest=latest;
+      focus(closeup);
+      if (!current?.started || !enabled('ambience')) return;
       if (current.ambience?.place!==place || current.jobs.has('ambience')) route(current,'ambience');
       if (current.ambience?.place===place) playFrame(current.ambience,latest);
     } catch {

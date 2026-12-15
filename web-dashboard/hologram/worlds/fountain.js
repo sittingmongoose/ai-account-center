@@ -1,4 +1,4 @@
-import {pool,show} from './fountain-show.js';
+import {nozzles,pool,show} from './fountain-show.js';
 
 const tau=Math.PI*2;
 const level=.78;
@@ -156,8 +156,10 @@ function water(flow) {
         (level-height+lift)/flight,(c*reach-s*side)/flight],seed+(i-.43)/28,3);
     }
   }
-  for(let i=0;i<8;i++) jet(i*tau/8,1.22,3.22,i%2?4.45:5.05,i%2?2.95:3.62,i);
-  for(let i=0;i<4;i++) jet((i+.25)*tau/4,.16,4.32,5.7,2.65,8+i);
+  for(const {seed,inner,turn} of nozzles) {
+    if(inner) jet(turn*tau,.16,4.32,5.7,2.65,seed);
+    else jet(turn*tau,1.22,3.22,seed%2?4.45:5.05,seed%2?2.95:3.62,seed);
+  }
   flow.finish();
 }
 

@@ -26,10 +26,12 @@ function monitorAudio() {
       };
     }
   };
+  const destinations = new WeakMap();
   const start = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function (...args) {
     const result = start.apply(this, args);
     if (this.context.recordings && this.buffer) {
+      if (this.loop && this.buffer.numberOfChannels === 2) this.context.songGain = destinations.get(this)?.gain;
       this.context.recordings.push({
         channels: this.buffer.numberOfChannels,
         duration: this.loopEnd - this.loopStart,
@@ -42,6 +44,7 @@ function monitorAudio() {
   const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (target, ...ports) {
     const result = connect.call(this, target, ...ports);
+    if (this instanceof AudioBufferSourceNode) destinations.set(this, target);
     if (target === this.context.destination && this.context.meter) {
       connect.call(this, this.context.meter, ...ports);
     }
@@ -105,6 +108,52 @@ async function environmentFrame(t, kind) {
 }
 
 export const tests = {
+  async 'Hologram audio leaves the score alone when Crater Cove thunder cannot play'(t) {
+    await fixture(t, 'analytics');
+    await t.page.evaluate(monitorAudio);
+    await t.page.evaluate(installBridge, true);
+    await enter(t);
+    await select(t, 'exhibit', 'donut');
+    const cove = await environmentFrame(t, 'ring');
+    await t.page.evaluate(url => {
+      const original = window.fetch;
+      window.fetch = function (input, options) {
+        if (input !== url) return original.call(this, input, options);
+        window.fetch = original;
+        return new Promise(resolve => {
+          window.failStorm = () => resolve(new Response('', { status: 503 }));
+        });
+      };
+    }, reels.ambience.ring.url);
+    await t.page.locator(field('sound')).tap();
+    await waitPlan(t, 'The volcano has requested Environment', { ambience: true });
+    await tune(t, 'ring');
+    const strike = now => t.page.evaluate(data => window.metalTest.emit(data), { ...cove, audioClock: now, soundTime: 12.55 });
+    const volume = async (label, target) => {
+      const start = await nextWindow(t);
+      await t.until(label, ({ start, target }) => {
+        const context = window.hologramContexts.at(-1);
+        return context.currentTime > start && Math.abs(context.songGain?.value - target) < .005;
+      }, { start, target }, { hard: true, timeout: 3500 });
+    };
+    await strike(12.55);
+    await t.until('The thunder download is pending', () => !!window.failStorm, null, { hard: true });
+    await volume('A pending thunder recording leaves the score at its full level', .76);
+    await t.page.evaluate(() => window.failStorm());
+    await waitPlan(t, 'The failed environment turns off its native clock', { ambience: false });
+    await volume('No further presentation is needed for normal music after failure', .76);
+    await click(t, 'calibrate');
+    await t.page.locator(field('ambience')).check();
+    await click(t, 'done');
+    await waitPlan(t, 'Environment retries in the same scene', { ambience: true });
+    await strike(13);
+    await volume('The matching storm recording lowers the music during the crack', .76 * .55);
+    await t.equal('One song plays through failure and retry', await t.page.evaluate(() => window.hologramContexts.at(-1)
+      .recordings.filter(voice => voice.channels === 2 && voice.duration > 1).length), 1);
+    await click(t, 'exit');
+    await closed(t, 'Crater Cove closes the shared audio graph', 1);
+  },
+
   async 'Hologram audio follows presented native frames after a muted visit and a stalled load'(t) {
     await fixture(t, 'analytics');
     await t.page.evaluate(monitorAudio);
