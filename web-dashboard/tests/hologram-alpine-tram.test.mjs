@@ -139,7 +139,7 @@ test('Tramway local view derivation matches worldToLocal across 360 degree turns
   cam.position.set(12,24,52);
   cam.lookAt(0,6,20);
   cam.updateMatrixWorld();
-  const sample=new THREE.Vector3(7.65,6.2,26.4);
+  const sample=new THREE.Vector3(7.65,6.2,30.6);
   for(let deg=0;deg<360;deg+=15) {
     for(const sy of [.43,.72,1]) {
       const model=new THREE.Matrix4().compose(

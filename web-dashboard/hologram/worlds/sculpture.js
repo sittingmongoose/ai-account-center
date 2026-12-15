@@ -91,6 +91,9 @@ export function finishMaterial(kit,edition,extra={}) {
     vertexShader:edition==='COAST'?artwork.coast.beacon.vertexShader:`
       attribute vec3 paint, finish;
       varying vec3 loc, n, base, v, finishData;
+      #ifdef STREET
+        varying float mirror;
+      #endif
       varying float opacity;
       uniform float clock;
       #ifdef STREET
@@ -113,6 +116,7 @@ export function finishMaterial(kit,edition,extra={}) {
         loc=p;
         finishData=finish;
         #ifdef STREET
+          mirror=step(cameraPosition.y,modelMatrix[3].y);
           vec3 shift=traffic[int(drive.x)];
           opacity=shift.z;
           if (finish.x>9.5) base=enamel;
@@ -160,6 +164,9 @@ export function finishMaterial(kit,edition,extra={}) {
       uniform float clock;
       varying vec3 loc, n, base, v, finishData;
       varying float opacity;
+      #ifdef STREET
+        varying float mirror;
+      #endif
       #ifdef PORT
         uniform mat4 hullPose;
         uniform vec2 radar;
@@ -197,6 +204,9 @@ export function finishMaterial(kit,edition,extra={}) {
           if (opacity<1. && opacity<hash(floor(gl_FragCoord.xy))) discard;
         #endif
         int material=int(finishData.x+.5);
+        #ifdef STREET
+          float aperture=length(vec2(dFdx(loc.y),dFdy(loc.y)));
+        #endif
         vec3 V=normalize(v);
         vec3 N=normalize(n);
         if (dot(N,V)<0.) N=-N;
@@ -323,6 +333,11 @@ export function finishMaterial(kit,edition,extra={}) {
           rgb=color*vec3(3.15,2.75,2.62);
           #ifdef STREET
             if (loc.x>1.8 && color.b>.5) rgb*=.48;
+            if (mirror>.5) rgb=vec3(.024,.025,.031)+color*.052;
+            else {
+              float width = loc.x>1.8 && color.b>.5 ? 135. : 68.;
+              rgb*=mix(.14,1.,1./(1.+width*aperture*aperture));
+            }
           #endif
         }
         #endif

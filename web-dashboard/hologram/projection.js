@@ -130,7 +130,7 @@ const portraits = {
 	stack: [0.22, 0.36, 16], beams: [-0.03, 0.95, 3], ribbon: [-0.29, 0.46, 15],
 };
 
-function portrait(camera, eye, scratch, framing, width, height) {
+function portrait(camera, eye, scratch, framing, width, height, seat) {
 	const { kind, points, top, bottom } = framing;
 	const unpack = framing.spread || 0;
 	const [originalYaw, originalPitch, originalLevel] = portraits[framing.heatView] ?? portraits[kind];
@@ -143,6 +143,10 @@ function portrait(camera, eye, scratch, framing, width, height) {
 	const close = shore ? (1-detail)*(1-unpack)*(1-(framing.turn||0)) : 0;
 	const tilt = Math.max(.2-.115*detail-.17*close, Math.min(1.24, pitch + Math.atan2(eye.y, eye.z) - Math.atan2(defaults.eyeY, defaults.eyeZ)));
 	const radius = kind === 'ring' ? 72+82*unpack : 154 - (framing.heatView === 'dial' ? 102 : 93) * close;
+	if (seat) {
+		const base = Math.max(.2-.115*detail-.17*close, Math.min(1.24, pitch));
+		seat.set(radius*Math.cos(base)*Math.sin(yaw), level+radius*Math.sin(base), 26+radius*Math.cos(base)*Math.cos(yaw));
+	}
 	camera.position.set(
 		radius * Math.cos(tilt) * Math.sin(azimuth),
 		level + radius * Math.sin(tilt),
@@ -185,7 +189,32 @@ function portrait(camera, eye, scratch, framing, width, height) {
 		minY += (bottomEdge - minY) * blend;
 		maxY += (topEdge - maxY) * blend;
 	}
-	const px = Math.min(width * (.888+.092*close) / (maxX - minX), (bottom - top) * (.865+.089*close) / (maxY - minY));
+	const chartWidth = width * (.888 + .092 * close);
+	const chartHeight = (bottom - top) * (.865 + .089 * close);
+	let px = Math.min(chartWidth / (maxX - minX), chartHeight / (maxY - minY));
+	if (framing.airspace && detail < 1 && unpack < 1) {
+		const { rotation, overflight, scale, lift } = framing.airspace;
+		const c = Math.cos(rotation) * scale, s = Math.sin(rotation) * scale;
+		const radius = overflight.radius * scale;
+		let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
+		for (const p of overflight.path) {
+			scratch.set(c * p.x + s * p.z, scale * p.y + lift, 26 + c * p.z - s * p.x).applyMatrix4(camera.matrixWorldInverse);
+			left = Math.min(left, (scratch.x - radius) / -scratch.z);
+			right = Math.max(right, (scratch.x + radius) / -scratch.z);
+			low = Math.min(low, (scratch.y - radius) / -scratch.z);
+			high = Math.max(high, (scratch.y + radius) / -scratch.z);
+		}
+		const room = (1 - MathUtils.smootherstep(detail, 0, 1)) * (1 - unpack);
+		const dx = (right - left) * .5 * (1 - .888 / .96);
+		const dy = (high - low) * .5 * (1 - .865 / .96);
+		minX += Math.min(0, left + dx - minX) * room;
+		maxX += Math.max(0, right - dx - maxX) * room;
+		minY += Math.min(0, low + dy - minY) * room;
+		maxY += Math.max(0, high - dy - maxY) * room;
+		const full = Math.min(chartWidth / (maxX - minX), chartHeight / (maxY - minY));
+		framing.airspace.captionScale = px / full;
+		px = full;
+	}
 	const left = (minX + maxX) / 2 * (1-detail) - width / (2 * px);
 	const upper = (minY + maxY) / 2 * (1-detail) + (top + bottom) / (2 * px);
 	camera.projectionMatrix.makePerspective(
@@ -291,6 +320,7 @@ export function createProjection() {
 	const raycaster = new Raycaster();
 	const pointer = new Vector2();
 	const scratch = new Vector3();
+	const neutral = new Vector3();
 	const plate = new Float64Array(8), base = new Float64Array(8);
 	let passes = [];
 	let cssWidth, cssHeight, rows, frameDistance;
@@ -312,10 +342,14 @@ export function createProjection() {
 		const { mode, widthMm, heightMm, angle, hinge, stripMm } = { ...defaults, ...config };
 		if (mode === 'flat') {
 			upper.layers.enable(floorLayer);
+			const seat = framing?.kind === 'beams' ? neutral : undefined;
 			if (framing?.points?.length && portraits[framing.kind] && framing.bottom - framing.top > 24) {
-				portrait(upper, eye, scratch, framing, width, height);
-			} else preview(upper, eye, width / height, scratch);
-			passes.push({ camera: upper, x: 0, y: 0, width: bufferWidth, height: rows });
+				portrait(upper, eye, scratch, framing, width, height, seat);
+			} else {
+				preview(upper, eye, width / height, scratch);
+				seat?.copy(defaultEye()).sub(center).multiplyScalar(.5).clampLength(120,300).add(center);
+			}
+			passes.push({ camera: upper, x: 0, y: 0, width: bufferWidth, height: rows, seat });
 			return passes;
 		}
 		upper.layers.disable(floorLayer);

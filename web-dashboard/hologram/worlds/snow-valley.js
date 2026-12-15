@@ -47,7 +47,7 @@ function massif(x,z,peaks) {
 }
 
 function apron(x,z) {
-  return clamp(max(abs(x)-36,z-6,-16-z)/6);
+  return clamp(max(abs(x)-42,z-10,-16-z)/6);
 }
 
 function altitude(x,z,peaks) {
@@ -81,8 +81,8 @@ function grid(stops) {
 
 export function snowfield(field) {
   const peaksByRange=summits();
-  const xs = grid([[-160],[-108,1],[-54,12],[-36,9],[36,50],[54,9],[108,12],[160,1]]);
-  const zs = grid([[-160],[-108,2],[-72,14],[-40,23],[-16,14],[6,2],[38,28],[62,8],[108,12],[144,1]]);
+  const xs = grid([[-160],[-108,1],[-54,12],[-42,6],[-36,3],[36,50],[42,3],[54,6],[108,12],[160,1]]);
+  const zs = grid([[-160],[-108,2],[-72,14],[-40,23],[-16,14],[6,1],[10,1],[38,28],[62,8],[108,12],[144,1]]);
   const heights = zs.flatMap(z=>{
     const peaks = peaksByRange.filter(peak=>abs(z-peak.z)<=peak.height+13);
     return xs.map(x=>altitude(x,z,peaks));
@@ -228,6 +228,7 @@ export function shadows(trees) {
 export function valleyUniforms(kit) {
   return {
     ...glacierLight(kit),
+    iceScale:kit.phase?.iceScale ?? {value:new THREE.Vector2(1,0)},
     granite:{value:kit.textures?.acquire?.('strata') ?? null},
     graniteRelief:{value:kit.textures?.acquire?.('strata-relief') ?? null},
   };

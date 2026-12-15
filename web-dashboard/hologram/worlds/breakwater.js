@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { carvedGeometry, finishMaterial, sculpture } from './sculpture.js';
 import { artwork } from './artwork.js';
-import { finish, sunlight, surface } from './port-light.js';
+import { finish, hoistShadow, sunlight, surface } from './port-light.js';
 import { banks, shipyard, derrick } from './port-yard.js';
 import { pilot, tow } from './port-tide.js';
 import { seaSurface, surfaceVertex, wakeField } from './wash-surface.js';
@@ -9,7 +9,7 @@ import { passage, waterline, displacement, beacon, departing } from './port-curr
 import { skyPlate } from './firmament.js';
 import { feeder } from './port-feeder.js';
 
-function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, shadow, material: quay }) {
+function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, hoists, shadow, material: quay }) {
   const portAxis=quay.uniforms.portAxis.value, swing=new THREE.Vector2(0,1);
   kit.prepareView(eye=>{
     const yaw=kit.root.rotation.y;
@@ -26,7 +26,7 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, shadow, ma
       portAxis:quay.uniforms.portAxis, swing:{value:swing},
       sunrise: {value:kit.textures?.acquire?.('sunrise') ?? null},
       northsea:{value:kit.textures?.acquire?.('northsea') ?? noise},
-      hoist, setback:{value:setback}, yard:{value:shadow.texture}, sea:{value:noise},
+      hoist, hoists:{value:hoists}, setback:{value:setback}, yard:{value:shadow.texture}, sea:{value:noise},
       clock: kit.phase.time, boat: { value: tug.position },
       feeder: {value:ship.position}, axis:{value:new THREE.Vector2(Math.cos(ship.rotation.y),-Math.sin(ship.rotation.y))},
       ...motion, pitch: { value: lane }, edge: { value: lane*(kit.exhibit.items.length-1)/2 },
@@ -42,6 +42,7 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, shadow, ma
       uniform sampler2D sunrise, northsea;
       uniform vec2 axis;
       ${sunlight}
+      ${hoistShadow}
       ${skyPlate}
       ${artwork.waterfront.dawn}
       ${artwork.waterfront.rollingLight}
@@ -166,6 +167,7 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, shadow, ma
           vec2 footprint = site+.24*slope-shadowDirection*.56;
           water *= 1.-.61*shadeAt(footprint)*(1.-smoothstep(13.,16.,wall));
         }
+        water*=hoistShade(p,0.);
         water *= .23+.77*smoothstep(.0,1.63,dist+.25*slope.y);
         water *= .21+.79*smoothstep(-.08,.95,keel+surge);
         if(dot(d,d)<64.) {

@@ -37,6 +37,26 @@ export const sunlight = `
   }
 `;
 
+export const hoistShadow = `
+  uniform vec4 hoists[2];
+  float hoistShade(vec2 site,float base) {
+    float shade = 1.;
+    for(int i=0;i<2;i++) {
+      vec4 load = hoists[i];
+      float drop = load.z-base;
+      vec2 src = site-shadowDirection*drop-load.xy;
+      if(drop>.7 && dot(src,src)<64.) {
+        float c = cos(load.w), s = sin(load.w);
+        vec2 local = vec2(c*src.x-s*src.y,s*src.x+c*src.y);
+        vec2 box = abs(local)-vec2(2.04,.95);
+        float soft = .22+.11*drop;
+        shade *= 1.-.58*smoothstep(.7,1.5,drop)*(1.-smoothstep(-soft,soft,max(box.x,box.y)));
+      }
+    }
+    return shade;
+  }
+`;
+
 export function shadows(kit) {
   const size = shadowSize;
   const {pixels,ready} = imprint('port/shadow',size,size);
@@ -80,7 +100,7 @@ export function shadows(kit) {
   return {texture,project};
 }
 
-export function portLight(kit, shadow, noise, ends, setback) {
+export function portLight(kit, shadow, noise, ends, setback, hoists) {
   const inverse = new THREE.Matrix4();
   const eye = new THREE.Vector3();
   const transfer = new THREE.Vector2();
@@ -93,7 +113,7 @@ export function portLight(kit, shadow, noise, ends, setback) {
   return new THREE.ShaderMaterial({
     uniforms: {
       transfer:{value:transfer}, portAxis:{value:new THREE.Vector4(0,-1,129,0)}, eye:{value:eye}, fromWorld:{value:inverse}, clock:kit.phase.time, ends:{value:ends},
-      setback:{value:setback}, yard:{value:shadow}, grit:{value:noise}, asphalt:{value:kit.textures?.acquire('asphalt') ?? null},
+      setback:{value:setback}, yard:{value:shadow}, grit:{value:noise}, hoists:{value:hoists}, asphalt:{value:kit.textures?.acquire('asphalt') ?? null},
       mode:{value:['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style)},
     },
     vertexShader: `
@@ -159,6 +179,7 @@ export function portLight(kit, shadow, noise, ends, setback) {
       flat varying float kind;
       flat varying vec3 origin;
       ${sunlight}
+      ${hoistShadow}
       float band(float v,float halfWidth,float aa){
         float width = max(.0001,aa);
         return 1.-smoothstep(halfWidth-width,halfWidth+width,abs(v));
@@ -231,6 +252,7 @@ export function portLight(kit, shadow, noise, ends, setback) {
           shade = .52+.48*smoothstep(.0,.49,p.y);
           polish = .09+.39*wet;
         }
+        if(kind==1.) shade*=hoistShade(p.xz,p.y);
         vec3 rust = vec3(.172,.052,.019);
         pigment = mix(pigment,rust,min(.84,wear*.53));
         vec3 ambient = vec3(.172,.233,.328)*(.73+.27*face.y);

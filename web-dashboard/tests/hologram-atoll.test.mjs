@@ -44,6 +44,7 @@ test('volcano, jungle, reef and water have separate geometry budgets and stay ou
     [24000,0,['Volcano sea stacks','Volcano coconut grove','Volcano shore break']],
     [30000,1000,['Cove limestone and sand','Cove rainforest','Cove stepped waterfalls','Cove waterfall spray']],
     [19000,0,['Cove coral gardens','Cove reef fish']],
+    [2000,0,['Spotted eagle ray','Spotted eagle ray shadow']],
     [15000,0,['Cove shallows','Cove surface']],
     [8900,0,['Sunset tide pools']],
   ];

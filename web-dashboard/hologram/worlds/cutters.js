@@ -1,4 +1,4 @@
-const routes=[[.284,64,.98,1,.0],[1.97,58,.78,1.22,.91],[3.29,70,.96,1.04,.22],[4.81,76,1.16,.81,.77]];
+const routes=[[.284,64,.98,1,.0],[1.97,58,.78,1.22,.91],[4.16,49.5,1.96,1.91,.22],[4.81,76,1.16,.81,.77]];
 
 const course=`
   attribute vec4 voyage;
@@ -20,18 +20,20 @@ const course=`
 export const foam=`
   uniform mat4 modelMatrix;
   uniform vec3 cutters[4];
-  vec3 trail(vec3 water,vec2 route,vec2 dx,vec2 dy){
+  vec3 trail(vec3 water,vec2 route,vec2 dx,vec2 dy,float arc){
     vec3 eddy=textureGrad(northsea,route*.127+seconds*vec2(.18,.013),dx*.127,dy*.127).rgb-.5;
     vec3 rill=textureGrad(northsea,route*.45+vec2(seconds*.223,0.)+.18*eddy.xy,dx*.45,dy*.45).rgb-.5;
     float gap=max(.0,5.75-route.x);
-    float side=abs(route.y-.0036*gap*gap+eddy.r*.83+rill.g*.27);
-    float wake=side-.215*gap-.23+.16*eddy.x;
+    float aft=max(.0,-route.x);
+    float side=abs(route.y-arc*aft*aft+eddy.r*.83+rill.g*.27);
+    float wake=side-.18*gap-.27+.16*eddy.x;
     float wave=exp(-abs(wake)*2.2)+.4*exp(-abs(wake+.77)*4.);
     float fromHull=smoothstep(0.,1.4,gap)*(1.-smoothstep(4.,22.,gap));
     float wash=wave*fromHull;
     float churn=exp(-abs(side-.22)*1.41)*smoothstep(8.7,10.3,gap)*(1.-smoothstep(11.,20.,gap));
     float foam=.24+.66*smoothstep(-.22,.23,eddy.b+.59*rill.b);
-    float mist=clamp((wash+.84*churn)*foam,0.,1.);
+    float wavelet=.5+.5*cos(3.6*gap-seconds*4.77+eddy.b*4.);
+    float mist=clamp((wash*(.78+.42*wavelet)+.84*churn)*foam,0.,1.);
     float heel=exp(-abs(side-1.06)*4.)*smoothstep(.44,2.9,gap)*(1.-smoothstep(8.,10.6,gap));
     vec3 surf=mix(vec3(.27,.67,.91),vec3(.9,.95,1.),daylight);
     vec3 flash=vec3(1.5,.5,.14)*(1.-daylight)*heel*max(.0,.43+2.*rill.g);
@@ -45,13 +47,13 @@ export const foam=`
       if(behind>0.) point-=along*behind*behind/((17.-behind)*length(modelMatrix[0].xz));
     }
     float r2=dot(point,point);
-    if(r2>46.*46.&&r2<93.*93.){
+    if(r2>33.*33.&&r2<93.*93.){
       for(int i=0;i<4;i++){
         vec3 d=cutters[i];
         vec2 route=vec2(dot(point,d.xy),point.y*d.x-point.x*d.y+d.z);
-        if(abs(route.x+5.)<12.&&abs(route.y)<9.){
+        if(abs(route.x+5.)<12.&&abs(route.y)<11.){
           mat2 course=mat2(d.x,-d.y,d.y,d.x);
-          water=trail(water,route,course*dx,course*dy);
+          water=trail(water,route,course*dx,course*dy,.5/d.z);
         }
       }
     }
@@ -62,6 +64,8 @@ export const foam=`
 const sailVertex=`
   ${course}
   attribute vec2 paint;
+  uniform vec3 balance,lantern;
+  varying vec2 beamRay;
   varying vec3 cloth,n;
   varying vec3 deck;
   void main(){
@@ -75,14 +79,30 @@ const sailVertex=`
     float canvas=step(1.99,paint.x)*step(paint.x,3.01);
     local.z+=canvas*(.026*local.y*waves.y+.037*sin(local.x*3.+phase*4.));
     local.x+=canvas*local.y*.009*cos(phase*.91);
+    bool flagship=voyage.z>1.5;
+    if(paint.x>10.5){
+      float u=(.86-local.x)/2.46;
+      local.z+=u*(.57*sin(phase*4.6-7.*u)+.09*sin(phase*9.1-13.*u));
+      local.y+=u*(.114*sin(phase*4.6-6.2*u)+.075*cos(phase*2.8));
+    }
     float heel=.104+.063*waves.x+.022*waves.y;
     float pitch=.045*waves.y-.031*waves.x;
-    local.yz+=vec2(-local.z,local.y)*heel;
-    local.xy+=vec2(-local.y,local.x)*pitch;
+    if(flagship){
+      heel=.095+.041*waves.x+.54*balance.z;
+      pitch=.013*waves.y+balance.y;
+    }
+    vec3 face=normal;
+    mat2 roll=mat2(cos(heel),sin(heel),-sin(heel),cos(heel));
+    mat2 trim=mat2(cos(pitch),sin(pitch),-sin(pitch),cos(pitch));
+    local.yz=roll*local.yz;
+    local.xy=trim*local.xy;
+    face.yz=roll*face.yz;
+    face.xy=trim*face.xy;
     vec3 p=local*voyage.z;
-    p.y+=(.131*waves.x+.098*waves.y)+.088;
-    n=normalMatrix*vec3(tangent.x*normal.x+waterward.x*normal.z,normal.y,tangent.y*normal.x+waterward.y*normal.z);
-    cloth=vec3(paint.xy,course);
+    p.y+=flagship ? balance.x+.064 : .131*waves.x+.098*waves.y+.088;
+    beamRay=tangent*p.x+waterward*(p.z-voyage.y)-lantern.xz;
+    n=normalMatrix*vec3(tangent.x*face.x+waterward.x*face.z,face.y,tangent.y*face.x+waterward.y*face.z);
+    cloth=vec3(paint.xy,voyage.z);
     deck=position;
     gl_Position=sailing(p);
   }
@@ -90,6 +110,7 @@ const sailVertex=`
 
 const sailFragment=`
   varying vec3 cloth,n,deck;
+  varying vec2 beamRay;
   uniform float daylight,twilight,sweepAngle,seconds;
   void main(){
     float type=cloth.x;
@@ -99,7 +120,8 @@ const sailFragment=`
     vec3 sun=mix(vec3(.38,.73,.97),vec3(1.04,1.,.86),daylight);
     sun=mix(sun,vec3(1.38,.72,.36),twilight*.72);
     float direct=abs(dot(normalize(n),normalize(vec3(-.56,.55,.69))));
-    float beam=pow(max(.0,cos(cloth.z+sweepAngle+1.57)),93.);
+    float beam=pow(max(.0,dot(normalize(beamRay),vec2(cos(sweepAngle),sin(sweepAngle)))),93.);
+    float hero=step(1.5,cloth.z);
     vec3 base=type<.5?mix(blue,wood,.24):type<1.5?vec3(.83,.56,.28):wood;
     if(type>1.5 && type<3.5){
       float stripe=cloth.y;
@@ -108,10 +130,24 @@ const sailFragment=`
       float back=smoothstep(.18,1.32,abs(deck.x));
       vec3 linen=mix(vec3(.95,.87,.68),vec3(.17,.41,.56),stripe);
       if(type>2.5) linen=mix(vec3(.94,.41,.19),vec3(.97,.77,.38),stripe);
+      if(hero>.5){
+        float edge=smoothstep(.1,.18,abs(deck.y-3.18));
+        float band=smoothstep(.075,.115,abs(deck.y-4.35));
+        linen=type<2.5 ? mix(vec3(1.,.88,.51),mix(vec3(1.,.335,.054),vec3(.86,.056,.009),edge),band) : vec3(.99,.89,.71);
+        linen*=1.3+.34*abs(sin(deck.x*.53));
+      }
       base=linen*panel*(.74+.32*back);
     }
     vec3 light=base*sun*(.17+.55*daylight+.31*direct)+base*sunset*(beam*.81+.35*exp(-abs(deck.y-1.68)*1.36));
     if(type>4.5) light=type<5.5?vec3(3.7,1.38,.275):type<6.5?vec3(.03,.96,.62):vec3(3.55,.065,.016);
+    if(type>7.5){
+      vec3 tint=type<8.5?vec3(1.,.15,.022):type<9.5?vec3(.11,.24,.28):type<10.5?vec3(1.,.31,.039):vec3(1.,.114,.018);
+      light=tint*(.53+.39*direct+.3*daylight+beam*sunset);
+    }
+    if(hero>.5&&type>1.5&&type<3.5){
+      float edge=1.-smoothstep(.05,.12,abs(deck.x-.81));
+      light+=base*vec3(1.,.46,.13)*(.28+.39*edge)*(1.-daylight);
+    }
     gl_FragColor=vec4(light,1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -121,7 +157,7 @@ const sailFragment=`
 function flotilla(T) {
   const xyz=[], paint=[], indexes=[], path=[];
   for(const [heading,radius,scale,pace,shade] of routes) {
-    const tender=pace>1.03;
+    const pilot=scale>1.5,tender=!pilot&&pace>1.03;
     function put(point,kind,tone=shade) {
       xyz.push(...point);
       paint.push(kind,tone);
@@ -160,7 +196,7 @@ function flotilla(T) {
       surface(12,2,0,(u,v)=>deck(u,1.56*v-.89,side*(.48+.52*v)));
       surface(12,1,1,(u,v)=>deck(u,.67+.15*v,side));
       surface(9,1,4,(u,v)=>deck(u,.82,side*v));
-      for(let i=0;i<4;i++) {
+      if(!pilot) for(let i=0;i<4;i++) {
         const x=-2.67+i*.62;
         surface(1,1,5,(u,v)=>[x+.4*u,1.06+.29*v,.641*side]);
       }
@@ -174,7 +210,42 @@ function flotilla(T) {
       }
       spar([4.16,1.05,.65*side],[4.16,1.28,.65*side],.12,side>0?6:7);
     }
-    surface(1,1,1,(u,v)=>[-3.2+3.02*u,1.5,1.48*v-.74]);
+    if(pilot) {
+      for(const side of [-1,1]){
+        surface(16,1,8,(u,v)=>deck(u,.35+.24*v,side*1.008));
+        surface(16,1,1,(u,v)=>deck(u,-.17+.07*v,side*.81));
+        surface(10,1,4,(u,v)=>deck(u,.83+.05*v,side));
+        for(let i=0;i<7;i++){
+          const u=.04+i*.14;
+          const foot=deck(u,.8,side);
+          const rail=[foot[0],foot[1]+.52,foot[2]];
+          spar(foot,rail,.029,1);
+          if(i>0) {
+            const last=deck(u-.14,.8,side);
+            last[1]+=.52;
+            spar(last,rail,.022,1);
+          }
+        }
+        surface(2,1,9,(u,v)=>[-3.12+3.26*u,.84+.76*v,side*.76]);
+        for(let i=0;i<4;i++)surface(1,1,5,(u,v)=>[-2.91+i*.76+.53*u,1.13+.32*v,side*.77]);
+        surface(12,3,8,(u,v)=>{
+          const a=u*Math.PI*2,b=v*Math.PI*2;
+          const r=.315+.084*Math.cos(b);
+          return [1.9+r*Math.cos(a),.97+r*Math.sin(a),side*(1.19+.084*Math.sin(b))];
+        });
+        for(const h of [3.52,5.91]) {
+          spar([.73,h,0],[.73,h,side*.64],.036,1);
+          spar([.73,h,side*.64],[.86,h+1.53,0],.017);
+          spar([.73,h,side*.64],[-.53,1.19,side*1.02],.016);
+        }
+      }
+      surface(1,1,1,(u,v)=>[-3.19+3.39*u,1.61,1.64*v-.82]);
+      spar([5.35,1.05,0],[7.07,1.32,0],.078,4);
+      spar([6.98,1.31,0],[.86,7.74,0],.022,1);
+      surface(5,4,10,(u,v)=>[6.92-5.94*v-u*(1.35-1.34*v),1.32+6.23*v+.04*u,.22*Math.sin(Math.PI*u)*(1-v)]);
+      surface(10,2,11,(u,v)=>[.86-2.46*u,8.02-.42*v-.22*u,.1*Math.sin(7*u)]);
+    }
+    if(!pilot) surface(1,1,1,(u,v)=>[-3.2+3.02*u,1.5,1.48*v-.74]);
     if(tender) {
       surface(1,1,0,(u,v)=>[-1.04+3.49*u,2.56,2.23*v-1.115]);
       for(const x of [-.87,2.28]) surface(1,1,4,(u,v)=>[x,.78+1.78*u,1.96*v-.98]);
@@ -191,7 +262,7 @@ function flotilla(T) {
     spar([.86,1.83,0],[-4.72,1.96,.29],.083);
     surface(8,7,2,(u,v)=>[.74-u*(5.27-4.99*v),1.91+6.13*v+.17*u,.29*u+.93*Math.sin(Math.PI*u)*(1-.81*v)]);
     surface(7,6,3,(u,v)=>[5.44-4.22*v-u*(4.11-3.97*v),1.36+6.08*v+.46*u,.67*Math.sin(u*Math.PI)*(1-v)+.11*u]);
-    surface(3,1,7,(u,v)=>[.81-1.54*u,8.26-.46*v,.14*Math.sin(u*6.)]);
+    if(!pilot) surface(3,1,7,(u,v)=>[.81-1.54*u,8.26-.46*v,.14*Math.sin(u*6.)]);
   }
   const geometry=new T.BufferGeometry();
   geometry.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
@@ -202,8 +273,37 @@ function flotilla(T) {
   return geometry;
 }
 
+function ride(T,kit){
+  const sea=new T.Vector3();
+  const [phase,radius,size,speed]=routes[2];
+  function sample(x,z,t){
+    const tx=Math.sin(.101*x+.061*z+.145*t),tz=Math.sin(-.044*x+.126*z-.238*t);
+    const ex=Math.sin(.172*x-.147*z+.49*t+tz),ez=Math.sin(.211*x+.088*z+.36*t+tx);
+    const gx=Math.sin(.041*x+.061*z-.096*t+.48*ex),gz=Math.sin(-.076*x+.023*z+.133*t+.48*ez);
+    const px=x+2.85*gx+1.66*tz,pz=z+2.85*gz+1.66*tx;
+    const cx=2.42*tx+1.03*ex+1.21*gx,cz=2.42*tz+1.03*ez+1.21*gz;
+    const tide=.5+.24*tx+.14*ez+.12*gz;
+    const main=.515*Math.sin((.21*(px+cx/.972)-.978*(pz+cz/.972))*.392+1.94*t);
+    const side=.278*Math.sin((-.374*(px+cx/1.187)-.927*(pz+cz/1.187))*.607+2.385*t);
+    const cross=(.263-.094*tide)*Math.sin((-.823*(px+cx/1.365)+.568*(pz+cz/1.365))*.785+2.74*t);
+    return ((.28+.71*tide)*(main+side)+cross)*.92;
+  }
+  function floatBoat(seconds) {
+    const a=phase+seconds*.019*speed,c=Math.cos(a),s=Math.sin(a);
+    const x=radius*s,z=-radius*c;
+    const forward=sample(x+size*3.6*c,z+size*3.6*s,seconds);
+    const aft=sample(x-size*3.6*c,z-size*3.6*s,seconds);
+    const port=sample(x-size*s,z+size*c,seconds);
+    const starboard=sample(x+size*s,z-size*c,seconds);
+    sea.set((forward+aft+port+starboard)*.25,(forward-aft)/(size*7.2),(starboard-port)/(size*2));
+  }
+  floatBoat(0);
+  kit.tick?.(floatBoat);
+  return sea;
+}
+
 export function cutters(T,kit,light,mirror) {
-  const sea={daylight:light.daylight,seconds:light.seconds,horizon:light.horizon};
+  const sea={lantern:light.lantern,balance:{value:ride(T,kit)},daylight:light.daylight,seconds:light.seconds,horizon:light.horizon};
   const boats=new T.Mesh(T.scenery('cape/cutters',()=>flotilla(T)),new T.ShaderMaterial({
     uniforms:{...sea,twilight:light.twilight,sweepAngle:light.sweepAngle},
     side:T.DoubleSide,vertexShader:sailVertex,fragmentShader:sailFragment,

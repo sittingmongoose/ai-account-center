@@ -74,6 +74,28 @@ test('The nine lifting platforms clear the water, carry both readings and keep t
   }
 });
 
+test('Looking around a turned flat port leaves the steel, the tackle and both shadows still',t=>{
+  const {scene,stage,panels}=foldedHarbor(t);
+  const config={...defaults,mode:'flat'};
+  const cranes=scene.getObjectsByProperty('name','Lattice crane');
+  const water=scene.getObjectByName('Pasir Panjang terminal').material.uniforms;
+  for(const angle of [Math.PI,Math.PI/2,2.3,0]){
+    let fixed, previous;
+    for(const x of [15,47,0,-40]){
+      stage.frame(config,{x,y:140,z:280},1,6.7,true,16,{angle});
+      const camera=panels()[0].camera.position.clone();
+      const state=[water.setback.value.toArray(),...water.hoists.value.map(v=>v.toArray()),
+        ...cranes.map(c=>c.getWorldPosition(new THREE.Vector3()).toArray())];
+      if(previous){
+        assert.ok(camera.distanceTo(previous)>1);
+        assert.deepEqual(state,fixed);
+      }
+      previous=camera;
+      fixed=state;
+    }
+  }
+});
+
 test('Raised prices clear the working cranes at the rear of a tabletop turn',t=>{
   const {scene,rows,frame}=foldedHarbor(t,true);
   const cranes=scene.getObjectsByProperty('name','Lattice crane');

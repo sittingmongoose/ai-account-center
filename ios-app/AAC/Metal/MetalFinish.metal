@@ -1,6 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
+constant bool foldedGlow [[function_constant(0)]];
+
 struct FinishParameters {
     float2 inputSize;
     float inputY;
@@ -205,7 +207,7 @@ fragment half4 finishFilm(FilmVertex fragmentIn [[stage_in]],
                           texture2d<half> haze [[texture(5)]],
                           constant FinishParameters &params [[buffer(0)]]) {
     float2 pixel = fragmentIn.position.xy - float2(0, params.outputY);
-    bool curved = params.bend.x > 0;
+    bool curved = foldedGlow || params.bend.x > 0;
     float2 uv = curved ? fragmentIn.uv : pixel / params.outputSize;
     float4 src;
     if (params.enhanced > 0) {
@@ -228,7 +230,7 @@ fragment half4 finishFilm(FilmVertex fragmentIn [[stage_in]],
     float cinematic = params.cinematic;
     float3 direct = max(src.rgb, 0.0f);
     float3 glare = 0.0f;
-    if (params.intensity > 0) {
+    if (foldedGlow || params.intensity > 0) {
         half4 micro = fine.sample(finishUV, uv);
         half4 middle = local.sample(finishUV, uv);
         half3 broad = air.sample(finishUV, uv).rgb;
@@ -236,7 +238,7 @@ fragment half4 finishFilm(FilmVertex fragmentIn [[stage_in]],
         glare = float3(micro.rgb * 0.17h + middle.rgb * 0.36h + broad * 0.71h)
               * params.intensity;
     }
-    if (params.defocus > 0.0f || params.dissolve.x > 0.0f) {
+    if (!foldedGlow && (params.defocus > 0.0f || params.dissolve.x > 0.0f)) {
         float y = fragmentIn.position.y / params.dissolve.w;
         float level = params.dissolve.x > 0.0f
             ? max(params.defocus, 1.0f - smoothstep(0.19f + 0.24f*y, 0.69f + 0.31f*y, 1.0f - params.dissolve.x))

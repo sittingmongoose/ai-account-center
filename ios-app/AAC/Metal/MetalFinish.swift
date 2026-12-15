@@ -97,7 +97,7 @@ final class MetalFinish {
     private let gather: any MTLComputePipelineState
     private let spread: any MTLComputePipelineState
     private let aperture: any MTLComputePipelineState
-    private let film: any MTLRenderPipelineState
+    private let film, foldedGlow: any MTLRenderPipelineState
 
     init(device: any MTLDevice, library: any MTLLibrary) throws {
         let compiler = try device.makeCompiler(descriptor: MTL4CompilerDescriptor())
@@ -117,9 +117,19 @@ final class MetalFinish {
         aperture = try compute("finishDefocus")
         let descriptor = MTL4RenderPipelineDescriptor()
         descriptor.vertexFunctionDescriptor = function("finishTriangle")
-        descriptor.fragmentFunctionDescriptor = function("finishFilm")
         descriptor.colorAttachments[0].pixelFormat = .rgba16Float
-        film = try compiler.makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)
+        func pipeline(folded: Bool) throws -> any MTLRenderPipelineState {
+            var useGlow = folded
+            let constants = MTLFunctionConstantValues()
+            constants.setConstantValue(&useGlow, type: .bool, index: 0)
+            let specialized = MTL4SpecializedFunctionDescriptor()
+            specialized.functionDescriptor = function("finishFilm")
+            specialized.constantValues = constants
+            descriptor.fragmentFunctionDescriptor = specialized
+            return try compiler.makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)
+        }
+        film = try pipeline(folded: false)
+        foldedGlow = try pipeline(folded: true)
         frames = try (0..<3).map { _ in try Frame(device) }
     }
 
@@ -256,7 +266,9 @@ final class MetalFinish {
         if outgoing != nil || enhanced != nil && !effects {
             encoder.barrier(afterQueueStages: .all, beforeStages: .fragment, visibilityOptions: .device)
         }
-        encoder.setRenderPipelineState(film)
+        let glowing = effects && !focus && regions.count == 2 &&
+            (bend?.columns.0.x ?? 0) > 0 && (bend?.columns.2.x ?? 0) > 0
+        encoder.setRenderPipelineState(glowing ? foldedGlow : film)
         encoder.setArgumentTable(frame.table, stages: [.vertex, .fragment])
         frame.table.setTexture(source.gpuResourceID, index: 4)
         for (index, region) in regions.enumerated() {

@@ -1,10 +1,16 @@
 import * as THREE from 'three';
 import { glacier } from './alpine-ice.js';
+import { measuredSide } from '../eye.js';
 import { artwork } from './artwork.js';
 import { illuminate } from './alpine-trace.js';
 
 const { smoothstep } = THREE.MathUtils;
 const floor = .6;
+const seatRake = .105;
+const extraRelief = .17;
+const back = 16;
+const travel = back*extraRelief/(1+extraRelief);
+const seatRise = 1+.45*seatRake;
 
 function timeline({ items, max, unit }) {
   const lanes = new Map();
@@ -69,6 +75,7 @@ function range(kit, lane, budget) {
   const { index, limit } = lane;
   const ink = kit.color({ ...lane.points[0].item, state: 'measured' }, index);
   const { geometry, rest, lines, pick, reveal } = glacier(lane,budget);
+  kit.envelope.include(rest);
   geometry.boundingSphere.radius *= 1.06;
   const focus = { value: 1 };
   const growth = { value: 1 };
@@ -104,23 +111,72 @@ function range(kit, lane, budget) {
   });
 }
 
+function iceEnvelope() {
+  const radii = new Float64Array(36);
+  return {
+    include(vertices) {
+      for (let i = 0; i < vertices.length; i += 3) {
+        const h = vertices[i+1];
+        const j = Math.ceil(seatRise*h);
+        const x = vertices[i]-seatRake*h, z = vertices[i+2]+.424*seatRake*h;
+        const reach = Math.max(Math.abs(z),z+travel);
+        radii[j] = Math.max(radii[j],x*x+reach*reach);
+      }
+    },
+    settle() {
+      for (let i=0;i<radii.length;i++) radii[i] = Math.sqrt(radii[i]);
+    },
+    gain(phase) {
+      const { config, floorExtent, reservedTop } = phase;
+      const scale = phase.scale.value;
+      const half = config.widthMm*.482;
+      const lean = (measuredSide+half)/150;
+      let across = 1, radius = 1;
+      for (let h=0;h<radii.length;h++) {
+        radius = Math.max(radius,radii[h]);
+        if (radii[h]) across = Math.max(across,radii[h]+lean*h);
+      }
+      const ceiling = config.heightMm*config.hinge-reservedTop-1.5;
+      const tilt = (config.angle-90)*Math.PI/180;
+      const s = Math.sin(tilt), c = Math.cos(tilt);
+      const room = (y,z) => (ceiling*(y*s+z*c)/scale+18.8*(y-ceiling*c)) /
+        (34.6*(z+ceiling*s)+radius*(y-ceiling*c));
+      const upper = Math.min(room(150,120),room(150,680),room(680,120),room(680,680));
+      const width = half/(scale*across);
+      const depth = (floorExtent-20)/radius;
+      return Math.max(0,Math.min(extraRelief,width-1,depth-1,upper-1))*(1-(phase.closeup ?? 0));
+    },
+  };
+}
+
 export function alpine(kit) {
   const lanes = timeline(kit.exhibit);
   const group = new THREE.Group(), terrain = new THREE.Group(), overlays = new THREE.Group();
   const terrainEye = new THREE.Vector3(0,28,100);
   const iceSlant = new THREE.Vector4(0,0,0,1);
+  const envelope = iceEnvelope();
+  const field = kit.phase.iceScale = { value:new THREE.Vector2(1,0) };
   terrain.matrixAutoUpdate = false;
   kit.prepareView(view => {
     const {folded,config}=kit.phase;
-    const rake = folded && config?.tabletop ? (config.seat ? -0.105 : -.203) : 0;
+    const rake = folded && config?.tabletop ? (config.seat ? -seatRake : -.203) : 0;
+    const natural = folded && config?.tabletop && config.seat;
+    const gain = natural && kit.phase.floorExtent ? envelope.gain(kit.phase) : 0;
+    const scale = 1+gain;
+    terrain.matrix.makeScale(scale,scale,scale);
     const e = terrain.matrix.elements;
     e[4] = rake;
     e[5] = 1 - .45 * rake;
     e[6] = -.424 * rake;
     iceSlant.set(e[4],e[5]-1,e[6],1/e[5]);
+    e[4] *= scale;
+    e[5] *= scale;
+    e[6] *= scale;
+    e[14] = gain*back;
+    field.value.set(1/scale,e[14]);
     terrain.matrixWorldNeedsUpdate = true;
     const y = view.y/e[5];
-    terrainEye.set(view.x-y*e[4],y,view.z-y*e[6]);
+    terrainEye.set((view.x-y*e[4])/scale,y,(view.z-y*e[6]-e[14])/scale);
   });
   kit.root.add(group);
   group.add(terrain,overlays);
@@ -132,5 +188,6 @@ export function alpine(kit) {
     else caster.intersectObjects(terrain.children,true,hits);
     return false;
   };
-  for (const lane of lanes) range({ ...kit, terrain, terrainEye, iceSlant, overlays },lane,Math.floor(42000/lanes.length));
+  for (const lane of lanes) range({ ...kit, terrain, terrainEye, iceSlant, overlays, envelope },lane,Math.floor(42000/lanes.length));
+  envelope.settle();
 }

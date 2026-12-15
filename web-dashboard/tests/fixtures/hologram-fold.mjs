@@ -20,10 +20,10 @@ export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
   stage.resize();
   stage.set(chart,chart.items[chosen].id,finish,true,'entry');
   const config={...defaults,mode:'duo',auto:true,tabletop:true,...dimensions};
-  function frame(eye,turn=0,opening=134.06,strip=0,seat=eye) {
+  function frame(eye,turn=0,opening=134.06,strip=0,seat=eye,clock=10,effects=true) {
     const halfAngle=(180-opening)*Math.PI/360;
     Object.assign(config,{seat,stripMm:strip,angle:opening,bendRadius:3.1/halfAngle});
-    stage.frame(config,eye,1,10,true,16,{angle:turn*Math.PI/180});
+    stage.frame(config,eye,1,clock,effects,16,{angle:turn*Math.PI/180});
     scene.updateMatrixWorld(true);
   }
   function display(point) {

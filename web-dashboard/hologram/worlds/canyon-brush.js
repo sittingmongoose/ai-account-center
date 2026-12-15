@@ -15,9 +15,20 @@ function scree(draw,sides) {
       if (i) indices.push(c-sides,c,b-sides,b-sides,c,b);
     }
   }
-  const center = shades.push(.97)-1;
-  vertices.push(skew*.72,.88,.21);
-  for (let j=0;j<sides;j++) indices.push(center,2*sides+(j+1)%sides,2*sides+j);
+  if (sides===5) {
+    vertices.splice(0,3*sides,-skew,-2.3,-.17);
+    shades.splice(0,sides,.18);
+    indices.length=0;
+    for (let i=1;i<=sides;i++) {
+      const j=i%sides+1;
+      indices.push(0,i,j,i,i+sides,j,j,i+sides,j+sides);
+    }
+    indices.push(6,10,9,6,9,7,7,9,8);
+  } else {
+    const center = shades.push(.97)-1;
+    vertices.push(skew*.72,.88,.21);
+    for (let j=0;j<sides;j++) indices.push(center,2*sides+(j+1)%sides,2*sides+j);
+  }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
   geometry.setAttribute('shade',new THREE.Float32BufferAttribute(shades,1));
@@ -89,6 +100,11 @@ export function thicket(draw,ground) {
       function blade(t,side,width) {
         const w = h*(side*width+.1*t*t);
         return point(x+r*c*t-w*s,y+rise*t-tip*t*t*t,z+r*s*t+w*c,side,t,1+rank);
+      }
+      if (rank>.555) {
+        const l=blade(.489,-1,.08), right=blade(.489,1,.08);
+        indices.push(root,l,right,l,blade(1,0,0),right);
+        continue;
       }
       const a0 = blade(.35,-1,.067), a1 = blade(.35,1,.067);
       const b0 = blade(.71,-1,.043), b1 = blade(.71,1,.043);

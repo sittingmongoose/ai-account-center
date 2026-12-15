@@ -99,3 +99,37 @@ test('Each lantern has lit panes, a suspended iron crown, and a matching halo ab
     assert.ok(iron.some(p => nearby(p) && p[1] > y+.55));
   }
 });
+
+test('The street crowns skip an empty pane and return for the mirror and the next pane', t=>{
+  const {mesh,geometry,animate}=crowns(t);
+  animate(1);
+  const {basePoint,span,across}=geometry.attributes;
+  const box=new THREE.Box3().setFromBufferAttribute(basePoint).expandByScalar(1.5);
+  const p=new THREE.Vector3(),up=new THREE.Vector3(),side=new THREE.Vector3();
+  for(let i=0;i<basePoint.count;i++){
+    p.fromBufferAttribute(basePoint,i);
+    up.fromBufferAttribute(span,i);
+    side.fromBufferAttribute(across,i);
+    for(const sign of [-1,1]){
+      const extent=p.clone().add(up).addScaledVector(side,sign*.5);
+      assert.ok(box.containsPoint(extent));
+    }
+  }
+  const center=box.getCenter(new THREE.Vector3());
+  mesh.rotation.y=.84;
+  mesh.position.set(3,5,0);
+  mesh.updateMatrixWorld(true);
+  center.applyMatrix4(mesh.matrixWorld);
+  const camera=new THREE.PerspectiveCamera(70,1,.1,500);
+  const render=(y,away)=>{
+    camera.position.copy(center).add(new THREE.Vector3(0,y,15));
+    camera.lookAt(away?camera.position.clone().multiplyScalar(2):center);
+    camera.updateMatrixWorld(true);
+    mesh.onBeforeRender(null,null,camera,geometry);
+    return geometry.drawRange.count;
+  };
+  for(const y of [90,-90,90]){
+    assert.equal(render(y,true),0);
+    assert.equal(render(y,false),geometry.index.count);
+  }
+});

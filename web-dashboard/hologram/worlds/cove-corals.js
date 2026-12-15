@@ -2,6 +2,7 @@ import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
 import { gardens, banks } from './cove-tidepools.js';
 import { artwork } from './artwork.js';
+import { architecture } from './architecture.js';
 
 const { sin, cos, PI } = Math;
 const shared = `
@@ -43,7 +44,7 @@ function batch() {
   return {point,band,cap,indices,build,expansion};
 }
 
-function mount(root,light,name,geometry,motion,pigment) {
+function mount(root,light,name,geometry,motion,pigment,bounce='') {
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(),geometry.attributes.route ? 68 : 94);
   const material = new THREE.ShaderMaterial({
     uniforms:{...light}, side:THREE.DoubleSide,
@@ -79,6 +80,7 @@ function mount(root,light,name,geometry,motion,pigment) {
           float depth=clamp(-p.y*.48,0.,1.);
           float contact=1.-smoothstep(.67,1.,depth);
           lit*=mix(vec3(.86,.94,.99),vec3(.29,.67,.74),depth*depth)*(.19+.81*contact);
+          ${bounce}
           lit+=vec3(.001,.026,.037)*depth;
           lit=mix(lit,vec3(.004,.094,.13),depth*(1.-max(0.,view.y))*.49);
           gl_FragColor=vec4(lit*reveal,1.);
@@ -275,4 +277,5 @@ export function coveCorals(kit,light) {
   const get=scenerySet('corals',colonies);
   mount(kit.root,light,'Cove coral gardens',get(0),current,polyps);
   mount(kit.root,light,'Cove reef fish',get(1),artwork.fish.swim,artwork.fish.scales);
+  artwork.spottedRay(architecture,kit,light,mount);
 }

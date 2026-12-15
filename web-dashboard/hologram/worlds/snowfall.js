@@ -1,3 +1,4 @@
+import { architecture } from './architecture.js';
 import { scenerySet } from './scenery.js';
 import { alpineNormals } from './alpine-ice.js';
 import { boughMotion } from './powder-wind.js';
@@ -202,6 +203,7 @@ function weather(uniforms,g) {
     uniforms, transparent:true, depthWrite:false,
     vertexShader: `
       uniform float clock, buildup, reveal;
+      uniform vec4 air[4];
       ${boughMotion}
       attribute vec4 origin, motion, flex;
       attribute vec4 descent;
@@ -228,6 +230,15 @@ function weather(uniforms,g) {
           float sweep = -.22*fall*(26.+18.*seed)+flutter*(.73*sin(phase)+1.73*pressure);
           p += vec3(sweep,fall*(26.+18.*seed)+flutter*.24*cos(phase*1.8),
                     -.21*sweep+flutter*.52*cos(phase*1.7));
+          vec3 hub=air[0].xyz;
+          vec3 d=vec3(p.x,air[3].x*p.y+air[3].y,p.z)-hub;
+          float wash=(1.-smoothstep(0.,20.,-d.y))*smoothstep(.0,3.,-d.y);
+          wash*=air[2].w*smoothstep(.42,1.21,air[0].w)*(1.-smoothstep(32.,132.,dot(d.xz,d.xz)));
+          wash*=flutter;
+          vec2 outward=d.xz*inversesqrt(1.+dot(d.xz,d.xz));
+          p.xz+=wash*(2.4*outward+.87*vec2(-outward.y,outward.x));
+          p.y-=wash*(1.68+.35*sin(phase));
+          spin+=2.*wash;
           spin += .64*pressure+.38*sin(phase);
           size *= vec2(.86+.14*cos(spin*4.),1.+.16*pressure)*mix(.42,1.,smoothstep(0.,.023,fall));
           opacity = smoothstep(0.,.13,age)*(1.-smoothstep(.966,1.,age))*(.58+.36*seed);
@@ -331,12 +342,14 @@ export function snowfall(kit) {
     Vector4:THREE.Vector4, BufferGeometry:THREE.BufferGeometry, Float32BufferAttribute:THREE.Float32BufferAttribute,
     Mesh:THREE.Mesh, ShaderMaterial:THREE.ShaderMaterial, DoubleSide:THREE.DoubleSide,
   },uniforms);
-  const terrain = surface({...uniforms,tram:cable.tram,...valleyUniforms(kit),shadowField:{value:map}},true);
+  const flight=artwork.mountainRescue(architecture,kit,uniforms);
+  const terrain = surface({...uniforms,air:flight.air,tram:cable.tram,...valleyUniforms(kit),shadowField:{value:map}},true);
   const material = surface(uniforms);
   artwork.alps.spruce(material);
   const group = new THREE.Group();
   function add(name,node) {
     node.name = name;
+    if (node.material.transparent) node.renderOrder = 38;
     node.raycast = () => {};
     node.userData.light = true;
     group.add(node);
@@ -346,15 +359,17 @@ export function snowfall(kit) {
   const cabin=shapes.roof.clone();
   surfaceDetail(kit,cabin);
   add('Chalet',new THREE.Mesh(cabin,finishMaterial(kit,'SNOW',uniforms)));
-  add('Spindrift',weather(uniforms,shapes.weather.clone()));
+  add('Spindrift',weather({...uniforms,air:flight.air},shapes.weather.clone()));
   add('Bough powder',powderCloud(uniforms,shapes.powder.clone()));
   surfaceDetail(kit,cable.mesh.geometry);
   add('Glacier lift',cable.mesh);
   kit.root.add(group);
+  kit.root.add(flight.plane);
   kit.prepareView?.(eye=>{
     const limit = min(1,.99*eye.y/max(1,clearance(eye.x,eye.z)));
     const inspection = THREE.MathUtils.smoothstep(kit.phase?.closeup ?? 0,.12,.77);
     group.scale.y = limit + (1-limit)*inspection;
+    flight.receive(group);
     const tram=cable.tram.value;
     kit.soundAt?.(0,cable.mesh,tram.x,tram.y,tram.z);
     kit.soundAt?.(1,cable.mesh,tram.x,tram.y-3.15,tram.z);
@@ -364,6 +379,7 @@ export function snowfall(kit) {
     cable.update(seconds);
     uniforms.sunrise.value = .5-.5*cos(seconds*.056);
     uniforms.buildup.value = clamp(seconds/32);
+    flight.tick(seconds);
   });
   kit.animate(t=>{
     uniforms.reveal.value = clamp(t);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { pavingLight } from './kyoto-light.js';
+import { artwork } from './artwork.js';
 
 const downpour=`
   vec3 noiseAt(vec2 p){
@@ -85,6 +86,21 @@ function flagstones(kit,{add,uniforms,depth,finish,perspective,bend},lights) {
         }
         return vec4(rip,wave,pat);
       }
+      vec4 leafRipple(vec2 p,vec2 site,float per,float ph,float fl,float time,float aa,float water){
+        vec2 d=p-site;
+        float d2=dot(d,d);
+        if(d2>36.) return vec4(0.);
+        float age=(fract(ph+time/per)-fl)*per;
+        if(age<=0. || age>=1.55) return vec4(0.);
+        float r=sqrt(d2),rad=.42+3.45*pow(age,.72),wl=.58+.14*age+1.3*aa,behind=rad-r;
+        float wet=.4+.6*water,fade=smoothstep(0.,.04,age)*(1.-smoothstep(.55,1.55,age))*wet/(1.+.5*aa);
+        float env=exp(-max(0.,behind)/(wl*1.6))*smoothstep(-wl*.42,wl*.12,behind)*fade;
+        float ang=behind*6.283185/wl;
+        vec2 dir=d/max(.05,r);
+        float crest=(r-.78-age*2.2)/(.26+.6*aa);
+        float rim=exp(-crest*crest)*smoothstep(0.,.04,age)*(1.-smoothstep(.07,.28,age))*wet;
+        return vec4(env*cos(ang)*dir+rim*.42*dir,env*(.42+.58*max(0.,sin(ang))),rim);
+      }
       void main(){
         vec2 p=road;
         float range=length(p);
@@ -120,15 +136,18 @@ function flagstones(kit,{add,uniforms,depth,finish,perspective,bend},lights) {
         float level=depression+.27*(tile.y-.5)+dot(local,tile.xz-.5)*.053+.21*bevel+.72*gutter;
         float water=smoothstep(.022-aa*.22,.114+aa*.21,level);
         float meniscus=4.*water*(1.-water);
-        vec4 hit=vec4(0.);
+        vec4 hit=vec4(0.),hr=vec4(0.);
         if(range<118.){
           hit=strike(p*.46,clock,mix(.34,.68,water),aa*.46,water,1.);
           if(water>.05 && range<88.) hit.xyz+=.52*strike(p*.97+3.7,clock*1.28,.46,aa*.97,water,0.).xyz;
+          if(p.x>-34. && p.x<12. && p.y>-40. && p.y<12.){
+            ${artwork.heroRippleCalls}
+          }
         }
         vec2 motion=flow*(.052*gutter+.004*water);
         vec2 rough=.13*grit+.042*sand.rg+.038*chips.xy+.048*(tile.xz-.5);
         vec2 normal=mix(rough,.004*grit+.009*chips.yz+.011*swale.xy,water)+motion;
-        normal+=.108*hit.xy+.047*meniscus*chips.xy;
+        normal+=.108*hit.xy+.129*hr.xy+.047*meniscus*chips.xy;
         normal+=bevel*slope*(.068-.062*water)*slab;
         vec2 q=projected.xy/max(.001,projected.w)*.5+.5;
         q+=normal*vec2(.55,1.29);
@@ -179,6 +198,7 @@ function flagstones(kit,{add,uniforms,depth,finish,perspective,bend},lights) {
         c*=1.-seam*(.58-.47*water);
         vec3 sheen=vec3(.13,.174,.25);
         c+=sheen*(.36*meniscus*(.5+chips.w))+(sheen*1.25+glow*min(1.15,energy.x*.48+energy.y*.26))*(max(hit.z,0.)*(.28+.48*water)+hit.w*(.24+.18*water));
+        c+=(sheen*1.55+glow*(.24+min(1.3,energy.x*.74+energy.y*.42)))*(hr.z*(.084+.092*water)+hr.w*(.117+.065*water));
         float crest=max(0.,flow.r+.5);
         crest*=crest;
         crest*=crest;

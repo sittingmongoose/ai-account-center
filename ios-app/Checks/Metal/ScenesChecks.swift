@@ -63,6 +63,70 @@ struct ScenesChecks {
         precondition(renderer.metrics.failed == 0, renderer.metrics.lastError ?? "GPU error")
     }
 
+    struct RoadReflections {
+        var previous = [Double]()
+        var velocity = [Double]()
+        var flashes = [[Double](), [Double]()]
+        var light = [0.0, 0.0]
+        var highlights = [0.0, 0.0]
+        let lengths = [16, 18]
+        let rows = 23
+
+        mutating func sample(_ texture: any MTLTexture, frame: Int) {
+            guard frame >= 4 else { return }
+            let x = 1390.0 - 0.011 * Double(frame)
+            let y = 1736.3 + 0.451 * Double(frame)
+            let rx = x - floor(x), ry = y - floor(y)
+            let columns = lengths[0] + lengths[1] + 1
+            let crop = MTLRegionMake2D(Int(x), Int(y), columns, rows + 1)
+            var pixels = [UInt16](repeating: 0, count: columns * (rows + 1) * 4)
+            pixels.withUnsafeMutableBytes {
+                texture.getBytes($0.baseAddress!, bytesPerRow: columns * 8, from: crop, mipmapLevel: 0)
+            }
+            func luma(_ i: Int) -> Double {
+                let r = Double(codes[Int(pixels[4 * i])])
+                let g = Double(codes[Int(pixels[4 * i + 1])])
+                let b = Double(codes[Int(pixels[4 * i + 2])])
+                return 0.263 * r + 0.637 * g + 0.100 * b
+            }
+            var values = [Double]()
+            var next = [Double]()
+            var peak = [0.0, 0.0]
+            for row in 0..<rows {
+                for col in 0..<(columns - 1) {
+                    let j = row * columns + col
+                    let top = luma(j) * (1 - rx) + luma(j + 1) * rx
+                    let bottom = luma(j + columns) * (1 - rx) + luma(j + columns + 1) * rx
+                    let value = top * (1 - ry) + bottom * ry
+                    let lamp = col < lengths[0] ? 0 : 1
+                    let slot = values.count
+                    if !previous.isEmpty {
+                        let delta = value - previous[slot]
+                        if !velocity.isEmpty { flashes[lamp].append(abs(delta - velocity[slot])) }
+                        next.append(delta)
+                    }
+                    values.append(value)
+                    light[lamp] += value
+                    peak[lamp] = max(peak[lamp], value)
+                }
+            }
+            for i in peak.indices { highlights[i] += peak[i] }
+            previous = values
+            velocity = next
+        }
+
+        func verify() {
+            for i in lengths.indices {
+                precondition(flashes[i].count == 115 * lengths[i] * rows)
+                let flash = flashes[i].sorted()[flashes[i].count * 99 / 100]
+                let brightness = light[i] / Double(117 * lengths[i] * rows)
+                let peak = highlights[i] / 117
+                print("Skyline lamp", i, "road brightness", brightness, "highlight", peak, "flicker p99", flash)
+                precondition((87...101).contains(brightness) && peak > 200 && flash < 32)
+            }
+        }
+    }
+
     struct Reel: Codable {
         struct Shot: Codable {
             let kind: String
@@ -385,7 +449,15 @@ struct ScenesChecks {
         let updates = payload["updates"] as? [[String: Any]] ?? []
         if numeric && updates.isEmpty { throw LandscapeFailure.invalidFrame }
         let tasks = CommandLine.arguments.count > 3 ? Array(CommandLine.arguments.dropFirst(3)) : samples.keys.sorted()
+        let road = env["ROAD_REFLECTIONS"] == "1"
+        if road {
+            guard tasks == ["skyline"], week, !paced, !sway, !close, !entrance, !tracking,
+                  eyeSide == 1152, width == 1878, height == 2670, repetitions == 121, seconds == 28,
+                  env["OPENING"] == "126.02", env["EYE_HEIGHT"] == "247", env["EYE_DISTANCE"] == "182",
+                  env["TABLETOP"] == "1", env["HALF_BEND"] == "3.1" else { throw LandscapeFailure.invalidFrame }
+        }
         for title in tasks {
+            var reflections = RoadReflections()
             var passes = [[Double]](repeating: [], count: 4)
             let startMemory = device.currentAllocatedSize
             let selection = try JSONSerialization.data(withJSONObject: samples[title]!)
@@ -541,6 +613,7 @@ struct ScenesChecks {
                     if !paced {
                         waitForGPU(renderer)
                         collect()
+                        if road { reflections.sample(outputs[current], frame: i) }
                         if let heap, i >= cold {
                             guard let bytes = try heap.resolveCounterRange(0..<5), bytes.count == 40, frequency > 0
                                 else { throw LandscapeFailure.invalidFrame }
@@ -558,6 +631,7 @@ struct ScenesChecks {
             waitForGPU(renderer)
             collect()
             precondition(pending.isEmpty && frameTimes.count == cpu.count && cpu.count == repetitions - cold)
+            if road { reflections.verify() }
             func stats(_ values: [Double]) -> String {
                 let sorted = values.sorted()
                 return String(format: "%.3f/%.3f", sorted[sorted.count/2], sorted[Int(Double(sorted.count)*0.95)])

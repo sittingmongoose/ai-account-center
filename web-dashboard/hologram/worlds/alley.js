@@ -3,7 +3,7 @@ import { scenery } from './scenery.js';
 import { lighting, streetLight } from './kyoto-light.js';
 import { reflections } from './mirror.js';
 import { artwork } from './artwork.js';
-import { autumn } from './kyoto-maples.js';
+import { architecture as materials } from './architecture.js';
 import { weather } from './kyoto-rain.js';
 import { rainChain } from './kyoto-site.js';
 
@@ -371,7 +371,7 @@ export function alley(kit,lights) {
   const batch=architecture(env);
   const [tower,temple]=artwork.merchantQuarter(batch,env);
   const [chainX,chainY,chainZ]=rainChain(-1,1);
-  autumn(batch,env);
+  artwork.autumn(materials,batch,env);
   weather(kit,env,lights);
   if(!tower.geometry.boundingBox) tower.geometry.computeBoundingBox();
   const bounds=tower.geometry.boundingBox;

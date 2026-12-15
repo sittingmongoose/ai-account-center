@@ -14,8 +14,8 @@ function scene() {
 test('the reef shares the cove clock, writes depth and leaves chart picking alone',()=>{
   const {meshes,light}=scene();
   let triangles=0;
-  assert.equal(meshes.length,2);
-  for(const mesh of meshes) {
+  assert.deepEqual(meshes.map(m=>m.name),['Cove coral gardens','Cove reef fish','Spotted eagle ray','Spotted eagle ray shadow']);
+  for(const mesh of meshes.slice(0,2)) {
     assert.equal(mesh.userData.light,true);
     assert.equal(mesh.material.transparent,false);
     assert.equal(mesh.material.depthWrite,true);

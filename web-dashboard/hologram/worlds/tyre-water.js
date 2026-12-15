@@ -203,9 +203,10 @@ export const wake = `
     float crest = reach-.104-age*(across>0. ? 1.07 : .64);
     float width = .061+age*.095+aa;
     float ridge = 1.-smoothstep(0.,width,abs(crest));
-    float ripple = sin(crest*36.)*(1.-smoothstep(0.,.33,abs(crest)))*.33;
+    float filterWidth = 19.8*aa;
+    float ripple = sin(crest*36.)*(1.-smoothstep(0.,.33,abs(crest)))*.33/(1.+filterWidth*filterWidth);
     vec2 outward = (side*across-forward*min(0.,behind))/max(.015,reach);
-    vec2 bend = outward*(ridge*clamp(crest/width*3.,-1.,1.)+ripple);
+    vec2 bend = outward*(ridge*clamp(crest/(width*.42+aa),-1.,1.)+ripple);
     return vec4(bend,rut,ridge)*fade;
   }
   vec4 wheelWake(vec2 p,float t,float aa) {

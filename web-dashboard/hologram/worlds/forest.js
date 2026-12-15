@@ -1,3 +1,4 @@
+import { boughClearance } from './lift-clock.js';
 import { cabinX, cabinZ, clearance } from './snow-clearing.js';
 
 const tau = 2 * Math.PI;
@@ -36,6 +37,10 @@ export function planting(random,ground) {
       const h = (2.55+random()**1.24*7.5)*(1-radius*.36);
       plant(x,z,h,h>5.1 || (z>12 && (h>3.9 || (Math.hypot(x-cabinX,z-cabinZ)<20 && h>2.1))) ? 1 : 0);
     }
+  }
+  for (const tree of trees) {
+    const {x,z,h}=tree;
+    tree.h=Math.min(h,(boughClearance(x,z,h)-ground(x,z))/1.02);
   }
   return trees;
 }

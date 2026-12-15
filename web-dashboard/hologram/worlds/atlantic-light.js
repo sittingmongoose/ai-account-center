@@ -151,6 +151,22 @@ const fragment=`
   uniform vec2 litStone;
   ${coastProfile}
   ${foam}
+  uniform highp mat4 clockFrame;
+  uniform highp float lift;
+  highp float dialShadow(highp vec3 q) {
+    if(lift<.01||abs(q.x)>85.||q.z>94.||q.z< -25.)return 0.;
+    highp vec3 light=mix(vec3(-.35,.79,-.49),sun,smoothstep(.02,.29,sun.y));
+    highp vec3 local=(q-clockFrame[3].xyz)*mat3(clockFrame);
+    highp vec3 dir=light*mat3(clockFrame);
+    highp float t=(.89-local.y)*sign(dir.y)/max(abs(dir.y),.025);
+    if(t<=0.||t>=96.)return 0.;
+    highp vec2 ray=(local.xz+dir.xz*t-vec2(0.,12.8))/vec2(26.,10.4);
+    highp float r=length(ray);
+    highp float band=abs(r-1.)*max(.01,r)/max(.0001,length(ray/vec2(26.,10.4)));
+    highp float pen=.27+.03*t;
+    return smoothstep(.5,3.,lift)*smoothstep(.025,.135,abs(dir.y))*(1.-smoothstep(70.,96.,t))*(1.-smoothstep(1.15-pen,1.15+pen,band));
+  }
+
   precision mediump float;
   vec3 spectrum(highp vec2 q){
     return texture2D(northsea,q).rgb-.502;
@@ -314,6 +330,7 @@ const fragment=`
     mist+=vec3(.63,.311,.106)*(dusk*.15625+.25*fiery+(1.-day)*(ray+.125*rockCore*(.375+.625*occlusion)));
     water=mix(water,mist,clamp(froth*proximity,0.,1.));
     float eclipse=towerShadow(place);
+    if(dialMode>0.)water*=1.-(.36+.21*day)*dialShadow(place)*(.91+.09*clearSky);
     water*=1.-vec3(.77,.69,.53)*eclipse*(.76+.24*clearSky);
     if(horizon<=.2&&horizonData.w>95.){
       vec3 haze=mix(vec3(.005,.013,.024),vec3(.186,.339,.463),day);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { backdrop } from './firmament.js';
+import { jets } from './fountain-show.js';
 import { artwork } from './artwork.js';
 import { roadWater, spray, wake } from './tyre-water.js';
 
@@ -27,6 +28,17 @@ const street = () => `
   uniform float show;
   uniform vec4 foundations[3];
   ${weather}
+  ${jets}
+  vec3 jetSpill(float seed,float offset,float radius){
+    float age=showLaunch(seed)-jetFlight(seed);
+    float lobe=1.-smoothstep(.01,.46,offset);
+    float corona=1.-smoothstep(0.,.77,offset);
+    float crest=radius-5.4*age;
+    float wave=exp(-.77*crest*crest)*smoothstep(0.,.08,age)*(1.-smoothstep(1.26,1.6,age));
+    float wash=wave*(1.-smoothstep(.28,.72,offset));
+    vec3 tint=mix(vec3(.07,.69,1.12),vec3(1.24,.58,.14),smoothstep(.34,.96,showTone(seed,1.)));
+    return tint*(.035*corona+.13*lobe+.135*wash)*showGain(seed);
+  }
   ${artwork.night.network}
   float stripe(float d, float width, float aa) {
     return 1.-smoothstep(width-aa,width+aa,abs(d));
@@ -70,6 +82,7 @@ const street = () => `
     float cross = abs(p.x-31.5);
     mediump vec3 surface = color*.53;
     float brass=0.;
+    mediump vec3 bounce=vec3(0.);
     if(lane<1.) {
       vec2 tile = p * vec2(1.12,1.66);
       vec2 line = abs(fract(tile)-.5);
@@ -92,6 +105,12 @@ const street = () => `
         float fill=1.-smoothstep(12.67,12.72,radius);
         surface=mix(surface,graphite*(grit*(1.-.55*max(edge,cut))),fill);
         surface=mix(surface,vec3(.82,.472,.18)*(.65+.78*bumps.y),brass);
+        float jet=rot*1.27323954+.052*bumps.y;
+        float spillRadius=max(0.,radius-4.79);
+        float side=fract(jet);
+        float seed=mod(floor(jet),8.);
+        vec3 glow=jetSpill(seed,side,spillRadius)+jetSpill(mod(seed+1.,8.),1.-side,spillRadius);
+        bounce=glow*(1.+brass+bumps.x)*fill*exp(-.19*spillRadius)*(1.-.6*max(edge,cut));
       }
     }
     float along = abs(p.y-11.) < cross ? p.x : p.y;
@@ -118,7 +137,7 @@ const street = () => `
     vec2 flow = texture2D(grain,uv*.38+vec2(-.18,.06)*seconds).rg-.5;
     vec2 rough = mix(bumps*1.15,broad*.36+flow*.26,water);
     rough += splash.xy*.075+drainage*sin(along*4.-seconds*7.+broad.y*2.6)*vec2(.022,.013);
-    rough += trackFlow.xy*.106;
+    rough += trackFlow.xy*.061;
     vec2 reflection = projected.xy/max(projected.w,.01)*.5+.5;
     vec2 spec = reflection+vec2(.19,.49)*rough;
     float edge = .5-max(abs(spec.x-.5),abs(spec.y-.5));
@@ -148,6 +167,7 @@ const street = () => `
     result += trackFlow.w*vec3(.15,.197,.24);
     result *= 1.-.81*min(1.,shadow);
     result += spill*show*(.41+.68*water);
+    result += bounce*(.72+.73*water+.64*flow.x);
     float nearCourt=smoothstep(17.,28.,p.y)*(1.-smoothstep(51.,73.,p.y));
     if(nearCourt>0.) {
       vec2 sconce=vec2(abs(p.x)-17.5,p.y-25.);

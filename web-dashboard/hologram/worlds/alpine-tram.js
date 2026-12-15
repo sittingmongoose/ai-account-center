@@ -1,12 +1,7 @@
-import { cabinTrip } from './lift-clock.js';
+import { cabinTrip, cableHeight, cableLength, stationX, stationZ, spanX, spanZ } from './lift-clock.js';
 const sin = Math.sin,
-  along = Math.hypot(57, 17),
-  ex = 57 / along,
-  ez = -17 / along;
-const baseY = (t) => {
-  const u = Math.min(1, t / 0.9);
-  return 8.87 + 9.2 * u - 3.36 * u * (1 - u);
-};
+  ex = spanX / cableLength,
+  ez = -spanZ / cableLength;
 const roofY = (u) => 1.48 - 0.92 * (u < 0.62 ? (0.62 - u) / 2.74 : (u - 0.62) / 2.84);
 function rig(T) {
   const positions = [],
@@ -17,9 +12,9 @@ function rig(T) {
     z = 0,
     side = 1;
   const locate = (t) => {
-    x = 7.65 - 57 * t;
-    z = 26.4 + 17 * t;
-    y = baseY(t);
+    x = stationX - spanX * t;
+    z = stationZ + spanZ * t;
+    y = cableHeight(t);
   };
   const vertex = (k, u, v, w) => (
     parts.push(u, v, w, k),
@@ -498,9 +493,9 @@ export function tramway(T, uniforms) {
       u = 10 * t - i;
     const sw = Math.min(1, 15 * t, 15 * (1 - t));
     tram.value.set(
-      7.65 - 57 * t,
-      baseY(i / 10) * (1 - u) + baseY((i + 1) / 10) * u,
-      26.4 + 17 * t,
+      stationX - spanX * t,
+      cableHeight(i / 10) * (1 - u) + cableHeight((i + 1) / 10) * u,
+      stationZ + spanZ * t,
       sw ? (0.031 * sin(2.6 * time) + 0.014 * sin(0.94 * time)) * sw : 0,
     );
   }

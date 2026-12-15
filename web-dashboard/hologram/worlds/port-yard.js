@@ -195,8 +195,11 @@ export function shipyard(kit,batch) {
   yard.computeBoundingSphere();
   const baseRadius = yard.boundingSphere.radius;
   let lastWidth = 0;
-  kit.prepareView(eye=>{
+  const reference = new THREE.Vector3();
+  kit.prepareView(viewer=>{
     const tabletop=kit.phase.folded && kit.phase.config?.tabletop;
+    const seat = kit.phase.passes?.[0]?.seat;
+    const eye = seat ? kit.root.worldToLocal(reference.copy(seat)) : viewer;
     const slope = 1/Math.max(1,eye.y);
     if(tabletop) batch.setback.set(8*(kit.phase.closeup||0),12);
     else batch.setback.set(Math.max(0,12.7*((Math.abs(eye.x)-36)*slope)-5),Math.max(0,18*((-eye.z-21)*slope)-6));
@@ -301,7 +304,8 @@ export function derrick(kit,batch,x,z,side) {
     for(const gap of [-.073,.073]) box(a*1.56+gap,0,b*.71,.051,1,.053,cable);
   }
   const load = transforms.length;
-  box(0,0,0,4.07,.36,1.85,gold);
+  box(0,0,0,4.07,.36,1.85,0xffbe1e,0,0,0,surface.guard);
+  box(0,.26,0,.17,.15,.17,sodium);
   for(const a of [-1,1]) for(const b of [-1,1]) {
     box(a*1.56,.23,b*.71,.43,.21,.38,0x8c3412);
     box(a*1.89,-.12,b*.88,.39,.28,.21,cable);
@@ -318,16 +322,47 @@ export function derrick(kit,batch,x,z,side) {
     crane.position.z=z-batch.setback.y;
     crane.scale.y=1+factor*.24;
   });
+  const period = side>0?17.9:19.7, offset = side>0?.02:.39;
+  const reachIn = 4.73, reachOut = 11.43, lowIn = 4.35, lowOut = 2.3, liftTop = 7.3;
+  let poseU = offset, poseReach = reachOut, poseHeight = lowOut, poseDrift = 0;
+  function glide(u,a,b) { return THREE.MathUtils.smootherstep(u,a,b); }
+  function accel(u,a,b) {
+    const x = THREE.MathUtils.clamp((u-a)/(b-a),0,1);
+    return 60*x*(1-x)*(1-2*x)/((b-a)*(b-a));
+  }
+  function ring(u,end) {
+    const tau = ((u-end)%1+1)%1*period;
+    return Math.exp(-2.4*tau)*Math.sin(3.9*tau)*(1-Math.exp(-6*tau));
+  }
+  function settle(u,end) {
+    const tau = ((u-end)%1+1)%1*period;
+    return Math.exp(-3*tau)*Math.sin(5*tau);
+  }
+  function pose(t) {
+    poseU = ((t/period+offset)%1+1)%1;
+    const u = poseU;
+    poseReach = reachOut+(reachIn-reachOut)*(glide(u,.16,.38)-glide(u,.62,.84));
+    poseHeight = lowOut+(liftTop-lowOut)*glide(u,.13,.27)-(liftTop-lowIn)*glide(u,.26,.40)
+      +(liftTop-lowIn)*glide(u,.63,.77)-(liftTop-lowOut)*glide(u,.72,.86)
+      +.06*(settle(u,.40)+settle(u,.86));
+    const drive = (reachIn-reachOut)*(accel(u,.16,.38)-accel(u,.62,.84))/(period*period);
+    poseDrift = (9.41-poseHeight)*(-.038*drive-.045*ring(u,.38)+.045*ring(u,.84));
+  }
+  const slot = Math.min(1,batch.hoistSlot++);
+  kit.prepareView(()=>{
+    pose(kit.phase.time.value);
+    const yaw = crane.rotation.y, along = poseReach+poseDrift;
+    batch.hoists[slot].set(crane.position.x+along*Math.cos(yaw),crane.position.z-along*Math.sin(yaw),
+      crane.position.y+(poseHeight-.94)*crane.scale.y,yaw);
+  });
   const {instanceMatrix} = crane;
   const live = instanceMatrix.array;
   kit.tick(t=>{
-    const phase = t*(side<0?.377:.41)+side*1.31;
-    const reach = 8.08+3.35*Math.sin(phase);
-    const height = 5.78+1.6*Math.cos(phase*2.)-.4*Math.sin(phase);
+    pose(t);
+    const reach = poseReach, height = poseHeight, drift = poseDrift;
     const drop = 9.41-height;
-    const drift = .061*drop*Math.sin(phase-.32);
     const span = Math.hypot(drop,drift);
-    crane.rotation.y = rest+.005*Math.sin(phase);
+    crane.rotation.y = rest+.005*Math.sin(poseU*6.28318530718);
     for(let i=trolley;i<transforms.length;i+=16) {
       let x = transforms[i+12]+reach;
       if(i>=load) {

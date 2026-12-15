@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 
 const { sin, cos, abs, max, min, PI } = Math;
 const smooth = (x) => {
@@ -228,7 +227,7 @@ function foothills({positions,joins,indices,point,stitch}) {
   });
 }
 
-function shadeRavines({positions,indices,flows},sunlight,first,last,begin,end) {
+function shadeRavines(THREE,{positions,indices,flows},sunlight,first,last,begin,end) {
   if (first===last) return;
   const bounds = new THREE.Box2(), point = new THREE.Vector2();
   for (let i=first;i<last;i++) bounds.expandByPoint(point.set(positions[3*i],positions[3*i+2]));
@@ -274,7 +273,7 @@ function shadeRavines({positions,indices,flows},sunlight,first,last,begin,end) {
   }
 }
 
-export function volcanicRelief(part = 'all') {
+export function volcanicRelief(THREE,part = 'all') {
   const mesh = terrain();
   if (part!=='foothills') summit(mesh);
   const split = mesh.positions.length/3, boundary = mesh.indices.length;
@@ -282,8 +281,8 @@ export function volcanicRelief(part = 'all') {
   const { positions, flows, indices, joins } = mesh;
   const geometry = new THREE.BufferGeometry();
   const sunlight = new Uint8Array(positions.length/3);
-  shadeRavines(mesh,sunlight,0,split,0,boundary);
-  shadeRavines(mesh,sunlight,split,sunlight.length,boundary,indices.length);
+  shadeRavines(THREE,mesh,sunlight,0,split,0,boundary);
+  shadeRavines(THREE,mesh,sunlight,split,sunlight.length,boundary,indices.length);
   geometry.setAttribute('sunlight',new THREE.Uint8BufferAttribute(sunlight,1,true));
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geometry.setAttribute('channel',new THREE.Float32BufferAttribute(flows,4));

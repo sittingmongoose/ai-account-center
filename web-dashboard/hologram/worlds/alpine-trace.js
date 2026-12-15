@@ -142,8 +142,10 @@ function caption(kit, point, ink) {
     if (correct && kit.phase.folded && kit.phase.config?.tabletop) label.up.set(0,target.z,-target.y).normalize();
     else label.up.set(0,1,0);
     label.lookAt(target);
-    label.translateY(h*.5+1.72);
-    label.position.x += THREE.MathUtils.clamp(anchor.x,-35+w/2,35-w/2)-anchor.x;
+    const magnify=kit.phase.captionScale ?? 1;
+    label.scale.setScalar(magnify);
+    label.translateY(h*.5*magnify+1.72);
+    label.position.x += THREE.MathUtils.clamp(anchor.x,-35+w*magnify/2,35-w*magnify/2)-anchor.x;
     if (correct) layout();
   }
   kit.prepareView(view => { eye.copy(view); orient(true); });

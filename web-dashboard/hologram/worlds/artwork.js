@@ -38,4 +38,13 @@ import { cascades } from './cove-cascades.js';
 import { understory } from './volcano-flora.js';
 import { tyreHeights } from './tyre-heights.js';
 
-export const artwork = { tyreHeights, barn, farmhouse, tractor, rainforest, arch, rim, foothills, cascades, understory, alps, beacon, chalet, fastback, tug, station, blocks, interiors, finishes, promenade, merchantQuarter, neighborhood, hotel, waterfront, night, cutters, elevator, crown, tideClock, fountain, breakersSky, evening, fish, seawall, reef, lagoon, tower, hour, coast, surf };
+import { redTail, raptorShadow } from './red-tail.js';
+import { flock } from './canyon-swifts.js';
+import { mountainRescue } from './alpine-air.js';
+import { spottedRay } from './cove-ray.js';
+import { volcanicRelief } from './volcano-rock.js';
+import { autumn, heroRippleCalls } from './kyoto-maples.js';
+
+export const artwork = {
+  redTail, raptorShadow, flock, mountainRescue, spottedRay, volcanicRelief, autumn, heroRippleCalls,
+  tyreHeights, barn, farmhouse, tractor, rainforest, arch, rim, foothills, cascades, understory, alps, beacon, chalet, fastback, tug, station, blocks, interiors, finishes, promenade, merchantQuarter, neighborhood, hotel, waterfront, night, cutters, elevator, crown, tideClock, fountain, breakersSky, evening, fish, seawall, reef, lagoon, tower, hour, coast, surf };

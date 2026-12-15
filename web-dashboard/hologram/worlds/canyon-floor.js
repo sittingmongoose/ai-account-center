@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { scenerySet } from './scenery.js';
+import { architecture } from './architecture.js';
 import { sandstone, cliffFragment } from './canyon-cliffs.js';
 import { thicket, arroyo, brushVertex, brushFragment } from './canyon-brush.js';
 import { shadowShader, shadowUniforms } from './canyon-rock-shadow.js';
 import { sunDepth, mesaShadows } from './canyon-shadows.js';
 import { backdrop, skyPlane } from './firmament.js';
+import { artwork } from './artwork.js';
 import { balloons, balloonShade } from './canyon-balloon.js';
 
 function decor(kit, name, geometry, material, sites) {
@@ -88,62 +90,6 @@ function wind(kit,grain,geometry) {
     `,
   }));
   gusts.frustumCulled = false;
-}
-
-function flock(kit) {
-  const geometry = new THREE.BufferGeometry();
-  const count = 7, stride = 14, climb=2.12;
-  const position = new THREE.BufferAttribute(new Float32Array(count*stride*3),3);
-  geometry.setAttribute('position',position);
-  const indices = [];
-  for (let i=0;i<count;i++) {
-    const k = i*stride;
-    indices.push(k,k+1,k+2,k+1,k+3,k+2,k+1,k+4,k+3,k+2,k+3,k+5);
-    for (const root of [k+1,k+2]) {
-      const j = root===k+1 ? k+6 : k+10;
-      indices.push(k,root,j,j,root,j+1,j+1,root,k+3,j,j+1,j+2,j+2,j+1,j+3);
-    }
-  }
-  geometry.setIndex(indices);
-  const birds = decor(kit,'Soaring swifts',geometry,new THREE.MeshBasicMaterial({color:0x381f2c,side:THREE.DoubleSide}));
-  const shadows = decor(kit,'Swift shadows',geometry,new THREE.MeshBasicMaterial({
-    color:0x512234,side:THREE.DoubleSide,transparent:true,opacity:.35,depthWrite:false,forceSinglePass:true,
-  }));
-  birds.frustumCulled = shadows.frustumCulled = false;
-  shadows.matrixAutoUpdate=false;
-  shadows.matrix.set(1,.86/.46,0,0, 0,.0001,0,-.019, 0,.55/.46,1,0, 0,0,0,1);
-  kit.tick(t => {
-    for (let i=0;i<count;i++) {
-      const a = t*.282-i*.191+.044*Math.sin(t*.9+i);
-      const thermal = climb*(1+Math.sin(a));
-      const x = -22+21*Math.sin(a)-1.35*Math.cos(11*i)-thermal*1.54;
-      const y = 15.4+1.55*Math.cos(a*2+i*.83)+.35*Math.sin(3*i+t*1.18)+thermal;
-      const z = -23.61+3.4*Math.cos(a)+1.34*Math.sin(i*2)-thermal*.55/.46;
-      const flap = Math.sin(t*14.2+i*4.3)*Math.max(0,Math.cos(t*1.87+i));
-      const heading = Math.atan2(-3.4*Math.sin(a)-climb*.55/.46*Math.cos(a),(21-climb*1.54)*Math.cos(a));
-      const forward = Math.cos(heading), side = Math.sin(heading);
-      const bank = -.61*side*side+.17*Math.cos(a*3.+i);
-      const up = Math.cos(bank), lean = Math.sin(bank);
-      function vertex(j,u,v,h) {
-        const w = v*up-h*lean;
-        position.setXYZ(i*stride+j,x+u*forward-w*side,y+v*lean+h*up,z+u*side+w*forward);
-      }
-      vertex(0,.57,0,.06);
-      vertex(1,.08,-.16,-.08);
-      vertex(2,.08,.16,-.08);
-      vertex(3,-.38,0,0);
-      vertex(4,-.81,-.22,.11);
-      vertex(5,-.81,.22,.11);
-      for (const sign of [-1,1]) {
-        const j = sign<0 ? 6 : 10;
-        vertex(j,.44,sign*.59,.12+flap*.25);
-        vertex(j+1,-.09,sign*.57,.04+flap*.17);
-        vertex(j+2,.19,sign*1.04,.16+flap*.5);
-        vertex(j+3,-.35,sign*(1.55-.24*flap*flap),.09+flap*.92);
-      }
-    }
-    position.needsUpdate = true;
-  });
 }
 
 const { smoothstep } = THREE.MathUtils;
@@ -341,6 +287,28 @@ function dunes(x,z) {
   return -.027-.29*runnel*(.91+.24*gravel)+pan*(drift*bank+bed)+hills*fan;
 }
 
+function flatSurvey(geo,columns) {
+  const stride=columns+1, left=19, right=61, top=28, bottom=40;
+  const plane=geo.index.array;
+  const faces=[];
+  for(let index=0;index<plane.length;index+=6){
+    const cell=index/6;
+    const u=cell%columns, v=Math.floor(cell/columns);
+    if(u>=left && u<right && v>=top && v<bottom) continue;
+    for(let j=0;j<6;j++) faces.push(plane[index+j]);
+  }
+  const center=34*stride+40;
+  for(let u=left;u<right;u++){
+    const a=top*stride+u,b=bottom*stride+u;
+    faces.push(a,center,a+1,b,b+1,center);
+  }
+  for(let v=top;v<bottom;v++){
+    const a=v*stride+left,b=v*stride+right;
+    faces.push(a,a+stride,center,b,center,b+stride);
+  }
+  geo.setIndex(faces);
+}
+
 function basin() {
   const columns = 80, rows = 74;
   const geo = new THREE.PlaneGeometry(2,2,columns,rows);
@@ -387,6 +355,7 @@ function basin() {
     position.setXYZ(i,x,height,z);
   }
   geo.computeVertexNormals();
+  flatSurvey(geo,columns);
   function cell(axis,value) {
     let low = 0, high = axis.length-1;
     while (high-low>1) {
@@ -533,7 +502,7 @@ const sandFragment = `
     float shade = .25*(castShadow(depthUV+delta,p.y)+castShadow(depthUV-delta,p.y)
       +castShadow(depthUV+vec2(-delta.x,delta.y),p.y)+castShadow(depthUV+vec2(delta.x,-delta.y),p.y));
     shade *= 1.-smoothstep(.483,.5,max(abs(depthUV.x-.5),abs(depthUV.y-.5)));
-    coverage = max(max(coverage,shade),passingShade(receiver));
+    coverage = max(max(coverage,shade),max(hawkShade(receiver),passingShade(receiver)));
     vec4 a=survey[0],b=survey[1],d=survey[2];
     float contact=0.;
     vec2 fan=survey[3].xy;
@@ -663,6 +632,7 @@ export function desert(kit,grain,mesas,radius,draw,site,row) {
   const foreshorten = {value:0};
   const direction = daybreak(kit,grain,foreshorten);
   const aerostats = balloons(kit,foreshorten);
+  const overflight = artwork.redTail(architecture,kit);
   let depths;
   const get = scenerySet('basin',()=>{
     const {geo:dunes,ground} = basin();
@@ -689,9 +659,9 @@ export function desert(kit,grain,mesas,radius,draw,site,row) {
   };
   function terrain(name,color,fragment) {
     return new THREE.ShaderMaterial({
-      vertexShader:terrainVertex,fragmentShader:light+surface+balloonShade+fragment,
+      vertexShader:terrainVertex,fragmentShader:light+surface+balloonShade+artwork.raptorShadow+fragment,
       uniforms:{
-        ...shadows,aerostats,foreshorten,direction,site:{value:site},baseColor:{value:new THREE.Vector3(...color)},
+        ...shadows,aerostats,overflight,foreshorten,direction,site:{value:site},baseColor:{value:new THREE.Vector3(...color)},
         photo:{value:kit.textures?.acquire?.(name) ?? null},
         normalPhoto:{value:kit.textures?.acquire?.(name+'-relief') ?? null},
       },
@@ -708,5 +678,5 @@ export function desert(kit,grain,mesas,radius,draw,site,row) {
   }));
   for (const i of [0,1]) decor(kit,'Alluvial talus',get('rock'+i),rock,get('sites'+i));
   wind(kit,grain,get('wind'));
-  flock(kit);
+  artwork.flock(architecture,kit);
 }

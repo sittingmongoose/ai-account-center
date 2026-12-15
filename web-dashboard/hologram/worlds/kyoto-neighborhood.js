@@ -354,7 +354,7 @@ const fragmentShader=`
       float back=pow(clamp(dot(-v,key),0.,1.),2.)+.35*(1.-top);
       vec3 trans=mix(vec3(.56,.16,.045),vec3(.74,.44,.095),shift)*tree.g*tree.r*(.3+.5*back+.34*dSky)*maple;
       vec3 bough=mix(vec3(.014,.076,.074)*(.3+.42*q.y+.36*sky+.16*mottling.x),autumn*contact*(.38+.54*dSky+.18*mottling.x),maple)*(.28+.96*tree.r+.12*grit.x)+trans+skyBlue*(.055+.2*dSky+.28*sheen);
-      c=mix(vec3(.044,.02,.017),bough,smoothstep(.06,.34,tree.g))+.26*spill*(.42+.58*tree.g)*mix(1.,mix(.52,1.15,smoothstep(.4,-.5,domed.y)),maple);
+      c=mix(vec3(.044,.02,.017),bough,smoothstep(.06,.34,tree.g))+.26*spill*(.42+.58*tree.g)*mix(1.,mix(1.15,.52,smoothstep(-.5,.4,domed.y)),maple);
     }else if(k<5.5){
       vec3 pigment=mix(vec3(.017,.046,.057),vec3(.043,.087,.092),t);
       float cluster=smoothstep(-.44,.42,mottling.y+.24*grit.x);

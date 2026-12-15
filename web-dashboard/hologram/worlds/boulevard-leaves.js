@@ -129,6 +129,13 @@ gl_FragColor=vec4(c,1.);
   mesh.userData.light=true;
   mesh.raycast=()=>{};
   mesh.frustumCulled=false;
+  const bounds=new THREE.Box3().setFromBufferAttribute(mesh.geometry.attributes.basePoint).expandByScalar(1.5);
+  const volume=new THREE.Frustum(), local=new THREE.Matrix4();
+  mesh.onBeforeRender=(_,scene,camera,g)=>{
+    local.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(mesh.matrixWorld);
+    volume.setFromProjectionMatrix(local);
+    g.setDrawRange(0,volume.intersectsBox(bounds)?g.index.count:0);
+  };
   kit.root.add(mesh);
   kit.animate(t=>{mesh.visible=t>0;mesh.scale.y=Math.max(.001,t);});
 }

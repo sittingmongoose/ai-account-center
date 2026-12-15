@@ -462,12 +462,17 @@ export function createWorld(view) {
     if (visible) visible.phase.closeup = detail;
     visible?.hours?.advance(delta);
     visible?.tick();
+    const overflight = config.mode === 'flat' && visible?.phase.overflight;
+    const airspace = overflight && {
+      overflight, rotation: angle * (1 - spread),
+      scale: visible.root.scale.x / visible.stance.width, lift: visible.root.position.y,
+    };
     if (detail>0 || wasClose>0) location?.place(detail,config.mode==='duo');
     sky.set(visible, clock, effects, config.mode === 'duo');
     if (visible?.liveShadows && effects && shadowTime !== clock) dirty = true;
     shadowTime = clock;
     const framing = visible && {
-      detail, inspection: location, kind: visible.kind, heatView: visible.heatView, points: visible.points, top: size.top, bottom: size.bottom, spread,
+      detail, airspace, inspection: location, kind: visible.kind, heatView: visible.heatView, points: visible.points, top: size.top, bottom: size.bottom, spread,
       turn: visible.kind === 'ring' ? lift * 0.52
         : Math.min(1, Math.abs(Math.sin(angle * 0.5)) * 1.35 + lift),
     };
@@ -488,6 +493,7 @@ export function createWorld(view) {
     if (visible) {
       visible.root.updateWorldMatrix(true,false);
       visible.phase.passes = passes;
+      visible.phase.captionScale = airspace?.captionScale ?? 1;
       visible.phase.reservedTop = (size.top || 0) * config.heightMm / size.height;
       visible.unfold(spread, angle, localEye, exit ? null : flight, flightTime / 485);
       visible.prepareView(viewer,quality,Math.min(size.bufferWidth,size.bufferHeight));

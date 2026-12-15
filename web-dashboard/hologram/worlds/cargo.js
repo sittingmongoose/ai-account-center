@@ -31,6 +31,7 @@ export function metalwork(kit) {
   const shadow = shadows(kit);
   const ends = new Float32Array(9);
   const setback = new THREE.Vector2();
+  const hoists = [new THREE.Vector4(),new THREE.Vector4()];
   const hoist = {value:0};
   const seat = new THREE.Vector3();
   const plates=[berthPlate(signWidth),berthPlate(costWidth)];
@@ -59,7 +60,7 @@ export function metalwork(kit) {
     letter(front/batch.faces);
     hoist.value=tabletop ? 16.9*opening*(1-THREE.MathUtils.smoothstep(kit.phase.closeup||0,0,.8)) : 0;
   });
-  const material = portLight(kit,shadow.texture,noise,ends,setback);
+  const material = portLight(kit,shadow.texture,noise,ends,setback,hoists);
   function batch(shape,base) {
     const transforms = base?.transforms.slice() ?? [];
     const colors = base?.colors.slice() ?? [];
@@ -128,7 +129,7 @@ export function metalwork(kit) {
     }
     return { box, mount, transforms, colors, sections, fixed };
   }
-  return Object.assign(batch,{noise,shadow,ends,setback,material,hoist,seat,plates});
+  return Object.assign(batch,{noise,shadow,ends,setback,material,hoist,hoists,hoistSlot:0,seat,plates});
 }
 
 const cargoPaint = [0xba3824,0x167591,0xffae34,0x287e69,0x204882,0xeb602e,0xdcd6b4,0x842e34];

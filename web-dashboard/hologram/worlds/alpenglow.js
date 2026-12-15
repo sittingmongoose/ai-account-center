@@ -66,7 +66,61 @@ export const snowRoof = `
 export const valleyFinish = (cabinX,cabinZ)=>`
   uniform sampler2D shadowField, iceShadow, granite, graniteRelief;
   uniform float iceRise;
+  uniform vec2 iceScale;
   uniform vec4 tram;
+  uniform vec4 air[4];
+  mediump vec3 landingLight(vec3 snow,vec3 normalUp) {
+    float scale=air[0].w;
+    if(scale<.05)return vec3(0.);
+    vec3 f=air[1].xyz, up=air[2].xyz;
+    vec3 target=vec3(snow.x,snow.y*air[3].x+air[3].y,snow.z)-air[0].xyz-(3.108*f-.551*up)*scale;
+    float d2=dot(target,target);
+    if(d2>942.)return vec3(0.);
+    vec3 axis=.512*f-.859*up;
+    float along=dot(target,axis);
+    if(along<=0.)return vec3(0.);
+    float radius=along*.269+scale*.783;
+    vec3 off=target-along*axis;
+    float q=dot(off,off)/(radius*radius);
+    float fall=max(0.,-dot(normalUp,axis))*scale*scale*(1.-smoothstep(436.,942.,d2));
+    float watts=fall*(.43*exp(-1.28*q)+.21*exp(-4.4*q))/(.49+.0061*d2);
+    return vec3(1.15,.864,.55)*watts;
+  }
+  float umbra(vec3 ray,vec3 axis,float lo,float hi,float radius,vec3 sun,float blur){
+    vec3 d=axis-dot(axis,sun)*sun;
+    float t=clamp(dot(ray,d)/max(.0001,dot(d,d)),lo,hi);
+    return 1.-smoothstep(radius-blur,radius+blur,length(ray-d*t));
+  }
+  mediump float chopperShade(vec3 snow,vec3 sun) {
+    vec3 p=vec3(snow.x,snow.y*air[3].x+air[3].y,snow.z)-air[0].xyz;
+    float scale=air[0].w;
+    float reach=-dot(p,sun);
+    vec3 ray=p+sun*reach;
+    if(reach<0. || scale<.05 || dot(ray,ray)>123.)return 0.;
+    vec3 f=air[1].xyz, up=air[2].xyz;
+    float blur=.129+.0115*reach;
+    vec3 boom=f-.113*up;
+    float hull=umbra(ray,f,-1.12*scale,1.91*scale,1.11*scale,sun,blur);
+    float fuselage=umbra(ray,boom,-7.61*scale,-.78*scale,.302*scale,sun,blur);
+    float dark=max(hull,.86*fuselage);
+    vec3 fin=ray+7.42*scale*(boom-dot(boom,sun)*sun);
+    dark=max(dark,.75*umbra(fin,up,-.84*scale,.78*scale,.377*scale,sun,blur));
+    float tilt=dot(up,sun);
+    if(abs(tilt)>.025) {
+      vec3 disk=p+sun*((1.786*scale-dot(p,up))/tilt);
+      vec2 flatBlade=vec2(dot(disk,f),dot(disk,cross(f,up)));
+      float c=cos(air[1].w),s=sin(air[1].w);
+      vec2 spoke=abs(mat2(c,-s,s,c)*flatBlade);
+      float r=length(spoke);
+      float width=.184*scale;
+      float blade=1.-smoothstep(width-blur,width+blur,min(spoke.x,spoke.y));
+      float exposure=mix(.89,.22,air[2].w);
+      float span=5.33*scale;
+      float sweep=blade*exposure+.075*air[2].w;
+      dark=max(dark,sweep*(1.-smoothstep(span-blur,span+blur,r))*smoothstep(.025,.14,abs(tilt)));
+    }
+    return dark*smoothstep(0.,1.,scale)*(1.-smoothstep(55.,98.,reach));
+  }
   mediump float cableShade(vec3 world) {
     vec3 q=tram.xyz-vec3(0.,2.8,0.)-world;
     vec2 ground=q.xz+vec2(1.,-.424)*q.y/.45;
@@ -159,7 +213,8 @@ export const valleyFinish = (cabinX,cabinZ)=>`
       mediump vec3 sf = textureLod(shadowField,shadowUV,0.).rgb;
       occlusion = sf*(1.-smoothstep(.48,.5,border));
     }
-    mediump vec2 ice = glacierShade(p);
+    vec3 outcrop = (p-vec3(0.,0.,iceScale.y))*iceScale.x;
+    mediump vec2 ice = glacierShade(outcrop);
     mediump float mShade = shade, mAcc = accumulation, mBuild = buildup, py = p.y;
     mediump float contact = max(occlusion.x,.81*ice.x);
     mediump float canopy = mix(occlusion.y,occlusion.z,rise);
@@ -263,12 +318,12 @@ export const valleyFinish = (cabinX,cabinZ)=>`
           +mix(vec3(.02,.04,.07),vec3(.08,.07,.05),warm)*mnd+smoothstep(.984,1.,crystal)*vf*(vec3(1.2,1.1,1.)*(.7*warm+.3*mnd)+vec3(.3,.5,.85)*.25)
           +(vec3(1.08,.378,.084)*pool*max(.6,1.-.45*dot(up.xz,mD))+vec3(.372,.121,.023)*win+vec3(.874,.241,.018)*trm*max(.6,1.-.45*dot(up.xz,mT)))*(1.-.45*pit);
       }
-      vec2 margin = abs(p.xz+vec2(0.,5.))-vec2(29.,5.);
+      vec2 margin = abs(outcrop.xz+vec2(0.,5.))-vec2(29.,5.);
       if (max(margin.x,margin.y)<14.8) {
         mediump vec2 mOut = max(margin,vec2(0.));
         mediump float cut = length(mOut)-6.8;
         mediump float toe = 1.-smoothstep(-1.3,4.5,cut+5.*(basin-.5)+2.*(flute-.5));
-        mediump float mPx = p.x, mIceRise = iceRise;
+        mediump float mPx = outcrop.x, mIceRise = iceRise;
         toe *= smoothstep(-.04,.24,mIceRise-.59*clamp((mPx+35.)/70.,0.,1.));
         if (toe>0.) {
           mediump float hollow = smoothstep(.21,.84,basin+.38*(flute-.5)+.24*(wind-.5));
@@ -300,13 +355,13 @@ export const valleyFinish = (cabinX,cabinZ)=>`
       color = mix(color,mist,min(.90,.22*fog+.37*range+.36*air));
     }
     mediump float shadow=0.;
-    if (p.z>5. && p.z<51.) {
-      if (p.z<44.) shadow=cableShade(p);
+    if (p.z>9. && p.z<55.2) {
+      if (p.z<48.2) shadow=cableShade(p);
       if (p.z>8.) {
-        vec2 lower=p.xz-vec2(7.65,26.4);
-        vec2 upper=p.xz-vec2(-49.35,43.4);
-        if (p.x>2. && p.x<36. && p.z<30.) shadow=max(shadow,landingShadow(lower,8.87-py,1.));
-        if (p.x>-56. && p.x<3. && p.z>22.8 && p.z<47.5) shadow=max(shadow,landingShadow(upper,18.07-py,-1.));
+        vec2 lower=p.xz-vec2(7.65,30.6);
+        vec2 upper=p.xz-vec2(-49.35,47.6);
+        if (p.x>2. && p.x<36. && p.z<34.2) shadow=max(shadow,landingShadow(lower,8.87-py,1.));
+        if (p.x>-56. && p.x<3. && p.z>27. && p.z<51.7) shadow=max(shadow,landingShadow(upper,18.07-py,-1.));
         float d2=min(dot(lower,lower),dot(upper,upper));
         if (d2<45.) {
           mediump float md2=d2;
@@ -314,7 +369,8 @@ export const valleyFinish = (cabinX,cabinZ)=>`
         }
       }
     }
-    return color*(1.-.63*contact)*(1.-.64*shadow);
+    shadow=max(shadow,chopperShade(p,sun));
+    return (color*(1.-.64*shadow)+landingLight(p,normalUp))*(1.-.63*contact);
   }
 `;
 

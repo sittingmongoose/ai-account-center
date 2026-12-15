@@ -356,3 +356,61 @@ test('A short folded viewport clears the highest ice crest at an oblique rear tu
     }
   }
 });
+
+test('A seated ice sheet raises the readings together with the cast shadow and stays fixed through a lean', t => {
+  const seat = { x: 15.64, y: 247.1, z: 180.62 };
+  const items = Array.from({length:48}, (_, i) => ({
+    at:i, end:i+1, id:'h'+i, series:'snow', title:'Alpine '+i,
+    value:i===13 ? 100 : 10+(i*17%70), state:'measured',
+  }));
+  const { frame, scene, display, stage } = foldedWorld(t, { id:'weekly', kind:'ribbon', items, max:100, unit:'%' }, 13);
+  const ridge = scene.getObjectByName('Alpine ridge');
+  const snow = scene.getObjectByName('Snowfields');
+  const label = scene.getObjectByName('Summit enamel');
+  const p = new THREE.Vector3();
+  const transform = new THREE.Matrix4();
+  let previous;
+  for (const x of [seat.x,-65,83]) {
+    frame({ ...seat, x }, 0, 126.02, 0, seat, 6.2);
+    const matrix = ridge.matrixWorld;
+    if (previous) assert.ok(previous.equals(matrix));
+    previous = matrix.clone();
+    const points = ridge.geometry.attributes.position;
+    let peak = 0;
+    for (let i=0; i<points.count; i++) {
+      p.fromBufferAttribute(points,i).applyMatrix4(matrix);
+      peak = Math.max(peak,p.y);
+    }
+    assert.ok(peak > 28 && peak < 29, 'Ridge height above the lower pane in mm was '+peak);
+    const field = snow.material.uniforms.iceScale.value;
+    transform.copy(snow.matrixWorld).invert().multiply(matrix);
+    near(transform.elements[0]*field.x,1);
+    near(transform.elements[14],field.y);
+    near(field.x*1.17,1);
+    assert.equal(stage.point(...display(label.getWorldPosition(p)))?.item.id,'h13');
+  }
+});
+
+test('a week at the daily peak fits both edges on a low lean through the turn', t => {
+  const seat = new THREE.Vector3(15.64,247.1,180.62);
+  const items = Array.from({length:144},(_,i) => ({
+    at:i,end:i+1,id:'h'+i,series:'snow',title:'Alpine '+i,value:100,state:'measured',
+  }));
+  const { frame, scene, display } = foldedWorld(t,{id:'weekly',kind:'ribbon',items,max:100,unit:'%'},72);
+  const ridge = scene.getObjectByName('Alpine ridge'), p = new THREE.Vector3();
+  const pos = ridge.geometry.attributes.position;
+  for (const angle of [0,30,90,150,210,260,330]) {
+    frame(seat, angle, 126.02, 0, seat);
+    const fixed = ridge.matrixWorld.clone();
+    for (const x of [-115,115]) for (const z of [120,310,680]) {
+      frame({x,y:150,z}, angle, 126.02, 0, seat);
+      assert.ok(ridge.matrixWorld.equals(fixed));
+      for (let i=0; i<pos.count; i++) {
+        if (pos.getY(i) < 31) continue;
+        p.fromBufferAttribute(pos,i).applyMatrix4(fixed);
+        const [u] = display(p);
+        assert.ok(u>=0 && u<=1, [x,z,angle,i,u].join(' '));
+      }
+    }
+  }
+});

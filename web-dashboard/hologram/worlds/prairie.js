@@ -1,3 +1,4 @@
+import { windpump } from './farm-windpump.js';
 import { farmGrain } from './farm-light.js';
 import { granary } from './granary.js';
 import { wheat } from './wheat.js';
@@ -16,4 +17,5 @@ export function prairie(kit) {
   });
   wheat(kit,span,grain);
   granary(kit,centers,grain);
+  windpump(kit);
 }

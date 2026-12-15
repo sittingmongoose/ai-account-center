@@ -4748,6 +4748,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-alpine-rescue.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-alpine-tram.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -4875,6 +4881,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-cove-ray.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-cove-water.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -4989,6 +5001,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-hoist.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-hour-spans.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -5002,6 +5020,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-kyoto-light.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-kyoto-maples.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -5206,6 +5230,12 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/hologram-red-tail.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-score-space.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -5351,6 +5381,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-wheat.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-windpump.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

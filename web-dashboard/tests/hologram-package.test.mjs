@@ -161,7 +161,8 @@ test('the production controller never imports WebGL or its artwork for a native 
   const {bindScenery} = await load('landscapes');
   const construct = bindScenery(art);
   assert.equal(typeof construct,'function');
-  for (const key of ['tower','tower.vertex','tower.fragment','hour','hour.vertex','hour.fragment','barn','farmhouse','tractor','rainforest','alps.planting','alps.forest','alps.spruce','arch','rim','foothills','cascades','understory','station','elevator','station.westHall','station.headhouse','station.fittings','blocks.plan','blocks.hotelSign','interiors','finishes','promenade','merchantQuarter',
+  for (const key of ['redTail','raptorShadow','flock','mountainRescue','spottedRay','volcanicRelief','autumn','heroRippleCalls',
+    'tower','tower.vertex','tower.fragment','hour','hour.vertex','hour.fragment','barn','farmhouse','tractor','rainforest','alps.planting','alps.forest','alps.spruce','arch','rim','foothills','cascades','understory','station','elevator','station.westHall','station.headhouse','station.fittings','blocks.plan','blocks.hotelSign','interiors','finishes','promenade','merchantQuarter',
     'waterfront.channel','waterfront.channelMotion','waterfront.channelFinish','waterfront.cityFragment','waterfront.gardens','waterfront.terraces','hotel.marina','hotel.marinaVertex',
     'alps.tramway','alps.pinSummit','alps.summits','alps.valleyFinish','alps.snowRoof','alps.sunriseDirection','fish.populateSchools','fish.swim','cutters','tideClock','crown','elevator.signRack','elevator.postPicking','elevator.vertexShader','elevator.fragmentShader','fountain','night.borough','night.cityFaces','night.cityStride','night.cityBlock','night.drawCity','night.nameplate','night.skylineSigns','night.stormSky','neighborhood','evening','breakersSky',
     'alps.ridgeRise','alps.ice','alps.grain','lagoon','lagoon.surface','lagoon.shallows',

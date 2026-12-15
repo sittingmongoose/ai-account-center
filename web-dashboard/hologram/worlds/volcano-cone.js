@@ -1,6 +1,7 @@
 import { scenery } from './scenery.js';
 import * as THREE from 'three';
-import { volcanicRelief } from './volcano-rock.js';
+import { architecture } from './architecture.js';
+import { artwork } from './artwork.js';
 
 const vertexShader = `
 attribute vec4 channel;
@@ -214,7 +215,7 @@ export function volcanoCone(kit, light) {
     fragmentShader,
   });
   function mount(parent, part, name) {
-    const mesh = new THREE.Mesh(scenery('volcano-'+part,()=>volcanicRelief(part)), material);
+    const mesh = new THREE.Mesh(scenery('volcano-'+part,()=>artwork.volcanicRelief(architecture,part)), material);
     mesh.name = name;
     mesh.userData.light = true;
     mesh.raycast = () => {};

@@ -471,6 +471,98 @@ test('Offshore hulls and wakes share world routes and clock while the light and 
   }
 });
 
+test('The entire pilot cutter waterline stays above the dock when the clock is paused',t=>{
+  const {scene,frame,display,size}=foldedWorld(t,exhibit('heat'));
+  const boat=scene.getObjectByName('Island cutters');
+  const {position,voyage,paint}=boat.geometry.attributes;
+  const {balance,seconds}=boat.material.uniforms;
+  const point=new THREE.Vector3(),yaw=new THREE.Vector3(0,1,0);
+  const seats=[[126.02,314,223],[126.02,247,182],[110,120,240],[140,400,260]];
+  for(const [angle,y,z] of seats) for(const x of [-90,0,90]){
+    frame({x,y,z},0,angle,0,{x:0,y,z},11.68,false);
+    assert.equal(seconds.value,0);
+    let count=0;
+    for(let i=0;i<position.count;i++) {
+      if(voyage.getZ(i)<=1.5 || paint.getX(i)!==8) continue;
+      const theta=voyage.getX(i),phase=theta*9;
+      const roll=.095+.041*Math.sin(phase)+.54*balance.value.z;
+      const pitch=.013*Math.sin(phase*1.77+theta)+balance.value.y;
+      point.fromBufferAttribute(position,i).applyEuler(new THREE.Euler(roll,0,pitch,'ZXY'));
+      point.multiplyScalar(voyage.getZ(i));
+      point.y+=balance.value.x+.064;
+      point.z-=voyage.getY(i);
+      point.applyAxisAngle(yaw,-theta).applyMatrix4(boat.matrixWorld);
+      const [u,v]=display(point);
+      assert.ok(u>.02&&u<.98&&v*size.height<size.bottom,[angle,x,y,z,u,v].join(' '));
+      count++;
+    }
+    assert.ok(count>=60);
+  }
+});
+
+test('The red cutter leans with Atlantic swell and returns to its mooring on replay', t=>{
+  const {rig,root}=scene(t,'dial');
+  const boat=root.getObjectByName('Island cutters');
+  const {paint,voyage,position}=boat.geometry.attributes;
+  const {balance,seconds}=boat.material.uniforms;
+  const fleet=root.getObjectByName('Atlantic swell').material.uniforms.cutters;
+  const faces=new Map();
+  for(let i=0;i<position.count;i++) if(voyage.getZ(i)>1.5){
+    const type=paint.getX(i);
+    faces.set(type,(faces.get(type)??0)+1);
+  }
+  for(const type of [2,3,5,8,10,11]) assert.ok(faces.get(type)>5,'missing detail '+type);
+  function pose(time){
+    seconds.value=time;
+    rig.tick();
+    return balance.value.clone();
+  }
+  const initial=pose(0);
+  const extremes=new THREE.Box3();
+  for(let i=1;i<=2160;i++){
+    const p=pose(i/12);
+    const route=fleet.value[2];
+    const radius=route.z/Math.hypot(route.x,route.y);
+    near(radius,49.5);
+    assert.ok(Math.abs(p.x)<.94 && Math.abs(p.y)<.165 && Math.abs(p.z)<.48);
+    extremes.expandByPoint(p);
+  }
+  const range=extremes.getSize(new THREE.Vector3());
+  t.diagnostic('Heave, pitch slope and heel slope ranges '+range.toArray().map(n=>n.toFixed(3)).join(', '));
+  assert.ok(range.x>.47 && range.y>.065 && range.z>.18);
+  assert.deepEqual(pose(0),initial);
+  assert.match(boat.material.vertexShader,/pitch=.*balance\.y/);
+  assert.match(boat.material.vertexShader,/heel=.*balance\.z/);
+});
+
+test('Folded dial, its shadow on the Atlantic and the crystal bases share the same rigid transform',t=>{
+  const chart=exhibit('heat');
+  chart.heatView='dial';
+  const {scene:coast,frame}=foldedWorld(t,chart);
+  const platform=coast.getObjectByName('Tidal lift');
+  const dial=coast.getObjectByName('Day clock');
+  const sea=coast.getObjectByName('Atlantic swell').material;
+  const {clockFrame,lift,dialMode}=sea.uniforms;
+  const seat={x:0,y:247,z:182};
+  assert.equal(dialMode.value,1);
+  assert.equal(platform.material.uniforms.clockFrame,clockFrame);
+  assert.equal(platform.material.uniforms.height,lift);
+  assert.match(sea.fragmentShader,/dialShadow\(place\)/);
+  const tip=new THREE.Vector3(19,.89,19.9);
+  for(const yaw of [0,32,80,163,180,270,351]){
+    let anchor;
+    for(const x of [-90,0,90]){
+      frame({...seat,x},yaw,126.02,3,seat);
+      assert.ok(lift.value>10);
+      const location=tip.clone().applyMatrix4(clockFrame.value);
+      assert.ok(location.distanceTo(tip.clone().applyMatrix4(dial.matrix))<.00001);
+      if(anchor) assert.ok(anchor.distanceTo(location)<.00001);
+      anchor=location;
+      near(clockFrame.value.determinant(),1);
+    }
+  }
+});
+
 test('the clock points to the selected hour and carries the accepted amount and coverage across midnight', t => {
   const items = week.map((v,i) => ({...v,text:v.value===null?'Outside logs':i===96?'0':'8.15M'}));
   const { root, rig, labels, pick, select, camera } = scene(t,'dial',items[96],items,200,'cinematic','tokens');

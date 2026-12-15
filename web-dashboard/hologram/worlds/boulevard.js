@@ -85,21 +85,48 @@ const glints = `
     float a = dot(t,toward), b = t.x*toward.y-t.y*toward.x;
     return exp(-a*a*mix(3.,15.,wet)-b*b*mix(9.,170.,wet))*(.18+.82*wet);
   }
+  float glint(vec3 l,vec3 v,vec2 span,vec2 rise,float wet) {
+    float range = length(l);
+    float gap = 1./max(.1*range,l.y+range*v.y);
+    vec2 h = (l.xz+range*v.xz)*gap;
+    vec2 az = v.xz/max(.0001,length(v.xz));
+    vec2 side = vec2(az.y,-az.x);
+    float a = dot(h,az), b = dot(h,side);
+    vec2 axis = mix(vec2(3.,9.),vec2(15.,170.),wet);
+    vec2 aw = gap*(az+dot(az,v.xz-h*v.y)*l.xz/range);
+    vec2 bw = gap*(side-b*v.y*l.xz/range);
+    vec2 variance = vec2(dot(aw,span),dot(bw,span));
+    vec2 other = vec2(dot(aw,rise),dot(bw,rise));
+    vec2 scale = 1./(1.+axis*(variance*variance+other*other)/6.);
+    return exp(-dot(vec2(a*a,b*b),scale*axis))*sqrt(scale.x*scale.y)*(.18+.82*wet);
+  }
   vec2 headlamps(vec2 c,vec3 v,float rear,float wet) {
     vec2 lit = vec2(0.);
+    vec2 span = dFdx(c), rise = dFdy(c);
     float start = smoothstep(.10,.42,c.x);
     float end = 1.-smoothstep(mix(5.2,2.1,rear),mix(9.6,5.4,rear),c.x);
     float bound = mix(1.065+.326*c.x,1.025+.235*c.x,rear);
     float edge = 1.-smoothstep(.63*bound,bound,abs(c.y));
     float spread = mix(.26,.39,rear)+.19*c.x;
+    vec2 sight = v.xz/max(.15,v.y);
+    vec2 uv = c-sight*mix(.519,.645,rear);
+    float lens = 0.;
+    vec2 q = (uv-vec2(mix(.026,0.,rear),0.))*vec2(4.2,3.6);
+    vec2 dx = dFdx(q), dy = dFdy(q);
+    vec2 focus = 1./(1.+(dx*dx+dy*dy)/6.);
     for (int i = 0; i < 2; i++) {
+      vec2 delta = q-vec2(0.,(i==0 ? 3.6 : -3.6)*mix(.497,.57,rear));
+      lens += exp(-dot(delta*delta,focus));
       vec3 l = vec3(-c.x,.56,(i == 0 ? .58 : -.58)-c.y);
       float beam = l.z/spread;
       float cone = exp(-beam*beam);
       float reach = mix(.295,1.26,rear);
-      lit += vec2(cone*exp(-reach*c.x)*(.43+.35*smoothstep(.28,2.,c.x)),sheen(l,v,wet)*(.052+.73*cone));
+      lit += vec2(cone*exp(-reach*c.x)*(.43+.35*smoothstep(.28,2.,c.x)),glint(l,v,span,rise,wet)*(.052+.73*cone));
     }
-    return lit*start*end*edge;
+    float glass = smoothstep(.1,.275,c.x)*smoothstep(.03,.38,v.x)*end*edge;
+    vec2 wash = lit*start*end*edge;
+    wash.y += lens*sqrt(focus.x*focus.y)*glass*(.008+.027*wet)*mix(1.,1.48,rear);
+    return wash;
   }
 `;
 

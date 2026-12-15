@@ -136,7 +136,7 @@ export const cliffFragment = `
     rock = mix(rock,vec3(.78,.36,.175)*pigment*(.72+.34*strata),.52*far*(1.-smoothstep(.8,4.6,p.y+1.4*wash))*smoothstep(.26,.74,N.y+.22*(1.-ao)));
 
     float offset = .115+.24*smoothstep(40.,98.,radial);
-    float exposure = 1.-max(max(mesaShade(p,wash),sceneShade(p+offset*facet)),passingShade(receiver));
+    float exposure = 1.-max(max(mesaShade(p,wash),sceneShade(p+offset*facet)),max(passingShade(receiver),hawkShade(receiver)));
     float direct = max(0.,dot(N,sun))*smoothstep(-.28,.23,dot(facet,sun))*exposure;
     float sky = max(0.,N.y);
     vec3 view = normalize((cameraPosition-(modelMatrix*vec4(p,1.)).xyz)*mat3(modelMatrix));
