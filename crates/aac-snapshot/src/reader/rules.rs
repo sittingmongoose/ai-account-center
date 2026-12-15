@@ -3495,6 +3495,43 @@ mod tests {
     }
 
     #[test]
+    fn placement_pool_matches_when_present() {
+        let Ok(path) = std::env::var("AAC_LAYOUT_POOL") else {
+            return;
+        };
+        let raw = std::fs::read(&path).expect("pool file readable");
+        let cases: Value = serde_json::from_slice(&raw).expect("pool parses");
+        let cases = cases.as_array().expect("pool array");
+        assert!(cases.len() >= 5000, "pool holds {} cases", cases.len());
+        let mut succeeded = 0usize;
+        for (index, case) in cases.iter().enumerate() {
+            let edits = case["edits"]
+                .as_array()
+                .expect("edits array")
+                .iter()
+                .map(|edit| {
+                    let pair = edit.as_array().expect("edit pair");
+                    (
+                        pair[0].as_str().expect("edit name").to_string(),
+                        pair[1].as_str().map(str::to_string),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let actual = rule_edit(
+                case["existing"].as_str().unwrap_or(""),
+                &edits,
+                case["recorded"].as_str(),
+            )
+            .ok();
+            if actual.is_some() {
+                succeeded += 1;
+            }
+            assert_eq!(actual.as_deref(), case["expected"].as_str(), "pool case {index}");
+        }
+        assert!(succeeded > 0);
+    }
+
+    #[test]
     fn utf8_errors_match_cpython_wording() {
         let cases: [(&[u8], &str); 6] = [
             (
