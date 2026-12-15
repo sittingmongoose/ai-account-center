@@ -884,7 +884,7 @@ mod tests {
         }
     }
 
-    fn rig(root: &Path, platform: Platform, custom_bin: bool) -> Rig {
+    fn make_rig(root: &Path, platform: Platform, custom_bin: bool) -> Rig {
         let home = root.join("home");
         let windows = platform == Platform::Windows;
         let uv = home
@@ -1015,7 +1015,7 @@ mod tests {
         format!("{{\"info\":{{\"name\":\"mistral-vibe\",\"version\":\"{version}\"}}}}").into_bytes()
     }
 
-    fn plan(listed: Option<&str>) -> Arc<Mutex<Plan>> {
+    fn make_plan(listed: Option<&str>) -> Arc<Mutex<Plan>> {
         Arc::new(Mutex::new(Plan {
             listed: listed.map(str::to_owned),
             ..Plan::default()
@@ -1063,8 +1063,8 @@ mod tests {
             (OLD, Some(NEW), "updated", "vibe_updated", NEW),
         ] {
             let root = tempfile::tempdir().expect("root");
-            let rig = rig(root.path(), Platform::Ubuntu, false);
-            let plan = plan(Some(listed));
+            let rig = make_rig(root.path(), Platform::Ubuntu, false);
+            let plan = make_plan(Some(listed));
             plan.lock().expect("plan").upgrade_to = upgraded_to.map(str::to_owned);
             let system = uv_system(&rig, plan.clone()).with_fetch(pypi(NEW));
             let cx = context_with(
@@ -1110,8 +1110,8 @@ mod tests {
     #[tokio::test]
     async fn the_per_user_uv_is_found_when_it_is_not_on_path() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, true);
-        let system = uv_system(&rig, plan(Some(NEW))).with_fetch(pypi(NEW));
+        let rig = make_rig(root.path(), Platform::Ubuntu, true);
+        let system = uv_system(&rig, make_plan(Some(NEW))).with_fetch(pypi(NEW));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(
@@ -1123,8 +1123,8 @@ mod tests {
     #[tokio::test]
     async fn a_python_314_install_retries_a_failed_upgrade_once() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
-        let plan = plan(Some(OLD));
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
+        let plan = make_plan(Some(OLD));
         {
             let mut plan = plan.lock().expect("plan");
             plan.upgrade_to = Some(NEW.to_owned());
@@ -1142,9 +1142,8 @@ mod tests {
             (row["status"].as_str(), row["version"].as_str()),
             (Some("updated"), Some(NEW))
         );
-        let calls: Vec<&str> = tails(&system)
-            .iter()
-            .map(String::as_str)
+        let calls: Vec<String> = tails(&system)
+            .into_iter()
             .filter(|tail| tail.contains("upgrade") || tail.contains("python install"))
             .collect();
         assert_eq!(
@@ -1166,8 +1165,8 @@ mod tests {
             (NEW, Some(OLD), "version_went_down", OLD),
         ] {
             let root = tempfile::tempdir().expect("root");
-            let rig = rig(root.path(), Platform::Ubuntu, false);
-            let plan = plan(Some(listed));
+            let rig = make_rig(root.path(), Platform::Ubuntu, false);
+            let plan = make_plan(Some(listed));
             plan.lock().expect("plan").upgrade_to = upgraded_to.map(str::to_owned);
             let system = uv_system(&rig, plan).with_fetch(pypi(NEW));
             let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
@@ -1188,8 +1187,8 @@ mod tests {
     #[tokio::test]
     async fn a_second_upgrade_failure_keeps_the_installers_words() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
-        let plan = plan(Some(OLD));
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
+        let plan = make_plan(Some(OLD));
         plan.lock().expect("plan").upgrade_failures = 2;
         let system = uv_system(&rig, plan.clone()).with_fetch(pypi(NEW));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
@@ -1209,8 +1208,8 @@ mod tests {
     #[tokio::test]
     async fn timeouts_and_unreadable_versions_stay_unknown_or_fail_without_inventing() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
-        let plan = plan(Some(NEW));
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
+        let plan = make_plan(Some(NEW));
         plan.lock().expect("plan").list_timeout = true;
         let system = uv_system(&rig, plan);
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
@@ -1221,8 +1220,8 @@ mod tests {
         );
 
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
-        let plan = plan(Some(OLD));
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
+        let plan = make_plan(Some(OLD));
         plan.lock().expect("plan").upgrade_timeout = true;
         let system = uv_system(&rig, plan.clone()).with_fetch(pypi(NEW));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
@@ -1234,8 +1233,8 @@ mod tests {
         assert_eq!(plan.lock().expect("plan").python_calls, 0);
 
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
-        let plan = plan(Some(NEW));
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
+        let plan = make_plan(Some(NEW));
         plan.lock().expect("plan").raw_list = Some("mistral-vibe vbanana\n- vibe\n".into());
         let system = uv_system(&rig, plan);
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
@@ -1246,8 +1245,8 @@ mod tests {
         );
 
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
-        let plan = plan(Some(OLD));
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
+        let plan = make_plan(Some(OLD));
         plan.lock().expect("plan").after_raw = Some("mistral-vibe vbanana\n- vibe\n".into());
         let system = uv_system(&rig, plan).with_fetch(pypi(NEW));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
@@ -1263,8 +1262,8 @@ mod tests {
     async fn an_unreachable_pypi_leaves_the_newest_version_unknown_and_uv_still_decides() {
         for timeout in [false, true] {
             let root = tempfile::tempdir().expect("root");
-            let rig = rig(root.path(), Platform::Ubuntu, false);
-            let system = uv_system(&rig, plan(Some(NEW)));
+            let rig = make_rig(root.path(), Platform::Ubuntu, false);
+            let system = uv_system(&rig, make_plan(Some(NEW)));
             let system = if timeout {
                 system.with_fetch_timeout()
             } else {
@@ -1288,8 +1287,8 @@ mod tests {
     #[tokio::test]
     async fn missing_uv_acp_and_install_states_are_reported_apart() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
-        let system = uv_system(&rig, plan(None));
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
+        let system = uv_system(&rig, make_plan(None));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![], system.clone());
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(row["status"], "not_installed");
@@ -1307,9 +1306,9 @@ mod tests {
         assert_eq!(row["status"], "not_installed");
 
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
         std::fs::remove_file(&rig.acp).expect("remove acp");
-        let system = uv_system(&rig, plan(Some(NEW)));
+        let system = uv_system(&rig, make_plan(Some(NEW)));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(
@@ -1323,14 +1322,14 @@ mod tests {
     async fn a_vibe_installed_another_way_is_unsupported_and_named() {
         for with_uv in [true, false] {
             let root = tempfile::tempdir().expect("root");
-            let rig = rig(root.path(), Platform::Ubuntu, true);
+            let rig = make_rig(root.path(), Platform::Ubuntu, true);
             if !with_uv {
                 std::fs::remove_file(&rig.uv).expect("remove uv");
             }
             let brew = root.path().join("system/opt/homebrew/bin");
             let copy = brew.join("vibe");
             executable(&copy);
-            let plan = plan(None);
+            let plan = make_plan(None);
             plan.lock()
                 .expect("plan")
                 .stray_versions
@@ -1364,11 +1363,11 @@ mod tests {
     #[tokio::test]
     async fn a_t3_registry_copy_alone_is_never_the_uv_install() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, true);
+        let rig = make_rig(root.path(), Platform::Ubuntu, true);
         let registry = root.path().join("home/.t3/tools/mistral-vibe/3.2.1");
         executable(&registry.join("vibe-acp"));
         executable(&registry.join("vibe"));
-        let system = uv_system(&rig, plan(None));
+        let system = uv_system(&rig, make_plan(None));
         let cx = context_with(
             root.path(),
             Platform::Ubuntu,
@@ -1386,11 +1385,11 @@ mod tests {
             (NEW, "current", "current"),
         ] {
             let root = tempfile::tempdir().expect("root");
-            let rig = rig(root.path(), Platform::Ubuntu, true);
+            let rig = make_rig(root.path(), Platform::Ubuntu, true);
             let first = root.path().join("home/pip-bin");
             let copy = first.join("vibe");
             executable(&copy);
-            let plan = plan(Some(NEW));
+            let plan = make_plan(Some(NEW));
             plan.lock()
                 .expect("plan")
                 .stray_versions
@@ -1428,8 +1427,8 @@ mod tests {
     #[tokio::test]
     async fn a_running_windows_vibe_from_uvs_bin_blocks_the_update() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Windows, false);
-        let system = uv_system(&rig, plan(Some(NEW)))
+        let rig = make_rig(root.path(), Platform::Windows, false);
+        let system = uv_system(&rig, make_plan(Some(NEW)))
             .with_fetch(pypi(NEW))
             .with_processes(ProcessTable::new(vec![process(&rig.acp)]));
         let cx = context_with(
@@ -1455,10 +1454,10 @@ mod tests {
         );
 
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Windows, false);
+        let rig = make_rig(root.path(), Platform::Windows, false);
         let elsewhere = root.path().join("elsewhere/vibe-acp.exe");
         executable(&elsewhere);
-        let system = uv_system(&rig, plan(Some(NEW)))
+        let system = uv_system(&rig, make_plan(Some(NEW)))
             .with_fetch(pypi(NEW))
             .with_processes(ProcessTable::new(vec![process(&elsewhere)]));
         let cx = context_with(
@@ -1471,8 +1470,8 @@ mod tests {
         assert_eq!(row["status"], "current", "{row}");
 
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Windows, false);
-        let system = uv_system(&rig, plan(Some(NEW))).with_processes_failed();
+        let rig = make_rig(root.path(), Platform::Windows, false);
+        let system = uv_system(&rig, make_plan(Some(NEW))).with_processes_failed();
         let cx = context_with(
             root.path(),
             Platform::Windows,
@@ -1499,7 +1498,7 @@ mod tests {
     #[tokio::test]
     async fn t3_running_another_vibe_copy_is_named_in_the_details_only() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
         let registry_acp = root
             .path()
             .join("home/.t3/tools/mistral-vibe/3.2.1/vibe-acp");
@@ -1514,7 +1513,7 @@ mod tests {
                 }
             }),
         );
-        let system = uv_system(&rig, plan(Some(NEW))).with_fetch(pypi(NEW));
+        let system = uv_system(&rig, make_plan(Some(NEW))).with_fetch(pypi(NEW));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(row["status"], "current", "{row}");
@@ -1525,7 +1524,7 @@ mod tests {
         assert_eq!(row["diagnostics"]["notes"], json!(["t3_runs_another_copy"]));
 
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Ubuntu, false);
+        let rig = make_rig(root.path(), Platform::Ubuntu, false);
         write_settings(
             &rig,
             json!({
@@ -1536,7 +1535,7 @@ mod tests {
                 }
             }),
         );
-        let system = uv_system(&rig, plan(Some(NEW))).with_fetch(pypi(NEW));
+        let system = uv_system(&rig, make_plan(Some(NEW))).with_fetch(pypi(NEW));
         let cx = context_with(root.path(), Platform::Ubuntu, vec![rig.bin.clone()], system);
         let row = attempt(vibe_updater(), &cx).await.to_value();
         assert_eq!(row["status"], "current", "{row}");
@@ -1550,8 +1549,8 @@ mod tests {
     #[tokio::test]
     async fn a_mac_vibe_updates_without_a_gui_session() {
         let root = tempfile::tempdir().expect("root");
-        let rig = rig(root.path(), Platform::Mac, false);
-        let plan = plan(Some(OLD));
+        let rig = make_rig(root.path(), Platform::Mac, false);
+        let plan = make_plan(Some(OLD));
         plan.lock().expect("plan").upgrade_to = Some(NEW.to_owned());
         let system = uv_system(&rig, plan).with_fetch(pypi(NEW));
         let cx = context_with(
