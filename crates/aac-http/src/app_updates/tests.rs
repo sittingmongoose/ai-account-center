@@ -2137,7 +2137,7 @@ fn journal_recovery_preserves_release_78_checkpoint_capacity() {
     );
     let saved = storage::load(dir.path()).expect("completed checkpoint");
     assert_eq!(saved.state, "completed");
-    assert_eq!(saved.results.len(), 77);
+    assert_eq!(saved.results.len(), 84);
     assert_eq!(
         saved
             .results
