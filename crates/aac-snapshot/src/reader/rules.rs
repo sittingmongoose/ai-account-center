@@ -1766,7 +1766,7 @@ fn rule_direct(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn private_windows(path: &Path, directory: bool, meta: &std::fs::Metadata) -> Result<(), String> {
+fn private_windows(path: &Path, directory: bool, _meta: &std::fs::Metadata) -> Result<(), String> {
     #[cfg(windows)]
     {
         if directory {
@@ -1791,7 +1791,7 @@ fn private_windows(path: &Path, directory: bool, meta: &std::fs::Metadata) -> Re
     }
     #[cfg(not(windows))]
     {
-        let _ = (path, directory, meta);
+        let _ = (path, directory, _meta);
         Ok(())
     }
 }
@@ -1908,7 +1908,10 @@ fn make_directory(path: &Path) -> Result<(u64, u64), String> {
 }
 
 fn make_directory_mode(path: &Path, mode: u32) -> Result<(), String> {
+    #[cfg(unix)]
     let mut builder = std::fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
