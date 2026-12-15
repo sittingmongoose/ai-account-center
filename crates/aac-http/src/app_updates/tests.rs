@@ -943,12 +943,12 @@ fn effective_and_rollback_journals_keep_their_own_bounds_and_recover() {
     );
     let restored = storage::load(&root).expect("active job");
     assert!(restored.running());
-    assert_eq!(restored.results.len(), 77);
+    assert_eq!(restored.results.len(), 84);
     drop(writer);
     let recovered = storage::load(&root).expect("orphan display state");
     assert_eq!(recovered.state, "failed");
     assert!(recovered.hosts.is_none());
-    assert_eq!(recovered.results.len(), 77);
+    assert_eq!(recovered.results.len(), 84);
 }
 
 #[test]
@@ -1582,13 +1582,14 @@ fn a_mistral_vibe_retry_record_keeps_release_76_and_77_views_and_loads_whole() {
         saved["release80"]["job"]["scope"],
         json!({"alexis": ["omp", "grok-build", "mistral-vibe"]})
     );
-    for (key, expected) in [("job", 1usize), ("release77", 2)] {
-        assert_eq!(
-            saved[key]["results"].as_array().expect("rows").len(),
-            expected,
-            "{key}"
-        );
-    }
+    assert_eq!(saved["job"]["results"].as_array().expect("rows").len(), 1);
+    assert_eq!(
+        saved["release77"]["job"]["results"]
+            .as_array()
+            .expect("rows")
+            .len(),
+        2
+    );
     let loaded = storage::load(&root).expect("current code loads its own record");
     assert_eq!(loaded.expected_results, Some(3));
     assert_eq!(loaded.results.len(), 3);
@@ -1604,11 +1605,10 @@ fn a_mistral_vibe_only_retry_shows_older_releases_nothing_to_do() {
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir.path().join("work");
     let saved = saved_release_77_retry(&root, json!({"alexis": ["mistral-vibe"]}));
-    for key in ["job", "release77"] {
-        let view = &saved[key]["job"];
-        assert!(view.get("scope").is_none(), "{key}: {view}");
-        assert_eq!(view["expectedResults"], 0, "{key}");
-        assert_eq!(view["results"], json!([]), "{key}");
+    for view in [&saved["job"], &saved["release77"]["job"]] {
+        assert!(view.get("scope").is_none(), "{view}");
+        assert_eq!(view["expectedResults"], 0, "{view}");
+        assert_eq!(view["results"], json!([]), "{view}");
     }
     let loaded = storage::load(&root).expect("current code loads its own record");
     assert_eq!(loaded.results.len(), 1);
@@ -2115,7 +2115,7 @@ fn journal_capacity_job() -> Job {
         }
     }
     assert_eq!(targets_left, 0);
-    assert_eq!(job.results.len(), 77);
+    assert_eq!(job.results.len(), 84);
     job.finish();
     job
 }
@@ -2289,7 +2289,7 @@ fn journal_recovery_keeps_a_result_missing_from_a_damaged_full_scope() {
         .expect("damaged scope");
 
     let saved = storage::load(dir.path()).expect("recover saved facts");
-    assert_eq!(saved.expected_results, Some(77));
+    assert_eq!(saved.expected_results, Some(84));
     assert_eq!(recorded_row(&saved, ubuntu, "omp")["status"], "current");
     assert!(
         !retry_scope(&saved).expect("unknown rows")["ubuntu"]

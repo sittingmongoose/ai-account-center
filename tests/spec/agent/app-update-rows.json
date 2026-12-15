@@ -777,7 +777,6 @@
       "updateAttempted": true,
       "restartedProcesses": 0,
       "forcedStops": 0,
-      "restartTargets": [],
       "diagnostics": {
         "cause": "none",
         "tool": "uv",
@@ -792,7 +791,8 @@
           "onPath": true,
           "copies": 1
         }
-      }
+      },
+      "restartTargets": []
     }
   },
   {
@@ -850,10 +850,10 @@
       "updateAttempted": false,
       "restartedProcesses": 0,
       "forcedStops": 0,
-      "restartTargets": [],
       "diagnostics": {
         "cause": "none"
-      }
+      },
+      "restartTargets": []
     }
   },
   {
@@ -891,7 +891,6 @@
       "updateAttempted": true,
       "restartedProcesses": 0,
       "forcedStops": 0,
-      "restartTargets": [],
       "diagnostics": {
         "cause": "installer_failed",
         "tool": "uv",
@@ -900,7 +899,8 @@
           "updating": 2100
         },
         "output": "error: could not reach the package index"
-      }
+      },
+      "restartTargets": []
     }
   },
   {
@@ -937,7 +937,6 @@
       "updateAttempted": true,
       "restartedProcesses": 0,
       "forcedStops": 0,
-      "restartTargets": [],
       "diagnostics": {
         "cause": "installer_failed",
         "tool": "uv",
@@ -945,7 +944,8 @@
         "phases": {
           "updating": 905
         }
-      }
+      },
+      "restartTargets": []
     }
   }
 ]
