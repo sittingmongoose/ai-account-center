@@ -3526,7 +3526,11 @@ mod tests {
             if actual.is_some() {
                 succeeded += 1;
             }
-            assert_eq!(actual.as_deref(), case["expected"].as_str(), "pool case {index}");
+            assert_eq!(
+                actual.as_deref(),
+                case["expected"].as_str(),
+                "pool case {index}"
+            );
         }
         assert!(succeeded > 0);
     }
