@@ -1624,6 +1624,27 @@ ROUTED_NOTE = " (migrated home without a managed block; run t3-rules-sync or res
 SLOT = "aac-usage rules"
 
 
+WINDOWS_LISTED_FORMS = (
+    ("\\.claude\\CLAUDE.md", "\\.claude/CLAUDE.md"),
+    ("\\.codex\\AGENTS.md", "\\.codex/AGENTS.md"),
+    ("\\.omp\\agent\\AGENTS.md", "\\.omp/agent/AGENTS.md"),
+    ("\\.gemini\\config\\GEMINI.md", "\\.gemini/config/GEMINI.md"),
+    ("\\.zcode\\AGENTS.md", "\\.zcode/AGENTS.md"),
+    ("\\.claude-t3\\CLAUDE.md", "\\.claude-t3/CLAUDE.md"),
+    ("\\.codex-t3\\AGENTS.override.md", "\\.codex-t3/AGENTS.override.md"),
+)
+
+
+def _listed_text(path):
+    text = str(path)
+    if os.name != "nt":
+        return text
+    for source, replacement in WINDOWS_LISTED_FORMS:
+        if text.endswith(source):
+            return text[:-len(source)] + replacement
+    return text
+
+
 def rules_targets(home):
     targets = [
         (".claude", home / ".claude" / "CLAUDE.md", "claude", True),
@@ -1713,7 +1734,7 @@ def _install_phase(home, explicit):
             continue
         if not direct:
             group["status"] = "error"
-            group["error"] = "%s is a link; edit by hand or paste `aac-usage rules`" % group["members"][0]["listed"]
+            group["error"] = "%s is a link; edit by hand or paste `aac-usage rules`" % _listed_text(group["members"][0]["listed"])
             continue
         try:
             bodies = {rules_text(entry["kind"], explicit) for entry in direct}
@@ -1774,26 +1795,26 @@ def _print_install(plan, applied, blocked_note):
     seen_direct = set()
     for kind, item, extra in plan["report"]:
         if kind == "skip":
-            lines.append("%-9s %s %s" % ("skip", item, extra))
+            lines.append("%-9s %s %s" % ("skip", _listed_text(item), extra))
             continue
         group = item["group"]
         status = group["status"]
         if status in ("managed", "routed"):
-            lines.append("%-9s %s%s" % (status, item["listed"], group["note"]))
+            lines.append("%-9s %s%s" % (status, _listed_text(item["listed"]), group["note"]))
         elif status == "error":
-            lines.append("error     %s (%s)" % (item["listed"], group["error"]))
+            lines.append("error     %s (%s)" % (_listed_text(item["listed"]), group["error"]))
         else:
             primary = not item["linked"] and id(group) not in seen_direct
             if primary:
                 seen_direct.add(id(group))
             if not primary:
-                lines.append("%-9s %s" % ("linked", item["listed"]))
+                lines.append("%-9s %s" % ("linked", _listed_text(item["listed"])))
             elif group["new"] is not None and group["new"] == (group.get("old") or ""):
-                lines.append("%-9s %s" % ("unchanged", item["listed"]))
+                lines.append("%-9s %s" % ("unchanged", _listed_text(item["listed"])))
             elif applied:
-                lines.append("%-9s %s" % ("updated", item["listed"]))
+                lines.append("%-9s %s" % ("updated", _listed_text(item["listed"])))
             else:
-                lines.append("error     %s (%s)" % (item["listed"], blocked_note))
+                lines.append("error     %s (%s)" % (_listed_text(item["listed"]), blocked_note))
     return lines
 
 
@@ -1851,7 +1872,10 @@ def cmd_install_rules(args):
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="ascii", errors=PLAIN_ASCII)
+            if os.name == "nt":
+                stream.reconfigure(encoding="ascii", errors=PLAIN_ASCII, newline="\n")
+            else:
+                stream.reconfigure(encoding="ascii", errors=PLAIN_ASCII)
         except (AttributeError, ValueError):
             pass
     parser = argparse.ArgumentParser(prog="aac-usage", description=__doc__.splitlines()[0])

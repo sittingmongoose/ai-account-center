@@ -437,13 +437,17 @@ class TestWindows(CliCase):
         self.assertEqual(exact_tree(self.home), before, out + err)
         return out
 
-    def test_windows_acceptance_owner_only_and_native_journal_parity(self):
-        if os.name != "nt":
-            return
+    def native_usage(self):
         native_value = os.environ.get("AAC_NATIVE_USAGE")
         self.assertTrue(native_value, "AAC_NATIVE_USAGE is required on Windows")
         native = Path(native_value)
         self.assertTrue(native.is_file())
+        return native
+
+    def test_windows_acceptance_owner_only_and_native_journal_parity(self):
+        if os.name != "nt":
+            return
+        native = self.native_usage()
         home = self.home / "parity"
 
         def setup():
@@ -459,7 +463,7 @@ class TestWindows(CliCase):
 
         def collect(proc):
             txn = home / HISTORY / "00000000000000000001"
-            return {"rc": proc.returncode, "stderr": proc.stderr,
+            return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr,
                     "backup": (txn / "backup.json").read_bytes() if (txn / "backup.json").exists() else None,
                     "done": (txn / "done").read_bytes() if (txn / "done").exists() else None,
                     "claude": (home / ".claude" / "CLAUDE.md").read_bytes(),
@@ -471,12 +475,41 @@ class TestWindows(CliCase):
         native_result = collect(run([str(native), "install-rules"]))
         self.assertEqual(python_result["rc"], 0, python_result["stderr"])
         self.assertEqual(native_result["rc"], 0, native_result["stderr"])
+        self.assertEqual(python_result["stdout"], native_result["stdout"])
         self.assertEqual(python_result["stderr"], native_result["stderr"])
         for key in ("backup", "done", "claude", "codex"):
             self.assertEqual(python_result[key], native_result[key], key)
         self.assertEqual(python_result["backup"], python_result["done"])
         backup = home / HISTORY / "00000000000000000001" / "backup.json"
         self.assertTrue(LIB["rule_private"](backup, False)[1])
+
+    def test_windows_legacy_refusal_output_matches_native(self):
+        if os.name != "nt":
+            return
+        native = self.native_usage()
+        home = self.home / "error"
+
+        def setup():
+            shutil.rmtree(home, ignore_errors=True)
+            (home / ".claude").mkdir(parents=True)
+            (home / ".claude" / "CLAUDE.md").write_bytes(b"# Mine\r\n" + legacy())
+
+        def run(cmd):
+            env = {"USERPROFILE": str(home), "HOME": str(home), "PATH": os.environ.get("PATH", os.defpath)}
+            return subprocess.run(cmd, env=env, capture_output=True, timeout=60)
+
+        setup()
+        python_result = run([sys.executable, "-IB", str(WRITER), "install-rules"])
+        python_file = (home / ".claude" / "CLAUDE.md").read_bytes()
+        setup()
+        native_result = run([str(native), "install-rules"])
+        native_file = (home / ".claude" / "CLAUDE.md").read_bytes()
+        self.assertEqual(python_result.returncode, 1)
+        self.assertEqual(native_result.returncode, 1)
+        self.assertEqual(python_result.stdout, native_result.stdout)
+        self.assertEqual(python_result.stderr, native_result.stderr)
+        self.assertEqual(python_file, native_file)
+        self.assertFalse((home / HISTORY).exists())
 
     def test_windows_extra_everyone_ace_refuses_without_changes(self):
         if os.name != "nt":
