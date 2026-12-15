@@ -1,5 +1,47 @@
 import { gustCycle, fenceHit } from './farm-clock.js';
 
+export const pumpX = -22.3, pumpZ = 16.2, pumpLag = 2.3;
+const range = Math.hypot(24 - pumpX, -32 - pumpZ);
+const row = .153 * pumpX + .094 * pumpZ;
+const lane = (54 * (24 - pumpX) - 37 * (-32 - pumpZ)) / range + .061 * range;
+const windModes = [
+  [1.293, 1.05, .184 * range + .099 * pumpZ],
+  [3.45, 1.5, .466 * range],
+  [2.58, .72, .466 * range - row + Math.PI],
+  [.47, .46, lane],
+  [.4488, .072, .4],
+];
+const yawModes = [[0.87, 0.16, row], [3.45, 0.3, .466 * range - 1.18], [0.4488, 0.06, 0.4]];
+export const yawLag = 1.7, meanSpeed = 2, crankStart = .7, crankRatio = .375;
+
+function harmonics(modes, lag) {
+  return modes.map(([rate, gain, phase]) => {
+    const h = phase - Math.atan(rate * lag);
+    const scale = gain / Math.sqrt(1 + (rate * lag) ** 2);
+    return { rate, scale, h, cosine: Math.cos(h), sine: Math.sin(h) };
+  });
+}
+
+export const drive = harmonics(windModes, pumpLag);
+export const steering = harmonics(yawModes, yawLag);
+
+export function pumpAngle(t) {
+  const start = 1 - Math.exp(-t / pumpLag);
+  let theta = meanSpeed * (t - pumpLag * start);
+  for (const {rate, scale, h, cosine, sine} of drive) {
+    theta += scale * ((cosine - Math.cos(rate * t + h)) / rate - sine * pumpLag * start);
+  }
+  return theta;
+}
+
+export function crank(theta) {
+  return theta * crankRatio + crankStart;
+}
+
+export function pumpStroke(t) {
+  return Math.floor(crank(pumpAngle(Math.max(0, t))) / Math.PI);
+}
+
 export const prairieWind = `
   uniform float seconds;
   vec3 windAt(vec2 p,float time){

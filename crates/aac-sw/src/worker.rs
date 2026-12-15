@@ -596,6 +596,15 @@ impl Worker {
         } else {
             JsValue::UNDEFINED
         };
+        self.restore_recording(path, &owner, fallback).await
+    }
+
+    async fn restore_recording(
+        &self,
+        path: &str,
+        owner: &Cache,
+        fallback: JsValue,
+    ) -> JsResult<JsValue> {
         let recording = if usable_recording(path, &fallback).await {
             fallback.unchecked_into::<Response>()
         } else {
@@ -604,7 +613,6 @@ impl Worker {
         if wait(owner.put_with_str(path, &recording.clone()?))
             .await
             .is_ok()
-            && !truthy(&selected)
         {
             self.forget_empty_launch().await;
         }
@@ -646,8 +654,9 @@ impl Worker {
                 return Ok(cached);
             }
             let cache: Cache = wait(self.launch_cache()).await?.unchecked_into();
-            self.precache_one(cache.clone(), path.clone()).await?;
-            return wait(cache.match_with_str(&path)).await;
+            return self
+                .restore_recording(&path, &cache, JsValue::UNDEFINED)
+                .await;
         }
         let response: Response = wait(scope().fetch_with_request(request))
             .await?

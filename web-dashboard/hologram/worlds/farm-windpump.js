@@ -1,14 +1,11 @@
 import * as THREE from 'three';
-import { prairieWind } from './farm-wind.js';
+import {
+  prairieWind, pumpX as AX, pumpZ as AZ, pumpLag as TAU, yawLag as TAUY, meanSpeed as MEAN,
+  crankStart as CRANK0, crankRatio, crank as crankAt, pumpAngle, drive, steering,
+} from './farm-wind.js';
 import { fieldLight } from './farm-light.js';
 
-const AX = -22.3, AZ = 16.2;
-const TAU = 2.3, MEAN = 2.0, TAUY = 1.7, CRANK0 = 0.7, PINR = 0.19, RODLEN = 1.75, CDY = 14.48;
-const RANGE = Math.hypot(24 - AX, -32 - AZ);
-const ROW = .153 * AX + .094 * AZ;
-const LANE = (54 * (24 - AX) - 37 * (-32 - AZ)) / RANGE + .061 * RANGE;
-const DRIVE = [[1.293, 1.05, .184 * RANGE + .099 * AZ], [3.45, 1.5, .466 * RANGE], [2.58, .72, .466 * RANGE - ROW + Math.PI], [.47, .46, LANE], [.4488, .072, .4]];
-const YAWC = [[0.87, 0.16, ROW], [3.45, 0.3, .466 * RANGE - 1.18], [0.4488, 0.06, 0.4]];
+const PINR = 0.19, RODLEN = 1.75, CDY = 14.48;
 
 const sstep = (x, a, b) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
 function crossAt(phi, yaw = 0) {
@@ -19,15 +16,11 @@ function crossAt(phi, yaw = 0) {
 
 export function pumpMotion(time) {
   const t = Math.max(0, time || 0), e = Math.exp(-t / TAU), ey = Math.exp(-t / TAUY);
-  const L = (k, a, p, tau, ee) => {
-    const d = Math.sqrt(1 + (k * tau) ** 2), h = p - Math.atan(k * tau);
-    return [a / d * (Math.sin(k * t + h) - Math.sin(h) * ee),
-      a / d * ((Math.cos(h) - Math.cos(k * t + h)) / k - Math.sin(h) * tau * (1 - ee))];
-  };
-  let theta = MEAN * (t - TAU * (1 - e)), omega = MEAN * (1 - e), yaw = 0;
-  for (const [k, a, p] of DRIVE) { const [o, th] = L(k, a, p, TAU, e); omega += o; theta += th; }
-  for (const [k, a, p] of YAWC) yaw += L(k, a, p, TAUY, ey)[0];
-  const crank = theta * 0.375 + CRANK0, cross = crossAt(crank, yaw);
+  const theta = pumpAngle(t);
+  let omega = MEAN * (1 - e), yaw = 0;
+  for (const {rate, scale, h, sine} of drive) omega += scale * (Math.sin(rate * t + h) - sine * e);
+  for (const {rate, scale, h, sine} of steering) yaw += scale * (Math.sin(rate * t + h) - sine * ey);
+  const crank = crankAt(theta), cross = crossAt(crank, yaw);
   return {
     theta, omega, yaw,
     furl: 0.42 * sstep(omega, 2.5, 2.95),
@@ -285,13 +278,11 @@ function buildGeometries() {
   return { solid, shadow };
 }
 
-const driveLines = DRIVE.map(([k, a, p]) => {
-  const d = Math.sqrt(1 + (k * TAU) ** 2), h = p - Math.atan(k * TAU), c = a / d;
-  return `th+=${F(c)}*((cos(${F(h)})-cos(${F(k)}*t+${F(h)}))/${F(k)}-(${F(Math.sin(h) * TAU)})*e1);om+=${F(c)}*(sin(${F(k)}*t+${F(h)})-(${F(Math.sin(h))})*e);`;
+const driveLines = drive.map(({rate, scale, h, sine}) => {
+  return `th+=${F(scale)}*((cos(${F(h)})-cos(${F(rate)}*t+${F(h)}))/${F(rate)}-(${F(sine * TAU)})*e1);om+=${F(scale)}*(sin(${F(rate)}*t+${F(h)})-(${F(sine)})*e);`;
 }).join('\n');
-const yawLines = YAWC.map(([k, a, p]) => {
-  const d = Math.sqrt(1 + (k * TAUY) ** 2), h = p - Math.atan(k * TAUY);
-  return `yw+=${F(a / d)}*(sin(${F(k)}*t+${F(h)})-(${F(Math.sin(h))})*ey);`;
+const yawLines = steering.map(({rate, scale, h, sine}) => {
+  return `yw+=${F(scale)}*(sin(${F(rate)}*t+${F(h)})-(${F(sine)})*ey);`;
 }).join('\n');
 
 const rigChunk = `
@@ -323,7 +314,7 @@ void pDrive(float t) {
   ${yawLines}
   pTh = mod(th, 6.2831853); pOm = om; pYaw = yw;
   pFurl = 0.42 * smoothstep(2.5, 2.95, om);
-  float phi = mod(th * 0.375, 6.2831853) + ${F(CRANK0)};
+  float phi = mod(th * ${crankRatio}, 6.2831853) + ${F(CRANK0)};
   pPhi = phi;
   pPin = pYawP(PCD + PAXIS * (${F(PINR)} * sin(phi)) + vec3(0., ${F(PINR)} * cos(phi), 0.) + PSIDE * 0.13, yw);
   vec2 guide = vec2(${F(AX + RODXZ[0])}, ${F(AZ + RODXZ[1])});

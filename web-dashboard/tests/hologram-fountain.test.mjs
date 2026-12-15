@@ -4,7 +4,7 @@ import test from 'node:test';
 import {gzipSync} from 'node:zlib';
 import {Group,Mesh,Raycaster,Vector3} from 'three';
 import {architecture} from '../hologram/worlds/architecture.js';
-import {jets as jetProgram,pool as poolProgram} from '../hologram/worlds/fountain-show.js';
+import {jets as jetProgram,pool as poolProgram,nozzles} from '../hologram/worlds/fountain-show.js';
 import {worlds} from '../hologram/landscape-worlds.js';
 import {fountain} from '../hologram/worlds/fountain.js';
 
@@ -197,7 +197,8 @@ test('Each jet lights the pool only after its water completes the arc',()=>{
   assert.match(helper,/showLaunch\(seed\)-flight/);
   for(const {seed,start,end,flight} of streams) {
     const shaderFlight=shaderFlights[seed>7?2:seed%2];
-    assert.ok(Math.abs(shaderFlight-flight)<.002,seed+' flight sync');
+    assert.equal(Math.fround(shaderFlight),flight,seed+' ripple and jet have identical flight times');
+    assert.equal(Math.fround(nozzles[seed].flight),flight,seed+' sound and jet have identical flight times');
     const velocity=end.clone().sub(start).divideScalar(flight);
     velocity.y+=4.905*flight;
     let previous=-1;
@@ -289,7 +290,7 @@ test('Water ripples and the plaza glow fade continuously across clock and sector
   const [,a,b]=helper.match(/1\.-smoothstep\(([\d.]+),([\d.]+),age\+flight\)/);
   const smooth=x=>Math.max(0,Math.min(1,x))**2*(3-2*Math.max(0,Math.min(1,x)));
   function wave(t){
-    const age=t-1.544;
+    const age=t-shaderFlights[0];
     return Math.exp(-(((.91-.55*age)*5)**2) - 1.15*age)*smooth(age/.047)*(1-smooth((t-Number(a))/(Number(b)-Number(a))));
   }
   assert.ok(wave(2.9)>.08);

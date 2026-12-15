@@ -6,7 +6,7 @@ import { reels } from '../hologram/recordings.js';
 import { tick } from './sound-fixture.mjs';
 import { scoreLevel, soundscape } from '../hologram/audio.js';
 import { coastLight } from '../hologram/worlds/coast-light.js';
-import { strikes, storm, thunderAge } from '../hologram/worlds/eruption-clock.js';
+import { bursts, strikes, storm, thunderAge } from '../hologram/worlds/eruption-clock.js';
 import { eruptionLight } from '../hologram/worlds/volcano-eruption.js';
 
 const kinds = ['skyline', 'columns', 'ribbon', 'ring', 'stack', 'deck', 'beams', 'heat'];
@@ -746,4 +746,54 @@ test('the sheet tears, the bale hits and hinged wood and tin rebound in order at
     assert.equal(sources.filter(s=>!s.loop && s.buffer.name!=='pump').length,4);
     bed.stop();
   }
+});
+
+test('a moving source keeps each distinct stereo target without queuing the same position over and over', () => {
+  const { context, sources } = session();
+  const player = landscapeAudio(context, {}, 'ring');
+  const anchor = .25;
+  const next = anchor + 2 ** -25;
+  const play = (seconds, x) => {
+    context.currentTime = 2 + seconds;
+    player.frame(seconds, true, 0, 0, [x, -.3]);
+  };
+  const launch = bursts[1];
+  play(launch - .05, anchor);
+  play(launch + .01, anchor);
+  const voice = sources.find(source => !source.loop);
+  assert.ok(voice);
+  assert.equal(voice.pan.value, anchor);
+  play(launch + .05, anchor);
+  play(launch + .09, anchor + 2 ** -27);
+  assert.deepEqual(voice.pan.changes, []);
+  play(launch + .13, next);
+  play(launch + .17, next);
+  play(launch + .21, anchor);
+  assert.deepEqual(voice.pan.changes.map(([value, at]) => [value, at]), [
+    [next, 2 + (launch + .13)], [anchor, 2 + (launch + .21)],
+  ]);
+  player.stop();
+});
+
+test('fading recordings keep quiet tails and queue each change once at AudioParam precision', () => {
+  const { context, sources } = session();
+  const player = landscapeAudio(context, {}, 'ring');
+  for (let i = 0; i < 30 * 24; i++) {
+    const t = i / 24;
+    context.currentTime = 2 + t;
+    player.frame(t, true);
+  }
+  let quiet = 0;
+  for (const {loop, gain} of sources) {
+    if (!loop) continue;
+    let previous = 0;
+    for (const [value, at] of gain.changes) {
+      const current = Math.fround(value);
+      assert.notEqual(previous, current, 'repeated gain at ' + at);
+      if (current > 0 && current < 1e-5) quiet++;
+      previous = current;
+    }
+  }
+  assert.ok(quiet > 0);
+  player.stop();
 });

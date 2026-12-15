@@ -447,6 +447,59 @@ test('recordings from the deferred tab survive takeover and a damaged copy is re
 	await check(offline, priorPath, oldSong);
 });
 
+test('a damaged song for an older open tab still plays verified online bytes when its repair cannot be saved', async () => {
+	const modules = withRecordings();
+	const name = [...modules.keys()].find(p => p.endsWith('/field-ribbon.mp3'));
+	const song = modules.get(name);
+	const priorSong = [...modules.entries()].find(([p]) => p.endsWith('/field-deck.mp3'))[1];
+	const path = '/pkg/' + hash(priorSong) + '/field-ribbon.mp3';
+	const prior = new Map(modules);
+	prior.delete(name);
+	prior.set(path, priorSong);
+	const storage = fakeCaches();
+	const older = hologramRelease(storage, '000000000001', prior, recordedLoaders);
+	const current = hologramRelease(storage, NEW_ID, modules, recordedLoaders);
+	await lifecycle((await older.install()).handlers, 'activate');
+	await lifecycle((await current.install()).handlers, 'activate');
+	const cache = await storage.open(current.name);
+	const reads = [], writes = [];
+	let body = song;
+	const { handlers } = current.worker(async (key, request) => {
+		reads.push([key, request.cache]);
+		return response(200, 'audio/mpeg', { body });
+	});
+	const play = async (worker, key, content) => {
+		const reply = await navigate(worker, key, 'cors');
+		assert.deepEqual(Buffer.from(await reply.arrayBuffer()), content);
+	};
+	await play(handlers, path, priorSong);
+	assert.deepEqual(reads, []);
+	const damaged = priorSong.subarray(0, -113);
+	await cache.put(path, response(200, 'audio/mpeg', { body: damaged }));
+	const put = cache.put.bind(cache);
+	let full = true;
+	cache.put = async (key, value) => {
+		writes.push(key);
+		if (full) throw new Error('Cache quota exceeded');
+		await put(key, value);
+	};
+	await assert.rejects(navigate(handlers, path, 'cors'), /incomplete/);
+	assert.deepEqual(writes, []);
+	body = priorSong;
+	await play(handlers, path + '?retry=3', priorSong);
+	assert.deepEqual(writes, [path]);
+	assert.deepEqual(Buffer.from(await (await cache.match(path)).arrayBuffer()), damaged);
+	await play(handlers, name, song);
+	full = false;
+	await play(handlers, path, priorSong);
+	assert.deepEqual(reads, Array(3).fill([path, 'reload']));
+	assert.deepEqual(writes, [path, path]);
+	assert.equal(await cache.match(path + '?retry=3'), undefined);
+	const offline = current.worker(async () => { throw new Error('offline'); });
+	await play(offline.handlers, path, priorSong);
+	await play(offline.handlers, name, song);
+});
+
 test('Later in one tab, Reload in another: the new worker serves exactly one prior set of five packaged modules', async () => {
 	const storage = fakeCaches();
 	const prior = packagedModules('prior');

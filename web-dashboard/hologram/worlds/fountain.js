@@ -1,7 +1,6 @@
-import {nozzles,pool,show} from './fountain-show.js';
+import {nozzles,pool,show,level,gravity} from './fountain-show.js';
 
 const tau=Math.PI*2;
-const level=.78;
 
 function surface(THREE,kit,name,vertexShader,fragmentShader,transparent=false) {
   const position=[],indices=[],detail=[],normal=[];
@@ -121,10 +120,8 @@ function water(flow) {
     }
     indices.push(n-3,n-1,n,n-3,n,n-2);
   }
-  function jet(a,start,height,peak,end,seed) {
-    const s=Math.sin(a),c=Math.cos(a);
-    const lift=(Math.sqrt(peak-height)+Math.sqrt(peak-level))**2;
-    const flight=Math.sqrt(lift/4.905);
+  for(const {seed,turn,start,height,end,lift,flight} of nozzles) {
+    const s=Math.sin(turn*tau),c=Math.cos(turn*tau);
     const run=end-start;
     let previous;
     for(let i=0;i<=18;i++) {
@@ -155,10 +152,6 @@ function water(flow) {
       fleck([s*start,height,c*start],[(s*reach+c*side)/flight,
         (level-height+lift)/flight,(c*reach-s*side)/flight],seed+(i-.43)/28,3);
     }
-  }
-  for(const {seed,inner,turn} of nozzles) {
-    if(inner) jet(turn*tau,.16,4.32,5.7,2.65,seed);
-    else jet(turn*tau,1.22,3.22,seed%2?4.45:5.05,seed%2?2.95:3.62,seed);
   }
   flow.finish();
 }
@@ -286,13 +279,13 @@ const arcs=`
       float pulse=sin(13.*t+seed*.98);
       p.xz+=sin(vec2(1.285,2.66)*seed+vec2(1.2,3.)*pulse)*free*.038*(1.-detail.x);
     } else if(detail.w==1. || detail.w==3.) {
-      float duration=(normal.y+sqrt(normal.y*normal.y+19.62*(p.y-${level})))/9.81;
+      float duration=(normal.y+sqrt(normal.y*normal.y+${2*gravity}*(p.y-${level})))/${gravity};
       float since=showLaunch(seed);
       float impact=since-jetFlight(seed);
       float t=detail.w==3. ? mod(seconds+duration*fract(detail.z)+5.3*seed,duration) : impact-max(0.,fract(detail.z)-.117);
       float held=clamp(t,0.,duration);
-      p+=normal*held-vec3(0.,4.905*held*held,0.);
-      vec3 speed=normal-vec3(0.,9.81*held,0.);
+      p+=normal*held-vec3(0.,${gravity/2}*held*held,0.);
+      vec3 speed=normal-vec3(0.,${gravity}*held,0.);
       facing=(modelViewMatrix*vec4(speed,0.)).xyz;
       chant.z=exp(-17.*(impact-.21)*(impact-.21))*smoothstep(0.,.13,impact);
       film.z=t/duration;

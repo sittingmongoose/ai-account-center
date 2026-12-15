@@ -1,13 +1,20 @@
 const outerCount=8,innerCount=4;
-const tallFlight=1.544,shortFlight=1.366,coreFlight=1.532;
+export const level=.78,gravity=9.81;
+function arc(start,height,peak,end) {
+  const lift=(Math.sqrt(peak-height)+Math.sqrt(peak-level))**2;
+  return {start,height,end,lift,flight:Math.sqrt(2*lift/gravity)};
+}
+const tallJet=arc(1.22,3.22,5.05,3.62);
+const shortJet=arc(1.22,3.22,4.45,2.95);
+const centerJet=arc(.16,4.32,5.7,2.65);
 const stagger='.37';
 export const fountainPeriod=3.2;
 
 export const nozzles=Array.from({length:outerCount+innerCount},(_,seed)=>{
   const inner=seed>=outerCount;
   const turn=inner ? (seed-outerCount+.25)/innerCount : seed/outerCount;
-  const flight=inner ? coreFlight : seed%2 ? shortFlight : tallFlight;
-  return {seed,inner,turn,flight,advance:seed*Number(stagger)};
+  const stream=inner ? centerJet : seed%2 ? shortJet : tallJet;
+  return {seed,inner,turn,...stream,advance:seed*Number(stagger)};
 });
 
 export const jets=`
@@ -23,7 +30,7 @@ export const jets=`
     return .5+.5*sin(3.*along-.7853982*seed-1.9*seconds);
   }
   float jetFlight(float seed) {
-    return mix(mix(${tallFlight},${shortFlight},mod(seed,2.)),${coreFlight},step(${outerCount-.5},seed));
+    return mix(mix(${tallJet.flight},${shortJet.flight},mod(seed,2.)),${centerJet.flight},step(${outerCount-.5},seed));
   }
 `;
 
@@ -36,8 +43,8 @@ export const pool=`
     return length(vec2(r*cos(q)-radius,r*sin(q)));
   }
   float impactDist(float r,float a) {
-    return min(strike(r,a,4.,3.62),
-      min(strike(r,a-.7853982,4.,2.95),strike(r,a-.392699,4.,2.65)));
+    return min(strike(r,a,4.,${tallJet.end}),
+      min(strike(r,a-.7853982,4.,${shortJet.end}),strike(r,a-.392699,4.,${centerJet.end})));
   }
   float ringWave(float d,float seed,float flight) {
     float age=showLaunch(seed)-flight;
@@ -49,9 +56,9 @@ export const pool=`
     return floor(mod(a-offset,6.2831853)/1.5707963+.5);
   }
   float impactWave(float r,float a) {
-    float tall=ringWave(strike(r,a,4.,3.62),mod(2.*sector(a,0.),8.),${tallFlight});
-    float shrt=ringWave(strike(r,a-.7853982,4.,2.95),mod(2.*sector(a,.7853982)+1.,8.),${shortFlight});
-    float core=ringWave(strike(r,a-.392699,4.,2.65),8.+mod(sector(a,.392699),4.),${coreFlight});
+    float tall=ringWave(strike(r,a,4.,${tallJet.end}),mod(2.*sector(a,0.),8.),${tallJet.flight});
+    float shrt=ringWave(strike(r,a-.7853982,4.,${shortJet.end}),mod(2.*sector(a,.7853982)+1.,8.),${shortJet.flight});
+    float core=ringWave(strike(r,a-.392699,4.,${centerJet.end}),8.+mod(sector(a,.392699),4.),${centerJet.flight});
     return tall+shrt+core;
   }
 `;

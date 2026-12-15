@@ -1,18 +1,6 @@
+import { climb, reach, rise, headingAt, swiftDistance, flockSize } from './swift-clock.js';
 
 const {cos,sin,PI}=Math;
-const climb=2.12, reach=21-1.54*climb, rise=climb*.55/.46;
-const turn=2*PI/256, track=[0];
-for(let i=0;i<256;i++){
-  const a=(i+.5)*turn;
-  track.push(track[i]+turn*Math.hypot(reach*cos(a),-4.145*sin(a)-rise*cos(a)));
-}
-
-function headingAt(distance){
-  const d=distance-track[256]*Math.floor(distance/track[256]);
-  let i=0;
-  for(let half=128;half;half>>=1) if(track[i+half]<=d) i+=half;
-  return turn*(i+(d-track[i])/(track[i+1]-track[i]));
-}
 
 function swift() {
   const shape=[],index=[];
@@ -162,7 +150,7 @@ function flightNormals(THREE,geometry) {
 export function flock(THREE,kit) {
   const geometry = new THREE.BufferGeometry();
   const {shape,index}=swift();
-  const count=7, stride=shape.length/4;
+  const count=flockSize, stride=shape.length/4;
   const position=new THREE.BufferAttribute(new Float32Array(count*stride*3),3);
   const quills=new Float32Array(count*shape.length), indices=[];
   for(let i=0;i<count;i++){
@@ -190,7 +178,7 @@ export function flock(THREE,kit) {
   shadows.matrix.set(1,.86/.46,0,0, 0,.0001,0,-.019, 0,.55/.46,1,0, 0,0,0,1);
   kit.tick(t=>{
     for(let i=0;i<count;i++){
-      const a=headingAt(t*3.54-i*4.39+.198*sin(2*PI*i/7+.51)+.49*sin(t*.885));
+      const a=headingAt(swiftDistance(t,i));
       const thermal=climb*(1+sin(a));
       const x=-23.829+21*sin(a)-thermal*1.54;
       const y=15.29+.71*cos(2*a+i*.51)+1.72*cos(i*3.063)+.23*sin(3*i+t*1.18)+thermal;

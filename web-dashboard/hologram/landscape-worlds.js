@@ -1,3 +1,5 @@
+import { pumpStroke, pumpX, pumpZ } from './worlds/farm-wind.js';
+import { swiftDistance, lap as swiftLap } from './worlds/swift-clock.js';
 import { gustCycle, sheetTear, fenceHit, railHit, roofHit } from './worlds/farm-clock.js';
 import { nozzles, fountainPeriod } from './worlds/fountain-show.js';
 import { servicePeriod, brakingAt, openingAt, closingAt, departingAt } from './worlds/metro-clock.js';
@@ -95,28 +97,6 @@ function wheatForce(t, x, z) {
     + .051 * sin(2.26 * wave + .34 * x - .23 * z) + .52 * gust * (.8 + .2 * sin(11 * u - .35 * r)));
 }
 
-const pumpRadius = Math.hypot(46.3, -48.2);
-const pumpLane = (54 * 46.3 - 37 * -48.2) / pumpRadius + .061 * pumpRadius;
-const drive = [
-  [1.293, 1.05, .184 * pumpRadius + .099 * 16.2],
-  [3.45, 1.5, .466 * pumpRadius],
-  [2.58, .72, .466 * pumpRadius - (.153 * -22.3 + .094 * 16.2) + Math.PI],
-  [.47, .46, pumpLane],
-  [.4488, .072, .4],
-].map(([frequency, gain, phase]) => {
-  const h = phase - Math.atan(frequency * 2.3);
-  return [frequency, gain / Math.hypot(1, frequency * 2.3), h, Math.cos(h), sin(h) * 2.3];
-});
-
-function crank(time) {
-  const t = Math.max(0, time), start = 1 - exp(-t / 2.3);
-  let angle = 2 * (t - 2.3 * start);
-  for (const [frequency, gain, h, cosine, rise] of drive) {
-    angle += gain * ((cosine - Math.cos(frequency * t + h)) / frequency - rise * start);
-  }
-  return angle * .375 + .7;
-}
-
 function columns(layer, call, locate, focus) {
   const storm = layer('funnelDraw', 0, 1);
   const barn = layer('barnTimber', -.72, 1);
@@ -134,8 +114,8 @@ function columns(layer, call, locate, focus) {
       if (crossed(from, t, fenceHit, gustCycle)) call('rail', .276 + .021 * near, fence, .81, 2);
       if (crossed(from, t, railHit, gustCycle)) call('rail', .152, fence, 1.184, 2);
       if (crossed(from, t, roofHit, gustCycle)) call('tin', .197 + .018 * near, shed, 1, 3);
-      const stroke = Math.floor(crank(t) / Math.PI);
-      if (Math.floor(crank(from) / Math.PI) < stroke) call('pump', .137, locate(-22.3 / 51, 16.2 / 51), stroke % 2 ? .913 : 1.12);
+      const stroke = pumpStroke(t);
+      if (pumpStroke(from) < stroke) call('pump', .137, locate(pumpX / 51, pumpZ / 51), stroke % 2 ? .913 : 1.12);
     }
     const a = live * wheatForce(t, -7, 13);
     const b = live * wheatForce(t, 7, 13);
@@ -250,8 +230,7 @@ function stack(layer, call, locate, focus) {
     wings(live * (.082 + .055 * near) * effort * wingbeat * wingbeat, hawk);
     if (live && crossed(from, t, .088 * 66, 66)) call('raptor', .143, hawk, 1, 2);
     if (live && crossed(from, t, .631 * 66, 66)) call('raptor', .124, hawk, .911, 2);
-    const swift = time => time * 3.54 + .198 * sin(.51) + .49 * sin(time * .885);
-    if (live && crossed(swift(from), swift(t), 27.5, 76.2005831094749)) {
+    if (live && crossed(swiftDistance(from), swiftDistance(t), 27.5, swiftLap)) {
       call('swifts', .132, locate(-.323, -.581), 1);
     }
   };

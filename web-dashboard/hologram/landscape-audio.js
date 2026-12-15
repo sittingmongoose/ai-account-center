@@ -33,6 +33,16 @@ export function landscapeAudio(context, destination, kind, bank) {
   const voices = new Set();
   let stopped = false, now, last, moving, daylight;
 
+  function follow(param, start, response) {
+    let target = Math.fround(start);
+    return value => {
+      const next = Math.fround(value);
+      if (target === next) return;
+      param.setTargetAtTime(value, now, response);
+      target = next;
+    };
+  }
+
   function voice(name, pan, rate, loop, reflected = !loop) {
     const source = context.createBufferSource();
     const volume = context.createGain();
@@ -54,16 +64,17 @@ export function landscapeAudio(context, destination, kind, bank) {
       stereo.disconnect();
       voices.delete(handle);
     }
-    const handle = { source, volume, release, stereo, clip };
+    const position = follow(stereo.pan, pan, .034);
+    const handle = { source, volume, release, position, clip };
     voices.add(handle);
     source.onended = release;
-    let level = 0;
-    handle.set = (gain, position = pan) => {
-      if (gain !== level) volume.gain.setTargetAtTime(gain, now, .022);
-      if (position !== pan) stereo.pan.setTargetAtTime(position, now, .034);
-      level = gain;
-      pan = position;
-    };
+    if (loop) {
+      const amplitude = follow(volume.gain, 0, .022);
+      handle.set = (gain, location) => {
+        amplitude(gain);
+        if (location !== undefined) position(location);
+      };
+    }
     return handle;
   }
 
@@ -115,8 +126,8 @@ export function landscapeAudio(context, destination, kind, bank) {
       }
     }
     if (soundPan && live && !seek) {
-      for (const { anchor, stereo } of voices) {
-        if (anchor !== undefined && Number.isFinite(soundPan[anchor])) stereo.pan.setTargetAtTime(soundPan[anchor], now, .034);
+      for (const { anchor, position } of voices) {
+        if (anchor !== undefined && Number.isFinite(soundPan[anchor])) position(soundPan[anchor]);
       }
     }
     const from = moving && live && elapsed > 0 && elapsed < .25 ? last : seconds;
