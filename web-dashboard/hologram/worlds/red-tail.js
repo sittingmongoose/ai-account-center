@@ -369,6 +369,7 @@ export function redTail(THREE,kit) {
   const forward = new THREE.Vector3(), right = new THREE.Vector3(), upAxis = new THREE.Vector3(), back = new THREE.Vector3();
   const worldUp = new THREE.Vector3(0,1,0);
   const basis = new THREE.Matrix4(), roll = new THREE.Matrix4(), pitch = new THREE.Matrix4(), frame = new THREE.Matrix4();
+  let sightSlope = 0;
   function place(tau,out) {
     const w = 2*Math.PI*tau;
     const u = tau+.0605*(Math.sin(w-.82)+.7311)+.0119*(Math.sin(2*w-1.63)+.9982);
@@ -377,6 +378,14 @@ export function redTail(THREE,kit) {
     const pass = THREE.MathUtils.smootherstep(tau,.43,.616)*(1-THREE.MathUtils.smootherstep(tau,.74,.902));
     out.y += .5*sin(3*w+1.7)+.26*sin(7*w+.4)-8.07*pass-2.41*bump(tau,.631,.155)-1.07*bump(tau,.775,.102);
     out.z += .35*sin(4*w+.9)+9.12*bump(tau,.601,.237)+3.8*bump(tau,.733,.104)+1.42*bump(tau,.79,.089);
+    if (sightSlope>0) {
+      const leg=tau>.7 ? tau-1 : tau;
+      const approach=THREE.MathUtils.smootherstep(leg,-.171,-.013)*(1-THREE.MathUtils.smootherstep(leg,.185,.346));
+      const altitude=out.y*Math.min(1,.79/sightSlope);
+      const track=20.68+3.88*bump(tau,.088,.132);
+      out.y+=approach*(altitude-out.y);
+      out.z+=approach*(track+sightSlope*altitude-out.z);
+    }
     return out;
   }
   function bump(tau,center,width) {
@@ -426,6 +435,10 @@ export function redTail(THREE,kit) {
     const t = kit.phase?.enabled===false ? 0 : time;
     const tau = ((t%hawkPeriod)+hawkPeriod)%hawkPeriod/hawkPeriod;
     const w = 2*Math.PI*tau;
+    const {config,folded}=kit.phase??{};
+    const height=config?.seat?.y??config?.eyeY??260;
+    const distance=config?.seat?.z??config?.eyeZ??350;
+    sightSlope=folded && config?.tabletop ? THREE.MathUtils.clamp((distance-46)/Math.max(100,height),.33,3.1) : 0;
     const step = .35/hawkPeriod;
     place(tau,origin);
     place((tau+step)%1,ahead);

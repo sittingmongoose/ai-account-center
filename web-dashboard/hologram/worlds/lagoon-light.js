@@ -138,12 +138,17 @@ const sand=`
 #define DIAL_T 1
 uniform float horizon;
 flat varying vec3 weights;
+flat varying float buriedFloor;
 varying vec4 uvAB;
 varying vec2 uvL;
 ${commonDecl}
 uniform sampler2D stones,sediment;
 ${commonBody}
 void main() {
+  if(buriedFloor>.5) {
+    gl_FragColor=vec4(0.,0.,0.,1.);
+    return;
+  }
   H vec2 p=localPlace.xz;
   H float ic=1./circle.y,r=length((p-vec2(0.,circle.x))*ic);
   vec3 sA=swell(uvAB.xy);
@@ -210,6 +215,7 @@ varying float depth;
 varying vec2 slope;
 varying vec4 uvBC;
 flat varying vec4 drift;
+flat varying float openSky;
 void main() {
   vec3 p=shoal();
   float fh=p.y;
@@ -220,6 +226,7 @@ void main() {
   depth=p.y-fh;
   slope=-nw*(.02844*a*cos(f)+.03078*b*cos(g));
   localPlace=p;
+  openSky=float(horizon>.3 && p.z< -66.);
   vec2 fl=vec2(-.012,.018)*seconds;
   uvBC=vec4(mat2(.029016,.010912,-.027808,.073944)*p.xz-fract(fl.yx*1.13),p.zx*vec2(.176,.084)+fract(fl.yx*1.86));
   drift=vec4(.5+.024*sin(seconds*.0204),horizon>.3?2.4:.63,fract(fl));
@@ -240,6 +247,7 @@ varying vec2 slope;
 varying float depth;
 varying vec4 uvBC;
 flat varying vec4 drift;
+flat varying float openSky;
 uniform sampler2D planar;
 uniform float springs;
 ${commonBody}
@@ -249,7 +257,7 @@ H vec3 fastB(H vec2 ray,H float o,H float sc){
   H float d=sc*arc;
   return vec3(photoLongitude(o-d),photoLongitude(o+d),.5+.5*s*(1.-smoothstep(2.56,3.14159265,arc)));
 }
-void main() {
+vec4 seaLight() {
   H vec2 p=localPlace.xz;
   bool fd=horizon>.3;
   H float horizonLine=fd?smoothstep(37.,61.,-p.y):smoothstep(61.,243.,-p.y);
@@ -259,6 +267,7 @@ void main() {
     H vec2 oX=dFdx(outside.xy),oY=dFdy(outside.xy);
     if(horizonLine>0.) at=atmosphereAt(outside,flash,sunset,oX,oY);
   }
+  if(openSky>.5) return vec4(at,1.);
   vec3 a=swell(p*vec2(.013,.027)+drift.zw);
   H float ic=1./circle.y;
   H vec2 q=p-vec2(0.,circle.x);
@@ -347,7 +356,10 @@ void main() {
     water=horizonLine>=1.?at:mix(water,at,hl);
     vis=mix(vis,1.,hl);
   }
-  gl_FragColor=vec4(water,vis);
+  return vec4(water,vis);
+}
+void main() {
+  gl_FragColor=seaLight();
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -355,12 +367,20 @@ void main() {
 
 export const shallows={vertexShader:`
 ${shelf}
+uniform vec3 eye;
 uniform float seconds;
 flat varying vec3 weights;
+flat varying float buriedFloor;
 varying vec4 uvAB;
 varying vec2 uvL;
 void main(){
   localPlace=shoal();
+  float span=max(abs(eye.x),abs(eye.z));
+  float crest=.15, floorDepth=2.12;
+  float opaqueBand=62., frontEdge=74.;
+  float reach=(eye.y-crest)*(frontEdge-opaqueBand);
+  buriedFloor=float(horizon>.3 && localPlace.z< -78. && eye.y>25. && span<640.
+    && reach>(span+opaqueBand)*(floorDepth+crest));
   vec2 p=localPlace.xz;
   uvAB=vec4(p*.015+fract(seconds*vec2(.01,-.009)),p.yx*.051+fract(seconds*vec2(-.013,.017)));
   uvL=p*.032+fract(seconds*vec2(.006,-.003));

@@ -136,3 +136,45 @@ for(const folded of [false,true]) {
     assert.ok(crowns.length>180&&Math.min(...crowns)>.64);
   });
 }
+
+test('Folded sea shades the full horizon and keeps depth for the hidden floor under every corner of a triangle',()=>{
+  const {bed,water}=pool();
+  const {index,attributes:{foldedPlace:shelf}}=bed.geometry;
+  const {vertexShader:floor,fragmentShader:sand}=bed.material;
+  const {vertexShader:waves,fragmentShader:sea}=water.material;
+  assert.equal(bed.geometry,water.geometry);
+  assert.ok(bed.material.depthWrite);
+  assert.ok(!water.material.depthWrite);
+  for(const shader of [waves,sea]) assert.match(shader,/flat varying float openSky;/);
+  for(const shader of [floor,sand]) assert.match(shader,/flat varying float buriedFloor;/);
+  assert.match(waves,/openSky=float\(horizon>\.3 && p\.z< -66\.\)/);
+  assert.match(sea,/smoothstep\(37\.,61\.,-p\.y\)/);
+  assert.match(sea,/if\(openSky>\.5\) return vec4\(at,1\.\)/);
+  assert.ok(sea.indexOf('at=atmosphereAt(')<sea.indexOf('if(openSky'));
+  assert.doesNotMatch(sand,/discard/);
+  assert.match(floor,/localPlace\.z< -78\./);
+  assert.match(floor,/reach>\(span\+opaqueBand\)\*\(floorDepth\+crest\)/);
+  let opaque=0,buried=0;
+  const extent=Math.max(...Array.from({length:shelf.count},(_,i)=>Math.abs(shelf.getX(i))));
+  for(let i=0;i<index.count;i+=3){
+    const triangle=[index.getX(i),index.getX(i+1),index.getX(i+2)];
+    const zs=triangle.map(v=>shelf.getZ(v));
+    if(Math.min(...zs)>=-66)continue;
+    assert.ok(Math.max(...zs)<-61);
+    opaque++;
+    if(Math.min(...zs)>=-78)continue;
+    assert.ok(Math.max(...zs)<-74);
+    buried++;
+    for(const v of triangle) {
+      const x=shelf.getX(v),y=shelf.getY(v),z=shelf.getZ(v);
+      assert.ok(Math.abs(y+2.12)<1e-6);
+      for(const span of [0,25,150,200,500,639.999]){
+        const height=Math.max(25,.15+(span+62)*2.27/12);
+        const t=(.15-y)/(height-y);
+        assert.ok(z+(span-z)*t<=-62+.00001);
+        assert.ok(Math.abs(x)*(1-t)+t*span<extent);
+      }
+    }
+  }
+  assert.ok(opaque>buried && buried>0);
+});

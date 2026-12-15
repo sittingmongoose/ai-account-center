@@ -179,6 +179,37 @@ test('the seated flight stays clear of the rim and the front glide reveals the m
 });
 
 
+test('the front glide clears both rows of daily captions at the mounted and lower seats',t=>{
+  const items=Array.from({length:21},(_,i)=>({
+    at:i%7,col:i%7,row:Math.floor(i/7),id:String(i),label:'Day '+(i%7+1),value:30,state:'measured',stackTotal:'$90.00',
+  }));
+  const {scene,frame,display,size}=foldedWorld(t,{id:'daily',kind:'stack',items,max:90},10);
+  const bird=scene.getObjectByName('Red-tailed hawk');
+  const labels=scene.getObjectsByProperty('name','Survey label');
+  assert.equal(labels.length,7);
+  const tips=primaries(bird);
+  const point=new THREE.Vector3();
+  for (const [x,y,z,opening] of [[23.55,246.71,180.18,124.98],[0,200,320,134.06],[0,180,240,110],[0,100,290,108.7]]){
+    const seat={x,y,z};
+    for (const side of [-29,0,29]) for(let i=0;i<=48;i++){
+      frame({...seat,x:x+side},0,opening,0,seat,i*.25);
+      let bottom=0;
+      for(const label of labels){
+        const {position}=label.geometry.attributes;
+        for(let j=0;j<position.count;j++){
+          point.fromBufferAttribute(position,j).applyMatrix4(label.matrixWorld);
+          bottom=Math.max(bottom,display(point)[1]);
+        }
+      }
+      for (const tip of tips){
+        posedWing(bird,point.copy(tip)).applyMatrix4(bird.matrixWorld);
+        const [u,v]=display(point);
+        assert.ok(u>0 && u<1 && v>bottom && v*size.height<size.bottom,`eye ${x+side}/${y}/${z} at ${i*.25}s, ${v} over ${bottom}`);
+      }
+    }
+  }
+});
+
 test('the hawk clears the drifting basket and its rigging as the balloon and bird go out of phase',t=>{
   const {scene,bird,frame}=canyon(t);
   const {position,plumage}=bird.geometry.attributes;

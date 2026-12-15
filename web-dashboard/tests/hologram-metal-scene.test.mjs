@@ -44,6 +44,65 @@ test('draws keep 16-bit index streams compact and rebind 32-bit replacements wit
   wide.dispose();
 });
 
+test('unchanged Metal streams survive trimming while edits and replacements reach the next draw',()=>{
+  const plane=new PlaneGeometry(), mesh=new Mesh(plane,new MeshBasicMaterial());
+  const other=new Mesh(plane,mesh.material);
+  const uploads=[], removed=[];
+  const cache=assets(lib.layouts,(kind,id,text,data)=>{
+    if(kind===1)uploads.push({id,data});
+    if(kind===0)removed.push(id);
+  });
+  const position=plane.getAttribute('position');
+  const slot=cache.draw(mesh);
+  const first=slot.id;
+  const initial=uploads.find(x=>x.data===position.array).id;
+  const companion=cache.draw(other).id;
+  uploads.length=0;
+  for(let frame=0;frame<6;frame++) {
+    cache.next();
+    assert.equal(cache.draw(mesh).id,first);
+    assert.equal(cache.draw(other).id,companion);
+    cache.trim();
+  }
+  assert.deepEqual(removed,[]);
+  assert.deepEqual(uploads,[]);
+  cache.next();
+  position.setY(1,.88);
+  position.needsUpdate=true;
+  assert.equal(cache.draw(mesh).id,first);
+  assert.equal(cache.draw(other).id,companion);
+  assert.deepEqual(uploads,[{id:initial,data:position.array}]);
+  position.setY(1,.57);
+  position.needsUpdate=true;
+  const changed=cache.draw(other);
+  assert.notEqual(changed.id,companion);
+  assert.equal(uploads.length,2);
+  const fresh=uploads[1].id;
+  assert.notEqual(fresh,initial);
+  assert.ok(changed.buffers.includes(fresh));
+  cache.next();
+  const rebound=cache.draw(mesh);
+  assert.notEqual(rebound.id,first);
+  assert.ok(rebound.buffers.includes(fresh));
+  const clone=position.clone();
+  plane.setAttribute('position',clone);
+  const switched=cache.draw(mesh);
+  assert.notEqual(switched.id,rebound.id);
+  assert.equal(uploads[2].data,clone.array);
+  assert.ok(switched.buffers.includes(uploads[2].id));
+  for(let i=0;i<3;i++) {
+    cache.next();
+    assert.equal(cache.draw(mesh).id,switched.id);
+    cache.trim();
+  }
+  for(const id of [initial,fresh,companion,first,rebound.id])assert.ok(removed.includes(id));
+  for(const id of [switched.id,switched.index,...switched.buffers])assert.ok(!removed.includes(id));
+  cache.dispose();
+  assert.equal(removed.length,new Set(removed).size);
+  plane.dispose();
+  mesh.material.dispose();
+});
+
 test('the Metal archive samples interpolated materials at a stable pixel center under MSAA',()=>{
   assert.equal(lib.metal.match(/float2 spike \[\[user\(locn0\)\]\]/g)?.length,2);
   assert.doesNotMatch(lib.metal,/centroid_perspective|centroid_no_perspective/);

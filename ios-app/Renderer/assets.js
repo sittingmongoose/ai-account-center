@@ -52,7 +52,7 @@ export function assets(layouts, bind) {
   let revision = 0;
   let stagedThrough = 0;
   function own(object, kind, metadata, bytes) {
-    const entry = { id:++sequence, version:object.version, seen:revision, array:kind===1 && bytes===object.array ? bytes : null };
+    const entry = { id:++sequence, version:object.version, seen:revision, current:true, array:kind===1 && bytes===object.array ? bytes : null };
     bind(kind,entry.id,metadata,bytes);
     saved.set(object,entry);
     pending.push(entry);
@@ -88,7 +88,28 @@ export function assets(layouts, bind) {
       captions.set(pixels,{entry,metadata});
       return entry.id;
     }
-    return own(object,1,'',vertices(object,kind===4)).id;
+    const next = own(object,1,'',vertices(object,kind===4));
+    if (existing) existing.current=false;
+    return next.id;
+  }
+  function reuseBindings(item,mesh) {
+    const {geometry} = mesh;
+    if (geometry.index !== item.indexSource) return false;
+    if (geometry.index) {
+      if (item.indexEntry.version !== geometry.index.version || !item.indexEntry.current) return false;
+      if ((geometry.index.array instanceof Uint16Array ? 2 : 4) !== item.indexBytes) return false;
+      item.indexEntry.seen=revision;
+    }
+    const attributes=geometry.attributes;
+    const inputs=item.inputs;
+    for (let i=0; i<inputs.length; ++i) {
+      const input=inputs[i];
+      const buffer=input.instance ? mesh[input.name] : attributes[input.name];
+      if (buffer!==input.buffer || input.entry.version!==buffer.version || !input.entry.current) return false;
+      input.entry.seen=revision;
+    }
+    item.seen=revision;
+    return true;
   }
   function draw(mesh,repeated=false) {
     const {material,geometry} = mesh;
@@ -106,15 +127,21 @@ export function assets(layouts, bind) {
     let item = saved.get(key);
     let valid = item?.seen >= 0 && item.geometry===geometry && item.state===state
       && (key!==mesh || item.material===material);
-    if (repeated && valid && item.seen===revision) return item;
+    if (valid && ((repeated && item.seen===revision) || reuseBindings(item,mesh))) return item;
     const layout = valid ? item.layout : layouts[programFor(mesh).key];
     if (!layout) throw Error('Missing Metal shader for '+mesh.name+' '+programFor(mesh).key);
     const index = resource(geometry.index,4);
     const indexBytes = index ? geometry.index.array instanceof Uint16Array ? 2 : 4 : 0;
     const buffers = valid ? item.buffers : new Array(layout.attributes.length);
+    const inputs = valid ? item.inputs : new Array(buffers.length);
     valid = valid && index===item.index && indexBytes===item.indexBytes;
     for (let i=0; i<buffers.length; ++i) {
-      const id = resource(attribute(mesh,layout.attributes[i].name),1);
+      const name = layout.attributes[i].name;
+      const buffer = attribute(mesh,name);
+      const id = resource(buffer,1);
+      const input = inputs[i] ??= {name,instance:name==='instanceMatrix' || name==='instanceColor'};
+      input.buffer=buffer;
+      input.entry=saved.get(buffer);
       valid = valid && buffers[i]===id;
       buffers[i]=id;
     }
@@ -125,6 +152,9 @@ export function assets(layouts, bind) {
     const style = drawStyle(mesh,layout);
     const description = { style, buffers, index, indexBytes, slots:layout.textures.map(texture=>texture.slot), bytes:layout.bytes };
     item = own(key,3,JSON.stringify(description));
+    item.inputs=inputs;
+    item.indexSource=geometry.index;
+    item.indexEntry=index ? saved.get(geometry.index) : null;
     item.buffers=buffers;
     item.layout=layout;
     item.state=state;
@@ -141,6 +171,7 @@ export function assets(layouts, bind) {
     for(let i=0;i<pending.length;i++){
       const entry=pending[i];
       if(all || entry.id>stagedThrough && entry.seen+1<revision){
+        entry.current=false;
         bind(0,entry.id,'');
         entry.seen=-1;
       } else {

@@ -198,6 +198,11 @@ export const raySwim = `
   }
 `;
 
+export const raySpot = {
+  margin: .335, compression: .09, radius: .106, variation: .07,
+  support: .271, spread: .58, areaCorrection: .2, average: .07,
+};
+
 export const raySkin = `
   varying vec3 skinPoint;
   vec3 albedo() {
@@ -212,23 +217,24 @@ export const raySkin = `
     float keel=1.-smoothstep(.029,.32,z);
     float border=min(min(u,1.-u),1.-z/5.6);
     float hem=wing*(1.-smoothstep(.008,.072,border));
-    vec2 g=skinPoint.xz*vec2(4.06,4.32);
+    vec2 g=skinPoint.xz*vec2(3.04,3.37);
     g+=vec2(.18,-.27)*sin(g.yx*.74)+.65*sin(g.yx*.29);
     vec2 cell=floor(g);
     vec3 bits=fract(cell.xyx*vec3(.1031,.11369,.13787));
     bits+=dot(bits,bits.yzx+19.19);
     float hash=fract((bits.x+bits.y)*bits.z);
-    vec2 site=.273+.454*fract(hash*vec2(11.23,31.65));
+    vec2 site=${F(raySpot.margin)}+${F(1-2*raySpot.margin)}*fract(hash*vec2(11.23,31.65));
     vec2 d=fract(g)-site;
-    d.x*=.89+.11*cos(.7*g.y);
+    d.x*=${F(1-raySpot.compression)}+${F(raySpot.compression)}*cos(.7*g.y);
     float footprint=max(.024,.55*length(fwidth(g)));
-    float r=.11+.092*hash;
-    float blur=min(.177,footprint*.55);
+    float r=${F(raySpot.radius)}+${F(raySpot.variation)}*hash;
+    float blur=min(${F(raySpot.support)}-r,footprint*${F(raySpot.spread)});
     float fleck=1.-smoothstep(r-blur,r+blur,length(d));
     float grain=sin(16.3*g.x+7.8*g.y)*sin(14.9*g.y-3.6*g.x);
     float crown=(1.-smoothstep(1.57,2.53,x))*(1.-.82*keel);
     float dots=(1.-hem)*mix(.044,.934,crown)*step(.059,hash);
-    dots*=mix(fleck,.09,smoothstep(.33,.89,footprint));
+    float coverage=r*r/(r*r+${F(raySpot.areaCorrection)}*blur*blur);
+    dots*=mix(fleck*coverage,${F(raySpot.average)},smoothstep(.205,.57,footprint));
     vec3 back=mix(vec3(.007,.011,.021),vec3(.015,.024,.041),wing);
     back+=vec3(.017,.013,.011)*(.93*keel+.47*hem+.35*cos(3.7*x+z));
     back+=vec3(.014,.017,.019)*(.35+.28*grain)*(1.-smoothstep(.09,.29,footprint));
@@ -338,6 +344,9 @@ export function spottedRay(THREE,kit,light,mount) {
     float sandlight=(1.-smoothstep(-.41,.42,N.y))*.36+.057;
     float cheek=smoothstep(1.72,2.34,skinPoint.x)*(1.-smoothstep(.81,1.,abs(skinPoint.z)));
     lit+=base*vec3(.82,.84,.78)*(sandlight+.15*cheek)*contact;
+    float ink=smoothstep(0.,.52,N.y)*(1.-smoothstep(.035,.3,base.g));
+    ink*=1.-.63*smoothstep(1.69,2.53,skinPoint.x);
+    lit*=mix(1.,.245,ink);
   `);
   const shadow = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
     uniforms: { seconds: light.seconds, horizon: light.horizon, reveal: light.reveal },

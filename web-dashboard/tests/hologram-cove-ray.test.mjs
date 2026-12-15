@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { coveCorals } from '../hologram/worlds/cove-corals.js';
-import { rayPath as P } from '../hologram/worlds/cove-ray.js';
+import { rayPath as P, raySpot } from '../hologram/worlds/cove-ray.js';
 import {lagoonWater} from '../hologram/worlds/cove-water.js';
 import { gardens, banks } from '../hologram/worlds/cove-tidepools.js';
 
@@ -20,6 +20,31 @@ function smoothstep(e0, e1, x) {
   const t = min(1, max(0, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 }
+
+test('a ray spot stays inside its moving cell and retains its area as the viewing footprint grows', () => {
+  const { margin, compression, radius, variation, support, spread, areaCorrection, average } = raySpot;
+  assert.ok(support < margin * (1 - 2 * compression));
+  assert.ok(support > radius + variation);
+  const bins = 64;
+  const steps = 384;
+  let mean = 0;
+  for (let i = 0; i < bins; i++) {
+    const r = radius + variation * (i + .5) / bins;
+    mean += PI * r * r / Math.sqrt(1 - 2 * compression);
+    for (const footprint of [.024, .09, .16, .29, .5, .92]) {
+      const blur = min(support - r, footprint * spread);
+      const coverage = r * r / (r * r + areaCorrection * blur * blur);
+      let area = 0;
+      for (let j = 0; j < steps; j++) {
+        const d = (j + .5) * support / steps;
+        const fleck = 1 - smoothstep(r - blur, r + blur, d);
+        area += fleck * coverage * 2 * PI * d * support / steps;
+      }
+      assert.ok(abs(area / (PI * r * r) - 1) < .004);
+    }
+  }
+  assert.ok(abs(mean / bins - average) < .001);
+});
 
 function floorY(x, z, folded) {
   const u = folded ? x / 2.83 : x, v = folded ? z / 1.86 : z;
