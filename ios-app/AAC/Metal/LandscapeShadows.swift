@@ -62,6 +62,18 @@ enum LandscapeShadows {
         context.setObject(cast, forKeyedSubscript: "__aacCast" as NSString)
     }
 
+    static func installNormals(in context: JSContext, compute: @escaping ([Float], [UInt32]) -> [Float]) {
+        let surface: @convention(block) (JSValue, JSValue, JSValue) -> Bool = { points, index, output in
+            guard let mesh = Mesh(points, index) else { return false }
+            let normals = compute(mesh.points, mesh.faces)
+            return unsafe withBuffer(output, kJSTypedArrayTypeFloat32Array, normals.count) { (values: UnsafeMutableBufferPointer<Float>) in
+                for i in normals.indices { unsafe values[i] = normals[i] }
+                return true
+            } ?? false
+        }
+        context.setObject(surface, forKeyedSubscript: "__aacNormals" as NSString)
+    }
+
     private static func withBuffer<Element: BitwiseCopyable, Result>(
         _ input: JSValue, _ type: JSTypedArrayType, _ required: Int?,
         _ body: (UnsafeMutableBufferPointer<Element>) -> Result

@@ -1,5 +1,5 @@
 import { architecture } from '../hologram/worlds/architecture.js';
-import { flock } from '../hologram/worlds/canyon-swifts.js';
+import { flock, installFlightNormals } from '../hologram/worlds/canyon-swifts.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
@@ -396,4 +396,41 @@ test('the seven swifts have room to bank through both ends of their flight',()=>
   clearance(7.083);
   clearance(7.40);
   for(let i=0;i<5400;i++)clearance(i/60);
+});
+
+test('both swift meshes share the native normals and recover on a declined frame',async t=>{
+  const root=new THREE.Group();
+  let tick, expected, calls=0;
+  const prior=globalThis.__aacNormals;
+  t.after(()=>{
+    installFlightNormals(undefined);
+    if(prior===undefined) delete globalThis.__aacNormals;
+    else globalThis.__aacNormals=prior;
+  });
+  flock(THREE,{root,tick:fn=>{tick=fn;}});
+  const bird=root.getObjectByName('Soaring swifts').geometry;
+  const {normal,position}=bird.attributes;
+  assert.equal(bird,root.getObjectByName('Swift shadows').geometry);
+  const reference=new THREE.BufferGeometry().setIndex(bird.index).setAttribute('position',position);
+  globalThis.__aacNormals=(points,indices,out)=>{
+    assert.equal(points,position.array);
+    assert.equal(indices,bird.index.array);
+    assert.equal(out,normal.array);
+    reference.computeVertexNormals();
+    expected=reference.attributes.normal.array;
+    if(++calls===2){
+      out.fill(NaN);
+      return false;
+    }
+    out.set(expected);
+    return true;
+  };
+  await import('../../ios-app/Renderer/shadows.js?swifts');
+  for(const time of [0,7.083,7.4,241.5]){
+    const version=normal.version;
+    tick(time);
+    assert.equal(normal.version,version+1);
+    assert.deepEqual(normal.array,expected);
+  }
+  assert.equal(calls,4);
 });

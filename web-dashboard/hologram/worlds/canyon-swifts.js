@@ -126,12 +126,21 @@ const fragmentShader=`
   }
 `;
 
+let surfaceNormals;
+export function installFlightNormals(compute){
+  surfaceNormals=compute;
+}
+
 function flightNormals(THREE,geometry) {
   const points=geometry.attributes.position.array, indices=geometry.index.array;
   const normals=new THREE.BufferAttribute(new Float32Array(points.length),3);
   geometry.setAttribute('normal',normals);
   const n=normals.array;
   return ()=>{
+    if(surfaceNormals?.(points,indices,n)){
+      normals.needsUpdate=true;
+      return;
+    }
     n.fill(0);
     for(let i=0;i<indices.length;i+=3){
       const a=indices[i]*3,b=indices[i+1]*3,c=indices[i+2]*3;
@@ -197,6 +206,8 @@ export function flock(THREE,kit) {
       const c=cos(stroke),s=sin(stroke);
       const cw=cos(wrist),sw=sin(wrist);
       const fan=.89+.21*side*side+.119*cos(a*6+i);
+      const bend=.101-.097*cos(beat-.91),tilt=.075*flutter*sin(beat-.13)+.103*sin(3*a+i);
+      const p=position.array;
       for(let j=0;j<stride;j++){
         const k=j*4;
         let u=shape[k],v=shape[k+1],h=shape[k+2];
@@ -205,7 +216,7 @@ export function flock(THREE,kit) {
           let reach=Math.abs(v);
           if(reach>.62){
             const d=reach-.59;
-            u-=d*flutter*(.101-.097*cos(beat-.91));
+            u-=d*flutter*bend;
             reach=.59+cw*d-sw*(h-.11);
             h=.11+sw*d+cw*(h-.11);
           }
@@ -214,10 +225,13 @@ export function flock(THREE,kit) {
           h=.062+s*wing+c*(h-.062);
         }else if(shape[k+3]===2){
           v*=fan;
-          h+=(u+.262)*(.075*flutter*sin(beat-.13)+.103*sin(3*a+i));
+          h+=(u+.262)*tilt;
         }
         const w=v*up-h*lean;
-        position.setXYZ(i*stride+j,x+u*forward-w*side,y+v*lean+h*up,z+u*side+w*forward);
+        const at=3*(i*stride+j);
+        p[at]=x+u*forward-w*side;
+        p[at+1]=y+v*lean+h*up;
+        p[at+2]=z+u*side+w*forward;
       }
     }
     position.needsUpdate=true;

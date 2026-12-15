@@ -198,7 +198,7 @@ enum GlacierSurface {
         }
     }
 
-    private static func normals(_ rest: [Float], _ indices: [UInt32]) -> [Float] {
+    static func normals(_ rest: [Float], _ indices: [UInt32]) -> [Float] {
         var result = [Float](repeating: 0, count: rest.count)
         for i in stride(from: 0, to: indices.count, by: 3) {
             let a = Int(indices[i]) * 3, b = Int(indices[i + 1]) * 3, c = Int(indices[i + 2]) * 3

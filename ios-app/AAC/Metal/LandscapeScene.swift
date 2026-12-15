@@ -52,6 +52,7 @@ final class LandscapeScene {
         MetalTypography.install(in: context)
         GlacierSurface.install(in: context)
         LandscapeShadows.install(in: context)
+        LandscapeShadows.installNormals(in: context, compute: GlacierSurface.normals)
         data.install(in: context)
         let decode: @convention(block) (JSValue) -> JSValue? = { value in
             guard value.isString, let source = value.toString(), let parsed = Data(base64Encoded: source),
