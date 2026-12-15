@@ -3116,6 +3116,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-xtask/src/bundle.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-xtask/src/clean.rs",
       "kind": "internal",
       "evidence": [],
@@ -5050,6 +5056,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-landscape-audio.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-landscape-events.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

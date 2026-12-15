@@ -1,11 +1,11 @@
-import { scoreSpace } from './score-space.js';
-import { barSeconds, prepareOpening, scoreBar, scoreClock, scorePosition } from './score.js';
+import { openBank } from './landscape-samples.js';
+import { score, scoreChange } from './score.js';
 import { playCue } from './cues.js';
 import { landscapeMix } from './landscape-audio.js';
 import { thunderAge } from './worlds/eruption-clock.js';
 
-export const scoreRelease=.34;
-export const levels = Object.freeze({ music: 1.08, ambience: .625, sounds: .416 });
+export const scoreRelease=.46;
+export const levels = Object.freeze({ music: .76, ambience: 1, sounds: .78 });
 const channels = Object.keys(levels);
 
 export function scoreLevel(kind,clock,live,detail) {
@@ -17,9 +17,9 @@ export function scoreLevel(kind,clock,live,detail) {
 
 export function soundtrackOutput(context) {
   const input=context.createGain();
-  input.gain.value=1.65;
+  input.gain.value=1;
   const mix=context.createDynamicsCompressor();
-  mix.threshold.value=-11.5;
+  mix.threshold.value=-5.5;
   mix.ratio.value=9;
   mix.knee.value=7;
   input.connect(mix);
@@ -28,25 +28,24 @@ export function soundtrackOutput(context) {
 }
 
 function silence(track) {
-  clearTimeout(track.preparation);
   clearTimeout(track.retire);
   track.player?.stop();
+  track.player = track.bank = track.tail = undefined;
   track.bus.disconnect();
 }
 
-function fade(bus, value, seconds) {
-  bus.gain.setTargetAtTime(value, bus.context.currentTime, seconds);
-}
-
-export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighbors = () => []) {
-  let current, kind, close=false, previous = { music:true, ambience:true, sounds:true };
+export function soundscape({ ui, toggle }, active, invalidate = () => {}, open = openBank) {
+  let current, kind, scene, close=false, previous = { music:true, ambience:true, sounds:true };
   const waiting = new Map();
   const gestures = new Set();
   const finished = cancel => gestures.delete(cancel);
 
   function cancelGestures() {
     for (const cancel of gestures) cancel();
+    gestures.clear();
     waiting.clear();
+    const pending = current?.transition?.name;
+    if (pending && !['on','chart','replay'].includes(pending)) current.transition = undefined;
   }
 
   function cancelCues(sounds) {
@@ -72,7 +71,8 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
     gestures.clear();
     sync();
     if (!session) return;
-    clearTimeout(session.timer);
+    for (const job of session.jobs.values()) job.controller.abort();
+    session.jobs.clear();
     clearTimeout(session.timeout);
     const { context } = session;
     context.onstatechange = null;
@@ -89,11 +89,28 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
     ui.sound.setAttribute('aria-label', 'Retry sound');
   }
 
+  function enabled(key) {
+    return previous[key] && !current?.failures.has(key);
+  }
+
+  function missing(session, key) {
+    session.jobs.delete(key);
+    session.failures.add(key);
+    if (!channels.some(enabled)) return unavailable();
+    route(session, key);
+    ui[key].checked = false;
+    const names = { music: 'Music', sounds: 'Interactions', ambience: 'Environment' };
+    const failed = Array.from(session.failures, name => names[name]).join(', ');
+    ui.audioError.hidden = ui.audioStatus.hidden = false;
+    ui.audioError.textContent = ui.audioStatus.textContent = failed + ' unavailable. Turn on again to retry.';
+    invalidate();
+  }
+
   function cue(name, direction = 1) {
-    if (!current || !previous.sounds || !active()) return;
+    if (!current || !enabled('sounds') || !active()) return;
     const transition = name === 'chart' || name === 'replay';
-    if (!current.started) {
-      if (transition) current.transition = { name, direction, expires: performance.now() + 250 };
+    if (!current.sounds) {
+      if (transition || name === 'on' || !current.transition || current.transition.name === 'on') current.transition = { name, direction, expires: performance.now() + (name === 'on' ? 1500 : 250) };
       return;
     }
     const { context, sounds } = current;
@@ -105,7 +122,8 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
     }
     try {
       if (transition) cancelCues(sounds);
-      const cancel = playCue(context, sounds.bus, name, now + .008, direction < 0 ? -1 : 1, kind, finished);
+      const cancel = playCue(context, sounds.bus, sounds.bank, name, now + .008, direction < 0 ? -1 : 1, kind ?? 'skyline', finished);
+      if (!cancel) return;
       if (transition || name === 'on') sounds.swell = cancel;
       else gestures.add(cancel);
     } catch {
@@ -113,121 +131,120 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
     }
   }
 
-  function schedule(session) {
-    clearTimeout(session.timer);
-    if (session !== current || !session.music || !active()) return;
-    try {
-      const { context, music } = session;
-      const now = context.currentTime;
-      const ready = now + .024;
-      if (music.next < now + .65) {
-        music.clock ??= scoreClock(music.tail?.clock ?? session.clock, music.place, ready);
-        session.clock = music.clock;
-        const { origin } = music.clock;
-        const { index, when, elapsed } = scorePosition(origin, Math.max(music.next, ready), music.place);
-        music.previous = music.cancel;
-        music.cancel = scoreBar(context, music.player.input, when, index, music.place, elapsed, music.from);
-        if (music.startsAt === undefined) {
-          music.startsAt = when;
-          if (music.tail) retire(session, music.tail, scoreRelease, when);
-        } else music.tail = undefined;
-        music.from = undefined;
-        music.next = origin + (index + 1) * barSeconds(music.place);
-        prepareMusic(session, music, index);
-      }
-      session.timer = setTimeout(() => schedule(session), Math.max(80, (music.next - now - .5) * 1000));
-    } catch {
-      unavailable();
-    }
-  }
-
-  function prepareMusic(session, track, index) {
-    clearTimeout(track.preparation);
-    function* openings() {
-      const nearby = new Set(neighbors());
-      for (const bar of [index, index + 1]) for (const next of nearby) {
-        if (next && next !== kind) yield* prepareOpening(session.context, next, bar);
-      }
-    }
-    const pieces = openings();
-    function prepare() {
-      if (session !== current || session.music !== track || !active() || session.context.state !== 'running') return;
-      try {
-        if (!pieces.next().done) track.preparation = setTimeout(prepare, 44);
-      } catch {
-        clearTimeout(track.preparation);
-      }
-    }
-    track.preparation = setTimeout(prepare, 280);
-  }
-
-  function retire(session, track, seconds, when=session.context.currentTime) {
+  function retire(session, track, seconds, when = session.context.currentTime) {
+    track.bus.gain.cancelScheduledValues(when);
     track.bus.gain.setTargetAtTime(0, when, seconds);
+    clearTimeout(track.retire);
     track.retire = setTimeout(() => {
       if (session.tracks.delete(track)) silence(track);
-    }, Math.max(0,when-session.context.currentTime)*1000+seconds*9000);
+    }, Math.max(0, when - session.context.currentTime) * 1000 + seconds * 9_000);
   }
 
-  function route(session, key, changePlace) {
-    let track = session[key];
-    const level = levels[key];
-    const place = key === 'ambience' ? session.latest?.place : kind;
-    const enabled = previous[key] && (place || key === 'sounds');
-    if (track) {
-      if (enabled && (key === 'sounds' || track.place === place)) return;
-      clearTimeout(track.preparation);
-      if (key === 'music') {
-        const now = session.context.currentTime;
-        track.previous?.(now);
-        track.cancel?.(now);
-        if (track.startsAt > now) {
-          const pending = track;
-          track = pending.tail;
-          session.tracks.delete(pending);
-          silence(pending);
-          if (track) {
-            clearTimeout(track.retire);
-            track.bus.gain.cancelScheduledValues(pending.startsAt);
-          }
-        }
-        if (track) track.tail = undefined;
-      }
-      if (!enabled) {
-        for (const other of session.tracks) {
-          if (other!==track && other.key===key) fade(other.bus,0,.008);
-        }
-      }
-      if (track && (!enabled || key!=='music')) retire(session,track,enabled ? .136 : .008);
-      session[key] = null;
-      if (key === 'sounds') cancelCues(track);
-    }
-    if (!enabled) return;
+  function audible(session, track) {
+    const now = session.context.currentTime;
+    if (!track || !track.tail || track.start <= now) return track;
+    const tail = track.tail;
+    session.tracks.delete(track);
+    silence(track);
+    clearTimeout(tail.retire);
+    tail.bus.gain.cancelScheduledValues(track.start);
+    return tail;
+  }
+
+  function install(session, key, place, bank) {
     const { context, mix } = session;
+    const now = context.currentTime;
+    const old = audible(session, session[key]);
+    if (old && old.place === place) {
+      session[key] = old;
+      return;
+    }
     const bus = context.createGain();
     bus.gain.value = 0;
     bus.connect(mix);
-    const fresh = session[key] = { bus, place, key };
-    session.tracks.add(fresh);
+    const track = session[key] = { bus, place, key, start: now };
+    for (const retired of session.tracks) {
+      if (retired.key === key && retired !== old) retire(session, retired, .014);
+    }
+    session.tracks.add(track);
     if (key === 'music') {
-      fresh.tail = track;
-      fresh.from = track?.place;
-      fresh.next = 0;
-      fresh.focus = scoreLevel(kind,session.latest?.clock ?? 0,previous.ambience && session.latest?.live,close);
-      fresh.player = scoreSpace(context, bus, kind);
+      track.start = scoreChange(old?.player, now);
+      track.focus = scoreLevel(place, session.latest?.clock ?? 0, enabled('ambience') && session.latest?.live, close);
+      track.player = score(context, bus, bank, place, track.start, session.positions.get(place) ?? 0);
+      if (old) {
+        session.positions.set(old.place, old.player.position(track.start));
+        old.tail = undefined;
+        track.tail = old;
+      }
+    } else if (key === 'ambience') {
+      track.player = landscapeMix(context, bus, place, bank);
+      playFrame(track, session.latest);
+    } else {
+      track.bank = bank;
+      const pending = session.transition;
+      session.transition = undefined;
+      if (pending?.expires >= performance.now()) cue(pending.name, pending.direction);
     }
-    if (key === 'ambience') {
-      fresh.player = landscapeMix(context, bus, place);
-      playFrame(fresh,session.latest);
-    }
-    fade(bus, level*(fresh.focus ?? 1), changePlace ? .124 : key === 'sounds' ? .008 : .042);
+    if (old) retire(session, old, key === 'music' ? scoreRelease : .106, track.start);
+    const level = levels[key] * (track.focus ?? 1);
+    bus.gain.setTargetAtTime(level, track.start, old ? .133 : key === 'sounds' ? .004 : .046);
   }
 
-  function update(session, changePlace) {
+  function route(session, key) {
+    const track = session[key];
+    const place = key === 'ambience' ? session.latest?.place : key === 'sounds' ? 'all' : kind;
+    const requested = enabled(key) && place;
+    const job = session.jobs.get(key);
+    if (job) {
+      if (requested && job.place === place) return;
+      job.controller.abort();
+      session.jobs.delete(key);
+    }
+    if (!requested) {
+      if (key === 'sounds') session.transition = undefined;
+      if (!track) return;
+      if (key === 'sounds') cancelCues(track);
+      const now = session.context.currentTime;
+      if (key === 'music') {
+        const live = audible(session, track);
+        session.positions.set(live.place, live.player.position(now));
+      }
+      for (const other of session.tracks) if (other.key === key) retire(session, other, .008);
+      session[key] = undefined;
+      return;
+    }
+    if (track?.place === place) return;
+    if (track?.tail && track.start > session.context.currentTime) {
+      session[key] = audible(session, track);
+      if (session[key].place === place) return;
+    }
+    const request = { place, controller: new AbortController() };
+    session.jobs.set(key, request);
+    const { signal } = request.controller;
+    const load = async () => {
+      if (signal.aborted) return;
+      try {
+        const bank = await open(session.context, key, place, signal);
+        if (signal.aborted || current !== session) return;
+        if (!active()) return stop();
+        session.jobs.delete(key);
+        try {
+          install(session, key, place, bank);
+        } catch {
+          unavailable();
+        }
+      } catch {
+        if (!signal.aborted && current === session) missing(session, key);
+      }
+    };
+    session.pendingReads[key] = session.pendingReads[key]?.then(load, load) ?? load();
+  }
+
+  function update(session) {
     if (!session.started) return;
     if (!active()) return stop();
     try {
-      for (const key of channels) route(session, key, changePlace);
-      schedule(session);
+      for (const key of channels) route(session, key);
     } catch {
       unavailable();
     }
@@ -236,21 +253,22 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
   function place(next) {
     if (next === kind) return;
     kind = next;
+    if (!kind) scene = undefined;
     if (current) {
       current.transition = undefined;
       cancelCues(current.sounds);
       if (!kind) current.latest=undefined;
-      update(current, true);
+      update(current);
     }
   }
 
   function focus(closeup, clock=0, live=false) {
     close=!!closeup;
     const track=current?.music;
-    if (!track) return;
+    if (!track || track.place !== kind) return;
     const level=scoreLevel(kind,clock,live,close);
     if (track.focus===level) return;
-    fade(track.bus,levels.music*level,level<.6 ? .022 : .15);
+    track.bus.gain.setTargetAtTime(levels.music*level, Math.max(track.start, track.bus.context.currentTime), level<.6 ? .022 : .15);
     track.focus=level;
   }
 
@@ -259,11 +277,11 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
   }
 
   function frame(clock, live, closeup, turn, pan, levels, place=kind) {
-    if (!current) return;
+    if (!kind) return;
+    const latest=scene??={};
     try {
-      focus(closeup,clock,live && previous.ambience && place===kind);
-      if (!previous.ambience || !kind || !place) return;
-      const latest=current.latest??={};
+      focus(closeup,clock,live && enabled('ambience') && place===kind);
+      if (!place) return;
       latest.place=place;
       latest.clock=clock;
       latest.live=!!live;
@@ -271,16 +289,18 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
       latest.turn=turn;
       latest.pan=pan;
       latest.levels=levels;
+      if (!current || !enabled('ambience')) return;
+      current.latest=latest;
       if (!current.started) return;
-      if (current.ambience?.place!==place) route(current,'ambience',true);
-      else playFrame(current.ambience,latest);
+      if (current.ambience?.place!==place || current.jobs.has('ambience')) route(current,'ambience');
+      if (current.ambience?.place===place) playFrame(current.ambience,latest);
     } catch {
       unavailable();
     }
   }
 
   function pause() {
-    const last=current?.latest;
+    const last=scene;
     if(last) frame(last.clock,false,last.closeup,last.turn,last.pan,last.levels,last.place);
   }
 
@@ -293,7 +313,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
     try {
       if (!current) {
         const context = new AudioContext({ latencyHint: 'interactive' });
-        const session = current = { context, tracks: new Set() };
+        const session = current = { context, tracks: new Set(), jobs: new Map(), pendingReads: {}, positions: new Map(), failures: new Set() };
         session.mix = soundtrackOutput(context);
         context.onstatechange = () => {
           if (current === session && context.state !== 'running' && session.started) unavailable();
@@ -301,6 +321,8 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
       }
       const session = current;
       const { context } = session;
+      session.latest = settings.ambience ? scene : undefined;
+      session.failures.clear();
       sync(settings);
       clearTimeout(session.timeout);
       const token = session.pending = {};
@@ -311,10 +333,10 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, neighb
         clearTimeout(session.timeout);
         if (!active() || context.state !== 'running') return failed();
         session.started = true;
-        update(session, false);
+        update(session);
         const pending = session.transition;
         session.transition = undefined;
-        if (pending && pending.expires >= performance.now()) cue(pending.name, pending.direction);
+        if (pending && pending.expires >= performance.now()) session.transition = pending;
         else if (acknowledge) cue('on');
       };
       if (context.state === 'running') ready();

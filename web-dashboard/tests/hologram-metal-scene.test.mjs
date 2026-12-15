@@ -742,6 +742,53 @@ test('both panes locate the braking coach, wheel spray, funnel, bell and rain ch
   }
 });
 
+test('rescue, hawk, pilot cutter and crane foley project from the posed subjects across the hinge', t => {
+  const seat={x:0,y:314,z:223};
+  const config={...defaults,mode:'duo',auto:true,tabletop:true,seat,angle:134.06,bendRadius:3.1*360/(Math.PI*45.94)};
+  for(const [kind,name] of [['stack','Red-tailed hawk'],['ribbon','Air rescue'],['beams','Harbor tug'],['heat','Island cutters']]) {
+    const chart=exhibit(kind);
+    const {stage,scene,display,size:bounds}=foldedWorld(t,chart);
+    const native=metalWorld(lib.layouts,label,()=>{});
+    t.after(()=>native.dispose());
+    const surface={...size,...bounds};
+    native.set(chart,chart.items[0].id,'cinematic',true,'entry');
+    const subject=scene.getObjectByName(name);
+    let loads;
+    scene.traverse(node=>{
+      if(node.material?.uniforms?.hoists && node.material?.uniforms?.hoists.value.length===2) loads=node.material.uniforms.hoists.value;
+    });
+    const distinct=[new Set(),new Set()];
+    for(const x of [-90,0,90]) for(const angle of [0,1.57,3.14,-1.57]) for(const time of [0,4.15,7.5,13.1,23.5,43.5]){
+      const eye={...seat,x};
+      stage.frame(config,eye,1,time,true,16,{angle});
+      const packet=native.frame({config,size:surface,eye,time,progress:1,effects:true,delta:16,control:{angle}});
+      assert.deepEqual(packet.soundPan,stage.soundPan,kind);
+      assert.equal(packet.soundPan.length,kind==='beams'?4:3);
+      function expect(slot,position){
+        const [u]=display(position);
+        const p=Math.max(-1,Math.min(1,u*2-1));
+        assert.ok(Math.abs(p-packet.soundPan[slot+2])<.0001,[kind,time,x,angle,slot,p,packet.soundPan[slot+2]].join());
+        distinct[slot].add(Math.round(p*100));
+      }
+      if(kind==='beams'){
+        for(const [slot,load] of loads.entries()){
+          expect(slot,subject.parent.localToWorld(new Vector3(load.x,load.z,load.y)));
+        }
+      } else if(kind==='heat'){
+        const {seconds,balance,horizon}=subject.material.uniforms;
+        const theta=4.16+seconds.value*.019*1.91;
+        const point=subject.localToWorld(new Vector3(Math.sin(theta)*49.5,balance.value.x+1.96,-Math.cos(theta)*49.5));
+        if(horizon.value>.2){
+          const d=Math.max(0,-point.z-28);
+          point.z+=d*d/(17+d);
+        }
+        expect(0,point);
+      } else expect(0,subject.getWorldPosition(new Vector3()));
+    }
+    for(const slot of distinct.slice(0,kind==='beams'?2:1)) assert.ok(slot.size>10,kind);
+  }
+});
+
 test('the native sound positions travel with the presented Canyon frame only',t=>{
   const world=metalWorld(lib.layouts,label,()=>{});
   t.after(()=>world.dispose());
@@ -766,7 +813,8 @@ test('the native sound positions travel with the presented Canyon frame only',t=
   const last=during(.39,.218);
   assert.equal(last.soundKind,'stack');
   assert.equal(last.soundTime,.39);
-  assert.equal(last.soundPan.length,2);
+  assert.equal(last.soundPan.length,3);
+  assert.ok(last.soundPan.every(p=>Number.isFinite(p)&&Math.abs(p)<=1));
   assert.equal(last.defocus,1);
   const incoming=during(.4,.22);
   assert.equal(incoming.soundKind,'skyline');

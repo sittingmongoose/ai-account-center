@@ -1,11 +1,35 @@
 import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { reels } from '../hologram/recordings.js';
+import { packed } from './sound-recordings.mjs';
 
 const ui = new URL('../../dist/ui/', import.meta.url);
 const html = readFileSync(new URL('app/index.html', ui), 'utf8');
 const assets = [...html.matchAll(/'(\/pkg\/[a-f0-9]{12}\/(?:hologram|detector|landscapes|scenery|acoustics)\.mjs)'/g)].map(match => match[1]);
+
+test('the offline shell, player and manifest reference the same seventeen complete recordings', () => {
+  const manifest = JSON.parse(readFileSync(new URL('ui-build-manifest.json', ui), 'utf8'));
+  const files = manifest.files.filter(({path}) => path.endsWith('.mp3'));
+  const index = [...html.matchAll(/<meta name="aac-landscape-recordings" content='([^']+)'/g)];
+  assert.equal(index.length, 1);
+  const player = readFileSync(new URL(assets.find(name => name.endsWith('/acoustics.mjs')).slice(1), ui), 'utf8');
+  const tracks = [...Object.values(reels.music), ...Object.values(reels.ambience), reels.sounds];
+  const expected = tracks.map(track => track.url).sort();
+  assert.equal(new Set(expected).size, 17);
+  assert.deepEqual(JSON.parse(index[0][1]).sort(), expected);
+  assert.deepEqual(files.map(({path}) => '/' + path).sort(), expected);
+  assert.deepEqual([...new Set(player.match(/\/pkg\/[a-f0-9]{12}\/[a-z-]+\.mp3/g))].sort(), expected);
+  for (const track of tracks) {
+    const file = files.find(({path}) => '/' + path === track.url);
+    const data = readFileSync(new URL(file.path, ui));
+    assert.equal(file.bytes, track.bytes);
+    assert.equal(createHash('sha256').update(data).digest('hex'), file.sha256);
+    assert.ok(data.equals(packed(track)), track.url);
+  }
+});
 
 test('all five hologram modules become standalone scripts in a retained copy', async () => {
   assert.equal(assets.length, 5);

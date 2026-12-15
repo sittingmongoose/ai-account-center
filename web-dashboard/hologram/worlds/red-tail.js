@@ -431,6 +431,7 @@ export function redTail(THREE,kit) {
     const distance=origin.distanceTo(wicker);
     position(1.2*pass*(1.-THREE.MathUtils.smootherstep(distance,6.75,13.25)));
   });
+  kit.prepareView?.(()=>kit.soundAt?.(2,mesh,0,0,0));
   kit.tick(time=>{
     const t = kit.phase?.enabled===false ? 0 : time;
     const tau = ((t%hawkPeriod)+hawkPeriod)%hawkPeriod/hawkPeriod;

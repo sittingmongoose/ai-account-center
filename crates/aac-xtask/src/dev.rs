@@ -388,6 +388,7 @@ fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("mjs" | "js") => "text/javascript",
         Some("webmanifest") => "application/manifest+json",
+        Some("mp3") => "audio/mpeg",
         Some("mp4") => "video/mp4",
         Some("jpg") => "image/jpeg",
         Some("png") => "image/png",

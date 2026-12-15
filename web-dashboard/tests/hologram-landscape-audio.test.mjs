@@ -1,18 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { landscapeAudio, landscapeMix } from '../hologram/landscape-audio.js';
-import { landscapeSample } from '../hologram/landscape-samples.js';
+import { landscapeAudio as bed, landscapeMix as mix } from '../hologram/landscape-audio.js';
+import { acousticStage, landscapeSample, identify } from './sound-recordings.mjs';
+import { reels } from '../hologram/recordings.js';
+import { tick } from './sound-fixture.mjs';
 import { scoreLevel, soundscape } from '../hologram/audio.js';
 import { coastLight } from '../hologram/worlds/coast-light.js';
-import { strikes, storm } from '../hologram/worlds/eruption-clock.js';
+import { strikes, storm, thunderAge } from '../hologram/worlds/eruption-clock.js';
 import { eruptionLight } from '../hologram/worlds/volcano-eruption.js';
 
 const kinds = ['skyline', 'columns', 'ribbon', 'ring', 'stack', 'deck', 'beams', 'heat'];
+
+function landscapeAudio(context, bus, kind) {
+  return bed(context, bus, kind, acousticStage(context, kind).bank);
+}
+
+function landscapeMix(context, bus, kind) {
+  return mix(context, bus, kind, acousticStage(context, kind).bank);
+}
 
 function session() {
   const sources = [], buffers = [], paths = [];
   const param = () => ({
     value: 0, changes: [],
+    cancelScheduledValues(at) { this.changes=this.changes.filter(change=>change[1]<at); },
     setTargetAtTime(value, at, time) {
       assert.ok(Number.isFinite(value) && at >= context.currentTime && time > 0);
       this.changes.push([value, at, time]);
@@ -46,7 +57,7 @@ function session() {
         start(at, offset = 0) {
           assert.ok(at >= context.currentTime && offset >= 0 && offset < this.buffer.duration);
           this.startAt = at;
-          this.offset = offset;
+          this.offset = identify(context,this,offset);
           this.gain = this.output.gain;
           this.pan = this.output.output.pan;
         },
@@ -173,31 +184,24 @@ test('the stereo mix preserves mono detail and headroom through a full close-up 
 
 test('all looping textures are click-free across wrap seams and free of NaN or DC offset', () => {
   const { context } = session();
-  const names = [
-    'metroHum', 'neonRain', 'drainGutter', 'tyreSpray',
-    'oceanTrough', 'shingleWash', 'saltSpindrift', 'breakerCrash', 'brineFoam',
-    'funnelDraw', 'barnTimber', 'wheatChaff', 'twisterFoot',
-    'mesaDraft', 'archFlute', 'screeGrains', 'burnerJet',
-    'harborDiesel', 'quaySlap', 'yardRigging', 'tugWake',
-    'glacierCreak', 'cableSing', 'spindriftIce', 'powderThump',
-    'alleyStill', 'ceramicRoof', 'silkDrizzle', 'rainChain',
-    'magmaVent', 'fumaroleJet', 'basaltCrackle', 'boltRip', 'sheaves',
-  ];
-  for (const name of names) {
-    const buf = landscapeSample(context, name);
-    const d = buf.getChannelData(0);
-    let mean = 0, diff2 = 0, maxAbs = 0;
-    for (let i = 0; i < d.length; i++) {
-      assert.ok(Number.isFinite(d[i]), `${name} non-finite sample`);
-      mean += d[i];
-      maxAbs = Math.max(maxAbs, Math.abs(d[i]));
-      if (i) diff2 += (d[i] - d[i - 1]) ** 2;
+  for (const kind of kinds) {
+    const bank = acousticStage(context, kind);
+    for (const [name, buf] of bank.clips) {
+      if (!buf.loop) continue;
+      const d = buf.getChannelData(0);
+      let mean = 0, diff2 = 0, maxAbs = 0;
+      for (let i = 0; i < d.length; i++) {
+        assert.ok(Number.isFinite(d[i]), `${name} non-finite sample`);
+        mean += d[i];
+        maxAbs = Math.max(maxAbs, Math.abs(d[i]));
+        if (i) diff2 += (d[i] - d[i - 1]) ** 2;
+      }
+      const diffRms = Math.sqrt(diff2 / (d.length - 1)) || 1e-6;
+      const seamJump = Math.abs(d[0] - d[d.length - 1]);
+      assert.ok(Math.abs(mean / d.length) < .004, `${name} DC offset too high`);
+      assert.ok(maxAbs > .05 && maxAbs < .72, `${name} amplitude out of bounds: ${maxAbs}`);
+      assert.ok(seamJump < diffRms * 2, `${name} wrap seam jump ${seamJump.toFixed(4)} vs diffRms ${diffRms.toFixed(4)}`);
     }
-    const diffRms = Math.sqrt(diff2 / (d.length - 1)) || 1e-6;
-    const seamJump = Math.abs(d[0] - d[d.length - 1]);
-    assert.ok(Math.abs(mean / d.length) < .004, `${name} DC offset too high`);
-    assert.ok(maxAbs > .05 && maxAbs < .72, `${name} amplitude out of bounds: ${maxAbs}`);
-    assert.ok(seamJump < diffRms * 2, `${name} wrap seam jump ${seamJump.toFixed(4)} vs diffRms ${diffRms.toFixed(4)}`);
   }
 });
 
@@ -212,7 +216,7 @@ test('each frozen scene opens with a bed and returns to it without replaying the
     const gains = () => loops.map(v => v.gain.value);
     const resting = gains();
     assert.equal(resting.filter(v => v > 0).length, 3);
-    assert.ok(loops.length <= 7 && loops.every(v => v.loop && v.startAt === loops[0].startAt));
+    assert.ok(loops.length <= 8 && loops.every(v => v.loop && v.startAt === loops[0].startAt));
     const chain = loops.map(v => [v, v.output, v.output.output]);
     for (const [,, stereo] of chain) assert.equal(stereo.output, destination);
     let active = false;
@@ -246,18 +250,21 @@ test('each frozen scene opens with a bed and returns to it without replaying the
     landscapeAudio(context, destination, kind).stop();
     assert.equal(buffers.length, allocated);
   }
-  assert.equal(owners.size, 45);
-  assert.ok(buffers.reduce((sum, data) => sum + data.byteLength, 0) < 3 * 1024 * 1024);
+  assert.ok(owners.size >= 45);
+  assert.equal(buffers.length,0);
+  for(const {frames,channels} of Object.values(reels.ambience)) assert.ok(frames*channels*4 < 24 * 1024 * 1024);
 });
 
 test('the train, cable car, raptor, bell and horn follow the scene clock once per crossing, cancel on freeze and rearm on replay', () => {
-  for (const [kind, at] of [['skyline', 5.6], ['skyline', 9.17], ['skyline',10.5], ['ribbon',7.5], ['ribbon',23.5], ['ribbon',39.5], ['stack', 3.4], ['deck', 4.8], ['beams', (12.8 - 5) / 1.89]]) {
+  for (const [kind, at] of [['skyline', 5.6], ['skyline', 7.89], ['skyline', 9.17], ['skyline',10.5], ['ribbon',7.5], ['ribbon',23.5], ['ribbon',39.5], ['stack', .088 * 66], ['deck', 4.8], ['beams', (12.8 - 5) / 1.89]]) {
     const { context, sources } = session();
     const audio = landscapeAudio(context, {}, kind);
-    const motion = kind === 'skyline' && at !== 9.17;
-    const calls = () => sources.filter(v => !v.loop && v.offset < .05);
+    const motion = kind === 'skyline';
+    const target = motion ? new Map([[5.6,'brakes'],[7.89,'doors'],[9.17,'platform'],[10.5,'traction']]).get(at) : undefined;
+    const match = v => !v.loop && (!motion || v.buffer.name===target);
+    const calls = () => sources.filter(v => match(v) && v.offset < .05);
     audio.frame(at + 1, true);
-    const joined = sources.filter(v => !v.loop);
+    const joined = sources.filter(match);
     assert.equal(joined.length, Number(motion));
     if (motion) assert.ok(Math.abs(joined[0].offset - 1) < 1e-8);
     audio.frame(at - .05, true);
@@ -267,7 +274,7 @@ test('the train, cable car, raptor, bell and horn follow the scene clock once pe
       context.currentTime += 1 / 120;
       audio.frame(at + i / 120, true);
     }
-    assert.equal(calls().length, 1);
+    assert.equal(calls().length, 1, `${kind} ${at}`);
     const first = calls()[0];
     assert.ok(first.gain.value > 0);
     audio.frame(at + .11, false);
@@ -277,7 +284,7 @@ test('the train, cable car, raptor, bell and horn follow the scene clock once pe
     assert.equal(first.output, null);
     audio.frame(at + .12, true);
     assert.equal(calls().length, 1);
-    assert.equal(sources.filter(v => !v.loop && v.gain.value > 0).length, Number(motion));
+    assert.equal(sources.filter(v => match(v) && v.gain.value > 0).length, Number(motion));
     audio.frame(at - .05, true);
     audio.frame(at + .01, true);
     assert.equal(calls().length, 2);
@@ -291,7 +298,7 @@ test('the moving train resumes in sync across a delayed start, pause, seek and s
   for (const [name,at] of [['brakes',5.6],['traction',10.5]]) {
     const {context,sources}=session();
     const audio=landscapeAudio(context,{},'skyline');
-    const current=()=>sources.filter(src=>!src.loop && !src.stopAt);
+    const current=()=>sources.filter(src=>!src.loop && !src.stopAt && src.buffer.name===name);
     for (const [lap,offset] of [[0,.05],[1,.7],[1,.1],[1,1.45]]) {
       const time=lap*70/2.6 + at + offset;
       context.currentTime+=.4;
@@ -320,16 +327,24 @@ test('the moving train resumes in sync across a delayed start, pause, seek and s
 test('every visible volcanic flash gets a crack and a longer rumble, including the next storm', () => {
   const { context, sources } = session();
   const audio = landscapeAudio(context, {}, 'ring');
-  const quiet = sources.filter(v => v.gain.value === 0);
-  const level = () => Math.max(...quiet.map(v => v.gain.value));
+  const thunder = sources.filter(s => s.buffer.name === 'boltRip' || (s.buffer.name === 'magmaVent' && s.playbackRate.value === .68));
+  assert.equal(thunder.length,3);
+  const level = () => Math.max(...thunder.map(v=>v.gain.value));
   let strikes = 0;
   for (let t = 0; t < 145; t += .05) {
     if (eruptionLight(t).flash < .75 || eruptionLight(t - .05).flash >= .75) continue;
     strikes++;
     audio.frame(t - .12, true);
     assert.ok(level() < .11);
-    audio.frame(t + .1, true);
+    const start = t - thunderAge(t);
+    assert.ok(t - start > .19 && t - start < .29);
+    audio.frame(start + .219, true);
+    assert.equal(sources.filter(s => s.buffer.name === 'thunderhead').length, strikes - 1);
+    audio.frame(start + .253, true);
     assert.ok(level() > .25);
+    const hits = sources.filter(s => s.buffer.name === 'thunderhead');
+    assert.equal(hits.length, strikes);
+    assert.ok(hits.at(-1).gain.value > .35);
     audio.frame(t + 1.2, true);
     assert.ok(level() > .14);
     audio.frame(t + 1.21, false);
@@ -394,8 +409,12 @@ test('moving train, cabin, horn and temple tones follow their owners after they 
     player.frame(at+.06,true,0,0,second);
     assert.equal(tone.pan.value,second[index]);
     assert.equal(tone.gain.value,level);
-    assert.equal(sources.filter(s=>!s.loop).length,1);
-    if(kind==='skyline') assert.ok(sources.slice(5,7).every(s=>s.pan.value===second[1]));
+    const voices=sources.filter(s=>!s.loop);
+    const actions=kind==='skyline' ? at===5.6 ? ['brakes'] : ['platform','traction'] :
+      kind==='ribbon' ? ['arrival'] : kind==='deck' ? ['bell'] : ['horn'];
+    assert.deepEqual(voices.map(s=>s.buffer.name),actions);
+    assert.ok(voices.every(s=>s.pan.value===second[index]));
+    if(kind==='skyline') assert.deepEqual(sources.filter(s=>s.buffer.name==='tyreSpray').map(s=>s.pan.value),[second[1],second[1]]);
     if(kind==='deck') assert.equal(sources[3].pan.value,second[1]);
     player.stop();
   }
@@ -410,7 +429,7 @@ test('moving train, cabin, horn and temple tones follow their owners after they 
 test('the passing sedan carries two wheel splashes through the stereo field as water builds up', () => {
   const { context, sources } = session();
   const audio = landscapeAudio(context, {}, 'skyline');
-  const [tyre, spray] = sources.slice(-2);
+  const [tyre, spray] = sources.filter(v=>v.buffer.name==='tyreSpray');
   const crossing = 11.3 - 31.5 / 5;
   function pass(t) {
     audio.frame(t - .74, true);
@@ -498,7 +517,7 @@ test('the flame and hiss follow the visible near burner and the far burner has a
   for(const pair of [[-.65,.37],[-.23,.7]]){
     context.currentTime+=.06;
     player.frame(context.currentTime,true,0,angle,pair);
-    assert.deepEqual(sources.slice(4,7).map(source=>source.pan.value),[pair[0],pair[0],pair[1]]);
+    assert.deepEqual(sources.filter(source=>source.buffer.name==='burnerJet').map(source=>source.pan.value),[pair[0],pair[0],pair[1]]);
   }
   player.stop();
 });
@@ -591,7 +610,8 @@ test('thunder ducks the score around each crack only when the storm is moving an
     }
     context.currentTime+=1;
     player.frame(t+.253,true,1,0,[-.53,.65]);
-    assert.ok(sources[4].gain.value>.70);
+    assert.equal(sources[4].buffer.name,'boltRip');
+    assert.ok(sources[4].gain.value>.21);
     assert.equal(sources[4].pan.value,.65);
     player.frame(t+.26,false);
     assert.equal(sources[4].gain.value,0);
@@ -603,35 +623,37 @@ test('the pressure front fires once as the bolt crosses the sound delay and canc
   const {context,sources,buffers}=session();
   const bus={};
   const player=landscapeMix(context,bus,'ring');
-  const air=sources[0].output.output.output,pressure=air.output;
-  assert.equal(air.type,'highshelf');
+  const pressure=sources[0].output.output.output;
   assert.equal(pressure.output,bus);
-  assert.ok(air.frequency.value>3000 && air.gain.value>0);
+  assert.equal(pressure.gain.value,1);
+  const strikesHeard=()=>sources.filter(s=>s.buffer.name==='thunderhead');
   for(const epoch of [0,1200*storm]) for(const start of strikes) {
-    const before=sources.length;
+    const before=strikesHeard().length;
     for(let n=0;n<=7;n++){
       context.currentTime+=1/24;
       player.frame(start+epoch+n/24,true,1,0,[.18,n<7?-.61:-.32]);
-      assert.equal(sources.length,before+Number(n>=6));
+      assert.equal(strikesHeard().length,before+Number(n>=6));
       if(n===6) {
-        assert.ok(pressure.gain.value>1.7);
-        assert.equal(sources.at(-1).pan.value,-.61);
+        assert.ok(pressure.gain.value>1.17 && pressure.gain.value<1.35);
+        assert.equal(strikesHeard().at(-1).pan.value,-.61);
       }
     }
-    const impact=sources.at(-1);
+    const impact=strikesHeard().at(-1);
     assert.equal(impact.pan.value,-.32);
-    assert.ok(!impact.loop && impact.buffer.duration>.045 && impact.buffer.duration<.08);
+    assert.equal(impact.buffer.name,'thunderhead');
+    assert.ok(!impact.loop && impact.buffer.duration>5 && impact.buffer.duration<6);
     player.frame(epoch+start-.4,true);
     assert.equal(impact.stopAt,context.currentTime+.05);
     assert.equal(pressure.gain.value,1);
     player.frame(epoch+start+.27,true);
-    assert.equal(sources.length,before+1);
+    assert.equal(strikesHeard().length,before+1);
     player.frame(epoch+start+.27,false);
     assert.equal(pressure.gain.value,1);
   }
-  assert.equal(buffers.filter(b=>b.length===896).length,1);
+  assert.equal(buffers.length,0);
+  assert.equal(new Set(sources.filter(s=>!s.loop && s.buffer.name==='thunderhead').map(s=>s.buffer)).size,1);
   player.stop();
-  assert.ok(!air.output && !pressure.output);
+  assert.equal(pressure.output,null);
   assert.ok(sources.every(v=>!v.output && !v.onended));
 });
 
@@ -639,7 +661,7 @@ test('a stationary Dial received before audio unlock sets daytime surf and an ou
   const {context,sources}=session();
   const before=globalThis.AudioContext;
   const ui={sound:{},music:{},ambience:{},sounds:{},audioError:{},audioStatus:{}};
-  const mixer=soundscape({ui,toggle(){}},()=>true);
+  const mixer=soundscape({ui,toggle(){}},()=>true,()=>{},async (ctx,key,place)=>acousticStage(ctx,place).bank);
   let unlocked;
   const ready=new Promise(resolve=>{unlocked=resolve;});
   Object.assign(context,{
@@ -663,24 +685,26 @@ test('a stationary Dial received before audio unlock sets daytime surf and an ou
   context.state='running';
   unlocked();
   await ready;
-  assert.equal(sources.length,7);
-  assert.equal(sources[0].gain.value,.218-.052);
+  await tick();
+  assert.equal(sources.length,8);
+  assert.equal(sources[0].gain.value,.17-.052);
   assert.ok(sources.every(v=>v.loop));
   mixer.place('skyline');
   mixer.pause();
   mixer.frame(10.1,true,false,0,[.7,.4],[1,0],'heat');
   mixer.frame(10.23,true,false,0,[.7,.4],[1,0],'heat');
-  assert.equal(sources.length,7);
+  assert.equal(sources.length,8);
   mixer.frame(.4,true,false,0,[.7,.4],[-.45,.88],'skyline');
-  assert.ok(sources.length>7);
-  assert.equal(sources.at(-1).pan.value,-.45);
-  assert.equal(sources.at(-1).gain.value,.153*.88);
+  await tick();
+  assert.ok(sources.length>8);
+  assert.equal(sources.filter(v=>v.buffer.name==='tyreSpray').at(-1).pan.value,-.45);
+  assert.equal(sources.filter(v=>v.buffer.name==='tyreSpray').at(-1).gain.value,.153*.88);
   mixer.place('deck');
   const count=sources.length;
   mixer.place('stack');
   mixer.frame(.6,true,false,0,[.6,.41],[.27,.4],'skyline');
   assert.equal(sources.length,count);
-  assert.equal(sources.at(-1).pan.value,.27);
+  assert.equal(sources.filter(v=>v.buffer.name==='tyreSpray').at(-1).pan.value,.27);
   mixer.stop();
 });
 
@@ -710,16 +734,16 @@ test('the sheet tears, the bale hits and hinged wood and tin rebound in order at
       bed.frame(start+t,true,.8,0,pans.map(x=>-x));
       assert.equal(hit.pan.value,-pans[sourceIndex]);
     }
-    const hits=sources.filter(s=>!s.loop);
-    assert.equal(hits.length,4);
-    assert.equal(hits[0].buffer,hits[3].buffer);
+    const hits=sources.filter(s=>!s.loop && s.buffer.name!=='pump');
+    assert.deepEqual(hits.map(v=>v.buffer.name),['tear','rail','rail','tin']);
+    assert.notEqual(hits[0].buffer,hits[3].buffer);
     assert.equal(hits[1].buffer,hits[2].buffer);
     assert.notEqual(hits[0].buffer,hits[1].buffer);
     assert.ok(hits[1].playbackRate.value<hits[2].playbackRate.value);
     bed.frame(start+3.4,true);
     bed.frame(start+7.6,true);
     assert.ok(hits.every(s=>s.gain.value===0 && s.stopAt>context.currentTime));
-    assert.equal(sources.filter(s=>!s.loop).length,4);
+    assert.equal(sources.filter(s=>!s.loop && s.buffer.name!=='pump').length,4);
     bed.stop();
   }
 });

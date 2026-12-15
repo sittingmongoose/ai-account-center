@@ -353,6 +353,9 @@ pub(crate) fn precacheable(
     if !cacheable || redirected {
         return false;
     }
+    if address.ends_with(".mp3") && hologram_asset(address) {
+        return content_type.is_some_and(|s| s.trim().eq_ignore_ascii_case("audio/mpeg"));
+    }
     if is_script_address(address) {
         return is_javascript(content_type);
     }
@@ -421,44 +424,69 @@ const HOLOGRAM_MODULES: [&str; 5] = [
 ];
 
 #[cfg(any(test, target_arch = "wasm32"))]
-fn package_module(path: &str) -> bool {
+const AUDIO_KINDS: [&str; 8] = [
+    "skyline", "columns", "ribbon", "heat", "stack", "deck", "ring", "beams",
+];
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn recording_name(name: &str) -> bool {
+    if name == "touch.mp3" {
+        return true;
+    }
+    name.strip_prefix("score-")
+        .or_else(|| name.strip_prefix("field-"))
+        .and_then(|s| s.strip_suffix(".mp3"))
+        .is_some_and(|kind| AUDIO_KINDS.contains(&kind))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn package_asset(path: &str) -> bool {
     path.starts_with("/pkg/")
         && path
             .split(['?', '#'])
             .next()
-            .is_some_and(|p| p.ends_with(".mjs"))
+            .is_some_and(|p| p.ends_with(".mjs") || p.ends_with(".mp3"))
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn hologram_asset(path: &str) -> bool {
-    is_versioned_pkg(path) && HOLOGRAM_MODULES.contains(&&path[18..])
+    is_versioned_pkg(path)
+        && (HOLOGRAM_MODULES.contains(&&path[18..]) || recording_name(&path[18..]))
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn hologram_assets(html: &str) -> Option<Vec<&str>> {
     let assets: Vec<_> = html
         .split(['"', '\''])
-        .filter(|p| package_module(p))
+        .filter(|p| package_asset(p))
         .collect();
+    let recorded = html.contains("aac-landscape-recordings");
     let required = if html.contains("aacLoadLandscapes") {
         &HOLOGRAM_MODULES[..]
+    } else if recorded {
+        return None;
     } else if !assets.is_empty() || html.contains("aacLoadHologram") {
         &HOLOGRAM_MODULES[..2]
     } else {
         return Some(assets);
     };
-    (assets.len() == required.len()
-        && assets.iter().all(|path| hologram_asset(path))
-        && required
-            .iter()
-            .all(|name| assets.iter().any(|path| &path[18..] == *name)))
-    .then_some(assets)
+    let media = if recorded {
+        AUDIO_KINDS.len() * 2 + 1
+    } else {
+        0
+    };
+    if assets.len() != required.len() + media || !assets.iter().all(|p| hologram_asset(p)) {
+        return None;
+    }
+    let names: std::collections::BTreeSet<_> = assets.iter().map(|p| &p[18..]).collect();
+    (names.len() == assets.len() && required.iter().all(|name| names.contains(name)))
+        .then_some(assets)
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn hologram_matches_copy(html: &str, precache: &[String]) -> bool {
     hologram_assets(html).is_some_and(|assets| {
-        precache.iter().filter(|p| package_module(p)).count() == assets.len()
+        precache.iter().filter(|p| package_asset(p)).count() == assets.len()
             && assets.iter().all(|p| precache.iter().any(|a| a == p))
     })
 }
@@ -1017,6 +1045,39 @@ mod tests {
         assert!(hologram_matches_copy("legacy", &[]));
         assert!(hologram_assets(&page.replace("detector", "hologram")).is_none());
         assert!(hologram_assets(&page.replace("bbbb", "xxxx")).is_none());
+    }
+
+    #[test]
+    fn offline_recordings_bind_the_exact_music_fields_and_gestures_to_their_own_page() {
+        let mut paths = HOLOGRAM_MODULES
+            .map(|name| format!("/pkg/aaaaaaaaaaaa/{name}"))
+            .to_vec();
+        for kind in AUDIO_KINDS {
+            for prefix in ["score", "field"] {
+                paths.push(format!("/pkg/bbbbbbbbbbbb/{prefix}-{kind}.mp3"));
+            }
+        }
+        paths.push("/pkg/cccccccccccc/touch.mp3".into());
+        let page = format!("aacLoadLandscapes aac-landscape-recordings {paths:?}");
+        assert!(hologram_matches_copy(&page, &paths));
+        assert!(hologram_assets(&page.replace("aac-landscape-recordings", "")).is_none());
+        assert!(hologram_assets(&page.replace("score-ring", "score-stack")).is_none());
+        assert!(hologram_assets(&page.replace("field-heat", "score-deck")).is_none());
+        assert!(hologram_assets(&page.replace("touch.mp3", "touch.mp3?try=1")).is_none());
+        assert!(hologram_assets(&page.replace("touch.mp3", "tap.mp3")).is_none());
+        assert!(!hologram_matches_copy(&page, &paths[..paths.len() - 1]));
+        assert!(!hologram_matches_copy(
+            &page.replace("cccc", "77dd"),
+            &paths
+        ));
+        assert!(!precacheable(&paths[5], true, false, Some("text/html")));
+        assert!(!precacheable(
+            &paths[5],
+            true,
+            false,
+            Some("text/javascript")
+        ));
+        assert!(precacheable(&paths[5], true, false, Some("audio/mpeg")));
     }
 
     #[test]

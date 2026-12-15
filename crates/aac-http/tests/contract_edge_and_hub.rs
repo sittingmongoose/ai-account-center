@@ -586,6 +586,56 @@ async fn hologram_packages_serve_independent_module_hashes_as_immutable_javascri
 }
 
 #[tokio::test]
+async fn packaged_music_and_ambience_support_complete_and_partial_immutable_audio() {
+    let ui = tempfile::tempdir().unwrap();
+    let audio = [
+        0xff, 0xfb, 0x10, 0x00, 0, 0, 41, 32, 127, 0xff, 0xfb, 0x10, 0x00, 0, 0, 11, 8,
+    ];
+    let hash = sha256_hex(&audio);
+    let dir = ui.path().join("pkg").join(&hash[..12]);
+    fs::create_dir_all(&dir).unwrap();
+    let names = ["score-heat.mp3", "field-beams.mp3", "touch.mp3"];
+    for name in names {
+        fs::write(dir.join(name), audio).unwrap();
+    }
+    let srv = EdgeServer::start(
+        json!({"version": 2}),
+        HubCache::default(),
+        Some(ui.path().to_path_buf()),
+    )
+    .await;
+    for name in names {
+        let path = format!("/pkg/{}/{name}", &hash[..12]);
+        let get = srv.req(Method::GET, &path).send().await.unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+        assert_eq!(get.headers()[header::CONTENT_TYPE], "audio/mpeg");
+        assert_eq!(
+            get.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let etag = get.headers()[header::ETAG].clone();
+        assert_eq!(get.bytes().await.unwrap().as_ref(), &audio);
+        let cached = srv
+            .req(Method::GET, &path)
+            .header(header::IF_NONE_MATCH, etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        let range = srv
+            .req(Method::GET, &path)
+            .header(header::RANGE, "bytes=4-9")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(range.headers()[header::CONTENT_RANGE], "bytes 4-9/17");
+        assert_eq!(range.headers()[header::CONTENT_TYPE], "audio/mpeg");
+        assert_eq!(range.bytes().await.unwrap().as_ref(), &audio[4..=9]);
+    }
+}
+
+#[tokio::test]
 async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     let ui_tmp = tempfile::tempdir().unwrap();
     let ui_root = ui_tmp.path().join(".dot-install/ui");

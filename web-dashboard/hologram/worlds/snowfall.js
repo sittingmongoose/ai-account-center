@@ -370,6 +370,7 @@ export function snowfall(kit) {
     const inspection = THREE.MathUtils.smoothstep(kit.phase?.closeup ?? 0,.12,.77);
     group.scale.y = limit + (1-limit)*inspection;
     flight.receive(group);
+    kit.soundAt?.(2,flight.plane,0,0,0);
     const tram=cable.tram.value;
     kit.soundAt?.(0,cable.mesh,tram.x,tram.y,tram.z);
     kit.soundAt?.(1,cable.mesh,tram.x,tram.y-3.15,tram.z);

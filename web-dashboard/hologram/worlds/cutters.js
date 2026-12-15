@@ -314,6 +314,16 @@ export function cutters(T,kit,light,mirror) {
   boats.layers.enable(mirror);
   boats.raycast=()=>{};
   kit.root.add(boats);
+  const [phase,radius,size,speed]=routes[2];
+  function horizon(p) {
+    if(light.horizon.value<=.2) return;
+    const d=Math.max(0,-p.z-28);
+    p.z+=d*d/(17+d);
+  }
+  kit.prepareView?.(()=>{
+    const a=phase+light.seconds.value*.019*speed;
+    kit.soundAt?.(2,boats,radius*Math.sin(a),sea.balance.value.x+size,-radius*Math.cos(a),horizon);
+  });
 }
 
 export function backwash(Vector,kit) {

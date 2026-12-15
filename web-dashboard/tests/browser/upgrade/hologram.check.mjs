@@ -79,7 +79,10 @@ function rendererBuild(build) {
     }
     return '/' + file.path;
   };
+  const recordings = manifest.files.filter(file => file.path.endsWith('.mp3')).map(file => asset(file.path.split('/').at(-1)));
+  if (new Set(recordings).size !== 17) throw new Error('Expected eight songs, eight soundscapes and the touch recording');
   return {
+    recordings,
     wasm,
     runtime: `/pkg/${build.buildId}/aac_web.js`,
     css: sha256(read('app/app.css')),
@@ -175,9 +178,9 @@ async function checkOfflineRetry(t, build, path, loader, entry) {
 async function checkDeferredTab(t, tab, opened, prior, current) {
   await tab.waitForFunction(onlyInstalledShell, current.cache, { timeout: 15000 });
   await t.equal('Later preserves the other document through takeover', await tab.evaluate(() => performance.timeOrigin), opened);
-  const state = await tab.evaluate(async ({ renderer, detector, landscapes, scenery, acoustics, cache }) => {
+  const state = await tab.evaluate(async ({ renderer, detector, landscapes, scenery, acoustics, recordings, cache }) => {
     const extra = [landscapes, scenery, acoustics];
-    const unused = [renderer, detector, ...extra].every(path => !performance.getEntriesByName(new URL(path, location.href).href).length);
+    const unused = [renderer, detector, ...extra, ...recordings].every(path => !performance.getEntriesByName(new URL(path, location.href).href).length);
     const first = await window.aacLoadHologram();
     const model = await window.aacLoadDetector();
     const matches = async path => {
@@ -185,11 +188,14 @@ async function checkDeferredTab(t, tab, opened, prior, current) {
       const retry = await fetch(path + '?retry=2', { cache: 'reload' });
       const digest = async response => new Uint8Array(await crypto.subtle.digest('SHA-256', await response.arrayBuffer())).toHex();
       if (!saved?.ok || !retry.ok) return false;
+      if (path.endsWith('.mp3') && [saved, retry].some(result => result.headers.get('content-type')?.split(';')[0] !== 'audio/mpeg')) return false;
       const hash = await digest(saved);
       return path.startsWith(`/pkg/${hash.slice(0, 12)}/`) && hash === await digest(retry);
     };
+    const verified = [];
+    for (const path of recordings) if (await matches(path)) verified.push(path);
     return {
-      unused,
+      unused, recordings: verified.length,
       artwork: (await Promise.all(extra.map(matches))).every(Boolean),
       offline: !navigator.onLine,
       page: document.querySelector('link[rel="modulepreload"]').dataset.aacPage,
@@ -199,6 +205,7 @@ async function checkDeferredTab(t, tab, opened, prior, current) {
   }, { ...prior, cache: current.cache });
   await t.check('the deferred tab first loads all five modules offline after takeover', state.unused && state.offline &&
     state.page === prior.page && state.renderer && state.detector && state.artwork, JSON.stringify(state));
+  await t.equal('all seventeen recordings keep their content hashes and audio type offline after takeover', state.recordings, 17);
 }
 
 export const tests = {
@@ -297,6 +304,7 @@ export const tests = {
       '/' + manifest.files.find(file => file.path.endsWith(`/${name}.mjs`)).path
     );
     const failPath = modules[1];
+    const recordings = rendererBuild(builds.current).recordings;
     const external = new Set();
     const observe = request => {
       const url = new URL(request.url());
@@ -326,14 +334,16 @@ export const tests = {
         await t.page.goto(origin + '/app/home', { waitUntil: 'commit', timeout: 20000 });
         await offlineSignIn(t.page, 20000);
         const cacheName = `aac-shell-${builds.older.shellBuildId}`;
-        const state = await t.page.evaluate(async ({ cacheName, modules }) => ({
+        const state = await t.page.evaluate(async ({ cacheName, modules, recordings }) => ({
           runtime: document.querySelector('link[rel="modulepreload"]')?.getAttribute('href'),
           names: await caches.keys(),
           cached: await Promise.all(modules.map(async path => (await caches.match(path, { cacheName }))?.ok)),
-        }), { cacheName, modules });
+          recordings: await Promise.all(recordings.map(async path => (await caches.match(path, { cacheName }))?.ok)),
+        }), { cacheName, modules, recordings });
         await t.equal('offline launch runs the installed runtime', state.runtime, `/pkg/${builds.older.buildId}/aac_web.js`);
         await t.equal('only the installed shell survives', state.names.join(), cacheName);
         await t.check('all five modules remain in the installed cache', state.cached.every(Boolean), JSON.stringify(state.cached));
+        await t.check('all seventeen recordings survive the interrupted update', state.recordings.length === 17 && state.recordings.every(Boolean), JSON.stringify(state.recordings));
         await checkModules(t, 'Offline restart');
       });
       await t.check('all runtime requests stay on the dashboard origin', external.size === 0, [...external].join(', '));

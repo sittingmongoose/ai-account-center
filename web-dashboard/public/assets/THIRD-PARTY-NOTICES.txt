@@ -71,13 +71,78 @@ project's own artwork.
 
 Hologram score
 
-Original arrangements using recordings by Versilian Studios and contributors
+Original instrumental compositions using recordings by Versilian Studios and contributors
 from VSCO 2 Community Edition and the Versilian Community Sample Library.
-Selected notes are trimmed, downmixed, tuned, looped where appropriate,
-resampled and encoded as adaptive differential PCM.
+The arrangements use sampled instruments with live changes of tempo,
+dynamics, articulation, stereo position and room sound. The final recordings
+are distributed as MPEG Layer III audio.
 https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e
 https://github.com/sgossner/VCSL/tree/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e
 CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/
+
+Landscape ambience and interaction sounds
+
+Sources for the edited, mixed and spatially placed field recordings and effects
+CC0 1.0 Universal - https://creativecommons.org/publicdomain/zero/1.0/
+
+AntumDeluge - Tree Creaking
+https://opengameart.org/content/tree-creaking
+Bashar3A - Mild Wind Background Noise
+https://opengameart.org/content/mild-wind-background-noise
+Brian MacIntosh - Mechanical Sounds
+https://opengameart.org/content/mechanical-sounds
+Diramus - Wood crack
+https://freesound.org/people/Diramus/sounds/351422/
+Dr. Macak - HotAirBaloonTorch.wav
+https://freesound.org/people/Dr.%20Macak/sounds/491300/
+DreamArtSoundDesigners - Construction Ext Crane Various Engine
+https://freesound.org/people/DreamArtSoundDesigners/sounds/702342/
+FacadeGaikan - Ambient bird sounds
+https://opengameart.org/content/ambient-bird-sounds
+KikeVilaplana - Cars ambience passing R-L on wet road
+https://freesound.org/people/KikeVilaplana/sounds/436526/
+Qvantor - Foghorn
+https://freesound.org/people/Qvantor/sounds/882934/
+Sandermotions - Pneumatic door close 1.WAV
+https://freesound.org/people/Sandermotions/sounds/275443/
+StarNinjas - Fireplace Sound loop
+https://opengameart.org/content/fireplace-sound-loop
+Stoner Games - Fire Crackling
+https://opengameart.org/content/fire-crackling
+TRP - 121023 Car passes wet street rain splash, urban residential, Toronto.wav
+https://freesound.org/people/TRP/sounds/616807/
+TheLittleCrow - Splitting Wood
+https://freesound.org/people/TheLittleCrow/sounds/589868/
+Walking.With.Microphones - An ED4M electric train stops at the platform and then pulls away; sound moving from left to right.
+https://freesound.org/people/Walking.With.Microphones/sounds/871704/
+Walter_Odington - ship_creak.mp3
+https://freesound.org/people/Walter_Odington/sounds/31574/
+XeonFolf - AMB Rain Loop 2
+https://opengameart.org/content/amb-rain-loop-2
+YannSauvin - Hot air balloon burner
+https://freesound.org/people/YannSauvin/sounds/778358/
+craigsmith - R28-03-Large Wood Ship Creaking.wav
+https://freesound.org/people/craigsmith/sounds/483355/
+felix.blume - Ship horns in the harbor of Valparaiso
+https://freesound.org/people/felix.blume/sounds/482950/
+jasinski - Beach, Ocean Waves
+https://opengameart.org/content/beach-ocean-waves
+kindland - rain and thunders
+https://opengameart.org/content/rain-and-thunders
+loganzsound - hawk_cry
+https://freesound.org/people/loganzsound/sounds/774252/
+lwdickens - footsteps snow crunchy close.wav
+https://freesound.org/people/lwdickens/sounds/261222/
+mpuffenbarger - SFX Electric Actuator 2.mp3
+https://freesound.org/people/mpuffenbarger/sounds/683807/
+qubodup - Helicopter Rotor Loop
+https://freesound.org/people/qubodup/sounds/187681/
+qubodup - Wind1
+https://opengameart.org/content/wind1
+swelltoe77 - Subway Doors_Closing Interior 01.wav
+https://freesound.org/people/swelltoe77/sounds/160517/
+xkeril - Footsteps on snow (clean)
+https://freesound.org/people/xkeril/sounds/611277/
 
 Hologram rendering and local face tracking
 

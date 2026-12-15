@@ -207,6 +207,16 @@ Keep a single simulation clock for each place. Freeze it to inspect the relation
 
 **Start each voice silent.** Set its gain to zero when creating it as well as scheduling the start of the envelope. A string or reed can enter halfway through a recording on a slur. In our 48 kHz mix the first sample of two viola entrances came through at full gain. Both clicks were almost invisible to a meter that averages over even a few milliseconds. Compare each sample with its two neighbors and inspect outliers. A real impact should have an attack, a body and a tail.
 
+### Score the place and let the player interrupt
+
+**Hear the place before the first action.** In Skyline the listener hears a piano melody, brushed percussion and the rain outside. The train belongs to the world. Its position changes when the viewer turns. The piano keeps its seat. In Kyoto, leave space between plucked notes for the rain chain and for the individual leaves hitting the stone. Mute the score, hide the screen and check whether the two streets still sound different.
+
+**Give music and objects different clocks.** Write a whole tune with an opening, an answer, a change of register or harmony, and a return. Keep a tempo for every bar, including the quieter ending. On a change of scene, bring the next tune in on a nearby beat or subdivision. We allow up to a quarter second for the handoff and ease the old tune down. Play the touch immediately. Keep the musical position through a data refresh or replay, even if the scenery begins again.
+
+**Measure where sound starts.** The clock on a crane belongs to its load and the landing belongs to that clock. Track the moving boat apart from the lighthouse. The helicopter can cross the valley while a tram approaches from the other side. Project the sources with the same view as their models, then test a turn, a close approach and a rapid reversal. Check late arrivals with a cold decoder. A delayed tap on the last exhibit must never sound like a new tap on this one.
+
+**Listen after encoding.** Keep a short lead-in with each looping recording. Blend the tail into that lead-in and measure the join again after decoding at both 44.1 and 48 kHz. A decoder may keep the encoder delay. Offsets belong to the decoded buffer's sample rate. Check every clip in a shared file for bleed from its neighbors. On the Duo, a meter just before a muted output let us verify the three channels separately, a genuinely silent gap between taps, and shutdown on exit. It cannot tell us how well the built-in speakers carry the bass.
+
 ### Keep a moving light attached to its reflection
 
 A steady headlight can still cast a flashing streak. In Skyline the mirror draws a smaller version of the car. A piece of glowing glass measured just 0.21 to 0.45 pixels across in that pass. It could fall between samples in one frame and cover a sample in the next. The wet road spread that small change into a much larger patch.

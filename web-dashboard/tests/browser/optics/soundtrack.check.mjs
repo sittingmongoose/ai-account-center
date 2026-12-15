@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { reel } from './samples.js';
@@ -24,7 +25,7 @@ function recordedTour(name) {
       const current=scenes[outgoing ? shot-1 : shot];
       const expected=current.clock+t+(outgoing ? seconds-1/rate : 0);
       if (kind!==current.kind || !Number.isFinite(clock) || Math.abs(clock-expected)>.00001 ||
-        !channels(pan,kind==='columns'?4:2) || ((kind==='heat'||kind==='skyline'||levels!==undefined) && !channels(levels))) {
+        !channels(pan,({columns:4,beams:4,stack:3,heat:3,ribbon:3})[kind]??2) || ((kind==='heat'||kind==='skyline'||levels!==undefined) && !channels(levels))) {
         throw new Error('Invalid presented location sound at frame '+i+' of '+current.kind);
       }
     });
@@ -57,6 +58,15 @@ async function openStudio(t) {
   const cwd=fileURLToPath(new URL('.',import.meta.url));
   const body=execFileSync('bun',['build','./soundtrack.js','--target=browser'],{cwd,maxBuffer:5_000_000});
   await t.page.route('**/soundtrack.js',route=>route.fulfill({body,contentType:'text/javascript'}));
+  await t.page.route('**/pkg/*/*.mp3',route=>{
+    const {pathname}=new URL(route.request().url());
+    const file=pathname.split('/').at(-1);
+    if(!/^(?:touch|(?:field|score)-[a-z]+)\.mp3$/.test(file)) return route.abort();
+    const body=readFileSync(new URL('../../../hologram/recordings/'+file,import.meta.url));
+    const hash=createHash('sha256').update(body).digest('hex').slice(0,12);
+    if(pathname!=='/pkg/'+hash+'/'+file) return route.abort();
+    return route.fulfill({body,contentType:'audio/mpeg'});
+  });
   await t.goto('/');
   return t.args.mixdown==='1'||t.args.mixdown===1;
 }
@@ -67,9 +77,10 @@ export const tests={
     const timing=await t.page.evaluate(async ()=>(await import('/soundtrack.js')).sampleTiming());
     console.log('Music preparation times',JSON.stringify(timing));
     await t.check('First use and cached replay cover the same eight score openings',
-      timing.cached.length===8 && timing.fresh.every(({kind,ms},i)=>kind===timing.cached[i].kind && ms>=0 && timing.cached[i].ms>=0));
+      timing.cached.length===8 && timing.fresh.every(({kind,ms},i)=>kind===timing.cached[i].kind && ms>=0 && timing.cached[i].ms>=0 &&
+        timing.fresh[i].rms>.004 && Math.abs(timing.fresh[i].rms-timing.cached[i].rms)<.00001));
     await t.check('Each prepared opening can play with its continuous room and recorded instruments',
-      timing.prepared.length===8 && timing.prepared.every(({kind,ms,longest},i)=>kind===timing.fresh[i].kind && ms>=0 && longest>=0));
+      timing.prepared.length===8 && timing.prepared.every(({kind,ms,longest,duration},i)=>kind===timing.fresh[i].kind && ms>=0 && longest>=0 && duration>110));
     const {levels:bridge,steady,difference:redirectDelta,silent}=await t.page.evaluate(async ()=>(await import('/soundtrack.js')).downbeatHandoff());
     console.log('Skyline to Harbor near the downbeat',JSON.stringify({bridge,steady,redirectDelta,silent}));
     await t.check('Music carries the last 350 ms of Skyline into the first Harbor chord',
@@ -82,7 +93,7 @@ export const tests={
     await t.check('Leaving a page before the next chord cuts all music connections',silent<1e-6,JSON.stringify(silent));
     const response=await t.page.evaluate(async ()=>(await import('/soundtrack.js')).reuseTail());
     const [early,silence,overlap,drained,difference]=response;
-    await t.check('A returning room adds no previous notes and matches a fresh stereo impulse',
+    await t.check('A returning score leaks no previous notes and matches a fresh stereo decode',
       early>.001 && overlap>.0001 && Math.max(silence,drained,difference)<1e-6,JSON.stringify(response));
     const sites=await t.page.evaluate(async ()=>(await import('./soundtrack.js')).siteResponses());
     const peaks=sites.map(({channels})=>channels.map(c=>c.time));

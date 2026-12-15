@@ -79,7 +79,7 @@ export function open(page, action) {
   const on = (element, key, fn) => element?.addEventListener(key, fn, { signal });
   const say = message => { ui.notice.textContent = aligned() ? message : zoomMessage; };
   const scoreFor = show => show?.id === 'models' && show.kind === 'stack' ? 'beams' : show?.kind;
-  const sound = soundscape(controls, active, invalidate, () => readings.neighbors().map(scoreFor));
+  const sound = soundscape(controls, active, invalidate);
   const direct = manipulation({
     cue: sound.cue,
     cancelGestures: sound.cancelGestures,

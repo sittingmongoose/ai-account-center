@@ -26,7 +26,12 @@ struct LandscapeSound: Sendable {
         let seconds = packet.forProperty("soundTime")
         kind = place?.isString == true ? place?.toString() : nil
         time = seconds?.isNumber == true && seconds?.toDouble().isFinite == true ? seconds?.toDouble() : nil
-        pan = channels("soundPan", count: kind == "columns" ? 4 : 2)
+        let sources = switch kind {
+        case "beams", "columns": 4
+        case "heat", "stack", "ribbon": 3
+        default: 2
+        }
+        pan = channels("soundPan", count: sources)
         levels = channels("soundLevels")
     }
 }

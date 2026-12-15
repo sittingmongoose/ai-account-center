@@ -417,6 +417,28 @@ fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
 }
 
 #[test]
+fn serves_each_packed_landscape_recording_with_its_media_type_and_exact_hash() {
+    let manifest: Value = serde_json::from_slice(&read_packaged("ui-build-manifest.json"))
+        .expect("packaged UI manifest");
+    let server = Server::start(None);
+    let mut recordings = 0;
+    for entry in manifest["files"].as_array().expect("packaged files") {
+        let path = entry["path"].as_str().expect("asset path");
+        if path.ends_with(".mp3") {
+            let response = server.get(&format!("/{path}"));
+            assert_eq!(response.status, 200, "{path}");
+            assert_eq!(response.header("content-type"), Some("audio/mpeg"));
+            assert_eq!(entry["bytes"], response.body.len(), "{path}");
+            let digest = aac_core::sha256_hex(&response.body);
+            assert_eq!(entry["sha256"], digest);
+            assert!(path.starts_with(&format!("pkg/{}/", &digest[..12])));
+            recordings += 1;
+        }
+    }
+    assert_eq!(recordings, 17);
+}
+
+#[test]
 fn installs_the_packaged_service_worker_from_real_fixture_responses() {
     read_packaged("ui-build-manifest.json");
     let server = Server::start(None);

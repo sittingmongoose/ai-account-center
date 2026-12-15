@@ -354,6 +354,7 @@ export function derrick(kit,batch,x,z,side) {
     const yaw = crane.rotation.y, along = poseReach+poseDrift;
     batch.hoists[slot].set(crane.position.x+along*Math.cos(yaw),crane.position.z-along*Math.sin(yaw),
       crane.position.y+(poseHeight-.94)*crane.scale.y,yaw);
+    kit.soundAt?.(2+slot,crane,along,poseHeight-.94,0);
   });
   const {instanceMatrix} = crane;
   const live = instanceMatrix.array;

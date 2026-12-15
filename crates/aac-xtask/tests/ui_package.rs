@@ -374,7 +374,27 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
         "landscapes.js",
         "export const bindScenery = () => 1;",
     );
-    write(&source, "audio.js", "export const soundscape = () => 1;");
+    let mut recordings = Vec::new();
+    for kind in [
+        "skyline", "columns", "ribbon", "heat", "stack", "deck", "ring", "beams",
+    ] {
+        recordings.extend([format!("score-{kind}.mp3"), format!("field-{kind}.mp3")]);
+    }
+    recordings.push("touch.mp3".to_owned());
+    let mut addresses = Vec::new();
+    for name in &recordings {
+        let bytes = name.repeat(128);
+        write(&source, &format!("recordings/{name}"), &bytes);
+        addresses.push(format!(
+            "/pkg/{}/{name}",
+            &build::sha(bytes.as_bytes())[..12]
+        ));
+    }
+    write(
+        &source,
+        "audio.js",
+        format!("export const soundscape = () => {};", json!(addresses)),
+    );
     write(&source, "worlds/artwork.js", "export const artwork = {};");
     write(
         &source,
@@ -396,6 +416,12 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
         ui::validate_stamps(root).expect("validate without node_modules");
         let worker = fs::read_to_string(output.join("sw.js")).expect("worker");
         let page = fs::read_to_string(output.join("app/index.html")).expect("page");
+        for path in &addresses {
+            assert!(worker.contains(path));
+            assert!(page.contains(path));
+            assert!(!page.contains(&format!("href=\"{path}\"")));
+            assert!(output.join(&path[1..]).is_file());
+        }
         let paths = ["hologram", "detector", "landscapes", "scenery", "acoustics"].map(|name| {
             let file = manifest["files"]
                 .as_array()
@@ -415,6 +441,17 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
     };
     let original = build();
     assert_eq!(build(), original);
+    let path = &addresses[0][1..];
+    let music = fs::read(output.join(path)).expect("packaged song");
+    write(&output, path, vec![0; music.len()]);
+    assert!(bundle::verify(&output).is_err());
+    write(&output, path, music);
+    let recording = format!("recordings/{}", recordings[0]);
+    write(&source, &recording, vec![1; 2048]);
+    assert!(ui::validate_stamps(root).is_err());
+    assert!(ui::package_ui(root).is_err());
+    bundle::verify(&output).expect("unchanged audio on a failed replacement");
+    write(&source, &recording, recordings[0].repeat(128));
     let shard = "models/landmarks/weights.bin";
     write(&source, shard, [4, 3, 2, 1]);
     assert!(ui::validate_stamps(root).is_err());

@@ -169,10 +169,12 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
       screen.z=pan;
       return screen;
     },
-    soundAt(index,node,x,y,z) {
+    soundAt(index,node,x,y,z,warp) {
       if(!phase.passes?.length) return;
       const pan=phase.soundPan??=[0,0];
-      pan[index]=projectedPan(phase.passes,node.localToWorld(source.set(x,y,z)),screen);
+      node.localToWorld(source.set(x,y,z));
+      warp?.(source);
+      pan[index]=projectedPan(phase.passes,source,screen);
     },
     retire(node,shared) {
       node.traverse(part=>targets.delete(part));

@@ -1,4 +1,5 @@
-import { fixture, enter, settled, field, click } from './hologram.check.mjs';
+import { fixture, enter, settled, field, click, select } from './hologram.check.mjs';
+import { reels } from '../../../hologram/recordings.js';
 
 export const audio = true;
 
@@ -8,6 +9,7 @@ function monitorAudio() {
     constructor(...args) {
       super(...args);
       contexts.push(this);
+      this.recordings = [];
       this.meter = this.createAnalyser();
       this.meter.fftSize = 32768;
       const samples = new Float32Array(this.meter.fftSize);
@@ -23,6 +25,18 @@ function monitorAudio() {
       };
     }
   };
+  const start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (...args) {
+    const result = start.apply(this, args);
+    if (this.context.recordings && this.buffer) {
+      this.context.recordings.push({
+        channels: this.buffer.numberOfChannels,
+        duration: this.loopEnd - this.loopStart,
+        time: args[0] ?? 0,
+      });
+    }
+    return result;
+  };
   const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (target, ...ports) {
     const result = connect.call(this, target, ...ports);
@@ -31,6 +45,16 @@ function monitorAudio() {
     }
     return result;
   };
+}
+
+async function tune(t, kind) {
+  const song = reels.music[kind];
+  await t.until(song.title + ' begins with the full stereo loop', duration => {
+    const context = window.hologramContexts.at(-1);
+    return context?.recordings.some(voice => voice.channels === 2
+      && Math.abs(voice.duration - duration) < .001 && voice.time < context.currentTime)
+      && document.querySelector('.hx[open] [data-ui="audioError"]')?.hidden;
+  }, song.clips[kind][1] / 44100, { timeout: 10000, hard: true });
 }
 
 async function signal(t, label, sustained = false) {
@@ -61,6 +85,11 @@ async function closed(t, label, count) {
 export const tests = {
   async 'Hologram audio starts silent, separates music and cues, mutes in one tap and stops on exit'(t) {
     await fixture(t, 'home', { width: 390, height: 844 });
+    const recordings = [];
+    t.page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('.mp3')) recordings.push(path);
+    });
     await t.page.addInitScript(monitorAudio);
     await t.page.reload();
     await t.page.locator('.home .hrow').first().waitFor();
@@ -74,9 +103,16 @@ export const tests = {
     await t.check('All channels default to off', !await ambience.isChecked() && !await music.isChecked() && !await sounds.isChecked());
     await click(t, 'next');
     await t.equal('Silent navigation allocates no audio', await t.page.evaluate(() => window.hologramContexts.length), 0);
+    await t.equal('The muted player requests no recordings', recordings.length, 0);
 
     await sound.tap();
     await signal(t, 'First tap produces audio');
+    await tune(t, 'skyline');
+    await t.until('Rain and touch recordings join the piano', () =>
+      window.hologramContexts.at(-1).recordings.some(voice => voice.channels === 1 && voice.duration > 1),
+    null, { timeout: 8000, hard: true });
+    await t.equal('Only the current scene and the interaction bank are requested', recordings.sort().join(),
+      [reels.music.skyline.url, reels.ambience.skyline.url, reels.sounds.url].sort().join());
     await t.equal('Sound is on', await sound.getAttribute('aria-pressed'), 'true');
     await click(t, 'calibrate');
     await t.check('One tap enabled all channels', await ambience.isChecked() && await music.isChecked() && await sounds.isChecked());
@@ -123,5 +159,37 @@ export const tests = {
     await click(t, 'exit');
     await t.page.locator('.hx').waitFor({ state: 'detached' });
     await closed(t, 'Exit releases every audio context', 3);
+  },
+  async 'Hologram audio recovers one missing score and follows the next Analytics scene'(t) {
+    await fixture(t, 'analytics');
+    await t.page.addInitScript(monitorAudio);
+    await t.page.reload();
+    await t.page.locator('.holo-entry:visible').waitFor();
+    await enter(t);
+    await select(t, 'exhibit', 'heat');
+    await settled(t, 'heat');
+    let attempts = 0;
+    await t.page.route(url => url.pathname === reels.music.heat.url, route => {
+      if (++attempts > 1) return route.continue();
+      return route.fulfill({ status: 200, contentType: 'audio/mpeg', body: 'interrupted file' });
+    });
+    await t.page.locator(field('sound')).tap();
+    await t.until('A missing score leaves the other two channels available', () => {
+      const item = key => document.querySelector('.hx[open] [data-ui="' + key + '"]');
+      return item('audioError').textContent.startsWith('Music unavailable') && !item('music').checked
+        && item('sounds').checked && item('ambience').checked;
+    }, null, { hard: true });
+    await signal(t, 'The coast keeps playing without the music', true);
+    await click(t, 'calibrate');
+    await t.page.locator(field('music')).check();
+    await click(t, 'done');
+    await tune(t, 'heat');
+    await t.equal('Only an explicit retry reopens the failed recording', attempts, 2);
+    await select(t, 'exhibit', 'trend');
+    await settled(t, 'ribbon');
+    await tune(t, 'ribbon');
+    await signal(t, 'The Alpine scene sustains sound after the transition', true);
+    await click(t, 'exit');
+    await closed(t, 'Recovery and a scene change share one context and release it on exit', 1);
   },
 };

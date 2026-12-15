@@ -1,64 +1,64 @@
-import { scoreSpace } from '../../../hologram/score-space.js';
+import { openBank } from '../../../hologram/landscape-samples.js';
 import { levels, scoreLevel, scoreRelease, soundscape, soundtrackOutput } from '../../../hologram/audio.js';
 import { reel } from './samples.js';
-import { prepareOpening, scoreBar, barSeconds, scoreClock, scorePosition } from '../../../hologram/score.js';
+import { score, scoreChange } from '../../../hologram/score.js';
 import { playCue } from '../../../hologram/cues.js';
 import { landscapeSpace } from '../../../hologram/landscape-space.js';
 import { landscapeMix } from '../../../hologram/landscape-audio.js';
 
+function load(context, kind, channel='music') {
+  return openBank(context,channel,kind,new AbortController().signal);
+}
+
+function energy(buffer,from,to) {
+  let sum=0;
+  for(let channel=0;channel<2;channel++){
+    const data=buffer.getChannelData(channel);
+    for(let i=from;i<to;i++)sum+=data[i]**2;
+  }
+  return Math.sqrt(sum/(2*(to-from)));
+}
+
 export async function sampleTiming() {
-  const context=new OfflineAudioContext(2,2*48000,48000);
-  const bus=context.createGain();
-  const rooms=[];
-  const pass=()=>reel.scenes.map(({kind})=>{
+  const fresh=[],cached=[],prepared=[];
+  for (const {kind} of reel.scenes) {
+    const rate=48000;
+    const context=new OfflineAudioContext(2,2*rate,rate);
     const start=performance.now();
-    const room=scoreSpace(context,bus,kind);
+    const bank=await load(context,kind);
     const ready=performance.now();
-    scoreBar(context,room.input,context.currentTime+.01,0,kind);
-    const end=performance.now();
-    rooms.push(room);
-    const ms=n=>Math.round(n*100)/100;
-    return {kind,ms:ms(end-start),room:ms(ready-start),score:ms(end-ready)};
-  });
-  const fresh=pass();
-  bus.connect(context.destination);
-  const stop=context.suspend(.21);
-  const drained=context.suspend(1.21);
-  const result=context.startRendering();
-  await stop;
-  for(const room of rooms) room.stop();
-  await context.resume();
-  await drained;
-  const cached=pass();
-  await context.resume();
-  await result;
-  const ahead=new OfflineAudioContext(2,48000,48000);
-  const prepared=reel.scenes.map(({kind})=>{
-    const tasks=prepareOpening(ahead,kind);
-    let longest=0, start, done;
-    do {
-      start=performance.now();
-      done=tasks.next().done;
-      longest=Math.max(longest,performance.now()-start);
-    } while (!done);
-    start=performance.now();
-    const space=scoreSpace(ahead,ahead.destination,kind);
-    scoreBar(ahead,space.input,.01,0,kind);
-    const ms=Math.round((performance.now()-start)*100)/100;
-    return {kind,ms,longest:Math.round(longest*100)/100};
-  });
-  await ahead.startRendering();
+    const voice=score(context,context.destination,bank,kind,.025);
+    const after=performance.now();
+    const retire=context.suspend(.83);
+    const rendering=context.startRendering();
+    await retire;
+    voice.stop();
+    const resume=performance.now();
+    const again=score(context,context.destination,bank,kind,1.025);
+    const scheduled=performance.now();
+    await context.resume();
+    const stereo=await rendering;
+    fresh.push({kind,ms:after-start,decode:ready-start,rms:energy(stereo,1200,38400)});
+    cached.push({kind,ms:scheduled-resume,rms:energy(stereo,49200,86400)});
+    prepared.push({kind,ms:after-ready,longest:Math.max(after-ready,scheduled-resume),duration:voice.duration});
+    again.stop();
+  }
   return {fresh,cached,prepared};
 }
 
-async function changeScore(route) {
+async function changeScore(route,banks){
   const rate=48000, context=new OfflineAudioContext(2,7*rate,rate);
   const change=context.suspend(5.65);
   const late=route==='redirect'||route==='direct' ? context.suspend(5.82) : null;
   let active=true;
   const live=globalThis.AudioContext;
   const ui={sound:{},music:{},ambience:{},sounds:{},audioError:{},audioStatus:{}};
-  const mix=soundscape({ui,toggle(){}},()=>active);
+  const next=()=>new Promise(resolve=>setTimeout(resolve,0));
+  async function track(_,key,place,signal) {
+    if(place==='ring') return new Promise(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+    return banks[place];
+  }
+  const mix=soundscape({ui,toggle(){}},()=>active,()=>{},track);
   try {
     globalThis.AudioContext=class {
       constructor() {
@@ -74,16 +74,19 @@ async function changeScore(route) {
     ui.music.checked=true;
     ui.music.onchange();
     globalThis.AudioContext=live;
+    await next();
     const rendered=context.startRendering();
     await change;
     if(route==='steady') ui.music.onchange();
     if(route==='inactive') active=false;
     if(route==='redirect') mix.place('ring');
     if(route==='normal'||route==='inactive') mix.place('beams');
+    await next();
     await context.resume();
     if(late){
       await late;
       mix.place('beams');
+      await next();
       await context.resume();
     }
     const stereo=await rendered;
@@ -106,10 +109,12 @@ async function changeScore(route) {
 }
 
 export async function downbeatHandoff() {
-  const {levels}=await changeScore('normal');
-  const {levels:steady}=await changeScore('steady');
-  const direct=await changeScore('direct'), redirect=await changeScore('redirect');
-  const {levels:inactive}=await changeScore('inactive');
+  const decoder=new OfflineAudioContext(2,128,48000);
+  const banks={skyline:await load(decoder,'skyline'),beams:await load(decoder,'beams')};
+  const {levels}=await changeScore('normal',banks);
+  const {levels:steady}=await changeScore('steady',banks);
+  const direct=await changeScore('direct',banks), redirect=await changeScore('redirect',banks);
+  const {levels:inactive}=await changeScore('inactive',banks);
   let error=0,energy=0;
   for(const channel of [0,1]){
     const a=direct.stereo.getChannelData(channel), b=redirect.stereo.getChannelData(channel);
@@ -128,28 +133,19 @@ export async function reuseTail() {
   const negative=context.createGain();
   negative.gain.value=-1;
   negative.connect(bus);
-  function impulse(room,when,amplitude) {
-    const source=context.createBufferSource();
-    source.buffer=context.createBuffer(1,1,rate);
-    source.buffer.getChannelData(0)[0]=amplitude;
-    source.connect(room.input);
-    source.start(when);
-  }
-  const first=scoreSpace(context,bus,'ribbon');
-  impulse(first,.0625,1);
+  const bank=await load(context,'ribbon');
+  const first=score(context,bus,bank,'ribbon',.0625,3.7);
   const retire=context.suspend(.154), borrow=context.suspend(1.21);
   const rendered=context.startRendering();
   await retire;
   first.stop();
-  const overlap=scoreSpace(context,bus,'ribbon');
-  impulse(overlap,.375,.125);
+  const overlap=score(context,bus,bank,'ribbon',.375,9.1);
   await context.resume();
   await borrow;
   overlap.stop();
-  const warmed=scoreSpace(context,bus,'ribbon');
-  const clean=scoreSpace(context,negative,'ribbon');
-  impulse(warmed,1.5,.5);
-  impulse(clean,1.5,.5);
+  const clean=await load(context,'ribbon');
+  score(context,bus,bank,'ribbon',1.5,3.7);
+  score(context,negative,clean,'ribbon',1.5,3.7);
   await context.resume();
   const samples=await rendered;
   const windows=[[.128,.15],[.17,.36],[.45,.51],[1.24,1.48],[1.5,3]];
@@ -213,22 +209,14 @@ export async function mixdown(save, shots=reel) {
   };
   const final=duration/rate;
   const motionRate=shots.rate ?? 60;
-  const clocks=[];
-  for (const [i,{kind}] of shots.scenes.entries()) {
-    const ready=i*shots.seconds+.024;
-    const step=scoreClock(clocks.at(-1),kind,ready);
-    clocks.push({...step,...scorePosition(step.origin,ready,kind)});
-  }
-  function track(level,start,end,handoffAt) {
+  const touch=await load(context,'skyline','sounds');
+  let song, band;
+  function track(level,start,end) {
     const node=context.createGain();
     const gain=node.gain;
     gain.value=0;
-    gain.setTargetAtTime(level,start,start===0?.042:.124);
-    if (end!==undefined) {
-      const handoff=handoffAt!==undefined;
-      const at=handoff ? handoffAt : end===final ? end-.98 : end;
-      gain.setTargetAtTime(0,at,handoff ? scoreRelease : .136);
-    }
+    gain.setTargetAtTime(level,start,start===0 ? .042 : .133);
+    if (end!==undefined) gain.setTargetAtTime(0,end-.98,.106);
     node.connect(limiter);
     return node;
   }
@@ -238,20 +226,15 @@ export async function mixdown(save, shots=reel) {
     const {kind}=shot;
     const start=i*shots.seconds, end=start+shots.seconds;
     now=start;
+    const recording=await load(context,kind);
+    const when=scoreChange(song,start);
+    if (band) band.gain.setTargetAtTime(0,when,scoreRelease);
+    band=track(levels.music,when,end===final?final:undefined);
     const expression=context.createGain();
-    expression.connect(track(levels.music,start,end,clocks[i+1]?.when));
-    const music=scoreSpace(context,expression,kind).input;
+    expression.connect(band);
+    song=score(context,expression,recording,kind,when);
     let volume=1;
-    let {index,when,elapsed,origin}=clocks[i];
-    let from=shots.scenes[i-1]?.kind;
-    while (when<(end===final ? end-.98 : end)) {
-      const cancel=scoreBar(context,music,when,index,kind,elapsed,from);
-      if (end!==final) cancel(end);
-      when=origin+barSeconds(kind)*++index;
-      elapsed=0;
-      from=undefined;
-    }
-    const cue=(name,at)=>playCue(context,sounds,name,start+at+.008,1,kind);
+    const cue=(name,at)=>playCue(context,sounds,touch,name,start+at+.008,1,kind);
     cue(i===0?'replay':'chart',0);
     if (shot.tap) cue('tap',shot.tap);
     const approach=shot.approach ?? (shot.detail ? 3.24 : 4.1);
@@ -267,9 +250,9 @@ export async function mixdown(save, shots=reel) {
       if (place!==location) {
         if (environment) environment.gain.setTargetAtTime(0,now,.136);
         environment=track(levels.ambience,now,place===shots.scenes.at(-1).kind ? final : undefined);
-        player=landscapeMix(clock,environment,place);
+        player=landscapeMix(clock,environment,place,await load(context,place,'ambience'));
         location=place;
-      } else if (frame && step && at-lastClock<1/24-.00001) continue;
+      } else if (frame && step && at-lastClock>=0 && at-lastClock<1/36-.00001) continue;
       lastClock=at;
       const span=Math.PI*time/shots.seconds;
       const turn=(shot.turn||0)*Math.sin(span)*Math.sin(span*2);

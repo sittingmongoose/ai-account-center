@@ -1,0 +1,298 @@
+{
+  "clank1.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/clank1.wav",
+    "license": "CC0-1.0",
+    "sha256": "899a46a8423fa0ca349b3c70a07a422d1eaa3a58695ce6facfbae074dd70226f"
+  },
+  "lightclunk1.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/lightclunk1.wav",
+    "license": "CC0-1.0",
+    "sha256": "d5a2aa8764c02924f6ed6fbaad0c650ab2d57ec57a626cee9e6645f941dbc8fa"
+  },
+  "lightclunk2.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/lightclunk2.wav",
+    "license": "CC0-1.0",
+    "sha256": "987be837a5941ded9a81572c319b9bf8f57d9f89741a5781fc7104adc87d60f5"
+  },
+  "rattle1.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/rattle1.wav",
+    "license": "CC0-1.0",
+    "sha256": "65ae71cd800986e4e4c0c1a180221c0f240f6ffd9e306f8634c0335a5e3f039a"
+  },
+  "squeakyclick1.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/squeakyclick1.wav",
+    "license": "CC0-1.0",
+    "sha256": "27b9430c35123a6b2e662b4268adb2238c59fa02522b060756d47666c6b0ffe0"
+  },
+  "mechanical1.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/mechanical1.wav",
+    "license": "CC0-1.0",
+    "sha256": "de520ad93fa9f4df357b31a8fdef7778d8df994574c861f9337d5241fee5db33"
+  },
+  "mechanical2.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/mechanical2.wav",
+    "license": "CC0-1.0",
+    "sha256": "27b4b6c3517c90d635295fca48fccd747950f869d680c871662f26038c3665ef"
+  },
+  "typewriter.wav": {
+    "title": "Mechanical Sounds",
+    "author": "Brian MacIntosh",
+    "page": "https://opengameart.org/content/mechanical-sounds",
+    "url": "https://opengameart.org/sites/default/files/typewriter.wav",
+    "license": "CC0-1.0",
+    "sha256": "f62eade0c6b597f9faa00406ff74924d61f75ff770b906e45b90388b81907bd3"
+  },
+  "Dark_Rainy_Night%28ambience%29.ogg": {
+    "title": "rain and thunders",
+    "author": "kindland",
+    "page": "https://opengameart.org/content/rain-and-thunders",
+    "url": "https://opengameart.org/sites/default/files/Dark_Rainy_Night%28ambience%29.ogg",
+    "license": "CC0-1.0",
+    "sha256": "115c233f9f8bc793f12723030aaae6cfda923e565c32a8e54bb274b2a8199ee1"
+  },
+  "187681_71257-hq.mp3": {
+    "title": "Helicopter Rotor Loop",
+    "author": "qubodup",
+    "page": "https://freesound.org/people/qubodup/sounds/187681/",
+    "url": "https://cdn.freesound.org/previews/187/187681_71257-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "ceef20913cb66bd0c8dde703976d3f3ed7b36a95caec550496a20211d02a360b"
+  },
+  "774252_16682330-hq.mp3": {
+    "title": "hawk_cry",
+    "author": "loganzsound",
+    "page": "https://freesound.org/people/loganzsound/sounds/774252/",
+    "url": "https://cdn.freesound.org/previews/774/774252_16682330-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "a77ca210af512b7fdc628152dac87866d725b7537acc3e18d3eda4aa1acc6d4a"
+  },
+  "wave_01_cc0-18363__jasinski__alkaibeach.flac": {
+    "title": "Beach, Ocean Waves",
+    "author": "jasinski",
+    "page": "https://opengameart.org/content/beach-ocean-waves",
+    "url": "https://opengameart.org/sites/default/files/wave_01_cc0-18363__jasinski__alkaibeach.flac",
+    "license": "CC0-1.0",
+    "sha256": "fcfca178eca2eac536e8c2a4ed5cf8096e44c921acd587047b3d9f1d7845435c"
+  },
+  "wave_02_cc0-18363__jasinski__alkaibeach.flac": {
+    "title": "Beach, Ocean Waves",
+    "author": "jasinski",
+    "page": "https://opengameart.org/content/beach-ocean-waves",
+    "url": "https://opengameart.org/sites/default/files/wave_02_cc0-18363__jasinski__alkaibeach.flac",
+    "license": "CC0-1.0",
+    "sha256": "53b5c28c0edc36f049e77e65f2cf8a86135103328c44c1507c416e6469d18096"
+  },
+  "amb_rain2.ogg": {
+    "title": "AMB Rain Loop 2",
+    "author": "XeonFolf",
+    "page": "https://opengameart.org/content/amb-rain-loop-2",
+    "url": "https://opengameart.org/sites/default/files/amb_rain2.ogg",
+    "license": "CC0-1.0",
+    "sha256": "36b009dfec2e8cdda1a38ee65a14664a54293edac42827d0480f759e5d718d81"
+  },
+  "160517_764466-hq.mp3": {
+    "title": "Subway Doors_Closing Interior 01.wav",
+    "author": "swelltoe77",
+    "page": "https://freesound.org/people/swelltoe77/sounds/160517/",
+    "url": "https://cdn.freesound.org/previews/160/160517_764466-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "bee35e9bef324f92b1daa80d42c55a93f954d4937be9b09a6aff6daae6dddebd"
+  },
+  "275443_1402315-hq.mp3": {
+    "title": "Pneumatic door close 1.WAV",
+    "author": "Sandermotions",
+    "page": "https://freesound.org/people/Sandermotions/sounds/275443/",
+    "url": "https://cdn.freesound.org/previews/275/275443_1402315-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "b77fe1ec6be3b7a8ad373107b7b3c994bda29ec5c0a5a76ec988be03bfba37f0"
+  },
+  "702342_6746039-hq.mp3": {
+    "title": "Construction Ext Crane Various Engine",
+    "author": "DreamArtSoundDesigners",
+    "page": "https://freesound.org/people/DreamArtSoundDesigners/sounds/702342/",
+    "url": "https://cdn.freesound.org/previews/702/702342_6746039-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "c8a08b3b0f8141858c5901036ba7cd99a315e73d3f9ec3e87775124d03208608"
+  },
+  "683807_4257513-hq.mp3": {
+    "title": "SFX Electric Actuator 2.mp3",
+    "author": "mpuffenbarger",
+    "page": "https://freesound.org/people/mpuffenbarger/sounds/683807/",
+    "url": "https://cdn.freesound.org/previews/683/683807_4257513-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "bae3f9427d33a048e07d67828176efc6d71ae0f9907b382ee1c34665ca55d91c"
+  },
+  "482950_1661766-hq.mp3": {
+    "title": "Ship horns in the harbor of Valparaiso",
+    "author": "felix.blume",
+    "page": "https://freesound.org/people/felix.blume/sounds/482950/",
+    "url": "https://cdn.freesound.org/previews/482/482950_1661766-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "0c1de4ea6c7eb98cdeb6802b9ed72fcb6b8df8d271d1a503a23264359a0ad23b"
+  },
+  "882934_19512113-hq.mp3": {
+    "title": "Foghorn",
+    "author": "Qvantor",
+    "page": "https://freesound.org/people/Qvantor/sounds/882934/",
+    "url": "https://cdn.freesound.org/previews/882/882934_19512113-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "c2e10015ea835206610f8b4c3af71104f1c0e8b3f1f658690c44e0e6dcb83aa9"
+  },
+  "778358_6921828-hq.mp3": {
+    "title": "Hot air balloon burner",
+    "author": "YannSauvin",
+    "page": "https://freesound.org/people/YannSauvin/sounds/778358/",
+    "url": "https://cdn.freesound.org/previews/778/778358_6921828-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "955cb7513047c442fffe81828cc07c1d05014d3fc86b545caa1b4060c18bc0b5"
+  },
+  "491300_1848520-hq.mp3": {
+    "title": "HotAirBaloonTorch.wav",
+    "author": "Dr. Macak",
+    "page": "https://freesound.org/people/Dr.%20Macak/sounds/491300/",
+    "url": "https://cdn.freesound.org/previews/491/491300_1848520-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "5e32f1503ae3ec6ce947f938632f8270d721be6867d5c839fb5198ee594d5ab3"
+  },
+  "616807_97550-hq.mp3": {
+    "title": "121023 Car passes wet street rain splash, urban residential, Toronto.wav",
+    "author": "TRP",
+    "page": "https://freesound.org/people/TRP/sounds/616807/",
+    "url": "https://cdn.freesound.org/previews/616/616807_97550-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "fcfb28a8ebe2627d2d335c35c1b568179b8aca69a5c254bdc78e45f38a4ab31f"
+  },
+  "436526_8938826-hq.mp3": {
+    "title": "Cars ambience passing R-L on wet road",
+    "author": "KikeVilaplana",
+    "page": "https://freesound.org/people/KikeVilaplana/sounds/436526/",
+    "url": "https://cdn.freesound.org/previews/436/436526_8938826-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "9bd6a397e8335ccc31f3cc09bcc4aa7fbe39018df1138509797461fdedabf09c"
+  },
+  "871704_4835746-hq.mp3": {
+    "title": "An ED4M electric train stops at the platform and then pulls away; sound moving from left to right.",
+    "author": "Walking.With.Microphones",
+    "page": "https://freesound.org/people/Walking.With.Microphones/sounds/871704/",
+    "url": "https://cdn.freesound.org/previews/871/871704_4835746-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "70a5ccce3c856b086629c0d6f131b0e5d9574328606acaae646d7c8b2ed306e3"
+  },
+  "611277_13504080-hq.mp3": {
+    "title": "Footsteps on snow (clean)",
+    "author": "xkeril",
+    "page": "https://freesound.org/people/xkeril/sounds/611277/",
+    "url": "https://cdn.freesound.org/previews/611/611277_13504080-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "9b36865a7e69f5d2cab94102a36ac2f66a6b16dee8727dfe58c75f9d49154dd5"
+  },
+  "261222_2663250-hq.mp3": {
+    "title": "footsteps snow crunchy close.wav",
+    "author": "lwdickens",
+    "page": "https://freesound.org/people/lwdickens/sounds/261222/",
+    "url": "https://cdn.freesound.org/previews/261/261222_2663250-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "2c6e8fd54ab3bed87d5fca15088724f48caf86f3f47628e5d5c1af03be100299"
+  },
+  "351422_5690194-hq.mp3": {
+    "title": "Wood crack",
+    "author": "Diramus",
+    "page": "https://freesound.org/people/Diramus/sounds/351422/",
+    "url": "https://cdn.freesound.org/previews/351/351422_5690194-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "67d175b3d5846329ca0d98fbfa699f91987804028a6f549aca4ca812e324abef"
+  },
+  "589868_5672786-hq.mp3": {
+    "title": "Splitting Wood",
+    "author": "TheLittleCrow",
+    "page": "https://freesound.org/people/TheLittleCrow/sounds/589868/",
+    "url": "https://cdn.freesound.org/previews/589/589868_5672786-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "660caecedaf2d0c5e523b0248639fa840c6211fc8d20448bdf99faaffa344b13"
+  },
+  "31574_48671-hq.mp3": {
+    "title": "ship_creak.mp3",
+    "author": "Walter_Odington",
+    "page": "https://freesound.org/people/Walter_Odington/sounds/31574/",
+    "url": "https://cdn.freesound.org/previews/31/31574_48671-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "0aac7a74e592768d6acb5b007c875e33c7404ec529dce23fd63566649809e9d6"
+  },
+  "483355_2524442-hq.mp3": {
+    "title": "R28-03-Large Wood Ship Creaking.wav",
+    "author": "craigsmith",
+    "page": "https://freesound.org/people/craigsmith/sounds/483355/",
+    "url": "https://cdn.freesound.org/previews/483/483355_2524442-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "9bf39bcd3547f7e3610fb36c05a98a51351563035d2f056858142c723fe179a2"
+  },
+  "fire-1_0.ogg": {
+    "title": "Fire Crackling",
+    "author": "Stoner Games",
+    "page": "https://opengameart.org/content/fire-crackling",
+    "url": "https://opengameart.org/sites/default/files/fire-1_0.ogg",
+    "license": "CC0-1.0",
+    "sha256": "f922929805bc6afdf0a35727fa3998033db544c1b6f62ed3aeab94341ed6ddeb"
+  },
+  "fire.wav": {
+    "title": "Fireplace Sound loop",
+    "author": "StarNinjas",
+    "page": "https://opengameart.org/content/fireplace-sound-loop",
+    "url": "https://opengameart.org/sites/default/files/fire.wav",
+    "license": "CC0-1.0",
+    "sha256": "85ca0cc60d0c037fff8b185e31ad1fcdbda6ce45eee17c3ee1318d1b8f59e330"
+  },
+  "birds-isaiah658_0.ogg": {
+    "title": "Ambient bird sounds",
+    "author": "FacadeGaikan",
+    "page": "https://opengameart.org/content/ambient-bird-sounds",
+    "url": "https://opengameart.org/sites/default/files/birds-isaiah658_0.ogg",
+    "license": "CC0-1.0",
+    "sha256": "359e4e3f9da9d75aac64cede511c7e3ef8b461f9d9f8c230f8f80e44c4b3e35f"
+  },
+  "wind%20background%20noise%202_01.mp3": {
+    "title": "Mild Wind Background Noise",
+    "author": "Bashar3A",
+    "page": "https://opengameart.org/content/mild-wind-background-noise",
+    "url": "https://opengameart.org/sites/default/files/wind%20background%20noise%202_01.mp3",
+    "license": "CC0-1.0",
+    "sha256": "4d76b41680662520d7f7075a3413b8b6b1c9fb809d4133296236bb52b78a4c80"
+  },
+  "wind1.wav": {
+    "title": "Wind1",
+    "author": "qubodup",
+    "page": "https://opengameart.org/content/wind1",
+    "url": "https://opengameart.org/sites/default/files/wind1.wav",
+    "license": "CC0-1.0",
+    "sha256": "a2856f794fbf77e05f8241dc4adeade7f62fa21c3c9dc49f7725b6c6218060c3"
+  },
+  "tree_creak_0.ogg": {
+    "title": "Tree Creaking",
+    "author": "AntumDeluge",
+    "page": "https://opengameart.org/content/tree-creaking",
+    "url": "https://opengameart.org/sites/default/files/tree_creak_0.ogg",
+    "license": "CC0-1.0",
+    "sha256": "465356e0e32e71a5c29fda529a0ac23af7791c62e3bd862e8cb2961eb104e1b1"
+  }
+}
