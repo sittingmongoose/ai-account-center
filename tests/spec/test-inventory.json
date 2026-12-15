@@ -1440,6 +1440,13 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/public_auth/native_owners/lifecycle_login.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/src/public_auth/native_owners/lifecycle_open.rs",
       "kind": "safety",
       "evidence": [
