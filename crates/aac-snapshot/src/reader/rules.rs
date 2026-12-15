@@ -2854,6 +2854,50 @@ fn write_once(
     Ok(Some(live))
 }
 
+#[cfg(test)]
+fn interruption_checkpoint(name: &str) {
+    if std::env::var("AAC_AR46_INTERRUPT_AT").is_ok_and(|wanted| wanted == name) {
+        std::process::exit(74);
+    }
+}
+
+#[cfg(not(test))]
+fn interruption_checkpoint(_: &str) {}
+
+fn begin_record(
+    root: &Path,
+    child: &Path,
+    payload: &[u8],
+    held: Held<'_>,
+) -> Result<(u64, u64), String> {
+    let lock = root.join(RULE_LOCK);
+    let staging = lock.join("start");
+    interruption_checkpoint("acquired");
+    held()?;
+    let identity = make_directory(&staging)?;
+    interruption_checkpoint("start");
+    private_write(&staging.join(RULE_BACKUP), payload)?;
+    interruption_checkpoint("staged");
+    held()?;
+    require(
+        private_id(&staging)? == identity
+            && private_read(&staging.join(RULE_BACKUP))? == payload
+            && !lexists(child),
+        "The pending backup changed",
+    )?;
+    interruption_checkpoint("backup-publication");
+    aac_files::rename_no_replace(&staging, child).map_err(io_string)?;
+    sync_folder(root)?;
+    sync_folder(&lock)?;
+    held()?;
+    require(
+        private_id(child)? == identity && private_read(&child.join(RULE_BACKUP))? == payload,
+        "The pending receipt moved",
+    )?;
+    interruption_checkpoint("ready");
+    Ok(identity)
+}
+
 fn deposit(
     root: &Path,
     directory: &Path,
@@ -2870,13 +2914,26 @@ fn deposit(
     )?;
     rule_private(directory, true)?;
     private_write(&temporary, payload)?;
+    interruption_checkpoint(name);
+    let temporary_pin = rule_private(&temporary, false)?;
     held()?;
     require(!lexists(&target), "Receipt appeared during transaction")?;
     aac_files::rename_no_replace(&temporary, &target).map_err(io_string)?;
     sync_folder(directory)?;
     sync_folder(&root.join(RULE_LOCK))?;
     held()?;
-    require(private_read(&target)? == payload, "Incomplete receipt")
+    let final_pin = rule_private(&target, false)?;
+    let copied = private_read(&target)?;
+    require(
+        final_pin == temporary_pin && copied == payload,
+        "Incomplete receipt",
+    )?;
+    if name == RULE_DONE {
+        interruption_checkpoint("published");
+    } else if name == RULE_CANCELLED {
+        interruption_checkpoint("cancel-final");
+    }
+    Ok(())
 }
 
 fn restore(groups: &[Group], held: Held<'_>) -> Result<(), String> {
@@ -2977,8 +3034,7 @@ fn apply(
             "Files changed since preflight",
         )?;
         let child = history.root.join(format!("{:020}", history.head + 1));
-        let identifier = make_directory(&child)?;
-        deposit(&history.root, &child, RULE_BACKUP, &payload, held)?;
+        let identifier = begin_record(&history.root, &child, &payload, held)?;
         let current = || -> Result<(), String> {
             held()?;
             require(
@@ -2997,7 +3053,7 @@ fn apply(
             let mut wrote: Vec<WroteEntry> = Vec::new();
             let mut attempted_rows: Vec<Row> = Vec::new();
             let mut write_result: Result<(), String> = Ok(());
-            for group in &groups {
+            for (write_index, group) in groups.iter().enumerate() {
                 let step = (|| -> Result<(), String> {
                     current()?;
                     recheck(&group.paths, group.pin, &group.data)?;
@@ -3009,6 +3065,7 @@ fn apply(
                     }
                     let live = write_once(&group.paths, group.pin, &group.data, &group.after)?;
                     wrote.push((group.paths.clone(), live, group.after.clone()));
+                    interruption_checkpoint(&format!("wrote{}", write_index + 1));
                     Ok(())
                 })();
                 if let Err(error) = step {
@@ -3022,7 +3079,8 @@ fn apply(
                     for (paths, live, after) in &wrote {
                         recheck(paths, *live, after)?;
                     }
-                    deposit(&history.root, &child, RULE_DONE, &payload, held)
+                    deposit(&history.root, &child, RULE_DONE, &payload, held)?;
+                    current()
                 })();
             }
             match write_result {
@@ -3053,7 +3111,8 @@ fn apply(
                             require(ok, "Alias set changed during apply")?;
                         }
                         restore(&latest, &current)?;
-                        deposit(&history.root, &child, RULE_CANCELLED, &payload, held)
+                        deposit(&history.root, &child, RULE_CANCELLED, &payload, held)?;
+                        current()
                     })();
                     match recovery {
                         Ok(()) => Err(format!(
@@ -4128,6 +4187,176 @@ mod tests {
         assert!(failed, "{out}");
     }
 
+    fn receipt_fixture(home: &Path) -> (PathBuf, PathBuf) {
+        let root = home.join(RULE_HISTORY);
+        let lock = root.join(RULE_LOCK);
+        make_directory(&root).expect("fixture");
+        make_directory(&lock).expect("fixture");
+        (root, lock)
+    }
+
+    #[test]
+    fn backup_directory_identity_rechecks_refuse_swaps_without_losing_contents() {
+        let payload = b"[\"agent-sections-v1\",\"install\",[]]\n";
+        for point in ["before-publication", "after-publication"] {
+            let home = temp_home();
+            let (root, lock) = receipt_fixture(&home);
+            let child = root.join(format!("{:020}", 1));
+            let staging = lock.join("start");
+            let aside = lock.join("start-aside");
+            let child_aside = root.join("child-aside");
+            let calls = std::cell::Cell::new(0usize);
+            let held = || -> Result<(), String> {
+                let count = calls.get() + 1;
+                calls.set(count);
+                if point == "before-publication" && count == 2 {
+                    std::fs::rename(&staging, &aside).map_err(io_string)?;
+                    make_directory(&staging)?;
+                }
+                if point == "after-publication" && count == 3 {
+                    std::fs::rename(&child, &child_aside).map_err(io_string)?;
+                    make_directory(&child)?;
+                }
+                Ok(())
+            };
+            let result = begin_record(&root, &child, payload, &held);
+            assert!(result.is_err(), "{point}");
+            if point == "before-publication" {
+                assert!(!child.exists());
+                assert_eq!(
+                    std::fs::read(aside.join(RULE_BACKUP)).expect("preserved backup"),
+                    payload
+                );
+                assert!(member_names(&staging).expect("fixture").is_empty());
+            } else {
+                assert_eq!(
+                    std::fs::read(child_aside.join(RULE_BACKUP)).expect("preserved backup"),
+                    payload
+                );
+                assert!(member_names(&child).expect("fixture").is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn status_receipt_identity_recheck_refuses_swap_without_losing_contents() {
+        let payload = b"[\"agent-sections-v1\",\"install\",[]]\n";
+        let home = temp_home();
+        let (root, lock) = receipt_fixture(&home);
+        let child = root.join(format!("{:020}", 1));
+        make_directory(&child).expect("fixture");
+        private_write(&child.join(RULE_BACKUP), payload).expect("fixture");
+        let temporary = lock.join(RULE_DONE);
+        let aside = lock.join("done-aside");
+        let calls = std::cell::Cell::new(0usize);
+        let held = || -> Result<(), String> {
+            let count = calls.get() + 1;
+            calls.set(count);
+            if count == 2 {
+                std::fs::rename(&temporary, &aside).map_err(io_string)?;
+                private_write(&temporary, b"swapped receipt\n")?;
+            }
+            Ok(())
+        };
+        let result = deposit(&root, &child, RULE_DONE, payload, &held);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&aside).expect("preserved receipt"), payload);
+        assert_eq!(
+            std::fs::read(child.join(RULE_DONE)).expect("swapped receipt"),
+            b"swapped receipt\n"
+        );
+        assert_eq!(
+            std::fs::read(child.join(RULE_BACKUP)).expect("intact backup"),
+            payload
+        );
+    }
+
+    #[test]
+    fn checked_no_replace_preserves_identity_existing_targets_and_special_names() {
+        let home = temp_home();
+        let source = home.join("source spaced β");
+        let moved = home.join("moved spaced β");
+        let occupied = home.join("occupied spaced β");
+        make_directory(&source).expect("fixture");
+        make_directory(&occupied).expect("fixture");
+        private_write(&source.join(RULE_BACKUP), b"payload\n").expect("fixture");
+        let before = private_id(&source).expect("fixture");
+        assert!(aac_files::rename_no_replace(&source, &occupied).is_err());
+        assert_eq!(private_id(&source).expect("fixture"), before);
+        assert!(member_names(&occupied).expect("fixture").is_empty());
+        aac_files::rename_no_replace(&source, &moved).expect("publication");
+        assert_eq!(private_id(&moved).expect("fixture"), before);
+        assert!(!source.exists());
+        assert_eq!(
+            std::fs::read(moved.join(RULE_BACKUP)).expect("fixture"),
+            b"payload\n"
+        );
+
+        let private = home.join("private receipts β");
+        make_directory(&private).expect("fixture");
+        let receipt = private.join("receipt spaced β");
+        let receipt_moved = private.join("receipt moved β");
+        let receipt_occupied = private.join("receipt occupied β");
+        private_write(&receipt, b"receipt\n").expect("fixture");
+        private_write(&receipt_occupied, b"occupied\n").expect("fixture");
+        let file_before = rule_private(&receipt, false).expect("fixture");
+        assert!(aac_files::rename_no_replace(&receipt, &receipt_occupied).is_err());
+        assert_eq!(rule_private(&receipt, false).expect("fixture"), file_before);
+        assert_eq!(
+            std::fs::read(&receipt_occupied).expect("fixture"),
+            b"occupied\n"
+        );
+        aac_files::rename_no_replace(&receipt, &receipt_moved).expect("receipt publication");
+        assert_eq!(
+            rule_private(&receipt_moved, false).expect("fixture"),
+            file_before
+        );
+        assert_eq!(
+            std::fs::read(&receipt_moved).expect("fixture"),
+            b"receipt\n"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_direct_contention_interruption_intact_receipt_and_cleanup() {
+        let home = temp_home().join("windows spaced β home");
+        std::fs::create_dir_all(&home).expect("fixture");
+        let root = home.join(RULE_HISTORY);
+        make_directory(&root).expect("fixture");
+        let guard = WriterGuard::claim(&root).expect("first owner");
+        assert!(WriterGuard::claim(&root).is_err());
+        guard.held().expect("owner valid");
+        drop(guard);
+        assert!(!root.join(RULE_LOCK).exists());
+
+        let receipt_dir = root.join(format!("{:020}", 1));
+        make_directory(&receipt_dir).expect("fixture");
+        private_write(&receipt_dir.join(RULE_BACKUP), b"earlier payload\n").expect("fixture");
+        private_write(&receipt_dir.join(RULE_DONE), b"earlier payload\n").expect("fixture");
+        let lock = root.join(RULE_LOCK);
+        make_directory(&lock).expect("fixture");
+        private_write(&lock.join(RULE_WRITER), &random_token().expect("fixture")).expect("fixture");
+        let staged = lock.join("start");
+        make_directory(&staged).expect("fixture");
+        private_write(&staged.join(RULE_BACKUP), b"interrupted payload\n").expect("fixture");
+        let before = tree(&home);
+        assert!(WriterGuard::claim(&root).is_err());
+        assert_eq!(tree(&home), before);
+        assert_eq!(
+            std::fs::read(receipt_dir.join(RULE_BACKUP)).expect("fixture"),
+            b"earlier payload\n"
+        );
+        assert_eq!(
+            std::fs::read(receipt_dir.join(RULE_DONE)).expect("fixture"),
+            b"earlier payload\n"
+        );
+        assert_eq!(
+            std::fs::read(staged.join(RULE_BACKUP)).expect("fixture"),
+            b"interrupted payload\n"
+        );
+    }
+
     #[cfg(windows)]
     fn windows_pin(path: &Path) -> Pin {
         let meta = std::fs::symlink_metadata(path).expect("valid offline rules fixture");
@@ -4603,6 +4832,399 @@ finally:
         let entries = member_names(&home.join(RULE_HISTORY).join(RULE_LOCK)).expect("lock entries");
         assert_eq!(entries, vec![RULE_WRITER.to_string()]);
         assert!(stage_entries(home).is_empty());
+    }
+
+    #[cfg(unix)]
+    const PYTHON_GUARD_ACTION: &str = r#"
+import json
+import sys
+from pathlib import Path
+home = Path(sys.argv[1]).resolve()
+writer = Path(sys.argv[2])
+action = sys.argv[3]
+namespace = {"__file__": str(writer), "__name__": "aac_usage_guard_action", "__doc__": ""}
+exec(compile(writer.read_bytes(), str(writer), "exec"), namespace)
+try:
+    pending = None
+    pin = None
+    if action == "inspect":
+        pin, pending = namespace["rule_interruption"](home)
+    elif action == "archive":
+        pin, pending = namespace["rule_interruption"](home, sys.argv[4])
+    elif action == "recover":
+        history = namespace["RuleHistory"](home, pending=True)
+        namespace["rule_recover"](history, sys.argv[4], lambda: None)
+    elif action == "undo":
+        history = namespace["RuleHistory"](home)
+        rows = history.undo_rows(sys.argv[4])
+        namespace["rule_apply"](history, "undo", rows, lambda: None)
+    else:
+        raise ValueError("unknown guard action")
+    print(json.dumps({"ok": True, "pin": pin, "pending": pending}))
+except BaseException as error:
+    print(json.dumps({"ok": False, "error": type(error).__name__ + ": " + str(error)}))
+    raise SystemExit(1)
+"#;
+
+    #[cfg(unix)]
+    fn python_guard_action(home: &Path, action: &str, digest: Option<&str>) -> (Value, String) {
+        let mut command = std::process::Command::new("timeout");
+        command
+            .arg("10")
+            .arg("python3")
+            .arg("-IB")
+            .arg("-c")
+            .arg(PYTHON_GUARD_ACTION)
+            .arg(home)
+            .arg(python_writer())
+            .arg(action);
+        if let Some(digest) = digest {
+            command.arg(digest);
+        }
+        let output = command.output().expect("python guard action completes");
+        let text = output_text(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout.lines().last().unwrap_or_default();
+        let value = serde_json::from_str(line)
+            .unwrap_or_else(|_| panic!("python guard action json: {text}"));
+        (value, text)
+    }
+
+    #[cfg(unix)]
+    fn spawn_interrupted_apply(home: &Path, stage: &str, mode: &str) -> std::process::Child {
+        let current = std::env::current_exe().expect("current test binary");
+        std::process::Command::new(current)
+            .arg("--exact")
+            .arg("reader::rules::tests::native_interrupted_apply_fixture")
+            .env("AAC_AR46_APPLY_HOME", home)
+            .env("AAC_AR46_APPLY_MODE", mode)
+            .env("AAC_AR46_INTERRUPT_AT", stage)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("interrupted apply fixture starts")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_interrupted_apply_fixture() {
+        let Some(home) = std::env::var_os("AAC_AR46_APPLY_HOME").map(PathBuf::from) else {
+            return;
+        };
+        let Some(mode) = std::env::var("AAC_AR46_APPLY_MODE").ok() else {
+            return;
+        };
+        let stage = std::env::var("AAC_AR46_INTERRUPT_AT").unwrap_or_default();
+        if stage == "cancelled" || stage == "cancel-final" {
+            WRITE_CALLS.with(|cell| cell.set(0));
+            FAIL_WRITE_ON.with(|cell| cell.set(2));
+        }
+        if mode == "undo" {
+            let history = History::load(&home, None, false).expect("fixture history");
+            let (_, rows) = history.active.last().expect("fixture active transaction");
+            let undo = inverse_rows(rows);
+            let _ = apply(&history, "undo", &undo, &|| Ok(()));
+        } else {
+            let _ = run_at(&home);
+        }
+    }
+
+    #[cfg(unix)]
+    fn transaction_dirs(home: &Path) -> Vec<PathBuf> {
+        let root = home.join(RULE_HISTORY);
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.chars().all(|ch| ch.is_ascii_digit()) {
+                    out.push(entry.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[cfg(unix)]
+    fn guard_error(home: &Path, action: &str, digest: Option<&str>) -> String {
+        let (value, text) = python_guard_action(home, action, digest);
+        assert_eq!(value["ok"], Value::Bool(false), "{text}");
+        value["error"].as_str().expect("guard error").to_string()
+    }
+
+    #[cfg(unix)]
+    fn guard_ok(home: &Path, action: &str, digest: Option<&str>) -> Value {
+        let (value, text) = python_guard_action(home, action, digest);
+        assert_eq!(value["ok"], Value::Bool(true), "{text}");
+        value
+    }
+
+    #[cfg(unix)]
+    fn install_fixture(home: &Path) -> (PathBuf, PathBuf, Vec<u8>, Vec<u8>) {
+        let claude = put(home, ".claude/CLAUDE.md", b"# Mine\n");
+        let codex = put(home, ".codex/AGENTS.md", b"# Theirs\n");
+        (claude, codex, b"# Mine\n".to_vec(), b"# Theirs\n".to_vec())
+    }
+
+    #[cfg(unix)]
+    fn assert_lock_shape(home: &Path, stage: &str, transaction: &Path) {
+        let lock = home.join(RULE_HISTORY).join(RULE_LOCK);
+        assert!(lock.is_dir(), "{stage}");
+        assert!(lock.join(RULE_WRITER).is_file(), "{stage}");
+        let staged = lock.join("start");
+        match stage {
+            "acquired" | "published" | "cancel-final" => {
+                assert!(!staged.exists(), "{stage}");
+            }
+            "start" => {
+                assert!(staged.is_dir(), "{stage}");
+                assert!(
+                    member_names(&staged).expect("fixture").is_empty(),
+                    "{stage}"
+                );
+            }
+            "staged" | "backup-publication" => {
+                assert!(staged.join(RULE_BACKUP).is_file(), "{stage}");
+            }
+            "done" | "cancelled" => {
+                assert!(lock.join(stage).is_file(), "{stage}");
+            }
+            _ => {}
+        }
+        if matches!(stage, "ready" | "wrote1" | "wrote2" | "done" | "cancelled") {
+            assert!(transaction.join(RULE_BACKUP).is_file(), "{stage}");
+            assert!(!transaction.join(RULE_DONE).exists(), "{stage}");
+            assert!(!transaction.join(RULE_CANCELLED).exists(), "{stage}");
+        }
+        if stage == "published" {
+            assert!(transaction.join(RULE_DONE).is_file(), "{stage}");
+        }
+        if stage == "cancel-final" {
+            assert!(transaction.join(RULE_CANCELLED).is_file(), "{stage}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn interrupted_install_proof(stage: &str) {
+        let home = temp_home();
+        let (claude, codex, claude_before, codex_before) = install_fixture(&home);
+        let mut child = spawn_interrupted_apply(&home, stage, "install");
+        let status = finish_child(&mut child, "interrupted install stopped");
+        assert_eq!(status.code(), Some(74), "{stage}");
+        let transactions = transaction_dirs(&home);
+        let transaction = transactions
+            .last()
+            .cloned()
+            .unwrap_or_else(|| home.join("missing"));
+        assert_lock_shape(&home, stage, &transaction);
+        let crashed = tree(&home);
+        let (native_out, native_failed) = run_at(&home);
+        let python_refusal = python_install(&home);
+        assert!(native_failed, "{stage}: {native_out}");
+        assert!(
+            !python_refusal.status.success(),
+            "{stage}: {}",
+            output_text(&python_refusal)
+        );
+        assert_eq!(tree(&home), crashed, "{stage}");
+        let inspected = guard_ok(&home, "inspect", None);
+        let pin = inspected["pin"]
+            .as_str()
+            .expect("interruption pin")
+            .to_string();
+        assert_eq!(pin.len(), 64, "{stage}");
+        let has_pending = matches!(stage, "ready" | "wrote1" | "wrote2" | "done" | "cancelled");
+        assert_eq!(
+            inspected["pending"].is_string(),
+            has_pending,
+            "{stage}: {inspected}"
+        );
+        let wrong = "0".repeat(64);
+        let error = guard_error(&home, "archive", Some(&wrong));
+        assert!(
+            error.contains("Verify the current interruption"),
+            "{stage}: {error}"
+        );
+        assert_eq!(tree(&home), crashed, "{stage}");
+        let archived = guard_ok(&home, "archive", Some(&pin));
+        assert_eq!(archived["pin"].as_str(), Some(pin.as_str()), "{stage}");
+        assert!(!home.join(RULE_HISTORY).join(RULE_LOCK).exists(), "{stage}");
+        let archive = home.join(".agent-rules-interruptions-v1").join(&pin);
+        assert!(archive.join(RULE_WRITER).is_file(), "{stage}");
+        if has_pending {
+            let receipt = inspected["pending"]
+                .as_str()
+                .expect("pending receipt")
+                .to_string();
+            let error = guard_error(&home, "recover", Some(&wrong));
+            assert!(
+                error.contains("Confirm the exact pending transaction"),
+                "{stage}: {error}"
+            );
+            guard_ok(&home, "recover", Some(&receipt));
+            assert!(transaction.join(RULE_CANCELLED).is_file(), "{stage}");
+            assert!(!transaction.join(RULE_DONE).exists(), "{stage}");
+            assert_eq!(
+                std::fs::read(&claude).expect("fixture"),
+                claude_before,
+                "{stage}"
+            );
+            assert_eq!(
+                std::fs::read(&codex).expect("fixture"),
+                codex_before,
+                "{stage}"
+            );
+        } else if stage == "published" {
+            let payload = std::fs::read(transaction.join(RULE_BACKUP)).expect("fixture");
+            let receipt = aac_core::sha256_hex(&payload);
+            guard_ok(&home, "undo", Some(&receipt));
+            assert_eq!(
+                std::fs::read(&claude).expect("fixture"),
+                claude_before,
+                "{stage}"
+            );
+            assert_eq!(
+                std::fs::read(&codex).expect("fixture"),
+                codex_before,
+                "{stage}"
+            );
+        } else if stage == "cancel-final" {
+            assert_eq!(
+                std::fs::read(&claude).expect("fixture"),
+                claude_before,
+                "{stage}"
+            );
+            assert_eq!(
+                std::fs::read(&codex).expect("fixture"),
+                codex_before,
+                "{stage}"
+            );
+        } else {
+            assert!(
+                !transaction.exists() || transaction.join(RULE_BACKUP).exists(),
+                "{stage}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_install_states_interoperate_with_python() {
+        for stage in [
+            "acquired",
+            "start",
+            "staged",
+            "backup-publication",
+            "ready",
+            "wrote1",
+            "wrote2",
+            "done",
+            "published",
+            "cancelled",
+            "cancel-final",
+        ] {
+            interrupted_install_proof(stage);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_undo_states_interoperate_with_python() {
+        for stage in ["ready", "wrote1", "done", "published"] {
+            let home = temp_home();
+            let (claude, codex, claude_before, codex_before) = install_fixture(&home);
+            let (out, failed) = run_at(&home);
+            assert!(!failed, "{stage}: {out}");
+            let claude_installed = std::fs::read(&claude).expect("fixture");
+            let codex_installed = std::fs::read(&codex).expect("fixture");
+            let mut child = spawn_interrupted_apply(&home, stage, "undo");
+            let status = finish_child(&mut child, "interrupted undo stopped");
+            assert_eq!(status.code(), Some(74), "{stage}");
+            let transaction = transaction_dirs(&home)
+                .last()
+                .cloned()
+                .expect("undo transaction");
+            assert_lock_shape(&home, stage, &transaction);
+            let crashed = tree(&home);
+            let (native_out, native_failed) = run_at(&home);
+            assert!(native_failed, "{stage}: {native_out}");
+            assert_eq!(tree(&home), crashed, "{stage}");
+            let inspected = guard_ok(&home, "inspect", None);
+            let pin = inspected["pin"]
+                .as_str()
+                .expect("interruption pin")
+                .to_string();
+            let has_pending = stage != "published";
+            assert_eq!(
+                inspected["pending"].is_string(),
+                has_pending,
+                "{stage}: {inspected}"
+            );
+            guard_ok(&home, "archive", Some(&pin));
+            if has_pending {
+                let receipt = inspected["pending"]
+                    .as_str()
+                    .expect("pending receipt")
+                    .to_string();
+                guard_ok(&home, "recover", Some(&receipt));
+                assert_eq!(
+                    std::fs::read(&claude).expect("fixture"),
+                    claude_installed,
+                    "{stage}"
+                );
+                assert_eq!(
+                    std::fs::read(&codex).expect("fixture"),
+                    codex_installed,
+                    "{stage}"
+                );
+            } else {
+                assert_eq!(
+                    std::fs::read(&claude).expect("fixture"),
+                    claude_before,
+                    "{stage}"
+                );
+                assert_eq!(
+                    std::fs::read(&codex).expect("fixture"),
+                    codex_before,
+                    "{stage}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_interrupted_contents_stay_preserved_and_blocked() {
+        let home = temp_home();
+        install_fixture(&home);
+        let mut child = spawn_interrupted_apply(&home, "staged", "install");
+        let status = finish_child(&mut child, "interrupted fixture stopped");
+        assert_eq!(status.code(), Some(74));
+        let foreign = home
+            .join(RULE_HISTORY)
+            .join(RULE_LOCK)
+            .join("start")
+            .join("foreign");
+        std::fs::write(&foreign, b"preserve\n").expect("fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o600))
+                .expect("fixture");
+        }
+        let crashed = tree(&home);
+        let error = guard_error(&home, "inspect", None);
+        assert!(error.contains("Inconsistent staged backup"), "{error}");
+        let (native_out, native_failed) = run_at(&home);
+        let python_refusal = python_install(&home);
+        assert!(native_failed, "{native_out}");
+        assert!(
+            !python_refusal.status.success(),
+            "{}",
+            output_text(&python_refusal)
+        );
+        assert_eq!(tree(&home), crashed);
+        assert_eq!(std::fs::read(&foreign).expect("fixture"), b"preserve\n");
     }
 
     #[cfg(unix)]
