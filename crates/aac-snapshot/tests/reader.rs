@@ -574,10 +574,13 @@ fn projection_markdown_and_readers_show_allowlisted_reset_ineligible_reason() {
     }
 }
 
+#[cfg(unix)]
 const RULES_BEGIN: &str = "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->";
+#[cfg(unix)]
 const RULES_END: &str = "<!-- aac-usage rules: end -->";
 const SECTIONS_OPEN: &str = "<!-- agent-sections: v1 start -->";
 
+#[cfg(unix)]
 fn native_rules_text(snapshot_dir: &std::path::Path) -> String {
     std::fs::create_dir_all(snapshot_dir).expect("valid offline reader fixture");
     let opts = Options::parse(&[
@@ -593,10 +596,12 @@ fn native_rules_text(snapshot_dir: &std::path::Path) -> String {
         .text
 }
 
+#[cfg(unix)]
 fn portable_reader() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/agent-usage/aac-usage")
 }
 
+#[cfg(unix)]
 fn portable_rules_text(snapshot_dir: &std::path::Path) -> String {
     let output = std::process::Command::new("python3")
         .arg("-I")
@@ -612,6 +617,7 @@ fn portable_rules_text(snapshot_dir: &std::path::Path) -> String {
     out
 }
 
+#[cfg(unix)]
 fn status_word_for(output: &str, marker_path: &std::path::Path) -> String {
     let marker = marker_path.display().to_string();
     output
@@ -625,11 +631,13 @@ fn status_word_for(output: &str, marker_path: &std::path::Path) -> String {
         .to_string()
 }
 
+#[cfg(unix)]
 struct CliRun {
     out: String,
     code: i32,
 }
 
+#[cfg(unix)]
 fn run_native_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> CliRun {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage"))
         .arg("install-rules")
@@ -646,6 +654,7 @@ fn run_native_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> Cli
     }
 }
 
+#[cfg(unix)]
 fn run_portable_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> CliRun {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let output = std::process::Command::new(python)
@@ -668,6 +677,7 @@ fn run_portable_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> C
     }
 }
 
+#[cfg(unix)]
 fn normalized(out: &str, home: &std::path::Path) -> String {
     let out = &out
         .lines()
@@ -693,6 +703,7 @@ fn normalized(out: &str, home: &std::path::Path) -> String {
     text
 }
 
+#[cfg(unix)]
 fn home_files(home: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     let mut stack = vec![home.to_path_buf()];
@@ -731,6 +742,7 @@ fn home_files(home: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     found
 }
 
+#[cfg(unix)]
 fn normalized_files(home: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let shown = home.display().to_string().into_bytes();
     home_files(home)
