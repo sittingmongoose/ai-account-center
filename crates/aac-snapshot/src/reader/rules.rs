@@ -14,6 +14,7 @@ const RULE_DONE: &str = "done";
 const RULE_CANCELLED: &str = "cancelled";
 const RULE_LOCK: &str = "writing";
 const RULE_VERBS: [&str; 3] = ["install", "adopt", "undo"];
+const RULE_MIRROR: &str = "initialize-t3-mirror";
 const SLOT: &str = "aac-usage rules";
 const ROUTED_NOTE: &str =
     " (migrated home without a managed block; run t3-rules-sync or restore the original)";
@@ -1657,6 +1658,14 @@ fn check_rows(rows: &[Row]) -> Result<(), String> {
 }
 
 fn decode_record(payload: &[u8]) -> Result<(String, Vec<Row>), String> {
+    decode_record_mode(payload, false)
+}
+
+fn decode_replay_record(payload: &[u8]) -> Result<(String, Vec<Row>), String> {
+    decode_record_mode(payload, true)
+}
+
+fn decode_record_mode(payload: &[u8], replay: bool) -> Result<(String, Vec<Row>), String> {
     let text = checked_text(payload)?;
     let parser = JsonParser {
         chars: text.chars().collect(),
@@ -1672,10 +1681,8 @@ fn decode_record(payload: &[u8]) -> Result<(String, Vec<Row>), String> {
         Some(Json::Text(points)) => points_to_string(points).unwrap_or_default(),
         _ => String::new(),
     };
-    require(
-        version_ok && RULE_VERBS.contains(&verb.as_str()),
-        "Unknown history format",
-    )?;
+    let known = RULE_VERBS.contains(&verb.as_str()) || (replay && verb == RULE_MIRROR);
+    require(version_ok && known, "Unknown history format")?;
     let Some(rows_json) = items.get(2) else {
         return Err("Unknown history format".to_string());
     };
@@ -2087,51 +2094,56 @@ impl History {
                 "Missing backup. Check agent-rules recover",
             )?;
             let payload = private_read(&child.join(RULE_BACKUP))?;
-            let (command, rows) = decode_record(&payload)?;
+            let (command, rows) = decode_replay_record(&payload)?;
             let only_backup = members.len() == 1;
             if only_backup && pending && position + 1 == total {
-                match command.as_str() {
-                    "undo" => require(
-                        history
-                            .active
-                            .last()
-                            .is_some_and(|(_, last)| rows == inverse_rows(last)),
-                        "Unexpected pending undo",
-                    )?,
-                    "install" => {
-                        for row in &rows {
-                            let prior = history
-                                .installed
-                                .get(&seen_key(&row.name))
-                                .cloned()
-                                .flatten();
-                            install_check(
-                                row.before.as_deref(),
-                                row.after.as_deref(),
-                                prior.as_deref(),
-                            )?;
+                if command == RULE_MIRROR {
+                    history.check_mirror(&rows)?;
+                } else {
+                    match command.as_str() {
+                        "undo" => require(
+                            history
+                                .active
+                                .last()
+                                .is_some_and(|(_, last)| rows == inverse_rows(last)),
+                            "Unexpected pending undo",
+                        )?,
+                        "install" => {
+                            for row in &rows {
+                                let prior = history
+                                    .installed
+                                    .get(&seen_key(&row.name))
+                                    .cloned()
+                                    .flatten();
+                                install_check(
+                                    row.before.as_deref(),
+                                    row.after.as_deref(),
+                                    prior.as_deref(),
+                                )?;
+                            }
                         }
-                    }
-                    _ => {
-                        for row in &rows {
-                            let valid = match (&row.before, &row.after) {
-                                (Some(before), Some(after)) => {
-                                    rule_split(before).is_ok_and(|split| split.1.is_empty())
-                                        && rule_split(after).is_ok_and(|split| !split.1.is_empty())
-                                }
-                                _ => false,
-                            };
-                            if !valid {
-                                match (&row.before, &row.after) {
+                        _ => {
+                            for row in &rows {
+                                let valid = match (&row.before, &row.after) {
                                     (Some(before), Some(after)) => {
-                                        require(
-                                            rule_split(before)?.1.is_empty()
-                                                && !rule_split(after)?.1.is_empty(),
-                                            "Invalid pending adoption",
-                                        )?;
+                                        rule_split(before).is_ok_and(|split| split.1.is_empty())
+                                            && rule_split(after)
+                                                .is_ok_and(|split| !split.1.is_empty())
                                     }
-                                    _ => {
-                                        return Err("Invalid pending adoption".to_string());
+                                    _ => false,
+                                };
+                                if !valid {
+                                    match (&row.before, &row.after) {
+                                        (Some(before), Some(after)) => {
+                                            require(
+                                                rule_split(before)?.1.is_empty()
+                                                    && !rule_split(after)?.1.is_empty(),
+                                                "Invalid pending adoption",
+                                            )?;
+                                        }
+                                        _ => {
+                                            return Err("Invalid pending adoption".to_string());
+                                        }
                                     }
                                 }
                             }
@@ -2162,6 +2174,9 @@ impl History {
             let digest = aac_core::sha256_hex(&payload);
             history.pins.push((digest.clone(), status.clone()));
             if status == RULE_CANCELLED {
+                if command == RULE_MIRROR {
+                    history.check_mirror(&rows)?;
+                }
                 continue;
             }
             if command == "undo" {
@@ -2174,27 +2189,32 @@ impl History {
                 )?;
                 history.active.pop();
             } else {
-                for row in &rows {
-                    require(row.after.is_some(), "Only undo may remove a profile")?;
-                    if command == "install" {
-                        let prior = history
-                            .installed
-                            .get(&seen_key(&row.name))
-                            .cloned()
-                            .flatten();
-                        install_check(
-                            row.before.as_deref(),
-                            row.after.as_deref(),
-                            prior.as_deref(),
-                        )?;
-                    } else {
-                        let valid = match (&row.before, &row.after) {
-                            (Some(before), Some(after)) => {
-                                rule_split(before)?.1.is_empty() && !rule_split(after)?.1.is_empty()
-                            }
-                            _ => false,
-                        };
-                        require(valid, "Malformed adoption record")?;
+                if command == RULE_MIRROR {
+                    history.check_mirror(&rows)?;
+                } else {
+                    for row in &rows {
+                        require(row.after.is_some(), "Only undo may remove a profile")?;
+                        if command == "install" {
+                            let prior = history
+                                .installed
+                                .get(&seen_key(&row.name))
+                                .cloned()
+                                .flatten();
+                            install_check(
+                                row.before.as_deref(),
+                                row.after.as_deref(),
+                                prior.as_deref(),
+                            )?;
+                        } else {
+                            let valid = match (&row.before, &row.after) {
+                                (Some(before), Some(after)) => {
+                                    rule_split(before)?.1.is_empty()
+                                        && !rule_split(after)?.1.is_empty()
+                                }
+                                _ => false,
+                            };
+                            require(valid, "Malformed adoption record")?;
+                        }
                     }
                 }
                 history.active.push((digest, rows.clone()));
@@ -2210,6 +2230,32 @@ impl History {
             held()?;
         }
         Ok(history)
+    }
+
+    fn check_mirror(&self, rows: &[Row]) -> Result<(), String> {
+        let source = self.home.join(".claude-t3").join("CLAUDE.md");
+        let target = self.home.join(".codex-t3").join("AGENTS.override.md");
+        let Some(text) = self.prior(&source) else {
+            return Err("The T3 source must have a prior approved T3 section".to_string());
+        };
+        let (_, slots, _, _) = rule_split(&text)?;
+        require(
+            slot_get(&slots, "t3-rules").is_some(),
+            "The T3 source must have a prior approved T3 section",
+        )?;
+        require(
+            self.prior(&target).is_none(),
+            "Restore the previously recorded mirror",
+        )?;
+        let expected = Row {
+            name: path_points(&target),
+            before: None,
+            after: Some(text),
+        };
+        require(
+            rows.len() == 1 && rows.first() == Some(&expected),
+            "Only the absent Codex mirror may receive the full approved T3 source",
+        )
     }
 
     fn prior(&self, path: &Path) -> Option<String> {
@@ -4118,6 +4164,873 @@ mod tests {
         let (out, failed) = run_at(&top.join("inner"));
         assert!(!failed, "{out}");
         assert!(out.contains("unchanged"), "{out}");
+    }
+
+    const MIRROR_MASTER: &str = ".claude-t3/CLAUDE.md";
+    const MIRROR_COPY: &str = ".codex-t3/AGENTS.override.md";
+    const MIRROR_GUEST: &str = ".claude-t3/first/CLAUDE.md";
+    const MIRROR_OTHER: &str = ".claude/CLAUDE.md";
+
+    #[derive(Clone)]
+    struct MirrorRowSpec {
+        path: String,
+        before: Option<String>,
+        after: Option<String>,
+    }
+
+    #[derive(Clone)]
+    struct MirrorEvent {
+        status: String,
+        verb: String,
+        rows: Vec<MirrorRowSpec>,
+    }
+
+    struct MirrorCase {
+        name: String,
+        events: Vec<MirrorEvent>,
+        accept: bool,
+        active: Option<usize>,
+        absent: Option<bool>,
+        pending: bool,
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct MirrorObservation {
+        active: usize,
+        absent: bool,
+        pending: bool,
+    }
+
+    fn mirror_row(path: &str, before: Option<String>, after: Option<String>) -> MirrorRowSpec {
+        MirrorRowSpec {
+            path: path.to_string(),
+            before,
+            after,
+        }
+    }
+
+    fn mirror_step(verb: &str, rows: Vec<MirrorRowSpec>, status: &str) -> MirrorEvent {
+        MirrorEvent {
+            status: status.to_string(),
+            verb: verb.to_string(),
+            rows,
+        }
+    }
+
+    fn mirror_done(verb: &str, rows: Vec<MirrorRowSpec>) -> MirrorEvent {
+        mirror_step(verb, rows, "done")
+    }
+
+    fn mirror_case(
+        name: String,
+        events: Vec<MirrorEvent>,
+        accept: bool,
+        active: Option<usize>,
+        absent: Option<bool>,
+        pending: bool,
+    ) -> MirrorCase {
+        MirrorCase {
+            name,
+            events,
+            accept,
+            active,
+            absent,
+            pending,
+        }
+    }
+
+    fn mirror_accept(
+        name: String,
+        events: Vec<MirrorEvent>,
+        active: usize,
+        absent: bool,
+        pending: bool,
+    ) -> MirrorCase {
+        mirror_case(name, events, true, Some(active), Some(absent), pending)
+    }
+
+    fn mirror_refusal(name: String, events: Vec<MirrorEvent>) -> MirrorCase {
+        mirror_case(name, events, false, None, None, false)
+    }
+
+    fn mirror_slot(kind: &str, body: &str, eol: &str) -> String {
+        format!(
+            "{}{eol}{body}{eol}<!-- {kind}: end -->{eol}",
+            rule_start(kind).expect("mirror slot kind")
+        )
+    }
+
+    fn mirror_cases() -> Vec<MirrorCase> {
+        let mut cases = Vec::new();
+        for (label, head, eol, notes) in [
+            ("plain", "", "\n", ""),
+            (
+                "crlf",
+                "\u{feff}--- \r\nkey: β\r\n...\t\r\n",
+                "\r\n",
+                "  Notes  \n🍀\r\n",
+            ),
+            ("cr", "\u{feff}", "\r", "Line 1\rLine 2\r"),
+            ("mixed", "---\nkey: Δ\n---\n", "\n", "尾 \t\r\n\r"),
+        ] {
+            let block = |kind: &str, body: &str| mirror_slot(kind, body, eol);
+            let section = |body: &str| {
+                format!("{head}{RULE_OPENING}{eol}{body}{RULE_CLOSING}{eol}{eol}{notes}")
+            };
+            let one = block("t3-rules", "First");
+            let two = block("t3-rules", "Second");
+            let peer = block("agent-rules", "Peer");
+            let old = section(&format!("{one}{peer}"));
+            let now = section(&format!("{two}{peer}"));
+            let bare = format!("{head}{one}{peer}{notes}");
+            let adopt = mirror_done(
+                "adopt",
+                vec![mirror_row(
+                    MIRROR_MASTER,
+                    Some(bare.clone()),
+                    Some(old.clone()),
+                )],
+            );
+            let update = mirror_done(
+                "install",
+                vec![mirror_row(
+                    MIRROR_MASTER,
+                    Some(old.clone()),
+                    Some(now.clone()),
+                )],
+            );
+            let init = mirror_done(
+                RULE_MIRROR,
+                vec![mirror_row(MIRROR_COPY, None, Some(old.clone()))],
+            );
+            let fresh = mirror_done(
+                RULE_MIRROR,
+                vec![mirror_row(MIRROR_COPY, None, Some(now.clone()))],
+            );
+            let inverse = mirror_done(
+                "undo",
+                vec![mirror_row(MIRROR_COPY, Some(old.clone()), None)],
+            );
+            let skip = mirror_step(RULE_MIRROR, init.rows.clone(), "cancelled");
+            let pending = mirror_step(RULE_MIRROR, init.rows.clone(), "pending");
+            let pair = mirror_done(
+                "adopt",
+                vec![
+                    mirror_row(MIRROR_MASTER, Some(bare.clone()), Some(old.clone())),
+                    mirror_row(MIRROR_GUEST, Some(bare.clone()), Some(old.clone())),
+                ],
+            );
+            let uninstall = mirror_done(
+                "undo",
+                vec![mirror_row(
+                    MIRROR_MASTER,
+                    Some(old.clone()),
+                    Some(bare.clone()),
+                )],
+            );
+            let master_update_undo = mirror_done(
+                "undo",
+                vec![mirror_row(
+                    MIRROR_MASTER,
+                    Some(now.clone()),
+                    Some(old.clone()),
+                )],
+            );
+            let mirror_update = mirror_done(
+                "install",
+                vec![mirror_row(
+                    MIRROR_COPY,
+                    Some(old.clone()),
+                    Some(now.clone()),
+                )],
+            );
+            let cancelled_undo = mirror_step("undo", inverse.rows.clone(), "cancelled");
+            let pending_undo = mirror_step("undo", inverse.rows.clone(), "pending");
+            let positive: Vec<(&str, Vec<MirrorEvent>, usize, bool, bool)> = vec![
+                (
+                    "initialize",
+                    vec![adopt.clone(), init.clone()],
+                    2,
+                    false,
+                    false,
+                ),
+                (
+                    "two_direct_sources",
+                    vec![pair.clone(), init.clone()],
+                    2,
+                    false,
+                    false,
+                ),
+                (
+                    "undo",
+                    vec![adopt.clone(), init.clone(), inverse.clone()],
+                    1,
+                    true,
+                    false,
+                ),
+                (
+                    "retry_after_undo",
+                    vec![
+                        adopt.clone(),
+                        init.clone(),
+                        inverse.clone(),
+                        update.clone(),
+                        fresh.clone(),
+                    ],
+                    3,
+                    false,
+                    false,
+                ),
+                (
+                    "cancelled",
+                    vec![adopt.clone(), skip.clone()],
+                    1,
+                    true,
+                    false,
+                ),
+                (
+                    "cancelled_then_written",
+                    vec![adopt.clone(), skip.clone(), init.clone()],
+                    2,
+                    false,
+                    false,
+                ),
+                (
+                    "pending",
+                    vec![adopt.clone(), pending.clone()],
+                    1,
+                    true,
+                    true,
+                ),
+                (
+                    "updated_before",
+                    vec![adopt.clone(), update.clone(), fresh.clone()],
+                    3,
+                    false,
+                    false,
+                ),
+                (
+                    "updated_after",
+                    vec![adopt.clone(), init.clone(), update.clone()],
+                    3,
+                    false,
+                    false,
+                ),
+                (
+                    "independent_newer_undo",
+                    vec![
+                        adopt.clone(),
+                        init.clone(),
+                        update.clone(),
+                        master_update_undo.clone(),
+                    ],
+                    2,
+                    false,
+                    false,
+                ),
+                (
+                    "fully_reverted",
+                    vec![
+                        adopt.clone(),
+                        init.clone(),
+                        inverse.clone(),
+                        uninstall.clone(),
+                    ],
+                    0,
+                    true,
+                    false,
+                ),
+                (
+                    "cancelled_undo",
+                    vec![adopt.clone(), init.clone(), cancelled_undo.clone()],
+                    2,
+                    false,
+                    false,
+                ),
+                (
+                    "pending_undo",
+                    vec![adopt.clone(), init.clone(), pending_undo.clone()],
+                    2,
+                    false,
+                    true,
+                ),
+                (
+                    "undo_then_recreate",
+                    vec![adopt.clone(), init.clone(), inverse.clone(), init.clone()],
+                    2,
+                    false,
+                    false,
+                ),
+                (
+                    "mirror_independently_updated",
+                    vec![adopt.clone(), init.clone(), mirror_update.clone()],
+                    3,
+                    false,
+                    false,
+                ),
+            ];
+            for (name, events, active, absent, open_tail) in positive {
+                cases.push(mirror_accept(
+                    format!("{label}/{name}"),
+                    events,
+                    active,
+                    absent,
+                    open_tail,
+                ));
+            }
+            let wrong_source = mirror_done(
+                "adopt",
+                vec![mirror_row(
+                    MIRROR_GUEST,
+                    Some(bare.clone()),
+                    Some(old.clone()),
+                )],
+            );
+            let peer_only_before = format!("{head}{peer}{notes}");
+            let peer_only = section(&peer);
+            let wrong_slot_adopt = mirror_done(
+                "adopt",
+                vec![mirror_row(
+                    MIRROR_MASTER,
+                    Some(peer_only_before),
+                    Some(peer_only.clone()),
+                )],
+            );
+            let wrong_slot_init = mirror_done(
+                RULE_MIRROR,
+                vec![mirror_row(MIRROR_COPY, None, Some(peer_only.clone()))],
+            );
+            let negative: Vec<(&str, Vec<MirrorEvent>)> = vec![
+                ("no_source", vec![init.clone()]),
+                (
+                    "cancelled_source",
+                    vec![
+                        mirror_step("adopt", adopt.rows.clone(), "cancelled"),
+                        init.clone(),
+                    ],
+                ),
+                (
+                    "source_reverted",
+                    vec![adopt.clone(), uninstall.clone(), init.clone()],
+                ),
+                (
+                    "resume_skips_existing",
+                    vec![adopt.clone(), init.clone(), pending.clone()],
+                ),
+                (
+                    "undo_of_other_verb",
+                    vec![adopt.clone(), mirror_done("undo", init.rows.clone())],
+                ),
+                (
+                    "second_pending",
+                    vec![adopt.clone(), pending.clone(), pending.clone()],
+                ),
+                (
+                    "pending_then_done",
+                    vec![adopt.clone(), pending.clone(), init.clone()],
+                ),
+                (
+                    "pending_mirror_undo_with_other_text",
+                    vec![
+                        adopt.clone(),
+                        init.clone(),
+                        mirror_step(
+                            "undo",
+                            vec![mirror_row(MIRROR_COPY, Some(now.clone()), None)],
+                            "pending",
+                        ),
+                    ],
+                ),
+                (
+                    "undo_then_replay_stale",
+                    vec![
+                        adopt.clone(),
+                        init.clone(),
+                        inverse.clone(),
+                        update.clone(),
+                        init.clone(),
+                    ],
+                ),
+                (
+                    "stale_value",
+                    vec![adopt.clone(), update.clone(), init.clone()],
+                ),
+                (
+                    "already_exists",
+                    vec![adopt.clone(), init.clone(), init.clone()],
+                ),
+                ("wrong_source", vec![wrong_source, init.clone()]),
+                ("wrong_source_slot", vec![wrong_slot_adopt, wrong_slot_init]),
+                (
+                    "early_undo",
+                    vec![adopt.clone(), init.clone(), update.clone(), inverse.clone()],
+                ),
+                (
+                    "bad_inverse",
+                    vec![
+                        adopt.clone(),
+                        init.clone(),
+                        mirror_done(
+                            "undo",
+                            vec![mirror_row(MIRROR_COPY, Some(now.clone()), None)],
+                        ),
+                    ],
+                ),
+                (
+                    "cancel_then_undo",
+                    vec![adopt.clone(), skip.clone(), inverse.clone()],
+                ),
+                (
+                    "unknown_verb",
+                    vec![
+                        adopt.clone(),
+                        mirror_step(&format!("{RULE_MIRROR}-2"), init.rows.clone(), "done"),
+                    ],
+                ),
+                (
+                    "unowned_copy",
+                    vec![
+                        adopt.clone(),
+                        mirror_done(
+                            "adopt",
+                            vec![mirror_row(
+                                MIRROR_COPY,
+                                Some(format!("{head}{two}{peer}{notes}")),
+                                Some(now.clone()),
+                            )],
+                        ),
+                        init.clone(),
+                    ],
+                ),
+            ];
+            for (name, events) in negative {
+                cases.push(mirror_refusal(format!("{label}/{name}"), events));
+            }
+            let changed_header = if head.is_empty() {
+                format!("\u{feff}{old}")
+            } else {
+                old.chars().skip(1).collect::<String>()
+            };
+            for status in ["done", "pending", "cancelled"] {
+                let variants: Vec<(&str, Vec<MirrorRowSpec>)> = vec![
+                    (
+                        "other",
+                        vec![mirror_row(MIRROR_OTHER, None, Some(old.clone()))],
+                    ),
+                    (
+                        "alias",
+                        vec![mirror_row(
+                            ".codex-t3/first/AGENTS.override.md",
+                            None,
+                            Some(old.clone()),
+                        )],
+                    ),
+                    (
+                        "wrong_case",
+                        vec![mirror_row(
+                            ".codex-t3/agents.override.md",
+                            None,
+                            Some(old.clone()),
+                        )],
+                    ),
+                    (
+                        "traversal",
+                        vec![mirror_row(
+                            ".codex-t3/temp/../AGENTS.override.md",
+                            None,
+                            Some(old.clone()),
+                        )],
+                    ),
+                    (
+                        "empty_before",
+                        vec![mirror_row(
+                            MIRROR_COPY,
+                            Some(String::new()),
+                            Some(old.clone()),
+                        )],
+                    ),
+                    (
+                        "existing_before",
+                        vec![mirror_row(
+                            MIRROR_COPY,
+                            Some(now.clone()),
+                            Some(old.clone()),
+                        )],
+                    ),
+                    (
+                        "changed_note",
+                        vec![mirror_row(MIRROR_COPY, None, Some(format!("{old} ")))],
+                    ),
+                    (
+                        "changed_peer",
+                        vec![mirror_row(
+                            MIRROR_COPY,
+                            None,
+                            Some(section(&format!(
+                                "{one}{}",
+                                mirror_slot("agent-rules", "New", eol)
+                            ))),
+                        )],
+                    ),
+                    (
+                        "changed_body",
+                        vec![mirror_row(MIRROR_COPY, None, Some(now.clone()))],
+                    ),
+                    (
+                        "changed_header",
+                        vec![mirror_row(MIRROR_COPY, None, Some(changed_header.clone()))],
+                    ),
+                    (
+                        "missing_peer",
+                        vec![mirror_row(MIRROR_COPY, None, Some(section(&one)))],
+                    ),
+                    (
+                        "second_row",
+                        vec![
+                            mirror_row(MIRROR_COPY, None, Some(old.clone())),
+                            mirror_row(MIRROR_OTHER, None, Some(old.clone())),
+                        ],
+                    ),
+                    (
+                        "duplicate",
+                        vec![
+                            mirror_row(MIRROR_COPY, None, Some(old.clone())),
+                            mirror_row(MIRROR_COPY, None, Some(old.clone())),
+                        ],
+                    ),
+                ];
+                for (name, rows) in variants {
+                    cases.push(mirror_refusal(
+                        format!("{label}/{status}/{name}"),
+                        vec![adopt.clone(), mirror_step(RULE_MIRROR, rows, status)],
+                    ));
+                }
+            }
+        }
+        cases
+    }
+
+    fn mirror_cases_json(cases: &[MirrorCase]) -> String {
+        let cases_json = cases
+            .iter()
+            .map(|case| {
+                let events = case
+                    .events
+                    .iter()
+                    .map(|event| {
+                        let rows = event
+                            .rows
+                            .iter()
+                            .map(|row| {
+                                serde_json::json!([
+                                    row.path.as_str(),
+                                    row.before.clone(),
+                                    row.after.clone()
+                                ])
+                            })
+                            .collect::<Vec<_>>();
+                        serde_json::json!([event.status.as_str(), event.verb.as_str(), rows])
+                    })
+                    .collect::<Vec<_>>();
+                serde_json::json!({
+                    "events": events,
+                    "expected": {
+                        "absent": case.absent,
+                        "accept": case.accept,
+                        "active": case.active,
+                        "pending": case.pending,
+                    },
+                    "name": case.name.as_str(),
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string(&serde_json::Value::Array(cases_json)).expect("mirror case json")
+    }
+
+    fn mirror_literal_path(home: &Path, rel: &str) -> PathBuf {
+        let mut out = home.to_path_buf();
+        for part in rel.split('/') {
+            out.push(part);
+        }
+        out
+    }
+
+    fn mirror_directory(path: &Path) {
+        std::fs::create_dir(path).expect("mirror fixture directory");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .expect("mirror fixture directory privacy");
+        }
+    }
+
+    fn mirror_write(path: &Path, payload: &[u8]) {
+        #[cfg(windows)]
+        {
+            let mut file = aac_files::windows_acl::create_owner_only(path)
+                .expect("mirror fixture private file");
+            file.write_all(payload).expect("mirror fixture write");
+        }
+        #[cfg(not(windows))]
+        {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(path).expect("mirror fixture private file");
+            file.write_all(payload).expect("mirror fixture write");
+        }
+    }
+
+    fn mirror_payload(home: &Path, event: &MirrorEvent) -> Vec<u8> {
+        let rows = event
+            .rows
+            .iter()
+            .map(|row| {
+                let path = mirror_literal_path(home, &row.path);
+                let name = points_to_string(&path_points(&path)).expect("mirror fixture path");
+                serde_json::json!([name, row.before.clone(), row.after.clone()])
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string(&serde_json::json!([
+            RULE_VERSION,
+            event.verb.as_str(),
+            rows
+        ]))
+        .expect("mirror fixture payload")
+        .into_bytes()
+    }
+
+    fn mirror_populate(home: &Path, events: &[MirrorEvent]) {
+        let root = home.join(RULE_HISTORY);
+        mirror_directory(&root);
+        for (index, event) in events.iter().enumerate() {
+            let child = root.join(format!("{:020}", index + 1));
+            mirror_directory(&child);
+            let payload = mirror_payload(home, event);
+            mirror_write(&child.join(RULE_BACKUP), &payload);
+            if event.status != "pending" {
+                mirror_write(&child.join(&event.status), &payload);
+            }
+        }
+    }
+
+    fn mirror_signature(home: &Path) -> Vec<(String, String, u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![home.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let mut entries = std::fs::read_dir(&dir)
+                .expect("mirror fixture listing")
+                .map(|entry| entry.expect("mirror fixture entry").path())
+                .collect::<Vec<_>>();
+            entries.sort();
+            for path in entries {
+                let meta = std::fs::symlink_metadata(&path).expect("mirror fixture metadata");
+                #[cfg(unix)]
+                let mode = {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode()
+                };
+                #[cfg(not(unix))]
+                let mode = 0u32;
+                let rel = path
+                    .strip_prefix(home)
+                    .expect("mirror fixture below home")
+                    .to_string_lossy()
+                    .to_string();
+                if meta.is_dir() && !meta.file_type().is_symlink() {
+                    out.push((rel, "dir".to_string(), mode, Vec::new()));
+                    stack.push(path);
+                } else {
+                    out.push((
+                        rel,
+                        "file".to_string(),
+                        mode,
+                        std::fs::read(&path).expect("mirror fixture read"),
+                    ));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn inspect_mirror(home: &Path, pending: bool) -> Result<MirrorObservation, String> {
+        let before = mirror_signature(home);
+        let result = History::load(home, None, pending);
+        let after = mirror_signature(home);
+        assert_eq!(before, after, "mirror inspection changed the history");
+        result.map(|history| {
+            let copy = mirror_literal_path(home, MIRROR_COPY);
+            MirrorObservation {
+                active: history.active.len(),
+                absent: history.prior(&copy).is_none(),
+                pending: history.pending.is_some(),
+            }
+        })
+    }
+
+    fn observe_named_mirror_case(
+        cases: &[MirrorCase],
+        name: &str,
+        pending: bool,
+    ) -> Result<MirrorObservation, String> {
+        let case = cases
+            .iter()
+            .find(|case| case.name == name)
+            .expect("named mirror case");
+        let temp = tempfile::tempdir().expect("mirror temporary home");
+        let home = py_resolve(temp.path());
+        mirror_populate(&home, &case.events);
+        inspect_mirror(&home, pending)
+    }
+
+    #[test]
+    fn mirror_histories_match_reference_counts() {
+        let cases = mirror_cases();
+        assert_eq!(cases.len(), 288);
+        assert_eq!(
+            aac_core::sha256_hex(mirror_cases_json(&cases).as_bytes()),
+            "f5c35ff4628fef8eb95e3348632ad4e7472d17692821ec07efe7ce5cd7cf6a92"
+        );
+        assert_eq!(
+            cases
+                .iter()
+                .map(|case| case.name.as_str())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            cases.len()
+        );
+        let mut pending_accepts = 0usize;
+        let mut pending_rejections = 0usize;
+        let mut ordinary_accepts = 0usize;
+        let mut ordinary_rejections = 0usize;
+        for case in &cases {
+            let temp = tempfile::tempdir().expect("mirror temporary home");
+            let home = py_resolve(temp.path());
+            mirror_populate(&home, &case.events);
+            let pending_result = inspect_mirror(&home, true);
+            if case.accept {
+                let observed = pending_result.unwrap_or_else(|error| {
+                    panic!("pending-aware case {} refused: {error}", case.name)
+                });
+                assert_eq!(
+                    observed,
+                    MirrorObservation {
+                        active: case.active.expect("accepted active count"),
+                        absent: case.absent.expect("accepted absence"),
+                        pending: case.pending,
+                    },
+                    "pending-aware case {}",
+                    case.name,
+                );
+                pending_accepts += 1;
+            } else {
+                assert!(
+                    pending_result.is_err(),
+                    "pending-aware adverse case {} accepted",
+                    case.name,
+                );
+                pending_rejections += 1;
+            }
+            let ordinary_result = inspect_mirror(&home, false);
+            if case.accept && !case.pending {
+                let observed = ordinary_result
+                    .unwrap_or_else(|error| panic!("ordinary case {} refused: {error}", case.name));
+                assert_eq!(
+                    observed,
+                    MirrorObservation {
+                        active: case.active.expect("accepted active count"),
+                        absent: case.absent.expect("accepted absence"),
+                        pending: false,
+                    },
+                    "ordinary case {}",
+                    case.name,
+                );
+                ordinary_accepts += 1;
+            } else {
+                assert!(
+                    ordinary_result.is_err(),
+                    "ordinary adverse or incomplete case {} accepted",
+                    case.name,
+                );
+                ordinary_rejections += 1;
+            }
+        }
+        assert_eq!(
+            (
+                pending_accepts,
+                pending_rejections,
+                ordinary_accepts,
+                ordinary_rejections
+            ),
+            (60, 228, 52, 236)
+        );
+    }
+
+    #[test]
+    fn mirror_cancelled_incomplete_pending_and_lifo_controls() {
+        let cases = mirror_cases();
+        for (name, active, absent, pending) in [
+            ("plain/cancelled", 1usize, true, false),
+            ("plain/cancelled_then_written", 2, false, false),
+            ("plain/pending", 1, true, true),
+            ("plain/pending_undo", 2, false, true),
+            ("plain/undo", 1, true, false),
+            ("plain/undo_then_recreate", 2, false, false),
+        ] {
+            assert_eq!(
+                observe_named_mirror_case(&cases, name, true).expect("valid mirror control"),
+                MirrorObservation {
+                    active,
+                    absent,
+                    pending,
+                },
+                "{name}",
+            );
+        }
+        for name in [
+            "plain/early_undo",
+            "plain/resume_skips_existing",
+            "plain/cancelled/existing_before",
+            "plain/pending/existing_before",
+        ] {
+            assert!(
+                observe_named_mirror_case(&cases, name, true).is_err(),
+                "{name}",
+            );
+        }
+    }
+
+    #[test]
+    fn mirror_record_decodes_only_during_replay_and_never_applies() {
+        let temp = tempfile::tempdir().expect("mirror temporary home");
+        let home = py_resolve(temp.path());
+        let target = mirror_literal_path(&home, MIRROR_COPY);
+        let rows = vec![Row {
+            name: path_points(&target),
+            before: None,
+            after: Some("mirror\n".to_string()),
+        }];
+        assert!(!RULE_VERBS.contains(&RULE_MIRROR));
+        let payload = record_payload(RULE_MIRROR, &rows).expect("mirror payload encodes");
+        assert!(decode_record(&payload).is_err());
+        let (verb, replayed) = decode_replay_record(&payload).expect("mirror replay decodes");
+        assert_eq!(verb, RULE_MIRROR);
+        assert_eq!(replayed, rows);
+        let history = History::load(&home, None, false).expect("empty history");
+        let outcome = apply(&history, RULE_MIRROR, &rows, &|| Ok(()));
+        assert!(
+            outcome
+                .as_ref()
+                .is_err_and(|error| error.contains("Unknown history format")),
+            "{outcome:?}",
+        );
+        assert!(!target.exists());
     }
 
     #[test]
