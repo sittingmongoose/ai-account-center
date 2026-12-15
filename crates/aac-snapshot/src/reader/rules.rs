@@ -1,20 +1,71 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom, Write};
+
 const BEGIN: &str = "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->";
+#[cfg(test)]
 const END: &str = "<!-- aac-usage rules: end -->";
-pub(super) fn text(folder: Option<&Path>) -> String {
-    let command = folder.map(|p| {
-        p.join(if cfg!(windows) {
-            "aac-usage.cmd"
-        } else {
-            "aac-usage"
-        })
-    });
-    let cmd = match command {
-        Some(p) if cfg!(windows) => format!("& '{}'`", p.display().to_string().replace('\'', "''")),
-        Some(p) => format!("'{}'`", p.display().to_string().replace('\'', "'\\''")),
-        None => "aac-usage` (<folder> is the shared folder the dashboard writes to)".into(),
-    };
+const RULE_VERSION: &str = "agent-sections-v1";
+const RULE_OPENING: &str = "<!-- agent-sections: v1 start -->";
+const RULE_CLOSING: &str = "<!-- agent-sections: v1 end -->";
+const RULE_HISTORY: &str = ".agent-rules-history-v1";
+const RULE_BACKUP: &str = "backup.json";
+const RULE_DONE: &str = "done";
+const RULE_CANCELLED: &str = "cancelled";
+const RULE_LOCK: &str = "writing";
+const RULE_VERBS: [&str; 3] = ["install", "adopt", "undo"];
+const SLOT: &str = "aac-usage rules";
+const ROUTED_NOTE: &str =
+    " (migrated home without a managed block; run t3-rules-sync or restore the original)";
+const CURSOR_LINE: &str = "Cursor keeps user rules in its settings: paste `aac-usage rules` into Settings > Rules > User Rules.";
+const RULE_STARTS: [(&str, &str); 8] = [
+    (
+        "t3-rules",
+        "<!-- t3-rules: start (global rules for agents running in T3 Code; edit in ~/.claude-t3/CLAUDE.md, then run t3-rules-sync) -->",
+    ),
+    (
+        "pm-mail rules",
+        "<!-- pm-mail rules: start (managed by `pm-mail install-rules`; edits inside are overwritten) -->",
+    ),
+    ("aac-usage rules", BEGIN),
+    (
+        "agent-rules",
+        "<!-- agent-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->",
+    ),
+    (
+        "browser-check",
+        "<!-- browser-check: start (managed by browser-check/install.py) -->",
+    ),
+    (
+        "review-rules",
+        "<!-- review-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->",
+    ),
+    (
+        "status-reports",
+        "<!-- status-reports: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->",
+    ),
+    (
+        "code-rules",
+        "<!-- code-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->",
+    ),
+];
+
+fn rule_end(name: &str) -> String {
+    format!("<!-- {name}: end -->")
+}
+
+fn rule_start(name: &str) -> Option<&'static str> {
+    RULE_STARTS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, start)| *start)
+}
+
+pub(super) fn text(explicit: Option<&Path>) -> String {
+    let folder = snapshot_folder(explicit);
+    let cmd = run_cmd(folder.as_deref());
     let entries = folder
+        .as_deref()
         .and_then(|p| load(p, "locations.json").ok())
         .unwrap_or(Value::Null);
     let places = rows(&entries, "locations")
@@ -40,653 +91,3900 @@ pub(super) fn text(folder: Option<&Path>) -> String {
             },
         )
 }
-fn is_link_path(path: &Path) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta.file_type().is_symlink() || is_reparse_point(&meta),
-        Err(_) => false,
+
+fn run_cmd(folder: Option<&Path>) -> String {
+    let Some(folder) = folder else {
+        let base = if cfg!(windows) {
+            "python <folder>\\aac-usage`"
+        } else {
+            "python3 <folder>/aac-usage`"
+        };
+        return format!("{base} (<folder> is the shared folder the dashboard writes to)");
+    };
+    let reader = path_text(&folder.join("aac-usage"));
+    if cfg!(windows) {
+        let powershell = format!("python '{}'", reader.replace('\'', "''"));
+        let bash = format!(
+            "python '{}'",
+            reader.replace('\\', "/").replace('\'', "'\\''")
+        );
+        format!("{powershell}` in PowerShell (from Git Bash: `{bash}`)")
+    } else {
+        format!("python3 '{}'`", reader.replace('\'', "'\\''"))
     }
 }
+
+fn require(condition: bool, reason: impl Into<String>) -> Result<(), String> {
+    if condition {
+        Ok(())
+    } else {
+        Err(reason.into())
+    }
+}
+
+fn error_text(error: &std::io::Error) -> String {
+    if cfg!(windows) {
+        if let Some(code) = error.raw_os_error() {
+            let raw = error.to_string();
+            let suffix = format!(" (os error {code})");
+            let message = raw.strip_suffix(&suffix).unwrap_or(&raw);
+            let message = message.strip_suffix('.').unwrap_or(message);
+            return format!("[WinError {code}] {message}");
+        }
+        return error.to_string();
+    }
+    if let Some(code) = error.raw_os_error() {
+        let raw = error.to_string();
+        let suffix = format!(" (os error {code})");
+        if let Some(message) = raw.strip_suffix(&suffix) {
+            return format!("{message} (os error {code})");
+        }
+        return raw;
+    }
+    error.to_string()
+}
+
+fn io_string(error: std::io::Error) -> String {
+    error_text(&error)
+}
+
+fn utf8_decode(raw: &[u8]) -> Result<String, String> {
+    match std::str::from_utf8(raw) {
+        Ok(text) => Ok(text.to_string()),
+        Err(_) => Err(utf8_error_message(raw)),
+    }
+}
+
+fn utf8_error_message(raw: &[u8]) -> String {
+    let mut at = 0usize;
+    while at < raw.len() {
+        let first = raw[at];
+        if first < 0x80 {
+            at += 1;
+            continue;
+        }
+        let (needed, low, high): (usize, u8, u8) = match first {
+            0xc2..=0xdf => (2, 0x80, 0xbf),
+            0xe0 => (3, 0xa0, 0xbf),
+            0xe1..=0xec => (3, 0x80, 0xbf),
+            0xed => (3, 0x80, 0x9f),
+            0xee..=0xef => (3, 0x80, 0xbf),
+            0xf0 => (4, 0x90, 0xbf),
+            0xf1..=0xf3 => (4, 0x80, 0xbf),
+            0xf4 => (4, 0x80, 0x8f),
+            _ => return decode_error(first, at, at + 1, "invalid start byte"),
+        };
+        let mut span = 1usize;
+        let mut failed = false;
+        while span < needed {
+            let Some(next) = raw.get(at + span) else {
+                return decode_error(first, at, raw.len(), "unexpected end of data");
+            };
+            let (lo, hi) = if span == 1 { (low, high) } else { (0x80, 0xbf) };
+            if *next < lo || *next > hi {
+                failed = true;
+                break;
+            }
+            span += 1;
+        }
+        if failed {
+            return decode_error(first, at, at + span, "invalid continuation byte");
+        }
+        at += needed;
+    }
+    "Expected a UTF-8 rules file without NUL".to_string()
+}
+
+fn decode_error(first: u8, start: usize, end: usize, reason: &str) -> String {
+    if end.saturating_sub(start) == 1 {
+        format!("'utf-8' codec can't decode byte 0x{first:02x} in position {start}: {reason}")
+    } else {
+        format!(
+            "'utf-8' codec can't decode bytes in position {start}-{}: {reason}",
+            end - 1
+        )
+    }
+}
+
+fn encode_error(points: &[u32]) -> String {
+    let Some(start) = points.iter().position(|p| (0xd800..=0xdfff).contains(p)) else {
+        return "Expected a UTF-8 rules file without NUL".to_string();
+    };
+    let mut end = start;
+    while end + 1 < points.len() && (0xd800..=0xdfff).contains(&points[end + 1]) {
+        end += 1;
+    }
+    if end == start {
+        format!(
+            "'utf-8' codec can't encode character '\\u{:04x}' in position {start}: surrogates not allowed",
+            points[start]
+        )
+    } else {
+        format!(
+            "'utf-8' codec can't encode characters in position {start}-{end}: surrogates not allowed"
+        )
+    }
+}
+
+fn points_to_string(points: &[u32]) -> Result<String, String> {
+    if points.iter().any(|p| (0xd800..=0xdfff).contains(p)) {
+        return Err(encode_error(points));
+    }
+    let mut out = String::new();
+    for point in points {
+        match char::from_u32(*point) {
+            Some(c) => out.push(c),
+            None => return Err(encode_error(points)),
+        }
+    }
+    Ok(out)
+}
+
+fn checked_text(raw: &[u8]) -> Result<String, String> {
+    require(!raw.contains(&0), "Expected a UTF-8 rules file without NUL")?;
+    utf8_decode(raw)
+}
+
+fn checked_str(text: &str) -> Result<(), String> {
+    require(
+        !text.contains('\0'),
+        "Expected a UTF-8 rules file without NUL",
+    )
+}
+
+fn path_points(path: &Path) -> Vec<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        surrogateescape_decode(path.as_os_str().as_bytes())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+        let mut points = Vec::new();
+        let mut index = 0;
+        while index < wide.len() {
+            let unit = u32::from(wide[index]);
+            if (0xd800..=0xdbff).contains(&unit)
+                && wide
+                    .get(index + 1)
+                    .is_some_and(|next| (0xdc00..=0xdfff).contains(&u32::from(*next)))
+            {
+                points.push(
+                    0x10000 + ((unit - 0xd800) << 10) + (u32::from(wide[index + 1]) - 0xdc00),
+                );
+                index += 2;
+            } else {
+                points.push(unit);
+                index += 1;
+            }
+        }
+        points
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        path.to_string_lossy().chars().map(|c| c as u32).collect()
+    }
+}
+
+#[cfg(unix)]
+fn surrogateescape_decode(raw: &[u8]) -> Vec<u32> {
+    let mut points = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                points.extend(text.chars().map(|c| c as u32));
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                let (head, tail) = rest.split_at(valid);
+                if let Ok(text) = std::str::from_utf8(head) {
+                    points.extend(text.chars().map(|c| c as u32));
+                }
+                let bad = error.error_len().unwrap_or(tail.len()).min(tail.len());
+                let bad = if bad == 0 { 1 } else { bad };
+                for byte in &tail[..bad] {
+                    points.push(0xdc00 + u32::from(*byte));
+                }
+                rest = &tail[bad..];
+            }
+        }
+    }
+    points
+}
+
+fn points_to_path(points: &[u32]) -> Result<PathBuf, String> {
+    #[cfg(unix)]
+    {
+        let mut bytes = Vec::new();
+        for point in points {
+            if (0xdc80..=0xdcff).contains(point) {
+                bytes.push(u8::try_from(point - 0xdc00).unwrap_or(0));
+            } else if (0xd800..=0xdfff).contains(point) {
+                return Err(encode_error(points));
+            } else {
+                let Some(c) = char::from_u32(*point) else {
+                    return Err(encode_error(points));
+                };
+                let mut buffer = [0u8; 4];
+                bytes.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+            }
+        }
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    #[cfg(windows)]
+    {
+        let mut wide = Vec::new();
+        for point in points {
+            if *point > 0xffff {
+                let value = point - 0x10000;
+                wide.push(u16::try_from(0xd800 + (value >> 10)).unwrap_or(0));
+                wide.push(u16::try_from(0xdc00 + (value & 0x3ff)).unwrap_or(0));
+            } else {
+                wide.push(u16::try_from(*point).unwrap_or(0));
+            }
+        }
+        use std::os::windows::ffi::OsStringExt;
+        Ok(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(PathBuf::from(points_to_string(points)?))
+    }
+}
+
+fn path_text(path: &Path) -> String {
+    let mut out = String::new();
+    for point in path_points(path) {
+        if (0xd800..=0xdfff).contains(&point) {
+            out.push_str(&format!("\\u{point:04x}"));
+        } else if let Some(c) = char::from_u32(point) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn points_text(points: &[u32]) -> String {
+    let mut out = String::new();
+    for point in points {
+        if (0xd800..=0xdfff).contains(point) {
+            out.push_str(&format!("\\u{point:04x}"));
+        } else if let Some(c) = char::from_u32(*point) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_link_meta(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || is_reparse_point(meta)
+}
+
 #[cfg(windows)]
 fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     meta.file_attributes() & 0x400 != 0
 }
+
 #[cfg(not(windows))]
 fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
     false
 }
-fn link_walk(path: &Path, root: Option<&Path>) -> Vec<PathBuf> {
-    let mut parts = Vec::new();
-    let mut current = path.to_path_buf();
-    loop {
-        if root.is_some_and(|r| current == r) {
-            break;
+
+fn is_link_path(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => is_link_meta(&meta),
+        Err(_) => false,
+    }
+}
+
+type Pin = (u64, u64, u32, u32);
+
+fn meta_pin(path: &Path, meta: &std::fs::Metadata) -> Pin {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        use std::os::unix::fs::MetadataExt;
+        (
+            meta.dev(),
+            meta.ino(),
+            u32::try_from(meta.nlink()).unwrap_or(u32::MAX),
+            meta.mode() & 0o7777,
+        )
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let links = if meta.is_dir() {
+            1
+        } else {
+            aac_files::link_count(path).unwrap_or(1)
+        };
+        let mode = if meta.is_dir() {
+            0o777
+        } else if meta.permissions().readonly() {
+            0o444
+        } else {
+            0o666
+        };
+        (
+            u64::from(meta.volume_serial_number().unwrap_or(0)),
+            meta.file_index().unwrap_or(0),
+            links,
+            mode,
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, meta);
+        (0, 0, 1, 0o666)
+    }
+}
+
+fn lstat(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_string(error)),
+    }
+}
+
+fn py_path_eq(first: &Path, second: &Path) -> bool {
+    if cfg!(windows) {
+        let norm = |path: &Path| {
+            path_text(path)
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase()
+        };
+        let a = norm(first);
+        let b = norm(second);
+        a == b
+            || (a.len() == 2 && a.as_bytes().get(1) == Some(&b':') && b == format!("{a}\\"))
+            || (b.len() == 2 && b.as_bytes().get(1) == Some(&b':') && a == format!("{b}\\"))
+    } else {
+        first.as_os_str() == second.as_os_str()
+    }
+}
+
+#[cfg(unix)]
+fn py_resolve(path: &Path) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let raw = path.as_os_str().as_bytes().to_vec();
+    let mut rest: Vec<Option<Vec<u8>>> = raw
+        .split(|b| *b == b'/')
+        .map(|part| Some(part.to_vec()))
+        .collect();
+    rest.reverse();
+    let mut part_count = rest.len();
+    let mut resolved: Vec<u8> = if raw.first() == Some(&b'/') {
+        b"/".to_vec()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.as_os_str().as_bytes().to_vec())
+            .unwrap_or_else(|_| b"/".to_vec())
+    };
+    let mut seen: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::new();
+    let join = |base: &[u8], name: &[u8]| -> Vec<u8> {
+        if base == b"/" {
+            let mut out = base.to_vec();
+            out.extend_from_slice(name);
+            out
+        } else {
+            let mut out = base.to_vec();
+            out.push(b'/');
+            out.extend_from_slice(name);
+            out
         }
-        parts.push(current.clone());
-        let Some(parent) = current.parent().map(|p| p.to_path_buf()) else {
+    };
+    while part_count > 0 {
+        let Some(name) = rest.pop() else { break };
+        let Some(name) = name else {
+            if let Some(Some(link)) = rest.pop() {
+                seen.insert(link, Some(resolved.clone()));
+            }
+            continue;
+        };
+        part_count -= 1;
+        if name.is_empty() || name == b"." {
+            continue;
+        }
+        if name == b".." {
+            resolved = match resolved.iter().rposition(|b| *b == b'/') {
+                Some(0) | None => b"/".to_vec(),
+                Some(at) => resolved[..at].to_vec(),
+            };
+            continue;
+        }
+        let newpath = join(&resolved, &name);
+        let newpath_buf = PathBuf::from(OsString::from_vec(newpath.clone()));
+        let meta = std::fs::symlink_metadata(&newpath_buf);
+        let Ok(meta) = meta else {
+            resolved = newpath;
+            continue;
+        };
+        if !meta.file_type().is_symlink() {
+            resolved = newpath;
+            continue;
+        }
+        if let Some(cached) = seen.get(&newpath) {
+            resolved = cached.clone().unwrap_or(newpath);
+            continue;
+        }
+        let Ok(target) = std::fs::read_link(&newpath_buf) else {
+            resolved = newpath;
+            continue;
+        };
+        let target_bytes = target.as_os_str().as_bytes().to_vec();
+        if target_bytes.first() == Some(&b'/') {
+            resolved = b"/".to_vec();
+        }
+        seen.insert(newpath.clone(), None);
+        rest.push(Some(newpath));
+        rest.push(None);
+        let mut parts: Vec<Option<Vec<u8>>> = target_bytes
+            .split(|b| *b == b'/')
+            .map(|part| Some(part.to_vec()))
+            .collect();
+        parts.reverse();
+        part_count += parts.len();
+        rest.extend(parts);
+    }
+    PathBuf::from(OsString::from_vec(resolved))
+}
+
+#[cfg(windows)]
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy().to_string();
+    if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+        return PathBuf::from(format!("\\\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix("\\\\?\\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+#[cfg(windows)]
+fn py_resolve(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let mut current = absolute;
+    for _ in 0..64 {
+        let mut prefix = current.clone();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if std::fs::symlink_metadata(&prefix).is_ok() {
+                break;
+            }
+            let Some(parent) = prefix.parent().map(Path::to_path_buf) else {
+                break;
+            };
+            if parent == prefix {
+                break;
+            }
+            if let Some(name) = prefix.file_name() {
+                tail.push(name.to_os_string());
+            }
+            prefix = parent;
+        }
+        if is_link_path(&prefix) {
+            let Ok(target) = std::fs::read_link(&prefix) else {
+                return current;
+            };
+            let mut next = if target.is_absolute() {
+                target
+            } else {
+                prefix
+                    .parent()
+                    .map(|parent| parent.join(&target))
+                    .unwrap_or(target)
+            };
+            for name in tail.iter().rev() {
+                next.push(name);
+            }
+            current = next;
+            continue;
+        }
+        let mut out = std::fs::canonicalize(&prefix)
+            .map(strip_verbatim)
+            .unwrap_or(prefix);
+        for name in tail.iter().rev() {
+            if name == ".." {
+                out.pop();
+            } else if name != "." {
+                out.push(name);
+            }
+        }
+        let mut normalized = PathBuf::new();
+        for component in out.components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => normalized.push(other.as_os_str()),
+            }
+        }
+        if normalized.as_os_str().is_empty() {
+            return out;
+        }
+        if let Some(prefix_part) = out.components().next() {
+            let head = PathBuf::from(prefix_part.as_os_str());
+            if !normalized.starts_with(&head) {
+                return out;
+            }
+        }
+        return normalized;
+    }
+    current
+}
+
+#[cfg(not(any(unix, windows)))]
+fn py_resolve(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn has_parent_component(path: &Path) -> bool {
+    path.components()
+        .any(|component| component == std::path::Component::ParentDir)
+}
+
+fn lexists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn stem_of(name: &str) -> Vec<u8> {
+    name.bytes().filter(|b| *b != b' ' && *b != b'-').collect()
+}
+
+fn stem_matches_at(bytes: &[u8], mut at: usize, stem: &[u8]) -> bool {
+    for (index, want) in stem.iter().enumerate() {
+        if index > 0 {
+            while bytes
+                .get(at)
+                .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'_' | b'-'))
+            {
+                at += 1;
+            }
+        }
+        match bytes.get(at) {
+            Some(got) if got.eq_ignore_ascii_case(want) => at += 1,
+            _ => return false,
+        }
+    }
+    match bytes.get(at) {
+        None => true,
+        Some(b) => matches!(b, b':' | b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'-'),
+    }
+}
+
+fn reserved_search(text: &str, only_boundary: bool) -> bool {
+    let bytes = text.as_bytes();
+    let mut stems: Vec<Vec<u8>> = Vec::new();
+    if only_boundary {
+        stems.push(stem_of("agent-sections"));
+    } else {
+        for (name, _) in RULE_STARTS {
+            stems.push(stem_of(name));
+        }
+        for extra in ["agent-sections", "agent-core", "pm-instructions"] {
+            stems.push(stem_of(extra));
+        }
+    }
+    let mut at = 0usize;
+    while at + 4 <= bytes.len() {
+        if bytes[at..].starts_with(b"<!--") {
+            let mut pos = at + 4;
+            while bytes
+                .get(pos)
+                .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            {
+                pos += 1;
+            }
+            if stems.iter().any(|stem| stem_matches_at(bytes, pos, stem)) {
+                return true;
+            }
+        }
+        at += 1;
+    }
+    false
+}
+
+fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+fn guide_match_ends(text: &str) -> Vec<usize> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut ends = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let matched = (|| {
+            let mut at = index;
+            for want in ['<', '!', '-', '-'] {
+                if chars.get(at).map(|(_, c)| *c) != Some(want) {
+                    return None;
+                }
+                at += 1;
+            }
+            while chars.get(at).is_some_and(|(_, c)| py_space(*c)) {
+                at += 1;
+            }
+            for literal in ["agent-core", "pm-instructions"] {
+                let mut probe = at;
+                let mut ok = true;
+                for want in literal.chars() {
+                    match chars.get(probe) {
+                        Some((_, c)) if c.eq_ignore_ascii_case(&want) => probe += 1,
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let boundary = match chars.get(probe) {
+                    None => true,
+                    Some((_, c)) => py_space(*c) || matches!(c, ':' | '>' | '-'),
+                };
+                if boundary {
+                    return Some(probe);
+                }
+            }
+            None
+        })();
+        match matched {
+            Some(end) => {
+                ends.push(end);
+                index = if end > index { end } else { index + 1 };
+            }
+            None => index += 1,
+        }
+    }
+    ends
+}
+
+fn starter(line: &str) -> Option<(String, String, bool)> {
+    let rest = line.strip_prefix("<!-- ")?;
+    let (kind, rest) = rest
+        .strip_prefix("agent-core")
+        .map(|rest| ("agent-core", rest))
+        .or_else(|| {
+            rest.strip_prefix("pm-instructions")
+                .map(|rest| ("pm-instructions", rest))
+        })?;
+    let rest = rest.strip_prefix(": ")?;
+    let (version, tail) = {
+        let mut end = 0usize;
+        for (at, c) in rest.char_indices() {
+            let ok = c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
+            if !ok {
+                break;
+            }
+            end = at + c.len_utf8();
+        }
+        if end == 0
+            || !rest[..end]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        (&rest[..end], &rest[end..])
+    };
+    match tail {
+        " -->" => Some((kind.to_string(), version.to_string(), false)),
+        " start -->" => Some((kind.to_string(), version.to_string(), true)),
+        _ => None,
+    }
+}
+
+fn rule_route(text: &str) -> Result<Option<&'static str>, String> {
+    let ends = guide_match_ends(text);
+    if ends.is_empty() {
+        return Ok(None);
+    }
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines = rule_lines(body);
+    let first = lines.first().map(|line| line.text.as_str()).unwrap_or("");
+    let matched = starter(first);
+    require(
+        matched.is_some() && ends.len() == 2,
+        "Incomplete or misplaced guide markers",
+    )?;
+    let Some((kind, version, start)) = matched else {
+        return Err("Incomplete or misplaced guide markers".to_string());
+    };
+    let project = kind == "pm-instructions";
+    let closing = format!("<!-- {kind}: {version} end -->");
+    let found = lines.iter().skip(1).any(|line| line.text == closing);
+    let last_ok = !project || lines.last().is_some_and(|line| line.text == closing);
+    require(
+        start == project && found && last_ok,
+        "Mismatched guide markers",
+    )?;
+    Ok(Some(if project {
+        "routed to Puppet Master guides"
+    } else {
+        "routed to local agent guides"
+    }))
+}
+
+struct LineSlice {
+    text: String,
+    begin: usize,
+    past: usize,
+    eol: String,
+}
+
+fn rule_lines(data: &str) -> Vec<LineSlice> {
+    let bytes = data.as_bytes();
+    let mut lines = Vec::new();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let mut probe = at;
+        while probe < bytes.len() && bytes[probe] != b'\r' && bytes[probe] != b'\n' {
+            probe += 1;
+        }
+        if probe >= bytes.len() {
+            lines.push(LineSlice {
+                text: data[at..].to_string(),
+                begin: at,
+                past: bytes.len(),
+                eol: String::new(),
+            });
+            at = bytes.len();
+        } else {
+            let width = if bytes[probe] == b'\r' && bytes.get(probe + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            lines.push(LineSlice {
+                text: data[at..probe].to_string(),
+                begin: at,
+                past: probe + width,
+                eol: data[probe..probe + width].to_string(),
+            });
+            at = probe + width;
+        }
+    }
+    lines
+}
+
+fn all_lines(data: &str) -> Vec<(String, usize, usize, String)> {
+    rule_lines(data)
+        .into_iter()
+        .map(|line| (line.text, line.begin, line.past, line.eol))
+        .collect()
+}
+
+fn rule_header(text: &str) -> Result<(String, String, String), String> {
+    checked_str(text)?;
+    let offset = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let lines = all_lines(&text[offset..]);
+    let first = lines.first();
+    let eol = first
+        .filter(|line| !line.3.is_empty())
+        .map(|line| line.3.clone())
+        .unwrap_or_else(|| "\n".to_string());
+    if first.is_none() || first.is_some_and(|line| line.0.trim_end_matches([' ', '\t']) != "---") {
+        return Ok((text[..offset].to_string(), text[offset..].to_string(), eol));
+    }
+    for line in lines.iter().skip(1) {
+        let trimmed = line.0.trim_end_matches([' ', '\t']);
+        if trimmed == "---" || trimmed == "..." {
+            let position = offset + line.2;
+            let header = text[..position].to_string();
+            require(
+                !reserved_search(&header, false),
+                "Managed marker inside a YAML header",
+            )?;
+            return Ok((header, text[position..].to_string(), eol));
+        }
+    }
+    Err("Unclosed YAML front matter".to_string())
+}
+
+fn normalize_eols(content: &str, eol: &str) -> String {
+    let mut out = String::new();
+    let mut rest = content;
+    loop {
+        let found = rest.char_indices().find(|(_, c)| *c == '\r' || *c == '\n');
+        let Some((at, c)) = found else {
+            out.push_str(rest);
             break;
         };
-        if root.is_some_and(|r| parent == r) {
+        out.push_str(&rest[..at]);
+        out.push_str(eol);
+        let width = if c == '\r' && rest[at..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        rest = &rest[at + width..];
+    }
+    out
+}
+
+fn rule_block(name: &str, content: &str, eol: &str) -> Result<String, String> {
+    require(
+        rule_start(name).is_some() && matches!(eol, "\n" | "\r" | "\r\n"),
+        "Unknown slot or line ending",
+    )?;
+    require(
+        !content.trim_matches([' ', '\t', '\r', '\n']).is_empty()
+            && !content.contains("<!--")
+            && !content.contains('\0'),
+        "Invalid managed body",
+    )?;
+    let mut body = normalize_eols(content, eol);
+    if !body.ends_with(eol) {
+        body.push_str(eol);
+    }
+    Ok(format!(
+        "{}{eol}{body}{}{eol}",
+        rule_start(name).unwrap_or(""),
+        rule_end(name)
+    ))
+}
+
+type Slots = Vec<(String, String)>;
+
+fn slot_get<'a>(slots: &'a Slots, name: &str) -> Option<&'a String> {
+    slots
+        .iter()
+        .find(|(known, _)| known == name)
+        .map(|(_, value)| value)
+}
+
+fn slot_set(slots: &mut Slots, name: &str, value: String) {
+    if let Some(entry) = slots.iter_mut().find(|(known, _)| known == name) {
+        entry.1 = value;
+    } else {
+        slots.push((name.to_string(), value));
+    }
+}
+
+fn slots_equal(first: &Slots, second: &Slots) -> bool {
+    first.len() == second.len()
+        && first
+            .iter()
+            .all(|(name, value)| slot_get(second, name) == Some(value))
+}
+
+fn rule_section(slots: &Slots, eol: &str) -> Result<String, String> {
+    if slots.is_empty() {
+        return Ok(String::new());
+    }
+    require(
+        slots.iter().all(|(name, _)| rule_start(name).is_some()),
+        "Unknown slot",
+    )?;
+    let mut out = String::new();
+    out.push_str(RULE_OPENING);
+    out.push_str(eol);
+    for (name, _) in RULE_STARTS {
+        if let Some(value) = slot_get(slots, name) {
+            out.push_str(value);
+        }
+    }
+    out.push_str(RULE_CLOSING);
+    out.push_str(eol);
+    out.push_str(eol);
+    Ok(out)
+}
+
+fn rule_split(text: &str) -> Result<(String, Slots, String, String), String> {
+    let (header, remainder, header_eol) = rule_header(text)?;
+    let mut slots: Slots = Vec::new();
+    if !remainder.starts_with(RULE_OPENING) {
+        require(
+            !reserved_search(&remainder, true),
+            "Stray agent-sections delimiter",
+        )?;
+        return Ok((header, slots, remainder, header_eol));
+    }
+    let lines = rule_lines(&remainder);
+    let Some(opening) = lines.first() else {
+        return Err("Damaged section opening".to_string());
+    };
+    let eol = opening.eol.clone();
+    require(
+        opening.text == RULE_OPENING && !eol.is_empty(),
+        "Damaged section opening",
+    )?;
+    let mut index = 1usize;
+    loop {
+        let Some(line) = lines.get(index) else {
+            return Err("Unclosed managed section".to_string());
+        };
+        require(line.eol == eol, "Damaged section line ending")?;
+        if line.text == RULE_CLOSING {
+            let mut past = line.past;
+            require(
+                !slots.is_empty() && remainder[past..].starts_with(&eol),
+                "Damaged section closing",
+            )?;
+            past += eol.len();
+            let suffix = remainder[past..].to_string();
+            require(
+                !reserved_search(&suffix, true),
+                "Stray agent-sections delimiter",
+            )?;
+            require(
+                rule_section(&slots, &eol)? == remainder[..past],
+                "Managed section in the wrong order",
+            )?;
+            return Ok((header, slots, suffix, eol));
+        }
+        let name = RULE_STARTS
+            .iter()
+            .find(|(_, start)| *start == line.text)
+            .map(|(name, _)| *name);
+        require(
+            name.is_some() && name.is_some_and(|n| slot_get(&slots, n).is_none()),
+            "Unknown or duplicate managed slot",
+        )?;
+        let Some(name) = name else {
+            return Err("Unknown or duplicate managed slot".to_string());
+        };
+        let begin = line.begin;
+        let end_marker = rule_end(name);
+        let mut nonblank = false;
+        index += 1;
+        let slot_end = loop {
+            let Some(row) = lines.get(index) else {
+                return Err("Incomplete managed slot".to_string());
+            };
+            require(row.eol == eol, "Damaged slot line ending")?;
+            if row.text == end_marker {
+                require(nonblank, "Empty managed body")?;
+                break row.past;
+            }
+            require(
+                !row.text.contains("<!--"),
+                "Stray delimiter inside a managed slot",
+            )?;
+            nonblank |= !row.text.trim_matches([' ', '\t']).is_empty();
+            index += 1;
+        };
+        slot_set(&mut slots, name, remainder[begin..slot_end].to_string());
+        index += 1;
+    }
+}
+
+fn rule_join(header: &str, slots: &Slots, suffix: &str, eol: &str) -> Result<String, String> {
+    let mut header = header.to_string();
+    if !slots.is_empty()
+        && !header.is_empty()
+        && header != "\u{feff}"
+        && !header.ends_with('\n')
+        && !header.ends_with('\r')
+    {
+        header.push_str(eol);
+    }
+    let result = format!("{header}{}{suffix}", rule_section(slots, eol)?);
+    let parsed = rule_split(&result)?;
+    require(
+        parsed.0 == header && slots_equal(&parsed.1, slots) && parsed.2 == suffix,
+        "Assembly did not preserve all file boundaries",
+    )?;
+    Ok(result)
+}
+
+fn rule_authorized(
+    text: &str,
+    prior: Option<&str>,
+) -> Result<(String, Slots, String, String), String> {
+    let (header, slots, suffix, eol) = rule_split(text)?;
+    let (old_slots, old_suffix): (Slots, Option<String>) = match prior {
+        None => (Vec::new(), None),
+        Some(prior) => {
+            let (_, old_slots, old_suffix, _) = rule_split(prior)?;
+            (old_slots, Some(old_suffix))
+        }
+    };
+    require(
+        slots_equal(&slots, &old_slots),
+        "Unowned or edited managed section. Check agent-rules history and recover",
+    )?;
+    let reserved_ok = !reserved_search(&suffix, false)
+        || (!slots.is_empty() && old_suffix.as_deref() == Some(suffix.as_str()));
+    require(
+        reserved_ok,
+        "Unverified legacy marker. Review the exact file and ranges with agent-rules adopt",
+    )?;
+    Ok((header, slots, suffix, eol))
+}
+
+fn rule_edit(
+    text: &str,
+    edits: &[(String, Option<String>)],
+    prior: Option<&str>,
+) -> Result<String, String> {
+    require(
+        !edits.is_empty() && edits.iter().all(|(name, _)| rule_start(name).is_some()),
+        "Missing or unknown slot",
+    )?;
+    let (header, mut slots, suffix, eol) = rule_authorized(text, prior)?;
+    for (name, body) in edits {
+        match body {
+            None => slots.retain(|(known, _)| known != name),
+            Some(body) => {
+                let block = rule_block(name, body, &eol)?;
+                slot_set(&mut slots, name, block);
+            }
+        }
+    }
+    let new = rule_join(&header, &slots, &suffix, &eol)?;
+    if slots.is_empty() && reserved_search(&suffix, false) {
+        return Err("Removal would leave ambiguous examples. Review the legacy file".to_string());
+    }
+    Ok(new)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool,
+    Num,
+    Text(Vec<u32>),
+    List(Vec<Json>),
+    Object(Vec<(Vec<u32>, Json)>),
+}
+
+struct JsonParser {
+    chars: Vec<char>,
+}
+
+impl JsonParser {
+    fn fail(&self, message: &str, pos: usize) -> String {
+        let upto = &self.chars[..pos.min(self.chars.len())];
+        let line = upto.iter().filter(|c| **c == '\n').count() + 1;
+        let col = match upto.iter().rposition(|c| *c == '\n') {
+            Some(at) => pos - at,
+            None => pos + 1,
+        };
+        format!("{message}: line {line} column {col} (char {pos})")
+    }
+
+    fn peek(&self, at: usize) -> Option<char> {
+        self.chars.get(at).copied()
+    }
+
+    fn skip_ws(&self, mut at: usize) -> usize {
+        while self
+            .peek(at)
+            .is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+        {
+            at += 1;
+        }
+        at
+    }
+
+    fn parse(&self) -> Result<Json, String> {
+        if self.peek(0) == Some('\u{feff}') {
+            return Err(self.fail("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
+        }
+        let (value, end) = self.value(self.skip_ws(0))?;
+        let end = self.skip_ws(end);
+        if end < self.chars.len() {
+            return Err(self.fail("Extra data", end));
+        }
+        Ok(value)
+    }
+
+    fn value(&self, at: usize) -> Result<(Json, usize), String> {
+        let Some(first) = self.peek(at) else {
+            return Err(self.fail("Expecting value", at));
+        };
+        match first {
+            '"' => {
+                let (points, end) = self.string(at)?;
+                Ok((Json::Text(points), end))
+            }
+            '{' => self.object(at),
+            '[' => self.array(at),
+            't' => self.literal(at, "true", Json::Bool),
+            'f' => self.literal(at, "false", Json::Bool),
+            'n' => self.literal(at, "null", Json::Null),
+            'N' => self.literal(at, "NaN", Json::Num),
+            'I' => self.literal(at, "Infinity", Json::Num),
+            '-' => {
+                if self.text_at(at, "-Infinity") {
+                    Ok((Json::Num, at + 9))
+                } else {
+                    self.number(at)
+                }
+            }
+            '0'..='9' => self.number(at),
+            _ => Err(self.fail("Expecting value", at)),
+        }
+    }
+
+    fn text_at(&self, at: usize, want: &str) -> bool {
+        want.chars()
+            .enumerate()
+            .all(|(offset, c)| self.peek(at + offset) == Some(c))
+    }
+
+    fn literal(&self, at: usize, want: &str, value: Json) -> Result<(Json, usize), String> {
+        if self.text_at(at, want) {
+            Ok((value, at + want.chars().count()))
+        } else {
+            Err(self.fail("Expecting value", at))
+        }
+    }
+
+    fn number(&self, at: usize) -> Result<(Json, usize), String> {
+        let mut pos = at;
+        if self.peek(pos) == Some('-') {
+            pos += 1;
+        }
+        match self.peek(pos) {
+            Some('0') => pos += 1,
+            Some('1'..='9') => {
+                while self.peek(pos).is_some_and(|c| c.is_numeric()) {
+                    pos += 1;
+                }
+            }
+            _ => return Err(self.fail("Expecting value", at)),
+        }
+        if self.peek(pos) == Some('.') && self.peek(pos + 1).is_some_and(|c| c.is_numeric()) {
+            pos += 1;
+            while self.peek(pos).is_some_and(|c| c.is_numeric()) {
+                pos += 1;
+            }
+        }
+        if matches!(self.peek(pos), Some('e' | 'E')) {
+            let mut probe = pos + 1;
+            if matches!(self.peek(probe), Some('+' | '-')) {
+                probe += 1;
+            }
+            if self.peek(probe).is_some_and(|c| c.is_numeric()) {
+                pos = probe;
+                while self.peek(pos).is_some_and(|c| c.is_numeric()) {
+                    pos += 1;
+                }
+            }
+        }
+        Ok((Json::Num, pos))
+    }
+
+    fn hex4(&self, at: usize) -> Option<u32> {
+        let mut value = 0u32;
+        for offset in 0..4 {
+            let digit = self.peek(at + offset)?.to_digit(16)?;
+            value = value * 16 + digit;
+        }
+        Some(value)
+    }
+
+    fn string(&self, at: usize) -> Result<(Vec<u32>, usize), String> {
+        let mut points = Vec::new();
+        let mut pos = at + 1;
+        loop {
+            let Some(c) = self.peek(pos) else {
+                return Err(self.fail("Unterminated string starting at", at));
+            };
+            match c {
+                '"' => return Ok((points, pos + 1)),
+                '\\' => {
+                    let Some(esc) = self.peek(pos + 1) else {
+                        return Err(self.fail("Unterminated string starting at", at));
+                    };
+                    match esc {
+                        '"' => points.push(0x22),
+                        '\\' => points.push(0x5c),
+                        '/' => points.push(0x2f),
+                        'b' => points.push(0x08),
+                        'f' => points.push(0x0c),
+                        'n' => points.push(0x0a),
+                        'r' => points.push(0x0d),
+                        't' => points.push(0x09),
+                        'u' => {
+                            let Some(mut unit) = self.hex4(pos + 2) else {
+                                return Err(self.fail("Invalid \\uXXXX escape", pos + 1));
+                            };
+                            let mut consumed = 6usize;
+                            if (0xd800..=0xdbff).contains(&unit)
+                                && self.peek(pos + 6) == Some('\\')
+                                && self.peek(pos + 7) == Some('u')
+                                && let Some(low) = self.hex4(pos + 8)
+                                && (0xdc00..=0xdfff).contains(&low)
+                            {
+                                unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
+                                consumed = 12;
+                            }
+                            points.push(unit);
+                            pos += consumed;
+                            continue;
+                        }
+                        _ => return Err(self.fail("Invalid \\escape", pos)),
+                    }
+                    pos += 2;
+                }
+                c if (c as u32) < 0x20 => {
+                    return Err(self.fail("Invalid control character at", pos));
+                }
+                c => {
+                    points.push(c as u32);
+                    pos += 1;
+                }
+            }
+        }
+    }
+
+    fn array(&self, at: usize) -> Result<(Json, usize), String> {
+        let mut items = Vec::new();
+        let mut pos = self.skip_ws(at + 1);
+        if self.peek(pos) == Some(']') {
+            return Ok((Json::List(items), pos + 1));
+        }
+        loop {
+            let (value, end) = self.value(pos)?;
+            items.push(value);
+            pos = self.skip_ws(end);
+            match self.peek(pos) {
+                Some(',') => {
+                    let comma = pos;
+                    let next = self.skip_ws(pos + 1);
+                    if self.peek(next) == Some(']') {
+                        return Err(self.fail("Illegal trailing comma before end of array", comma));
+                    }
+                    pos = next;
+                }
+                Some(']') => return Ok((Json::List(items), pos + 1)),
+                _ => return Err(self.fail("Expecting ',' delimiter", pos)),
+            }
+        }
+    }
+
+    fn object(&self, at: usize) -> Result<(Json, usize), String> {
+        let mut pairs = Vec::new();
+        let mut pos = self.skip_ws(at + 1);
+        if self.peek(pos) == Some('}') {
+            return Ok((Json::Object(pairs), pos + 1));
+        }
+        loop {
+            if self.peek(pos) != Some('"') {
+                return Err(self.fail("Expecting property name enclosed in double quotes", pos));
+            }
+            let (key, end) = self.string(pos)?;
+            pos = self.skip_ws(end);
+            if self.peek(pos) != Some(':') {
+                return Err(self.fail("Expecting ':' delimiter", pos));
+            }
+            pos = self.skip_ws(pos + 1);
+            let (value, end) = self.value(pos)?;
+            pairs.push((key, value));
+            pos = self.skip_ws(end);
+            match self.peek(pos) {
+                Some(',') => {
+                    let comma = pos;
+                    let next = self.skip_ws(pos + 1);
+                    if self.peek(next) == Some('}') {
+                        return Err(self.fail("Illegal trailing comma before end of object", comma));
+                    }
+                    pos = next;
+                }
+                Some('}') => return Ok((Json::Object(pairs), pos + 1)),
+                _ => return Err(self.fail("Expecting ',' delimiter", pos)),
+            }
+        }
+    }
+}
+
+fn json_escape(points: &[u32], out: &mut Vec<u32>) {
+    out.push(0x22);
+    for point in points {
+        match point {
+            0x22 => out.extend([0x5c, 0x22]),
+            0x5c => out.extend([0x5c, 0x5c]),
+            0x0a => out.extend([0x5c, u32::from('n')]),
+            0x0d => out.extend([0x5c, u32::from('r')]),
+            0x09 => out.extend([0x5c, u32::from('t')]),
+            0x08 => out.extend([0x5c, u32::from('b')]),
+            0x0c => out.extend([0x5c, u32::from('f')]),
+            0x00..=0x1f => {
+                out.push(0x5c);
+                out.push(u32::from('u'));
+                for digit in format!("{point:04x}").chars() {
+                    out.push(digit as u32);
+                }
+            }
+            other => out.push(*other),
+        }
+    }
+    out.push(0x22);
+}
+
+fn str_points(text: &str) -> Vec<u32> {
+    text.chars().map(|c| c as u32).collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    name: Vec<u32>,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+fn is_sep(point: u32) -> bool {
+    if cfg!(windows) {
+        point == u32::from('/') || point == u32::from('\\')
+    } else {
+        point == u32::from('/')
+    }
+}
+
+fn split_parts(points: &[u32]) -> Vec<Vec<u32>> {
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    for point in points {
+        if is_sep(*point) {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(*point);
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+fn pure_is_absolute(points: &[u32]) -> bool {
+    if cfg!(windows) {
+        if points.len() >= 2 && is_sep(points[0]) && is_sep(points[1]) {
+            let parts = split_parts(points);
+            let named: Vec<&Vec<u32>> = parts.iter().filter(|part| !part.is_empty()).collect();
+            return named.len() >= 2;
+        }
+        points.len() >= 3
+            && char::from_u32(points[0]).is_some_and(|c| c.is_ascii_alphabetic())
+            && points[1] == u32::from(':')
+            && is_sep(points[2])
+    } else {
+        points.first() == Some(&u32::from('/'))
+    }
+}
+
+fn pure_normalized(points: &[u32]) -> Vec<u32> {
+    if cfg!(windows) {
+        let sep = u32::from('\\');
+        let unc = points.len() >= 2 && is_sep(points[0]) && is_sep(points[1]);
+        let parts = split_parts(points);
+        let mut named: Vec<Vec<u32>> = parts
+            .into_iter()
+            .filter(|part| !part.is_empty() && part.as_slice() != [u32::from('.')])
+            .collect();
+        if unc {
+            let mut out = vec![sep, sep];
+            for (index, part) in named.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(sep);
+                }
+                out.extend(part);
+            }
+            return out;
+        }
+        if named.is_empty() {
+            return vec![u32::from('.')];
+        }
+        let mut out = Vec::new();
+        let rooted = !named.is_empty()
+            && named[0].len() == 2
+            && named[0][1] == u32::from(':')
+            && points.get(2).is_some_and(|p| is_sep(*p));
+        for (index, part) in named.drain(..).enumerate() {
+            if index > 0 {
+                out.push(sep);
+            }
+            out.extend(part);
+            if index == 0 && rooted {
+                out.push(sep);
+            }
+        }
+        if out.last() == Some(&sep) && !rooted {
+            out.pop();
+        }
+        out
+    } else {
+        let sep = u32::from('/');
+        let double = points.len() >= 2
+            && points[0] == sep
+            && points[1] == sep
+            && points.get(2) != Some(&sep);
+        let absolute = points.first() == Some(&sep);
+        let parts: Vec<Vec<u32>> = split_parts(points)
+            .into_iter()
+            .filter(|part| !part.is_empty() && part.as_slice() != [u32::from('.')])
+            .collect();
+        let mut out = Vec::new();
+        if double {
+            out.extend([sep, sep]);
+        } else if absolute {
+            out.push(sep);
+        }
+        for (index, part) in parts.into_iter().enumerate() {
+            if index > 0 {
+                out.push(sep);
+            }
+            out.extend(part);
+        }
+        if out.is_empty() {
+            return vec![u32::from('.')];
+        }
+        out
+    }
+}
+
+fn pure_parts(points: &[u32]) -> Vec<Vec<u32>> {
+    split_parts(points)
+        .into_iter()
+        .filter(|part| !part.is_empty() && part.as_slice() != [u32::from('.')])
+        .collect()
+}
+
+fn seen_key(points: &[u32]) -> Vec<u32> {
+    if cfg!(windows) {
+        points_text(points)
+            .replace('/', "\\")
+            .to_lowercase()
+            .chars()
+            .map(|c| c as u32)
+            .collect()
+    } else {
+        points.to_vec()
+    }
+}
+
+fn rows_from_json(value: &Json) -> Result<Vec<Row>, String> {
+    let Json::List(items) = value else {
+        return Err("Empty transaction".to_string());
+    };
+    require(!items.is_empty(), "Empty transaction")?;
+    let mut seen: HashSet<Vec<u32>> = HashSet::new();
+    let mut rows = Vec::new();
+    for item in items {
+        let Json::List(triple) = item else {
+            return Err("Malformed transaction member".to_string());
+        };
+        require(triple.len() == 3, "Malformed transaction member")?;
+        let (Some(name_json), Some(before_json), Some(after_json)) =
+            (triple.first(), triple.get(1), triple.get(2))
+        else {
+            return Err("Malformed transaction member".to_string());
+        };
+        let Json::Text(name) = name_json else {
+            return Err("Malformed member name".to_string());
+        };
+        require(!name.contains(&0), "Malformed member name")?;
+        let key = seen_key(name);
+        require(
+            pure_is_absolute(name)
+                && pure_normalized(name) == *name
+                && !pure_parts(name)
+                    .iter()
+                    .any(|part| part.as_slice() == [u32::from('.'), u32::from('.')])
+                && !seen.contains(&key),
+            "Duplicate or ambiguous member",
+        )?;
+        seen.insert(key);
+        let convert = |part: &Json| -> Result<Option<String>, String> {
+            match part {
+                Json::Null => Ok(None),
+                Json::Text(points) => {
+                    let text = points_to_string(points)?;
+                    checked_str(&text)?;
+                    Ok(Some(text))
+                }
+                _ => Err("Expected exact backup text or absence".to_string()),
+            }
+        };
+        let before = convert(before_json)?;
+        let after = convert(after_json)?;
+        require(before != after, "Empty change in transaction")?;
+        rows.push(Row {
+            name: name.clone(),
+            before,
+            after,
+        });
+    }
+    Ok(rows)
+}
+
+fn check_rows(rows: &[Row]) -> Result<(), String> {
+    require(!rows.is_empty(), "Empty transaction")?;
+    let mut seen: HashSet<Vec<u32>> = HashSet::new();
+    for row in rows {
+        require(!row.name.contains(&0), "Malformed member name")?;
+        let key = seen_key(&row.name);
+        require(
+            pure_is_absolute(&row.name)
+                && pure_normalized(&row.name) == row.name
+                && !pure_parts(&row.name)
+                    .iter()
+                    .any(|part| part.as_slice() == [u32::from('.'), u32::from('.')])
+                && !seen.contains(&key),
+            "Duplicate or ambiguous member",
+        )?;
+        seen.insert(key);
+        for text in [&row.before, &row.after].into_iter().flatten() {
+            checked_str(text)?;
+        }
+        require(row.before != row.after, "Empty change in transaction")?;
+    }
+    Ok(())
+}
+
+fn decode_record(payload: &[u8]) -> Result<(String, Vec<Row>), String> {
+    let text = checked_text(payload)?;
+    let parser = JsonParser {
+        chars: text.chars().collect(),
+    };
+    let value = parser.parse()?;
+    let Json::List(items) = &value else {
+        return Err("Unknown history format".to_string());
+    };
+    require(items.len() == 3, "Unknown history format")?;
+    let version_ok =
+        matches!(items.first(), Some(Json::Text(points)) if *points == str_points(RULE_VERSION));
+    let verb = match items.get(1) {
+        Some(Json::Text(points)) => points_to_string(points).unwrap_or_default(),
+        _ => String::new(),
+    };
+    require(
+        version_ok && RULE_VERBS.contains(&verb.as_str()),
+        "Unknown history format",
+    )?;
+    let Some(rows_json) = items.get(2) else {
+        return Err("Unknown history format".to_string());
+    };
+    Ok((verb, rows_from_json(rows_json)?))
+}
+
+fn record_payload(command: &str, rows: &[Row]) -> Result<Vec<u8>, String> {
+    let mut out: Vec<u32> = Vec::new();
+    out.push(u32::from('['));
+    json_escape(&str_points(RULE_VERSION), &mut out);
+    out.push(u32::from(','));
+    json_escape(&str_points(command), &mut out);
+    out.push(u32::from(','));
+    out.push(u32::from('['));
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            out.push(u32::from(','));
+        }
+        out.push(u32::from('['));
+        json_escape(&row.name, &mut out);
+        out.push(u32::from(','));
+        match &row.before {
+            None => out.extend(str_points("null")),
+            Some(text) => json_escape(&str_points(text), &mut out),
+        }
+        out.push(u32::from(','));
+        match &row.after {
+            None => out.extend(str_points("null")),
+            Some(text) => json_escape(&str_points(text), &mut out),
+        }
+        out.push(u32::from(']'));
+    }
+    out.push(u32::from(']'));
+    out.push(u32::from(']'));
+    out.push(u32::from('\n'));
+    let text = points_to_string(&out)?;
+    Ok(text.into_bytes())
+}
+
+fn inverse_rows(rows: &[Row]) -> Vec<Row> {
+    rows.iter()
+        .map(|row| Row {
+            name: row.name.clone(),
+            before: row.after.clone(),
+            after: row.before.clone(),
+        })
+        .collect()
+}
+
+fn install_check(
+    before: Option<&str>,
+    after: Option<&str>,
+    prior: Option<&str>,
+) -> Result<(), String> {
+    let Some(after) = after else {
+        return Err("Only undo can remove a profile".to_string());
+    };
+    let (header, _, suffix, eol) = rule_authorized(before.unwrap_or(""), prior)?;
+    let (_, slots, _, _) = rule_split(after)?;
+    require(
+        rule_join(&header, &slots, &suffix, &eol)? == after,
+        "Unmanaged bytes changed",
+    )
+}
+
+fn rule_direct(path: &Path) -> Result<(), String> {
+    require(
+        path.is_absolute() && !has_parent_component(path),
+        "Use an absolute profile destination",
+    )?;
+    require(
+        py_path_eq(&py_resolve(path), path),
+        format!("Profile destination changed at {}", path_text(path)),
+    )?;
+    let mut parts = vec![path.to_path_buf()];
+    let mut cursor = path.to_path_buf();
+    while let Some(parent) = cursor.parent().map(Path::to_path_buf) {
+        if parent == cursor {
+            break;
+        }
+        parts.push(parent.clone());
+        cursor = parent;
+    }
+    for part in parts {
+        match std::fs::symlink_metadata(&part) {
+            Ok(meta) => require(
+                !is_link_meta(&meta),
+                format!("Expected a direct location at {}", path_text(&part)),
+            )?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(io_string(error)),
+        }
+    }
+    Ok(())
+}
+
+fn private_windows(path: &Path, directory: bool, meta: &std::fs::Metadata) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if directory {
+            require(
+                aac_files::read::private_directory(path),
+                format!(
+                    "History must be private to its owner at {}",
+                    path_text(path)
+                ),
+            )
+        } else {
+            let policy = aac_files::read::ReadPolicy::capped(u64::MAX)
+                .mode(aac_files::read::Mode::OwnerOnly);
+            match aac_files::read::open(path, &policy) {
+                Ok(_) => Ok(()),
+                Err(_) => Err(format!(
+                    "History must be private to its owner at {}",
+                    path_text(path)
+                )),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, directory, meta);
+        Ok(())
+    }
+}
+
+fn rule_private(path: &Path, directory: bool) -> Result<Pin, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(io_string)?;
+    let pin = meta_pin(path, &meta);
+    let expected = if directory {
+        meta.is_dir()
+    } else {
+        meta.is_file() && pin.2 == 1
+    };
+    require(
+        expected && pin.1 != 0 && !is_link_meta(&meta),
+        format!("Unverified history item at {}", path_text(path)),
+    )?;
+    if cfg!(windows) {
+        private_windows(path, directory, &meta)?;
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            require(
+                meta.uid() == aac_files::path::uid() && meta.mode() & 0o077 == 0,
+                format!(
+                    "History must be private to its owner at {}",
+                    path_text(path)
+                ),
+            )?;
+        }
+    }
+    Ok(pin)
+}
+
+fn private_id(path: &Path) -> Result<(u64, u64), String> {
+    let pin = rule_private(path, true)?;
+    Ok((pin.0, pin.1))
+}
+
+fn sync_folder(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let file = std::fs::File::open(path).map_err(io_string)?;
+        file.sync_all().map_err(io_string)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+fn profile_state(path: &Path) -> Result<Option<Pin>, String> {
+    rule_direct(path)?;
+    let Some(meta) = lstat(path)? else {
+        return Ok(None);
+    };
+    let pin = meta_pin(path, &meta);
+    require(
+        meta.is_file() && pin.1 != 0 && pin.2 >= 1 && !is_link_meta(&meta),
+        format!("Use a regular profile at {}", path_text(path)),
+    )?;
+    Ok(Some(pin))
+}
+
+fn bound(path: &Path, file: &std::fs::File, expected: Pin) -> Result<(), String> {
+    let current = profile_state(path)?;
+    let opened_meta = file.metadata().map_err(io_string)?;
+    let opened = meta_pin(path, &opened_meta);
+    let ok = current.is_some_and(|pin| {
+        pin == expected
+            && pin.1 == opened.1
+            && pin.2 == opened.2
+            && (cfg!(windows) || pin.0 == opened.0)
+    });
+    require(ok, format!("Opened file differs at {}", path_text(path)))
+}
+
+fn snapshot(path: &Path) -> Result<(Option<Pin>, Option<Vec<u8>>), String> {
+    let Some(pin) = profile_state(path)? else {
+        return Ok((None, None));
+    };
+    let mut file = std::fs::File::open(path).map_err(io_string)?;
+    bound(path, &file, pin)?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).map_err(io_string)?;
+    bound(path, &file, pin)?;
+    Ok((Some(pin), Some(data)))
+}
+
+fn make_directory(path: &Path) -> Result<(u64, u64), String> {
+    make_directory_mode(path, 0o700)?;
+    sync_folder(path.parent().unwrap_or(path))?;
+    private_id(path)
+}
+
+fn make_directory_mode(path: &Path, mode: u32) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    builder.create(path).map_err(io_string)
+}
+
+fn make_parents(path: &Path, leaf_mode: u32) -> Result<(), String> {
+    let mut missing = Vec::new();
+    let mut cursor = path.to_path_buf();
+    while !lexists(&cursor) {
+        missing.push(cursor.clone());
+        let Some(parent) = cursor.parent().map(Path::to_path_buf) else {
+            break;
+        };
+        if parent == cursor {
+            break;
+        }
+        cursor = parent;
+    }
+    let last = missing.len().saturating_sub(1);
+    for (index, dir) in missing.iter().rev().enumerate() {
+        let mode = if index == last { leaf_mode } else { 0o777 };
+        match make_directory_mode(dir, mode) {
+            Ok(()) => {}
+            Err(error) => {
+                if lexists(dir) {
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn private_read(path: &Path) -> Result<Vec<u8>, String> {
+    rule_direct(path)?;
+    let meta = rule_private(path, false)?;
+    let (pin, data) = snapshot(path)?;
+    require(
+        pin == Some(meta) && rule_private(path, false)? == meta,
+        "History changed while reading",
+    )?;
+    data.ok_or_else(|| "History changed while reading".to_string())
+}
+
+fn private_write(path: &Path, data: &[u8]) -> Result<(), String> {
+    rule_direct(path)?;
+    let parent = path.parent().unwrap_or(path);
+    rule_private(parent, true)?;
+    #[cfg(windows)]
+    let mut file = aac_files::windows_acl::create_owner_only(path).map_err(io_string)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(io_string)?
+    };
+    let meta = if cfg!(windows) {
+        let state = std::fs::symlink_metadata(path).map_err(io_string)?;
+        meta_pin(path, &state)
+    } else {
+        rule_private(path, false)?
+    };
+    let written = (|| -> Result<(), String> {
+        bound(path, &file, meta)?;
+        file.write_all(data).map_err(io_string)?;
+        file.flush().map_err(io_string)?;
+        file.sync_all().map_err(io_string)?;
+        bound(path, &file, meta)
+    })();
+    drop(file);
+    written?;
+    sync_folder(parent)?;
+    require(private_read(path)? == data, "Incomplete history copy")
+}
+
+struct History {
+    home: PathBuf,
+    root: PathBuf,
+    head: u64,
+    installed: HashMap<Vec<u32>, Option<String>>,
+    active: Vec<(String, Vec<Row>)>,
+    pins: Vec<(String, String)>,
+    pending: Option<(PathBuf, Vec<u8>, Vec<Row>)>,
+}
+
+type Held<'a> = &'a dyn Fn() -> Result<(), String>;
+
+impl History {
+    fn load(home: &Path, held: Option<Held<'_>>, pending: bool) -> Result<History, String> {
+        let home_resolved = py_resolve(home);
+        let mut history = History {
+            home: home_resolved.clone(),
+            root: home_resolved.join(RULE_HISTORY),
+            head: 0,
+            installed: HashMap::new(),
+            active: Vec::new(),
+            pins: Vec::new(),
+            pending: None,
+        };
+        rule_direct(&history.root)?;
+        let Some(root_meta) = lstat(&history.root)? else {
+            require(held.is_none(), "Missing history")?;
+            return Ok(history);
+        };
+        let _ = root_meta;
+        let identity = private_id(&history.root)?;
+        let mut children = read_sorted(&history.root)?;
+        let lock = history.root.join(RULE_LOCK);
+        if let Some(held) = held {
+            held()?;
+            children.retain(|child| !py_path_eq(child, &lock));
+        } else {
+            require(
+                !children.iter().any(|child| py_path_eq(child, &lock)),
+                "Another profile writer holds the lock",
+            )?;
+        }
+        let total = children.len();
+        for (position, child) in children.iter().enumerate() {
+            history.head += 1;
+            let expected = format!("{:020}", history.head);
+            require(
+                child
+                    .file_name()
+                    .is_some_and(|name| name == expected.as_str()),
+                "Rules history busy, interrupted or out of sequence",
+            )?;
+            rule_private(child, true)?;
+            let members = member_names(child)?;
+            require(
+                members.iter().any(|name| name == RULE_BACKUP),
+                "Missing backup. Check agent-rules recover",
+            )?;
+            let payload = private_read(&child.join(RULE_BACKUP))?;
+            let (command, rows) = decode_record(&payload)?;
+            let only_backup = members.len() == 1;
+            if only_backup && pending && position + 1 == total {
+                match command.as_str() {
+                    "undo" => require(
+                        history
+                            .active
+                            .last()
+                            .is_some_and(|(_, last)| rows == inverse_rows(last)),
+                        "Unexpected pending undo",
+                    )?,
+                    "install" => {
+                        for row in &rows {
+                            let prior = history
+                                .installed
+                                .get(&seen_key(&row.name))
+                                .cloned()
+                                .flatten();
+                            install_check(
+                                row.before.as_deref(),
+                                row.after.as_deref(),
+                                prior.as_deref(),
+                            )?;
+                        }
+                    }
+                    _ => {
+                        for row in &rows {
+                            let valid = match (&row.before, &row.after) {
+                                (Some(before), Some(after)) => {
+                                    rule_split(before).is_ok_and(|split| split.1.is_empty())
+                                        && rule_split(after).is_ok_and(|split| !split.1.is_empty())
+                                }
+                                _ => false,
+                            };
+                            if !valid {
+                                match (&row.before, &row.after) {
+                                    (Some(before), Some(after)) => {
+                                        require(
+                                            rule_split(before)?.1.is_empty()
+                                                && !rule_split(after)?.1.is_empty(),
+                                            "Invalid pending adoption",
+                                        )?;
+                                    }
+                                    _ => {
+                                        return Err("Invalid pending adoption".to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                history.pending = Some((child.clone(), payload, rows));
+                continue;
+            }
+            let signs: Vec<String> = members
+                .iter()
+                .filter(|name| name.as_str() != RULE_BACKUP)
+                .cloned()
+                .collect();
+            require(
+                signs.len() == 1
+                    && matches!(
+                        signs.first().map(String::as_str),
+                        Some("done" | "cancelled")
+                    ),
+                "Incomplete history. Check agent-rules recover",
+            )?;
+            let status = signs.first().cloned().unwrap_or_default();
+            require(
+                private_read(&child.join(&status))? == payload,
+                "History receipts disagree",
+            )?;
+            let digest = aac_core::sha256_hex(&payload);
+            history.pins.push((digest.clone(), status.clone()));
+            if status == RULE_CANCELLED {
+                continue;
+            }
+            if command == "undo" {
+                require(
+                    history
+                        .active
+                        .last()
+                        .is_some_and(|(_, last)| inverse_rows(last) == rows),
+                    "Undo history mismatch",
+                )?;
+                history.active.pop();
+            } else {
+                for row in &rows {
+                    require(row.after.is_some(), "Only undo may remove a profile")?;
+                    if command == "install" {
+                        let prior = history
+                            .installed
+                            .get(&seen_key(&row.name))
+                            .cloned()
+                            .flatten();
+                        install_check(
+                            row.before.as_deref(),
+                            row.after.as_deref(),
+                            prior.as_deref(),
+                        )?;
+                    } else {
+                        let valid = match (&row.before, &row.after) {
+                            (Some(before), Some(after)) => {
+                                rule_split(before)?.1.is_empty() && !rule_split(after)?.1.is_empty()
+                            }
+                            _ => false,
+                        };
+                        require(valid, "Malformed adoption record")?;
+                    }
+                }
+                history.active.push((digest, rows.clone()));
+            }
+            for row in &rows {
+                history
+                    .installed
+                    .insert(seen_key(&row.name), row.after.clone());
+            }
+        }
+        require(private_id(&history.root)? == identity, "History root moved")?;
+        if let Some(held) = held {
+            held()?;
+        }
+        Ok(history)
+    }
+
+    fn prior(&self, path: &Path) -> Option<String> {
+        self.installed
+            .get(&seen_key(&path_points(path)))
+            .cloned()
+            .flatten()
+    }
+
+    fn check(&self, held: Held<'_>, pending: bool) -> Result<(), String> {
+        let reread = History::load(&self.home, Some(held), pending)?;
+        let pending_eq = match (&self.pending, &reread.pending) {
+            (None, None) => true,
+            (Some((first, first_bytes, first_rows)), Some((second, second_bytes, second_rows))) => {
+                py_path_eq(first, second)
+                    && first_bytes == second_bytes
+                    && first_rows == second_rows
+            }
+            _ => false,
+        };
+        require(
+            self.pins == reread.pins && pending_eq,
+            "History changed since preflight",
+        )
+    }
+
+    fn with_lock<T>(&self, body: impl FnOnce(Held<'_>) -> Result<T, String>) -> Result<T, String> {
+        rule_direct(&self.root)?;
+        let root_id = match make_directory(&self.root) {
+            Ok(id) => id,
+            Err(error) => {
+                if lexists(&self.root) {
+                    private_id(&self.root)?
+                } else {
+                    return Err(error);
+                }
+            }
+        };
+        let lock = self.root.join(RULE_LOCK);
+        let lock_id = make_directory(&lock)?;
+        let root = self.root.clone();
+        let lock_path = lock.clone();
+        let held = move || -> Result<(), String> {
+            require(
+                private_id(&root)? == root_id && private_id(&lock_path)? == lock_id,
+                "Rules history ownership changed",
+            )
+        };
+        let result = (|| -> Result<T, String> {
+            self.check(&held, self.pending.is_some())?;
+            body(&held)
+        })();
+        let finish = (|| -> Result<(), String> {
+            held()?;
+            std::fs::remove_dir(&lock).map_err(io_string)?;
+            sync_folder(&self.root)
+        })();
+        match (result, finish) {
+            (Ok(value), Ok(())) => Ok(value),
+            (_, Err(error)) => Err(error),
+            (Err(error), Ok(())) => Err(error),
+        }
+    }
+}
+
+fn read_sorted(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(dir).map_err(io_string)?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        paths.push(entry.map_err(io_string)?.path());
+    }
+    paths.sort_by(|first, second| {
+        if cfg!(windows) {
+            path_text(first)
+                .to_lowercase()
+                .cmp(&path_text(second).to_lowercase())
+        } else {
+            first.as_os_str().cmp(second.as_os_str())
+        }
+    });
+    Ok(paths)
+}
+
+fn member_names(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(dir).map_err(io_string)?;
+    let mut names = Vec::new();
+    for entry in entries {
+        names.push(
+            entry
+                .map_err(io_string)?
+                .file_name()
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+    Ok(names)
+}
+
+fn access_writable(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if aac_files::path::uid() == 0 {
+            return true;
+        }
+        let mode = meta.mode();
+        if meta.uid() == aac_files::path::uid() {
+            mode & 0o200 != 0
+        } else if mode & 0o020 != 0 {
+            true
+        } else {
+            mode & 0o002 != 0
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_dir() || !meta.permissions().readonly()
+    }
+}
+
+type ClassifySingle = (
+    Vec<PathBuf>,
+    Option<Pin>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+);
+
+type WroteEntry = (Vec<PathBuf>, Option<Pin>, Option<Vec<u8>>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Group {
+    paths: Vec<PathBuf>,
+    pin: Option<Pin>,
+    data: Option<Vec<u8>>,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+
+fn text_bytes(value: &Option<String>) -> Option<Vec<u8>> {
+    value.as_ref().map(|text| text.as_bytes().to_vec())
+}
+
+fn classify(rows: &[Row], recovering: bool) -> Result<Vec<Group>, String> {
+    check_rows(rows)?;
+    let mut buckets: Vec<Group> = Vec::new();
+    let mut singles: Vec<ClassifySingle> = Vec::new();
+    for row in rows {
+        let path = points_to_path(&row.name)?;
+        let (pin, data) = snapshot(&path)?;
+        let before = text_bytes(&row.before);
+        let after = text_bytes(&row.after);
+        let allowed = data == before || (recovering && data == after);
+        require(allowed, format!("Edits pending at {}", path_text(&path)))?;
+        if pin.is_none() {
+            let mut parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            while !parent.exists() {
+                let Some(next) = parent.parent().map(Path::to_path_buf) else {
+                    break;
+                };
+                if next == parent {
+                    break;
+                }
+                parent = next;
+            }
+            let writable = std::fs::metadata(&parent)
+                .is_ok_and(|meta| meta.is_dir() && access_writable(&meta));
+            require(writable, format!("Cannot create {}", path_text(&path)))?;
+        } else {
+            let writable = pin.is_some_and(|pin| pin.3 & 0o222 != 0)
+                && std::fs::symlink_metadata(&path).is_ok_and(|meta| access_writable(&meta));
+            require(
+                writable,
+                format!("Profile is not writable at {}", path_text(&path)),
+            )?;
+        }
+        singles.push((vec![path], pin, data, before, after));
+    }
+    for (paths, pin, data, before, after) in singles {
+        let position = pin.and_then(|pin| {
+            buckets.iter().position(|group: &Group| {
+                group
+                    .pin
+                    .is_some_and(|known| known.0 == pin.0 && known.1 == pin.1)
+            })
+        });
+        match position {
+            Some(at) => {
+                if let Some(group) = buckets.get_mut(at) {
+                    group.paths.extend(paths);
+                    let same = group.pin == pin
+                        && group.data == data
+                        && group.before == before
+                        && group.after == after;
+                    if !same {
+                        return Err(format!(
+                            "Inconsistent alias state at {}",
+                            path_text(
+                                group
+                                    .paths
+                                    .first()
+                                    .map(PathBuf::as_path)
+                                    .unwrap_or(Path::new(""))
+                            )
+                        ));
+                    }
+                }
+            }
+            None => buckets.push(Group {
+                paths,
+                pin,
+                data,
+                before,
+                after,
+            }),
+        }
+    }
+    for group in &buckets {
+        let first = group.paths.first().cloned().unwrap_or_default();
+        let accounted = match group.pin {
+            None => group.paths.len() == 1,
+            Some(pin) => usize::try_from(pin.2).unwrap_or(0) == group.paths.len(),
+        };
+        require(
+            accounted,
+            format!("Unaccounted profile links at {}", path_text(&first)),
+        )?;
+        require(
+            (group.after.is_some() && group.before.is_some()) || group.paths.len() == 1,
+            format!(
+                "Cannot recreate hard links by writing at {}",
+                path_text(&first)
+            ),
+        )?;
+    }
+    let _ = &mut buckets;
+    Ok(buckets)
+}
+
+fn recheck(paths: &[PathBuf], pin: Option<Pin>, data: &Option<Vec<u8>>) -> Result<(), String> {
+    for path in paths {
+        require(
+            snapshot(path)? == (pin, data.clone()),
+            format!("Profile changed at {}", path_text(path)),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static WRITE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FAIL_WRITE_ON: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn write_once(
+    paths: &[PathBuf],
+    pin: Option<Pin>,
+    data: &Option<Vec<u8>>,
+    goal: &Option<Vec<u8>>,
+) -> Result<Option<Pin>, String> {
+    #[cfg(test)]
+    {
+        let calls = WRITE_CALLS.with(|cell| {
+            cell.set(cell.get() + 1);
+            cell.get()
+        });
+        if FAIL_WRITE_ON.with(|cell| cell.get()) == calls && calls != 0 {
+            return Err("injected second write failure (os error 5)".to_string());
+        }
+    }
+    let Some(path) = paths.first() else {
+        return Err("Empty transaction".to_string());
+    };
+    recheck(paths, pin, data)?;
+    if data == goal {
+        return Ok(pin);
+    }
+    let Some(goal_bytes) = goal else {
+        require(
+            pin.is_some_and(|pin| pin.2 == 1),
+            format!("Cannot remove linked destination at {}", path_text(path)),
+        )?;
+        std::fs::remove_file(path).map_err(io_string)?;
+        sync_folder(path.parent().unwrap_or(path))?;
+        recheck(paths, None, &None)?;
+        return Ok(None);
+    };
+    let mut file = if pin.is_none() {
+        if let Some(parent) = path.parent() {
+            make_parents(parent, 0o700)?;
+        }
+        rule_direct(path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(io_string)?
+    } else {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(io_string)?
+    };
+    let live = match pin {
+        Some(pin) => pin,
+        None => {
+            profile_state(path)?.ok_or_else(|| format!("Profile changed at {}", path_text(path)))?
+        }
+    };
+    let outcome = (|| -> Result<(), String> {
+        bound(path, &file, live)?;
+        let mut current = Vec::new();
+        file.read_to_end(&mut current).map_err(io_string)?;
+        require(
+            usize::try_from(live.2).unwrap_or(0) == paths.len()
+                && current == data.clone().unwrap_or_default(),
+            format!("Profile changed at {}", path_text(path)),
+        )?;
+        bound(path, &file, live)?;
+        file.seek(SeekFrom::Start(0)).map_err(io_string)?;
+        file.write_all(goal_bytes).map_err(io_string)?;
+        file.set_len(u64::try_from(goal_bytes.len()).unwrap_or(0))
+            .map_err(io_string)?;
+        file.flush().map_err(io_string)?;
+        file.sync_all().map_err(io_string)?;
+        bound(path, &file, live)
+    })();
+    drop(file);
+    outcome?;
+    if pin.is_none() {
+        sync_folder(path.parent().unwrap_or(path))?;
+    }
+    recheck(paths, Some(live), goal)?;
+    Ok(Some(live))
+}
+
+fn deposit(
+    root: &Path,
+    directory: &Path,
+    name: &str,
+    payload: &[u8],
+    held: Held<'_>,
+) -> Result<(), String> {
+    held()?;
+    let temporary = root.join(RULE_LOCK).join(name);
+    let target = directory.join(name);
+    require(
+        !lexists(&target),
+        format!("Receipt already exists at {}", path_text(&target)),
+    )?;
+    rule_private(directory, true)?;
+    private_write(&temporary, payload)?;
+    held()?;
+    require(!lexists(&target), "Receipt appeared during transaction")?;
+    std::fs::rename(&temporary, &target).map_err(io_string)?;
+    sync_folder(directory)?;
+    sync_folder(&root.join(RULE_LOCK))?;
+    held()?;
+    require(private_read(&target)? == payload, "Incomplete receipt")
+}
+
+fn restore(groups: &[Group], held: Held<'_>) -> Result<(), String> {
+    for group in groups.iter().rev() {
+        held()?;
+        write_once(&group.paths, group.pin, &group.data, &group.before)?;
+    }
+    for group in groups {
+        let Some(first) = group.paths.first() else {
+            continue;
+        };
+        let (live, data) = snapshot(first)?;
+        require(
+            data == group.before,
+            format!("Incomplete rollback at {}", path_text(first)),
+        )?;
+        recheck(&group.paths, live, &group.before)?;
+    }
+    Ok(())
+}
+
+fn in_history(name: &[u32], root: &Path) -> Result<bool, String> {
+    let path = points_to_path(name)?;
+    let root_points = path_points(root);
+    let parts = pure_parts(&seen_key(&path_points(&path)));
+    let root_parts = pure_parts(&seen_key(&root_points));
+    let _ = root_parts;
+    Ok(path.starts_with(root) && {
+        let _ = parts;
+        true
+    })
+}
+
+fn apply(
+    history: &History,
+    command: &str,
+    rows: &[Row],
+    validate: &dyn Fn() -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    require(
+        history.pending.is_none(),
+        "An unfinished transaction needs recovery first",
+    )?;
+    if rows.is_empty() {
+        validate()?;
+        return Ok(None);
+    }
+    let payload = record_payload(command, rows)?;
+    decode_record(&payload)?;
+    if command == "undo" {
+        require(
+            history
+                .active
+                .last()
+                .is_some_and(|(_, last)| inverse_rows(last) == rows),
+            "Wrong transaction to undo",
+        )?;
+    } else {
+        for row in rows {
+            let path = points_to_path(&row.name)?;
+            require(row.after.is_some(), "Missing output file")?;
+            if command == "adopt" {
+                let valid = match (&row.before, &row.after) {
+                    (Some(before), Some(after)) => {
+                        rule_split(before)?.1.is_empty() && !rule_split(after)?.1.is_empty()
+                    }
+                    _ => false,
+                };
+                require(valid, "Invalid adoption")?;
+                let previous = history.prior(&path);
+                let clear = match &previous {
+                    None => true,
+                    Some(text) => rule_split(text)?.1.is_empty(),
+                };
+                require(clear, "Managed profile already recorded")?;
+            } else {
+                let prior = history.prior(&path);
+                install_check(
+                    row.before.as_deref(),
+                    row.after.as_deref(),
+                    prior.as_deref(),
+                )?;
+            }
+        }
+    }
+    for row in rows {
+        require(
+            !in_history(&row.name, &history.root)?,
+            "The history cannot be a target",
+        )?;
+    }
+    validate()?;
+    let groups = classify(rows, false)?;
+    history.with_lock(|held| -> Result<(), String> {
+        validate()?;
+        require(
+            groups == classify(rows, false)?,
+            "Files changed since preflight",
+        )?;
+        let child = history.root.join(format!("{:020}", history.head + 1));
+        let identifier = make_directory(&child)?;
+        deposit(&history.root, &child, RULE_BACKUP, &payload, held)?;
+        let current = || -> Result<(), String> {
+            held()?;
+            require(
+                private_id(&child)? == identifier
+                    && private_read(&child.join(RULE_BACKUP))? == payload,
+                "Transaction backup changed",
+            )
+        };
+        (|| -> Result<(), String> {
+            current()?;
+            validate()?;
+            require(
+                groups == classify(rows, false)?,
+                "Files changed before first write",
+            )?;
+            let mut wrote: Vec<WroteEntry> = Vec::new();
+            let mut attempted_rows: Vec<Row> = Vec::new();
+            let mut write_result: Result<(), String> = Ok(());
+            for group in &groups {
+                let step = (|| -> Result<(), String> {
+                    current()?;
+                    recheck(&group.paths, group.pin, &group.data)?;
+                    for row in rows {
+                        let row_path = points_to_path(&row.name)?;
+                        if group.paths.iter().any(|path| py_path_eq(path, &row_path)) {
+                            attempted_rows.push(row.clone());
+                        }
+                    }
+                    let live = write_once(&group.paths, group.pin, &group.data, &group.after)?;
+                    wrote.push((group.paths.clone(), live, group.after.clone()));
+                    Ok(())
+                })();
+                if let Err(error) = step {
+                    write_result = Err(error);
+                    break;
+                }
+            }
+            if write_result.is_ok() {
+                write_result = (|| -> Result<(), String> {
+                    current()?;
+                    for (paths, live, after) in &wrote {
+                        recheck(paths, *live, after)?;
+                    }
+                    deposit(&history.root, &child, RULE_DONE, &payload, held)
+                })();
+            }
+            match write_result {
+                Ok(()) => Ok(()),
+                Err(cause) => {
+                    let recovery = (|| -> Result<(), String> {
+                        current()?;
+                        if lexists(&child.join(RULE_DONE)) {
+                            return Err("The commit marker needs verification".to_string());
+                        }
+                        let latest = if attempted_rows.is_empty() {
+                            Vec::new()
+                        } else {
+                            classify(&attempted_rows, true)?
+                        };
+                        for group in &latest {
+                            let prior = groups.iter().find(|known| {
+                                known.paths.len() == group.paths.len()
+                                    && known
+                                        .paths
+                                        .iter()
+                                        .zip(group.paths.iter())
+                                        .all(|(first, second)| py_path_eq(first, second))
+                            });
+                            let ok = prior.is_some_and(|prior| {
+                                group.pin.is_none() || prior.pin.is_none() || prior.pin == group.pin
+                            });
+                            require(ok, "Alias set changed during apply")?;
+                        }
+                        restore(&latest, &current)?;
+                        deposit(&history.root, &child, RULE_CANCELLED, &payload, held)
+                    })();
+                    match recovery {
+                        Ok(()) => Err(format!(
+                            "No changes retained. Rolled back profile writes. {cause}"
+                        )),
+                        Err(other) => Err(format!(
+                            "Check agent-rules recover before another write. {other}"
+                        )),
+                    }
+                }
+            }
+        })()
+    })?;
+    Ok(Some(aac_core::sha256_hex(&payload)))
+}
+
+fn link_walk_below(path: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        if py_path_eq(&current, root) {
+            break;
+        }
+        out.push(current.clone());
+        let Some(parent) = current.parent().map(Path::to_path_buf) else {
+            break;
+        };
+        if parent == current || py_path_eq(&parent, root) {
             break;
         }
         current = parent;
     }
-    parts
+    out
 }
-fn check_link_path(path: &Path, root: Option<&Path>) -> Result<(), String> {
-    for current in link_walk(path, root) {
-        if is_link_path(&current) {
-            return Err(format!(
-                "{} is a link; edit by hand or paste `aac-usage rules`",
-                path.display()
-            ));
-        }
-    }
-    Ok(())
-}
-fn has_linked_ancestor(path: &Path, root: Option<&Path>) -> bool {
-    let parent = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    link_walk(&parent, root)
+
+fn has_linked_ancestor(path: &Path, root: &Path) -> bool {
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    link_walk_below(&parent, root)
         .iter()
         .any(|current| is_link_path(current))
 }
-#[cfg(windows)]
-fn same_resolved_file(first: &Path, second: &Path) -> bool {
-    let Ok(first_canon) = std::fs::canonicalize(first) else {
-        return false;
-    };
-    let Ok(second_canon) = std::fs::canonicalize(second) else {
-        return false;
-    };
-    if first_canon == second_canon {
-        return true;
-    }
-    aac_files::hard_link_identity(&first_canon).is_some()
-        && aac_files::hard_link_identity(&first_canon)
-            == aac_files::hard_link_identity(&second_canon)
+
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    listed: PathBuf,
+    kind: String,
+    linked: bool,
+    dest: PathBuf,
+    group: usize,
 }
-fn resolved_identity(path: &Path) -> Option<(u64, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((meta.dev(), meta.ino()))
-    }
-    #[cfg(windows)]
-    {
-        aac_files::hard_link_identity(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        None
-    }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Target {
+    names: Vec<PathBuf>,
+    direct_names: Vec<PathBuf>,
+    meta: Option<Pin>,
+    data: Option<Vec<u8>>,
+    old: Option<String>,
+    status: String,
+    note: String,
+    error: Option<String>,
+    body: Option<String>,
+    new: Option<String>,
 }
-fn read_through(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+
+#[derive(Clone, Debug, PartialEq)]
+struct ReportRow {
+    skip: Option<(PathBuf, String)>,
+    entry: Option<Entry>,
 }
-fn pre_status(
-    path: &Path,
-    root: Option<&Path>,
-    targets: Option<&[PathBuf]>,
-    accounted: &std::collections::HashMap<(u64, u64), u32>,
-) -> Option<(&'static str, String)> {
-    if !is_link_path(path) && !has_linked_ancestor(path, root) {
-        return None;
-    }
-    if !path.is_file() {
-        return None;
-    }
-    let old = read_through(path)?;
-    if old.contains("<!-- agent-core:") {
-        return Some(("managed", old));
-    }
-    let targets = targets?;
-    for other in targets {
-        if is_link_path(other) || has_linked_ancestor(other, root) {
-            continue;
-        }
-        let same = {
-            #[cfg(windows)]
-            {
-                same_resolved_file(path, other)
-            }
-            #[cfg(not(windows))]
-            {
-                resolved_identity(path).is_some()
-                    && resolved_identity(path) == resolved_identity(other)
-            }
-        };
-        if same && check_write(other, accounted, root).is_ok() {
-            return Some(("linked", old));
-        }
-    }
-    None
+
+#[derive(Clone, Debug, PartialEq)]
+struct Plan {
+    enrolled: Option<Pin>,
+    report: Vec<ReportRow>,
+    groups: Vec<Target>,
+    fingerprint: Fingerprint,
 }
-fn file_identity(path: &Path) -> Option<(u64, u64)> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((meta.dev(), meta.ino()))
-    }
-    #[cfg(windows)]
-    {
-        aac_files::hard_link_identity(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        None
-    }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Fingerprint {
+    enrolled: Option<Pin>,
+    report: Vec<(String, String, String)>,
+    groups: Vec<GroupPrint>,
 }
-fn link_count(path: &Path) -> Option<u32> {
-    aac_files::link_count(path)
+
+#[derive(Clone, Debug, PartialEq)]
+struct GroupPrint {
+    names: Vec<String>,
+    meta: Option<Pin>,
+    data: Option<Vec<u8>>,
+    status: String,
+    note: String,
+    error: Option<String>,
+    body: Option<String>,
+    members: Vec<(String, bool, String)>,
 }
-fn accounted_groups(
-    paths: &[PathBuf],
-    root: Option<&Path>,
-) -> std::collections::HashMap<(u64, u64), u32> {
-    let mut groups = std::collections::HashMap::new();
-    for candidate in paths {
-        if check_link_path(candidate, root).is_err() {
-            continue;
-        }
-        if let Some(identity) = file_identity(candidate) {
-            *groups.entry(identity).or_insert(0) += 1;
-        }
-    }
-    groups
-}
-fn check_write(
-    path: &Path,
-    accounted: &std::collections::HashMap<(u64, u64), u32>,
-    root: Option<&Path>,
-) -> Result<(), String> {
-    check_link_path(path, root)?;
-    let Some(identity) = file_identity(path) else {
-        return Ok(());
-    };
-    let allowed = accounted.get(&identity).copied().unwrap_or(1);
-    if link_count(path).is_some_and(|count| count > allowed) {
-        return Err(format!(
-            "{} has an unaccounted hard link; edit by hand or paste `aac-usage rules`",
-            path.display()
-        ));
-    }
-    Ok(())
-}
-fn install_block_accounted(
-    path: &Path,
-    text: &str,
-    accounted: &std::collections::HashMap<(u64, u64), u32>,
-    root: Option<&Path>,
-    targets: Option<&[PathBuf]>,
-) -> Result<&'static str, String> {
-    use std::io::Write;
-    if let Some((status, _)) = pre_status(path, root, targets, accounted) {
-        return Ok(status);
-    }
-    check_write(path, accounted, root)?;
-    let old = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.to_string()),
-    };
-    if old.contains("<!-- agent-core:") {
-        return Ok("managed");
-    }
-    let eol = if old.contains("\r\n") { "\r\n" } else { "\n" };
-    let block = format!("{BEGIN}\n{}{END}\n", text.replace("\r\n", "\n")).replace('\n', eol);
-    let new = if let Some(start) = old.find(BEGIN) {
-        let rest = &old[start + BEGIN.len()..];
-        let Some(end_offset) = rest.find(END) else {
-            return Err("an aac-usage rules block has no end marker; fix it by hand".into());
-        };
-        let end_at = start + BEGIN.len() + end_offset + END.len();
-        let mut suffix_at = end_at;
-        if old[suffix_at..].starts_with("\r\n") {
-            suffix_at += 2;
-        } else if old[suffix_at..].starts_with(['\r', '\n']) {
-            suffix_at += 1;
-        }
-        format!("{}{block}{}", &old[..start], &old[suffix_at..])
-    } else if !old.is_empty() && !old.ends_with(['\n', '\r']) {
-        format!("{old}{eol}{block}")
-    } else {
-        format!("{old}{block}")
-    };
-    if old == new {
-        return Ok("unchanged");
-    }
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    f.write_all(new.as_bytes()).map_err(|e| e.to_string())?;
-    Ok("updated")
-}
-/// Replace the managed aac-usage block in place, keeping every other byte.
-///
-/// Refuses linked paths and unaccounted hard links. When `root` is given it
-/// bounds the parent walk: the target and folders below `root` are checked,
-/// `root` itself and above are not. Callers that already resolved which
-/// targets share a file pass that set through `install_block_accounted`
-/// (used by `install()`); this entry point treats every hard-linked file
-/// as unaccounted.
-pub fn install_block(path: &Path, text: &str, root: Option<&Path>) -> Result<&'static str, String> {
-    install_block_accounted(path, text, &std::collections::HashMap::new(), root, None)
-}
-#[cfg(test)]
-pub(super) fn install_block_with_accounted(
-    path: &Path,
-    text: &str,
-    accounted: &std::collections::HashMap<(u64, u64), u32>,
-) -> Result<&'static str, String> {
-    install_block_accounted(
-        path,
-        text,
-        accounted,
-        Some(path.parent().unwrap_or(path)),
-        None,
-    )
-}
-#[cfg(test)]
-pub(super) fn install_block_with_targets_for_test(
-    path: &Path,
-    text: &str,
-    root: &Path,
-    targets: &[PathBuf],
-) -> Result<&'static str, String> {
-    let accounted = accounted_groups(targets, Some(root));
-    install_block_accounted(path, text, &accounted, Some(root), Some(targets))
-}
-#[cfg(test)]
-pub(super) fn accounted_for_test(
-    paths: &[PathBuf],
-    root: &Path,
-) -> std::collections::HashMap<(u64, u64), u32> {
-    accounted_groups(paths, Some(root))
-}
-pub(super) fn install(folder: Option<&Path>) -> Result<String, String> {
-    use std::fmt::Write;
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .ok_or("aac-usage: home unavailable")?;
+
+fn rules_targets(home: &Path) -> Result<Vec<(String, PathBuf, String, bool)>, String> {
     let mut targets = vec![
-        (".claude", "CLAUDE.md", true),
-        (".codex", "AGENTS.md", true),
-        (".omp", "agent/AGENTS.md", true),
-        (".gemini", "GEMINI.md", true),
-        (".claude-t3", "CLAUDE.md", true),
-        (".codex-t3", "AGENTS.override.md", false),
-    ]
-    .into_iter()
-    .map(|(root, name, create)| (root, home.join(root).join(name), create))
-    .collect::<Vec<_>>();
-    for (base, name) in [
-        (".claude-t3", "CLAUDE.md"),
-        (".codex-t3", "AGENTS.override.md"),
+        (
+            ".claude".to_string(),
+            home.join(".claude/CLAUDE.md"),
+            "claude".to_string(),
+            true,
+        ),
+        (
+            ".codex".to_string(),
+            home.join(".codex/AGENTS.md"),
+            "other".to_string(),
+            true,
+        ),
+        (
+            ".omp".to_string(),
+            home.join(".omp/agent/AGENTS.md"),
+            "other".to_string(),
+            true,
+        ),
+        (
+            ".gemini".to_string(),
+            home.join(".gemini/GEMINI.md"),
+            "other".to_string(),
+            true,
+        ),
+        (
+            ".claude-t3".to_string(),
+            home.join(".claude-t3/CLAUDE.md"),
+            "claude".to_string(),
+            true,
+        ),
+        (
+            ".codex-t3".to_string(),
+            home.join(".codex-t3/AGENTS.override.md"),
+            "other".to_string(),
+            false,
+        ),
+    ];
+    for (base, name, kind) in [
+        (".claude-t3", "CLAUDE.md", "claude"),
+        (".codex-t3", "AGENTS.override.md", "other"),
     ] {
-        if let Ok(entries) = std::fs::read_dir(home.join(base)) {
-            let mut children = entries
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_dir() && p.join(name).is_file())
-                .collect::<Vec<_>>();
-            children.sort();
-            targets.extend(children.into_iter().map(|p| (base, p.join(name), false)));
+        let folder = home.join(base);
+        if folder.is_dir() {
+            let mut children = read_sorted(&folder)?;
+            children.retain(|child| child.is_dir() && child.join(name).is_file());
+            for child in children {
+                targets.push((base.to_string(), child.join(name), kind.to_string(), false));
+            }
         }
     }
-    let mut actionable: Vec<(String, PathBuf)> = Vec::new();
-    let mut out = String::new();
-    let mut pending: Vec<String> = Vec::new();
-    for (root, path, create) in targets {
-        if !home.join(root).is_dir() {
-            pending.push(format!("skip      {} (no {root} here)", path.display()));
+    Ok(targets)
+}
+
+fn enrollment(home: &Path) -> Result<Option<Pin>, String> {
+    let path = home.join(".agent-guides/receipt.json");
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => Ok(Some(meta_pin(&path, &meta))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_string(error)),
+    }
+}
+
+fn route_status(text: &str, enrolled: bool) -> Result<Option<(String, String)>, String> {
+    if let Some(route) = rule_route(text)? {
+        if route.contains("Puppet Master") {
+            return Ok(Some(("routed".to_string(), format!(" ({route})"))));
+        }
+        return Ok(Some(("managed".to_string(), String::new())));
+    }
+    if enrolled {
+        let (_, slots, suffix, _) = rule_split(text)?;
+        if slot_get(&slots, SLOT).is_none() && !reserved_search(&suffix, false) {
+            return Ok(Some(("routed".to_string(), ROUTED_NOTE.to_string())));
+        }
+    }
+    Ok(None)
+}
+
+fn sort_paths_str(paths: &mut Vec<PathBuf>) {
+    paths.sort_by_key(|path| path_text(path));
+    paths.dedup_by(|first, second| path_text(first) == path_text(second));
+}
+
+fn install_phase(home: &Path, explicit: Option<&Path>) -> Result<Plan, String> {
+    let enrolled = enrollment(home)?;
+    let mut report: Vec<ReportRow> = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut report_entries: Vec<Option<usize>> = Vec::new();
+    for (root, path, kind, create) in rules_targets(home)? {
+        if !home.join(&root).is_dir() {
+            report.push(ReportRow {
+                skip: Some((path, format!("(no {root} here)"))),
+                entry: None,
+            });
+            report_entries.push(None);
             continue;
         }
         if !create && !path.is_file() {
             continue;
         }
-        actionable.push((root.to_string(), path));
+        let linked = is_link_path(&path) || has_linked_ancestor(&path, home);
+        report_entries.push(Some(entries.len()));
+        report.push(ReportRow {
+            skip: None,
+            entry: None,
+        });
+        entries.push(Entry {
+            dest: py_resolve(&path),
+            listed: path,
+            kind,
+            linked,
+            group: usize::MAX,
+        });
     }
-    let target_paths = actionable
-        .iter()
-        .map(|(_, p)| p.clone())
-        .collect::<Vec<_>>();
-    let accounted = accounted_groups(&target_paths, Some(&home));
-    for line in &pending {
-        out.push_str(line);
-        out.push('\n');
-    }
-    for (_root, path) in actionable {
-        match install_block_accounted(
-            &path,
-            &text(folder),
-            &accounted,
-            Some(&home),
-            Some(&target_paths),
-        ) {
-            Ok(status) => {
-                let _ = writeln!(out, "{status:9} {}", path.display());
+    let mut groups: Vec<Target> = Vec::new();
+    let mut group_members: Vec<Vec<usize>> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let position = groups.iter().position(|group| {
+            group
+                .names
+                .first()
+                .is_some_and(|name| py_path_eq(name, &entry.dest))
+        });
+        match position {
+            Some(at) => {
+                if let Some(members) = group_members.get_mut(at) {
+                    members.push(index);
+                }
             }
-            Err(e) => {
-                let _ = writeln!(out, "error     {} ({e})", path.display());
+            None => {
+                groups.push(Target {
+                    names: vec![entry.dest.clone()],
+                    direct_names: Vec::new(),
+                    meta: None,
+                    data: None,
+                    old: None,
+                    status: String::new(),
+                    note: String::new(),
+                    error: None,
+                    body: None,
+                    new: None,
+                });
+                group_members.push(vec![index]);
             }
         }
     }
-    out.push_str("Cursor keeps user rules in its settings: paste `aac-usage rules` into Settings > Rules > User Rules.\n");
-    Ok(out)
+    for (group, target) in groups.iter_mut().enumerate() {
+        let _ = group;
+        if let Some(dest) = target.names.first().cloned() {
+            match snapshot(&dest) {
+                Ok((pin, data)) => {
+                    target.meta = pin;
+                    target.data = data;
+                }
+                Err(error) => target.error = Some(error),
+            }
+        }
+    }
+    let mut merged: Vec<Target> = Vec::new();
+    let mut merged_members: Vec<Vec<usize>> = Vec::new();
+    let mut by_inode: HashMap<(u64, u64), usize> = HashMap::new();
+    for (target, members) in groups.into_iter().zip(group_members) {
+        let key = target.meta.map(|pin| (pin.0, pin.1));
+        match key.and_then(|key| by_inode.get(&key).copied()) {
+            Some(at) => {
+                if let (Some(keep), Some(keep_members)) =
+                    (merged.get_mut(at), merged_members.get_mut(at))
+                {
+                    keep.names.extend(target.names);
+                    keep_members.extend(members);
+                    if keep.error.is_none() && target.error.is_some() {
+                        keep.error = target.error;
+                    }
+                }
+            }
+            None => {
+                if let Some(key) = key {
+                    by_inode.insert(key, merged.len());
+                }
+                merged.push(target);
+                merged_members.push(members);
+            }
+        }
+    }
+    let groups = &mut merged;
+    for (index, target) in groups.iter_mut().enumerate() {
+        sort_paths_str(&mut target.names);
+        let members = merged_members.get(index).cloned().unwrap_or_default();
+        let mut direct_names: Vec<PathBuf> = members
+            .iter()
+            .filter_map(|member| entries.get(*member))
+            .filter(|entry| !entry.linked)
+            .map(|entry| entry.dest.clone())
+            .collect();
+        sort_paths_str(&mut direct_names);
+        target.direct_names = direct_names;
+        for member in &members {
+            if let Some(entry) = entries.get_mut(*member) {
+                entry.group = index;
+            }
+        }
+        if target.error.is_some() {
+            target.status = "error".to_string();
+            continue;
+        }
+        if target.direct_names.is_empty() {
+            target.status = "error".to_string();
+            let listed = members
+                .first()
+                .and_then(|member| entries.get(*member))
+                .map(|entry| entry.listed.clone())
+                .unwrap_or_default();
+            target.error = Some(format!(
+                "{} is a link; edit by hand or paste `aac-usage rules`",
+                path_text(&listed)
+            ));
+            continue;
+        }
+        let outcome = (|| -> Result<(), String> {
+            let mut bodies: Vec<String> = Vec::new();
+            for member in &members {
+                if let Some(entry) = entries.get(*member)
+                    && !entry.linked
+                {
+                    let body = text(explicit);
+                    if !bodies.contains(&body) {
+                        bodies.push(body);
+                    }
+                }
+            }
+            let first_name = target
+                .names
+                .first()
+                .map(|name| path_text(name))
+                .unwrap_or_default();
+            require(
+                bodies.len() == 1,
+                format!("Account history disagrees at {first_name}"),
+            )?;
+            target.body = bodies.into_iter().next();
+            let Some(data) = target.data.clone() else {
+                if enrolled.is_some() {
+                    target.status = "routed".to_string();
+                    target.note = ROUTED_NOTE.to_string();
+                } else {
+                    target.status = "direct".to_string();
+                }
+                return Ok(());
+            };
+            let text_value = checked_text(&data)?;
+            target.old = Some(text_value.clone());
+            if let Some((status, note)) = route_status(&text_value, enrolled.is_some())? {
+                target.status = status;
+                target.note = note;
+            } else {
+                target.status = "direct".to_string();
+            }
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            target.status = "error".to_string();
+            target.error = Some(error);
+        }
+    }
+    for (row, entry_index) in report.iter_mut().zip(report_entries.iter()) {
+        if let Some(index) = entry_index {
+            row.entry = entries.get(*index).cloned();
+        }
+    }
+    let fingerprint = Fingerprint {
+        enrolled,
+        report: report
+            .iter()
+            .map(|row| match (&row.skip, &row.entry) {
+                (Some((path, extra)), _) => ("skip".to_string(), path_text(path), extra.clone()),
+                (None, Some(entry)) => (
+                    "target".to_string(),
+                    path_text(&entry.listed),
+                    String::new(),
+                ),
+                _ => (String::new(), String::new(), String::new()),
+            })
+            .collect(),
+        groups: merged
+            .iter()
+            .enumerate()
+            .map(|(index, target)| GroupPrint {
+                names: target.names.iter().map(|name| path_text(name)).collect(),
+                meta: target.meta,
+                data: target.data.clone(),
+                status: target.status.clone(),
+                note: target.note.clone(),
+                error: target.error.clone(),
+                body: target.body.clone(),
+                members: merged_members
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|member| entries.get(*member))
+                    .map(|entry| {
+                        (
+                            path_text(&entry.listed),
+                            entry.linked,
+                            path_text(&entry.dest),
+                        )
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    Ok(Plan {
+        enrolled,
+        report,
+        groups: merged,
+        fingerprint,
+    })
+}
+
+fn install_rows(plan: &mut Plan, history: &History) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for target in plan.groups.iter_mut() {
+        if target.status != "direct" {
+            continue;
+        }
+        let outcome = (|| -> Result<(), String> {
+            let first_name = target
+                .names
+                .first()
+                .map(|name| path_text(name))
+                .unwrap_or_default();
+            require(
+                target.meta.is_none()
+                    || target.meta.is_some_and(|pin| {
+                        usize::try_from(pin.2).unwrap_or(0) == target.direct_names.len()
+                    }),
+                format!(
+                    "{first_name} has an unaccounted hard link; edit by hand or paste `aac-usage rules`"
+                ),
+            )?;
+            let body = target.body.clone().unwrap_or_default();
+            let old = target.old.clone();
+            let mut outputs: Vec<String> = Vec::new();
+            for name in &target.direct_names {
+                let prior = history.prior(name);
+                let out = rule_edit(
+                    old.as_deref().unwrap_or(""),
+                    &[(SLOT.to_string(), Some(body.clone()))],
+                    prior.as_deref(),
+                )?;
+                if !outputs.contains(&out) {
+                    outputs.push(out);
+                }
+            }
+            require(
+                outputs.len() == 1,
+                format!("Account history disagrees at {first_name}"),
+            )?;
+            target.new = outputs.into_iter().next();
+            if target.new.as_deref() != Some(old.as_deref().unwrap_or(""))
+                && let Some(new_text) = target.new.clone()
+            {
+                for name in &target.direct_names {
+                    rows.push(Row {
+                        name: path_points(name),
+                        before: old.clone(),
+                        after: Some(new_text.clone()),
+                    });
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            target.status = "error".to_string();
+            target.error = Some(error);
+        }
+    }
+    rows
+}
+
+fn print_install(plan: &Plan, applied: bool, blocked_note: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut seen_direct: HashSet<usize> = HashSet::new();
+    for row in &plan.report {
+        if let Some((path, extra)) = &row.skip {
+            lines.push(format!("{:<9} {} {}", "skip", path_text(path), extra));
+            continue;
+        }
+        let Some(entry) = &row.entry else { continue };
+        let Some(group) = plan.groups.get(entry.group) else {
+            continue;
+        };
+        match group.status.as_str() {
+            "managed" | "routed" => {
+                lines.push(format!(
+                    "{:<9} {}{}",
+                    group.status,
+                    path_text(&entry.listed),
+                    group.note
+                ));
+            }
+            "error" => {
+                lines.push(format!(
+                    "error     {} ({})",
+                    path_text(&entry.listed),
+                    group.error.clone().unwrap_or_default()
+                ));
+            }
+            _ => {
+                let primary = !entry.linked && !seen_direct.contains(&entry.group);
+                if primary {
+                    seen_direct.insert(entry.group);
+                }
+                if !primary {
+                    lines.push(format!("{:<9} {}", "linked", path_text(&entry.listed)));
+                } else if group
+                    .new
+                    .as_ref()
+                    .is_some_and(|new| new == group.old.as_deref().unwrap_or(""))
+                {
+                    lines.push(format!("{:<9} {}", "unchanged", path_text(&entry.listed)));
+                } else if applied {
+                    lines.push(format!("{:<9} {}", "updated", path_text(&entry.listed)));
+                } else {
+                    lines.push(format!(
+                        "error     {} ({blocked_note})",
+                        path_text(&entry.listed)
+                    ));
+                }
+            }
+        }
+    }
+    lines
+}
+
+pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool) {
+    let mut failed = false;
+    let mut digest: Option<String> = None;
+    let mut applied = false;
+    let mut blocked_note = "not written".to_string();
+    let mut plan = match install_phase(home, explicit) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return (
+                format!("error     {} ({error})\n{CURSOR_LINE}\n", path_text(home)),
+                true,
+            );
+        }
+    };
+    let mut history: Option<History> = None;
+    let mut rows: Vec<Row> = Vec::new();
+    let first_error = plan
+        .groups
+        .iter()
+        .find(|group| group.status == "error")
+        .and_then(|group| group.names.first().cloned());
+    if let Some(first) = first_error {
+        failed = true;
+        blocked_note = format!("not written: preflight failed at {}", path_text(&first));
+    } else {
+        let staged = (|| -> Result<(History, Vec<Row>), String> {
+            let loaded = History::load(home, None, false)?;
+            let staged_rows = install_rows(&mut plan, &loaded);
+            if let Some(first) = plan
+                .groups
+                .iter()
+                .find(|group| group.status == "error")
+                .and_then(|group| group.names.first().cloned())
+            {
+                return Err(format!(
+                    "not written: preflight failed at {}",
+                    path_text(&first)
+                ));
+            }
+            Ok((loaded, staged_rows))
+        })();
+        match staged {
+            Ok((loaded, staged_rows)) => {
+                history = Some(loaded);
+                rows = staged_rows;
+            }
+            Err(error) => {
+                failed = true;
+                blocked_note = error;
+            }
+        }
+    }
+    if !failed && let Some(loaded) = &history {
+        let fingerprint = plan.fingerprint.clone();
+        let home_owned = home.to_path_buf();
+        let explicit_owned = explicit.map(Path::to_path_buf);
+        let validate = move || -> Result<(), String> {
+            require(
+                install_phase(&home_owned, explicit_owned.as_deref())?.fingerprint == fingerprint,
+                "Targets, guides or notes changed since preflight",
+            )
+        };
+        match apply(loaded, "install", &rows, &validate) {
+            Ok(receipt) => {
+                digest = receipt;
+                applied = true;
+            }
+            Err(error) => {
+                failed = true;
+                blocked_note = error;
+            }
+        }
+    }
+    let mut out = String::new();
+    for line in print_install(&plan, applied, &blocked_note) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if let Some(digest) = digest {
+        out.push_str(&format!("Receipt {digest}\n"));
+    }
+    out.push_str(CURSOR_LINE);
+    out.push('\n');
+    (out, failed)
+}
+
+fn home_from_env() -> Option<PathBuf> {
+    if cfg!(windows) {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+        let drive = std::env::var_os("HOMEDRIVE")?;
+        let path = std::env::var_os("HOMEPATH")?;
+        let mut joined = drive;
+        joined.push(&path);
+        Some(PathBuf::from(joined))
+    } else {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+pub(super) fn install(explicit: Option<&Path>) -> Result<(String, bool), String> {
+    let home = home_from_env().ok_or("aac-usage: home unavailable")?;
+    let resolved = py_resolve(&home);
+    Ok(install_at(&resolved, explicit))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn managed_rules_keep_crlf_and_existing_hardlinks() {
-        let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
-            .keep();
-        let path = root.join("rules.md");
-        let alias = root.join("alias.md");
-        std::fs::write(&path, "Before\r\n").expect("valid offline reader fixture");
-        std::fs::hard_link(&path, &alias).expect("valid offline reader fixture");
-        let accounted = accounted_for_test(&[path.clone(), alias.clone()], &root);
-        assert_eq!(
-            install_block_with_accounted(&path, "new\n", &accounted)
-                .expect("valid offline reader fixture"),
-            "updated"
-        );
-        let first = std::fs::read(&alias).expect("valid offline reader fixture");
-        assert_eq!(
-            std::fs::read(&path).expect("valid offline reader fixture"),
-            first
-        );
-        assert!(first.windows(2).any(|w| w == b"\r\n"));
-        assert_eq!(
-            install_block_with_accounted(&path, "new\n", &accounted)
-                .expect("valid offline reader fixture"),
-            "unchanged"
-        );
-        std::fs::write(&path, format!("Before\n{BEGIN}\nbroken\n"))
-            .expect("valid offline reader fixture");
-        assert!(install_block_with_accounted(&path, "new\n", &accounted).is_err());
+
+    fn run_at(home: &Path) -> (String, bool) {
+        install_at(&py_resolve(home), None)
     }
-    #[test]
-    fn exact_block_replace_keeps_every_other_byte() {
+
+    fn temp_home() -> PathBuf {
         let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
+            .expect("valid offline rules fixture")
             .keep();
-        let path = root.join("exact.md");
-        let initial = format!("Before  \n{BEGIN}\nold\n{END}\nSuffix  \n\nAfter\n");
-        std::fs::write(&path, &initial).expect("valid offline reader fixture");
+        py_resolve(&root)
+    }
+
+    fn put(home: &Path, rel: &str, data: &[u8]) -> PathBuf {
+        let path = home.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent"))
+            .expect("valid offline rules fixture");
+        std::fs::write(&path, data).expect("valid offline rules fixture");
+        path
+    }
+
+    fn tree(home: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![home.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let mut entries = std::fs::read_dir(&dir)
+                .expect("valid offline rules fixture")
+                .map(|entry| entry.expect("valid offline rules fixture").path())
+                .collect::<Vec<_>>();
+            entries.sort();
+            for path in entries {
+                let rel = path
+                    .strip_prefix(home)
+                    .expect("below home")
+                    .to_string_lossy()
+                    .to_string();
+                if path.is_dir() && !is_link_path(&path) {
+                    out.push((rel, Vec::new()));
+                    stack.push(path);
+                } else {
+                    let data = if is_link_path(&path) {
+                        format!(
+                            "link:{}",
+                            path_text(&std::fs::read_link(&path).unwrap_or_default())
+                        )
+                        .into_bytes()
+                    } else {
+                        std::fs::read(&path).unwrap_or_default()
+                    };
+                    out.push((rel, data));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn legacy() -> Vec<u8> {
+        format!("{BEGIN}\nOld body\n{END}\n").into_bytes()
+    }
+
+    #[test]
+    fn layout_constants_match_pinned_layout_when_present() {
+        let path = std::env::var_os("AAC_LAYOUT_JSON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    "/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/top26/layout.json",
+                )
+            });
+        let Ok(raw) = std::fs::read(&path) else {
+            return;
+        };
         assert_eq!(
-            install_block(&path, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "updated"
+            aac_core::sha256_hex(&raw),
+            "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
         );
+        let spec: Value = serde_json::from_slice(&raw).expect("pinned layout parses");
+        assert_eq!(spec["key"], RULE_VERSION);
+        assert_eq!(spec["opening"], RULE_OPENING);
+        assert_eq!(spec["closing"], RULE_CLOSING);
+        assert_eq!(spec["history"], RULE_HISTORY);
+        assert_eq!(spec["backup"], RULE_BACKUP);
+        assert_eq!(spec["done"], RULE_DONE);
+        assert_eq!(spec["cancelled"], RULE_CANCELLED);
+        assert_eq!(spec["lock"], RULE_LOCK);
+        assert_eq!(spec["sequence"], format!("{:020}", 1));
+        assert_eq!(spec["verbs"][0], RULE_VERBS[0]);
+        assert_eq!(spec["verbs"][1], RULE_VERBS[1]);
+        assert_eq!(spec["verbs"][2], RULE_VERBS[2]);
+        let starts = spec["starts"].as_object().expect("starts object");
+        assert_eq!(starts.len(), RULE_STARTS.len());
+        for ((name, start), (pinned_name, pinned)) in RULE_STARTS.iter().zip(starts.iter()) {
+            assert_eq!(*name, pinned_name.as_str());
+            assert_eq!(Some(*start), pinned.as_str());
+        }
+    }
+
+    #[test]
+    fn placement_vectors_match_when_present() {
+        let path = std::env::var_os("AAC_LAYOUT_CASES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    "/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/top26/layout-cases.json",
+                )
+            });
+        let Ok(raw) = std::fs::read(&path) else {
+            return;
+        };
         assert_eq!(
-            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
-            format!("Before  \n{BEGIN}\nnew\n{END}\nSuffix  \n\nAfter\n")
+            aac_core::sha256_hex(&raw),
+            "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
         );
-        let crlf = root.join("crlf.md");
-        let crlf_initial = format!("Before\r\n{BEGIN}\r\nold\r\n{END}\r\nSuffix\r\n");
-        std::fs::write(&crlf, &crlf_initial).expect("valid offline reader fixture");
+        let cases: Value = serde_json::from_slice(&raw).expect("pinned cases parse");
+        let cases = cases.as_array().expect("cases array");
+        assert_eq!(cases.len(), 280);
+        let mut succeeded = 0usize;
+        for case in cases {
+            let name = case["name"].as_str().expect("case name").to_string();
+            let body = case["body"].as_str().map(str::to_string);
+            let existing = case["existing"].as_str().unwrap_or("");
+            let recorded = case["recorded"].as_str();
+            let expected = case["expected"].as_str();
+            let actual = rule_edit(existing, &[(name, body.clone())], recorded).ok();
+            assert_eq!(
+                actual.as_deref(),
+                expected,
+                "case {}",
+                case["case"].as_str().unwrap_or("?")
+            );
+            if let Some(actual) = actual {
+                succeeded += 1;
+                let again = rule_edit(
+                    &actual,
+                    &[(
+                        case["name"].as_str().expect("case name").to_string(),
+                        body.clone(),
+                    )],
+                    Some(actual.as_str()),
+                )
+                .expect("idempotent re-edit");
+                assert_eq!(again, actual, "case {}", case["case"]);
+            }
+        }
+        assert_eq!(succeeded, 236);
+    }
+
+    #[test]
+    fn utf8_errors_match_cpython_wording() {
+        let cases: [(&[u8], &str); 6] = [
+            (
+                b"\x80\x81\n",
+                "'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte",
+            ),
+            (
+                b"\xc2A",
+                "'utf-8' codec can't decode byte 0xc2 in position 0: invalid continuation byte",
+            ),
+            (
+                b"\xe0\xa0",
+                "'utf-8' codec can't decode bytes in position 0-1: unexpected end of data",
+            ),
+            (
+                b"\xed\xa0\x80",
+                "'utf-8' codec can't decode byte 0xed in position 0: invalid continuation byte",
+            ),
+            (
+                b"a\xc3",
+                "'utf-8' codec can't decode byte 0xc3 in position 1: unexpected end of data",
+            ),
+            (
+                b"\xe1\x80A",
+                "'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte",
+            ),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(checked_text(raw).expect_err("invalid utf8"), want);
+        }
         assert_eq!(
-            install_block(&crlf, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "updated"
-        );
-        assert_eq!(
-            std::fs::read(&crlf).expect("valid offline reader fixture"),
-            format!("Before\r\n{BEGIN}\r\nnew\r\n{END}\r\nSuffix\r\n").into_bytes()
-        );
-        let append = root.join("append.md");
-        std::fs::write(&append, "Before without newline").expect("valid offline reader fixture");
-        assert_eq!(
-            install_block(&append, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "updated"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&append).expect("valid offline reader fixture"),
-            format!("Before without newline\n{BEGIN}\nnew\n{END}\n")
-        );
-        let hard = root.join("append-hard-break.md");
-        std::fs::write(&hard, "Before  ").expect("valid offline reader fixture");
-        assert_eq!(
-            install_block(&hard, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "updated"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&hard).expect("valid offline reader fixture"),
-            format!("Before  \n{BEGIN}\nnew\n{END}\n")
+            checked_text(b"a\x00b").expect_err("nul"),
+            "Expected a UTF-8 rules file without NUL"
         );
     }
-    #[cfg(unix)]
+
     #[test]
-    fn symlink_to_install_target_is_linked_and_core_through_link_is_managed() {
-        let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
-            .keep();
-        let home = root.join("home");
-        let dest = home.join(".claude-t3/CLAUDE.md");
-        std::fs::create_dir_all(dest.parent().expect("parent"))
-            .expect("valid offline reader fixture");
-        std::fs::write(&dest, "Before\n").expect("valid offline reader fixture");
-        let link = home.join(".claude-t3/a/CLAUDE.md");
-        std::fs::create_dir_all(link.parent().expect("parent"))
-            .expect("valid offline reader fixture");
-        std::os::unix::fs::symlink("../CLAUDE.md", &link).expect("valid offline reader fixture");
+    fn fresh_install_writes_section_journal_then_unchanged() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n- keep\n");
+        std::fs::create_dir_all(home.join(".codex")).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("updated"), "{out}");
+        assert!(out.contains("skip"), "{out}");
+        assert!(out.contains("Receipt "), "{out}");
+        let text = std::fs::read_to_string(&claude).expect("fixture");
+        assert!(
+            text.starts_with(&format!("{RULE_OPENING}\n{BEGIN}\n")),
+            "{text}"
+        );
+        assert!(text.ends_with("# Mine\n- keep\n"), "{text}");
+        let codex = home.join(".codex/AGENTS.md");
+        assert!(
+            std::fs::read_to_string(&codex)
+                .expect("fixture")
+                .starts_with(RULE_OPENING)
+        );
+        let txn = home.join(RULE_HISTORY).join(format!("{:020}", 1));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(home.join(RULE_HISTORY))
+                    .expect("fixture")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(&txn)
+                    .expect("fixture")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(txn.join("backup.json"))
+                    .expect("fixture")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
         assert_eq!(
-            install_block_with_targets_for_test(
-                &link,
-                "new\n",
-                &home,
-                &[dest.clone(), link.clone()]
+            std::fs::read(txn.join("done")).expect("fixture"),
+            std::fs::read(txn.join("backup.json")).expect("fixture")
+        );
+        let before = tree(&home);
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("unchanged"), "{out}");
+        assert!(!out.contains("Receipt "), "{out}");
+        assert_eq!(tree(&home), before);
+        let mut edited = std::fs::read(&claude).expect("fixture");
+        edited.extend_from_slice(b"- later note\n");
+        std::fs::write(&claude, edited).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("unchanged"), "{out}");
+        assert!(
+            std::fs::read_to_string(&claude)
+                .expect("fixture")
+                .ends_with("- later note\n")
+        );
+    }
+
+    #[test]
+    fn managed_starter_creates_nothing() {
+        let home = temp_home();
+        put(
+            &home,
+            ".claude/CLAUDE.md",
+            b"<!-- agent-core: v1 -->\nCore\n<!-- agent-core: v1 end -->\n",
+        );
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("managed"), "{out}");
+        assert!(!home.join(RULE_HISTORY).exists());
+    }
+
+    #[test]
+    fn legacy_pair_refuses_and_blocks_earlier_target() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let mut codex = b"# Theirs\n".to_vec();
+        codex.extend(legacy());
+        put(&home, ".codex/AGENTS.md", &codex);
+        let before = tree(&home);
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+        assert!(out.contains("agent-rules adopt"), "{out}");
+        assert!(out.contains("not written: preflight failed at"), "{out}");
+        assert_eq!(std::fs::read(&claude).expect("fixture"), b"# Mine\n");
+        assert_eq!(tree(&home), before);
+        assert!(!home.join(RULE_HISTORY).exists());
+    }
+
+    #[test]
+    fn unowned_section_and_edited_slot_refuse() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        let sectioned = std::fs::read(&claude).expect("fixture");
+        let other = temp_home();
+        put(&other, ".claude/CLAUDE.md", &sectioned);
+        let (out, failed) = run_at(&other);
+        assert!(failed, "{out}");
+        assert!(out.contains("agent-rules"), "{out}");
+        assert!(!other.join(RULE_HISTORY).exists());
+        let edited = String::from_utf8(sectioned).expect("fixture").replacen(
+            "AI account usage",
+            "Edited usage",
+            1,
+        );
+        std::fs::write(&claude, edited).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+    }
+
+    #[test]
+    fn bad_files_refuse_without_writes() {
+        let mut yaml_marker = b"---\n".to_vec();
+        yaml_marker.extend(legacy());
+        yaml_marker.extend_from_slice(b"...\n");
+        let cases: Vec<Vec<u8>> = vec![
+            b"---\nname: x\n".to_vec(),
+            b"\x80\x81\n".to_vec(),
+            b"a\x00b\n".to_vec(),
+            yaml_marker,
+        ];
+        for data in cases {
+            let home = temp_home();
+            let path = put(&home, ".claude/CLAUDE.md", &data);
+            let (out, failed) = run_at(&home);
+            assert!(failed, "{out}");
+            assert_eq!(std::fs::read(&path).expect("fixture"), data);
+            assert!(!home.join(RULE_HISTORY).exists());
+        }
+    }
+
+    #[test]
+    fn guides_route_and_broken_starters_refuse() {
+        let home = temp_home();
+        put(
+            &home,
+            ".codex/AGENTS.md",
+            b"<!-- pm-instructions: v2 start -->\nProject\n<!-- pm-instructions: v2 end -->\n",
+        );
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("routed"), "{out}");
+        assert!(!home.join(RULE_HISTORY).exists());
+        put(
+            &home,
+            ".codex/AGENTS.md",
+            b"<!-- agent-core: v1 -->\nCore\n",
+        );
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+    }
+
+    #[test]
+    fn migrated_home_routes_and_legacy_still_refuses() {
+        let home = temp_home();
+        let plain = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        std::fs::create_dir_all(home.join(".codex")).expect("fixture");
+        put(&home, ".agent-guides/receipt.json", b"{}\n");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("routed"), "{out}");
+        assert_eq!(std::fs::read(&plain).expect("fixture"), b"# Mine\n");
+        assert!(!home.join(".codex/AGENTS.md").exists());
+        assert!(!home.join(RULE_HISTORY).exists());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(home.join(".agent-guides/receipt.json")).expect("fixture");
+            std::os::unix::fs::symlink(
+                home.join("missing"),
+                home.join(".agent-guides/receipt.json"),
             )
-            .expect("valid offline reader fixture"),
-            "linked"
+            .expect("fixture");
+            let (out, failed) = run_at(&home);
+            assert!(!failed, "{out}");
+            assert!(out.contains("routed"), "{out}");
+            assert!(!home.join(".codex/AGENTS.md").exists());
+        }
+        let other = temp_home();
+        let mut legacy_home = b"# Mine\n".to_vec();
+        legacy_home.extend(legacy());
+        put(&other, ".claude/CLAUDE.md", &legacy_home);
+        put(&other, ".agent-guides/receipt.json", b"{}\n");
+        let (out, failed) = run_at(&other);
+        assert!(failed, "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_alias_is_linked_and_foreign_link_refuses_all() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        std::fs::create_dir_all(home.join(".codex")).expect("fixture");
+        std::os::unix::fs::symlink(&claude, home.join(".codex/AGENTS.md")).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("linked"), "{out}");
+        assert!(home.join(".codex/AGENTS.md").is_symlink());
+        assert!(
+            std::fs::read_to_string(&claude)
+                .expect("fixture")
+                .starts_with(RULE_OPENING)
         );
-        assert_eq!(
-            std::fs::read(&dest).expect("valid offline reader fixture"),
-            b"Before\n"
+        let payload = std::fs::read(
+            home.join(RULE_HISTORY)
+                .join(format!("{:020}", 1))
+                .join("backup.json"),
+        )
+        .expect("fixture");
+        let (_, rows) = decode_record(&payload).expect("journal decodes");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, path_points(&claude));
+        let other = temp_home();
+        let outside = put(&other, "outside.md", b"# Outside\n");
+        std::fs::create_dir_all(other.join(".claude")).expect("fixture");
+        std::os::unix::fs::symlink(&outside, other.join(".claude/CLAUDE.md")).expect("fixture");
+        let good = put(&other, ".codex/AGENTS.md", b"# Good\n");
+        let (out, failed) = run_at(&other);
+        assert!(failed, "{out}");
+        assert_eq!(std::fs::read(&outside).expect("fixture"), b"# Outside\n");
+        assert_eq!(std::fs::read(&good).expect("fixture"), b"# Good\n");
+        assert!(!other.join(RULE_HISTORY).exists());
+    }
+
+    #[test]
+    fn hardlink_aliases_once_each_and_unaccounted_refuses() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let codex = home.join(".codex/AGENTS.md");
+        std::fs::create_dir_all(codex.parent().expect("parent")).expect("fixture");
+        std::fs::hard_link(&claude, &codex).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("linked"), "{out}");
+        let payload = std::fs::read(
+            home.join(RULE_HISTORY)
+                .join(format!("{:020}", 1))
+                .join("backup.json"),
+        )
+        .expect("fixture");
+        let (_, rows) = decode_record(&payload).expect("journal decodes");
+        assert_eq!(rows.len(), 2);
+        let extra = home.join("extra.md");
+        std::fs::hard_link(&claude, &extra).expect("fixture");
+        let mut edited = std::fs::read(&claude).expect("fixture");
+        edited.extend_from_slice(b"- note\n");
+        std::fs::write(&claude, edited).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+        assert!(out.contains("unaccounted hard link"), "{out}");
+    }
+
+    #[test]
+    fn codex_t3_absent_never_created_but_present_updated_and_per_account() {
+        let home = temp_home();
+        std::fs::create_dir_all(home.join(".codex-t3")).expect("fixture");
+        put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let account = put(&home, ".claude-t3/first/CLAUDE.md", b"# Account\n");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(!home.join(".codex-t3/AGENTS.override.md").exists());
+        assert!(
+            std::fs::read_to_string(&account)
+                .expect("fixture")
+                .starts_with(RULE_OPENING)
         );
-        std::fs::write(&dest, "<!-- agent-core: x\n").expect("valid offline reader fixture");
-        assert_eq!(
-            install_block_with_targets_for_test(
-                &link,
-                "new\n",
-                &home,
-                &[dest.clone(), link.clone()]
+        let present = put(&home, ".codex-t3/AGENTS.override.md", b"# Override\n");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(
+            std::fs::read_to_string(&present)
+                .expect("fixture")
+                .starts_with(RULE_OPENING)
+        );
+    }
+
+    #[test]
+    fn busy_lock_and_bad_history_refuse() {
+        let home = temp_home();
+        put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let lock = home.join(RULE_HISTORY).join(RULE_LOCK);
+        std::fs::create_dir_all(&lock).expect("fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                home.join(RULE_HISTORY),
+                std::fs::Permissions::from_mode(0o700),
             )
-            .expect("valid offline reader fixture"),
-            "managed"
-        );
+            .expect("fixture");
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o700))
+                .expect("fixture");
+        }
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+        assert!(lock.is_dir());
+        let home = temp_home();
+        put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        let txn = home.join(RULE_HISTORY).join(format!("{:020}", 1));
+        std::fs::rename(&txn, home.join(RULE_HISTORY).join(format!("{:020}", 2))).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+        std::fs::rename(home.join(RULE_HISTORY).join(format!("{:020}", 2)), &txn).expect("fixture");
+        std::fs::write(txn.join("done"), b"tampered\n").expect("fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(txn.join("done"), std::fs::Permissions::from_mode(0o600))
+                .expect("fixture");
+        }
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+        std::fs::create_dir(home.join(RULE_HISTORY).join("junk")).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
+    }
+
+    #[test]
+    fn second_write_failure_rolls_back() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"# Mine\n");
+        let codex = put(&home, ".codex/AGENTS.md", b"# Theirs\n");
+        WRITE_CALLS.with(|cell| cell.set(0));
+        FAIL_WRITE_ON.with(|cell| cell.set(2));
+        let (out, failed) = run_at(&home);
+        FAIL_WRITE_ON.with(|cell| cell.set(0));
+        assert!(failed, "{out}");
+        assert_eq!(std::fs::read(&claude).expect("fixture"), b"# Mine\n");
+        assert_eq!(std::fs::read(&codex).expect("fixture"), b"# Theirs\n");
+        let txn = home.join(RULE_HISTORY).join(format!("{:020}", 1));
         assert_eq!(
-            std::fs::read(&dest).expect("valid offline reader fixture"),
-            b"<!-- agent-core: x\n"
+            std::fs::read(txn.join("cancelled")).expect("fixture"),
+            std::fs::read(txn.join("backup.json")).expect("fixture")
+        );
+        assert!(!txn.join("done").exists());
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(
+            home.join(RULE_HISTORY)
+                .join(format!("{:020}", 2))
+                .join("done")
+                .exists()
         );
     }
+
     #[cfg(unix)]
     #[test]
-    fn home_under_a_symlink_still_updates() {
-        let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
-            .keep();
-        let real_home = root.join("real-home");
-        std::fs::create_dir_all(&real_home).expect("valid offline reader fixture");
-        let link_home = root.join("link-home");
-        std::os::unix::fs::symlink(&real_home, &link_home).expect("valid offline reader fixture");
-        let path = link_home.join(".claude/CLAUDE.md");
-        assert_eq!(
-            install_block(&path, "new\n", Some(&link_home)).expect("valid offline reader fixture"),
-            "updated"
+    fn personal_suffix_exception_from_adopted_history() {
+        let home = temp_home();
+        let claude = put(&home, ".claude/CLAUDE.md", b"placeholder\n");
+        let example = format!("{BEGIN}\nExample body\n{END}\n");
+        let before = format!("note\n{example}");
+        let seed = rule_edit("", &[(SLOT.to_string(), Some("Seed\n".to_string()))], None)
+            .expect("seed edit");
+        let after = format!("{seed}{before}");
+        std::fs::write(&claude, before.as_bytes()).expect("fixture");
+        let history = History::load(&home, None, false).expect("empty history");
+        let rows = vec![Row {
+            name: path_points(&claude),
+            before: Some(before.clone()),
+            after: Some(after),
+        }];
+        apply(&history, "adopt", &rows, &|| Ok(())).expect("adopt applies");
+        let (out, failed) = run_at(&home);
+        assert!(!failed, "{out}");
+        assert!(out.contains("updated"), "{out}");
+        assert!(
+            std::fs::read_to_string(&claude)
+                .expect("fixture")
+                .ends_with(&before)
         );
-        assert_eq!(
-            std::fs::read_to_string(real_home.join(".claude/CLAUDE.md").as_path())
-                .expect("valid offline reader fixture"),
-            format!("{BEGIN}\nnew\n{END}\n")
-        );
+        let mut edited = std::fs::read(&claude).expect("fixture");
+        edited.extend_from_slice(b"edited note\n");
+        std::fs::write(&claude, edited).expect("fixture");
+        let (out, failed) = run_at(&home);
+        assert!(failed, "{out}");
     }
-    #[test]
-    fn unaccounted_hard_link_is_refused_before_any_write() {
-        let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
-            .keep();
-        let path = root.join("rules.md");
-        let alias = root.join("alias.md");
-        std::fs::write(&path, "Before\n").expect("valid offline reader fixture");
-        std::fs::hard_link(&path, &alias).expect("valid offline reader fixture");
-        let error = install_block(&path, "new\n", Some(root.as_path()))
-            .expect_err("unaccounted alias refused");
-        assert!(error.contains("unaccounted hard link"), "{error}");
-        assert!(error.contains("edit by hand"), "{error}");
-        assert_eq!(
-            std::fs::read(&path).expect("valid offline reader fixture"),
-            b"Before\n"
-        );
-        assert_eq!(
-            std::fs::read(&alias).expect("valid offline reader fixture"),
-            b"Before\n"
-        );
-    }
+
     #[cfg(unix)]
     #[test]
-    fn symlink_target_is_refused_before_any_write() {
-        let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
-            .keep();
-        let victim = root.join("victim.md");
-        std::fs::write(&victim, "Victim\n").expect("valid offline reader fixture");
-        let link = root.join("link.md");
-        std::os::unix::fs::symlink(&victim, &link).expect("valid offline reader fixture");
-        let error =
-            install_block(&link, "new\n", Some(root.as_path())).expect_err("symlink refused");
-        assert!(error.contains("is a link"), "{error}");
-        assert!(error.contains("edit by hand"), "{error}");
-        assert_eq!(
-            std::fs::read(&victim).expect("valid offline reader fixture"),
-            b"Victim\n"
+    fn linked_home_layouts_install_under_resolved_root() {
+        let base = temp_home();
+        let real = base.join("real");
+        std::fs::create_dir_all(real.join(".claude")).expect("fixture");
+        std::fs::write(real.join(".claude/CLAUDE.md"), b"# Mine\n").expect("fixture");
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("fixture");
+        let (out, failed) = run_at(&link);
+        assert!(!failed, "{out}");
+        assert!(
+            std::fs::read_to_string(real.join(".claude/CLAUDE.md"))
+                .expect("fixture")
+                .starts_with(RULE_OPENING)
         );
-        let real_dir = root.join("real");
-        std::fs::create_dir(&real_dir).expect("valid offline reader fixture");
-        let link_dir = root.join("linkdir");
-        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("valid offline reader fixture");
-        let nested = link_dir.join("CLAUDE.md");
-        let error = install_block(&nested, "new\n", Some(root.as_path()))
-            .expect_err("parent symlink refused");
-        assert!(error.contains("is a link"), "{error}");
-        assert!(!real_dir.join("CLAUDE.md").exists());
+        assert!(out.contains(&path_text(&real)), "{out}");
+        let outer = base.join("outer");
+        std::fs::create_dir_all(outer.join("inner/.codex")).expect("fixture");
+        std::fs::write(outer.join("inner/.codex/AGENTS.md"), b"# Theirs\n").expect("fixture");
+        let mid = base.join("mid");
+        std::os::unix::fs::symlink(&outer, &mid).expect("fixture");
+        let (out, failed) = run_at(&mid.join("inner"));
+        assert!(!failed, "{out}");
+        let top = base.join("top");
+        std::os::unix::fs::symlink(&mid, &top).expect("fixture");
+        let (out, failed) = run_at(&top.join("inner"));
+        assert!(!failed, "{out}");
+        assert!(out.contains("unchanged"), "{out}");
     }
-    #[cfg(windows)]
+
     #[test]
-    fn junction_target_is_refused_before_any_write() {
-        let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
-            .keep();
-        let victim_dir = root.join("victim-dir");
-        std::fs::create_dir(&victim_dir).expect("valid offline reader fixture");
-        let victim = victim_dir.join("CLAUDE.md");
-        std::fs::write(&victim, "Victim\n").expect("valid offline reader fixture");
-        let link_dir = root.join("linkdir");
-        let status = std::process::Command::new("cmd")
-            .args([
-                "/c",
-                "mklink",
-                "/J",
-                link_dir.to_str().expect("path"),
-                victim_dir.to_str().expect("path"),
-            ])
-            .status()
-            .expect("mklink runs");
-        assert!(status.success());
-        let nested = link_dir.join("CLAUDE.md");
-        let error =
-            install_block(&nested, "new\n", Some(root.as_path())).expect_err("junction refused");
-        assert!(error.contains("is a link"), "{error}");
-        assert!(error.contains("edit by hand"), "{error}");
-        assert_eq!(
-            std::fs::read(&victim).expect("valid offline reader fixture"),
-            b"Victim\n"
-        );
-    }
-    #[test]
-    fn agent_core_files_are_left_alone_and_behavior_without_the_marker_is_unchanged() {
-        let root = tempfile::tempdir()
-            .expect("valid offline reader fixture")
-            .keep();
-        let with_old_block = root.join("with-block.md");
-        let with_old_block_content = format!(
-            "Before\r\n{BEGIN}\r\nold\r\n{END}\r\n<!-- agent-core: 2026-12-12.1 end -->\r\n"
-        );
-        std::fs::write(&with_old_block, &with_old_block_content)
-            .expect("valid offline reader fixture");
-        assert_eq!(
-            install_block(&with_old_block, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "managed"
-        );
-        assert_eq!(
-            std::fs::read(&with_old_block).expect("valid offline reader fixture"),
-            with_old_block_content.as_bytes()
-        );
-        let without_block = root.join("without-block.md");
-        let without_block_content = "Before\n<!-- agent-core: 2026-12-12.1 end -->\n";
-        std::fs::write(&without_block, without_block_content)
-            .expect("valid offline reader fixture");
-        assert_eq!(
-            install_block(&without_block, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "managed"
-        );
-        assert_eq!(
-            std::fs::read(&without_block).expect("valid offline reader fixture"),
-            without_block_content.as_bytes()
-        );
-        let path = root.join("fresh.md");
-        assert_eq!(
-            install_block(&path, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "updated"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
-            format!("{BEGIN}\nnew\n{END}\n")
-        );
-        assert_eq!(
-            install_block(&path, "new\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "unchanged"
-        );
-        assert_eq!(
-            install_block(&path, "changed\n", Some(root.as_path()))
-                .expect("valid offline reader fixture"),
-            "updated"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
-            format!("{BEGIN}\nchanged\n{END}\n")
-        );
-        std::fs::write(&path, format!("Before\n{BEGIN}\nbroken\n"))
-            .expect("valid offline reader fixture");
-        assert!(install_block(&path, "new\n", Some(root.as_path())).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("valid offline reader fixture"),
-            format!("Before\n{BEGIN}\nbroken\n")
-        );
+    fn crlf_and_cr_sections_keep_their_ending() {
+        let first = rule_edit(
+            "Before\r\nNote\r\n",
+            &[(SLOT.to_string(), Some("body\n".to_string()))],
+            None,
+        )
+        .expect("crlf edit");
+        assert!(first.starts_with(&format!("{RULE_OPENING}\r\n{BEGIN}\r\nbody\r\n{END}\r\n")));
+        assert!(first.ends_with("Before\r\nNote\r\n"));
+        let again = rule_edit(
+            &first,
+            &[(SLOT.to_string(), Some("next\rline".to_string()))],
+            Some(first.as_str()),
+        )
+        .expect("crlf update");
+        assert!(again.contains("next\r\nline\r\n"));
+        assert!(!again.contains("\n\n"));
+        let cr = rule_edit(
+            "Before\rNote\r",
+            &[(SLOT.to_string(), Some("body".to_string()))],
+            None,
+        )
+        .expect("cr edit");
+        assert!(cr.starts_with(&format!(
+            "{RULE_OPENING}\r{BEGIN}\rbody\r{END}\r{RULE_CLOSING}\r\r"
+        )));
     }
 }

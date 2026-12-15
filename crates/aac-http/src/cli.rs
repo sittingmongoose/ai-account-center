@@ -121,11 +121,9 @@ fn dispatch(raw: &[String]) -> Result<i32, String> {
         }
         let opts = aac_snapshot::reader::Options::parse(rest)?;
         let now = aac_core::UtcMs::now().map_err(|_| "Clock unavailable")?;
-        print!(
-            "{}",
-            aac_snapshot::reader::ascii(&aac_snapshot::reader::run(&opts, now.get() as i64)?)
-        );
-        return Ok(0);
+        let outcome = aac_snapshot::reader::run(&opts, now.get() as i64)?;
+        print!("{}", aac_snapshot::reader::ascii(&outcome.text));
+        return Ok(if outcome.failed { 1 } else { 0 });
     }
     let mut args = raw.to_vec();
     let config_dir = match config_directory(&mut args) {
