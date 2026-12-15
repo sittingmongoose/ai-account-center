@@ -28,7 +28,7 @@ import os
 import sys
 from pathlib import Path
 
-RULE_SHARED_BEGIN = "top26-shared-3c7d5cd87af33bc077ba64f921c0b5f289a9fa5d177d7f8013166f689918001e-begin"
+RULE_SHARED_BEGIN = "top26-shared-6572efcce15375caf5d93446d9e5ffe1026144eb8866692d4a45454150f4f381-begin"
 import hashlib
 import json
 import os
@@ -202,442 +202,11 @@ def rule_edit(text, edits, prior=None):
 import contextlib
 
 
-def rule_private_windows(path):
-    raise ValueError("Private Windows history not yet verified")
-
-
-def rule_meta(info):
-    return info.st_dev, info.st_ino, info.st_nlink, stat.S_IMODE(info.st_mode)
-
-
-def rule_link(info):
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
-
-
-def rule_direct(path):
-    rule_require(type(path) is type(Path()) and path.is_absolute() and ".." not in path.parts,
-                 "Use an absolute profile destination")
-    rule_require(path.resolve() == path, f"Profile destination changed at {path}")
-    for part in (path, *path.parents):
-        try:
-            state = part.lstat()
-        except FileNotFoundError:
-            continue
-        rule_require(not rule_link(state), f"Expected a direct location at {part}")
-
-
-def rule_private(path, directory):
-    state = path.lstat()
-    expected = stat.S_ISDIR(state.st_mode) if directory else stat.S_ISREG(state.st_mode) and state.st_nlink == 1
-    rule_require(expected and state.st_ino and not rule_link(state), f"Unverified history item at {path}")
-    if os.name == "nt":
-        rule_private_windows(path)
-    else:
-        rule_require(state.st_uid == os.geteuid() and not stat.S_IMODE(state.st_mode) & 0o077,
-                     f"History must be private to its owner at {path}")
-    return rule_meta(state)[:2] if directory else rule_meta(state)
-
-
-def rule_sync_folder(path):
-    if os.name == "posix":
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-
-
-def rule_profile_state(path):
-    rule_direct(path)
-    try:
-        state = path.lstat()
-    except FileNotFoundError:
-        return None
-    rule_require(stat.S_ISREG(state.st_mode) and state.st_ino and state.st_nlink >= 1 and not rule_link(state),
-                 f"Use a regular profile at {path}")
-    return rule_meta(state)
-
-
-def rule_bound(path, stream, expected):
-    current = rule_profile_state(path)
-    opened = rule_meta(os.fstat(stream.fileno()))
-    rule_require(current and current == expected and current[1:3] == opened[1:3] and
-                 (os.name == "nt" or current[0] == opened[0]), f"Opened file differs at {path}")
-
-
-def rule_snapshot(path):
-    status = rule_profile_state(path)
-    if status is None:
-        return None, None
-    with path.open("rb") as stream:
-        rule_bound(path, stream, status)
-        data = stream.read()
-        rule_bound(path, stream, status)
-    return status, data
-
-
-def rule_directory(path):
-    path.mkdir(mode=0o700)
-    rule_sync_folder(path.parent)
-    return rule_private(path, True)
-
-
-def rule_private_read(path):
-    rule_direct(path)
-    meta = rule_private(path, False)
-    result = rule_snapshot(path)
-    rule_require(meta == result[0] == rule_private(path, False), "History changed while reading")
-    return result[1]
-
-
-def rule_private_write(path, data):
-    rule_direct(path)
-    rule_private(path.parent, True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "r+b") as stream:
-        meta = rule_private(path, False)
-        rule_bound(path, stream, meta)
-        rule_require(stream.write(data) == len(data), "Short history write")
-        stream.flush()
-        os.fsync(stream.fileno())
-        rule_bound(path, stream, meta)
-    rule_sync_folder(path.parent)
-    rule_require(rule_private_read(path) == data, "Incomplete history copy")
-
-
-def rule_inverse(rows):
-    return [[name, after, before] for name, before, after in rows]
-
-
-def rule_rows(rows):
-    rule_require(type(rows) is list and rows, "Empty transaction")
-    seen = set()
-    for row in rows:
-        rule_require(type(row) is list and len(row) == 3, "Malformed transaction member")
-        name, before, after = row
-        rule_require(type(name) is str and "\x00" not in name, "Malformed member name")
-        path = Path(name)
-        rule_require(path.is_absolute() and str(path) == name and ".." not in path.parts and path not in seen,
-                     "Duplicate or ambiguous member")
-        seen.add(path)
-        for value in (before, after):
-            rule_require(value is None or type(value) is str, "Expected exact backup text or absence")
-            if value is not None:
-                rule_utf8(value.encode("utf-8"))
-        rule_require(before != after, "Empty change in transaction")
-
-
-def rule_install_check(before, after, prior):
-    rule_require(after is not None, "Only undo can remove a profile")
-    header, _, suffix, eol = rule_authorized(before or "", prior)
-    _, slots, _, _ = rule_split(after)
-    rule_require(rule_join(header, slots, suffix, eol) == after, "Unmanaged bytes changed")
-
-
-def rule_decode_record(payload):
-    obj = json.loads(rule_utf8(payload))
-    rule_require(type(obj) is list and len(obj) == 3 and obj[0] == RULE_VERSION and
-                 obj[1] in RULE_LAYOUT["verbs"], "Unknown history format")
-    rule_rows(obj[2])
-    return obj[1], obj[2]
-
-
-class RuleHistory:
-    def __init__(self, home, held=None, pending=False):
-        self.home = Path(home).resolve(strict=True)
-        self.root = self.home / RULE_LAYOUT["history"]
-        self.head = 0
-        self.installed = {}
-        self.active = []
-        self.pending = None
-        self.pins = []
-        rule_direct(self.root)
-        try:
-            self.root.lstat()
-        except FileNotFoundError:
-            rule_require(held is None, "Missing history")
-            return
-        self.identity = rule_private(self.root, True)
-        children = sorted(self.root.iterdir())
-        if held is not None:
-            held()
-            children.remove(self.root / RULE_LAYOUT["lock"])
-        else:
-            rule_require(self.root / RULE_LAYOUT["lock"] not in children, "Another profile writer holds the lock")
-        for child in children:
-            self.head += 1
-            rule_require(child.name == f"{self.head:020d}", "Rules history busy, interrupted or out of sequence")
-            rule_private(child, True)
-            members = {p.name for p in child.iterdir()}
-            backup = RULE_LAYOUT["backup"]
-            rule_require(backup in members, "Missing backup. Check agent-rules recover")
-            payload = rule_private_read(child / backup)
-            command, rows = rule_decode_record(payload)
-            if members == {backup} and pending and child == children[-1]:
-                if command == "undo":
-                    rule_require(self.active and rows == rule_inverse(self.active[-1][1]), "Unexpected pending undo")
-                elif command == "install":
-                    for name, before, after in rows:
-                        rule_install_check(before, after, self.installed.get(Path(name)))
-                else:
-                    for _, before, after in rows:
-                        rule_require(before is not None and after is not None and not rule_split(before)[1]
-                                     and rule_split(after)[1], "Invalid pending adoption")
-                self.pending = child, payload, rows
-                continue
-            signs = members - {backup}
-            rule_require(signs in ({"done"},{"cancelled"}), "Incomplete history. Check agent-rules recover")
-            status = next(iter(signs))
-            rule_require(rule_private_read(child / status) == payload, "History receipts disagree")
-            self.pins.append((rule_sha(payload), status))
-            if status == "cancelled":
-                continue
-            if command == "undo":
-                rule_require(self.active and rule_inverse(self.active[-1][1]) == rows, "Undo history mismatch")
-                self.active.pop()
-            else:
-                for name, before, after in rows:
-                    rule_require(after is not None, "Only undo may remove a profile")
-                    if command == "install":
-                        rule_install_check(before, after, self.installed.get(Path(name)))
-                    else:
-                        rule_require(before is not None and not rule_split(before)[1] and rule_split(after)[1],
-                                     "Malformed adoption record")
-                self.active.append((rule_sha(payload), rows))
-            for name, _, after in rows:
-                self.installed[Path(name)] = after
-        rule_require(rule_private(self.root, True) == self.identity, "History root moved")
-        if held is not None:
-            held()
-
-    def prior(self, path):
-        return self.installed.get(path)
-
-    def check(self, held, pending=False):
-        reread = RuleHistory(self.home, held, pending)
-        rule_require(self.pins == reread.pins and self.pending == reread.pending, "History changed since preflight")
-
-    @contextlib.contextmanager
-    def lock(self):
-        rule_direct(self.root)
-        try:
-            root_id = rule_directory(self.root)
-        except FileExistsError:
-            root_id = rule_private(self.root, True)
-        lock = self.root / RULE_LAYOUT["lock"]
-        lock_id = rule_directory(lock)
-        def held():
-            rule_require(rule_private(self.root, True) == root_id and rule_private(lock, True) == lock_id,
-                         "Rules history ownership changed")
-        try:
-            self.check(held, self.pending is not None)
-            yield held
-        finally:
-            held()
-            lock.rmdir()
-            rule_sync_folder(self.root)
-
-    def undo_rows(self, expected):
-        rule_require(self.active and self.active[-1][0] == expected, "Confirm the latest active transaction first")
-        return rule_inverse(self.active[-1][1])
-
-
-def rule_bytes(value):
-    return value.encode("utf-8") if value is not None else None
-
-
-def rule_classify(rows, recovering=False):
-    rule_rows(rows)
-    buckets = {}
-    for name, before, after in rows:
-        path = Path(name)
-        pin, data = rule_snapshot(path)
-        allowed = [rule_bytes(before)]
-        if recovering:
-            allowed.append(rule_bytes(after))
-        rule_require(data in allowed, f"Edits pending at {path}")
-        if pin is None:
-            parent = path.parent
-            while not parent.exists():
-                parent = parent.parent
-            rule_require(parent.is_dir() and os.access(parent, os.W_OK), f"Cannot create {path}")
-        else:
-            rule_require(pin[3] & 0o222 and os.access(path, os.W_OK), f"Profile is not writable at {path}")
-        key = path if pin is None else pin[:2]
-        batch = buckets.setdefault(key, [])
-        batch.append((path, pin, data, rule_bytes(before), rule_bytes(after)))
-    result = []
-    for batch in buckets.values():
-        path, pin, data, before, after = batch[0]
-        rule_require((pin is None and len(batch) == 1) or (pin and pin[2] == len(batch)),
-                     f"Unaccounted profile links at {path}")
-        rule_require(all(item[1:] == batch[0][1:] for item in batch), f"Inconsistent alias state at {path}")
-        rule_require(after is not None and before is not None or len(batch) == 1,
-                     f"Cannot recreate hard links by writing at {path}")
-        result.append((tuple(item[0] for item in batch), pin, data, before, after))
-    return result
-
-
-def rule_recheck(paths, pin, data):
-    for path in paths:
-        rule_require(rule_snapshot(path) == (pin, data), f"Profile changed at {path}")
-
-
-def rule_write_once(paths, pin, data, goal):
-    path = paths[0]
-    rule_recheck(paths, pin, data)
-    if data == goal:
-        return pin
-    if goal is None:
-        rule_require(pin is not None and pin[2] == 1, f"Cannot remove linked destination at {path}")
-        path.unlink()
-        rule_sync_folder(path.parent)
-        rule_recheck(paths, None, None)
-        return None
-    if pin is None:
-        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        rule_direct(path)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        stream = os.fdopen(fd, "r+b")
-    else:
-        stream = path.open("r+b")
-    with stream:
-        live = pin if pin is not None else rule_profile_state(path)
-        rule_bound(path, stream, live)
-        rule_require(live[2] == len(paths) and stream.read() == (data or b""), f"Profile changed at {path}")
-        rule_bound(path, stream, live)
-        stream.seek(0)
-        rule_require(stream.write(goal) == len(goal), f"Short write at {path}")
-        stream.truncate()
-        stream.flush()
-        os.fsync(stream.fileno())
-        rule_bound(path, stream, live)
-    if pin is None:
-        rule_sync_folder(path.parent)
-    rule_recheck(paths, live, goal)
-    return live
-
-
-def rule_deposit(root, directory, name, payload, held):
-    held()
-    temporary = root / RULE_LAYOUT["lock"] / name
-    final = directory / name
-    rule_require(not os.path.lexists(final), f"Receipt already exists at {final}")
-    rule_private(directory, True)
-    rule_private_write(temporary, payload)
-    held()
-    rule_require(not os.path.lexists(final), "Receipt appeared during transaction")
-    os.replace(temporary, final)
-    rule_sync_folder(directory)
-    rule_sync_folder(temporary.parent)
-    held()
-    rule_require(rule_private_read(final) == payload, "Incomplete receipt")
-
-
-def rule_restore(groups, held):
-    for paths, pin, data, before, _ in reversed(groups):
-        held()
-        rule_write_once(paths, pin, data, before)
-    for paths, _, _, before, _ in groups:
-        live, data = rule_snapshot(paths[0])
-        rule_require(data == before, f"Incomplete rollback at {paths[0]}")
-        rule_recheck(paths, live, before)
-
-
-def rule_recover(history, expected, validate):
-    rule_require(history.pending and rule_sha(history.pending[1]) == expected,
-                 "Confirm the exact pending transaction before recovery")
-    child, payload, rows = history.pending
-    for name, _, _ in rows:
-        rule_require(not Path(name).is_relative_to(history.root), "The history cannot be a recovery target")
-    validate()
-    groups = rule_classify(rows, True)
-    with history.lock() as held:
-        validate()
-        rule_require(groups == rule_classify(rows, True), "Recovery inputs changed")
-        rule_restore(groups, held)
-        rule_deposit(history.root, child, "cancelled", payload, held)
-
-
-def rule_apply(history, command, rows, validate, prepare=None):
-    rule_require(history.pending is None, "An unfinished transaction needs recovery first")
-    if not rows:
-        validate()
-        if prepare:
-            prepare()
-        return None
-    payload = (json.dumps([RULE_VERSION, command, rows], ensure_ascii=False, separators=(",",":")) + "\n").encode()
-    rule_decode_record(payload)
-    if command == "undo":
-        rule_require(history.active and rule_inverse(history.active[-1][1]) == rows, "Wrong transaction to undo")
-    else:
-        for name, before, after in rows:
-            path = Path(name)
-            rule_require(after is not None, "Missing output file")
-            if command == "adopt":
-                rule_require(before is not None and not rule_split(before)[1] and rule_split(after)[1],
-                             "Invalid adoption")
-                previous = history.prior(path)
-                rule_require(previous is None or not rule_split(previous)[1], "Managed profile already recorded")
-            else:
-                rule_install_check(before, after, history.prior(path))
-    for name, _, _ in rows:
-        rule_require(not Path(name).is_relative_to(history.root), "The history cannot be a target")
-    validate()
-    groups = rule_classify(rows)
-    with history.lock() as held:
-        validate()
-        rule_require(groups == rule_classify(rows), "Files changed since preflight")
-        child = history.root / f"{history.head + 1:020d}"
-        identifier = rule_directory(child)
-        rule_deposit(history.root, child, "backup.json", payload, held)
-        def current():
-            held()
-            rule_require(rule_private(child, True) == identifier and
-                         rule_private_read(child / "backup.json") == payload, "Transaction backup changed")
-        attempted = []
-        try:
-            current()
-            if prepare:
-                prepare()
-            validate()
-            rule_require(groups == rule_classify(rows), "Files changed before first write")
-            wrote = []
-            for paths, pin, data, _, after in groups:
-                current()
-                rule_recheck(paths, pin, data)
-                attempted.extend(row for row in rows if Path(row[0]) in paths)
-                live = rule_write_once(paths, pin, data, after)
-                wrote.append((paths, live, after))
-            current()
-            for paths, live, after in wrote:
-                rule_recheck(paths, live, after)
-            rule_deposit(history.root, child, "done", payload, held)
-        except BaseException as cause:
-            try:
-                current()
-                if os.path.lexists(child / "done"):
-                    raise RuntimeError("The commit marker needs verification")
-                latest = rule_classify(attempted, True) if attempted else []
-                for paths, pin, data, before, after in latest:
-                    prior = next((i for i in groups if i[0] == paths), None)
-                    rule_require(prior and (pin is None or prior[1] is None or prior[1] == pin),
-                                 "Alias set changed during apply")
-                rule_restore(latest, current)
-                rule_deposit(history.root, child, "cancelled", payload, held)
-            except BaseException as recovery:
-                raise RuntimeError(f"Check agent-rules recover before another write. {recovery}") from cause
-            raise RuntimeError(f"No changes retained. Rolled back profile writes. {cause}") from cause
-    return rule_sha(payload)
-RULE_SHARED_END = "top26-shared-3c7d5cd87af33bc077ba64f921c0b5f289a9fa5d177d7f8013166f689918001e-end"
-
-
 if os.name == "nt":
     import ctypes
     import msvcrt
     from ctypes import wintypes
 
-    _WINDOWS_REAL_OS = os
     _WIN_TOKEN_QUERY = 0x0008
     _WIN_ERROR_SUCCESS = 0
     _WIN_SE_FILE_OBJECT = 1
@@ -797,7 +366,7 @@ if os.name == "nt":
         if handle in (None, _WIN_INVALID_HANDLE_VALUE):
             raise _win_last_error()
         try:
-            return msvcrt.open_osfhandle(handle, _WINDOWS_REAL_OS.O_WRONLY | _WINDOWS_REAL_OS.O_BINARY)
+            return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
         except BaseException:
             _win_kernel32.CloseHandle(ctypes.c_void_p(handle))
             raise
@@ -805,33 +374,20 @@ if os.name == "nt":
     def _win_create_history_file(path):
         created_fd = _win_create_owner_only(path)
         try:
-            created = _WINDOWS_REAL_OS.fstat(created_fd)
+            created = os.fstat(created_fd)
         finally:
-            _WINDOWS_REAL_OS.close(created_fd)
-        reopened = _WINDOWS_REAL_OS.open(path, _WINDOWS_REAL_OS.O_RDWR | _WINDOWS_REAL_OS.O_BINARY)
+            os.close(created_fd)
+        reopened = os.open(path, os.O_RDWR | os.O_BINARY)
         try:
-            opened = _WINDOWS_REAL_OS.fstat(reopened)
+            opened = os.fstat(reopened)
             same = ((created.st_dev, created.st_ino, created.st_nlink, created.st_mode & 0o7777)
                     == (opened.st_dev, opened.st_ino, opened.st_nlink, opened.st_mode & 0o7777))
             if not same:
                 raise OSError("Opened file differs at %s" % path)
             return reopened
         except BaseException:
-            _WINDOWS_REAL_OS.close(reopened)
+            os.close(reopened)
             raise
-
-    def _win_history_creation(path, flags, mode, dir_fd):
-        required = (_WINDOWS_REAL_OS.O_RDWR | _WINDOWS_REAL_OS.O_CREAT | _WINDOWS_REAL_OS.O_EXCL
-                    | _WINDOWS_REAL_OS.O_BINARY)
-        if flags != required or mode != 0o600 or dir_fd is not None:
-            return False
-        try:
-            item = Path(path)
-        except TypeError:
-            return False
-        return (item.name in (RULE_LAYOUT["backup"], RULE_LAYOUT["done"], RULE_LAYOUT["cancelled"])
-                and item.parent.name == RULE_LAYOUT["lock"]
-                and item.parent.parent.name == RULE_LAYOUT["history"])
 
     def _win_open_read_no_follow(path):
         share = _WIN_FILE_SHARE_READ | _WIN_FILE_SHARE_WRITE | _WIN_FILE_SHARE_DELETE
@@ -841,7 +397,7 @@ if os.name == "nt":
         if handle in (None, _WIN_INVALID_HANDLE_VALUE):
             raise _win_last_error()
         try:
-            return msvcrt.open_osfhandle(handle, _WINDOWS_REAL_OS.O_RDONLY | _WINDOWS_REAL_OS.O_BINARY)
+            return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
         except BaseException:
             _win_kernel32.CloseHandle(ctypes.c_void_p(handle))
             raise
@@ -891,33 +447,844 @@ if os.name == "nt":
                 return
             fd = _win_open_read_no_follow(path)
             try:
-                opened = _WINDOWS_REAL_OS.fstat(fd)
+                opened = os.fstat(fd)
                 if not stat.S_ISREG(opened.st_mode) or getattr(opened, "st_file_attributes", 0) & 0x400:
                     raise ValueError("History must be private to its owner at %s" % path)
                 admitted = _win_admit_owner_only(msvcrt.get_osfhandle(fd))
             finally:
-                _WINDOWS_REAL_OS.close(fd)
+                os.close(fd)
         except (OSError, TypeError, ValueError):
             raise ValueError("History must be private to its owner at %s" % path) from None
         if not admitted:
             raise ValueError("History must be private to its owner at %s" % path)
 
-    class _WindowsOs:
-        def __init__(self, base):
-            self._base = base
-
-        def __getattr__(self, name):
-            return getattr(self._base, name)
-
-        def open(self, path, flags, mode=0o777, *, dir_fd=None):
-            if _win_history_creation(path, flags, mode, dir_fd):
-                return _win_create_history_file(path)
-            if dir_fd is None:
-                return self._base.open(path, flags, mode)
-            return self._base.open(path, flags, mode, dir_fd=dir_fd)
-
     rule_private_windows = _windows_rule_private
-    os = _WindowsOs(_WINDOWS_REAL_OS)
+
+def rule_meta(info):
+    return info.st_dev, info.st_ino, info.st_nlink, stat.S_IMODE(info.st_mode)
+
+
+def rule_link(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def rule_direct(path):
+    rule_require(type(path) is type(Path()) and path.is_absolute() and ".." not in path.parts,
+                 "Use an absolute profile destination")
+    rule_require(path.resolve() == path, f"Profile destination changed at {path}")
+    for part in (path, *path.parents):
+        try:
+            state = part.lstat()
+        except FileNotFoundError:
+            continue
+        rule_require(not rule_link(state), f"Expected a direct location at {part}")
+
+
+def rule_private(path, directory):
+    state = path.lstat()
+    expected = stat.S_ISDIR(state.st_mode) if directory else stat.S_ISREG(state.st_mode) and state.st_nlink == 1
+    rule_require(expected and state.st_ino and not rule_link(state), f"Unverified history item at {path}")
+    if os.name == "nt":
+        rule_private_windows(path)
+    else:
+        rule_require(state.st_uid == os.geteuid() and not stat.S_IMODE(state.st_mode) & 0o077,
+                     f"History must be private to its owner at {path}")
+    return rule_meta(state)[:2] if directory else rule_meta(state)
+
+
+def rule_sync_folder(path):
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def rule_profile_state(path):
+    rule_direct(path)
+    try:
+        state = path.lstat()
+    except FileNotFoundError:
+        return None
+    rule_require(stat.S_ISREG(state.st_mode) and state.st_ino and state.st_nlink >= 1 and not rule_link(state),
+                 f"Use a regular profile at {path}")
+    return rule_meta(state)
+
+
+def rule_bound(path, stream, expected):
+    current = rule_profile_state(path)
+    opened = rule_meta(os.fstat(stream.fileno()))
+    rule_require(current and current == expected and current[1:3] == opened[1:3] and
+                 (os.name == "nt" or current[0] == opened[0]), f"Opened file differs at {path}")
+
+
+def rule_snapshot(path):
+    status = rule_profile_state(path)
+    if status is None:
+        return None, None
+    with path.open("rb") as stream:
+        rule_bound(path, stream, status)
+        data = stream.read()
+        rule_bound(path, stream, status)
+    return status, data
+
+
+def rule_directory(path):
+    path.mkdir(mode=0o700)
+    rule_sync_folder(path.parent)
+    return rule_private(path, True)
+
+
+def rule_private_read(path):
+    rule_direct(path)
+    meta = rule_private(path, False)
+    result = rule_snapshot(path)
+    rule_require(meta == result[0] == rule_private(path, False), "History changed while reading")
+    return result[1]
+
+
+def rule_private_write(path, data):
+    rule_direct(path)
+    rule_private(path.parent, True)
+    fd = rule_open_receipt(path)
+    with os.fdopen(fd, "r+b") as stream:
+        meta = rule_private(path, False)
+        rule_bound(path, stream, meta)
+        rule_require(stream.write(data) == len(data), "Short history write")
+        stream.flush()
+        os.fsync(stream.fileno())
+        rule_bound(path, stream, meta)
+    rule_sync_folder(path.parent)
+    rule_require(rule_private_read(path) == data, "Incomplete history copy")
+
+
+def rule_inverse(rows):
+    return [[name, after, before] for name, before, after in rows]
+
+
+def rule_rows(rows):
+    rule_require(type(rows) is list and rows, "Empty transaction")
+    seen = set()
+    for row in rows:
+        rule_require(type(row) is list and len(row) == 3, "Malformed transaction member")
+        name, before, after = row
+        rule_require(type(name) is str and "\x00" not in name, "Malformed member name")
+        path = Path(name)
+        rule_require(path.is_absolute() and str(path) == name and ".." not in path.parts and path not in seen,
+                     "Duplicate or ambiguous member")
+        seen.add(path)
+        for value in (before, after):
+            rule_require(value is None or type(value) is str, "Expected exact backup text or absence")
+            if value is not None:
+                rule_utf8(value.encode("utf-8"))
+        rule_require(before != after, "Empty change in transaction")
+
+
+def rule_install_check(before, after, prior):
+    rule_require(after is not None, "Only undo can remove a profile")
+    header, _, suffix, eol = rule_authorized(before or "", prior)
+    _, slots, _, _ = rule_split(after)
+    rule_require(rule_join(header, slots, suffix, eol) == after, "Unmanaged bytes changed")
+
+
+RULE_MIRROR = "initialize-t3-mirror"
+RULE_HISTORY_VERBS = (*RULE_LAYOUT["verbs"], RULE_MIRROR)
+
+
+def rule_decode_record(payload, *, replay=False):
+    allowed = RULE_HISTORY_VERBS if replay else RULE_LAYOUT["verbs"]
+    obj = json.loads(rule_utf8(payload))
+    rule_require(type(obj) is list and len(obj) == 3 and obj[0] == RULE_VERSION and
+                 obj[1] in allowed, "Unknown history format")
+    rule_rows(obj[2])
+    return obj[1], obj[2]
+
+
+class RuleHistory:
+    def __init__(self, home, held=None, pending=False):
+        self.home = Path(home).resolve(strict=True)
+        self.root = self.home / RULE_LAYOUT["history"]
+        self.head = 0
+        self.installed = {}
+        self.active = []
+        self.pending = None
+        self.pins = []
+        rule_direct(self.root)
+        try:
+            self.root.lstat()
+        except FileNotFoundError:
+            rule_require(held is None, "Missing history")
+            return
+        self.identity = rule_private(self.root, True)
+        children = sorted(self.root.iterdir())
+        if held is not None:
+            held()
+            children.remove(self.root / RULE_LAYOUT["lock"])
+        else:
+            rule_require(self.root / RULE_LAYOUT["lock"] not in children, "Another profile writer holds the lock")
+        for child in children:
+            self.head += 1
+            rule_require(child.name == f"{self.head:020d}", "Rules history busy, interrupted or out of sequence")
+            rule_private(child, True)
+            members = {p.name for p in child.iterdir()}
+            backup = RULE_LAYOUT["backup"]
+            rule_require(backup in members, "Missing backup. Check agent-rules recover")
+            payload = rule_private_read(child / backup)
+            command, rows = rule_decode_record(payload, replay=True)
+            incomplete = members == {backup} and pending and child == children[-1]
+            if not incomplete:
+                signs = members - {backup}
+                rule_require(signs in ({"done"}, {"cancelled"}), "Incomplete history. Check agent-rules recover")
+                status = next(iter(signs))
+                rule_require(rule_private_read(child / status) == payload, "History receipts disagree")
+                self.pins.append((rule_sha(payload), status))
+                if status == "cancelled":
+                    if command == RULE_MIRROR:
+                        self._check_mirror(rows)
+                    continue
+            self._check_transition(command, rows, incomplete)
+            if incomplete:
+                self.pending = child, payload, rows
+                continue
+            if command == "undo":
+                self.active.pop()
+            else:
+                self.active.append((rule_sha(payload), rows))
+            for name, _, after in rows:
+                self.installed[Path(name)] = after
+        rule_require(rule_private(self.root, True) == self.identity, "History root moved")
+        if held is not None:
+            held()
+
+    def _check_mirror(self, rows):
+        source = self.home / ".claude-t3" / "CLAUDE.md"
+        target = self.home / ".codex-t3" / "AGENTS.override.md"
+        text = self.prior(source)
+        rule_require(text is not None and "t3-rules" in rule_split(text)[1],
+                     "The T3 source must have a prior approved T3 section")
+        rule_require(self.prior(target) is None, "Restore the previously recorded mirror")
+        rule_require(rows == [[str(target), None, text]],
+                     "Only the absent Codex mirror may receive the full approved T3 source")
+
+    def _check_transition(self, command, rows, pending):
+        if command == RULE_MIRROR:
+            self._check_mirror(rows)
+        elif command == "undo":
+            rule_require(self.active and rows == rule_inverse(self.active[-1][1]),
+                         "Unexpected pending undo" if pending else "Undo history mismatch")
+        elif command == "install":
+            for name, before, after in rows:
+                rule_install_check(before, after, self.prior(Path(name)))
+        else:
+            rule_require(command == "adopt", "Unknown history format")
+            for _, before, after in rows:
+                rule_require(before is not None and after is not None and
+                             not rule_split(before)[1] and rule_split(after)[1],
+                             "Invalid pending adoption" if pending else "Malformed adoption record")
+
+    def prior(self, path):
+        return self.installed.get(path)
+
+    def check(self, held, pending=False):
+        reread = RuleHistory(self.home, held, pending)
+        rule_require(self.pins == reread.pins and self.pending == reread.pending, "History changed since preflight")
+
+    @contextlib.contextmanager
+    def lock(self):
+        rule_direct(self.root)
+        try:
+            rule_directory(self.root)
+        except FileExistsError:
+            rule_private(self.root, True)
+        with rule_writer_guard(self.root, True) as (held, _, _):
+            self.check(held, self.pending is not None)
+            yield held
+
+    def undo_rows(self, expected):
+        rule_require(self.active and self.active[-1][0] == expected, "Confirm the latest active transaction first")
+        return rule_inverse(self.active[-1][1])
+
+
+def rule_bytes(value):
+    return value.encode("utf-8") if value is not None else None
+
+
+def rule_classify(rows, recovering=False):
+    rule_rows(rows)
+    buckets = {}
+    for name, before, after in rows:
+        path = Path(name)
+        pin, data = rule_snapshot(path)
+        allowed = [rule_bytes(before)]
+        if recovering:
+            allowed.append(rule_bytes(after))
+        rule_require(data in allowed, f"Edits pending at {path}")
+        if pin is None:
+            parent = path.parent
+            while not parent.exists():
+                parent = parent.parent
+            rule_require(parent.is_dir() and os.access(parent, os.W_OK), f"Cannot create {path}")
+        else:
+            rule_require(pin[3] & 0o222 and os.access(path, os.W_OK), f"Profile is not writable at {path}")
+        key = path if pin is None else pin[:2]
+        batch = buckets.setdefault(key, [])
+        batch.append((path, pin, data, rule_bytes(before), rule_bytes(after)))
+    result = []
+    for batch in buckets.values():
+        path, pin, data, before, after = batch[0]
+        rule_require((pin is None and len(batch) == 1) or (pin and pin[2] == len(batch)),
+                     f"Unaccounted profile links at {path}")
+        rule_require(all(item[1:] == batch[0][1:] for item in batch), f"Inconsistent alias state at {path}")
+        rule_require(after is not None and before is not None or len(batch) == 1,
+                     f"Cannot recreate hard links by writing at {path}")
+        result.append((tuple(item[0] for item in batch), pin, data, before, after))
+    return result
+
+
+def rule_recheck(paths, pin, data):
+    for path in paths:
+        rule_require(rule_snapshot(path) == (pin, data), f"Profile changed at {path}")
+
+
+def rule_write_once(paths, pin, data, goal):
+    path = paths[0]
+    rule_recheck(paths, pin, data)
+    if data == goal:
+        return pin
+    if goal is None:
+        rule_require(pin is not None and pin[2] == 1, f"Cannot remove linked destination at {path}")
+        path.unlink()
+        rule_sync_folder(path.parent)
+        rule_recheck(paths, None, None)
+        return None
+    if pin is None:
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        rule_direct(path)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        stream = os.fdopen(fd, "r+b")
+    else:
+        stream = path.open("r+b")
+    with stream:
+        live = pin if pin is not None else rule_profile_state(path)
+        rule_bound(path, stream, live)
+        rule_require(live[2] == len(paths) and stream.read() == (data or b""), f"Profile changed at {path}")
+        rule_bound(path, stream, live)
+        stream.seek(0)
+        rule_require(stream.write(goal) == len(goal), f"Short write at {path}")
+        stream.truncate()
+        stream.flush()
+        os.fsync(stream.fileno())
+        rule_bound(path, stream, live)
+    if pin is None:
+        rule_sync_folder(path.parent)
+    rule_recheck(paths, live, goal)
+    return live
+
+
+def rule_deposit(root, directory, name, payload, held):
+    held()
+    temporary = root / RULE_LAYOUT["lock"] / name
+    final = directory / name
+    rule_require(not os.path.lexists(final), f"Receipt already exists at {final}")
+    rule_private(directory, True)
+    rule_private_write(temporary, payload)
+    held()
+    rule_require(not os.path.lexists(final), "Receipt appeared during transaction")
+    rule_publish_unique(temporary, final)
+    rule_sync_folder(directory)
+    rule_sync_folder(temporary.parent)
+    held()
+    rule_require(rule_private_read(final) == payload, "Incomplete receipt")
+
+
+def rule_restore(groups, held):
+    for paths, pin, data, before, _ in reversed(groups):
+        held()
+        rule_write_once(paths, pin, data, before)
+    for paths, _, _, before, _ in groups:
+        live, data = rule_snapshot(paths[0])
+        rule_require(data == before, f"Incomplete rollback at {paths[0]}")
+        rule_recheck(paths, live, before)
+
+
+def rule_recover(history, expected, validate):
+    rule_require(history.pending and rule_sha(history.pending[1]) == expected,
+                 "Confirm the exact pending transaction before recovery")
+    child, payload, rows = history.pending
+    for name, _, _ in rows:
+        rule_profile_location(history.home, Path(name))
+    validate()
+    groups = rule_classify(rows, True)
+    with history.lock() as held:
+        validate()
+        rule_require(groups == rule_classify(rows, True), "Recovery inputs changed")
+        rule_restore(groups, held)
+        rule_deposit(history.root, child, "cancelled", payload, held)
+
+
+def rule_payload(command, rows):
+    return (json.dumps([RULE_VERSION, command, rows], ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+
+
+def rule_apply(history, command, rows, validate, prepare=None):
+    rule_require(history.pending is None, "An unfinished transaction needs recovery first")
+    if not rows:
+        validate()
+        if prepare:
+            prepare()
+        return None
+    payload = rule_payload(command, rows)
+    rule_decode_record(payload)
+    if command == "adopt":
+        for name, before, after in rows:
+            previous = history.prior(Path(name))
+            rule_require(previous is None or not rule_split(previous)[1], "Managed profile already recorded")
+    return _rule_commit(history, payload, validate, prepare)
+
+
+def _rule_commit(history, payload, validate, prepare=None):
+    rule_require(history.pending is None, "An unfinished transaction needs recovery first")
+    command, rows = rule_decode_record(payload, replay=True)
+    history._check_transition(command, rows, False)
+    for name, _, _ in rows:
+        rule_profile_location(history.home, Path(name))
+    validate()
+    groups = rule_classify(rows)
+    with history.lock() as held:
+        validate()
+        rule_require(groups == rule_classify(rows), "Files changed since preflight")
+        child = history.root / f"{history.head + 1:020d}"
+        identifier = rule_begin_record(history.root, child, payload, held)
+
+        def current():
+            held()
+            rule_require(rule_private(child, True) == identifier and
+                         rule_private_read(child / "backup.json") == payload, "Transaction backup changed")
+
+        attempted = []
+        try:
+            current()
+            if prepare:
+                prepare()
+            validate()
+            rule_require(groups == rule_classify(rows), "Files changed before first write")
+            wrote = []
+            for paths, pin, data, _, after in groups:
+                current()
+                rule_recheck(paths, pin, data)
+                attempted.extend(row for row in rows if Path(row[0]) in paths)
+                live = rule_write_once(paths, pin, data, after)
+                wrote.append((paths, live, after))
+            current()
+            for paths, live, after in wrote:
+                rule_recheck(paths, live, after)
+            rule_deposit(history.root, child, "done", payload, held)
+        except BaseException as cause:
+            try:
+                current()
+                if os.path.lexists(child / "done"):
+                    raise RuntimeError("The commit marker needs verification")
+                latest = rule_classify(attempted, True) if attempted else []
+                for paths, pin, data, before, after in latest:
+                    prior = next((i for i in groups if i[0] == paths), None)
+                    rule_require(prior and (pin is None or prior[1] is None or prior[1] == pin),
+                                 "Alias set changed during apply")
+                rule_restore(latest, current)
+                rule_deposit(history.root, child, "cancelled", payload, held)
+            except BaseException as recovery:
+                raise RuntimeError(f"Check agent-rules recover before another write. {recovery}") from cause
+            raise RuntimeError(f"No changes retained. Rolled back profile writes. {cause}") from cause
+    return rule_sha(payload)
+
+
+import sys
+
+
+def rule_open_receipt(path):
+    rule_direct(path)
+    rule_private(path.parent, True)
+    if os.name == "nt":
+        return _win_create_history_file(path)
+    return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+
+
+def rule_publish_unique(source, destination, lease=None):
+    if os.name == "nt":
+        if lease is None:
+            os.rename(source, destination)
+        else:
+            lease.rename(source, destination)
+        return
+
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "linux":
+        rename = getattr(libc, "renameat2", None)
+        rule_require(rename is not None, "Missing exclusive directory publication")
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        current_directory = -100
+        no_replace = 1
+        args = (current_directory, os.fsencode(source), current_directory, os.fsencode(destination), no_replace)
+    elif sys.platform == "darwin":
+        rename = getattr(libc, "renamex_np", None)
+        rule_require(rename is not None, "Missing exclusive directory publication")
+        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        exclusive = 0x04
+        args = (os.fsencode(source), os.fsencode(destination), exclusive)
+    else:
+        raise ValueError("Exclusive publication is not verified on this platform")
+    rename.restype = ctypes.c_int
+    if rename(*args):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
+if os.name == "nt":
+    _WIN_OPEN_DIRECTORY = 0x02000000
+    _WIN_DELETE_ACCESS = 0x00010000
+    _WIN_READ_ATTRIBUTES = 0x0080
+    _WIN_SHARE_VIOLATION = 32
+    _WIN_FILE_ID_INFO = 18
+    _WIN_FILE_RENAME_INFO = 3
+    _win_kernel32.GetFileInformationByHandleEx.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+    )
+    _win_kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    _win_kernel32.SetFileInformationByHandle.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+    )
+    _win_kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+
+    class _DirectoryId(ctypes.Structure):
+        _fields_ = [("volume", ctypes.c_uint64), ("index", ctypes.c_ubyte * 16)]
+
+    class _RenameInfo(ctypes.Structure):
+        _fields_ = [
+            ("flags", wintypes.DWORD),
+            ("root", wintypes.HANDLE),
+            ("length", wintypes.DWORD),
+            ("name", wintypes.WCHAR * 1),
+        ]
+
+    class _DirectoryClaim:
+        def __init__(self, handle):
+            self.handle = handle
+
+        @staticmethod
+        def acquire(directory, exclusive=True):
+            access = _WIN_DELETE_ACCESS | _WIN_READ_ATTRIBUTES
+            share = _WIN_FILE_SHARE_READ | _WIN_FILE_SHARE_WRITE
+            if not exclusive:
+                access = _WIN_READ_ATTRIBUTES
+                share |= _WIN_FILE_SHARE_DELETE
+            flags = _WIN_OPEN_DIRECTORY | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
+            handle = _win_kernel32.CreateFileW(str(directory), access, share, None, _WIN_OPEN_EXISTING, flags, None)
+            if handle in (None, _WIN_INVALID_HANDLE_VALUE):
+                raise _win_last_error()
+            return handle
+
+        @staticmethod
+        def identity(handle):
+            identity = _DirectoryId()
+            if not _win_kernel32.GetFileInformationByHandleEx(
+                handle, _WIN_FILE_ID_INFO, ctypes.byref(identity), ctypes.sizeof(identity)
+            ):
+                raise _win_last_error()
+            rule_require(any(identity.index), "Writer directory has no file identity")
+            return identity.volume, bytes(identity.index)
+
+        def check(self, directory):
+            rule_private(directory, True)
+            observed = self.acquire(directory, exclusive=False)
+            try:
+                rule_require(self.identity(self.handle) == self.identity(observed), "Writer directory changed")
+            finally:
+                if not _win_kernel32.CloseHandle(observed):
+                    raise _win_last_error()
+            try:
+                duplicate = self.acquire(directory)
+            except OSError as failure:
+                if failure.winerror != _WIN_SHARE_VIOLATION:
+                    raise
+            else:
+                _win_kernel32.CloseHandle(duplicate)
+                raise ValueError("Directory claim is not exclusive")
+
+        def rename(self, source, destination):
+            self.check(source)
+            target = str(destination).encode("utf-16-le")
+            payload = ctypes.create_string_buffer(ctypes.sizeof(_RenameInfo) + len(target))
+            info = _RenameInfo.from_buffer(payload)
+            info.flags = 0
+            info.root = None
+            info.length = len(target)
+            ctypes.memmove(ctypes.addressof(info) + _RenameInfo.name.offset, target, len(target))
+            if not _win_kernel32.SetFileInformationByHandle(
+                self.handle, _WIN_FILE_RENAME_INFO, ctypes.byref(info), ctypes.sizeof(payload)
+            ):
+                raise _win_last_error()
+            self.check(destination)
+
+
+def rule_process_lock(stream):
+    import errno
+    import fcntl
+
+    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with open(stream.name, "r+b") as competing:
+        try:
+            fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as failure:
+            if failure.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise
+        else:
+            raise ValueError("Process lock cannot be confirmed on this volume")
+
+
+@contextlib.contextmanager
+def rule_owner_claim(directory, new):
+    marker = directory / "writer-v1"
+    if os.name == "nt":
+        handle = _DirectoryClaim.acquire(directory)
+        try:
+            lease = _DirectoryClaim(handle)
+            lease.check(directory)
+            yield lease, None
+        finally:
+            if not _win_kernel32.CloseHandle(handle):
+                raise _win_last_error()
+        return
+
+    def direct(path, flags):
+        if new:
+            return rule_open_receipt(Path(path))
+        return os.open(path, flags | os.O_NOFOLLOW)
+
+    with open(marker, "x+b" if new else "r+b", opener=direct) as stream:
+        rule_bound(marker, stream, rule_private(marker, False))
+        rule_process_lock(stream)
+        yield None, stream
+
+
+@contextlib.contextmanager
+def rule_guard_token(directory, new):
+    marker = directory / "writer-v1"
+    if not new:
+        rule_private(marker, False)
+    with rule_owner_claim(directory, new) as (lease, stream):
+        if new:
+            value = b"rule-guard-v1 " + os.urandom(32).hex().encode("ascii") + b"\n"
+            with contextlib.ExitStack() as stack:
+                output = stream or stack.enter_context(os.fdopen(rule_open_receipt(marker), "r+b"))
+                stamp = rule_private(marker, False)
+                rule_bound(marker, output, stamp)
+                rule_require(output.write(value) == len(value), "Incomplete writer marker")
+                output.flush()
+                os.fsync(output.fileno())
+                rule_bound(marker, output, stamp)
+            rule_sync_folder(directory)
+        else:
+            stamp = rule_private(marker, False)
+            value = rule_private_read(marker)
+        rule_require(re.fullmatch(rb"rule-guard-v1 [a-f0-9]{64}\n", value), "Unknown interrupted writer")
+
+        def validate(folder):
+            path = folder / marker.name
+            if lease is not None:
+                lease.check(folder)
+            else:
+                rule_bound(path, stream, stamp)
+            rule_require(rule_private(path, False) == stamp and rule_private_read(path) == value,
+                         "The writer marker changed")
+
+        validate(directory)
+        yield validate, value, lease
+
+
+@contextlib.contextmanager
+def rule_writer_guard(root, create):
+    rule_direct(root)
+    root_id = rule_private(root, True)
+    lock = root / RULE_LAYOUT["lock"]
+    if create:
+        stage = root.with_name(".agent-rules-slot-" + os.urandom(24).hex())
+        directory_id = rule_directory(stage)
+    else:
+        stage = lock
+        directory_id = rule_private(lock, True)
+
+    def verify_location(directory):
+        rule_direct(directory)
+        rule_require(rule_private(root, True) == root_id and rule_private(directory, True) == directory_id,
+                     "The writer directory moved")
+
+    def discard_stage():
+        verify_location(stage)
+        marker = stage / "writer-v1"
+        rule_require(set(stage.iterdir()) == {marker} and rule_private_read(marker) == value,
+                     "Unexpected staging contents")
+        marker.unlink()
+        stage.rmdir()
+        rule_sync_folder(stage.parent)
+
+    discard = False
+    try:
+        with rule_guard_token(stage, create) as (validate, value, lease):
+            def inspect(directory):
+                verify_location(directory)
+                validate(directory)
+
+            def held():
+                inspect(lock)
+
+            def move(source, destination, marker_only=True):
+                inspect(source)
+                if marker_only:
+                    rule_require(set(source.iterdir()) == {source / "writer-v1"},
+                                 "Inspect interrupted staging before another write")
+                rule_publish_unique(source, destination, lease)
+                rule_sync_folder(destination.parent)
+                rule_sync_folder(source.parent)
+                inspect(destination)
+
+            def archive(destination):
+                rule_require(not create, "Only an interrupted writer can be set aside")
+                move(lock, destination, marker_only=False)
+
+            if create:
+                try:
+                    move(stage, lock)
+                except OSError:
+                    if os.path.lexists(stage):
+                        inspect(stage)
+                        discard = True
+                    raise
+            held()
+            try:
+                yield held, value, archive
+            finally:
+                if create:
+                    move(lock, stage)
+                    discard = True
+    finally:
+        if discard:
+            discard_stage()
+
+
+def rule_begin_record(root, child, payload, held):
+    lock = root / RULE_LAYOUT["lock"]
+    staging = lock / "start"
+    held()
+    identity = rule_directory(staging)
+    rule_private_write(staging / "backup.json", payload)
+    held()
+    rule_require(rule_private(staging, True) == identity and rule_private_read(staging / "backup.json") == payload
+                 and not os.path.lexists(child), "The pending backup changed")
+    rule_publish_unique(staging, child)
+    rule_sync_folder(root)
+    rule_sync_folder(lock)
+    held()
+    rule_require(rule_private(child, True) == identity and rule_private_read(child / "backup.json") == payload,
+                 "The pending receipt moved")
+    return identity
+
+
+def rule_interruption_state(home, held, marker):
+    history = RuleHistory(home, held, pending=True)
+    lock = history.root / RULE_LAYOUT["lock"]
+    seen = []
+    names = {p.name for p in lock.iterdir()} - {"writer-v1"}
+    rule_require(len(names) <= 1 and names <= {"done", "cancelled", "start", "record"},
+                 "Unknown files in writer directory")
+    for name in sorted(names):
+        path = lock / name
+        if name in ("start", "record"):
+            seen.append((name, rule_private(path, True)))
+            parts = sorted(path.iterdir())
+            files = {p.name for p in parts}
+            accepted = [set(), {"backup.json"}]
+            if name == "record":
+                accepted.append({"backup.json", "done"})
+            rule_require(files in accepted and history.pending is None, "Inconsistent staged backup")
+        else:
+            rule_require(history.pending is not None, "Status file has no pending receipt")
+            parts = [path]
+        for p in parts:
+            seen.append((str(p.relative_to(lock)), rule_private(p, False), rule_sha(rule_private_read(p))))
+    pending = None
+    affected = []
+    if history.pending:
+        child, payload, rows = history.pending
+        pending = rule_sha(payload)
+        for name, before, after in rows:
+            rule_profile_location(home, Path(name))
+        for group, pin, actual, before, after in rule_classify(rows, True):
+            affected.append(([str(p) for p in group], pin, "before" if actual == before else "after"))
+    held()
+    raw = [str(history.root), history.identity, marker.decode("ascii"), history.pins, seen, pending, affected]
+    digest = rule_sha(json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return digest, pending
+
+
+def rule_interruption(home, approved=None):
+    home = Path(home).resolve(strict=True)
+    root = home / RULE_LAYOUT["history"]
+    lock = root / RULE_LAYOUT["lock"]
+    with rule_writer_guard(root, False) as (held, marker, archive):
+        state = rule_interruption_state(home, held, marker)
+        pin, pending = state
+        if approved is None:
+            return state
+        rule_require(approved == pin, "Verify the current interruption before setting the guard aside")
+        history = home / ".agent-rules-interruptions-v1"
+        rule_direct(history)
+        if not os.path.lexists(history):
+            rule_directory(history)
+        identity = rule_private(history, True)
+        dest = history / pin
+        rule_require(rule_interruption_state(home, held, marker) == state and rule_private(history, True) == identity
+                     and not os.path.lexists(dest), "The interruption changed")
+        held()
+        archive(dest)
+        rule_sync_folder(history)
+        rule_sync_folder(root)
+    return pin, pending
+
+
+def rule_profile_location(home, path):
+    for name in (RULE_LAYOUT["history"], ".agent-rules-interruptions-v1"):
+        rule_require(not path.is_relative_to(home.resolve() / name), "History cannot be a profile")
+
+
+RULE_OPEN_HOME = None
+
+
+def rule_home():
+    global RULE_OPEN_HOME
+    declared = Path.home()
+    rule_require(declared.is_absolute() and ".." not in declared.parts, "Use an absolute home directory")
+    physical = declared.resolve(strict=True)
+    rule_direct(physical)
+    state = physical.lstat()
+    rule_require(stat.S_ISDIR(state.st_mode) and state.st_ino, "Use a direct home directory")
+    pin = declared, physical, state.st_dev, state.st_ino
+    if RULE_OPEN_HOME is None:
+        RULE_OPEN_HOME = pin
+    rule_require(pin == RULE_OPEN_HOME, "Home directory changed during the command")
+    return physical
+
+
+def rule_home_name(path):
+    physical = rule_home()
+    declared = RULE_OPEN_HOME[0]
+    rule_require(path.is_absolute() and ".." not in path.parts, f"Use an absolute name at {path}")
+    return physical / path.relative_to(declared) if path.is_relative_to(declared) else path
+
+RULE_SHARED_END = "top26-shared-6572efcce15375caf5d93446d9e5ffe1026144eb8866692d4a45454150f4f381-end"
+
+
 BEGIN = RULE_STARTS["aac-usage rules"]
 END = RULE_ENDS["aac-usage rules"]
 
