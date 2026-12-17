@@ -21,12 +21,26 @@ public sealed class TrayIcon : IDisposable
     {
         menu = CreateStyledMenu();
         notify = new Forms.NotifyIcon { Text = "AI Account Center", Visible = false, ContextMenuStrip = menu };
-        notify.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ToggleRequested?.Invoke(); };
-        menu.Opening += (_, _) => BuildMenu();
-        menu.Opened += (_, _) => RoundCorners(menu.Handle);
+        notify.MouseDown += (_, e) => App.Trace("tray press " + Name(e.Button));
+        notify.MouseUp += (_, e) => App.Trace("tray release " + Name(e.Button));
+        notify.MouseDoubleClick += (_, e) => App.Trace("tray double-click " + Name(e.Button));
+        notify.MouseClick += (_, e) => Clicked(e.Button);
+        menu.Opening += (_, e) => { App.Trace("tray menu opening"); BuildMenu(); e.Cancel = menu.Items.Count == 0; };
+        menu.Opened += (_, _) => { RoundCorners(menu.Handle); App.Trace("tray menu opened"); };
+        menu.Closed += (_, e) => App.Trace("tray menu closed: " + e.CloseReason);
         ApplyTheme();
         notify.Visible = true;
     }
+
+    internal void Clicked(Forms.MouseButtons button)
+    {
+        if (button == Forms.MouseButtons.Left) { App.Trace("tray click left: toggle"); ToggleRequested?.Invoke(); return; }
+        App.Trace("tray click " + Name(button) + (button == Forms.MouseButtons.Right ? ": menu" : ": no action"));
+    }
+
+    internal Forms.ContextMenuStrip MenuForCheck => menu;
+
+    private static string Name(Forms.MouseButtons button) => button.ToString().ToLowerInvariant();
 
     public static Icon LoadIcon(bool lightTaskbar, int size)
     {

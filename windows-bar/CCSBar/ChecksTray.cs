@@ -52,11 +52,12 @@ public static partial class Checks
 
     private static async Task TrayDismissChecks(CheckReport report)
     {
+        await Dispatcher.CurrentDispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
         var trace = Path.Combine(Path.GetTempPath(), "aac-tray-dismiss-" + Guid.NewGuid().ToString("N") + ".log");
         var previousTrace = Environment.GetEnvironmentVariable("AAC_TRAY_TRACE");
         Environment.SetEnvironmentVariable("AAC_TRAY_TRACE", trace);
         var lines = new TraceReader(trace);
-        MainWindow? window = null; Window? other = null;
+        MainWindow? window = null;
         try
         {
             var fixture = FixtureRender.LoadFixture(out _);
@@ -125,17 +126,35 @@ public static partial class Checks
             report.Checks["escape_hides_the_open_panel"] = !window.IsVisible;
             report.Notes["escape_hides_the_open_panel"] = lines.Next();
 
-            other = new Window { Width = 40, Height = 40, Left = -400, Top = -400, ShowInTaskbar = false, WindowStyle = WindowStyle.None, ShowActivated = true };
-            other.Show();
-            if (window.IsVisible) { window.HidePopup(); await Drained(window); }
-            lines.Next();
-            window.ShowPanel();
-            var activeAfterShow = window.IsActive;
-            var otherTook = other.Activate();
-            var activeAfterOther = window.IsActive;
-            await Drained(window);
-            report.Notes["tray_real_activation_probe"] = "panel active after show=" + activeAfterShow + ", other activate=" + otherTook + ", panel active after other=" + activeAfterOther
-                + ", panel visible after drain=" + window.IsVisible + ", panel active after drain=" + window.IsActive + " | " + lines.Next();
+            using (var tray = new TrayIcon())
+            {
+                var toggles = 0;
+                tray.ToggleRequested += () => toggles++;
+                lines.Next();
+                tray.Clicked(System.Windows.Forms.MouseButtons.Left);
+                tray.Clicked(System.Windows.Forms.MouseButtons.Right);
+                tray.Clicked(System.Windows.Forms.MouseButtons.Middle);
+                var clicks = lines.Next();
+                report.Checks["tray_left_click_alone_requests_the_toggle"] = toggles == 1;
+                report.Checks["tray_trace_names_each_click_and_its_classification"] = clicks == "tray click left: toggle | tray click right: menu | tray click middle: no action";
+                report.Notes["tray_trace_clicks"] = clicks;
+                var opened = 0;
+                tray.MenuForCheck.Opened += (_, _) => opened++;
+                tray.MenuForCheck.Show(new System.Drawing.Point(-2000, -2000));
+                await Drained(window);
+                report.Checks["tray_menu_opens_on_its_first_show"] = opened == 1 && tray.MenuForCheck.Visible && tray.MenuForCheck.Items.Count > 0;
+                tray.MenuForCheck.Close(System.Windows.Forms.ToolStripDropDownCloseReason.Keyboard);
+                await Drained(window);
+                var menu = lines.Next();
+                report.Checks["tray_trace_names_the_menu_stages"] = menu == "tray menu opening | tray menu opened | tray menu closed: Keyboard";
+                report.Notes["tray_trace_menu"] = menu;
+                var firstItems = tray.MenuForCheck.Items.Count; var openedBefore = opened;
+                tray.MenuForCheck.Show(new System.Drawing.Point(-2000, -2000));
+                await Drained(window);
+                report.Checks["tray_menu_opens_again_on_a_later_show_with_the_same_items"] = opened == openedBefore + 1 && tray.MenuForCheck.Visible && firstItems > 0 && tray.MenuForCheck.Items.Count == firstItems;
+                tray.MenuForCheck.Close(System.Windows.Forms.ToolStripDropDownCloseReason.Keyboard);
+                await Drained(window);
+            }
 
             var all = lines.All;
             bool Has(string pattern) => all.Any(line => Regex.IsMatch(line, pattern));
@@ -144,7 +163,8 @@ public static partial class Checks
             report.Checks["trace_names_each_deactivation_with_its_foreground_and_outcome"] = Has("^panel deactivated, foreground .+, kept: panel is opening$")
                 && Has("^panel deactivated, foreground .+, hiding$");
             report.Checks["trace_names_the_activation_result_and_foreground"] = Has("^panel activate (granted|refused), foreground .+$")
-                && Has("^panel opened (active|inactive, activate (granted|refused), foreground .+)$");
+                && Has("^panel activated, foreground .+$")
+                && Has("^panel opened inactive, activate (granted|refused), foreground .+$");
         }
         catch (Exception error)
         {
@@ -154,7 +174,6 @@ public static partial class Checks
         finally
         {
             Environment.SetEnvironmentVariable("AAC_TRAY_TRACE", previousTrace);
-            other?.Close();
             if (window is not null) { window.AllowClose = true; window.Close(); }
             try { File.Delete(trace); } catch { }
         }

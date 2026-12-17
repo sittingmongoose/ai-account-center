@@ -202,11 +202,29 @@ public partial class App : System.Windows.Application
     }
 
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int capacity);
 
-    internal static void Trace(string milestone)
+    internal static void Trace(string milestone) => Trace(() => milestone);
+
+    internal static void Trace(Func<string> milestone)
     {
         var file = Environment.GetEnvironmentVariable("AAC_TRAY_TRACE");
         if (string.IsNullOrEmpty(file) || !Path.IsPathFullyQualified(file)) return;
-        try { File.AppendAllText(file, DateTimeOffset.UtcNow.ToString("HH:mm:ss.fff") + " " + milestone + Environment.NewLine); } catch { }
+        try { File.AppendAllText(file, DateTimeOffset.UtcNow.ToString("HH:mm:ss.fff") + " " + milestone() + Environment.NewLine); } catch { }
+    }
+
+    internal static string ForegroundOwner()
+    {
+        var window = GetForegroundWindow();
+        if (window == IntPtr.Zero) return "none";
+        GetWindowThreadProcessId(window, out var processId);
+        var name = new System.Text.StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        string process;
+        try { using var owner = System.Diagnostics.Process.GetProcessById((int)processId); process = owner.ProcessName; }
+        catch { process = "process " + processId; }
+        return process + "/" + name;
     }
 }
