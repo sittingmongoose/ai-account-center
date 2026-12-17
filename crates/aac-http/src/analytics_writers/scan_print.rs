@@ -491,7 +491,8 @@ impl<'de> Deserialize<'de> for Fingerprints {
 pub(super) fn settled(fields: &Fields<'_>, cutoff: i64) -> bool {
     is_string(fields.path_key)
         && as_i64(fields.mtime_ms).is_some_and(|mtime| mtime < cutoff)
-        && as_i64(fields.newest_usage_ms).is_some_and(|usage| usage < cutoff)
+        && fields.newest_usage_ms.is_some()
+        && as_i64(fields.newest_usage_ms).is_none_or(|usage| usage < cutoff)
         && fields.read_through.is_none()
         && !is_true(fields.usage_skipped)
         && !is_true(fields.unread_usage)
@@ -624,6 +625,8 @@ mod tests {
             ("mtimeMs", json!(null)),
             ("newestUsageMs", json!(20)),
             ("newestUsageMs", json!("5")),
+            ("newestUsageMs", json!(null)),
+            ("newestUsageMs", json!(5.5)),
             ("readThrough", json!(null)),
             ("readThrough", json!(3)),
             ("usageSkipped", json!(true)),
@@ -647,6 +650,14 @@ mod tests {
         half_null["msgThrough"] = json!(10);
         half_null["msgHead"] = json!(null);
         cases.push(half_null.clone());
+        let mut unmeasured = base.clone();
+        unmeasured
+            .as_object_mut()
+            .expect("an object")
+            .remove("newestUsageMs");
+        cases.push(unmeasured.clone());
+        let mut no_usage = base.clone();
+        no_usage["newestUsageMs"] = json!(null);
         cases.push(json!(5));
         cases.push(json!({"pathKey":"k","mtimeMs":-1,"newestUsageMs":-3}));
         for case in cases {
@@ -661,6 +672,18 @@ mod tests {
         assert!(
             !settled(&print(half_null).fields(), 10),
             "half-paged print (msgThrough without msgHead) must not be settled"
+        );
+        assert!(
+            settled(&print(no_usage.clone()).fields(), 10),
+            "a file read whole with no usage record settles once it is older than the cutoff"
+        );
+        assert!(
+            !settled(&print(no_usage).fields(), 0),
+            "a file with no usage record changed after the cutoff does not settle"
+        );
+        assert!(
+            !settled(&print(unmeasured).fields(), 10),
+            "a print without a usage clock was never measured, so it does not settle"
         );
     }
 

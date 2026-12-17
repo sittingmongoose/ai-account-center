@@ -1432,7 +1432,8 @@ impl PriorPrint {
     pub fn is_settled(&self, cutoff: i64) -> bool {
         self.has_path_key()
             && self.mtime_ms().is_some_and(|mtime| mtime < cutoff)
-            && self.newest_usage_ms().is_some_and(|usage| usage < cutoff)
+            && self.has_newest_usage_key()
+            && self.newest_usage_ms().is_none_or(|usage| usage < cutoff)
             && !self.has_read_through_key()
             && !self.usage_skipped()
             && !self.unread_usage()

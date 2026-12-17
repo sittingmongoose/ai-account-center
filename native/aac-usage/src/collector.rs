@@ -198,7 +198,9 @@ const MAX_MESSAGE_RECOVERY_FILES_PER_KIND: usize = 128;
 pub fn settled_print(print: &Value, cutoff: i64) -> bool {
     print["pathKey"].is_string()
         && print["mtimeMs"].as_i64().is_some_and(|mtime| mtime < cutoff)
-        && print["newestUsageMs"].as_i64().is_some_and(|usage| usage < cutoff)
+        && print
+            .get("newestUsageMs")
+            .is_some_and(|usage| usage.as_i64().is_none_or(|usage| usage < cutoff))
         && print.get("readThrough").is_none()
         && print["usageSkipped"] != true
         && print["unreadUsage"] != true

@@ -215,3 +215,92 @@ fn a_shorter_muse_copy_never_replaces_its_settled_owner() {
     );
     assert_eq!(prints(&after, "muse")[key]["pathKey"], owner_print["pathKey"]);
 }
+
+fn omp_line(usage: bool) -> Value {
+    let message = if usage {
+        json!({"role":"assistant","model":"fixture-model","provider":"fixture-provider",
+               "usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0}})
+    } else {
+        json!({"role":"user","content":"a session that never called a model"})
+    };
+    json!({"type":"message","timestamp":USED,"message":message})
+}
+
+fn omp_sessions(home: &Path) -> PathBuf {
+    home.join(".omp/agent/sessions")
+}
+
+fn packed_scan(home: &Path, previous: &Value, cap: Option<usize>) -> Value {
+    let packed = protocol::pack_settled(prints(previous, "omp")).unwrap();
+    let input = json!({"kinds":["omp"],"minDateMs":0,"cwd":false,"fingerprints":{"_store": {
+        "settledBefore": {"omp": CUTOFF}, "settledSlot": NOW / SLOT_MS, "settledPacked": {"omp": packed},
+    }}});
+    let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
+    match cap {
+        Some(cap) => {
+            let bytes = protocol::scan_persistent_bounded_bytes(request, home, &Env::default(), cap);
+            assert!(bytes.len() <= cap);
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        None => protocol::scan(&request, home, &Env::default()),
+    }
+}
+
+const QUIET_OMP_SESSIONS: usize = 60;
+
+#[test]
+fn omp_sessions_without_usage_settle_so_their_prints_stay_out_of_the_frame() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = omp_sessions(home.path());
+    write_old(&sessions.join("2026-11-14T12-00-00_used.jsonl"), &[omp_line(true)]);
+    let base = scan(home.path(), "omp", None);
+    let base_frame = serde_json::to_vec(&packed_scan(home.path(), &base, None))
+        .unwrap()
+        .len();
+
+    for n in 0..QUIET_OMP_SESSIONS {
+        write_old(
+            &sessions.join(format!("2026-11-14T12-{n:02}-00_quiet.jsonl")),
+            &[omp_line(false)],
+        );
+    }
+    let recent = sessions.join("2026-11-14T13-00-00_recent.jsonl");
+    write_old(&recent, &[omp_line(false)]);
+    fs::File::options()
+        .write(true)
+        .open(&recent)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_millis((CUTOFF + 60_000) as u64))
+        .unwrap();
+    let first = scan(home.path(), "omp", None);
+    let read = prints(&first, "omp");
+    assert_eq!(read.len(), QUIET_OMP_SESSIONS + 2);
+    assert_eq!(
+        read.values().filter(|print| print["newestUsageMs"].is_null()).count(),
+        QUIET_OMP_SESSIONS + 1,
+        "{first}"
+    );
+
+    let whole = packed_scan(home.path(), &first, None);
+    let answered = prints(&whole, "omp");
+    let full: Vec<&Value> = answered.values().filter(|print| print.get("size").is_some()).collect();
+    assert_eq!(
+        full.len(),
+        1,
+        "only the session changed after the cutoff comes back as a full print: {whole}"
+    );
+    assert_eq!(full[0]["mtimeMs"], CUTOFF + 60_000);
+    assert_eq!(
+        answered
+            .values()
+            .filter(|print| print["settledConfirmed"] == true)
+            .count(),
+        QUIET_OMP_SESSIONS + 1
+    );
+    assert_eq!(input(&whole), 0);
+
+    let frame = base_frame + QUIET_OMP_SESSIONS * 200 + 1024;
+    let bounded = packed_scan(home.path(), &first, Some(frame));
+    assert_ne!(bounded["kinds"]["omp"]["partial"], true, "{bounded}");
+    assert_eq!(prints(&bounded, "omp").len(), QUIET_OMP_SESSIONS + 2);
+}
