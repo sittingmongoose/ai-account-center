@@ -1857,3 +1857,85 @@ fn r75_omp_multipass_recovery_survives_utf8_rolling_tail_boundary() {
         "{p2}"
     );
 }
+
+#[cfg(unix)]
+fn antigravity_steps(db: &Path, first: u64, count: u64, at_ms: i64) {
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut connection = Connection::open(db).unwrap();
+    connection
+        .execute_batch("CREATE TABLE steps (idx INTEGER, metadata BLOB)")
+        .unwrap();
+    let stamp = [
+        field_number(1, (at_ms / 1000) as u64),
+        field_number(2, (at_ms % 1000) as u64 * 1_000_000),
+    ]
+    .concat();
+    let transaction = connection.transaction().unwrap();
+    {
+        let mut insert = transaction.prepare("INSERT INTO steps VALUES (?1, ?2)").unwrap();
+        for n in first..first + count {
+            let usage = [
+                field_number(2, 100),
+                field_number(3, 20),
+                field_bytes(11, format!("usage-{n}").as_bytes()),
+            ]
+            .concat();
+            let metadata = [
+                field_bytes(24, &field_bytes(12, b"claude-opus-4-6")),
+                field_bytes(9, &usage),
+                field_bytes(8, &stamp),
+            ]
+            .concat();
+            insert.execute((n as i64, metadata)).unwrap();
+        }
+    }
+    transaction.commit().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_antigravity_home_past_two_hundred_thousand_usage_records_reads_complete() {
+    const PER_DB: u64 = 50_001;
+    const DBS: u64 = 4;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    for db in 0..DBS {
+        let path = h.join(format!(".gemini/antigravity/conversations/conversation-{db}.db"));
+        antigravity_steps(&path, db * PER_DB, PER_DB, at);
+        touched(&path, at);
+    }
+
+    let answer = scan(h, &["antigravity"], None);
+    let read = &answer["kinds"]["antigravity"];
+    assert!(read.get("partial").is_none(), "{read}");
+    assert_ne!(answer["truncated"], true);
+    let input: u64 = answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["i"].as_u64().unwrap())
+        .sum();
+    assert_eq!(input, 100 * PER_DB * DBS);
+    assert_eq!(clock(&answer, "antigravity"), current(at));
+}
+
+#[test]
+fn an_antigravity_home_past_the_database_cap_reports_its_search_limit() {
+    const DATABASE_CAP: usize = 10_000;
+    let home = tempfile::tempdir().unwrap();
+    let conversations = home.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&conversations).unwrap();
+    for n in 0..=DATABASE_CAP {
+        fs::File::create(conversations.join(format!("conversation-{n:05}.db"))).unwrap();
+    }
+
+    let answer = scan(home.path(), &["antigravity"], None);
+    let read = &answer["kinds"]["antigravity"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(
+        read["searchLimit"],
+        json!({"read": DATABASE_CAP, "found": null}),
+        "{read}"
+    );
+}

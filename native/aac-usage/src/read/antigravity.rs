@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-const AGY_MAX_DBS: usize = 2000;
-const AGY_MAX_CANDIDATES: usize = 200_000;
+const AGY_MAX_DBS: usize = 10_000;
+const AGY_MAX_CANDIDATES: usize = 600_000;
 const AGY_MAX_DEPTH: usize = 32;
 const AGY_MAX_DB_BYTES: u64 = 1024 * 1024 * 1024;
 const AGY_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -777,6 +777,7 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
                 continue;
             }
             if state.files.len() >= AGY_MAX_DBS {
+                collector.search_limit("antigravity", AGY_MAX_DBS, None);
                 collector.truncated = true;
                 return false;
             }
@@ -1281,6 +1282,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         match read_db(path, util::mtime_seconds(&meta) * 1000.0, deadline) {
             Ok((candidates, names)) => {
                 if grouping.len() + candidates.len() > AGY_MAX_CANDIDATES {
+                    collector.search_limit("antigravity", grouping.dbs, Some(state.files.len()));
                     collector.truncated = true;
                     return "ok";
                 }
