@@ -206,6 +206,7 @@ public static partial class Checks
         await PairingChecks(report);
         await EnergyChecks(report);
         await OpenFrameChecks(report);
+        await TrayDismissChecks(report);
         report.Passed = report.Checks.Values.All(value => value);
         return report;
     }
