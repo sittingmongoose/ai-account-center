@@ -156,7 +156,7 @@ pub struct Collector {
     recover_messages: bool,
     message_recoveries: HashMap<String, usize>,
     pub(crate) message_recovery_deferred: HashSet<String>,
-    omp_skipped_rechecks: HashSet<String>,
+    usage_skip_rechecks: HashSet<String>,
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
     seals: crate::seal::Seals,
@@ -236,6 +236,7 @@ fn saved_codex_print_without_change_stamp(value: &Value) -> Option<Print> {
     print.claude_group = string("claudeGroup");
     print.usage_skipped = boolean("usageSkipped");
     print.omp_oversized_checked = boolean("ompOversizedChecked") == Some(true);
+    print.codex_oversized_checked = boolean("codexOversizedChecked") == Some(true);
     print.wal_size = map.get("walSize").and_then(Value::as_u64);
     print.wal_mtime_ms = map.get("walMtimeMs").and_then(Value::as_i64);
     print.msg_through = map.get("msgThrough").and_then(Value::as_u64);
@@ -405,7 +406,7 @@ impl Collector {
             recover_messages,
             message_recoveries: HashMap::new(),
             message_recovery_deferred: HashSet::new(),
-            omp_skipped_rechecks: HashSet::new(),
+            usage_skip_rechecks: HashSet::new(),
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
             seals: crate::seal::Seals::none(),
@@ -461,25 +462,27 @@ impl Collector {
         self.store_incremental && print.needs_append_prefix() && crate::read::codex::is_plain(kind, path)
     }
 
-    fn codex_stamp_needs_recheck(prior: &PriorPrint, current: &Print) -> bool {
-        !prior.has_read_through_key()
-            && prior
-                .change_stamp()
-                .is_some_and(|stamp| current.change_stamp != Some(stamp))
+    fn codex_needs_whole_reread(prior: &PriorPrint, current: &Print, plain: bool) -> bool {
+        prior.usage_skip_predates_classifier("codex")
+            || plain
+                && !prior.has_read_through_key()
+                && prior
+                    .change_stamp()
+                    .is_some_and(|stamp| current.change_stamp != Some(stamp))
     }
 
     pub(crate) fn codex_replaces_prior(&self, key: &str, path: &Path) -> bool {
+        let plain = crate::read::codex::is_plain("codex", path);
         self.store_incremental
-            && crate::read::codex::is_plain("codex", path)
             && self.prior_print("codex", key).is_some_and(|prior| {
-                prior.needs_append_prefix()
+                plain && prior.needs_append_prefix()
                     || self
                         .pending
                         .get("codex")
                         .and_then(|prints| prints.get(key))
                         .is_some_and(|current| {
                             util::same_prior_print(Some(prior), current)
-                                && Self::codex_stamp_needs_recheck(prior, current)
+                                && Self::codex_needs_whole_reread(prior, current, plain)
                         })
             })
     }
@@ -736,9 +739,7 @@ impl Collector {
         if let Some(pending) = self.pending.get_mut(kind) {
             pending.remove(&key);
         }
-        if kind == "omp" {
-            self.omp_skipped_rechecks.remove(&key);
-        }
+        self.usage_skip_rechecks.remove(&key);
         self.read_failures.entry(kind.to_string()).or_default().insert(key);
         self.usage_partial.insert(kind.to_string());
     }
@@ -841,11 +842,13 @@ impl Collector {
                         .is_some_and(|identity| p.file_identity_eq_str(identity))
             });
         let replay_prefix = prior.is_some_and(|print| self.needs_codex_prefix_replay(kind, path, print));
-        let recheck_stamp = self.store_incremental
-            && plain_codex
+        let reread_codex = self.store_incremental
+            && kind == "codex"
             && same
-            && prior.is_some_and(|prior| Self::codex_stamp_needs_recheck(prior, &current));
-        if same && !replay_prefix && !recheck_stamp {
+            && prior.is_some_and(|prior| Self::codex_needs_whole_reread(prior, &current, plain_codex));
+        let recheck_codex_skipped =
+            reread_codex && prior.is_some_and(|prior| prior.usage_skip_predates_classifier(kind));
+        if same && !replay_prefix && !reread_codex {
             current.append_state = self
                 .prior
                 .kinds
@@ -854,8 +857,8 @@ impl Collector {
         }
         let clock_known = prior.is_some_and(PriorPrint::has_newest_usage_key);
         let recheck_omp_skipped =
-            kind == "omp" && same && prior.is_some_and(|p| p.usage_skipped() && !p.omp_oversized_checked());
-        let resume = if same && resumable(kind) {
+            kind == "omp" && same && prior.is_some_and(|p| p.usage_skip_predates_classifier(kind));
+        let resume = if same && resumable(kind) && !reread_codex {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
                 let state = prior.read_state_json();
@@ -885,7 +888,7 @@ impl Collector {
             if same
                 && !resuming
                 && !replay_prefix
-                && !recheck_stamp
+                && !reread_codex
                 && let Some(prior) = prior
                 && (!self.messages_wanted || prior.msg_head().is_some())
                 && let Ok(mut file) = crate::fsx::open_regular(path)
@@ -922,8 +925,8 @@ impl Collector {
             self.resume.insert((kind.to_string(), key.clone()), point);
         }
         let unsent = self.messages_wanted && (current.msg_through.is_none() || current.msg_head.is_none());
-        if recheck_omp_skipped {
-            self.omp_skipped_rechecks.insert(key.clone());
+        if recheck_omp_skipped || recheck_codex_skipped {
+            self.usage_skip_rechecks.insert(key.clone());
         }
         let recheck_grok = current.grok_recheck || (current.grok_messages_left && self.messages_wanted);
         self.pending
@@ -938,7 +941,7 @@ impl Collector {
             && !aggregate_resume
             && !recheck_omp_skipped
             && !replay_prefix
-            && !recheck_stamp
+            && !reread_codex
             && !recheck_grok
         {
             None
@@ -1060,7 +1063,7 @@ impl Collector {
     }
 
     pub fn is_omp_skipped_recheck(&self, key: &str) -> bool {
-        self.omp_skipped_rechecks.contains(key)
+        self.usage_skip_rechecks.contains(key)
     }
 
     pub fn cut_omp_legacy_repair(
@@ -1073,7 +1076,7 @@ impl Collector {
         path: &Path,
     ) {
         self.drop_file_rows(&HashSet::from([key.to_string()]));
-        self.omp_skipped_rechecks.remove(key);
+        self.usage_skip_rechecks.remove(key);
         self.unread_usage.remove(&("omp".to_string(), key.to_string()));
         self.usage_partial.insert("omp".to_string());
         if through <= from {
@@ -1126,7 +1129,7 @@ impl Collector {
     }
 
     fn keep_confirmed(&mut self, kind: &str, key: &str, mut pending: Print) {
-        let rechecked_omp_skipped = kind == "omp" && self.omp_skipped_rechecks.remove(key);
+        let rechecked_skip = self.usage_skip_rechecks.remove(key);
         let verified_append = pending
             .progress
             .as_ref()
@@ -1134,11 +1137,14 @@ impl Collector {
         if let Some(prior) = self.prior_print(kind, key)
             && (util::same_prior_print(Some(prior), &pending) || verified_append)
         {
-            if !rechecked_omp_skipped && prior.usage_skipped() {
+            if !rechecked_skip && prior.usage_skipped() {
                 pending.usage_skipped = Some(true);
             }
-            if !rechecked_omp_skipped && prior.omp_oversized_checked() {
+            if !rechecked_skip && prior.omp_oversized_checked() {
                 pending.omp_oversized_checked = true;
+            }
+            if !rechecked_skip && prior.codex_oversized_checked() {
+                pending.codex_oversized_checked = true;
             }
             if prior.unread_usage() {
                 pending.unread_usage = Some(true);
@@ -1723,8 +1729,8 @@ impl Collector {
         if kind == "claude" {
             self.replaced_files.clear();
         }
-        if kind == "omp" {
-            self.omp_skipped_rechecks.clear();
+        if matches!(kind, "omp" | "codex") {
+            self.usage_skip_rechecks.clear();
         }
         if kind == "codex" {
             self.codex_replaced_files.clear();

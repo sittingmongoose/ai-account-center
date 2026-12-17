@@ -1229,6 +1229,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.optional_root() == (print.optional_root == Some(true))
         && prior.session_rebound() == print.session_rebound
         && prior.omp_oversized_checked() == print.omp_oversized_checked
+        && prior.codex_oversized_checked() == print.codex_oversized_checked
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
         && prior.grok_turns() == print.grok_turns.as_ref()

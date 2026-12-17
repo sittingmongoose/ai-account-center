@@ -1358,6 +1358,19 @@ impl PriorPrint {
         self.field_text("ompOversizedChecked") == Some("true")
     }
 
+    pub(crate) fn codex_oversized_checked(&self) -> bool {
+        self.field_text("codexOversizedChecked") == Some("true")
+    }
+
+    pub(crate) fn usage_skip_predates_classifier(&self, kind: &str) -> bool {
+        self.usage_skipped()
+            && match kind {
+                "omp" => !self.omp_oversized_checked(),
+                "codex" => !self.codex_oversized_checked(),
+                _ => false,
+            }
+    }
+
     pub(crate) fn devin_next_key(&self) -> Option<String> {
         let key: String = serde_json::from_str(self.field_text("devinNextKey")?).ok()?;
         (key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(key)

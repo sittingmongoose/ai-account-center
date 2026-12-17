@@ -2341,3 +2341,118 @@ fn plain_codex_bound_log_still_detects_same_size_in_place_rewrite() {
     assert_ne!(pass3["messages"][1]["key"], pass1["messages"][1]["key"]);
     assert_eq!(pass3["messages"][2]["key"], pass1["messages"][2]["key"]);
 }
+
+fn oversized_codex_line(record_type: &str) -> String {
+    let pad = "x".repeat(aac_usage::collector::MAX_LINE_BYTES + 256);
+    format!(r#"{{"timestamp":"2026-11-03T03:38:31Z","type":"{record_type}","payload":{{"message":"{pad}"}}}}"#) + "\n"
+}
+
+fn rollout_with_oversized(record_type: &str) -> String {
+    let lines = rollout(2, 100);
+    let (first_turn, second_turn) = lines.trim_end().rsplit_once('\n').unwrap();
+    format!("{first_turn}\n{}{second_turn}\n", oversized_codex_line(record_type))
+}
+
+fn input_total(answer: &Value) -> u64 {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["i"].as_u64().unwrap())
+        .sum()
+}
+
+#[test]
+fn oversized_codex_lines_flag_usage_only_for_records_the_reader_reads() {
+    for (record_type, carries) in [
+        ("compacted", false),
+        ("response_item", false),
+        ("event_msg", true),
+        ("session_meta", true),
+        ("turn_context", true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let path = fixture(home.path());
+        fs::write(&path, rollout_with_oversized(record_type)).unwrap();
+        let answer = scan(home.path(), None, 0);
+        let read = &answer["kinds"]["codex"];
+        assert_eq!(read["partial"] == true, carries, "{record_type}: {read}");
+        assert_eq!(print(&answer)["usageSkipped"] == true, carries, "{record_type}");
+        assert_eq!(
+            print(&answer)["codexOversizedChecked"] == true,
+            carries,
+            "{record_type}"
+        );
+        if !carries {
+            assert_eq!(input_total(&answer), 200, "{record_type}");
+        }
+    }
+}
+
+#[test]
+fn a_codex_log_flagged_by_the_older_classifier_is_read_again_once_and_replaces_its_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("compacted")).unwrap();
+    let mut stored = scan(home.path(), None, 0);
+    let key = stored["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    stored["kinds"]["codex"]["fingerprints"][&key]["usageSkipped"] = json!(true);
+
+    let rechecked = scan(home.path(), Some(&stored), 0);
+    let read = &rechecked["kinds"]["codex"];
+    assert!(read.get("partial").is_none(), "{read}");
+    assert_eq!(read["replacedFiles"], json!([key]), "{read}");
+    assert!(print(&rechecked).get("usageSkipped").is_none(), "{rechecked}");
+    assert!(print(&rechecked).get("readFrom").is_none(), "{rechecked}");
+    assert_eq!(input_total(&rechecked), 200);
+
+    let again = scan(home.path(), Some(&rechecked), 0);
+    assert!(again["kinds"]["codex"].get("partial").is_none(), "{again}");
+    assert!(again["kinds"]["codex"].get("replacedFiles").is_none(), "{again}");
+    assert_eq!(input_total(&again), 0);
+}
+
+#[test]
+fn a_grown_codex_log_flagged_by_the_older_classifier_reads_from_the_start() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("compacted")).unwrap();
+    let mut stored = scan(home.path(), None, 0);
+    for print in stored["kinds"]["codex"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print["usageSkipped"] = json!(true);
+    }
+    append_rollout(&path, &codex_cursor_event(2000, 300, 3));
+
+    let grown = scan(home.path(), Some(&stored), 0);
+    assert!(grown["kinds"]["codex"].get("partial").is_none(), "{grown}");
+    assert!(print(&grown).get("readFrom").is_none(), "{grown}");
+    assert!(print(&grown).get("usageSkipped").is_none(), "{grown}");
+    assert_eq!(input_total(&grown), 300);
+}
+
+#[test]
+fn a_codex_log_flagged_by_the_current_classifier_is_not_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("event_msg")).unwrap();
+    let first = scan(home.path(), None, 0);
+    assert_eq!(print(&first)["codexOversizedChecked"], true, "{first}");
+
+    let again = scan(home.path(), Some(&first), 0);
+    let read = &again["kinds"]["codex"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert!(read.get("replacedFiles").is_none(), "{read}");
+    assert_eq!(print(&again)["usageSkipped"], true);
+    assert_eq!(print(&again)["codexOversizedChecked"], true);
+    assert_eq!(input_total(&again), 0);
+}

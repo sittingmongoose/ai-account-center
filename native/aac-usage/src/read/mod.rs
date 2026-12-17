@@ -302,7 +302,7 @@ pub fn note_oversized(collector: &mut Collector, kind: &str, filekey: &str, chun
             let compact: String = prefix.chars().filter(|c| !c.is_whitespace()).collect();
             compact.contains("\"children\":")
         }
-        "codex" => record_type.as_deref() != Some("response_item"),
+        "codex" => codex::oversized_may_carry_usage(record_type.as_deref()),
         "claude" => record_type.is_none() || record_type.as_deref() == Some("assistant"),
         "omp" => omp_oversized_may_carry_usage(prefix),
         _ => true,
@@ -313,6 +313,9 @@ pub fn note_oversized(collector: &mut Collector, kind: &str, filekey: &str, chun
             print.usage_skipped = Some(true);
             if kind == "omp" {
                 print.omp_oversized_checked = true;
+            }
+            if kind == "codex" {
+                print.codex_oversized_checked = true;
             }
         });
     }
@@ -962,7 +965,7 @@ fn append_checkpoint<'a>(
     }
     let prior_map = collector.prior_kind(kind)?;
     let prior = prior_map.get_str(key)?;
-    if kind == "omp" && prior.usage_skipped() && !prior.omp_oversized_checked() {
+    if prior.usage_skip_predates_classifier(kind) {
         return None;
     }
     let current = collector.pending.get(kind)?.get(key)?;
