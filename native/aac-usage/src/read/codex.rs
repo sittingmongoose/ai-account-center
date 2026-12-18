@@ -773,6 +773,10 @@ fn snapshot(value: Option<&Value>) -> Option<[f64; 4]> {
     ])
 }
 
+pub(crate) fn oversized_may_carry_usage(record_type: Option<&str>) -> bool {
+    record_type.is_none_or(|record_type| matches!(record_type, "event_msg" | "session_meta" | "turn_context"))
+}
+
 pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
     if !line.contains("\"type\"") {
         return;

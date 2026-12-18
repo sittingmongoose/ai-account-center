@@ -1,15 +1,17 @@
-use crate::collector::Collector;
+use crate::collector::{Collector, MAX_MESSAGES};
 use crate::discover::{AGY_DIRS, Env};
 use crate::fsx::{self, is_link, link_inside, same_or_inside};
 use crate::util::{self, abspath, path_text, realpath};
 use rusqlite::{Connection, OpenFlags, types::ValueRef as SqlRef};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-const AGY_MAX_DBS: usize = 2000;
-const AGY_MAX_CANDIDATES: usize = 200_000;
+const AGY_MAX_DBS: usize = 2_000;
+const AGY_MAX_CANDIDATES: usize = 600_000;
 const AGY_MAX_DEPTH: usize = 32;
 const AGY_MAX_DB_BYTES: u64 = 1024 * 1024 * 1024;
 const AGY_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -558,11 +560,11 @@ fn read_db(path: &Path, fallback_ms: f64, deadline: Instant) -> Result<DbRead, A
     Ok((candidates, names))
 }
 
-fn pick_model(candidate: &Candidate, learned: &HashMap<u64, String>) -> String {
-    if !candidate.static_model.is_empty() {
-        return candidate.static_model.clone();
+fn pick_model(static_model: &str, ids: (u64, u64), t3_model: &str, learned: &HashMap<u64, String>) -> String {
+    if !static_model.is_empty() {
+        return static_model.to_string();
     }
-    let (usage_id, entry_id) = candidate.ids;
+    let (usage_id, entry_id) = ids;
     if usage_id > 0
         && let Some(model) = learned.get(&usage_id)
     {
@@ -576,7 +578,7 @@ fn pick_model(candidate: &Candidate, learned: &HashMap<u64, String>) -> String {
     {
         return model.clone();
     }
-    candidate.t3_model.clone()
+    t3_model.to_string()
 }
 
 fn excluded(path: &Path, home: &Path) -> bool {
@@ -740,7 +742,12 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
         }
     };
     for name in names {
-        if collector.expired() || state.dirs.len() > crate::fsx::WALK_MAX_DIRS {
+        if collector.expired() {
+            collector.truncated = true;
+            return false;
+        }
+        if state.dirs.len() > crate::fsx::WALK_MAX_DIRS {
+            collector.search_limit("antigravity", state.files.len(), None);
             collector.truncated = true;
             return false;
         }
@@ -764,8 +771,9 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
                 continue;
             }
             if depth >= AGY_MAX_DEPTH {
+                collector.search_limit("antigravity", state.files.len(), None);
                 collector.truncated = true;
-                continue;
+                return false;
             }
             if !walk(collector, &real, start, depth + 1, state) {
                 return false;
@@ -776,6 +784,7 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
                 continue;
             }
             if state.files.len() >= AGY_MAX_DBS {
+                collector.search_limit("antigravity", AGY_MAX_DBS, None);
                 collector.truncated = true;
                 return false;
             }
@@ -851,16 +860,193 @@ fn store_print(
     Some(print)
 }
 
+#[derive(Default)]
+struct Interned {
+    ids: HashMap<Rc<str>, u32>,
+    texts: Vec<Rc<str>>,
+}
+
+impl Interned {
+    fn id(&mut self, text: &str) -> u32 {
+        if let Some(&id) = self.ids.get(text) {
+            return id;
+        }
+        let id = u32::try_from(self.texts.len()).expect("interned strings fit u32 ids");
+        let shared: Rc<str> = Rc::from(text);
+        self.texts.push(Rc::clone(&shared));
+        self.ids.insert(shared, id);
+        id
+    }
+
+    fn text(&self, id: u32) -> &str {
+        &self.texts[id as usize]
+    }
+}
+
+struct ModelInput {
+    static_model: u32,
+    t3_model: u32,
+    ids: (u64, u64),
+}
+
 struct Group {
-    parent: usize,
-    size: usize,
-    owner: usize,
-    session: String,
-    model: String,
+    parent: u32,
+    size: u32,
+    owner: u32,
+    session: u32,
+    model: u32,
     stamp: f64,
     quality: u8,
     tokens: [u64; 4],
-    ids: Vec<String>,
+    ids: Vec<u32>,
+}
+
+const NO_GROUP: u32 = u32::MAX;
+
+#[derive(Default)]
+struct Grouping {
+    keys: Interned,
+    names: Interned,
+    latest: Vec<u32>,
+    groups: Vec<Group>,
+    models: Vec<ModelInput>,
+    merges: Vec<(u32, u32)>,
+    dbs: usize,
+}
+
+impl Grouping {
+    fn len(&self) -> usize {
+        self.groups.len()
+    }
+
+    fn add(&mut self, session: &str, candidates: Vec<Candidate>) {
+        self.dbs += 1;
+        let session = self.names.id(session);
+        for candidate in candidates {
+            let index = u32::try_from(self.groups.len()).expect("candidate count fits u32 ids");
+            let mut ids = Vec::with_capacity(candidate.keys.len());
+            for key in &candidate.keys {
+                let id = self.keys.id(key);
+                if id as usize == self.latest.len() {
+                    self.latest.push(NO_GROUP);
+                }
+                let existing = std::mem::replace(&mut self.latest[id as usize], index);
+                if existing != NO_GROUP {
+                    self.merges.push((index, existing));
+                }
+                if !key.is_empty() {
+                    ids.push(id);
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            self.models.push(ModelInput {
+                static_model: self.names.id(&candidate.static_model),
+                t3_model: self.names.id(&candidate.t3_model),
+                ids: candidate.ids,
+            });
+            self.groups.push(Group {
+                parent: index,
+                size: 1,
+                owner: index,
+                session,
+                model: NO_GROUP,
+                stamp: candidate.stamp,
+                quality: candidate.quality,
+                tokens: candidate.tokens,
+                ids,
+            });
+        }
+    }
+
+    fn merge_all(&mut self, learned: &HashMap<u64, String>) {
+        self.keys.ids = HashMap::new();
+        let unknown = self.names.id(AGY_UNKNOWN);
+        for (group, input) in self.groups.iter_mut().zip(std::mem::take(&mut self.models)) {
+            let model = pick_model(
+                self.names.text(input.static_model),
+                input.ids,
+                self.names.text(input.t3_model),
+                learned,
+            );
+            group.model = self.names.id(&model);
+        }
+        self.latest = Vec::new();
+        for (left, right) in std::mem::take(&mut self.merges) {
+            merge(&mut self.groups, left, right, unknown);
+        }
+    }
+
+    fn roots(&self) -> impl Iterator<Item = &Group> {
+        self.groups
+            .iter()
+            .enumerate()
+            .filter(|(index, group)| group.parent as usize == *index)
+            .map(|(_, group)| group)
+    }
+
+    fn sorted_ids(&self, group: &Group) -> Vec<&str> {
+        let mut ids: Vec<&str> = group.ids.iter().map(|&id| self.keys.text(id)).collect();
+        ids.sort_unstable();
+        ids
+    }
+}
+
+fn find(groups: &mut [Group], mut index: u32) -> u32 {
+    let mut root = index;
+    while groups[root as usize].parent != root {
+        root = groups[root as usize].parent;
+    }
+    while index != root {
+        let parent = groups[index as usize].parent;
+        groups[index as usize].parent = root;
+        index = parent;
+    }
+    root
+}
+
+fn merge(groups: &mut [Group], left: u32, right: u32, unknown: u32) {
+    let (mut a, mut b) = (find(groups, left) as usize, find(groups, right) as usize);
+    if a == b {
+        return;
+    }
+    if groups[a].size < groups[b].size {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let (first, second) = if groups[a].owner < groups[b].owner {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let model = if groups[first].model == unknown {
+        groups[second].model
+    } else {
+        groups[first].model
+    };
+    let (session, owner) = (groups[first].session, groups[first].owner);
+    let source_better = groups[b].quality > groups[a].quality
+        || (groups[b].quality == groups[a].quality && groups[b].stamp < groups[a].stamp);
+    let (stamp, quality) = if source_better {
+        (groups[b].stamp, groups[b].quality)
+    } else {
+        (groups[a].stamp, groups[a].quality)
+    };
+    let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
+    let mut ids = std::mem::take(&mut groups[b].ids);
+    ids.append(&mut groups[a].ids);
+    ids.sort_unstable();
+    ids.dedup();
+    let source_size = groups[b].size;
+    let target = &mut groups[a];
+    target.tokens = tokens;
+    target.ids = ids;
+    target.model = model;
+    target.session = session;
+    target.stamp = stamp;
+    target.quality = quality;
+    target.owner = owner;
+    target.size += source_size;
+    groups[b].parent = a as u32;
 }
 
 fn message_key(unit: &str) -> String {
@@ -1080,11 +1266,10 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         collector.confirm_file("antigravity", &storekey);
         return "ok";
     }
-    let mut read: Vec<(String, Vec<Candidate>)> = Vec::new();
+    let mut grouping = Grouping::default();
     let mut named: HashMap<(u64, String), usize> = HashMap::new();
-    let mut total = 0usize;
     let deadline = collector.deadline();
-    for (path, session) in &state.files {
+    for (opened, (path, session)) in state.files.iter().enumerate() {
         if collector.expired() {
             collector.truncated = true;
             return "ok";
@@ -1104,15 +1289,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
         match read_db(path, util::mtime_seconds(&meta) * 1000.0, deadline) {
             Ok((candidates, names)) => {
-                total += candidates.len();
-                if total > AGY_MAX_CANDIDATES {
+                if grouping.len() + candidates.len() > AGY_MAX_CANDIDATES {
+                    collector.search_limit("antigravity", opened, Some(state.files.len()));
                     collector.truncated = true;
                     return "ok";
                 }
                 for name in names {
                     *named.entry(name).or_default() += 1;
                 }
-                read.push((util::prefix_chars(session, util::SESSION_MAX_LEN), candidates));
+                grouping.add(&util::prefix_chars(session, util::SESSION_MAX_LEN), candidates);
             }
             Err(AgyError::NotConversation) => continue,
             Err(_) => {
@@ -1132,97 +1317,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     for ((id, model), _) in ordered {
         learned.entry(id).or_insert(model);
     }
-    let mut groups: Vec<Group> = Vec::new();
-    let mut identities: HashMap<String, usize> = HashMap::new();
-    fn find(groups: &mut [Group], mut index: usize) -> usize {
-        let mut root = index;
-        while groups[root].parent != root {
-            root = groups[root].parent;
-        }
-        while index != root {
-            let parent = groups[index].parent;
-            groups[index].parent = root;
-            index = parent;
-        }
-        root
-    }
-    fn merge(groups: &mut [Group], left: usize, right: usize) {
-        let (mut a, mut b) = (find(groups, left), find(groups, right));
-        if a == b {
-            return;
-        }
-        if groups[a].size < groups[b].size {
-            std::mem::swap(&mut a, &mut b);
-        }
-        let (target_owner, source_owner) = (groups[a].owner, groups[b].owner);
-        let first_is_target = target_owner < source_owner;
-        let source_better = groups[b].quality > groups[a].quality
-            || (groups[b].quality == groups[a].quality && groups[b].stamp < groups[a].stamp);
-        let (first_model, first_session, first_owner) = if first_is_target {
-            (groups[a].model.clone(), groups[a].session.clone(), groups[a].owner)
-        } else {
-            (groups[b].model.clone(), groups[b].session.clone(), groups[b].owner)
-        };
-        let model = if first_model == AGY_UNKNOWN {
-            if first_is_target {
-                groups[b].model.clone()
-            } else {
-                groups[a].model.clone()
-            }
-        } else {
-            first_model
-        };
-        let (best_stamp, best_quality) = if source_better {
-            (groups[b].stamp, groups[b].quality)
-        } else {
-            (groups[a].stamp, groups[a].quality)
-        };
-        let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
-        let mut ids = std::mem::take(&mut groups[b].ids);
-        ids.append(&mut groups[a].ids);
-        ids.sort();
-        ids.dedup();
-        let source_size = groups[b].size;
-        let target = &mut groups[a];
-        target.tokens = tokens;
-        target.ids = ids;
-        target.model = model;
-        target.session = first_session;
-        target.stamp = best_stamp;
-        target.quality = best_quality;
-        target.owner = first_owner;
-        target.size += source_size;
-        groups[b].parent = a;
-    }
-    for (session, candidates) in &read {
-        for candidate in candidates {
-            let index = groups.len();
-            groups.push(Group {
-                parent: index,
-                size: 1,
-                owner: index,
-                session: session.clone(),
-                model: pick_model(candidate, &learned),
-                stamp: candidate.stamp,
-                quality: candidate.quality,
-                tokens: candidate.tokens,
-                ids: candidate
-                    .keys
-                    .iter()
-                    .filter(|id| !id.is_empty())
-                    .cloned()
-                    .collect::<BTreeSet<String>>()
-                    .into_iter()
-                    .collect(),
-            });
-            for key in &candidate.keys {
-                if let Some(existing) = identities.get(key).copied() {
-                    merge(&mut groups, index, existing);
-                }
-                identities.insert(key.clone(), index);
-            }
-        }
-    }
+    grouping.merge_all(&learned);
     let mut unnamed: HashMap<String, u64> = HashMap::new();
     let prior_msg_ids = collector
         .prior_print("antigravity", &storekey)
@@ -1235,6 +1330,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         .unwrap_or((i64::MIN, false));
     struct PendingMessage {
         epoch_ms: i64,
+        order: usize,
         quality: u8,
         key: String,
         smallest: Option<String>,
@@ -1243,24 +1339,58 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         model: String,
         tokens: [u64; 4],
     }
-    let mut pending: Vec<PendingMessage> = Vec::new();
+    impl PendingMessage {
+        fn rank(&self) -> (i64, &str, usize) {
+            (self.epoch_ms, &self.key, self.order)
+        }
+    }
+    impl PartialEq for PendingMessage {
+        fn eq(&self, other: &Self) -> bool {
+            self.rank() == other.rank()
+        }
+    }
+    impl Eq for PendingMessage {}
+    impl PartialOrd for PendingMessage {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for PendingMessage {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.rank().cmp(&other.rank())
+        }
+    }
+    let skip_messages = same_contents && !collector.store_messages_unsent("antigravity", &storekey);
+    let floor = if lookback {
+        prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+    } else {
+        prior_mark
+    };
+    let send_messages =
+        collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 && !skip_messages;
+    let sendable = MAX_MESSAGES.saturating_sub(collector.messages.len()).saturating_add(1);
+    let mut pending: BinaryHeap<PendingMessage> = BinaryHeap::new();
+    let mut pending_order = 0usize;
     let mut open_untimed: BTreeSet<String> = BTreeSet::new();
     let mut observed_pins: Vec<(Vec<String>, String, i64)> = Vec::new();
     let mut seed_recent: Vec<(String, i64)> = Vec::new();
-    for (index, group) in groups.iter().enumerate() {
-        if group.parent != index || group.stamp < collector.min_date_ms as f64 {
+    for group in grouping.roots() {
+        if group.stamp < collector.min_date_ms as f64 {
             continue;
         }
         let epoch_ms = group.stamp as i64;
         let Some(hour) = util::hour_label(epoch_ms, collector.now_ms) else {
             continue;
         };
-        let model = util::clean_model(Some(&serde_json::Value::String(group.model.clone())))
-            .unwrap_or_else(|| AGY_UNKNOWN.to_string());
+        let model = util::clean_model(Some(&serde_json::Value::String(
+            grouping.names.text(group.model).to_string(),
+        )))
+        .unwrap_or_else(|| AGY_UNKNOWN.to_string());
         let [uncached, cached, written, output] = group.tokens;
         let tokens = [uncached, output, cached, written];
         collector.add("antigravity", &storekey, &model, None, &hour, tokens, 0.0);
-        let session_key = util::session_key("antigravity", Some(&group.session));
+        let session = grouping.names.text(group.session);
+        let session_key = util::session_key("antigravity", Some(session));
         if group.quality == 0 {
             collector.sadd_estimated(
                 "antigravity",
@@ -1284,19 +1414,19 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 0.0,
             );
         }
-        collector.note_session("antigravity", &group.session, None);
+        collector.note_session("antigravity", session, None);
         if collector.messages_wanted {
             let (key, smallest, aliases) = if group.ids.is_empty() {
                 let base = format!(
                     "a:{}|{epoch_ms}|{model}|[{}, {}, {}, {}]",
-                    group.session, tokens[0], tokens[1], tokens[2], tokens[3]
+                    session, tokens[0], tokens[1], tokens[2], tokens[3]
                 );
                 let ordinal = unnamed.entry(base.clone()).or_default();
                 let unit = format!("{base}|{ordinal}");
                 *ordinal += 1;
                 (message_key(&unit), None, Vec::new())
             } else {
-                let aliases: Vec<String> = group.ids.iter().map(|id| message_key(id)).collect();
+                let aliases: Vec<String> = grouping.sorted_ids(group).into_iter().map(message_key).collect();
                 let smallest = aliases[0].clone();
                 let key = ledger.key_for_keys(&aliases);
                 if group.quality < 2 {
@@ -1310,33 +1440,32 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 }
                 (key, Some(smallest), aliases)
             };
-            pending.push(PendingMessage {
-                epoch_ms,
-                quality: group.quality,
-                key,
-                smallest,
-                aliases,
-                session: session_key,
-                model,
-                tokens,
-            });
+            if send_messages && epoch_ms >= floor {
+                pending.push(PendingMessage {
+                    epoch_ms,
+                    order: pending_order,
+                    quality: group.quality,
+                    key,
+                    smallest,
+                    aliases,
+                    session: session_key,
+                    model,
+                    tokens,
+                });
+                pending_order += 1;
+                if pending.len() > sendable {
+                    pending.pop();
+                }
+            }
         }
     }
-    pending.sort_by(|a, b| a.epoch_ms.cmp(&b.epoch_ms).then_with(|| a.key.cmp(&b.key)));
-    let floor = if lookback {
-        prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
-    } else {
-        prior_mark
-    };
-    let skip_messages = same_contents && !collector.store_messages_unsent("antigravity", &storekey);
+    let databases = grouping.dbs;
+    drop(grouping);
     let mut mark = floor;
     let mut complete = true;
     let mut sent: Vec<AgySent> = Vec::new();
-    if collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 && !skip_messages {
-        for message in pending {
-            if message.epoch_ms < floor {
-                continue;
-            }
+    if send_messages {
+        for message in pending.into_sorted_vec() {
             let before = collector.messages.len();
             collector.message(
                 "antigravity",
@@ -1365,7 +1494,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     collector.agy_unreadable = state.unreadable;
-    if read.is_empty() {
+    if databases == 0 {
         return "error";
     }
     if state.unreadable == 0 {
@@ -1610,6 +1739,83 @@ mod tests {
                 .unwrap();
         }
         connection.execute_batch("COMMIT").unwrap();
+    }
+
+    fn random_candidate(rng: &mut Rng) -> Candidate {
+        const MODELS: [&str; 4] = ["", AGY_UNKNOWN, "gemini-3-pro", "claude-sonnet-4-5"];
+        let keys = (0..rng.below(4))
+            .map(|_| format!("antigravity:{}:{}", [11, 12, 7][rng.below(3) as usize], rng.below(24)))
+            .collect();
+        Candidate {
+            keys,
+            stamp: 1_790_000_000_000.0 + rng.below(5) as f64 * 1000.0,
+            quality: rng.below(3) as u8,
+            tokens: std::array::from_fn(|_| rng.below(50)),
+            t3_model: MODELS[1 + rng.below(3) as usize].to_string(),
+            static_model: MODELS[rng.below(4) as usize].to_string(),
+            ids: (rng.below(6), rng.below(6)),
+        }
+    }
+
+    fn clone_candidate(candidate: &Candidate) -> Candidate {
+        Candidate {
+            keys: candidate.keys.clone(),
+            stamp: candidate.stamp,
+            quality: candidate.quality,
+            tokens: candidate.tokens,
+            t3_model: candidate.t3_model.clone(),
+            static_model: candidate.static_model.clone(),
+            ids: candidate.ids,
+        }
+    }
+
+    #[test]
+    fn interned_grouping_answers_as_the_grouping_that_held_every_string() {
+        let (mut merged, mut unknown_first) = (0, 0);
+        for case in 0..2000u64 {
+            let mut rng = Rng(case.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let read: Vec<(String, Vec<Candidate>)> = (0..1 + rng.below(5))
+                .map(|db| {
+                    let candidates = (0..rng.below(12)).map(|_| random_candidate(&mut rng)).collect();
+                    (format!("session-{db}"), candidates)
+                })
+                .collect();
+            let learned: HashMap<u64, String> = (0..rng.below(4))
+                .map(|id| {
+                    (
+                        id,
+                        ["learned-a", "learned-b", AGY_UNKNOWN][rng.below(3) as usize].to_string(),
+                    )
+                })
+                .collect();
+            let held = oracle::held_groups(&read, &learned);
+            let mut grouping = Grouping::default();
+            for (session, candidates) in &read {
+                grouping.add(session, candidates.iter().map(clone_candidate).collect());
+            }
+            grouping.merge_all(&learned);
+            let interned: Vec<oracle::GroupOutcome> = grouping
+                .roots()
+                .map(|group| {
+                    (
+                        grouping.names.text(group.session).to_string(),
+                        grouping.names.text(group.model).to_string(),
+                        group.stamp.to_bits(),
+                        group.quality,
+                        group.tokens,
+                        grouping.sorted_ids(group).into_iter().map(str::to_string).collect(),
+                    )
+                })
+                .collect();
+            assert_eq!(interned, held, "case {case}");
+            let candidates: usize = read.iter().map(|(_, c)| c.len()).sum();
+            merged += usize::from(held.len() < candidates);
+            unknown_first += usize::from(read.iter().flat_map(|(_, c)| c).any(|c| c.t3_model == AGY_UNKNOWN));
+        }
+        assert!(
+            merged > 500 && unknown_first > 500,
+            "merged {merged}, unknown {unknown_first}"
+        );
     }
 
     #[test]

@@ -1129,7 +1129,7 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
 fn unchanged_legacy_repair_size(collector: &Collector, path: &Path) -> Option<u64> {
     let key = util::filekey("omp", path);
     let prior = collector.prior_print("omp", &key)?;
-    if !prior.usage_skipped() || prior.omp_oversized_checked() {
+    if !prior.usage_skip_predates_classifier("omp") {
         return None;
     }
     let meta = fs::metadata(path).ok()?;

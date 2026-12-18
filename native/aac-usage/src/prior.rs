@@ -492,6 +492,46 @@ impl<'de> Deserialize<'de> for LenientI64 {
     }
 }
 
+struct UsageClock(Option<Option<i64>>);
+impl<'de> Deserialize<'de> for UsageClock {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = UsageClock;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(UsageClock(Some(Some(v))))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(UsageClock(i64::try_from(v).ok().map(Some)))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(UsageClock(None))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(UsageClock(None))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(UsageClock(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(UsageClock(Some(None)))
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(UsageClock(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(UsageClock(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
 struct LenientBool(Option<bool>);
 impl<'de> Deserialize<'de> for LenientBool {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1358,6 +1398,19 @@ impl PriorPrint {
         self.field_text("ompOversizedChecked") == Some("true")
     }
 
+    pub(crate) fn codex_oversized_checked(&self) -> bool {
+        self.field_text("codexOversizedChecked") == Some("true")
+    }
+
+    pub(crate) fn usage_skip_predates_classifier(&self, kind: &str) -> bool {
+        self.usage_skipped()
+            && match kind {
+                "omp" => !self.omp_oversized_checked(),
+                "codex" => !self.codex_oversized_checked(),
+                _ => false,
+            }
+    }
+
     pub(crate) fn devin_next_key(&self) -> Option<String> {
         let key: String = serde_json::from_str(self.field_text("devinNextKey")?).ok()?;
         (key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(key)
@@ -1429,10 +1482,23 @@ impl PriorPrint {
         self.rare.as_deref().and_then(|r| r.sqlite_min_date_ms)
     }
 
+    fn set_usage_clock(&mut self, clock: Option<Option<i64>>) {
+        self.flags &= !(FLAG_HAS_NEWEST_USAGE_KEY | FLAG_HAS_NEWEST_USAGE_VAL);
+        let Some(clock) = clock else {
+            return;
+        };
+        self.flags |= FLAG_HAS_NEWEST_USAGE_KEY;
+        if let Some(at) = clock {
+            self.newest_usage_ms = at;
+            self.flags |= FLAG_HAS_NEWEST_USAGE_VAL;
+        }
+    }
+
     pub fn is_settled(&self, cutoff: i64) -> bool {
         self.has_path_key()
             && self.mtime_ms().is_some_and(|mtime| mtime < cutoff)
-            && self.newest_usage_ms().is_some_and(|usage| usage < cutoff)
+            && self.has_newest_usage_key()
+            && self.newest_usage_ms().is_none_or(|usage| usage < cutoff)
             && !self.has_read_through_key()
             && !self.usage_skipped()
             && !self.unread_usage()
@@ -1674,13 +1740,7 @@ impl PriorPrint {
                 }
             }
             "newestUsageMs" => {
-                self.flags |= FLAG_HAS_NEWEST_USAGE_KEY;
-                if let Some(n) = v.as_i64() {
-                    self.newest_usage_ms = n;
-                    self.flags |= FLAG_HAS_NEWEST_USAGE_VAL;
-                } else {
-                    self.flags &= !FLAG_HAS_NEWEST_USAGE_VAL;
-                }
+                self.set_usage_clock(if v.is_null() { Some(None) } else { v.as_i64().map(Some) });
             }
             "settledCheckedSlot" => {
                 if let Some(n) = v.as_u64() {
@@ -2128,13 +2188,7 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                             }
                         }
                         "newestUsageMs" => {
-                            print.flags |= FLAG_HAS_NEWEST_USAGE_KEY;
-                            if let Some(n) = map.next_value::<LenientI64>()?.0 {
-                                print.newest_usage_ms = n;
-                                print.flags |= FLAG_HAS_NEWEST_USAGE_VAL;
-                            } else {
-                                print.flags &= !FLAG_HAS_NEWEST_USAGE_VAL;
-                            }
+                            print.set_usage_clock(map.next_value::<UsageClock>()?.0);
                         }
                         "settledCheckedSlot" => {
                             if let Some(n) = map.next_value::<LenientU64>()?.0 {

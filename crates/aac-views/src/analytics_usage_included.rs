@@ -69,6 +69,13 @@ fn integer(value: Option<&Value>) -> Option<i64> {
     value.and_then(Value::as_i64)
 }
 
+fn usage_kept(r: &Value) -> bool {
+    match r.get("rowCount") {
+        Some(Value::Null) => true,
+        count => integer(count).is_some_and(|n| n > 0),
+    }
+}
+
 fn no_local_log(r: &Value) -> bool {
     let detail = text(r.get("detail")).to_lowercase();
     text(r.get("state")) == "unavailable"
@@ -622,7 +629,7 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                 "id": id,
                 "text": if cause == "message_recovery" {
                     "Catching up".to_owned()
-                } else if cause == "unreadable_folder" && integer(r.get("rowCount")).unwrap_or(0) > 0 {
+                } else if cause == "unreadable_folder" && usage_kept(r) {
                     "Read, partial".to_owned()
                 } else {
                     match t {
@@ -661,8 +668,8 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
             }
             "unreadable" => json!({
                 "id": id,
-                "text": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "Read, partial" } else { "Can't read" },
-                "tone": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "cached" } else { "unavailable" },
+                "text": if usage_kept(r) { "Read, partial" } else { "Can't read" },
+                "tone": if usage_kept(r) { "cached" } else { "unavailable" },
                 "tip": if cause == "scanner_refused" {
                     match t {
                         Some(_) => last.trim_end_matches('.').to_owned(),

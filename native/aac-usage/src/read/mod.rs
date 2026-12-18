@@ -38,6 +38,7 @@ pub struct LineBox {
     plain_message_cut: Option<u64>,
     plain_file_stamp: Option<codex::PlainFileStamp>,
     plain_message_verify: Option<(u64, String)>,
+    plain_message_floor: Option<u64>,
     plain_message_mismatch: bool,
     plain_append_from: u64,
     pub codex_prefix_saved: Option<String>,
@@ -129,12 +130,11 @@ impl LineBox {
                     codex::settled_bind(stamp, &current.head, &current.tail, self.through, &digest, &midstate)
                 });
             let prefix = util::CodexMessagePrefix::v2(self.through, digest, midstate, bind, tail);
-            let through = if self.plain_message_verify.is_some() {
-                0
-            } else {
-                self.plain_message_cut.unwrap_or(self.through)
+            let through = match &self.plain_message_verify {
+                Some(_) => 0,
+                None => self.plain_message_cut.unwrap_or(self.through),
             };
-            collector.save_plain_codex_messages(key, through, prefix, complete);
+            collector.save_plain_codex_messages(key, through, prefix, complete, self.plain_message_floor);
         }
     }
 
@@ -302,7 +302,7 @@ pub fn note_oversized(collector: &mut Collector, kind: &str, filekey: &str, chun
             let compact: String = prefix.chars().filter(|c| !c.is_whitespace()).collect();
             compact.contains("\"children\":")
         }
-        "codex" => record_type.as_deref() != Some("response_item"),
+        "codex" => codex::oversized_may_carry_usage(record_type.as_deref()),
         "claude" => record_type.is_none() || record_type.as_deref() == Some("assistant"),
         "omp" => omp_oversized_may_carry_usage(prefix),
         _ => true,
@@ -313,6 +313,9 @@ pub fn note_oversized(collector: &mut Collector, kind: &str, filekey: &str, chun
             print.usage_skipped = Some(true);
             if kind == "omp" {
                 print.omp_oversized_checked = true;
+            }
+            if kind == "codex" {
+                print.codex_oversized_checked = true;
             }
         });
     }
@@ -962,7 +965,7 @@ fn append_checkpoint<'a>(
     }
     let prior_map = collector.prior_kind(kind)?;
     let prior = prior_map.get_str(key)?;
-    if kind == "omp" && prior.usage_skipped() && !prior.omp_oversized_checked() {
+    if prior.usage_skip_predates_classifier(kind) {
         return None;
     }
     let current = collector.pending.get(kind)?.get(key)?;
@@ -1253,6 +1256,13 @@ fn read_open_file(
                 .and_then(|m| m.get(filekey))
                 .and_then(|p| p.msg_through)
                 .unwrap_or(0);
+        } else if let Some(floor) = collector
+            .codex_message_floor(filekey)
+            .filter(|_| initial_skip == 0 && !line_box.restarted)
+        {
+            collector.keep_prior_message_cursor(filekey);
+            line_box.plain_message_floor = Some(floor);
+            line_box.message_from = floor;
         } else if initial_skip == 0 && collector.messages_wanted && !line_box.restarted {
             let candidate = collector.prior_print("codex", filekey).and_then(|prior| {
                 let current_size = collector.pending.get("codex")?.get(filekey)?.size;
@@ -1293,19 +1303,28 @@ fn read_open_file(
             }
         } else {
             restored_plain = collector.restore_plain_codex_messages(filekey, file, line_box.codex_prefix.as_ref());
-            let message_from = collector
-                .pending
-                .get(kind)
-                .and_then(|m| m.get(filekey))
-                .and_then(|p| p.msg_through)
-                .unwrap_or(0);
-            if collector.messages_wanted && message_from < line_box.through {
-                *line_box = LineBox {
-                    restarted: true,
-                    ..LineBox::default()
-                };
+            let floor = collector
+                .codex_message_floor(filekey)
+                .filter(|floor| initial_skip > 0 && !line_box.restarted && *floor >= initial_skip);
+            if let Some(floor) = floor {
+                collector.keep_prior_message_cursor(filekey);
+                line_box.plain_message_floor = Some(floor);
+                line_box.message_from = floor;
+            } else {
+                let message_from = collector
+                    .pending
+                    .get(kind)
+                    .and_then(|m| m.get(filekey))
+                    .and_then(|p| p.msg_through)
+                    .unwrap_or(0);
+                if collector.messages_wanted && message_from < line_box.through {
+                    *line_box = LineBox {
+                        restarted: true,
+                        ..LineBox::default()
+                    };
+                }
+                line_box.message_from = message_from;
             }
-            line_box.message_from = message_from;
         }
     } else {
         line_box.message_from = collector
@@ -2370,7 +2389,7 @@ fn scan_codex_work(
             };
             #[cfg(feature = "test-seams")]
             codex::seam::body_opening(path);
-            let replaces_prior = collector.codex_replaces_prior(&key, path);
+            let replaces_prior = collector.codex_replaces_prior(&key);
             let (from, state) = collector.resume_point("codex", &key);
             let mut line_box = LineBox {
                 through: from,
@@ -2411,6 +2430,7 @@ fn scan_codex_work(
                     if replaces_prior && from == 0 && append == 0 {
                         collector.codex_replaced_files.insert(key.clone());
                     }
+                    collector.note_codex_read_from(&key, if append > 0 { append } else { from });
                     save_append(collector, "codex", path, &key, &line_box, append);
                     if codex::is_plain("codex", path) {
                         line_box.save_plain_codex_messages(collector, &key, true);

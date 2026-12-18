@@ -13,7 +13,7 @@ const CUTOFF: i64 = NOW - 3 * 86_400_000;
 const USED: i64 = 1_794_657_600_000;
 const USED_TEXT: &str = "2026-11-14T12:00:00Z";
 
-fn write_old(path: &Path, lines: &[Value]) {
+fn write_at(path: &Path, lines: &[Value], mtime_ms: i64) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
     fs::write(path, text).unwrap();
@@ -21,11 +21,15 @@ fn write_old(path: &Path, lines: &[Value]) {
         .write(true)
         .open(path)
         .unwrap()
-        .set_modified(UNIX_EPOCH + Duration::from_millis(OLD as u64))
+        .set_modified(UNIX_EPOCH + Duration::from_millis(mtime_ms as u64))
         .unwrap();
 }
 
-fn scan_with(home: &Path, kind: &str, previous: Option<&Value>, extra: Value) -> Value {
+fn write_old(path: &Path, lines: &[Value]) {
+    write_at(path, lines, OLD);
+}
+
+fn request_with(kind: &str, previous: Option<&Value>, extra: Value) -> protocol::Request {
     let mut prints = json!({"_store": {
         "settledBefore": {kind: CUTOFF}, "settledSlot": NOW / SLOT_MS,
     }});
@@ -33,8 +37,18 @@ fn scan_with(home: &Path, kind: &str, previous: Option<&Value>, extra: Value) ->
         prints[kind] = previous["kinds"][kind]["fingerprints"].clone();
     }
     let input = json!({"kinds":[kind],"minDateMs":0,"fingerprints":prints,"cwd":false,"extraRoots":extra});
-    let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
-    protocol::scan(&request, home, &Env::default())
+    protocol::parse_request(input.to_string().as_bytes()).unwrap()
+}
+
+fn scan_with(home: &Path, kind: &str, previous: Option<&Value>, extra: Value) -> Value {
+    protocol::scan(&request_with(kind, previous, extra), home, &Env::default())
+}
+
+fn capped_scan(home: &Path, kind: &str, previous: &Value, cap: usize) -> (Value, usize) {
+    let request = request_with(kind, Some(previous), json!({}));
+    let bytes = protocol::scan_persistent_bounded_bytes(request, home, &Env::default(), cap);
+    assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+    (serde_json::from_slice(&bytes).unwrap(), bytes.len())
 }
 
 fn scan(home: &Path, kind: &str, previous: Option<&Value>) -> Value {
@@ -80,6 +94,26 @@ fn unread_usage_prints_never_settle() {
     assert!(!collector::settled_print(&print, 10));
     let print = json!({"pathKey":"p","mtimeMs":1,"newestUsageMs":1});
     assert!(collector::settled_print(&print, 10));
+}
+
+#[test]
+fn only_a_null_or_integer_usage_clock_settles() {
+    for (clock, settles) in [
+        (json!(null), true),
+        (json!(1), true),
+        (json!(-3), true),
+        (json!(20), false),
+        (json!(5.5), false),
+        (json!(1.0), false),
+        (json!("1"), false),
+        (json!(true), false),
+        (json!({"at": 1}), false),
+        (json!([1]), false),
+        (json!(u64::MAX), false),
+    ] {
+        let print = json!({"pathKey":"p","mtimeMs":1,"newestUsageMs":clock});
+        assert_eq!(collector::settled_print(&print, 10), settles, "{clock}");
+    }
 }
 
 #[test]
@@ -214,4 +248,216 @@ fn a_shorter_muse_copy_never_replaces_its_settled_owner() {
         "the shorter copy was read in the settled owner's place"
     );
     assert_eq!(prints(&after, "muse")[key]["pathKey"], owner_print["pathKey"]);
+}
+
+fn omp_line(usage: bool) -> Value {
+    let message = if usage {
+        json!({"role":"assistant","model":"fixture-model","provider":"fixture-provider",
+               "usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0}})
+    } else {
+        json!({"role":"user","content":"a session that never called a model"})
+    };
+    json!({"type":"message","timestamp":USED,"message":message})
+}
+
+fn omp_sessions(home: &Path) -> PathBuf {
+    home.join(".omp/agent/sessions")
+}
+
+fn packed_scan(home: &Path, previous: &Value, cap: Option<usize>) -> Value {
+    let packed = protocol::pack_settled(prints(previous, "omp")).unwrap();
+    let input = json!({"kinds":["omp"],"minDateMs":0,"cwd":false,"fingerprints":{"_store": {
+        "settledBefore": {"omp": CUTOFF}, "settledSlot": NOW / SLOT_MS, "settledPacked": {"omp": packed},
+    }}});
+    let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
+    match cap {
+        Some(cap) => {
+            let bytes = protocol::scan_persistent_bounded_bytes(request, home, &Env::default(), cap);
+            assert!(bytes.len() <= cap);
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        None => protocol::scan(&request, home, &Env::default()),
+    }
+}
+
+const QUIET_OMP_SESSIONS: usize = 60;
+
+#[test]
+fn omp_sessions_without_usage_settle_so_their_prints_stay_out_of_the_frame() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = omp_sessions(home.path());
+    write_old(&sessions.join("2026-11-14T12-00-00_used.jsonl"), &[omp_line(true)]);
+    let base = scan(home.path(), "omp", None);
+    let base_frame = serde_json::to_vec(&packed_scan(home.path(), &base, None))
+        .unwrap()
+        .len();
+
+    for n in 0..QUIET_OMP_SESSIONS {
+        write_old(
+            &sessions.join(format!("2026-11-14T12-{n:02}-00_quiet.jsonl")),
+            &[omp_line(false)],
+        );
+    }
+    let recent = sessions.join("2026-11-14T13-00-00_recent.jsonl");
+    write_old(&recent, &[omp_line(false)]);
+    fs::File::options()
+        .write(true)
+        .open(&recent)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_millis((CUTOFF + 60_000) as u64))
+        .unwrap();
+    let first = scan(home.path(), "omp", None);
+    let read = prints(&first, "omp");
+    assert_eq!(read.len(), QUIET_OMP_SESSIONS + 2);
+    assert_eq!(
+        read.values().filter(|print| print["newestUsageMs"].is_null()).count(),
+        QUIET_OMP_SESSIONS + 1,
+        "{first}"
+    );
+
+    let whole = packed_scan(home.path(), &first, None);
+    let answered = prints(&whole, "omp");
+    let full: Vec<&Value> = answered.values().filter(|print| print.get("size").is_some()).collect();
+    assert_eq!(
+        full.len(),
+        1,
+        "only the session changed after the cutoff comes back as a full print: {whole}"
+    );
+    assert_eq!(full[0]["mtimeMs"], CUTOFF + 60_000);
+    assert_eq!(
+        answered
+            .values()
+            .filter(|print| print["settledConfirmed"] == true)
+            .count(),
+        QUIET_OMP_SESSIONS + 1
+    );
+    assert_eq!(input(&whole), 0);
+
+    let frame = base_frame + QUIET_OMP_SESSIONS * 200 + 1024;
+    let bounded = packed_scan(home.path(), &first, Some(frame));
+    assert_ne!(bounded["kinds"]["omp"]["partial"], true, "{bounded}");
+    assert_eq!(prints(&bounded, "omp").len(), QUIET_OMP_SESSIONS + 2);
+}
+
+const RECENT_OMP_SESSIONS: usize = 120;
+const COMPACT_CONFIRMATION_BYTES: usize = 100;
+
+fn recent_omp_home() -> (tempfile::TempDir, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = omp_sessions(home.path());
+    for n in 0..RECENT_OMP_SESSIONS {
+        let path = sessions.join(format!("2026-11-14T{:02}-{:02}-00_recent.jsonl", 12 + n / 60, n % 60));
+        write_old(&path, &[omp_line(n % 2 == 0)]);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis((CUTOFF + 60_000) as u64))
+            .unwrap();
+    }
+    let first = scan(home.path(), "omp", None);
+    assert_eq!(prints(&first, "omp").len(), RECENT_OMP_SESSIONS);
+    (home, first)
+}
+
+#[test]
+fn unchanged_recent_omp_sessions_confirm_compactly_when_their_prints_overflow_the_frame() {
+    let (home, first) = recent_omp_home();
+    let whole = scan(home.path(), "omp", Some(&first));
+    let answered = prints(&whole, "omp");
+    assert!(
+        answered.values().all(|print| print.get("size").is_some()),
+        "recent sessions written after the cutoff come back as full prints: {whole}"
+    );
+    let whole_bytes = serde_json::to_vec(&whole).unwrap().len();
+
+    let (compact, bytes) = capped_scan(home.path(), "omp", &first, whole_bytes / 2);
+    assert_ne!(compact["kinds"]["omp"]["partial"], true, "{compact}");
+    assert_eq!(compact["kinds"]["omp"]["state"], "ok");
+    assert_eq!(compact["truncated"], false);
+    let confirmed = prints(&compact, "omp");
+    assert_eq!(confirmed.len(), RECENT_OMP_SESSIONS);
+    for (file, print) in confirmed {
+        assert_eq!(print, &json!({"settledConfirmed": true}), "{file}");
+    }
+    let (empty, _) = capped_scan(tempfile::tempdir().unwrap().path(), "omp", &json!({}), whole_bytes);
+    let base = serde_json::to_vec(&empty).unwrap().len();
+    assert!(
+        bytes <= base + RECENT_OMP_SESSIONS * COMPACT_CONFIRMATION_BYTES,
+        "{bytes} bytes for {RECENT_OMP_SESSIONS} confirmations over a {base}-byte empty answer"
+    );
+}
+
+#[test]
+fn an_omp_answer_that_overflows_the_frame_even_when_compact_is_marked_partial() {
+    let (home, first) = recent_omp_home();
+    let cap = RECENT_OMP_SESSIONS * COMPACT_CONFIRMATION_BYTES / 4;
+    let (cut, _) = capped_scan(home.path(), "omp", &first, cap);
+    assert!(
+        cut["kinds"]["omp"]["partial"] == true || cut["truncated"] == true,
+        "an answer that cannot carry every confirmation never claims a complete read: {cut}"
+    );
+}
+
+const UNCHANGED_OMP_SESSIONS: usize = 31;
+
+fn unchanged_omp_home(mtime_ms: i64) -> (tempfile::TempDir, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = omp_sessions(home.path());
+    for n in 0..UNCHANGED_OMP_SESSIONS - 1 {
+        write_at(
+            &sessions.join(format!("2026-11-14T12-{n:02}-00_quiet.jsonl")),
+            &[omp_line(false)],
+            mtime_ms,
+        );
+    }
+    write_at(
+        &sessions.join("2026-11-14T13-00-00_used.jsonl"),
+        &[omp_line(true)],
+        mtime_ms,
+    );
+    let first = scan(home.path(), "omp", None);
+    assert_eq!(prints(&first, "omp").len(), UNCHANGED_OMP_SESSIONS);
+    (home, first)
+}
+
+#[test]
+fn settled_omp_sessions_confirm_compactly_when_an_unpacked_answer_overflows() {
+    for (label, mtime, settled) in [
+        ("written after the cutoff", CUTOFF + 60_000, 0),
+        ("settled", OLD, UNCHANGED_OMP_SESSIONS),
+    ] {
+        let (home, first) = unchanged_omp_home(mtime);
+        let whole = scan(home.path(), "omp", Some(&first));
+        let whole_bytes = serde_json::to_vec(&whole).unwrap().len();
+
+        let (under, _) = capped_scan(home.path(), "omp", &first, whole_bytes);
+        let sent = prints(&under, "omp");
+        assert_eq!(sent.len(), UNCHANGED_OMP_SESSIONS, "{label}");
+        assert!(
+            sent.values().all(|print| print.get("size").is_some()),
+            "{label}: an answer under the frame keeps every full print: {under}"
+        );
+
+        let (over, _) = capped_scan(home.path(), "omp", &first, whole_bytes / 2);
+        assert_ne!(over["kinds"]["omp"]["partial"], true, "{label}: {over}");
+        assert_eq!(over["kinds"]["omp"]["state"], "ok", "{label}");
+        assert_eq!(over["truncated"], false, "{label}");
+        let confirmed = prints(&over, "omp");
+        assert_eq!(confirmed.len(), UNCHANGED_OMP_SESSIONS, "{label}");
+        assert!(
+            confirmed
+                .values()
+                .all(|print| print["settledConfirmed"] == true && print.get("size").is_none()),
+            "{label}: {over}"
+        );
+        assert_eq!(
+            confirmed
+                .values()
+                .filter(|print| **print == json!({"settledCheckedSlot": NOW / SLOT_MS, "settledConfirmed": true}))
+                .count(),
+            settled,
+            "{label}: {over}"
+        );
+    }
 }

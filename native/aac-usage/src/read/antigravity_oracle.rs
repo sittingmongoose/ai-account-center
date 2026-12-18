@@ -208,3 +208,128 @@ fn entries(rows: &Rows, step: bool, deadline: Instant) -> Result<Vec<(f64, MetaO
     }
     Ok(found)
 }
+
+pub(super) type GroupOutcome = (String, String, u64, u8, [u64; 4], Vec<String>);
+
+struct HeldGroup {
+    parent: usize,
+    size: usize,
+    owner: usize,
+    session: String,
+    model: String,
+    stamp: f64,
+    quality: u8,
+    tokens: [u64; 4],
+    ids: Vec<String>,
+}
+
+fn held_find(groups: &mut [HeldGroup], mut index: usize) -> usize {
+    let mut root = index;
+    while groups[root].parent != root {
+        root = groups[root].parent;
+    }
+    while index != root {
+        let parent = groups[index].parent;
+        groups[index].parent = root;
+        index = parent;
+    }
+    root
+}
+
+fn held_merge(groups: &mut [HeldGroup], left: usize, right: usize) {
+    let (mut a, mut b) = (held_find(groups, left), held_find(groups, right));
+    if a == b {
+        return;
+    }
+    if groups[a].size < groups[b].size {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let (target_owner, source_owner) = (groups[a].owner, groups[b].owner);
+    let first_is_target = target_owner < source_owner;
+    let source_better = groups[b].quality > groups[a].quality
+        || (groups[b].quality == groups[a].quality && groups[b].stamp < groups[a].stamp);
+    let (first_model, first_session, first_owner) = if first_is_target {
+        (groups[a].model.clone(), groups[a].session.clone(), groups[a].owner)
+    } else {
+        (groups[b].model.clone(), groups[b].session.clone(), groups[b].owner)
+    };
+    let model = if first_model == AGY_UNKNOWN {
+        if first_is_target {
+            groups[b].model.clone()
+        } else {
+            groups[a].model.clone()
+        }
+    } else {
+        first_model
+    };
+    let (best_stamp, best_quality) = if source_better {
+        (groups[b].stamp, groups[b].quality)
+    } else {
+        (groups[a].stamp, groups[a].quality)
+    };
+    let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
+    let mut ids = std::mem::take(&mut groups[b].ids);
+    ids.append(&mut groups[a].ids);
+    ids.sort();
+    ids.dedup();
+    let source_size = groups[b].size;
+    let target = &mut groups[a];
+    target.tokens = tokens;
+    target.ids = ids;
+    target.model = model;
+    target.session = first_session;
+    target.stamp = best_stamp;
+    target.quality = best_quality;
+    target.owner = first_owner;
+    target.size += source_size;
+    groups[b].parent = a;
+}
+
+pub(super) fn held_groups(read: &[(String, Vec<Candidate>)], learned: &HashMap<u64, String>) -> Vec<GroupOutcome> {
+    let mut groups: Vec<HeldGroup> = Vec::new();
+    let mut identities: HashMap<String, usize> = HashMap::new();
+    for (session, candidates) in read {
+        for candidate in candidates {
+            let index = groups.len();
+            groups.push(HeldGroup {
+                parent: index,
+                size: 1,
+                owner: index,
+                session: session.clone(),
+                model: pick_model(&candidate.static_model, candidate.ids, &candidate.t3_model, learned),
+                stamp: candidate.stamp,
+                quality: candidate.quality,
+                tokens: candidate.tokens,
+                ids: candidate
+                    .keys
+                    .iter()
+                    .filter(|id| !id.is_empty())
+                    .cloned()
+                    .collect::<BTreeSet<String>>()
+                    .into_iter()
+                    .collect(),
+            });
+            for key in &candidate.keys {
+                if let Some(existing) = identities.get(key).copied() {
+                    held_merge(&mut groups, index, existing);
+                }
+                identities.insert(key.clone(), index);
+            }
+        }
+    }
+    groups
+        .iter()
+        .enumerate()
+        .filter(|(index, group)| group.parent == *index)
+        .map(|(_, group)| {
+            (
+                group.session.clone(),
+                group.model.clone(),
+                group.stamp.to_bits(),
+                group.quality,
+                group.tokens,
+                group.ids.clone(),
+            )
+        })
+        .collect()
+}

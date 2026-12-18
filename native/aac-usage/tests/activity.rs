@@ -471,7 +471,6 @@ fn zcode_unread_wal_is_incomplete_coverage() {
     drop(writer);
 }
 
-#[cfg(unix)]
 fn varint(mut value: u64) -> Vec<u8> {
     let mut out = Vec::new();
     while value >= 128 {
@@ -482,17 +481,14 @@ fn varint(mut value: u64) -> Vec<u8> {
     out
 }
 
-#[cfg(unix)]
 fn field_number(field: u64, value: u64) -> Vec<u8> {
     [varint(field * 8), varint(value)].concat()
 }
 
-#[cfg(unix)]
 fn field_bytes(field: u64, value: &[u8]) -> Vec<u8> {
     [varint(field * 8 + 2), varint(value.len() as u64), value.to_vec()].concat()
 }
 
-#[cfg(unix)]
 #[test]
 fn an_untimed_antigravity_step_is_counted_without_a_usage_date() {
     let home = tempfile::tempdir().unwrap();
@@ -627,7 +623,6 @@ fn omp_tears_before_role_are_unread_even_with_a_joined_user_record() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn an_estimated_antigravity_date_is_disclosed_across_unchanged_rescans() {
     let home = tempfile::tempdir().unwrap();
@@ -1856,4 +1851,216 @@ fn r75_omp_multipass_recovery_survives_utf8_rolling_tail_boundary() {
         p2["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
         "{p2}"
     );
+}
+
+fn antigravity_steps(db: &Path, first: u64, count: u64, at_ms: i64) {
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut connection = Connection::open(db).unwrap();
+    connection
+        .execute_batch("CREATE TABLE IF NOT EXISTS steps (idx INTEGER, metadata BLOB)")
+        .unwrap();
+    let stamp = [
+        field_number(1, (at_ms / 1000) as u64),
+        field_number(2, (at_ms % 1000) as u64 * 1_000_000),
+    ]
+    .concat();
+    let transaction = connection.transaction().unwrap();
+    {
+        let mut insert = transaction.prepare("INSERT INTO steps VALUES (?1, ?2)").unwrap();
+        for n in first..first + count {
+            let usage = [
+                field_number(2, 100),
+                field_number(3, 20),
+                field_bytes(11, format!("usage-{n}").as_bytes()),
+            ]
+            .concat();
+            let metadata = [
+                field_bytes(24, &field_bytes(12, b"claude-opus-4-6")),
+                field_bytes(9, &usage),
+                field_bytes(8, &stamp),
+            ]
+            .concat();
+            insert.execute((n as i64, metadata)).unwrap();
+        }
+    }
+    transaction.commit().unwrap();
+}
+
+#[test]
+fn an_antigravity_home_past_two_hundred_thousand_usage_records_reads_complete() {
+    const PER_DB: u64 = 50_001;
+    const DBS: u64 = 4;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    for db in 0..DBS {
+        let path = h.join(format!(".gemini/antigravity/conversations/conversation-{db}.db"));
+        antigravity_steps(&path, db * PER_DB, PER_DB, at);
+        touched(&path, at);
+    }
+
+    let answer = scan(h, &["antigravity"], None);
+    let read = &answer["kinds"]["antigravity"];
+    assert!(read.get("partial").is_none(), "{read}");
+    assert_ne!(answer["truncated"], true);
+    let input: u64 = answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["i"].as_u64().unwrap())
+        .sum();
+    assert_eq!(input, 100 * PER_DB * DBS);
+    assert_eq!(clock(&answer, "antigravity"), current(at));
+}
+
+#[test]
+fn an_antigravity_home_past_the_database_cap_reports_its_search_limit() {
+    const DATABASE_CAP: usize = 2_000;
+    let home = tempfile::tempdir().unwrap();
+    let conversations = home.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&conversations).unwrap();
+    for n in 0..=DATABASE_CAP {
+        fs::File::create(conversations.join(format!("conversation-{n:05}.db"))).unwrap();
+    }
+
+    let answer = scan(home.path(), &["antigravity"], None);
+    let read = &answer["kinds"]["antigravity"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(
+        read["searchLimit"],
+        json!({"read": DATABASE_CAP, "found": null}),
+        "{read}"
+    );
+}
+
+#[test]
+fn an_antigravity_home_past_the_usage_record_cap_reports_its_search_limit() {
+    const CANDIDATE_CAP: u64 = 600_000;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let full = h.join(".gemini/antigravity/conversations/conversation-0.db");
+    antigravity_steps(&full, 0, CANDIDATE_CAP, at);
+    touched(&full, at);
+    fs::File::create(h.join(".gemini/antigravity/conversations/conversation-0a.db")).unwrap();
+    let over = h.join(".gemini/antigravity/conversations/conversation-1.db");
+    antigravity_steps(&over, CANDIDATE_CAP, 1, at - 1000);
+    touched(&over, at - 1000);
+
+    let answer = scan(h, &["antigravity"], None);
+    let read = &answer["kinds"]["antigravity"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(read["searchLimit"], json!({"read": 2, "found": 3}), "{read}");
+}
+
+#[test]
+fn an_antigravity_folder_past_the_depth_limit_reports_its_search_limit() {
+    let home = tempfile::tempdir().unwrap();
+    let mut deep = home.path().join(".gemini/antigravity/conversations");
+    for level in 0..=32 {
+        deep = deep.join(format!("level-{level}"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::File::create(deep.join("conversation.db")).unwrap();
+
+    let answer = scan(home.path(), &["antigravity"], None);
+    let read = &answer["kinds"]["antigravity"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(read["searchLimit"], json!({"read": 0, "found": null}), "{read}");
+}
+
+fn antigravity_input(answer: &Value) -> u64 {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["k"] == "antigravity")
+        .map(|row| row["i"].as_u64().unwrap())
+        .sum()
+}
+
+#[test]
+fn a_database_moved_past_the_depth_limit_holds_the_antigravity_print_and_rows() {
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    for (levels, hidden) in [(32, false), (33, true)] {
+        let home = tempfile::tempdir().unwrap();
+        let conversations = home.path().join(".gemini/antigravity/conversations");
+        let shown = conversations.join("a.db");
+        let moved = conversations.join("b.db");
+        antigravity_steps(&shown, 0, 1, at);
+        antigravity_steps(&moved, 1, 2, at);
+        let first = scan(home.path(), &["antigravity"], None);
+        assert_eq!(antigravity_input(&first), 300, "{first}");
+
+        let deep = (0..levels).fold(conversations.clone(), |path, _| path.join("d"));
+        fs::create_dir_all(&deep).unwrap();
+        fs::rename(&moved, deep.join("b.db")).unwrap();
+        antigravity_steps(&shown, 3, 4, at);
+        let grown = scan(home.path(), &["antigravity"], Some(&first));
+        let read = &grown["kinds"]["antigravity"];
+        if hidden {
+            assert_eq!(read["partial"], true, "{read}");
+            assert_eq!(read["searchLimit"], json!({"read": 1, "found": null}), "{read}");
+            assert_eq!(
+                read["fingerprints"],
+                json!({}),
+                "a walk that missed a database must not replace the print that covers it"
+            );
+            assert_eq!(antigravity_input(&grown), 0, "{grown}");
+            fs::rename(deep.join("b.db"), conversations.join("b.db")).unwrap();
+            fs::remove_dir_all(conversations.join("d")).unwrap();
+            let cleared = scan(home.path(), &["antigravity"], Some(&first));
+            let read = &cleared["kinds"]["antigravity"];
+            assert!(read.get("partial").is_none(), "{read}");
+            assert_eq!(antigravity_input(&cleared), 700, "{cleared}");
+        } else {
+            assert!(read.get("partial").is_none(), "{read}");
+            assert_eq!(read["fingerprints"].as_object().map(|prints| prints.len()), Some(1));
+            assert_eq!(antigravity_input(&grown), 700, "{grown}");
+        }
+    }
+}
+
+#[test]
+fn an_antigravity_home_past_the_database_cap_holds_its_print_and_rows_until_it_drops_back() {
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let home = tempfile::tempdir().unwrap();
+    let conversations = home.path().join(".gemini/antigravity/conversations");
+    let used = conversations.join("conversation-00000.db");
+    antigravity_steps(&used, 0, 1, at);
+    for n in 1..2_000 {
+        fs::File::create(conversations.join(format!("conversation-{n:05}.db"))).unwrap();
+    }
+    let first = scan(home.path(), &["antigravity"], None);
+    assert!(first["kinds"]["antigravity"].get("partial").is_none(), "{first}");
+    assert_eq!(antigravity_input(&first), 100, "{first}");
+
+    let extra = conversations.join("conversation-02000.db");
+    fs::File::create(&extra).unwrap();
+    antigravity_steps(&used, 1, 2, at);
+    let over = scan(home.path(), &["antigravity"], Some(&first));
+    let read = &over["kinds"]["antigravity"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(read["searchLimit"], json!({"read": 2_000, "found": null}), "{read}");
+    assert_eq!(read["fingerprints"], json!({}), "{read}");
+    assert_eq!(antigravity_input(&over), 0, "{over}");
+
+    fs::remove_file(&extra).unwrap();
+    let back = scan(home.path(), &["antigravity"], Some(&first));
+    assert!(back["kinds"]["antigravity"].get("partial").is_none(), "{back}");
+    assert_eq!(antigravity_input(&back), 300, "{back}");
+}
+
+#[test]
+fn an_antigravity_home_past_the_folder_limit_reports_its_search_limit() {
+    let home = tempfile::tempdir().unwrap();
+    let conversations = home.path().join(".gemini/antigravity/conversations");
+    for n in 0..=10_000 {
+        fs::create_dir_all(conversations.join(format!("folder-{n:05}"))).unwrap();
+    }
+
+    let answer = scan(home.path(), &["antigravity"], None);
+    let read = &answer["kinds"]["antigravity"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(read["searchLimit"], json!({"read": 0, "found": null}), "{read}");
 }

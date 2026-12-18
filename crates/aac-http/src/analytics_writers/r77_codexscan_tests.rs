@@ -3,7 +3,7 @@ use super::scan_state::Checkpoint;
 use super::*;
 use std::collections::BTreeMap;
 
-const HOST: &str = "linux";
+const HOST: &str = "ubuntu";
 const SETTLED_BEFORE: &str = "2026-11-20T00:00:00.000Z";
 const FIRST_HOUR: &str = "2026-12-01T10:00:00.000Z";
 const SECOND_HOUR: &str = "2026-12-02T10:00:00.000Z";
@@ -52,6 +52,7 @@ struct Lab {
 struct Pass {
     answer: Value,
     complete: bool,
+    states: Vec<Value>,
 }
 
 impl Lab {
@@ -152,6 +153,11 @@ impl Lab {
     }
 
     fn request(&self, now: i64) -> (String, HashSet<String>) {
+        let scan_args = self.scan_args(now).expect("request fits");
+        (scan_args.text.get().to_owned(), scan_args.packed)
+    }
+
+    fn scan_args(&self, now: i64) -> Option<scan_state::ScanArgs> {
         let kinds = ["codex".to_owned()];
         let args = scan_request(
             &kinds,
@@ -166,11 +172,9 @@ impl Lab {
         let requests = checkpoint
             .requests(&self.engine, HOST, args, &kinds, &settled, now)
             .expect("requests");
-        let scan_args = checkpoint
+        checkpoint
             .args(&self.engine, HOST, &requests, &kinds)
             .expect("args")
-            .expect("request fits");
-        (scan_args.text.get().to_owned(), scan_args.packed)
     }
 
     fn scan(&self, now: i64) -> (HashSet<String>, Vec<u8>) {
@@ -192,6 +196,20 @@ impl Lab {
 
     fn merge(&mut self, now: i64, packed: HashSet<String>, bytes: Vec<u8>) -> Pass {
         let answer: Value = serde_json::from_slice(&bytes).expect("answer json");
+        let call = Call::Answered {
+            packed,
+            answer: Ok(scan_answer::Held::plain(bytes)),
+        };
+        let (states, complete) = self.apply(now, call);
+        Pass {
+            answer,
+            complete,
+            states,
+        }
+    }
+
+    fn apply(&mut self, now: i64, call: Call) -> (Vec<Value>, bool) {
+        let skipped = matches!(call, Call::Skipped);
         let mut states = Vec::new();
         let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
         let (applied, saved) = apply_calls(
@@ -199,19 +217,18 @@ impl Lab {
             &self.engine,
             HOST,
             (now, now - 31 * DAY),
-            vec![(
-                vec!["codex".to_owned()],
-                Call::Answered {
-                    packed,
-                    answer: Ok(scan_answer::Held::plain(bytes)),
-                },
-            )],
+            vec![(vec!["codex".to_owned()], call)],
             &|_| (false, false),
             &self.pricing,
             &mut states,
         )
         .expect("apply calls");
-        saved.expect("saved option").expect("saved checkpoint");
+        match saved {
+            Some(saved) => {
+                saved.expect("saved checkpoint");
+            }
+            None => assert!(skipped, "an answered call saves the checkpoint: {states:?}"),
+        }
         let scanner_owned = HashSet::from(["codex".to_owned()]);
         let no_local = HashSet::new();
         let frame = ReportFrame {
@@ -230,7 +247,23 @@ impl Lab {
         let result = ingest_live_reports(&self.engine, typed).expect("ingest live report");
         assert!(result.refused.is_empty());
         self.ingestor.accept(remember, &result);
-        Pass { answer, complete }
+        (states, complete)
+    }
+
+    fn source(&self, now: i64) -> Value {
+        let sources = aac_store::ops::call(
+            &self.engine,
+            "activitySources",
+            &json!({"fromMs": now - 31 * DAY, "toMs": now}).to_string(),
+        )
+        .expect("activity sources");
+        sources["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["computer"] == HOST && source["tool"] == "codex")
+            .cloned()
+            .expect("the codex source")
     }
 
     fn prints(&self, now: i64) -> Map<String, Value> {
@@ -1497,4 +1530,456 @@ fn r79_codex_interior_edit_with_restored_mtime_repairs_usage_without_messages() 
 #[test]
 fn r79_codex_interior_edit_with_restored_mtime_repairs_usage_with_messages() {
     codex_interior_correction_with_restored_mtime(true);
+}
+
+const LONG_HOUR: &str = "2026-12-02T20:00:00.000Z";
+
+fn long_rollout(lab: &Lab, tag: u32, turns: u64) -> String {
+    let path = lab.rebound.with_file_name(format!(
+        "rollout-2026-12-02T20-00-00-{}.jsonl",
+        session_id(tag)
+    ));
+    let when = LONG_HOUR.replace(".000Z", "Z");
+    let mut body = [
+        json!({"type": "session_meta", "payload": {"id": session_id(tag), "originator": "codex_cli_rs", "cli_version": "1"}}),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect::<String>();
+    for turn in 1..=turns {
+        body.push_str(&format!(
+            "{}\n",
+            json!({"timestamp": when, "type": "event_msg", "payload": {"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}}})
+        ));
+    }
+    std::fs::write(&path, body).expect("long rollout");
+    file_key(tag)
+}
+
+fn pass_with_lines(
+    lab: &mut Lab,
+    now: i64,
+    lines: Option<u64>,
+    edit: impl FnOnce(&mut Map<String, Value>),
+) -> Pass {
+    pass_capped(lab, now, lines, REPLY_CAP, edit)
+}
+
+fn pass_capped(
+    lab: &mut Lab,
+    now: i64,
+    lines: Option<u64>,
+    cap: usize,
+    edit: impl FnOnce(&mut Map<String, Value>),
+) -> Pass {
+    let (text, packed) = lab.request(now);
+    let mut frame: Value = serde_json::from_str(&text).expect("request json");
+    edit(
+        frame["fingerprints"]["codex"]
+            .as_object_mut()
+            .expect("codex prints"),
+    );
+    let mut request =
+        aac_usage::protocol::parse_request(frame.to_string().as_bytes()).expect("agent request");
+    request.line_budget = lines;
+    let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(
+        request,
+        lab.home.path(),
+        &lab.env(),
+        cap,
+    );
+    lab.merge(now, packed, bytes)
+}
+
+fn stamp_older_classifier(prints: &mut Map<String, Value>, key: &str) {
+    let print = prints.get_mut(key).expect("long print");
+    print["usageSkipped"] = json!(true);
+    print
+        .as_object_mut()
+        .expect("print object")
+        .remove("codexOversizedChecked");
+}
+
+fn sent_messages(pass: &Pass) -> usize {
+    pass.answer["messages"].as_array().map_or(0, Vec::len)
+}
+
+const MESSAGE_FRAME_BYTES: usize = 2753;
+
+#[test]
+fn r81_a_cut_legacy_reread_under_a_bounded_frame_keeps_its_progress_and_finishes() {
+    let mut lab = Lab::new();
+    let key = long_rollout(&lab, 0x7777_0003, 10);
+    std::thread::sleep(Duration::from_millis(75));
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.hour_input(LONG_HOUR), 1000);
+
+    let mut cached = Vec::new();
+    let mut sent = Vec::new();
+    for pass in 1..=6 {
+        let now = start + pass * MINUTE;
+        let step = pass_capped(&mut lab, now, Some(4), MESSAGE_FRAME_BYTES, |prints| {
+            if pass == 1 {
+                stamp_older_classifier(prints, &key);
+            }
+        });
+        cached.push(lab.cached_hour_input(LONG_HOUR, now));
+        let print = &step.answer["kinds"]["codex"]["fingerprints"][&key];
+        println!(
+            "pass {pass}: cached {:?} messages {} replaced {} truncated {} readFrom {} readThrough {} msgThrough {}",
+            cached.last(),
+            sent_messages(&step),
+            step.answer["kinds"]["codex"]["replacedFiles"],
+            step.answer["truncated"],
+            print["readFrom"],
+            print["readThrough"],
+            print["msgThrough"]
+        );
+        sent.push(sent_messages(&step));
+    }
+    assert_eq!(cached, [200, 600, 1000, 1000, 1000, 1000]);
+    assert_eq!(sent, [0; 6]);
+    let settled = lab.pass(start + 7 * MINUTE);
+    assert!(settled.complete, "{}", settled.answer);
+    assert!(
+        settled.answer["kinds"]["codex"]
+            .get("replacedFiles")
+            .is_none()
+    );
+    assert_eq!(sent_messages(&settled), 0);
+    assert_eq!(lab.hour_input(LONG_HOUR), 1000);
+}
+
+const PRE_WINDOW_CLOCK: &str = "2026-10-01T05:00:00.000Z";
+const EDGE_HOUR: &str = "2026-11-03T00:00:00.000Z";
+const EDGE_CLOCK: &str = "2026-11-03T00:45:00.000Z";
+const HOUR: i64 = 3_600_000;
+
+fn timed_rollout(lab: &Lab, tag: u32, clocks: &[&str]) -> (PathBuf, String) {
+    let path = lab.rebound.with_file_name(format!(
+        "rollout-2026-10-01T05-00-00-{}.jsonl",
+        session_id(tag)
+    ));
+    let mut body = [
+        json!({"type": "session_meta", "payload": {"id": session_id(tag), "originator": "codex_cli_rs", "cli_version": "1"}}),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect::<String>();
+    for (index, clock) in clocks.iter().enumerate() {
+        let turn = index as u64 + 1;
+        body.push_str(&format!(
+            "{}\n",
+            json!({"timestamp": clock.replace(".000Z", "Z"), "type": "event_msg", "payload": {"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}}})
+        ));
+    }
+    std::fs::write(&path, body).expect("timed rollout");
+    (path, file_key(tag))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    DeletedBeforeCatchUp,
+    EdgeHourLeavesBeforeCatchUp,
+}
+
+fn history_after(restart: bool, ending: Ending) -> [u64; 3] {
+    let mut lab = Lab::new();
+    let mut clocks = vec![PRE_WINDOW_CLOCK; 2];
+    clocks.extend([EDGE_CLOCK; 4]);
+    clocks.extend([LONG_HOUR; 4]);
+    let (path, key) = timed_rollout(&lab, 0x7777_0004, &clocks);
+    let start = at("2026-12-04T00:30:00.000Z");
+    assert!(lab.pass(start).complete);
+    let held = [EDGE_HOUR, LONG_HOUR, FIRST_HOUR].map(|hour| lab.hour_input(hour));
+    assert_eq!(held, [400, 400, 100]);
+
+    let lagging = start + MINUTE;
+    if restart {
+        let cut = pass_with_lines(&mut lab, lagging, Some(4), |prints| {
+            let print = prints.get_mut(&key).expect("timed print");
+            print["msgThrough"] = json!(0);
+            print
+                .as_object_mut()
+                .expect("print object")
+                .remove("msgHead");
+        });
+        assert_eq!(cut.answer["kinds"]["codex"]["replacedFiles"], json!([key]));
+        assert!(!cut.complete);
+    } else {
+        assert!(lab.pass(lagging).complete);
+    }
+    let amber = [EDGE_HOUR, LONG_HOUR, FIRST_HOUR].map(|hour| lab.hour_input(hour));
+    let later = start + 2 * HOUR;
+    match ending {
+        Ending::DeletedBeforeCatchUp => {
+            std::fs::remove_file(&path).expect("delete the rollout");
+            assert!(lab.pass(start + 2 * MINUTE).complete);
+            assert!(lab.pass(later).complete);
+        }
+        Ending::EdgeHourLeavesBeforeCatchUp => {
+            for step in 0..4 {
+                if lab.pass(later + step * MINUTE).complete {
+                    break;
+                }
+            }
+            assert!(lab.pass(later + 5 * MINUTE).complete);
+        }
+    }
+    let kept = [EDGE_HOUR, LONG_HOUR, FIRST_HOUR].map(|hour| lab.hour_input(hour));
+    println!("restart {restart} {ending:?}: held {held:?} amber {amber:?} kept {kept:?}");
+    kept
+}
+
+#[test]
+fn r81_a_restart_cut_then_deleted_keeps_what_a_deletion_without_the_restart_keeps() {
+    assert_eq!(
+        history_after(true, Ending::DeletedBeforeCatchUp),
+        history_after(false, Ending::DeletedBeforeCatchUp)
+    );
+}
+
+#[test]
+fn r81_a_restart_cut_while_its_oldest_hour_leaves_the_window_keeps_that_hour() {
+    assert_eq!(
+        history_after(true, Ending::EdgeHourLeavesBeforeCatchUp),
+        history_after(false, Ending::EdgeHourLeavesBeforeCatchUp)
+    );
+}
+
+#[test]
+fn r80_a_cut_reread_counts_each_row_once_and_finishes() {
+    let mut lab = Lab::new();
+    let key = long_rollout(&lab, 0x7777_0001, 6);
+    std::thread::sleep(Duration::from_millis(75));
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.hour_input(LONG_HOUR), 600);
+
+    let reread = pass_with_lines(&mut lab, start + MINUTE, Some(4), |prints| {
+        let print = prints.get_mut(&key).expect("long print");
+        print["usageSkipped"] = json!(true);
+        print
+            .as_object_mut()
+            .expect("print object")
+            .remove("codexOversizedChecked");
+    });
+    assert_eq!(
+        reread.answer["kinds"]["codex"]["replacedFiles"],
+        json!([key])
+    );
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + MINUTE), 200);
+
+    let resumed = pass_with_lines(&mut lab, start + 2 * MINUTE, Some(2), |_| {});
+    assert!(!resumed.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + 2 * MINUTE), 400);
+
+    let finished = pass_with_lines(&mut lab, start + 3 * MINUTE, None, |_| {});
+    assert!(finished.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + 3 * MINUTE), 600);
+    assert_eq!(lab.hour_input(LONG_HOUR), 600);
+    assert_eq!(lab.hour_input(FIRST_HOUR), 100);
+    assert_eq!(lab.hour_input(BYSTANDER_HOUR), 50);
+}
+
+#[test]
+fn r80_a_restart_cut_before_its_first_row_counts_each_row_once() {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    let key = long_rollout(&lab, 0x7777_0002, 6);
+    std::thread::sleep(Duration::from_millis(75));
+    let first = pass_with_lines(&mut lab, start + MINUTE, Some(4), |_| {});
+    assert!(!first.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + MINUTE), 200);
+
+    let restarted = pass_with_lines(&mut lab, start + 2 * MINUTE, Some(2), |prints| {
+        let print = prints.get_mut(&key).expect("long print");
+        print["msgThrough"] = json!(0);
+        print
+            .as_object_mut()
+            .expect("print object")
+            .remove("msgHead");
+    });
+    assert!(!restarted.complete);
+
+    let finished = pass_with_lines(&mut lab, start + 3 * MINUTE, None, |_| {});
+    assert!(finished.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + 3 * MINUTE), 600);
+    assert_eq!(lab.hour_input(LONG_HOUR), 600);
+}
+
+const PAGES_PAST_THE_REQUEST: usize = 4;
+const PRINTS_PER_PAGE: usize = 10_000;
+const PRINT_NOISE_BYTES: usize = 400;
+
+fn incompressible_hex(bytes: usize) -> String {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut text = String::with_capacity(bytes);
+    while text.len() < bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        text.push_str(&format!("{state:016x}"));
+    }
+    text
+}
+
+fn codex_cell(lab: &Lab, now: i64, range: &str) -> Value {
+    let live = crate::analytics_live::Live::default();
+    let payload = crate::analytics_route::compose(
+        Arc::clone(&lab.engine),
+        lab.ccs.path(),
+        None,
+        &live,
+        Some(&format!("platform=windows&range={range}&tz=UTC")),
+        now,
+    )
+    .expect("compose");
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/spec/views/analytics/cases.json"),
+        )
+        .expect("cases.json"),
+    )
+    .expect("cases json");
+    let offsets: Vec<[i64; 2]> = record["zone"]["offsets"]
+        .as_array()
+        .expect("offsets")
+        .iter()
+        .map(|row| {
+            [
+                row[0].as_i64().expect("start"),
+                row[1].as_i64().expect("minutes"),
+            ]
+        })
+        .collect();
+    let zone = aac_num::intl::Zone::proven(
+        record["zone"]["from"].as_i64().expect("from"),
+        record["zone"]["to"].as_i64().expect("to"),
+        &offsets,
+    )
+    .expect("zone");
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|word| word.as_str().expect("probe word").to_owned())
+        .collect();
+    let style = aac_num::intl::proven_style(&probe).expect("style");
+    let included = aac_views::analytics_usage_included::included_view(&payload, now, &zone, style)
+        .expect("included view");
+    let row = included["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["tool"] == "Codex")
+        .cloned()
+        .unwrap_or_else(|| panic!("the Codex row: {included}"));
+    row["cells"]
+        .as_array()
+        .expect("cells")
+        .iter()
+        .find(|cell| cell["id"] == HOST)
+        .cloned()
+        .unwrap_or_else(|| panic!("the {HOST} cell: {row}"))
+}
+
+fn codex_state(states: &[Value]) -> &Value {
+    states
+        .iter()
+        .find(|state| state["tool"] == "codex")
+        .expect("a codex source state")
+}
+
+#[test]
+fn r80_a_tool_past_either_frame_limit_is_never_ok_and_keeps_its_usage() {
+    let mut lab = Lab::new();
+    lab.quiet_rollouts(40);
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert!(lab.pass(start + MINUTE).complete);
+    let held = (lab.inputs(), lab.hour_input(QUIET_HOUR));
+    assert_eq!(held, ([100, 0, 0, 50], 400));
+    let read = lab.source(start + MINUTE);
+    assert_eq!(read["state"], "ok", "{read}");
+    let last_complete = read["lastCompleteMs"].clone();
+
+    let answer_at = start + 2 * MINUTE;
+    let (text, packed) = lab.packed_request(answer_at, |_| {});
+    let whole = lab.scan_text(&text, REPLY_CAP);
+    let compact = lab.scan_text(&text, whole.len() - 1);
+    let cut = lab.scan_text(&text, compact.len() / 2);
+    let answer_cliff = lab.merge(answer_at, packed, cut);
+    assert!(!answer_cliff.complete, "{}", answer_cliff.answer);
+    let state = codex_state(&answer_cliff.states);
+    assert_eq!(state["state"], "scanning", "{state}");
+    let shown = lab.source(answer_at);
+    assert_eq!(shown["state"], "partial", "{shown}");
+    assert_eq!(shown["cause"], Value::Null, "{shown}");
+    assert_eq!(shown["lastCompleteMs"], last_complete, "{shown}");
+    assert_eq!((lab.inputs(), lab.hour_input(QUIET_HOUR)), held);
+    let cell = codex_cell(&lab, answer_at, "7d");
+    assert_eq!(cell["tone"], "cached", "{cell}");
+    assert!(
+        cell["text"].as_str().expect("text").starts_with("Cached"),
+        "{cell}"
+    );
+
+    let noise = incompressible_hex(PAGES_PAST_THE_REQUEST * PRINTS_PER_PAGE * PRINT_NOISE_BYTES);
+    let mut index = 0usize;
+    for page in 0..PAGES_PAST_THE_REQUEST {
+        let mut grown: Value = serde_json::from_slice(&whole).expect("answer json");
+        grown["kinds"]["codex"]["partial"] = json!(true);
+        let prints = grown["kinds"]["codex"]["fingerprints"]
+            .as_object_mut()
+            .expect("answer prints");
+        for _ in 0..PRINTS_PER_PAGE {
+            let key = format!("{:064x}", 0xfeed_0000_0000_u64 + index as u64);
+            let extra = &noise[index * PRINT_NOISE_BYTES..(index + 1) * PRINT_NOISE_BYTES];
+            prints.insert(
+                key.clone(),
+                json!({"pathKey": key, "size": 1, "mtimeMs": 1, "extra": extra}),
+            );
+            index += 1;
+        }
+        let grown = serde_json::to_vec(&grown).expect("grown answer");
+        assert!(grown.len() <= aac_protocol::MAX_SCAN_FRAME_BYTES);
+        let grown_at = start + (3 + page as i64) * MINUTE;
+        let packed = HashSet::from(["codex".to_owned()]);
+        assert!(!lab.merge(grown_at, packed, grown).complete);
+    }
+    let request_at = start + (3 + PAGES_PAST_THE_REQUEST as i64) * MINUTE;
+    assert!(
+        lab.scan_args(request_at).is_none(),
+        "prints that do not fit the request frame get no request"
+    );
+    let (states, complete) = lab.apply(request_at, Call::Skipped);
+    assert!(!complete);
+    let state = codex_state(&states);
+    assert_eq!(state["state"], "unreadable", "{state}");
+    assert_eq!(state["cause"], "source_limit", "{state}");
+    let shown = lab.source(request_at);
+    assert_eq!(shown["state"], "unreadable", "{shown}");
+    assert_eq!(shown["cause"], "source_limit", "{shown}");
+    assert_eq!(shown["lastCompleteMs"], last_complete, "{shown}");
+    assert_eq!((lab.inputs(), lab.hour_input(QUIET_HOUR)), held);
+    let cell = codex_cell(&lab, request_at, "7d");
+    assert_eq!(cell["text"], "Read, partial", "{cell}");
+    assert_eq!(cell["tone"], "cached", "{cell}");
+    let tip = cell["tip"].as_str().expect("tip");
+    assert!(
+        tip.starts_with("Some usage log sources exceeded the scan limit."),
+        "{cell}"
+    );
+    assert!(tip.contains("Last full read"), "{cell}");
+    let empty = codex_cell(&lab, request_at + 10 * DAY, "24h");
+    assert_eq!(empty["text"], "Can't read", "{empty}");
+    assert_eq!(empty["tone"], "unavailable", "{empty}");
 }

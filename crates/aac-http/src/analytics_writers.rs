@@ -28,6 +28,8 @@ mod migration;
 mod r77_codexscan_tests;
 #[cfg(test)]
 mod r77_wincodex_tests;
+#[cfg(test)]
+mod r82_quiet_tests;
 mod scan_answer;
 mod scan_print;
 mod scan_state;

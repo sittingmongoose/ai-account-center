@@ -557,7 +557,7 @@ impl Serialize for MessageWire<'_> {
 
 enum SettledWire {
     Packed(Vec<(CompactHash, u64)>),
-    Full(Vec<(CompactHash, Value)>),
+    Full(Vec<(CompactHash, u64, Value)>),
 }
 
 impl SettledWire {
@@ -570,6 +570,28 @@ impl SettledWire {
 
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    fn hex_keys(&self) -> HashSet<String> {
+        match self {
+            Self::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
+            Self::Full(entries) => entries.iter().map(|(key, _, _)| key.to_hex_string()).collect(),
+        }
+    }
+
+    fn pack(&mut self) -> bool {
+        let Self::Full(entries) = self else {
+            return false;
+        };
+        if entries.is_empty() {
+            return false;
+        }
+        let packed = std::mem::take(entries)
+            .into_iter()
+            .map(|(key, slot, _)| (key, slot))
+            .collect();
+        *self = Self::Packed(packed);
+        true
     }
 }
 
@@ -602,7 +624,7 @@ impl Serialize for KindFingerprintsWire {
                 }
             }
             SettledWire::Full(entries) => {
-                for (key, val) in entries {
+                for (key, _, val) in entries {
                     if !self.fresh.is_empty() && self.fresh.contains_key(&key.to_hex_string()) {
                         continue;
                     }
@@ -1229,6 +1251,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.optional_root() == (print.optional_root == Some(true))
         && prior.session_rebound() == print.session_rebound
         && prior.omp_oversized_checked() == print.omp_oversized_checked
+        && prior.codex_oversized_checked() == print.codex_oversized_checked
         && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
         && prior.grok_turns() == print.grok_turns.as_ref()
@@ -1260,10 +1283,7 @@ fn prune_cursor_replaced(data: &mut KindAnswer) {
         && data.unreadable_folders.is_none()
         && !data.wal_unread;
     if complete_inventory {
-        let settled: HashSet<String> = match &data.fingerprints.settled {
-            SettledWire::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-            SettledWire::Full(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-        };
+        let settled = data.fingerprints.settled.hex_keys();
         if let Some(files) = &mut data.replaced_files {
             files.retain(|file| !data.fingerprints.fresh.contains_key(file) && !settled.contains(file));
             if files.is_empty() {
@@ -1740,7 +1760,7 @@ impl ScanAnswer {
     fn has_droppable_prior_quiet(&self) -> bool {
         let active = self.active_file_keys();
         self.kinds.iter().any(|(kind, data)| {
-            if kind == read::grok::KIND && !data.fingerprints.quiet.is_empty() {
+            if !data.fingerprints.quiet.is_empty() {
                 return true;
             }
             if data.prior_quiet.is_empty() {
@@ -1763,7 +1783,7 @@ impl ScanAnswer {
         let prev_truncated = self.truncated;
         let mut stashed = Vec::new();
         for (idx, (kind, data)) in self.kinds.iter_mut().enumerate() {
-            if data.prior_quiet.is_empty() {
+            if data.prior_quiet.is_empty() && data.fingerprints.quiet.is_empty() {
                 continue;
             }
             let active_files = active.get(kind);
@@ -1783,11 +1803,7 @@ impl ScanAnswer {
                 }
             }
             data.fingerprints.fresh = kept;
-            let compact = if kind == read::grok::KIND {
-                std::mem::take(&mut data.fingerprints.quiet)
-            } else {
-                Vec::new()
-            };
+            let compact = std::mem::take(&mut data.fingerprints.quiet);
             if !removed.is_empty() || !compact.is_empty() {
                 let prev_partial = data.partial;
                 let prev_cursor_snapshot = data.cursor_snapshot;
@@ -1833,12 +1849,13 @@ impl ScanAnswer {
         }
     }
 
-    fn confirm_quiet_compactly(&mut self) -> bool {
+    fn confirm_unchanged_compactly(&mut self) -> bool {
         let active = self.active_file_keys();
         let mut moved = false;
         for (kind, data) in &mut self.kinds {
+            moved |= data.fingerprints.settled.pack();
             let prior_same = match kind.as_str() {
-                read::grok::KIND => std::borrow::Cow::Borrowed(&data.prior_quiet),
+                read::grok::KIND | "omp" => std::borrow::Cow::Borrowed(&data.prior_quiet),
                 "codex" if data.settled_packed && data.cursor_snapshot.is_none() => {
                     let Some(saved_prior) = data.saved_prior.take() else {
                         continue;
@@ -1850,10 +1867,7 @@ impl ScanAnswer {
             if prior_same.is_empty() {
                 continue;
             }
-            let settled: HashSet<String> = match &data.fingerprints.settled {
-                SettledWire::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-                SettledWire::Full(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-            };
+            let settled = data.fingerprints.settled.hex_keys();
             let active_files = active.get(kind.as_str());
             let replaced = data.replaced_files.as_deref().unwrap_or_default();
             let quiet: Vec<String> = data
@@ -2037,7 +2051,7 @@ impl ScanAnswer {
                 return full;
             }
         }
-        if self.confirm_quiet_compactly() {
+        if self.confirm_unchanged_compactly() {
             full = encode(&self);
             if full.len() <= cap {
                 return full;
@@ -3116,7 +3130,7 @@ fn finalize_kind(
         if let Some(prior_map) = collector.prior_kind(kind) {
             for (key, slot) in settled_entries {
                 if let Some(prior) = prior_map.get_hash(&key) {
-                    full.push((key, prior_map.print_to_settled_json(prior, slot)));
+                    full.push((key, slot, prior_map.print_to_settled_json(prior, slot)));
                 }
             }
         }
@@ -3943,10 +3957,11 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
             )
         })
         .collect();
-    let full_entries: Vec<(CompactHash, Value)> = (0..120u64)
+    let full_entries: Vec<(CompactHash, u64, Value)> = (0..120u64)
         .map(|i| {
             (
                 CompactHash::from_text(&util::sha256_hex(format!("codex-settled-{i}").as_bytes())),
+                42,
                 json!({"size": 100, "mtimeMs": 1000, "head": "h", "tail": "t", "settledCheckedSlot": 42}),
             )
         })
@@ -4491,6 +4506,7 @@ fn r75_dropped_discovery_marks_every_open_kind_partial() {
             .map(|i| {
                 (
                     CompactHash::from_text(&util::sha256_hex(format!("r75-settled-{i}").as_bytes())),
+                    1,
                     json!({"size": 100, "mtimeMs": 1000, "head": "h", "tail": "t", "settledCheckedSlot": 1}),
                 )
             })
@@ -4669,6 +4685,100 @@ mod r75_paging_tests {
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+        }
+    }
+
+    const R82_QUIET: usize = 120;
+    const R82_MESSAGES: usize = 8;
+
+    fn r82_quiet_set_beside_waiting_messages(kind: &str) -> (ScanAnswer, String, Vec<String>) {
+        let active = util::sha256_hex(format!("r82-{kind}-active").as_bytes());
+        let quiet: Vec<String> = (0..R82_QUIET)
+            .map(|i| util::sha256_hex(format!("r82-{kind}-quiet-{i}").as_bytes()))
+            .collect();
+        let print = Print::plain(4096, 1_794_747_600_000, "h".repeat(64), "t".repeat(64));
+        let mut data = empty_kind(BTreeMap::from([(active.clone(), print)]));
+        data.fingerprints.quiet = quiet.clone();
+        data.prior_quiet = quiet.iter().cloned().collect();
+        let messages = (0..R82_MESSAGES)
+            .map(|i| {
+                sample_message(
+                    kind,
+                    &active,
+                    &format!("r82-{kind}-message-{i}"),
+                    1_794_747_600_000 + i as i64,
+                    Some(i as u64 * 100),
+                )
+            })
+            .collect();
+        let mut answer = make_answer(vec![(kind.to_owned(), data)], messages, false, json!({"kinds": {}}));
+        answer.rows = vec![Row {
+            kind: kind.to_owned(),
+            filekey: active.clone(),
+            model: "fixture-model".to_owned(),
+            provider: None,
+            hour: "2026-11-14 12:00".to_owned(),
+            session: Some("aac-session-v1:fixture".to_owned()),
+            tokens: [80, 40, 0, 0],
+            cost: 0.0,
+            events: R82_MESSAGES as u64,
+            stamped: false,
+        }];
+        (answer, active, quiet)
+    }
+
+    #[test]
+    fn r82_every_kinds_compact_quiet_set_gives_way_to_waiting_messages() {
+        let mut one_message_pages = Vec::new();
+        for kind in [crate::read::grok::KIND, "omp", "codex"] {
+            let (mut without_quiet, _, _) = r82_quiet_set_beside_waiting_messages(kind);
+            without_quiet.kinds[0].1.fingerprints.quiet.clear();
+            let room = serde_json::to_vec(&without_quiet).unwrap().len() + 256;
+            let (answer, active, quiet) = r82_quiet_set_beside_waiting_messages(kind);
+            assert!(
+                serde_json::to_vec(&answer).unwrap().len() > room,
+                "{kind}: the quiet set overflows"
+            );
+            let bytes = answer.bounded_bytes(room);
+            assert!(bytes.len() <= room, "{kind}: {} > {room}", bytes.len());
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            if page["kinds"][kind]["messagePageOnly"] == true {
+                one_message_pages.push((kind, page["messages"].as_array().map(Vec::len), page["rows"].clone()));
+                continue;
+            }
+            assert_eq!(
+                page["messages"].as_array().map(Vec::len),
+                Some(R82_MESSAGES),
+                "{kind}: {page}"
+            );
+            assert_eq!(page["rows"].as_array().map(Vec::len), Some(1), "{kind}");
+            assert_eq!(page["kinds"][kind]["partial"], true, "{kind}");
+            let prints = page["kinds"][kind]["fingerprints"].as_object().unwrap();
+            assert!(prints.contains_key(&active), "{kind}");
+            assert!(quiet.iter().all(|key| !prints.contains_key(key)), "{kind}");
+        }
+        assert!(
+            one_message_pages.is_empty(),
+            "kinds whose droppable quiet set held the frame, sending one message and no rows: {one_message_pages:?}"
+        );
+    }
+
+    #[test]
+    fn r82_a_quiet_set_that_fits_beside_the_messages_stays_for_every_kind() {
+        for kind in [crate::read::grok::KIND, "omp", "codex"] {
+            let (answer, active, quiet) = r82_quiet_set_beside_waiting_messages(kind);
+            let whole = serde_json::to_vec(&answer).unwrap();
+            let bytes = answer.bounded_bytes(whole.len());
+            assert_eq!(bytes, whole, "{kind}");
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(page["messages"].as_array().map(Vec::len), Some(R82_MESSAGES), "{kind}");
+            assert_ne!(page["kinds"][kind]["partial"], true, "{kind}");
+            let prints = page["kinds"][kind]["fingerprints"].as_object().unwrap();
+            assert!(prints.contains_key(&active), "{kind}");
+            assert!(
+                quiet.iter().all(|key| prints[key] == json!({"settledConfirmed": true})),
+                "{kind}"
+            );
         }
     }
 
@@ -5134,31 +5244,48 @@ mod r76_scanner_tests {
     #[test]
     fn r76_settled_cursor_file_that_falls_out_of_a_page_stays_out_of_replaced_files() {
         let active = util::sha256_hex(b"r76-seen1-active");
-        let settled_key = util::sha256_hex(b"r76-seen1-settled");
+        let settled_keys: Vec<String> = (0..64)
+            .map(|i| util::sha256_hex(format!("r76-seen1-settled-{i}").as_bytes()))
+            .collect();
         let fresh = BTreeMap::from([(active.clone(), plain_print())]);
-        let mut kind = cursor_kind(fresh, vec![active.clone(), settled_key.clone()]);
-        kind.fingerprints.settled = SettledWire::Full(vec![(
-            CompactHash::from_text(&settled_key),
-            json!({
-                "size": 4096,
-                "mtimeMs": 1_794_747_600_000i64,
-                "head": "h".repeat(64),
-                "tail": "t".repeat(64),
-                "settledCheckedSlot": 1,
-                "pad": "x".repeat(4_000),
-            }),
-        )]);
+        let replaced = std::iter::once(active.clone())
+            .chain(settled_keys.iter().cloned())
+            .collect();
+        let mut kind = cursor_kind(fresh, replaced);
+        kind.fingerprints.settled = SettledWire::Full(
+            settled_keys
+                .iter()
+                .map(|key| {
+                    (
+                        CompactHash::from_text(key),
+                        1,
+                        json!({
+                            "size": 4096,
+                            "mtimeMs": 1_794_747_600_000i64,
+                            "head": "h".repeat(64),
+                            "tail": "t".repeat(64),
+                            "settledCheckedSlot": 1,
+                            "pad": "x".repeat(4_000),
+                        }),
+                    )
+                })
+                .collect(),
+        );
         let cap = 4_096usize;
         let bytes = answer(kind, hour_rows(&active, 40)).bounded_bytes(cap);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fingerprints = &page["kinds"]["cursor"]["fingerprints"];
-        if fingerprints.get(&settled_key).is_none() {
-            assert!(
-                !replaced_names(&page).contains(&settled_key),
-                "settled file fell out of the page and is still named for replacement: {page}"
-            );
-        }
+        let fell_out: Vec<&String> = settled_keys
+            .iter()
+            .filter(|key| fingerprints.get(key.as_str()).is_none())
+            .collect();
+        assert!(!fell_out.is_empty(), "every settled file fit the page: {page}");
+        let replaced = replaced_names(&page);
+        assert!(
+            fell_out.iter().all(|key| !replaced.contains(key)),
+            "settled file fell out of the page and is still named for replacement: {page}"
+        );
     }
 
     #[test]

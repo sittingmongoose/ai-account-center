@@ -427,6 +427,54 @@ fn mixed_reads_without_cells_or_stored_usage_are_read_failures() {
 }
 
 #[test]
+fn sources_count_the_usage_events_kept_in_the_asked_range() {
+    let dir = temp_dir("act-source-events");
+    let engine = open(&dir);
+    let read = T0 + 300 * D;
+    let (early, late) = (read - 3 * D, read - 5 * H);
+    let mut uncounted = cell(late, Some(SESSION_B), "gpt-6", 40);
+    uncounted.as_object_mut().unwrap().remove("events");
+    let mut twice = cell(early, Some(SESSION_A), "gpt-6", 100);
+    twice["events"] = json!(2);
+    ingest(
+        &engine,
+        vec![
+            complete("ubuntu", read, vec![twice, cell(late, Some(SESSION_A), "gpt-6", 60)]),
+            complete("mac", read, vec![cell(early, Some(SESSION_A), "gpt-6", 10), uncounted]),
+            complete("nas1", read, vec![]),
+        ],
+    );
+    let events = |from: u64, to: u64| {
+        let sources = call(&engine, "activitySources", json!({ "fromMs": from, "toMs": to }));
+        let mut seen: Vec<(String, Json)> = sources["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["computer"].as_str().unwrap().to_owned(), s["usageEvents"].clone()))
+            .collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        seen
+    };
+    let named = |rows: [(&str, Json); 3]| rows.map(|(c, v)| (c.to_owned(), v)).to_vec();
+    assert_eq!(
+        events(read - 31 * D, read),
+        named([("mac", Json::Null), ("nas1", json!(0)), ("ubuntu", json!(3))])
+    );
+    assert_eq!(
+        events(early, early),
+        named([("mac", json!(1)), ("nas1", json!(0)), ("ubuntu", json!(2))])
+    );
+    assert_eq!(
+        events(early + H, late - H),
+        named([("mac", json!(0)), ("nas1", json!(0)), ("ubuntu", json!(0))])
+    );
+    assert_eq!(
+        events(late, read),
+        named([("mac", Json::Null), ("nas1", json!(0)), ("ubuntu", json!(1))])
+    );
+}
+
+#[test]
 fn a_rebuild_from_the_logs_gives_the_same_tables() {
     let dir = temp_dir("act-replay");
     {

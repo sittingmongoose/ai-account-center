@@ -10,6 +10,23 @@ const AT: i64 = 1_793_677_111_000;
 const HEADER: &str = r#"{"type":"session_meta","payload":{"id":"append-fixture","model_provider":"openai"}}"#;
 const MODEL: &str = r#"{"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}"#;
 
+fn distinct_rollout(turns: u64) -> String {
+    let mut out = format!("{HEADER}\n{MODEL}\n");
+    for turn in 1..=turns {
+        let stamp = format!(
+            "2026-11-03T{:02}:{:02}:{:02}Z",
+            3 + turn / 3600,
+            turn / 60 % 60,
+            turn % 60
+        );
+        let record = json!({"timestamp":stamp,"type":"event_msg","payload":{
+            "type":"token_count","info":{"total_token_usage":{"input_tokens":turn*100,"output_tokens":turn}}
+        }});
+        out.push_str(&format!("{record}\n"));
+    }
+    out
+}
+
 fn rollout(turns: u64, input: u64) -> String {
     let mut out = format!("{HEADER}\n{MODEL}\n");
     for turn in 1..=turns {
@@ -200,6 +217,55 @@ fn check_settled(home: &Path, path: &Path) {
     let replaced = scan_at_slot(home, Some(&settled), cutoff, 2);
     assert_eq!(replaced["rows"][0]["i"], 300);
     assert!(print(&replaced).get("readFrom").is_none());
+}
+
+#[test]
+fn a_parsed_request_settles_only_a_null_or_older_integer_usage_clock() {
+    let clocks = [
+        (Some(json!(null)), true),
+        (Some(json!(1)), true),
+        (Some(json!(-3)), true),
+        (Some(json!(9)), true),
+        (Some(json!(10)), false),
+        (Some(json!(20)), false),
+        (None, false),
+        (Some(json!(5.5)), false),
+        (Some(json!(1.0)), false),
+        (Some(json!(1e3)), false),
+        (Some(json!("1")), false),
+        (Some(json!(false)), false),
+        (Some(json!({})), false),
+        (Some(json!([])), false),
+        (Some(json!(u64::MAX)), false),
+        (Some(json!(i64::MAX as u64 + 1)), false),
+    ];
+    let mut prints = serde_json::Map::new();
+    for (n, (clock, _)) in clocks.iter().enumerate() {
+        let mut print = json!({"pathKey": "p", "mtimeMs": 1});
+        if let Some(clock) = clock {
+            print["newestUsageMs"] = clock.clone();
+        }
+        prints.insert(format!("{n:064x}"), print);
+    }
+    let packed = protocol::pack_settled(&prints).expect("pack settled");
+    let plain = json!({"kinds":["omp"],"minDateMs":0,"cwd":false,"fingerprints":{
+        "_store":{"settledBefore":{"omp":10},"settledSlot":1},"omp":prints}});
+    let packed = json!({"kinds":["omp"],"minDateMs":0,"cwd":false,"fingerprints":{
+        "_store":{"settledBefore":{"omp":10},"settledSlot":1,"settledPacked":{"omp":packed}}}});
+    let mut wrong = Vec::new();
+    for (label, request) in [("plain", plain), ("packed", packed)] {
+        let parsed = protocol::parse_request(request.to_string().as_bytes()).expect("parse request");
+        let kind = parsed.prior.kinds.get("omp").expect("omp prints");
+        for (n, (clock, settles)) in clocks.iter().enumerate() {
+            let got = kind
+                .get_hash(&aac_usage::prior::CompactHash::from_text(&format!("{n:064x}")))
+                .map(|print| print.is_settled(10));
+            if got != Some(*settles) {
+                wrong.push(format!("{label} {clock:?} expected {settles} got {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[test]
@@ -2340,4 +2406,605 @@ fn plain_codex_bound_log_still_detects_same_size_in_place_rewrite() {
     assert_eq!(pass3["messages"][0]["key"], pass1["messages"][0]["key"]);
     assert_ne!(pass3["messages"][1]["key"], pass1["messages"][1]["key"]);
     assert_eq!(pass3["messages"][2]["key"], pass1["messages"][2]["key"]);
+}
+
+fn oversized_codex_line(record_type: &str) -> String {
+    let pad = "x".repeat(aac_usage::collector::MAX_LINE_BYTES + 256);
+    format!(r#"{{"timestamp":"2026-11-03T03:38:31Z","type":"{record_type}","payload":{{"message":"{pad}"}}}}"#) + "\n"
+}
+
+fn rollout_with_oversized(record_type: &str) -> String {
+    let lines = rollout(2, 100);
+    let (first_turn, second_turn) = lines.trim_end().rsplit_once('\n').unwrap();
+    format!("{first_turn}\n{}{second_turn}\n", oversized_codex_line(record_type))
+}
+
+fn input_total(answer: &Value) -> u64 {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["i"].as_u64().unwrap())
+        .sum()
+}
+
+#[test]
+fn oversized_codex_lines_flag_usage_only_for_records_the_reader_reads() {
+    for (record_type, carries) in [
+        ("compacted", false),
+        ("response_item", false),
+        ("event_msg", true),
+        ("session_meta", true),
+        ("turn_context", true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let path = fixture(home.path());
+        fs::write(&path, rollout_with_oversized(record_type)).unwrap();
+        let answer = scan(home.path(), None, 0);
+        let read = &answer["kinds"]["codex"];
+        assert_eq!(read["partial"] == true, carries, "{record_type}: {read}");
+        assert_eq!(print(&answer)["usageSkipped"] == true, carries, "{record_type}");
+        assert_eq!(
+            print(&answer)["codexOversizedChecked"] == true,
+            carries,
+            "{record_type}"
+        );
+        if !carries {
+            assert_eq!(input_total(&answer), 200, "{record_type}");
+        }
+    }
+}
+
+#[test]
+fn a_codex_log_flagged_by_the_older_classifier_is_read_again_once_and_replaces_its_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("compacted")).unwrap();
+    let mut stored = scan(home.path(), None, 0);
+    let key = stored["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    stored["kinds"]["codex"]["fingerprints"][&key]["usageSkipped"] = json!(true);
+
+    let rechecked = scan(home.path(), Some(&stored), 0);
+    let read = &rechecked["kinds"]["codex"];
+    assert!(read.get("partial").is_none(), "{read}");
+    assert_eq!(read["replacedFiles"], json!([key]), "{read}");
+    assert!(print(&rechecked).get("usageSkipped").is_none(), "{rechecked}");
+    assert!(print(&rechecked).get("readFrom").is_none(), "{rechecked}");
+    assert_eq!(input_total(&rechecked), 200);
+
+    let again = scan(home.path(), Some(&rechecked), 0);
+    assert!(again["kinds"]["codex"].get("partial").is_none(), "{again}");
+    assert!(again["kinds"]["codex"].get("replacedFiles").is_none(), "{again}");
+    assert_eq!(input_total(&again), 0);
+}
+
+#[test]
+fn a_grown_codex_log_flagged_by_the_older_classifier_reads_from_the_start() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("compacted")).unwrap();
+    let mut stored = scan(home.path(), None, 0);
+    for print in stored["kinds"]["codex"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print["usageSkipped"] = json!(true);
+    }
+    append_rollout(&path, &codex_cursor_event(2000, 300, 3));
+
+    let grown = scan(home.path(), Some(&stored), 0);
+    assert!(grown["kinds"]["codex"].get("partial").is_none(), "{grown}");
+    assert!(print(&grown).get("readFrom").is_none(), "{grown}");
+    assert!(print(&grown).get("usageSkipped").is_none(), "{grown}");
+    assert_eq!(input_total(&grown), 300);
+}
+
+#[test]
+fn a_codex_log_flagged_by_the_current_classifier_is_not_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("event_msg")).unwrap();
+    let first = scan(home.path(), None, 0);
+    assert_eq!(print(&first)["codexOversizedChecked"], true, "{first}");
+
+    let again = scan(home.path(), Some(&first), 0);
+    let read = &again["kinds"]["codex"];
+    assert_eq!(read["partial"], true, "{read}");
+    assert!(read.get("replacedFiles").is_none(), "{read}");
+    assert_eq!(print(&again)["usageSkipped"], true);
+    assert_eq!(print(&again)["codexOversizedChecked"], true);
+    assert_eq!(input_total(&again), 0);
+}
+
+fn scan_codex_lines(home: &Path, previous: Option<&Value>, messages: bool, lines: Option<u64>) -> Value {
+    let mut prints = json!({"_store":{"settledBefore":{"codex":0},"settledSlot":1}});
+    if let Some(previous) = previous {
+        prints["codex"] = previous["kinds"]["codex"]["fingerprints"].clone();
+    }
+    let mut request = protocol::parse_request(
+        json!({"kinds":["codex"], "minDateMs":0, "messages":messages, "cwd":false, "fingerprints":prints})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    request.line_budget = lines;
+    let env = Env::from([
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        ("CCS_HOME".into(), home.join("ccs").to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    protocol::scan(&request, home, &env)
+}
+
+fn stamp_older_classifier(answer: &mut Value) {
+    for print in answer["kinds"]["codex"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print["usageSkipped"] = json!(true);
+        print.as_object_mut().unwrap().remove("codexOversizedChecked");
+    }
+}
+
+fn only_key(answer: &Value) -> String {
+    answer["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_cut_reread_of_an_unchanged_log_resumes_where_it_stopped() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout(6, 100)).unwrap();
+    settle_change_stamp();
+    let mut stored = scan_codex_lines(home.path(), None, true, None);
+    let key = only_key(&stored);
+    stamp_older_classifier(&mut stored);
+
+    let first = scan_codex_lines(home.path(), Some(&stored), true, Some(4));
+    let read = &first["kinds"]["codex"];
+    assert_eq!(read["replacedFiles"], json!([key]), "{read}");
+    let cut = print(&first)["readThrough"].as_u64().unwrap();
+    assert_eq!(print(&first)["msgThrough"], print(&stored)["msgThrough"], "{first}");
+    assert!(
+        first
+            .get("messages")
+            .is_none_or(|m| m.as_array().is_some_and(Vec::is_empty)),
+        "{first}"
+    );
+    assert_eq!(input_total(&first), 200);
+
+    let second = scan_codex_lines(home.path(), Some(&first), true, Some(2));
+    assert_eq!(print(&second)["readFrom"].as_u64(), Some(cut), "{second}");
+    let further = print(&second)["readThrough"].as_u64().unwrap();
+    assert!(further > cut, "{second}");
+    assert!(second["kinds"]["codex"].get("replacedFiles").is_none(), "{second}");
+    assert_eq!(input_total(&second), 200);
+
+    let last = scan_codex_lines(home.path(), Some(&second), true, None);
+    assert!(last["kinds"]["codex"].get("partial").is_none(), "{last}");
+    assert_eq!(print(&last)["readFrom"].as_u64(), Some(further), "{last}");
+    assert!(print(&last).get("readThrough").is_none(), "{last}");
+    assert_eq!(input_total(&last), 200);
+    assert!(print(&last).get("usageSkipped").is_none(), "{last}");
+}
+
+#[test]
+fn a_restart_from_the_start_of_an_unchanged_log_replaces_the_rows_it_held() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout(6, 100)).unwrap();
+    let mut held = scan_codex_lines(home.path(), None, true, Some(4));
+    let key = only_key(&held);
+    let cut = print(&held)["readThrough"].as_u64().unwrap();
+    held["kinds"]["codex"]["fingerprints"][&key]["msgThrough"] = json!(0);
+    held["kinds"]["codex"]["fingerprints"][&key]
+        .as_object_mut()
+        .unwrap()
+        .remove("msgHead");
+
+    let restarted = scan_codex_lines(home.path(), Some(&held), true, Some(2));
+    assert!(print(&restarted).get("readFrom").is_none(), "{restarted}");
+    assert!(print(&restarted)["readThrough"].as_u64().unwrap() < cut, "{restarted}");
+    assert_eq!(input_total(&restarted), 0);
+    assert_eq!(
+        restarted["kinds"]["codex"]["replacedFiles"],
+        json!([key]),
+        "{restarted}"
+    );
+}
+
+#[test]
+fn a_resumed_cut_keeps_the_usage_skip_an_earlier_pass_found() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    let turns = rollout(5, 100);
+    let lines: Vec<&str> = turns.lines().collect();
+    let mut body = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index == 4 {
+            body.push_str(&oversized_codex_line("event_msg"));
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    fs::write(&path, body).unwrap();
+    let mut stored = scan_codex_lines(home.path(), None, false, None);
+    assert_eq!(print(&stored)["usageSkipped"], true, "{stored}");
+    stamp_older_classifier(&mut stored);
+
+    let before_skip = scan_codex_lines(home.path(), Some(&stored), false, Some(3));
+    assert!(print(&before_skip).get("usageSkipped").is_none(), "{before_skip}");
+    let over_skip = scan_codex_lines(home.path(), Some(&before_skip), false, Some(3));
+    assert!(print(&over_skip)["readFrom"].as_u64().is_some(), "{over_skip}");
+    assert_eq!(print(&over_skip)["usageSkipped"], true, "{over_skip}");
+    let after_skip = scan_codex_lines(home.path(), Some(&over_skip), false, Some(1));
+    assert!(print(&after_skip)["readFrom"].as_u64().is_some(), "{after_skip}");
+    assert_eq!(print(&after_skip)["usageSkipped"], true, "{after_skip}");
+    assert_eq!(print(&after_skip)["codexOversizedChecked"], true, "{after_skip}");
+
+    let done = scan_codex_lines(home.path(), Some(&after_skip), false, None);
+    assert!(print(&done).get("readThrough").is_none(), "{done}");
+    assert_eq!(done["kinds"]["codex"]["partial"], true, "{done}");
+    assert_eq!(print(&done)["usageSkipped"], true, "{done}");
+    assert_eq!(print(&done)["codexOversizedChecked"], true, "{done}");
+}
+
+#[test]
+fn a_copy_with_the_same_metadata_drops_the_older_classifier_flag_after_one_read() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("compacted")).unwrap();
+    let mut stored = scan(home.path(), None, 0);
+    stamp_older_classifier(&mut stored);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let copy = path.with_extension("copy");
+    fs::copy(&path, &copy).unwrap();
+    fs::rename(&copy, &path).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+
+    let reread = scan(home.path(), Some(&stored), 0);
+    assert!(reread["kinds"]["codex"].get("partial").is_none(), "{reread}");
+    assert!(print(&reread).get("usageSkipped").is_none(), "{reread}");
+    assert_eq!(input_total(&reread), 200);
+
+    let again = scan(home.path(), Some(&reread), 0);
+    assert!(again["kinds"]["codex"].get("partial").is_none(), "{again}");
+    assert_eq!(input_total(&again), 0);
+}
+
+const AGENT_FRAME_BYTES: usize = 8 * 1024 * 1024 + 1024;
+
+fn codex_env(home: &Path) -> Env {
+    Env::from([
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        ("CCS_HOME".into(), home.join("ccs").to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ])
+}
+
+fn codex_request(previous: Option<&Value>, store: bool, messages: bool, lines: Option<u64>) -> protocol::Request {
+    let mut prints = if store {
+        json!({"_store":{"settledBefore":{"codex":0},"settledSlot":1}})
+    } else {
+        json!({})
+    };
+    if let Some(previous) = previous {
+        prints["codex"] = previous["kinds"]["codex"]["fingerprints"].clone();
+    }
+    let mut request = protocol::parse_request(
+        json!({"kinds":["codex"], "minDateMs":0, "messages":messages, "cwd":false, "fingerprints":prints})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    request.line_budget = lines;
+    request
+}
+
+fn codex_page(home: &Path, previous: Option<&Value>, lines: Option<u64>, cap: usize) -> Value {
+    let bytes = protocol::scan_persistent_bounded_bytes(
+        codex_request(previous, true, true, lines),
+        home,
+        &codex_env(home),
+        cap,
+    );
+    assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn message_keys(page: &Value) -> Vec<String> {
+    page["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .map(|message| message["key"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn pass_summary(pass: usize, page: &Value) -> String {
+    let print = print(page);
+    format!(
+        "pass {pass}: readFrom {} readThrough {} msgThrough {} messages {} messagesCut {} partial {}",
+        print["readFrom"],
+        print["readThrough"],
+        print["msgThrough"],
+        page["messages"].as_array().map_or(0, Vec::len),
+        page["messagesCut"],
+        page["kinds"]["codex"]["partial"],
+    )
+}
+
+fn finished(page: &Value) -> bool {
+    page["kinds"]["codex"].get("partial").is_none()
+        && page["messagesCut"] != true
+        && page["kinds"]["codex"]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|print| print.get("readThrough").is_none())
+}
+
+struct Drive {
+    passes: usize,
+    sent: Vec<String>,
+    last: Value,
+}
+
+fn drive_codex(
+    home: &Path,
+    start: Option<Value>,
+    lines: impl Fn(usize) -> Option<u64>,
+    cap: usize,
+    limit: usize,
+) -> Drive {
+    let mut seen = std::collections::HashSet::new();
+    let mut previous = start;
+    let mut sent = Vec::new();
+    for pass in 1..=limit {
+        let page = codex_page(home, previous.as_ref(), lines(pass), cap);
+        println!("{}", pass_summary(pass, &page));
+        sent.extend(message_keys(&page));
+        if finished(&page) {
+            return Drive {
+                passes: pass,
+                sent,
+                last: page,
+            };
+        }
+        let state = page["kinds"]["codex"]["fingerprints"].to_string();
+        assert!(
+            seen.insert(state),
+            "{} repeats an earlier state",
+            pass_summary(pass, &page)
+        );
+        previous = Some(page);
+    }
+    panic!("no complete read within {limit} passes")
+}
+
+fn delivered_rollout(home: &Path, turns: u64) -> (Value, Vec<String>) {
+    fs::write(fixture(home), distinct_rollout(turns)).unwrap();
+    settle_change_stamp();
+    let drive = drive_codex(home, None, |_| None, AGENT_FRAME_BYTES, 8);
+    assert_eq!(drive.sent.len() as u64, turns);
+    assert_eq!(print(&drive.last)["msgThrough"], print(&drive.last)["size"]);
+    (drive.last, drive.sent)
+}
+
+fn one_message_cap(home: &Path, stored: &Value, keep: usize) -> usize {
+    let quiet = protocol::scan_owned_bytes(codex_request(None, true, false, None), home, &codex_env(home));
+    let message = serde_json::to_vec(&stored["messages"][0]).map_or(0, |bytes| bytes.len());
+    quiet.len() + keep * (message + 1) + 400
+}
+
+#[test]
+fn a_cut_legacy_reread_under_a_one_message_frame_finishes_without_sending_delivered_messages_again() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut stored, _) = delivered_rollout(home.path(), 6);
+    let cap = one_message_cap(home.path(), &stored, 1);
+    stamp_older_classifier(&mut stored);
+    let drive = drive_codex(home.path(), Some(stored), |_| Some(4), cap, 12);
+    println!("passes {} cap {cap}", drive.passes);
+    assert!(drive.sent.is_empty(), "{:?}", drive.sent);
+    assert!(print(&drive.last).get("usageSkipped").is_none(), "{}", drive.last);
+}
+
+#[test]
+fn a_cut_legacy_reread_whose_first_pass_is_short_finishes_under_a_two_message_frame() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut stored, _) = delivered_rollout(home.path(), 6);
+    let cap = one_message_cap(home.path(), &stored, 2);
+    stamp_older_classifier(&mut stored);
+    let drive = drive_codex(
+        home.path(),
+        Some(stored),
+        |pass| if pass % 2 == 1 { Some(4) } else { None },
+        cap,
+        12,
+    );
+    println!("passes {} cap {cap}", drive.passes);
+    assert!(drive.sent.is_empty(), "{:?}", drive.sent);
+}
+
+#[test]
+fn a_cut_legacy_reread_of_a_long_log_finishes_under_the_agent_frame_and_message_cap() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut stored, _) = delivered_rollout(home.path(), 45_000);
+    stamp_older_classifier(&mut stored);
+    let drive = drive_codex(home.path(), Some(stored), |_| Some(20_005), AGENT_FRAME_BYTES, 12);
+    println!("passes {}", drive.passes);
+    assert!(drive.passes <= 4, "{}", drive.passes);
+    assert!(drive.sent.is_empty(), "{:?}", drive.sent.len());
+}
+
+#[test]
+fn a_cut_legacy_reread_of_a_print_without_a_change_stamp_checks_its_messages_and_finishes() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(fixture(home.path()), distinct_rollout(6)).unwrap();
+    let delivered = drive_codex(home.path(), None, |_| None, AGENT_FRAME_BYTES, 8);
+    let mut stored = delivered.last;
+    assert!(print(&stored).get("changeStamp").is_none(), "{stored}");
+    stamp_older_classifier(&mut stored);
+    let cap = one_message_cap(home.path(), &stored, 1);
+    let first = codex_page(home.path(), Some(&stored), Some(4), cap);
+    println!("{}", pass_summary(1, &first));
+    settle_change_stamp();
+    let drive = drive_codex(home.path(), Some(first.clone()), |_| Some(4), cap, 12);
+    println!("passes {} cap {cap}", drive.passes + 1);
+    let mut sent = message_keys(&first);
+    sent.extend(drive.sent);
+    let unique: std::collections::HashSet<&String> = sent.iter().collect();
+    assert_eq!(unique.len(), sent.len(), "{sent:?}");
+    assert!(sent.iter().all(|key| delivered.sent.contains(key)));
+    assert_eq!(print(&drive.last)["msgThrough"], print(&drive.last)["size"]);
+}
+
+#[test]
+fn a_long_log_read_for_the_first_time_delivers_every_message_in_bounded_passes() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(fixture(home.path()), distinct_rollout(45_000)).unwrap();
+    let drive = drive_codex(home.path(), None, |_| Some(20_005), AGENT_FRAME_BYTES, 40);
+    println!("passes {}", drive.passes);
+    let unique: std::collections::HashSet<&String> = drive.sent.iter().collect();
+    assert_eq!(unique.len(), 45_000);
+}
+
+#[test]
+fn a_cut_log_with_ample_frame_resumes_twice_and_finishes_with_every_message() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(fixture(home.path()), distinct_rollout(9)).unwrap();
+    let drive = drive_codex(home.path(), None, |pass| (pass < 3).then_some(4), AGENT_FRAME_BYTES, 6);
+    println!("passes {}", drive.passes);
+    assert_eq!(drive.passes, 3);
+    assert_eq!(drive.sent.len(), 9);
+}
+
+fn oversized_event_home(stamp_older: bool) -> (tempfile::TempDir, Value) {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(fixture(home.path()), rollout_with_oversized("event_msg")).unwrap();
+    settle_change_stamp();
+    let mut stored = scan(home.path(), None, 0);
+    assert_eq!(print(&stored)["usageSkipped"], true, "{stored}");
+    assert_eq!(print(&stored)["codexOversizedChecked"], true, "{stored}");
+    if stamp_older {
+        stamp_older_classifier(&mut stored);
+    }
+    (home, stored)
+}
+
+fn scan_without_store(home: &Path, previous: &Value) -> Value {
+    protocol::scan(
+        &codex_request(Some(previous), false, false, None),
+        home,
+        &codex_env(home),
+    )
+}
+
+#[test]
+fn a_scan_without_the_store_keeps_an_older_classifier_flag_it_did_not_read() {
+    let (home, stored) = oversized_event_home(true);
+    let again = scan_without_store(home.path(), &stored);
+    assert_eq!(print(&again)["usageSkipped"], true, "{again}");
+    assert_eq!(again["kinds"]["codex"]["partial"], true, "{again}");
+}
+
+#[test]
+fn a_scan_without_the_store_keeps_a_current_classifier_flag() {
+    let (home, stored) = oversized_event_home(false);
+    let again = scan_without_store(home.path(), &stored);
+    assert_eq!(print(&again)["usageSkipped"], true, "{again}");
+    assert_eq!(print(&again)["codexOversizedChecked"], true, "{again}");
+    assert_eq!(again["kinds"]["codex"]["partial"], true, "{again}");
+}
+
+#[test]
+fn an_older_classifier_flag_on_a_real_usage_line_is_found_again_by_the_reread() {
+    let (home, stored) = oversized_event_home(true);
+    let again = scan(home.path(), Some(&stored), 0);
+    assert_eq!(print(&again)["usageSkipped"], true, "{again}");
+    assert_eq!(print(&again)["codexOversizedChecked"], true, "{again}");
+}
+
+fn rewrite_keeping_metadata(path: &Path, body: &str, new_inode: bool) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    if new_inode {
+        let copy = path.with_extension("copy");
+        fs::write(&copy, body).unwrap();
+        fs::rename(&copy, path).unwrap();
+    } else {
+        fs::write(path, body).unwrap();
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+}
+
+fn settle_change_stamp() {
+    std::thread::sleep(Duration::from_millis(75));
+}
+
+fn interior_edit_reread(replacement: &str, new_inode: bool, lines: Option<u64>) -> Value {
+    let (home, stored) = oversized_event_home(false);
+    let path = fixture(home.path());
+    let body = fs::read_to_string(&path).unwrap();
+    let oversized = oversized_codex_line("event_msg");
+    assert_eq!(replacement.len(), oversized.len());
+    let edited = body.replacen(&oversized, replacement, 1);
+    assert_ne!(edited, body);
+    rewrite_keeping_metadata(&path, &edited, new_inode);
+    settle_change_stamp();
+    let first = scan_codex_lines(home.path(), Some(&stored), false, lines);
+    if lines.is_none() {
+        return first;
+    }
+    assert!(print(&first)["readThrough"].as_u64().is_some(), "{first}");
+    assert!(print(&first).get("readFrom").is_none(), "{first}");
+    scan_codex_lines(home.path(), Some(&first), false, None)
+}
+
+#[test]
+fn an_interior_edit_that_removes_the_oversized_usage_line_clears_the_flag_through_a_cut_reread() {
+    let done = interior_edit_reread(&oversized_codex_line("compacted"), false, Some(3));
+    assert!(print(&done).get("usageSkipped").is_none(), "{done}");
+    assert!(done["kinds"]["codex"].get("partial").is_none(), "{done}");
+}
+
+#[test]
+fn an_interior_edit_that_keeps_the_oversized_usage_line_stays_flagged_through_a_cut_reread() {
+    let kept = oversized_codex_line("event_msg").replacen("xxxx", "yyyy", 1);
+    let done = interior_edit_reread(&kept, false, Some(3));
+    assert_eq!(print(&done)["usageSkipped"], true, "{done}");
+    assert_eq!(done["kinds"]["codex"]["partial"], true, "{done}");
+}
+
+#[test]
+fn a_new_inode_with_equal_metadata_and_a_different_interior_is_judged_by_its_own_lines() {
+    let done = interior_edit_reread(&oversized_codex_line("compacted"), true, None);
+    assert!(print(&done).get("usageSkipped").is_none(), "{done}");
+    assert!(done["kinds"]["codex"].get("partial").is_none(), "{done}");
 }

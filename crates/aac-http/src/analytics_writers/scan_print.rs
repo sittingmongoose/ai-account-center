@@ -491,7 +491,10 @@ impl<'de> Deserialize<'de> for Fingerprints {
 pub(super) fn settled(fields: &Fields<'_>, cutoff: i64) -> bool {
     is_string(fields.path_key)
         && as_i64(fields.mtime_ms).is_some_and(|mtime| mtime < cutoff)
-        && as_i64(fields.newest_usage_ms).is_some_and(|usage| usage < cutoff)
+        && (fields
+            .newest_usage_ms
+            .is_some_and(|usage| usage.get() == "null")
+            || as_i64(fields.newest_usage_ms).is_some_and(|usage| usage < cutoff))
         && fields.read_through.is_none()
         && !is_true(fields.usage_skipped)
         && !is_true(fields.unread_usage)
@@ -624,6 +627,15 @@ mod tests {
             ("mtimeMs", json!(null)),
             ("newestUsageMs", json!(20)),
             ("newestUsageMs", json!("5")),
+            ("newestUsageMs", json!(null)),
+            ("newestUsageMs", json!(5.5)),
+            ("newestUsageMs", json!(5.0)),
+            ("newestUsageMs", json!(1e3)),
+            ("newestUsageMs", json!(true)),
+            ("newestUsageMs", json!({"at": 5})),
+            ("newestUsageMs", json!([5])),
+            ("newestUsageMs", json!(-3)),
+            ("newestUsageMs", json!(u64::MAX)),
             ("readThrough", json!(null)),
             ("readThrough", json!(3)),
             ("usageSkipped", json!(true)),
@@ -647,10 +659,38 @@ mod tests {
         half_null["msgThrough"] = json!(10);
         half_null["msgHead"] = json!(null);
         cases.push(half_null.clone());
+        let mut unmeasured = base.clone();
+        unmeasured
+            .as_object_mut()
+            .expect("an object")
+            .remove("newestUsageMs");
+        cases.push(unmeasured.clone());
+        let mut no_usage = base.clone();
+        no_usage["newestUsageMs"] = json!(null);
         cases.push(json!(5));
         cases.push(json!({"pathKey":"k","mtimeMs":-1,"newestUsageMs":-3}));
+        let mut boundaries = Vec::new();
+        for (mtime, usage) in [(5, json!(4)), (4, json!(5)), (5, json!(null))] {
+            let mut edge = base.clone();
+            edge["mtimeMs"] = json!(mtime);
+            edge["newestUsageMs"] = usage;
+            boundaries.push(edge.clone());
+            cases.push(edge);
+        }
+        for edge in boundaries {
+            assert!(
+                !settled(&print(edge.clone()).fields(), 5),
+                "a clock equal to the cutoff is not older than it: {edge}"
+            );
+            assert!(
+                !aac_usage::collector::settled_print(&edge, 5),
+                "a clock equal to the cutoff is not older than it: {edge}"
+            );
+            assert!(settled(&print(edge.clone()).fields(), 6), "{edge}");
+            assert!(aac_usage::collector::settled_print(&edge, 6), "{edge}");
+        }
         for case in cases {
-            for cutoff in [0, 10] {
+            for cutoff in [0, 4, 5, 6, 10] {
                 assert_eq!(
                     settled(&print(case.clone()).fields(), cutoff),
                     aac_usage::collector::settled_print(&case, cutoff),
@@ -662,6 +702,34 @@ mod tests {
             !settled(&print(half_null).fields(), 10),
             "half-paged print (msgThrough without msgHead) must not be settled"
         );
+        assert!(
+            settled(&print(no_usage.clone()).fields(), 10),
+            "a file read whole with no usage record settles once it is older than the cutoff"
+        );
+        assert!(
+            !settled(&print(no_usage).fields(), 0),
+            "a file with no usage record changed after the cutoff does not settle"
+        );
+        assert!(
+            !settled(&print(unmeasured).fields(), 10),
+            "a print without a usage clock was never measured, so it does not settle"
+        );
+        for clock in [
+            json!(5.5),
+            json!(1.0),
+            json!("5"),
+            json!(true),
+            json!({"at": 5}),
+            json!([5]),
+            json!(u64::MAX),
+        ] {
+            let mut case = base.clone();
+            case["newestUsageMs"] = clock;
+            assert!(
+                !settled(&print(case.clone()).fields(), 10),
+                "a clock that is neither null nor an integer is not a measured clock: {case}"
+            );
+        }
     }
 
     #[test]
