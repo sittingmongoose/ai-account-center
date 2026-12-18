@@ -190,6 +190,7 @@ fn ingest(
             vec!["grok".into()],
             Call::Answered {
                 packed: HashSet::new(),
+                ledger: HashSet::new(),
                 answer: Ok(Held::plain(bytes)),
             },
         )],

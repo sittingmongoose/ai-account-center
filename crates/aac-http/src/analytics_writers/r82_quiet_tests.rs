@@ -165,6 +165,7 @@ impl Lab {
         let answer: Value = serde_json::from_slice(&bytes).expect("answer json");
         let call = Call::Answered {
             packed: scan_args.packed,
+            ledger: scan_args.ledger,
             answer: Ok(scan_answer::Held::plain(bytes)),
         };
         let mut states = Vec::new();

@@ -200,6 +200,7 @@ impl Lab {
                 vec!["codex".to_owned()],
                 Call::Answered {
                     packed,
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(bytes)),
                 },
             )],

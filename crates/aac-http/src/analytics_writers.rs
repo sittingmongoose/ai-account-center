@@ -31,6 +31,7 @@ mod r77_wincodex_tests;
 #[cfg(test)]
 mod r82_quiet_tests;
 mod scan_answer;
+mod scan_ledger;
 mod scan_print;
 mod scan_state;
 
@@ -690,9 +691,12 @@ fn scanned_kind(
         kind,
         host,
         now,
-        flags,
+        (flags.0, false, flags.1, flags.2),
         cache,
-        |cache, answer, complete| Ok(cache.apply(kind, answer, complete, cutoff)),
+        |cache, answer, complete| {
+            cache.expand_unlisted(kind, answer);
+            Ok(cache.apply(kind, answer, complete, cutoff))
+        },
     );
     applied.expect("an apply in memory does not fail")
 }
@@ -702,7 +706,7 @@ fn scanned_kind_with(
     kind: &str,
     host: &str,
     now: i64,
-    (packed, limited, discovering): (bool, bool, bool),
+    (packed, ledger, limited, discovering): (bool, bool, bool, bool),
     cache: &mut scan_state::Cache,
     apply: impl FnOnce(&mut scan_state::Cache, &mut Answer, bool) -> aac_store::error::Result<bool>,
 ) -> aac_store::error::Result<Value> {
@@ -720,7 +724,8 @@ fn scanned_kind_with(
         kind == aac_usage::read::grok::KIND && cache.rows.iter().any(|row| &*row.kind == kind);
     let state = settle(answer, has_readable_records(answer, cache, kind)).0;
     let complete = matches!(state, "ok" | "no_usage");
-    let compatible = !packed || answer.read(kind)["settledPacked"] == true;
+    let compatible = (!packed || answer.read(kind)["settledPacked"] == true)
+        && (!ledger || answer.read(kind)["settledLedger"].is_object());
     let incomplete = answer_incomplete(answer, kind);
     let recovery_deferred = answer.read(kind)["messageRecoveryDeferred"] == true;
     let verified_grok_window = had_grok
@@ -1053,6 +1058,7 @@ enum Call {
     Skipped,
     Answered {
         packed: HashSet<String>,
+        ledger: HashSet<String>,
         answer: Result<scan_answer::Held, aac_core::Cause>,
     },
 }
@@ -1266,7 +1272,7 @@ fn apply_calls<'h>(
                 grok: std::collections::BTreeMap::new(),
             };
             for (batch, call) in calls {
-                let (packed, answer) = match call {
+                let (packed, ledger, answer) = match call {
                     Call::Skipped => {
                         for kind in batch {
                             states.push(json!({
@@ -1276,7 +1282,11 @@ fn apply_calls<'h>(
                         }
                         continue;
                     }
-                    Call::Answered { packed, answer } => (packed, answer),
+                    Call::Answered {
+                        packed,
+                        ledger,
+                        answer,
+                    } => (packed, ledger, answer),
                 };
                 let refused = match &answer {
                     Ok(held) => held.refused.clone(),
@@ -1329,9 +1339,15 @@ fn apply_calls<'h>(
                                 kind,
                                 host,
                                 now,
-                                (packed.contains(kind), limited, discovering),
+                                (
+                                    packed.contains(kind),
+                                    ledger.contains(kind),
+                                    limited,
+                                    discovering,
+                                ),
                                 &mut cache,
                                 |cache, answer, complete| {
+                                    change.expand_unlisted(kind, answer)?;
                                     change.apply(kind, cache, answer, complete)
                                 },
                             )?;
@@ -1561,7 +1577,12 @@ async fn activity_pass(
                     continue 'computers;
                 }
             };
-            let Some(scan_state::ScanArgs { text, packed }) = args else {
+            let Some(scan_state::ScanArgs {
+                text,
+                packed,
+                ledger,
+            }) = args
+            else {
                 calls.push((batch.clone(), Call::Skipped));
                 continue;
             };
@@ -1575,7 +1596,14 @@ async fn activity_pass(
             }
             let call_id = format!("g14-activity-{generation}-{host}-{}", batch[0]);
             let answer = scan_live_host(agents, computer, text, &call_id).await;
-            calls.push((batch.clone(), Call::Answered { packed, answer }));
+            calls.push((
+                batch.clone(),
+                Call::Answered {
+                    packed,
+                    ledger,
+                    answer,
+                },
+            ));
         }
         let guard = state.lock().unwrap_or_else(|p| p.into_inner());
         if guard.generation != generation {
@@ -2755,6 +2783,7 @@ mod tests {
                 kinds.clone(),
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode answer"),
                     )),
@@ -2962,6 +2991,7 @@ mod tests {
                 vec!["codex".to_owned(), "grok".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(held),
                 },
             )],
@@ -3594,6 +3624,7 @@ mod tests {
                 batch.clone(),
                 Call::Answered {
                     packed: scan_args.packed,
+                    ledger: scan_args.ledger,
                     answer: Ok(scan_answer::Held::plain(bytes)),
                 },
             ));
@@ -6392,6 +6423,7 @@ mod tests {
                     vec!["codex".to_owned()],
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&answer).expect("encode answer"),
                         )),
@@ -7493,6 +7525,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                         batch.clone(),
                         Call::Answered {
                             packed: HashSet::new(),
+                            ledger: HashSet::new(),
                             answer,
                         },
                     )],
@@ -7661,6 +7694,7 @@ else:
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(answer),
                     },
                 )],
@@ -7838,6 +7872,7 @@ else:
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&ans).expect("encode answer"),
                         )),
@@ -7970,6 +8005,7 @@ else:
                 kinds,
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode"),
                     )),
@@ -8032,6 +8068,7 @@ else:
                 vec!["omp".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&omp_answer).expect("encode omp"),
                     )),
@@ -8095,6 +8132,7 @@ else:
                 vec!["muse".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&muse_answer).expect("encode muse"),
                     )),
@@ -8171,6 +8209,7 @@ else:
                 kinds,
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode"),
                     )),
@@ -8663,6 +8702,7 @@ mod shaped_tests {
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&answer).expect("encode answer"),
                         )),

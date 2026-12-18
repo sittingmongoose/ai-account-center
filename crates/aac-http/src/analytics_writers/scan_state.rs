@@ -1,4 +1,5 @@
 use super::scan_answer::Answer;
+use super::scan_ledger::{self, Ledger};
 use super::scan_print::{self, Fingerprints, Identities, Print, Prints};
 use crate::agent_transport::ArgsText;
 use aac_store::scan_row::{Interner, ScanRow, with_interner};
@@ -586,6 +587,7 @@ fn hex(bytes: &[u8; 32]) -> String {
 pub(super) struct ScanArgs {
     pub text: Arc<ArgsText>,
     pub packed: HashSet<String>,
+    pub ledger: HashSet<String>,
 }
 
 #[cfg(test)]
@@ -721,6 +723,18 @@ impl Requests {
         }
     }
 
+    #[cfg(test)]
+    pub fn per_kind(mut self) -> Self {
+        self.whole = false;
+        self.batches = self
+            .batches
+            .concat()
+            .into_iter()
+            .map(|kind| vec![kind])
+            .collect();
+        self
+    }
+
     /// The requests from every tool's prints at once (the historical scans; the tests' oracle
     /// for [`Checkpoint::requests`]).
     pub fn new(
@@ -740,7 +754,12 @@ impl Requests {
 
     /// The arguments of the request for `batch` (one of [`Self::batches`]), or None when the
     /// tool's prints cannot be carried within the frame.
-    pub fn args(&self, batch: &[String], fingerprints: &Fingerprints) -> Option<ScanArgs> {
+    pub fn args(
+        &self,
+        batch: &[String],
+        fingerprints: &Fingerprints,
+        ledger: Option<&Ledger>,
+    ) -> Option<ScanArgs> {
         if self.whole {
             return frame_text(&Frame {
                 args: &self.args,
@@ -749,6 +768,7 @@ impl Requests {
             .map(|text| ScanArgs {
                 text,
                 packed: HashSet::new(),
+                ledger: HashSet::new(),
             });
         }
         let kind = batch.first()?;
@@ -759,6 +779,7 @@ impl Requests {
         }
         let mut store = self.settings.clone();
         let mut packed = HashSet::new();
+        let mut held = HashSet::new();
         let mut selected = Vec::new();
         if let Some(prints) = fingerprints.get(kind) {
             let cutoff = self.settled.get(kind).copied().unwrap_or(0) as i64;
@@ -778,9 +799,26 @@ impl Requests {
                 }
             }
             files.sort_by_key(|(order, _, _)| *order);
+            let plan = match ledger {
+                Some(ledger) => Some(scan_ledger::plan(ledger, &settled, json_len, pack_settled)?),
+                None => None,
+            };
+            let by_ledger = match plan {
+                Some(scan_ledger::Plan::Full(ask)) => {
+                    store["settledLedger"][kind] = ask;
+                    false
+                }
+                Some(scan_ledger::Plan::Held(ask)) => {
+                    store["settledLedger"][kind] = ask;
+                    packed.insert(kind.clone());
+                    held.insert(kind.clone());
+                    true
+                }
+                None => false,
+            };
             let mut overflow = raw_files_bytes > REQUEST_BYTES;
             if !overflow {
-                if !settled.is_empty() {
+                if !by_ledger && !settled.is_empty() {
                     store["settledPacked"][kind] = json!(pack_settled(&settled)?);
                     packed.insert(kind.clone());
                 }
@@ -801,7 +839,7 @@ impl Requests {
                 }
             }
             if overflow {
-                let mut all = settled;
+                let mut all = if by_ledger { Vec::new() } else { settled };
                 all.extend(files.into_iter().map(|(_, key, print)| (key, print)));
                 store["settledPacked"][kind] = json!(pack_settled(&all)?);
                 packed.insert(kind.clone());
@@ -815,7 +853,11 @@ impl Requests {
         if json_len(&frame) > REQUEST_BYTES {
             return None;
         }
-        frame_text(&frame).map(|text| ScanArgs { text, packed })
+        frame_text(&frame).map(|text| ScanArgs {
+            text,
+            packed,
+            ledger: held,
+        })
     }
 }
 
@@ -830,7 +872,7 @@ pub(super) fn requests(
     requests
         .batches
         .iter()
-        .map(|batch| (batch.clone(), requests.args(batch, fingerprints)))
+        .map(|batch| (batch.clone(), requests.args(batch, fingerprints, None)))
         .collect()
 }
 
@@ -994,6 +1036,15 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    #[cfg(test)]
+    pub fn forget_ledger_acks(&mut self) {
+        for state in self.states.values_mut() {
+            if let Some(state) = state.as_object_mut() {
+                state.shift_remove("settledLedger");
+            }
+        }
+    }
+
     pub fn load(store: &Engine, host: &str) -> Result<Self> {
         Ok(match open(store, host)? {
             Opened::Parts(header, sum) => {
@@ -1167,18 +1218,25 @@ impl Checkpoint {
         requests: &Requests,
         batch: &[String],
     ) -> Result<Option<ScanArgs>> {
+        let ledger = batch
+            .first()
+            .map(|kind| Ledger::of(&store.instance_id, self.states.get(kind)));
         if let Some(whole) = &self.whole {
-            return Ok(requests.args(batch, self.held.as_ref().unwrap_or(&whole.fingerprints)));
+            return Ok(requests.args(
+                batch,
+                self.held.as_ref().unwrap_or(&whole.fingerprints),
+                ledger.as_ref(),
+            ));
         }
         if requests.whole {
             let held = self.held.take().unwrap_or_default();
-            return Ok(requests.args(batch, &held));
+            return Ok(requests.args(batch, &held, None));
         }
         let mut one = Fingerprints::default();
         if let Some(kind) = batch.first() {
             one.insert(kind.clone(), self.prints(store, host, kind)?);
         }
-        Ok(requests.args(batch, &one))
+        Ok(requests.args(batch, &one, ledger.as_ref()))
     }
 
     /// Apply the pass's answers in one store transaction, one tool at a time ([`Change`]). `run`
@@ -2001,6 +2059,23 @@ impl Change<'_, '_, '_> {
         Ok(cache)
     }
 
+    pub fn expand_unlisted(&mut self, kind: &str, answer: &mut Answer) -> Result<()> {
+        let mut buckets: Vec<u32> = self.buckets(kind);
+        if let Some(loose) = &self.loose {
+            buckets.extend(loose.keys().copied());
+        }
+        buckets.sort_unstable();
+        buckets.dedup();
+        scan_ledger::expand_unlisted(answer, kind, |visit| {
+            for bucket in &buckets {
+                for (key, print) in self.prior(kind, *bucket, true)?.iter() {
+                    visit(key, print);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// [`Cache::apply`] of the read tool, its saved prints read one bucket at a time: the same
     /// rows, read state and answer, and the same prints once [`Change::put`] writes them.
     pub fn apply(
@@ -2408,6 +2483,11 @@ fn limit(what: &str) -> aac_store::error::Error {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub fn kind_state(&self, kind: &str) -> Value {
+        self.states.get(kind).cloned().unwrap_or_default()
+    }
+
     /// The computer's live checkpoint read whole (the flow before spike 8, kept as the tests'
     /// oracle): its parts, or a revision 1 document (migrated on the next save).
     #[cfg(test)]
@@ -2666,6 +2746,18 @@ impl Cache {
         fold(&mut self.rows, false);
         fold(&mut self.srows, true);
         self.order_rows();
+    }
+
+    #[cfg(test)]
+    pub fn expand_unlisted(&self, kind: &str, answer: &mut Answer) {
+        let held = self.fingerprints.get(kind);
+        let Ok(()) =
+            scan_ledger::expand_unlisted::<std::convert::Infallible>(answer, kind, |visit| {
+                for (key, print) in held.into_iter().flat_map(|prints| prints.iter()) {
+                    visit(key, print);
+                }
+                Ok(())
+            });
     }
 
     /// Apply one tool's read from the answer, moving its prints and accepted rows into the cache.
@@ -4136,7 +4228,7 @@ mod tests {
                     .args(&store, "fixture", &sized, &kinds)
                     .expect("args")
             ),
-            text(whole.args(&kinds, &cache.fingerprints))
+            text(whole.args(&kinds, &cache.fingerprints, None))
         );
         let (frame, settings) = Requests::frame(args, &settled, 600_000);
         let mut total = json_len(&Frame {
@@ -4162,7 +4254,11 @@ mod tests {
                         .args(&store, "fixture", &split, &batch)
                         .expect("args")
                 ),
-                text(split.args(&batch, &cache.fingerprints))
+                text(split.args(
+                    &batch,
+                    &cache.fingerprints,
+                    Some(&Ledger::of(&store.instance_id, cache.states.get(kind)))
+                ))
             );
         }
     }
