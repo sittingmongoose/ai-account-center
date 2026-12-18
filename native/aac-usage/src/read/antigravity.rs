@@ -1255,7 +1255,48 @@ struct Snapshot {
     suspect: bool,
 }
 
+struct Unlisted {
+    kept: Vec<cache::Header>,
+    unknown: BTreeSet<String>,
+}
+
+pub(crate) enum DeliveredMember<E> {
+    Kept(E),
+    Gone,
+    Unknown,
+}
+
+pub(crate) fn delivered_unlisted_member<E>(
+    trusted_entry: Option<E>,
+    limited: bool,
+    in_window: impl FnOnce(&E) -> bool,
+) -> DeliveredMember<E> {
+    match trusted_entry {
+        None => DeliveredMember::Unknown,
+        Some(entry) if limited || in_window(&entry) => DeliveredMember::Kept(entry),
+        Some(_) => DeliveredMember::Gone,
+    }
+}
+
 impl Snapshot {
+    fn settled(&self, listed: &[Listed], fresh: &HashSet<usize>, limited: bool) -> bool {
+        let mut listed_members = 0usize;
+        for member in &self.members {
+            if let Member::Listed(i) = member {
+                listed_members += 1;
+                let current = fresh.contains(i)
+                    || listed[*i]
+                        .header
+                        .as_ref()
+                        .is_some_and(|header| header.line.text == listed[*i].state.line.text);
+                if !current {
+                    return false;
+                }
+            }
+        }
+        !limited && listed_members == listed.len()
+    }
+
     fn key<'a>(&'a self, listed: &'a [Listed], member: &'a Member) -> &'a str {
         match member {
             Member::Listed(i) => &listed[*i].state.line.key,
@@ -1290,29 +1331,56 @@ impl Snapshot {
     }
 }
 
-fn kept_unlisted(
+fn unlisted_members(
     cache: Option<&cache::Cache>,
     stored: Option<&BTreeSet<String>>,
     listed: &HashSet<String>,
     limited: bool,
-    prior_exists: bool,
     min_date_ms: i64,
-) -> (Vec<cache::Header>, bool) {
-    let Some(stored) = stored else {
-        return (Vec::new(), limited && prior_exists);
+) -> Unlisted {
+    let mut unlisted = Unlisted {
+        kept: Vec::new(),
+        unknown: BTreeSet::new(),
     };
-    let mut kept = Vec::new();
-    let mut suspect = false;
-    for key in stored.iter().filter(|key| !listed.contains(*key)) {
-        match cache.and_then(|c| c.header(key)) {
-            Some(header) if limited || header.max_stamp.is_some_and(|stamp| stamp >= min_date_ms as f64) => {
-                kept.push(header)
+    for key in stored.into_iter().flatten().filter(|key| !listed.contains(*key)) {
+        let entry = cache.and_then(|c| c.header(key));
+        match delivered_unlisted_member(entry, limited, |header| {
+            header.max_stamp.is_some_and(|stamp| stamp >= min_date_ms as f64)
+        }) {
+            DeliveredMember::Kept(header) => unlisted.kept.push(header),
+            DeliveredMember::Gone => {}
+            DeliveredMember::Unknown => {
+                unlisted.unknown.insert(key.clone());
             }
-            Some(_) => {}
-            None => suspect |= limited,
         }
     }
-    (kept, suspect)
+    unlisted
+}
+
+fn next_doubt(
+    current: Option<&cache::Doubt>,
+    unknown: BTreeSet<String>,
+    listed: &HashSet<String>,
+    prior: Option<&crate::prior::PriorPrint>,
+    observed_ms: i64,
+    min_date_ms: i64,
+) -> Option<cache::Doubt> {
+    let mut doubt = current.cloned().unwrap_or(cache::Doubt {
+        bound_ms: i64::MIN,
+        keys: BTreeSet::new(),
+    });
+    doubt.keys.retain(|key| !listed.contains(key));
+    if !unknown.is_empty() {
+        let bound = match prior {
+            Some(prior) if prior.has_newest_usage_key() => prior.newest_usage_ms(),
+            _ => Some(observed_ms),
+        };
+        if let Some(bound) = bound {
+            doubt.bound_ms = doubt.bound_ms.max(bound);
+            doubt.keys.extend(unknown);
+        }
+    }
+    (!doubt.keys.is_empty() && doubt.bound_ms >= min_date_ms).then_some(doubt)
 }
 
 fn read_page_entry(
@@ -1384,16 +1452,12 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     }
     let storekey = util::filekey("antigravity", home);
     let mut cache = cache::Cache::open(collector.agy_cache_dir.as_deref(), &storekey);
-    let (prior_exists, stored) = {
-        let prior = collector.prior_print("antigravity", &storekey);
-        let stored = match prior {
-            None => Some(BTreeSet::new()),
-            Some(prior) => cache
-                .as_ref()
-                .and_then(|c| c.members(|head| prior.head_eq(head)))
-                .cloned(),
-        };
-        (prior.is_some(), stored)
+    let stored = match collector.prior_print("antigravity", &storekey) {
+        None => Some(BTreeSet::new()),
+        Some(prior) => cache
+            .as_ref()
+            .and_then(|c| c.members(|head| prior.head_eq(head)))
+            .cloned(),
     };
     let observed = SystemTime::now();
     let deadline = collector.deadline();
@@ -1412,20 +1476,39 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         });
     }
     let listed_keys: HashSet<String> = listed.iter().map(|entry| entry.state.line.key.clone()).collect();
-    let (kept, kept_suspect) = kept_unlisted(
+    if let Some(cache) = cache.as_mut() {
+        cache.prune_when_done(listed_keys.clone());
+    }
+    let Unlisted { kept, unknown } = unlisted_members(
         cache.as_ref(),
         stored.as_ref(),
         &listed_keys,
         limited,
-        prior_exists,
         collector.min_date_ms,
     );
+    let manifest_lost = cache.is_some() && stored.is_none();
+    let unknown_walk = stored.is_none() && limited;
+    let doubt = cache.as_mut().and_then(|cache| {
+        let next = next_doubt(
+            cache.doubt(),
+            unknown,
+            &listed_keys,
+            collector.prior_print("antigravity", &storekey),
+            collector.now_ms,
+            collector.min_date_ms,
+        );
+        cache.set_doubt(next.clone());
+        next
+    });
+    if doubt.is_some() {
+        collector.usage_partial.insert("antigravity".to_string());
+    }
     let fast = Snapshot {
         members: (0..listed.len())
             .map(Member::Listed)
             .chain(kept.iter().cloned().map(Member::Kept))
             .collect(),
-        suspect: kept_suspect,
+        suspect: unknown_walk,
     };
     if !fast.suspect && !fast.members.is_empty() {
         let prior = collector.prior_print("antigravity", &storekey);
@@ -1455,6 +1538,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             return "ok";
         }
     }
+    if manifest_lost {
+        collector.usage_partial.insert("antigravity".to_string());
+    }
     if let Some(cache) = cache.as_ref() {
         for entry in &mut listed {
             entry.header = cache.header(&entry.state.line.key);
@@ -1473,7 +1559,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let page: HashSet<usize> = needs[..page_len].iter().copied().collect();
     let mut snapshot = Snapshot {
         members: Vec::with_capacity(listed.len() + kept.len()),
-        suspect: kept_suspect,
+        suspect: unknown_walk,
     };
     for (i, entry) in listed.iter().enumerate() {
         if page.contains(&i) || entry.header.is_some() {
@@ -1486,9 +1572,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     snapshot.members.extend(kept.into_iter().map(Member::Kept));
-    let page_limit = |collector: &mut Collector| {
-        if needs.len() > page_len {
-            collector.search_limit("antigravity", page_len, Some(needs.len()));
+    let left_behind = needs.len() - page_len;
+    let found = listed.len();
+    let page_limit = move |collector: &mut Collector| {
+        if left_behind > 0 {
+            collector.search_limit("antigravity", found - left_behind, Some(found));
         }
     };
     let mut direct: HashSet<usize> = HashSet::new();
@@ -1525,6 +1613,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         direct.extend(page.iter().copied());
         fresh.extend(page.iter().copied());
     }
+    let settled = snapshot.settled(&listed, &fresh, limited);
     if snapshot.suspect || snapshot.members.is_empty() {
         page_limit(collector);
         if snapshot.members.is_empty() && !snapshot.suspect {
@@ -1554,7 +1643,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let delivered = move |cache: Option<&mut cache::Cache>| {
         if let Some(cache) = cache {
             cache.record(&head, prior_head.as_deref(), members);
-            cache.prune(&listed_keys);
         }
     };
     collector
@@ -1877,7 +1965,13 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         if skip_messages && collector.messages_wanted && collector.capture.is_none() {
             collector.carry_store_messages_sent("antigravity", &storekey);
         } else {
-            let next_mark = if complete { mark.max(prior_mark) } else { mark };
+            let (next_mark, complete) = if !settled {
+                (floor, false)
+            } else if complete {
+                (mark.max(prior_mark), true)
+            } else {
+                (mark, false)
+            };
             if !sent.is_empty() || !observed_pins.is_empty() || !seed_recent.is_empty() {
                 let prior_raw = collector
                     .pending

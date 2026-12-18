@@ -7,12 +7,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const ENTRY_MAGIC: &[u8; 8] = b"AACAGYE1";
-const MANIFEST_MAGIC: &[u8; 8] = b"AACAGYM1";
+const MANIFEST_MAGIC: &[u8; 8] = b"AACAGYM2";
 const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const KEPT_MANIFESTS: usize = 4;
 const ENTRY_SUFFIX: &str = ".agy";
 const MANIFEST_NAME: &str = "manifests.bin";
+const TEMP_SUFFIX: &str = ".next";
 
 pub(super) fn key_hash(key: &str) -> u64 {
     let mut hash = DualXxh64::new();
@@ -141,7 +142,7 @@ fn private_options() -> OpenOptions {
 }
 
 fn write_replacing(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let temp = dir.join(format!("{name}.next"));
+    let temp = dir.join(format!("{name}{TEMP_SUFFIX}"));
     let mut file = private_options().open(&temp)?;
     file.set_len(0)?;
     file.write_all(bytes)?;
@@ -301,11 +302,29 @@ impl Entry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Doubt {
+    pub bound_ms: i64,
+    pub keys: BTreeSet<String>,
+}
+
+type Manifests = Vec<(String, BTreeSet<String>)>;
+
 pub(super) struct Cache {
     dir: PathBuf,
     home: String,
     _lock: File,
-    manifests: Vec<(String, BTreeSet<String>)>,
+    manifests: Manifests,
+    doubt: Option<Doubt>,
+    prune_listed: Option<HashSet<String>>,
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        if let Some(listed) = self.prune_listed.take() {
+            self.prune(&listed);
+        }
+    }
 }
 
 impl Cache {
@@ -324,7 +343,7 @@ impl Cache {
         builder.create(dir).ok()?;
         let lock = private_options().open(dir.join("lock")).ok()?;
         lock.try_lock().ok()?;
-        let manifests = read_capped(&dir.join(MANIFEST_NAME), MAX_MANIFEST_BYTES)
+        let (manifests, doubt) = read_capped(&dir.join(MANIFEST_NAME), MAX_MANIFEST_BYTES)
             .and_then(|bytes| Self::decode_manifests(&bytes, home))
             .unwrap_or_default();
         Some(Cache {
@@ -332,10 +351,12 @@ impl Cache {
             home: home.to_string(),
             _lock: lock,
             manifests,
+            doubt,
+            prune_listed: None,
         })
     }
 
-    fn decode_manifests(bytes: &[u8], home: &str) -> Option<Vec<(String, BTreeSet<String>)>> {
+    fn decode_manifests(bytes: &[u8], home: &str) -> Option<(Manifests, Option<Doubt>)> {
         let end = unsealed(bytes, MANIFEST_MAGIC)?;
         let mut input = Reader {
             data: &bytes[..end],
@@ -353,7 +374,57 @@ impl Cache {
             }
             manifests.push((head, members));
         }
-        (input.at == end).then_some(manifests)
+        let doubt = match input.u8()? {
+            0 => None,
+            1 => {
+                let bound_ms = input.u64()? as i64;
+                let mut keys = BTreeSet::new();
+                for _ in 0..input.count(4)? {
+                    keys.insert(input.str()?.to_string());
+                }
+                Some(Doubt { bound_ms, keys })
+            }
+            _ => return None,
+        };
+        (input.at == end).then_some((manifests, doubt))
+    }
+
+    fn write_manifests(&mut self, manifests: Manifests, doubt: Option<Doubt>) {
+        let mut out = Writer(MANIFEST_MAGIC.to_vec());
+        out.str(&self.home);
+        out.u32(manifests.len() as u32);
+        for (head, members) in &manifests {
+            out.str(head);
+            out.u32(members.len() as u32);
+            for member in members {
+                out.str(member);
+            }
+        }
+        match &doubt {
+            None => out.u8(0),
+            Some(doubt) => {
+                out.u8(1);
+                out.u64(doubt.bound_ms as u64);
+                out.u32(doubt.keys.len() as u32);
+                for key in &doubt.keys {
+                    out.str(key);
+                }
+            }
+        }
+        if write_replacing(&self.dir, MANIFEST_NAME, &out.sealed()).is_ok() {
+            self.manifests = manifests;
+            self.doubt = doubt;
+        }
+    }
+
+    pub fn doubt(&self) -> Option<&Doubt> {
+        self.doubt.as_ref()
+    }
+
+    pub fn set_doubt(&mut self, doubt: Option<Doubt>) {
+        if doubt != self.doubt {
+            self.write_manifests(self.manifests.clone(), doubt);
+        }
     }
 
     pub fn members(&self, head: impl Fn(&str) -> bool) -> Option<&BTreeSet<String>> {
@@ -409,7 +480,7 @@ impl Cache {
     }
 
     pub fn record(&mut self, head: &str, prior_head: Option<&str>, members: BTreeSet<String>) {
-        let mut kept: Vec<(String, BTreeSet<String>)> = vec![(head.to_string(), members)];
+        let mut kept: Manifests = vec![(head.to_string(), members)];
         if let Some(prior) = prior_head.filter(|prior| *prior != head)
             && let Some(manifest) = self.manifests.iter().find(|(h, _)| h == prior)
         {
@@ -423,27 +494,23 @@ impl Cache {
                 kept.push(manifest.clone());
             }
         }
-        let mut out = Writer(MANIFEST_MAGIC.to_vec());
-        out.str(&self.home);
-        out.u32(kept.len() as u32);
-        for (head, members) in &kept {
-            out.str(head);
-            out.u32(members.len() as u32);
-            for member in members {
-                out.str(member);
-            }
-        }
-        if write_replacing(&self.dir, MANIFEST_NAME, &out.sealed()).is_ok() {
-            self.manifests = kept;
-        }
+        self.write_manifests(kept, self.doubt.clone());
     }
 
-    pub fn prune(&self, listed: &HashSet<String>) {
+    pub fn prune_when_done(&mut self, listed: HashSet<String>) {
+        self.prune_listed = Some(listed);
+    }
+
+    fn prune(&self, listed: &HashSet<String>) {
         let Ok(names) = fs::read_dir(&self.dir) else {
             return;
         };
         for name in names.flatten() {
             let name = name.file_name().to_string_lossy().into_owned();
+            if name.ends_with(TEMP_SUFFIX) {
+                let _ = fs::remove_file(self.dir.join(&name));
+                continue;
+            }
             let Some(key) = name.strip_suffix(ENTRY_SUFFIX) else {
                 continue;
             };
