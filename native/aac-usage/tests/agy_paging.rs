@@ -331,6 +331,7 @@ fn a_delivered_database_past_the_page_without_its_cache_entry_freezes_until_it_i
     assert_eq!(central.apply(&first), 100 * PAGE as u64);
 
     fs::remove_dir_all(lab.cache_dir()).unwrap();
+    fs::remove_dir_all(lab.records_dir()).unwrap();
     let newest = lab.conversations().join("conversation-newest.db");
     append(&newest, None, &[one("usage-newest", at + HOUR, 500)]);
     touched(&newest, at + HOUR);
@@ -559,6 +560,7 @@ fn a_lost_cache_freezes_then_rebuilds() {
     assert_eq!(central.apply(&first), 300);
 
     fs::remove_dir_all(lab.cache_dir()).unwrap();
+    fs::remove_dir_all(lab.records_dir()).unwrap();
     let hidden = hide(&lab, &moved);
     append(&shown, None, &[one("a-1", at, 400)]);
     let frozen = lab.scan(Some(&first), json!({}));
