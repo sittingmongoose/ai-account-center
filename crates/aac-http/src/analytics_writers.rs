@@ -1857,7 +1857,10 @@ pub(crate) async fn analytics_jobs(
                 if !activity_stop.load(Ordering::Acquire) {
                     let (experiments, live) = {
                         let state = activity_state.lock().unwrap_or_else(|p| p.into_inner());
-                        (state.experiments.clone(), history::live_activity(&state.states))
+                        (
+                            state.experiments.clone(),
+                            history::live_activity(&state.states),
+                        )
                     };
                     history
                         .run(
