@@ -773,7 +773,7 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
             if depth >= AGY_MAX_DEPTH {
                 collector.search_limit("antigravity", state.files.len(), None);
                 collector.truncated = true;
-                continue;
+                return false;
             }
             if !walk(collector, &real, start, depth + 1, state) {
                 return false;
