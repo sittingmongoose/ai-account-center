@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-const REQUEST_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ROWS: usize = 100_000;
 const BUCKETS: u32 = 64;
@@ -777,77 +777,100 @@ impl Requests {
         if self.paused.contains(kind) {
             one.shift_remove("messages");
         }
+        let Some(prints) = fingerprints.get(kind) else {
+            return self.kind_args(kind, &one, &[], &[], false, None);
+        };
+        let cutoff = self.settled.get(kind).copied().unwrap_or(0) as i64;
+        let mut settled = Vec::new();
+        let mut files = Vec::new();
+        let mut raw_files_bytes = 0usize;
+        for (key, print) in prints.iter() {
+            let fields = print.fields();
+            if scan_print::settled(&fields, cutoff) {
+                settled.push((key, print));
+            } else {
+                let unfinished = scan_print::text(fields.read_through).is_none();
+                let mtime = scan_print::as_i64(fields.mtime_ms);
+                raw_files_bytes =
+                    raw_files_bytes.saturating_add(json_len(&**key) + print.text().len() + 2);
+                files.push(((unfinished, std::cmp::Reverse(mtime)), key, print));
+            }
+        }
+        files.sort_by_key(|(order, _, _)| *order);
+        let files: Vec<(&Arc<str>, &Print)> = files
+            .into_iter()
+            .map(|(_, key, print)| (key, print))
+            .collect();
+        let overflow = raw_files_bytes > REQUEST_BYTES;
+        let Some(ledger) = ledger else {
+            return self.kind_args(kind, &one, &settled, &files, overflow, None);
+        };
+        let plan = scan_ledger::Plan::new(ledger, &settled, json_len);
+        plan.forms().into_iter().find_map(|form| {
+            let ask = plan.ask(form, pack_settled)?;
+            self.kind_args(kind, &one, &settled, &files, overflow, Some((form, ask)))
+        })
+    }
+
+    fn kind_args(
+        &self,
+        kind: &str,
+        one: &Map<String, Value>,
+        settled: &[(&Arc<str>, &Print)],
+        files: &[(&Arc<str>, &Print)],
+        mut overflow: bool,
+        ledger: Option<(scan_ledger::Form, Value)>,
+    ) -> Option<ScanArgs> {
         let mut store = self.settings.clone();
         let mut packed = HashSet::new();
         let mut held = HashSet::new();
         let mut selected = Vec::new();
-        if let Some(prints) = fingerprints.get(kind) {
-            let cutoff = self.settled.get(kind).copied().unwrap_or(0) as i64;
-            let mut settled = Vec::new();
-            let mut files = Vec::new();
-            let mut raw_files_bytes = 0usize;
-            for (key, print) in prints.iter() {
-                let fields = print.fields();
-                if scan_print::settled(&fields, cutoff) {
-                    settled.push((key, print));
+        let by_ledger = match ledger {
+            Some((form, ask)) => {
+                store["settledLedger"][kind] = ask;
+                let by_ledger = form != scan_ledger::Form::Full;
+                if by_ledger {
+                    packed.insert(kind.to_owned());
+                    held.insert(kind.to_owned());
+                }
+                by_ledger
+            }
+            None => false,
+        };
+        if !overflow {
+            if !by_ledger && !settled.is_empty() {
+                store["settledPacked"][kind] = json!(pack_settled(settled)?);
+                packed.insert(kind.to_owned());
+            }
+            let base = json_len(&Frame {
+                args: one,
+                prints: PrintsArg::One(&store, kind, None),
+            });
+            let mut remaining = REQUEST_BYTES.saturating_sub(base + kind.len() + 12);
+            for (key, print) in files {
+                let bytes = json_len(&***key) + print.text().len() + 2;
+                if bytes <= remaining {
+                    selected.push((*key, *print));
+                    remaining -= bytes;
                 } else {
-                    let unfinished = scan_print::text(fields.read_through).is_none();
-                    let mtime = scan_print::as_i64(fields.mtime_ms);
-                    raw_files_bytes =
-                        raw_files_bytes.saturating_add(json_len(&**key) + print.text().len() + 2);
-                    files.push(((unfinished, std::cmp::Reverse(mtime)), key, print));
+                    overflow = true;
+                    break;
                 }
-            }
-            files.sort_by_key(|(order, _, _)| *order);
-            let plan = match ledger {
-                Some(ledger) => Some(scan_ledger::plan(ledger, &settled, json_len, pack_settled)?),
-                None => None,
-            };
-            let by_ledger = match plan {
-                Some(scan_ledger::Plan::Full(ask)) => {
-                    store["settledLedger"][kind] = ask;
-                    false
-                }
-                Some(scan_ledger::Plan::Held(ask)) => {
-                    store["settledLedger"][kind] = ask;
-                    packed.insert(kind.clone());
-                    held.insert(kind.clone());
-                    true
-                }
-                None => false,
-            };
-            let mut overflow = raw_files_bytes > REQUEST_BYTES;
-            if !overflow {
-                if !by_ledger && !settled.is_empty() {
-                    store["settledPacked"][kind] = json!(pack_settled(&settled)?);
-                    packed.insert(kind.clone());
-                }
-                let base = json_len(&Frame {
-                    args: &one,
-                    prints: PrintsArg::One(&store, kind, None),
-                });
-                let mut remaining = REQUEST_BYTES.saturating_sub(base + kind.len() + 12);
-                for (_, key, print) in &files {
-                    let bytes = json_len(&***key) + print.text().len() + 2;
-                    if bytes <= remaining {
-                        selected.push((*key, *print));
-                        remaining -= bytes;
-                    } else {
-                        overflow = true;
-                        break;
-                    }
-                }
-            }
-            if overflow {
-                let mut all = if by_ledger { Vec::new() } else { settled };
-                all.extend(files.into_iter().map(|(_, key, print)| (key, print)));
-                store["settledPacked"][kind] = json!(pack_settled(&all)?);
-                packed.insert(kind.clone());
-                selected.clear();
             }
         }
+        if overflow {
+            let mut all = if by_ledger {
+                Vec::new()
+            } else {
+                settled.to_vec()
+            };
+            all.extend_from_slice(files);
+            store["settledPacked"][kind] = json!(pack_settled(&all)?);
+            packed.insert(kind.to_owned());
+            selected.clear();
+        }
         let frame = Frame {
-            args: &one,
+            args: one,
             prints: PrintsArg::One(&store, kind, Some(&selected)),
         };
         if json_len(&frame) > REQUEST_BYTES {
@@ -3000,6 +3023,10 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
 #[cfg(test)]
 #[path = "scan_state_oracle.rs"]
 mod oracle;
+
+#[cfg(test)]
+#[path = "scan_ledger_tests.rs"]
+mod ledger_tests;
 
 #[cfg(test)]
 mod tests {

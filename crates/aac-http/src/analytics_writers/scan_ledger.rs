@@ -11,7 +11,13 @@ use std::sync::Arc;
 
 pub(super) struct Ledger {
     id: String,
-    ack: Option<(Digests, Buckets)>,
+    ack: Option<Ack>,
+}
+
+struct Ack {
+    digests: Digests,
+    held: Buckets,
+    sent: Buckets,
 }
 
 impl Ledger {
@@ -21,73 +27,129 @@ impl Ledger {
             .map(|state| &state["settledLedger"])
             .filter(|ack| ack["id"] == id.as_str())
             .and_then(|ack| {
-                Some((
-                    Digests::from_wire(ack["digests"].as_str()?)?,
-                    Buckets::from_wire(ack["held"].as_str()?)?,
-                ))
+                Some(Ack {
+                    digests: Digests::from_wire(ack["digests"].as_str()?)?,
+                    held: Buckets::from_wire(ack["held"].as_str()?)?,
+                    sent: match ack.get("sent") {
+                        None => Buckets::default(),
+                        Some(sent) => Buckets::from_wire(sent.as_str()?)?,
+                    },
+                })
             });
         Ledger { id, ack }
     }
 }
 
-pub(super) enum Plan {
-    Full(Value),
-    Held(Value),
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Form {
+    Full,
+    Held { budget: usize },
 }
 
-pub(super) fn plan(
-    ledger: &Ledger,
-    settled: &[(&Arc<str>, &Print)],
-    json_len: impl Fn(&str) -> usize,
-    pack: impl Fn(&[(&Arc<str>, &Print)]) -> Option<String>,
-) -> Option<Plan> {
-    let mut digests = Digests::default();
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); BUCKETS];
-    let mut sizes = vec![0usize; BUCKETS];
-    for (index, (key, print)) in settled.iter().enumerate() {
-        let fields = print.fields();
-        let path_key = fields
-            .path_key
-            .and_then(|raw| serde_json::from_str::<Cow<'_, str>>(raw.get()).ok());
-        let bucket = entry_bucket(key, path_key.as_deref());
-        digests.add(
-            bucket,
-            print_hash(
-                key,
-                print.text(),
-                fields.settled_checked_slot.map(RawValue::get),
-            ),
-        );
-        members[bucket].push(index);
-        sizes[bucket] += json_len(key) + print.text().len() + 2;
+pub(super) struct Plan<'p, 'a> {
+    ledger: &'p Ledger,
+    settled: &'p [(&'a Arc<str>, &'a Print)],
+    digests: Digests,
+    members: Vec<Vec<usize>>,
+    sizes: Vec<usize>,
+}
+
+impl<'p, 'a> Plan<'p, 'a> {
+    pub fn new(
+        ledger: &'p Ledger,
+        settled: &'p [(&'a Arc<str>, &'a Print)],
+        json_len: impl Fn(&str) -> usize,
+    ) -> Self {
+        let mut digests = Digests::default();
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); BUCKETS];
+        let mut sizes = vec![0usize; BUCKETS];
+        for (index, (key, print)) in settled.iter().enumerate() {
+            let fields = print.fields();
+            let path_key = fields
+                .path_key
+                .and_then(|raw| serde_json::from_str::<Cow<'_, str>>(raw.get()).ok());
+            let bucket = entry_bucket(key, path_key.as_deref());
+            digests.add(
+                bucket,
+                print_hash(
+                    key,
+                    print.text(),
+                    fields.settled_checked_slot.map(RawValue::get),
+                ),
+            );
+            members[bucket].push(index);
+            sizes[bucket] += json_len(key) + print.text().len() + 2;
+        }
+        Plan {
+            ledger,
+            settled,
+            digests,
+            members,
+            sizes,
+        }
     }
-    let mut ask = json!({"id": ledger.id, "digests": digests.to_wire()});
-    let packable = sizes.iter().sum::<usize>() + 2 <= aac_usage::prior::MAX_SETTLED_BYTES;
-    if ledger.ack.is_none() && packable {
-        return Some(Plan::Full(ask));
-    }
-    let mut sent = Buckets::default();
-    let mut used = 0usize;
-    let mut prints: Vec<(&Arc<str>, &Print)> = Vec::new();
-    for bucket in 0..BUCKETS {
-        let held = ledger.ack.as_ref().is_some_and(|(acked, held)| {
-            held.contains(bucket) && acked.get(bucket) == digests.get(bucket)
+
+    pub fn forms(&self) -> Vec<Form> {
+        let mut forms = Vec::with_capacity(3);
+        if self.ledger.ack.is_none() {
+            forms.push(Form::Full);
+        }
+        forms.push(Form::Held {
+            budget: SENT_BUDGET_BYTES,
         });
-        if held || members[bucket].is_empty() && digests.get(bucket) == 0 {
-            continue;
-        }
-        if used > 0 && used + sizes[bucket] > SENT_BUDGET_BYTES {
-            continue;
-        }
-        used += sizes[bucket];
-        sent.insert(bucket);
-        prints.extend(members[bucket].iter().map(|index| settled[*index]));
+        forms.push(Form::Held { budget: 0 });
+        forms
     }
-    ask["sent"] = json!(sent.to_wire());
-    if !prints.is_empty() {
-        ask["packed"] = json!(pack(&prints)?);
+
+    fn held(&self, bucket: usize) -> bool {
+        self.ledger.ack.as_ref().is_some_and(|ack| {
+            ack.held.contains(bucket) && ack.digests.get(bucket) == self.digests.get(bucket)
+        })
     }
-    Some(Plan::Held(ask))
+
+    fn first_bucket(&self) -> usize {
+        self.ledger
+            .ack
+            .as_ref()
+            .and_then(|ack| ack.sent.iter().last())
+            .map_or(0, |last| (last + 1) % BUCKETS)
+    }
+
+    pub fn ask(
+        &self,
+        form: Form,
+        pack: impl Fn(&[(&'a Arc<str>, &'a Print)]) -> Option<String>,
+    ) -> Option<Value> {
+        let mut ask = json!({"id": self.ledger.id, "digests": self.digests.to_wire()});
+        let Form::Held { budget } = form else {
+            return Some(ask);
+        };
+        let mut sent = Buckets::default();
+        let mut used = 0usize;
+        let mut prints: Vec<(&'a Arc<str>, &'a Print)> = Vec::new();
+        let first = self.first_bucket();
+        for bucket in (first..BUCKETS).chain(0..first) {
+            if self.held(bucket) || self.members[bucket].is_empty() && self.digests.get(bucket) == 0
+            {
+                continue;
+            }
+            if used > 0 && used + self.sizes[bucket] > budget {
+                continue;
+            }
+            used += self.sizes[bucket];
+            sent.insert(bucket);
+            prints.extend(
+                self.members[bucket]
+                    .iter()
+                    .map(|index| self.settled[*index]),
+            );
+        }
+        ask["sent"] = json!(sent.to_wire());
+        if !prints.is_empty() {
+            ask["packed"] = json!(pack(&prints)?);
+        }
+        Some(ask)
+    }
 }
 
 fn take_unlisted(answer: &mut Answer, kind: &str) -> Option<HashSet<Arc<str>>> {

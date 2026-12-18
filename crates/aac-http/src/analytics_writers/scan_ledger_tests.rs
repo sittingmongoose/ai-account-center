@@ -1,0 +1,228 @@
+use super::*;
+use aac_usage::ledger::{BUCKETS, Buckets, Digests, SENT_BUDGET_BYTES};
+use serde_json::json;
+use std::time::Instant;
+
+const KIND: &str = "omp";
+const INSTANCE: &str = "fixture-instance";
+const NOW: i64 = 1_797_600_000_000;
+const SETTLED_BEFORE: u64 = 1_797_500_000_000;
+
+struct Hex(u64);
+
+impl Hex {
+    fn next(&mut self, digits: usize) -> String {
+        let mut out = String::with_capacity(digits);
+        while out.len() < digits {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            out.push_str(&format!("{:016x}", self.0));
+        }
+        out.truncate(digits);
+        out
+    }
+}
+
+fn real_size_prints(count: usize) -> Fingerprints {
+    let mut hex = Hex(0x9e37_79b9_7f4a_7c15);
+    let prints: serde_json::Map<String, Value> = (0..count)
+        .map(|index| {
+            let head = hex.next(64);
+            let tail = if index % 4 == 0 {
+                hex.next(64)
+            } else {
+                head.clone()
+            };
+            let size = 200 + (index * 7919) % 400_000;
+            let at = 1_797_000_000_000 + index as i64 * 1_000;
+            let print = json!({
+                "newestUsageMs": at, "size": size, "mtimeMs": at, "head": head, "tail": tail,
+                "msgThrough": size, "msgHead": head, "pathKey": hex.next(64),
+                "fileIdentity": format!("2e:{:x}", 0x79f_0000 + index),
+                "appendState": {"head": head, "tail": tail, "parser": {"model": "fixture-model",
+                    "provider": "fixture-provider", "previous": null, "sessionDigest": hex.next(16),
+                    "prefixHash": null}},
+                "settledCheckedSlot": 2_995_949,
+            });
+            (hex.next(64), print)
+        })
+        .collect();
+    Fingerprints::from_value(&json!({ KIND: prints }))
+}
+
+fn kind_requests(fingerprints: &Fingerprints) -> Requests {
+    let kinds = [KIND.to_owned()];
+    let args = super::super::scan_request(&kinds, 0, json!({}), false, None, true);
+    let settled = HashMap::from([(KIND.to_owned(), SETTLED_BEFORE)]);
+    Requests::new(args, &kinds, fingerprints, &settled, NOW).per_kind()
+}
+
+fn the_ask(args: &ScanArgs) -> Value {
+    args.value()["fingerprints"]["_store"]["settledLedger"][KIND].clone()
+}
+
+fn packed_per_print(fingerprints: &Fingerprints) -> f64 {
+    let prints = fingerprints.get(KIND).expect("prints");
+    let refs: Vec<(&Arc<str>, &Print)> = prints.iter().collect();
+    pack_settled(&refs[..4_000]).expect("pack").len() as f64 / 4_000.0
+}
+
+struct Agent {
+    held: Buckets,
+    writable: bool,
+}
+
+impl Agent {
+    fn answer(&mut self, ask: &Value) -> Value {
+        let digests =
+            Digests::from_wire(ask["digests"].as_str().expect("digests")).expect("digests");
+        let sent = ask
+            .get("sent")
+            .map(|sent| Buckets::from_wire(sent.as_str().expect("sent")).expect("sent"));
+        let mut held = Buckets::default();
+        for bucket in 0..BUCKETS {
+            let was_sent = sent.is_some_and(|sent| sent.contains(bucket));
+            if digests.get(bucket) == 0 || self.writable && (was_sent || self.held.contains(bucket))
+            {
+                held.insert(bucket);
+            }
+        }
+        self.held = held;
+        let mut ack = json!({"id": ask["id"], "digests": ask["digests"], "held": held.to_wire()});
+        if let Some(sent) = sent {
+            ack["sent"] = json!(sent.to_wire());
+        }
+        json!({ "settledLedger": ack })
+    }
+}
+
+struct Fill {
+    requests: Vec<usize>,
+    sent: Vec<Buckets>,
+    build_secs: f64,
+}
+
+fn fill(fingerprints: &Fingerprints, writable: bool, limit: usize) -> Fill {
+    let requests = kind_requests(fingerprints);
+    let batch = [KIND.to_owned()];
+    let mut agent = Agent {
+        held: Buckets::default(),
+        writable,
+    };
+    let mut state: Option<Value> = None;
+    let mut out = Fill {
+        requests: Vec::new(),
+        sent: Vec::new(),
+        build_secs: 0.0,
+    };
+    for pass in 1..=limit {
+        let ledger = Ledger::of(INSTANCE, state.as_ref());
+        let started = Instant::now();
+        let args = requests.args(&batch, fingerprints, Some(&ledger));
+        out.build_secs += started.elapsed().as_secs_f64();
+        let args = args.unwrap_or_else(|| {
+            panic!(
+                "pass {pass}: no request fits, so the scan is skipped (requests so far {:?})",
+                out.requests
+            )
+        });
+        let bytes = args.text.get().len();
+        assert!(bytes <= REQUEST_BYTES, "pass {pass}: {bytes} B");
+        out.requests.push(bytes);
+        let ask = the_ask(&args);
+        out.sent.push(
+            ask.get("sent")
+                .and_then(Value::as_str)
+                .and_then(Buckets::from_wire)
+                .unwrap_or_default(),
+        );
+        if ask.get("sent").is_some() && ask.get("packed").is_none() {
+            return out;
+        }
+        state = Some(agent.answer(&ask));
+    }
+    out
+}
+
+#[test]
+fn a_first_contact_past_the_request_cap_fills_the_ledger_over_scans() {
+    for count in [45_000usize, 67_500] {
+        let fingerprints = real_size_prints(count);
+        let per_print = packed_per_print(&fingerprints);
+        assert!(
+            (180.0..=200.0).contains(&per_print),
+            "{count}: prints pack to {per_print:.1} B, not the live Store's ~190 B"
+        );
+        let today = kind_requests(&fingerprints).args(&[KIND.to_owned()], &fingerprints, None);
+        assert!(
+            today.is_none(),
+            "{count}: today's request fits, so this is not past the cap"
+        );
+        let filled = fill(&fingerprints, true, 40);
+        println!(
+            "{count} real-size settled prints ({per_print:.1} B packed each): first fill in {} passes, request bytes per pass {:?}, central request building {:.2} s in all",
+            filled.requests.len(),
+            filled.requests,
+            filled.build_secs
+        );
+        assert!(
+            filled.requests.len() < 40,
+            "{count}: the ledger never filled: {:?}",
+            filled.requests
+        );
+        let steady = *filled.requests.last().expect("a pass");
+        assert!(steady < 16 * 1024, "{count}: steady request {steady} B");
+    }
+}
+
+#[test]
+fn a_first_contact_that_fits_asks_in_todays_form() {
+    let fingerprints = real_size_prints(10_600);
+    let requests = kind_requests(&fingerprints);
+    let batch = [KIND.to_owned()];
+    let ledger = Ledger::of(INSTANCE, None);
+    let args = requests
+        .args(&batch, &fingerprints, Some(&ledger))
+        .expect("today's request fits");
+    let ask = the_ask(&args);
+    assert!(ask.get("sent").is_none(), "{ask}");
+    assert!(args.value()["fingerprints"]["_store"]["settledPacked"][KIND].is_string());
+    assert!(args.ledger.is_empty());
+}
+
+#[test]
+fn an_unwritable_ledger_store_still_visits_every_bucket() {
+    let fingerprints = real_size_prints(20_000);
+    let settled_json: usize = fingerprints
+        .get(KIND)
+        .expect("prints")
+        .iter()
+        .map(|(key, print)| key.len() + print.text().len() + 6)
+        .sum();
+    let rounds = settled_json.div_ceil(SENT_BUDGET_BYTES) + 2;
+    for writable in [true, false] {
+        let filled = fill(&fingerprints, writable, rounds + 2);
+        let mut visited = Buckets::default();
+        for sent in &filled.sent {
+            for bucket in sent.iter() {
+                visited.insert(bucket);
+            }
+        }
+        println!(
+            "writable {writable}: {} passes, {} buckets sent at least once, requests {:?}",
+            filled.requests.len(),
+            visited.iter().count(),
+            filled.requests
+        );
+        assert_eq!(
+            visited,
+            Buckets::all(),
+            "writable {writable}: every bucket is sent within {} passes",
+            rounds + 2
+        );
+        if writable {
+            assert!(filled.requests.len() <= rounds, "{:?}", filled.requests);
+        }
+    }
+}
