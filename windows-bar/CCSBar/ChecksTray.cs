@@ -18,6 +18,17 @@ public static partial class Checks
 
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr SetActiveWindow(IntPtr window);
+
+    private static IntPtr Handle(Window window) => new WindowInteropHelper(window).Handle;
+
+    private static MainWindow FreshPanel(AccountDashboard fixture)
+    {
+        var panel = new MainWindow(new Preferences { Theme = "light", Hotkey = false }, loadConnection: false) { AllowClose = true };
+        panel.SimulateHideForCheck();
+        panel.ApplyDashboardSample(fixture);
+        return panel;
+    }
 
     private static void Activation(Window window, bool active) =>
         SendMessage(new WindowInteropHelper(window).Handle, WmActivate, active ? 1 : 0, IntPtr.Zero);
@@ -125,6 +136,65 @@ public static partial class Checks
             await Drained(window);
             report.Checks["escape_hides_the_open_panel"] = !window.IsVisible;
             report.Notes["escape_hides_the_open_panel"] = lines.Next();
+
+            window.ShowPanel();
+            window.HidePopup();
+            window.ShowPanel();
+            Activation(window, true);
+            Activation(window, false);
+            await Drained(window);
+            var reopened = lines.Next();
+            report.Checks["reopen_before_the_first_frame_settles_once_and_stays_open"] = window.IsVisible
+                && reopened.Split(" | ").Count(line => line.StartsWith("panel opened ")) == 1;
+            report.Notes["reopen_before_the_first_frame_settles_once_and_stays_open"] = reopened;
+
+            var motion = Motion.Enabled;
+            Motion.Enabled = false;
+            var outside = new Window { Width = 320, Height = 320, Left = -4000, Top = -4000, ShowActivated = false, ShowInTaskbar = false };
+            var extra = new List<Window> { outside };
+            try
+            {
+                outside.Show();
+                await Drained(outside);
+
+                var chosenPanel = FreshPanel(fixture); extra.Add(chosenPanel);
+                var outsideChosen = false;
+                chosenPanel.ContentRendered += (_, _) =>
+                {
+                    SetActiveWindow(Handle(chosenPanel));
+                    var panelWasActive = chosenPanel.IsActive;
+                    SetActiveWindow(Handle(outside));
+                    outsideChosen = panelWasActive && outside.IsActive;
+                };
+                lines.Next();
+                chosenPanel.ShowPanel();
+                await Drained(chosenPanel);
+                var chosen = lines.Next();
+                var afterChoice = chosen.Split(" | ").SkipWhile(line => !line.StartsWith("panel deactivated,")).ToArray();
+                report.Checks["focus_change_after_the_first_frame_hides_the_panel"] = outsideChosen && !chosenPanel.IsVisible;
+                report.Notes["focus_change_after_the_first_frame_hides_the_panel"] = chosen;
+                report.Checks["panel_does_not_take_focus_back_from_a_window_chosen_after_it_was_visible"] = outsideChosen && outside.IsActive
+                    && afterChoice.Length > 0 && !afterChoice.Skip(1).Any(line => line.StartsWith("panel opened") || line.StartsWith("panel activate"));
+
+                var clickedPanel = FreshPanel(fixture); extra.Add(clickedPanel);
+                var clickedActive = false;
+                clickedPanel.ContentRendered += (_, _) =>
+                {
+                    SetActiveWindow(Handle(clickedPanel));
+                    clickedActive = clickedPanel.IsVisible && clickedPanel.IsActive;
+                    TrayToggle(clickedPanel);
+                };
+                lines.Next();
+                clickedPanel.ShowPanel();
+                await Drained(clickedPanel);
+                report.Checks["tray_click_after_the_first_frame_hides_the_panel"] = clickedActive && !clickedPanel.IsVisible;
+                report.Notes["tray_click_after_the_first_frame_hides_the_panel"] = lines.Next();
+            }
+            finally
+            {
+                Motion.Enabled = motion;
+                foreach (var shown in extra) shown.Close();
+            }
 
             using (var tray = new TrayIcon())
             {
