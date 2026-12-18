@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
@@ -15,31 +16,65 @@ namespace CCSBar;
 
 public static partial class Checks
 {
-    private const int WmActivate = 0x0006;
+    private const int WmShowWindow = 0x0018, WmWindowPosChanged = 0x0047, SwShowNormal = 1;
+    private const uint SwpNoSize = 0x0001, SwpAsyncWindowPos = 0x4000;
+    private const int CheckSentinel = 0x8000 + 0x0AAC, CheckReopen = CheckSentinel + 1;
+    private static int foreignMoves;
 
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool SendNotifyMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr SetActiveWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
 
-    private const int CheckSentinel = 0x8000 + 0x0AAC;
-
-    private static Task SentinelHandled(Window window)
+    private static Task Delivered(Window window, int message, Action? onDelivered = null)
     {
-        var source = HwndSource.FromHwnd(Handle(window)) ?? throw new InvalidOperationException("The panel has no window source");
-        var handled = new TaskCompletionSource();
+        var source = HwndSource.FromHwnd(Handle(window)) ?? throw new InvalidOperationException("The window has no window source");
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         HwndSourceHook? hook = null;
-        hook = (IntPtr _, int message, IntPtr _, IntPtr _, ref bool done) =>
+        hook = (IntPtr _, int seen, IntPtr _, IntPtr _, ref bool handled) =>
         {
-            if (message != CheckSentinel) return IntPtr.Zero;
+            if (seen != message) return IntPtr.Zero;
             source.RemoveHook(hook!);
-            done = true;
-            handled.TrySetResult();
+            onDelivered?.Invoke();
+            delivered.TrySetResult();
             return IntPtr.Zero;
         };
         source.AddHook(hook);
-        return handled.Task;
+        return delivered.Task;
     }
+
+    private static void FromOtherThread(Action action)
+    {
+        var other = new Thread(() => action());
+        other.Start();
+        other.Join();
+    }
+
+    private static Task ForeignActivation(Window target)
+    {
+        var moved = Delivered(target, WmWindowPosChanged);
+        var handle = Handle(target);
+        var x = -4000 - (++foreignMoves & 1);
+        FromOtherThread(() => SetWindowPos(handle, IntPtr.Zero, x, -4000, 0, 0, SwpNoSize | SwpAsyncWindowPos));
+        return moved;
+    }
+
+    private static Task ForeignShow(Window target)
+    {
+        var shown = Delivered(target, WmShowWindow);
+        var handle = Handle(target);
+        FromOtherThread(() => ShowWindowAsync(handle, SwShowNormal));
+        return shown;
+    }
+
+    private static void NotifyClick(IntPtr callbackWindow, int callback) => FromOtherThread(() =>
+    {
+        SendNotifyMessage(callbackWindow, callback, IntPtr.Zero, 0x0201);
+        SendNotifyMessage(callbackWindow, callback, IntPtr.Zero, 0x0202);
+    });
 
     private static IntPtr Handle(Window window) => new WindowInteropHelper(window).Handle;
 
@@ -50,9 +85,6 @@ public static partial class Checks
         panel.ApplyDashboardSample(fixture);
         return panel;
     }
-
-    private static void Activation(Window window, bool active) =>
-        SendMessage(new WindowInteropHelper(window).Handle, WmActivate, active ? 1 : 0, IntPtr.Zero);
 
     private static Task Drained(Window window) => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle).Task;
 
@@ -72,7 +104,7 @@ public static partial class Checks
         if (window.IsVisible) { window.HidePopup(); await Drained(window); }
         window.ShowPanel();
         await Drained(window);
-        Activation(window, true);
+        SetActiveWindow(Handle(window));
     }
 
     private sealed class TraceReader(string path)
@@ -97,9 +129,15 @@ public static partial class Checks
         Environment.SetEnvironmentVariable("AAC_TRAY_TRACE", trace);
         var lines = new TraceReader(trace);
         MainWindow? window = null;
+        var extra = new List<Window>();
         try
         {
             var fixture = FixtureRender.LoadFixture(out _);
+            var outside = new Window { Width = 320, Height = 320, Left = -4000, Top = -4000, ShowActivated = false, ShowInTaskbar = false };
+            extra.Add(outside);
+            outside.Show();
+            await Drained(outside);
+
             var create = Stopwatch.StartNew();
             using (new TrayIcon()) report.Measurements["tray_icon_create_ms"] = Ms(create);
             create.Restart();
@@ -113,8 +151,9 @@ public static partial class Checks
             TrayToggle(window);
             await Drained(window);
             report.Measurements["tray_first_open_settled_ms"] = Ms(firstOpen);
-            var handle = new WindowInteropHelper(window).Handle;
-            report.Notes["tray_harness_activation"] = "active=" + window.IsActive + " foreground=" + (GetForegroundWindow() == handle);
+            var handle = Handle(window);
+            var root = window.Root;
+            report.Notes["tray_harness_activation"] = "active=" + window.IsActive + " foreground=" + (GetForegroundWindow() == handle) + " motion=" + Motion.Enabled;
             report.Checks["tray_click_opens_a_hidden_panel"] = window.IsVisible;
             report.Notes["tray_click_opens_a_hidden_panel"] = lines.Next();
 
@@ -124,27 +163,29 @@ public static partial class Checks
             var reopen = Stopwatch.StartNew();
             window.ShowPanel();
             report.Measurements["tray_reopen_show_ms"] = Ms(reopen);
-            Activation(window, true);
-            Activation(window, false);
+            SetActiveWindow(handle);
+            await ForeignActivation(outside);
             await Drained(window);
             report.Measurements["tray_reopen_settled_ms"] = Ms(reopen);
-            report.Checks["opening_focus_change_does_not_hide_the_panel"] = window.IsVisible;
-            report.Notes["opening_focus_change_does_not_hide_the_panel"] = lines.Next();
+            var openingChange = lines.Next();
+            report.Checks["opening_focus_change_does_not_hide_the_panel"] = window.IsVisible && openingChange.Contains(", kept: panel is opening");
+            report.Notes["opening_focus_change_does_not_hide_the_panel"] = openingChange;
 
             if (window.IsVisible) { window.HidePopup(); await Drained(window); }
             lines.Next();
             window.ShowPanel();
-            Activation(window, true);
+            SetActiveWindow(handle);
             TrayToggle(window);
             await Drained(window);
             report.Checks["click_queued_while_opening_does_not_hide_the_panel"] = window.IsVisible;
             report.Notes["click_queued_while_opening_does_not_hide_the_panel"] = lines.Next();
 
             await OpenSettled(window); lines.Next();
-            Activation(window, false);
+            await ForeignActivation(outside);
             await Drained(window);
-            report.Checks["click_elsewhere_hides_the_open_panel"] = !window.IsVisible;
-            report.Notes["click_elsewhere_hides_the_open_panel"] = lines.Next();
+            var clickedElsewhere = lines.Next();
+            report.Checks["click_elsewhere_hides_the_open_panel"] = !window.IsVisible && InOrder(clickedElsewhere, "panel deactivated, foreground", "panel hidden");
+            report.Notes["click_elsewhere_hides_the_open_panel"] = clickedElsewhere;
 
             await OpenSettled(window); lines.Next();
             TrayToggle(window);
@@ -153,11 +194,13 @@ public static partial class Checks
             report.Notes["toggle_closes_the_open_active_panel"] = lines.Next();
 
             await OpenSettled(window); lines.Next();
-            Activation(window, false);
+            await ForeignActivation(outside);
             TrayToggle(window);
             await Drained(window);
-            report.Checks["tray_press_and_release_close_the_panel_without_reopening"] = !window.IsVisible;
-            report.Notes["tray_press_and_release_close_the_panel_without_reopening"] = lines.Next();
+            var pressAndRelease = lines.Next();
+            report.Checks["tray_press_and_release_close_the_panel_without_reopening"] = !window.IsVisible
+                && InOrder(pressAndRelease, "panel deactivated, foreground", "panel hidden", "toggle ignored: this click's press hid the panel");
+            report.Notes["tray_press_and_release_close_the_panel_without_reopening"] = pressAndRelease;
 
             await OpenSettled(window); lines.Next();
             window.EscapeForCheck();
@@ -168,33 +211,93 @@ public static partial class Checks
             window.ShowPanel();
             window.HidePopup();
             window.ShowPanel();
-            Activation(window, true);
-            Activation(window, false);
+            SetActiveWindow(handle);
+            await ForeignActivation(outside);
             await Drained(window);
             var reopened = lines.Next();
             report.Checks["reopen_before_the_first_frame_settles_once_and_stays_open"] = window.IsVisible
+                && reopened.Contains(", kept: panel is opening")
                 && reopened.Split(" | ").Count(line => line.StartsWith("panel opened ")) == 1;
             report.Notes["reopen_before_the_first_frame_settles_once_and_stays_open"] = reopened;
 
             var motion = Motion.Enabled;
             Motion.Enabled = false;
-            var outside = new Window { Width = 320, Height = 320, Left = -4000, Top = -4000, ShowActivated = false, ShowInTaskbar = false };
-            var extra = new List<Window> { outside };
             try
             {
-                outside.Show();
-                await Drained(outside);
-
                 var firstPanel = FreshPanel(fixture); extra.Add(firstPanel);
                 lines.Next();
                 firstPanel.ShowPanel();
-                Activation(firstPanel, true);
-                Activation(firstPanel, false);
+                SetActiveWindow(Handle(firstPanel));
+                await ForeignActivation(outside);
                 await Drained(firstPanel);
                 var firstOpened = lines.Next();
                 report.Checks["first_open_of_a_new_panel_keeps_its_opening_focus_change"] = firstPanel.IsVisible
                     && firstOpened.Contains(", kept: panel is opening") && InOrder(firstOpened, "panel deactivated, foreground", "panel opened inactive");
                 report.Notes["first_open_of_a_new_panel_keeps_its_opening_focus_change"] = firstOpened;
+
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                window.ShowPanel();
+                SetActiveWindow(handle);
+                await ForeignActivation(outside);
+                await Drained(window);
+                var foreignBefore = lines.Next();
+                report.Checks["foreign_focus_change_queued_before_the_first_frame_keeps_the_panel"] = window.IsVisible
+                    && foreignBefore.Contains(", kept: panel is opening") && InOrder(foreignBefore, "panel deactivated, foreground", "panel opened inactive");
+                report.Notes["foreign_focus_change_queued_before_the_first_frame_keeps_the_panel"] = foreignBefore;
+
+                var afterPanel = FreshPanel(fixture); extra.Add(afterPanel);
+                Task? afterChange = null;
+                afterPanel.ContentRendered += (_, _) =>
+                {
+                    SetActiveWindow(Handle(afterPanel));
+                    afterChange = ForeignActivation(outside);
+                };
+                lines.Next();
+                afterPanel.ShowPanel();
+                await Drained(afterPanel);
+                if (afterChange is not null) await afterChange;
+                await Drained(afterPanel);
+                var foreignAfter = lines.Next();
+                var afterDeactivation = foreignAfter.Split(" | ").SkipWhile(line => !line.StartsWith("panel deactivated,")).ToArray();
+                report.Checks["foreign_focus_change_after_the_first_frame_hides_the_panel"] = afterChange is not null && !afterPanel.IsVisible
+                    && InOrder(foreignAfter, "panel opened", "panel deactivated, foreground", "panel hidden")
+                    && afterDeactivation.Length > 0 && afterDeactivation[0].EndsWith(", hiding")
+                    && !afterDeactivation.Skip(1).Any(line => line.StartsWith("panel opened") || line.StartsWith("panel activate"));
+                report.Notes["foreign_focus_change_after_the_first_frame_hides_the_panel"] = foreignAfter;
+
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                window.ShowPanel();
+                SetActiveWindow(handle);
+                SetActiveWindow(Handle(outside));
+                await Drained(window);
+                var localChange = lines.Next();
+                report.Checks["focus_change_made_by_this_thread_while_opening_keeps_the_panel"] = window.IsVisible && localChange.Contains(", kept: panel is opening");
+                report.Notes["focus_change_made_by_this_thread_while_opening_keeps_the_panel"] = localChange;
+
+                var shownBefore = new Window { Width = 200, Height = 200, Left = -4000, Top = -3600, ShowActivated = false, ShowInTaskbar = false };
+                var shownAfter = new Window { Width = 200, Height = 200, Left = -3600, Top = -3600, ShowActivated = false, ShowInTaskbar = false };
+                extra.Add(shownBefore); extra.Add(shownAfter);
+                shownBefore.Show(); shownBefore.Hide();
+                shownAfter.Show(); shownAfter.Hide();
+                await Drained(shownAfter);
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                window.ShowPanel();
+                SetActiveWindow(handle);
+                await ForeignShow(shownBefore);
+                await Drained(window);
+                var showBefore = lines.Next();
+                report.Checks["foreign_show_and_activate_queued_before_the_first_frame_keeps_the_panel"] = window.IsVisible && showBefore.Contains(", kept: panel is opening");
+                report.Notes["foreign_show_and_activate_queued_before_the_first_frame_keeps_the_panel"] = "shown active=" + shownBefore.IsActive + " | " + showBefore;
+
+                await OpenSettled(window); lines.Next();
+                await ForeignShow(shownAfter);
+                await Drained(window);
+                var showAfter = lines.Next();
+                report.Checks["foreign_show_and_activate_after_the_first_frame_hides_the_panel"] = !window.IsVisible && showAfter.Contains(", hiding");
+                report.Notes["foreign_show_and_activate_after_the_first_frame_hides_the_panel"] = "shown active=" + shownAfter.IsActive + " | " + showAfter;
 
                 var chosenPanel = FreshPanel(fixture); extra.Add(chosenPanel);
                 var outsideChosen = false;
@@ -241,17 +344,17 @@ public static partial class Checks
                 {
                     PostMessage(callbackWindow, callback, IntPtr.Zero, 0x0201);
                     PostMessage(callbackWindow, callback, IntPtr.Zero, 0x0202);
-                    PostMessage(Handle(window), CheckSentinel, IntPtr.Zero, IntPtr.Zero);
+                    PostMessage(handle, CheckSentinel, IntPtr.Zero, IntPtr.Zero);
                 }
 
                 if (window.IsVisible) { window.HidePopup(); await Drained(window); }
                 lines.Next();
-                var queuedBeforeHandled = SentinelHandled(window);
+                var queuedBeforeHandled = Delivered(window, CheckSentinel);
                 EventHandler beforeFrame = null!;
                 beforeFrame = (_, _) => { System.Windows.Media.CompositionTarget.Rendering -= beforeFrame; PostClick(); };
                 System.Windows.Media.CompositionTarget.Rendering += beforeFrame;
                 window.ShowPanel();
-                Activation(window, true);
+                SetActiveWindow(handle);
                 await queuedBeforeHandled;
                 await Drained(window);
                 var queuedBefore = lines.Next();
@@ -261,9 +364,9 @@ public static partial class Checks
 
                 if (window.IsVisible) { window.HidePopup(); await Drained(window); }
                 lines.Next();
-                var queuedAfterHandled = SentinelHandled(window);
+                var queuedAfterHandled = Delivered(window, CheckSentinel);
                 window.ShowPanel();
-                Activation(window, true);
+                SetActiveWindow(handle);
                 int? firstFrameTick = null;
                 EventHandler laterFrame = null!;
                 laterFrame = (_, _) =>
@@ -300,11 +403,92 @@ public static partial class Checks
                 report.Checks["tray_click_sent_after_the_first_frame_hides_the_panel"] = sentActive && !sentPanel.IsVisible
                     && InOrder(sent, "panel opened", "tray click left: toggle", "toggle hides: panel open and active", "panel hidden");
                 report.Notes["tray_click_sent_after_the_first_frame_hides_the_panel"] = sent;
+
+                Motion.Enabled = true;
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                var transparentHandled = Delivered(window, CheckSentinel);
+                double? transparentOpacity = null;
+                EventHandler transparentFrame = null!;
+                transparentFrame = (_, _) =>
+                {
+                    System.Windows.Media.CompositionTarget.Rendering -= transparentFrame;
+                    transparentOpacity = root.Opacity;
+                    NotifyClick(callbackWindow, callback);
+                    PostMessage(handle, CheckSentinel, IntPtr.Zero, IntPtr.Zero);
+                };
+                window.ShowPanel();
+                System.Windows.Media.CompositionTarget.Rendering += transparentFrame;
+                SetActiveWindow(handle);
+                await transparentHandled;
+                await Drained(window);
+                var transparent = lines.Next();
+                report.Checks["native_click_sent_during_a_transparent_first_frame_keeps_the_panel"] = transparentOpacity == 0 && window.IsVisible
+                    && InOrder(transparent, "tray click left: toggle", "toggle kept open: panel is opening", "panel opened");
+                report.Notes["native_click_sent_during_a_transparent_first_frame_keeps_the_panel"] = "opacity of the frame the click was sent in: " + transparentOpacity + " | " + transparent;
+
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                var drawnHandled = Delivered(window, CheckSentinel);
+                double? drawnOpacity = null;
+                EventHandler drawnFrame = null!;
+                drawnFrame = (_, _) =>
+                {
+                    if (root.Opacity <= 0) return;
+                    if (drawnOpacity is null) { drawnOpacity = root.Opacity; return; }
+                    System.Windows.Media.CompositionTarget.Rendering -= drawnFrame;
+                    NotifyClick(callbackWindow, callback);
+                    PostMessage(handle, CheckSentinel, IntPtr.Zero, IntPtr.Zero);
+                };
+                window.ShowPanel();
+                System.Windows.Media.CompositionTarget.Rendering += drawnFrame;
+                SetActiveWindow(handle);
+                await drawnHandled;
+                await Drained(window);
+                var drawn = lines.Next();
+                report.Checks["native_click_sent_in_the_frame_after_the_first_visible_one_hides_the_panel"] = drawnOpacity > 0 && !window.IsVisible
+                    && InOrder(drawn, "panel opened", "tray click left: toggle", "toggle hides: panel open and active", "panel hidden");
+                report.Notes["native_click_sent_in_the_frame_after_the_first_visible_one_hides_the_panel"] = "opacity of the first visible frame: " + drawnOpacity + " | " + drawn;
+                Motion.Enabled = false;
+
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                MainWindow reopening = window;
+                Task? reopenChange = null;
+                var reopenedAtFrame = Delivered(window, CheckReopen, () =>
+                {
+                    reopening.HidePopup();
+                    reopening.ShowPanel();
+                    reopening.Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
+                    {
+                        SetActiveWindow(handle);
+                        reopenChange = ForeignActivation(outside);
+                    }));
+                });
+                EventHandler visibleFrame = null!;
+                visibleFrame = (_, _) =>
+                {
+                    System.Windows.Media.CompositionTarget.Rendering -= visibleFrame;
+                    FromOtherThread(() => SendNotifyMessage(handle, CheckReopen, IntPtr.Zero, IntPtr.Zero));
+                };
+                window.ShowPanel();
+                System.Windows.Media.CompositionTarget.Rendering += visibleFrame;
+                SetActiveWindow(handle);
+                await reopenedAtFrame;
+                await Drained(window);
+                if (reopenChange is not null) await reopenChange;
+                await Drained(window);
+                var reopenedAtVisible = lines.Next();
+                var secondOpening = reopenedAtVisible.Split(" | ").SkipWhile(line => !line.StartsWith("panel hidden")).ToArray();
+                report.Checks["reopen_right_after_the_visible_frame_keeps_its_own_opening"] = reopenChange is not null && window.IsVisible
+                    && InOrder(string.Join(" | ", secondOpening), "panel hidden", "panel activate", "panel deactivated, foreground", "panel opened inactive")
+                    && secondOpening.Any(line => line.EndsWith(", kept: panel is opening"))
+                    && secondOpening.Count(line => line.StartsWith("panel opened")) == 1;
+                report.Notes["reopen_right_after_the_visible_frame_keeps_its_own_opening"] = reopenedAtVisible;
             }
             finally
             {
                 Motion.Enabled = motion;
-                foreach (var shown in extra) shown.Close();
             }
 
             using (var tray = new TrayIcon())
@@ -356,6 +540,7 @@ public static partial class Checks
         finally
         {
             Environment.SetEnvironmentVariable("AAC_TRAY_TRACE", previousTrace);
+            foreach (var shown in extra) shown.Close();
             if (window is not null) { window.AllowClose = true; window.Close(); }
             try { File.Delete(trace); } catch { }
         }
