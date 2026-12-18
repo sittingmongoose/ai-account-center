@@ -572,6 +572,13 @@ impl SettledWire {
         self.len() == 0
     }
 
+    fn key_set(&self) -> HashSet<CompactHash> {
+        match self {
+            Self::Packed(entries) => entries.iter().map(|(key, _)| key.clone()).collect(),
+            Self::Full(entries) => entries.iter().map(|(key, _, _)| key.clone()).collect(),
+        }
+    }
+
     fn hex_keys(&self) -> HashSet<String> {
         match self {
             Self::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
@@ -599,6 +606,7 @@ struct KindFingerprintsWire {
     settled: SettledWire,
     quiet: Vec<String>,
     fresh: BTreeMap<String, Print>,
+    omit_confirmations: bool,
 }
 
 struct QuietConfirmed;
@@ -614,6 +622,12 @@ impl Serialize for QuietConfirmed {
 impl Serialize for KindFingerprintsWire {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
+        if self.omit_confirmations {
+            for (key, print) in &self.fresh {
+                map.serialize_entry(key, print)?;
+            }
+            return map.end();
+        }
         match &self.settled {
             SettledWire::Packed(entries) => {
                 for (key, slot) in entries {
@@ -819,6 +833,64 @@ struct KindAnswer {
     unconfirmed_files: Option<usize>,
     search_limit: Option<(usize, Option<usize>)>,
     unreadable: bool,
+    ledger: Option<LedgerWire>,
+}
+
+struct LedgerWire {
+    id: String,
+    digests: String,
+    held: String,
+    by_exception: bool,
+    unconfirmed: Vec<CompactHash>,
+}
+
+struct LedgerAck<'a>(&'a LedgerWire);
+
+impl Serialize for LedgerAck<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("id", &self.0.id)?;
+        map.serialize_entry("digests", &self.0.digests)?;
+        map.serialize_entry("held", &self.0.held)?;
+        map.end()
+    }
+}
+
+impl KindAnswer {
+    fn gone(&self, ledger: &LedgerWire) -> Vec<String> {
+        let quiet: HashSet<&str> = self.fingerprints.quiet.iter().map(String::as_str).collect();
+        ledger
+            .unconfirmed
+            .iter()
+            .map(CompactHash::to_hex_string)
+            .filter(|key| !self.fingerprints.fresh.contains_key(key) && !quiet.contains(key.as_str()))
+            .collect()
+    }
+
+    fn attach_ledger(
+        &mut self,
+        ledger: &mut crate::ledger::KindLedger,
+        prior_keys: Vec<CompactHash>,
+        slot: u64,
+        ran: bool,
+    ) {
+        let by_exception = ran && ledger.by_exception() && self.cursor_snapshot.is_none();
+        let unconfirmed = if by_exception {
+            let settled = self.fingerprints.settled.key_set();
+            prior_keys.into_iter().filter(|key| !settled.contains(key)).collect()
+        } else {
+            Vec::new()
+        };
+        ledger.record_checked(slot, ran && !self.partial);
+        self.fingerprints.omit_confirmations = by_exception;
+        self.ledger = Some(LedgerWire {
+            id: ledger.id.clone(),
+            digests: ledger.digests.to_wire(),
+            held: ledger.held.to_wire(),
+            by_exception,
+            unconfirmed,
+        });
+    }
 }
 
 impl Serialize for KindAnswer {
@@ -848,6 +920,16 @@ impl Serialize for KindAnswer {
         }
         if self.partial {
             map.serialize_entry("partial", &true)?;
+        }
+        if let Some(ledger) = &self.ledger {
+            map.serialize_entry("settledLedger", &LedgerAck(ledger))?;
+            if ledger.by_exception && !self.partial {
+                map.serialize_entry("confirmedUnlisted", &true)?;
+                let gone = self.gone(ledger);
+                if !gone.is_empty() {
+                    map.serialize_entry("gone", &gone)?;
+                }
+            }
         }
         if self.message_recovery_deferred {
             map.serialize_entry("messageRecoveryDeferred", &true)?;
@@ -1317,6 +1399,7 @@ impl KindAnswer {
                 settled: SettledWire::Full(Vec::new()),
                 quiet: Vec::new(),
                 fresh: BTreeMap::new(),
+                omit_confirmations: false,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
@@ -1338,6 +1421,7 @@ impl KindAnswer {
             unconfirmed_files: None,
             search_limit: None,
             unreadable: false,
+            ledger: None,
         }
     }
 }
@@ -1765,6 +1849,9 @@ impl ScanAnswer {
     fn has_droppable_prior_quiet(&self) -> bool {
         let active = self.active_file_keys();
         self.kinds.iter().any(|(kind, data)| {
+            if data.fingerprints.omit_confirmations {
+                return false;
+            }
             if !data.fingerprints.quiet.is_empty() {
                 return true;
             }
@@ -1788,7 +1875,8 @@ impl ScanAnswer {
         let prev_truncated = self.truncated;
         let mut stashed = Vec::new();
         for (idx, (kind, data)) in self.kinds.iter_mut().enumerate() {
-            if data.prior_quiet.is_empty() && data.fingerprints.quiet.is_empty() {
+            if data.fingerprints.omit_confirmations || data.prior_quiet.is_empty() && data.fingerprints.quiet.is_empty()
+            {
                 continue;
             }
             let active_files = active.get(kind);
@@ -1854,6 +1942,36 @@ impl ScanAnswer {
         }
     }
 
+    fn omit_quiet_by_exception(&mut self) {
+        if !self.kinds.iter().any(|(_, data)| data.fingerprints.omit_confirmations) {
+            return;
+        }
+        let active = self.active_file_keys();
+        for (kind, data) in &mut self.kinds {
+            if !data.fingerprints.omit_confirmations || data.prior_quiet.is_empty() {
+                continue;
+            }
+            let active_files = active.get(kind.as_str());
+            let replaced = data.replaced_files.as_deref().unwrap_or_default();
+            let quiet: Vec<String> = data
+                .fingerprints
+                .fresh
+                .iter()
+                .filter(|(file, print)| {
+                    data.prior_quiet.contains(*file)
+                        && print.progress.is_none()
+                        && !active_files.is_some_and(|files| files.contains(*file))
+                        && !replaced.contains(*file)
+                })
+                .map(|(file, _)| file.clone())
+                .collect();
+            for file in quiet {
+                data.fingerprints.fresh.remove(&file);
+                data.fingerprints.quiet.push(file);
+            }
+        }
+    }
+
     fn confirm_unchanged_compactly(&mut self) -> bool {
         let active = self.active_file_keys();
         let mut moved = false;
@@ -1898,6 +2016,9 @@ impl ScanAnswer {
     }
 
     fn omit_compact_confirmations(&mut self, kind_index: usize) -> bool {
+        if self.kinds[kind_index].1.fingerprints.omit_confirmations {
+            return false;
+        }
         let quiet = &mut self.kinds[kind_index].1.fingerprints.quiet;
         let omitted = !quiet.is_empty();
         quiet.clear();
@@ -2879,13 +3000,14 @@ impl ScanAnswer {
         for (kind, _) in &self.kinds {
             kinds.insert(kind.clone(), json!({"state":"pending","fingerprints":{}}));
         }
-        kinds.insert(
-            message.kind.clone(),
-            json!({
-                "state":"ok", "partial":true, "messagePageOnly":true,
-                "fingerprints":prints,
-            }),
-        );
+        let mut page = json!({
+            "state":"ok", "partial":true, "messagePageOnly":true,
+            "fingerprints":prints,
+        });
+        if let Some(ledger) = &source.1.ledger {
+            page["settledLedger"] = serde_json::to_value(LedgerAck(ledger)).ok()?;
+        }
+        kinds.insert(message.kind.clone(), page);
         serde_json::to_vec(&json!({
             "version":VERSION, "reader":version_json(), "kinds":kinds,
             "truncated":true, "discoveryTruncated":false, "rows":[], "srows":[],
@@ -3314,6 +3436,7 @@ fn finalize_kind(
             settled,
             quiet: Vec::new(),
             fresh,
+            omit_confirmations: false,
         },
         prior_msg_state,
         prior_unchanged,
@@ -3335,6 +3458,7 @@ fn finalize_kind(
         unconfirmed_files,
         search_limit,
         unreadable,
+        ledger: None,
     };
 
     collector.drop_kind(kind);
@@ -3349,9 +3473,13 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         request.prior.overlay_map(&request.fingerprints);
     }
     request.fingerprints.clear();
+    let mut ledgers = crate::ledger::prepare(index, &mut request.prior, &request.kinds);
     let packed_kinds: HashSet<String> = request.prior.settled_packed_kinds.clone();
     let prior = std::mem::take(&mut request.prior);
     let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
+    for (kind, ledger) in &ledgers {
+        collector.use_ledger(kind, ledger.missing, ledger.checked.clone());
+    }
     collector.capture_cwd = request.cwd;
     collector.messages_wanted = request.messages;
     collector.messages_before_ms = request.messages_before_ms;
@@ -3447,7 +3575,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         let partial_from_run = collector.usage_partial.contains(kind)
             || (collector.truncated && !cut_before)
             || collector.row_cap
-            || expired;
+            || expired
+            || ledgers.get(kind).is_some_and(|ledger| !ledger.missing.is_empty());
         if expired {
             collector.truncated = true;
         }
@@ -3475,6 +3604,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
                 }
             }
         }
+        let prior_keys = ledger_prior_keys(&collector, ledgers.get(kind), kind);
         let (mut kind_answer, discovered) = finalize_kind(
             &mut collector,
             kind,
@@ -3511,6 +3641,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         if cursor_resumed {
             prune_cursor_replaced(&mut kind_answer);
         }
+        if let Some(ledger) = ledgers.get_mut(kind) {
+            kind_answer.attach_ledger(ledger, prior_keys, collector.settled_slot(), true);
+        }
         kind_answers.push((kind.clone(), kind_answer));
         if let Some(discovered) = discovered {
             discovery_kinds.insert(kind.clone(), discovered);
@@ -3524,7 +3657,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         if ran_kinds.contains(kind) {
             continue;
         }
-        let (kind_answer, _) = finalize_kind(
+        let (mut kind_answer, _) = finalize_kind(
             &mut collector,
             kind,
             "pending",
@@ -3536,6 +3669,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             env,
             &instances,
         );
+        if let Some(ledger) = ledgers.get_mut(kind) {
+            kind_answer.attach_ledger(ledger, Vec::new(), collector.settled_slot(), false);
+        }
         kind_answers.push((kind.clone(), kind_answer));
     }
 
@@ -3641,7 +3777,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         Vec::new()
     };
 
-    ScanAnswer {
+    let mut answer = ScanAnswer {
         truncated: collector.truncated,
         discovery_truncated: collector.discovery_truncated,
         kinds: kind_answers,
@@ -3657,6 +3793,19 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         agy_ledger: collector.agy_ledger.take(),
         devin_cut_plan: collector.devin_cut_plan.take(),
         grok_moves: std::mem::take(&mut collector.grok_moves),
+    };
+    answer.omit_quiet_by_exception();
+    answer
+}
+
+fn ledger_prior_keys(
+    collector: &Collector,
+    ledger: Option<&crate::ledger::KindLedger>,
+    kind: &str,
+) -> Vec<CompactHash> {
+    match (ledger, collector.prior_kind(kind)) {
+        (Some(ledger), Some(prior)) if ledger.by_exception() => prior.keys().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -4038,6 +4187,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
             settled,
             quiet: Vec::new(),
             fresh: BTreeMap::new(),
+            omit_confirmations: false,
         },
         prior_msg_state: HashMap::new(),
         prior_unchanged: HashSet::new(),
@@ -4059,6 +4209,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         unconfirmed_files: None,
         search_limit: None,
         unreadable: false,
+        ledger: None,
     };
     let cap = 4096;
 
@@ -4207,6 +4358,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                         settled: SettledWire::Full(Vec::new()),
                         quiet: Vec::new(),
                         fresh,
+                        omit_confirmations: false,
                     },
                     prior_msg_state: HashMap::new(),
                     prior_unchanged: HashSet::new(),
@@ -4228,6 +4380,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     unconfirmed_files: None,
                     search_limit: None,
                     unreadable: false,
+                    ledger: None,
                 },
             )],
             rows: if include_items { rows.clone() } else { Vec::new() },
@@ -4685,6 +4838,7 @@ mod r75_paging_tests {
                 settled: SettledWire::Full(Vec::new()),
                 quiet: Vec::new(),
                 fresh,
+                omit_confirmations: false,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
@@ -4706,6 +4860,36 @@ mod r75_paging_tests {
             unconfirmed_files: None,
             search_limit: None,
             unreadable: false,
+            ledger: None,
+        }
+    }
+
+    #[test]
+    fn a_whole_cursor_snapshot_keeps_its_quiet_confirmations_under_a_held_ledger() {
+        let ask = serde_json::json!({
+            "id": "0".repeat(32),
+            "digests": crate::ledger::Digests::default().to_wire(),
+            "sent": crate::ledger::Buckets::default().to_wire(),
+        });
+        let quiet_key = "a".repeat(64);
+        for (snapshot, listed) in [(None, false), (Some("whole"), true)] {
+            let mut prior = PriorState::default();
+            prior.ledger.insert(
+                "cursor".into(),
+                crate::ledger::LedgerAsk::from_value(&ask).expect("ask"),
+            );
+            let mut ledgers = crate::ledger::prepare(None, &mut prior, &["cursor".to_string()]);
+            let mut answer = empty_kind(BTreeMap::new());
+            answer.fingerprints.quiet.push(quiet_key.clone());
+            answer.cursor_snapshot = snapshot;
+            answer.attach_ledger(ledgers.get_mut("cursor").expect("ledger"), Vec::new(), 0, true);
+            let wire = serde_json::to_value(&answer).expect("answer");
+            assert_eq!(
+                wire["fingerprints"].get(&quiet_key).is_some(),
+                listed,
+                "{snapshot:?}: {wire}"
+            );
+            assert_eq!(wire.get("confirmedUnlisted").is_none(), listed, "{snapshot:?}: {wire}");
         }
     }
 
@@ -5284,6 +5468,7 @@ mod r76_scanner_tests {
                 settled: SettledWire::Full(Vec::new()),
                 quiet: Vec::new(),
                 fresh,
+                omit_confirmations: false,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
@@ -5305,6 +5490,7 @@ mod r76_scanner_tests {
             unconfirmed_files: None,
             search_limit: None,
             unreadable: false,
+            ledger: None,
         }
     }
 

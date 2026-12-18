@@ -160,8 +160,15 @@ pub struct Collector {
     codex_plans: HashMap<String, CodexPlan>,
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
+    ledger: HashMap<String, LedgerView>,
     seals: crate::seal::Seals,
     pub(crate) decoded: Option<crate::read::decoded::Cache>,
+}
+
+struct LedgerView {
+    missing: crate::ledger::Buckets,
+    known: SettledPathIndex,
+    checked: Box<[u64; crate::ledger::BUCKETS]>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -410,6 +417,7 @@ impl Collector {
             codex_plans: HashMap::new(),
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
+            ledger: HashMap::new(),
             seals: crate::seal::Seals::none(),
             decoded: None,
         }
@@ -508,6 +516,54 @@ impl Collector {
         });
     }
 
+    pub(crate) fn use_ledger(
+        &mut self,
+        kind: &str,
+        missing: crate::ledger::Buckets,
+        checked: Box<[u64; crate::ledger::BUCKETS]>,
+    ) {
+        let known = match self.prior.kinds.get(kind) {
+            Some(prints) if !missing.is_empty() => path_index(prints, |print| {
+                print
+                    .path_key_hash()
+                    .is_some_and(|path_key| missing.contains(crate::ledger::hash_bucket(&path_key)))
+            }),
+            _ => SettledPathIndex {
+                sha: CompactShaIndex::with_capacity(0),
+                other: HashMap::new(),
+            },
+        };
+        self.ledger.insert(
+            kind.to_owned(),
+            LedgerView {
+                missing,
+                known,
+                checked,
+            },
+        );
+    }
+
+    pub fn defers(&self, kind: &str, path: &Path) -> bool {
+        let Some(view) = self.ledger.get(kind).filter(|view| !view.missing.is_empty()) else {
+            return false;
+        };
+        let lookup = util::filekey(kind, path);
+        if !view.missing.contains(crate::ledger::entry_bucket(&lookup, None)) {
+            return false;
+        }
+        self.prior
+            .kinds
+            .get(kind)
+            .is_none_or(|prints| view.known.get_str(&lookup, prints).is_none())
+    }
+
+    fn ledger_checked(&self, kind: &str, key: &CompactHash, print: &PriorPrint) -> bool {
+        self.ledger.get(kind).is_some_and(|view| {
+            view.checked[crate::ledger::print_bucket(key, print)] == self.settled_slot
+                && print.pre_message_settled_slot().is_none()
+        })
+    }
+
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
         if self.settled_paths.is_empty() {
             return false;
@@ -523,7 +579,8 @@ impl Collector {
             return false;
         };
         let recovery = self.recover_messages && print.needs_message_recovery(self.min_date_ms);
-        let unchanged = (!recovery && print.settled_checked_slot() == Some(self.settled_slot))
+        let unchanged = (!recovery
+            && (print.settled_checked_slot() == Some(self.settled_slot) || self.ledger_checked(kind, &key, print)))
             || settled_metadata_matches(path, print);
         let scheduled = if recovery && unchanged {
             let count = self.message_recoveries.entry(kind.to_owned()).or_default();
@@ -668,6 +725,10 @@ impl Collector {
 
     pub fn unseal_folder(&mut self, kind: &str, folder: &Path) {
         self.seals.forget(kind, folder);
+    }
+
+    pub fn settled_slot(&self) -> u64 {
+        self.settled_slot
     }
 
     pub fn settled_key(&self, kind: &str, path: &Path) -> Option<&CompactHash> {
