@@ -1864,6 +1864,7 @@ pub fn scan_kind_files(
     other_dirs: &[PathBuf],
 ) -> bool {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut to_read = 0usize;
     for directory in dirs {
         if !fsx::discovery_metadata(collector, kind, directory).is_some_and(|meta| meta.is_dir())
             || fsx::is_link(directory)
@@ -1873,8 +1874,9 @@ pub fn scan_kind_files(
         let start = paths.len();
         let mut capped = false;
         for path in fsx::walk_files(kind, directory, accept, collector, None) {
+            to_read += usize::from(collector.settled_key(kind, &path).is_none());
             paths.push(path);
-            if paths.len() > MAX_FILES {
+            if to_read > MAX_FILES || paths.len() > fsx::WALK_MAX_ENTRIES {
                 collector.truncated = true;
                 capped = true;
                 break;
