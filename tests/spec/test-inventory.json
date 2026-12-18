@@ -985,12 +985,19 @@
     },
     {
       "file": "crates/aac-http/src/analytics_writers/r77_codexscan_tests.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
+      "file": "crates/aac-http/src/analytics_writers/r77_wincodex_tests.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/src/analytics_writers/r77_wincodex_tests.rs",
+      "file": "crates/aac-http/src/analytics_writers/r82_quiet_tests.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
