@@ -134,7 +134,7 @@ public partial class App : System.Windows.Application
     private void CreateTray(MainWindow window)
     {
         tray = new TrayIcon();
-        tray.ToggleRequested += () => Dispatcher.BeginInvoke(new Action(async () => await window.TogglePopup()));
+        ToggleOnClick(tray, window);
         tray.OpenRequested += () => Dispatcher.BeginInvoke(new Action(async () => await window.OpenPopup()));
         tray.DashboardRequested += () => Dispatcher.BeginInvoke(new Action(window.OpenDashboard));
         tray.RefreshRequested += () => Dispatcher.BeginInvoke(new Action(async () => await window.OpenPopup()));
@@ -144,6 +144,9 @@ public partial class App : System.Windows.Application
         tray.SetTooltip(Formatting.TrayTooltip(window.Dashboard, false, window.IsConfigured, window.SignInStatus));
         SetWindowIcon(window);
     }
+
+    internal static void ToggleOnClick(TrayIcon tray, MainWindow window) =>
+        tray.ToggleRequested += () => { var queuedAt = tray.ClickQueuedAt; window.Dispatcher.BeginInvoke(new Action(async () => await window.TogglePopup(queuedAt))); };
 
     private void CreateHotkey(MainWindow window)
     {

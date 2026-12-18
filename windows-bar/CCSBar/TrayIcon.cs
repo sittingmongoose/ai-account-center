@@ -2,7 +2,9 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using Forms = System.Windows.Forms;
 
 namespace CCSBar;
@@ -14,6 +16,9 @@ public sealed class TrayIcon : IDisposable
     private Icon? icon;
     private bool lightTaskbar;
     private static Font? menuFont, menuBold, menuHead;
+    private const int WmLButtonUp = 0x0202;
+    private readonly IntPtr callbackWindow;
+    private int? queuedRelease;
 
     public event Action? OpenRequested, ToggleRequested, DashboardRequested, RefreshRequested, SettingsRequested, QuitRequested;
 
@@ -22,7 +27,7 @@ public sealed class TrayIcon : IDisposable
         menu = CreateStyledMenu();
         notify = new Forms.NotifyIcon { Text = "AI Account Center", Visible = false, ContextMenuStrip = menu };
         notify.MouseDown += (_, e) => App.Trace("tray press " + Name(e.Button));
-        notify.MouseUp += (_, e) => App.Trace("tray release " + Name(e.Button));
+        notify.MouseUp += (_, e) => { ClickQueuedAt = queuedRelease; queuedRelease = null; App.Trace("tray release " + Name(e.Button)); };
         notify.MouseDoubleClick += (_, e) => App.Trace("tray double-click " + Name(e.Button));
         notify.MouseClick += (_, e) => Clicked(e.Button);
         menu.Opening += (_, e) => { App.Trace("tray menu opening"); BuildMenu(); e.Cancel = menu.Items.Count == 0; };
@@ -30,6 +35,8 @@ public sealed class TrayIcon : IDisposable
         menu.Closed += (_, e) => App.Trace("tray menu closed: " + e.CloseReason);
         ApplyTheme();
         notify.Visible = true;
+        callbackWindow = CallbackWindow(notify);
+        if (callbackWindow != IntPtr.Zero) ComponentDispatcher.ThreadPreprocessMessage += OnRetrieved;
     }
 
     internal void Clicked(Forms.MouseButtons button)
@@ -37,6 +44,16 @@ public sealed class TrayIcon : IDisposable
         if (button == Forms.MouseButtons.Left) { App.Trace("tray click left: toggle"); ToggleRequested?.Invoke(); return; }
         App.Trace("tray click " + Name(button) + (button == Forms.MouseButtons.Right ? ": menu" : ": no action"));
     }
+
+    internal int? ClickQueuedAt { get; private set; }
+
+    internal IntPtr CallbackWindowForCheck => callbackWindow;
+
+    private void OnRetrieved(ref MSG msg, ref bool handled) =>
+        queuedRelease = msg.hwnd == callbackWindow && msg.lParam == WmLButtonUp ? msg.time : null;
+
+    private static IntPtr CallbackWindow(Forms.NotifyIcon notify) =>
+        (typeof(Forms.NotifyIcon).GetField("_window", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(notify) as Forms.NativeWindow)?.Handle ?? IntPtr.Zero;
 
     internal Forms.ContextMenuStrip MenuForCheck => menu;
 
@@ -126,6 +143,7 @@ public sealed class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        ComponentDispatcher.ThreadPreprocessMessage -= OnRetrieved;
         notify.Visible = false; notify.Dispose(); menu.Dispose(); icon?.Dispose();
     }
 

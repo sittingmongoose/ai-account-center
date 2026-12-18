@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -19,6 +20,26 @@ public static partial class Checks
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr SetActiveWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    private const int CheckSentinel = 0x8000 + 0x0AAC;
+
+    private static Task SentinelHandled(Window window)
+    {
+        var source = HwndSource.FromHwnd(Handle(window)) ?? throw new InvalidOperationException("The panel has no window source");
+        var handled = new TaskCompletionSource();
+        HwndSourceHook? hook = null;
+        hook = (IntPtr _, int message, IntPtr _, IntPtr _, ref bool done) =>
+        {
+            if (message != CheckSentinel) return IntPtr.Zero;
+            source.RemoveHook(hook!);
+            done = true;
+            handled.TrySetResult();
+            return IntPtr.Zero;
+        };
+        source.AddHook(hook);
+        return handled.Task;
+    }
 
     private static IntPtr Handle(Window window) => new WindowInteropHelper(window).Handle;
 
@@ -36,6 +57,13 @@ public static partial class Checks
     private static Task Drained(Window window) => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle).Task;
 
     private static void TrayToggle(MainWindow window) => window.Dispatcher.BeginInvoke(new Action(async () => await window.TogglePopup()));
+
+    private static bool InOrder(string trace, params string[] steps)
+    {
+        var next = 0;
+        foreach (var line in trace.Split(" | ")) if (next < steps.Length && line.StartsWith(steps[next], StringComparison.Ordinal)) next++;
+        return next == steps.Length;
+    }
 
     private static double Ms(Stopwatch watch) => Math.Round(watch.Elapsed.TotalMilliseconds, 1);
 
@@ -157,6 +185,17 @@ public static partial class Checks
                 outside.Show();
                 await Drained(outside);
 
+                var firstPanel = FreshPanel(fixture); extra.Add(firstPanel);
+                lines.Next();
+                firstPanel.ShowPanel();
+                Activation(firstPanel, true);
+                Activation(firstPanel, false);
+                await Drained(firstPanel);
+                var firstOpened = lines.Next();
+                report.Checks["first_open_of_a_new_panel_keeps_its_opening_focus_change"] = firstPanel.IsVisible
+                    && firstOpened.Contains(", kept: panel is opening") && InOrder(firstOpened, "panel deactivated, foreground", "panel opened inactive");
+                report.Notes["first_open_of_a_new_panel_keeps_its_opening_focus_change"] = firstOpened;
+
                 var chosenPanel = FreshPanel(fixture); extra.Add(chosenPanel);
                 var outsideChosen = false;
                 chosenPanel.ContentRendered += (_, _) =>
@@ -189,6 +228,75 @@ public static partial class Checks
                 await Drained(clickedPanel);
                 report.Checks["tray_click_after_the_first_frame_hides_the_panel"] = clickedActive && !clickedPanel.IsVisible;
                 report.Notes["tray_click_after_the_first_frame_hides_the_panel"] = lines.Next();
+
+                using var clicks = new TrayIcon();
+                App.ToggleOnClick(clicks, window);
+                var callbackWindow = clicks.CallbackWindowForCheck;
+                report.Checks["tray_callback_window_is_found"] = callbackWindow != IntPtr.Zero;
+                var callback = Convert.ToInt32(typeof(System.Windows.Forms.NotifyIcon).GetField("WM_TRAYMOUSEMESSAGE", BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue());
+                void PostClick()
+                {
+                    PostMessage(callbackWindow, callback, IntPtr.Zero, 0x0201);
+                    PostMessage(callbackWindow, callback, IntPtr.Zero, 0x0202);
+                    PostMessage(Handle(window), CheckSentinel, IntPtr.Zero, IntPtr.Zero);
+                }
+
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                var queuedBeforeHandled = SentinelHandled(window);
+                EventHandler beforeFrame = null!;
+                beforeFrame = (_, _) => { System.Windows.Media.CompositionTarget.Rendering -= beforeFrame; PostClick(); };
+                System.Windows.Media.CompositionTarget.Rendering += beforeFrame;
+                window.ShowPanel();
+                Activation(window, true);
+                await queuedBeforeHandled;
+                await Drained(window);
+                var queuedBefore = lines.Next();
+                report.Checks["tray_click_queued_before_the_first_frame_keeps_the_panel"] = window.IsVisible
+                    && InOrder(queuedBefore, "panel opened active", "tray press left", "tray release left", "tray click left: toggle", "toggle kept open: queued before the panel was visible");
+                report.Notes["tray_click_queued_before_the_first_frame_keeps_the_panel"] = queuedBefore;
+
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
+                lines.Next();
+                var queuedAfterHandled = SentinelHandled(window);
+                window.ShowPanel();
+                Activation(window, true);
+                int? firstFrameTick = null;
+                EventHandler laterFrame = null!;
+                laterFrame = (_, _) =>
+                {
+                    var now = Environment.TickCount;
+                    firstFrameTick ??= now;
+                    if (unchecked(now - firstFrameTick.Value) <= 0) return;
+                    System.Windows.Media.CompositionTarget.Rendering -= laterFrame;
+                    PostClick();
+                };
+                System.Windows.Media.CompositionTarget.Rendering += laterFrame;
+                await queuedAfterHandled;
+                await Drained(window);
+                var queuedAfter = lines.Next();
+                report.Checks["tray_click_queued_after_the_first_frame_hides_the_panel"] = !window.IsVisible
+                    && InOrder(queuedAfter, "panel opened active", "tray press left", "tray release left", "tray click left: toggle", "toggle hides: panel open and active", "panel hidden");
+                report.Notes["tray_click_queued_after_the_first_frame_hides_the_panel"] = queuedAfter;
+
+                using var sentClicks = new TrayIcon();
+                var sentPanel = FreshPanel(fixture); extra.Add(sentPanel);
+                App.ToggleOnClick(sentClicks, sentPanel);
+                var sentActive = false;
+                sentPanel.ContentRendered += (_, _) =>
+                {
+                    SetActiveWindow(Handle(sentPanel));
+                    sentActive = sentPanel.IsVisible && sentPanel.IsActive;
+                    SendMessage(sentClicks.CallbackWindowForCheck, callback, IntPtr.Zero, 0x0201);
+                    SendMessage(sentClicks.CallbackWindowForCheck, callback, IntPtr.Zero, 0x0202);
+                };
+                lines.Next();
+                sentPanel.ShowPanel();
+                await Drained(sentPanel);
+                var sent = lines.Next();
+                report.Checks["tray_click_sent_after_the_first_frame_hides_the_panel"] = sentActive && !sentPanel.IsVisible
+                    && InOrder(sent, "panel opened", "tray click left: toggle", "toggle hides: panel open and active", "panel hidden");
+                report.Notes["tray_click_sent_after_the_first_frame_hides_the_panel"] = sent;
             }
             finally
             {
@@ -229,6 +337,7 @@ public static partial class Checks
             var all = lines.All;
             bool Has(string pattern) => all.Any(line => Regex.IsMatch(line, pattern));
             report.Checks["trace_names_each_toggle_decision_and_reason"] = Has("^toggle opens$") && Has("^toggle kept open: panel is opening$")
+                && Has("^toggle kept open: queued before the panel was visible$")
                 && Has("^toggle hides: panel open and active$") && Has("^toggle ignored: this click's press hid the panel$");
             report.Checks["trace_names_each_deactivation_with_its_foreground_and_outcome"] = Has("^panel deactivated, foreground .+, kept: panel is opening$")
                 && Has("^panel deactivated, foreground .+, hiding$");
