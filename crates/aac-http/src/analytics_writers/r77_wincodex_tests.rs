@@ -333,12 +333,11 @@ fn r77_wincodex_a_quiet_inventory_over_the_reply_cap_completes_and_stores_the_ne
         .keys()
         .filter(|key| !after.contains_key(*key))
         .collect();
-    assert_eq!(
-        absent_keys.len(),
-        1,
-        "only the absent rollout's print is removed"
+    assert!(
+        absent_keys.is_empty(),
+        "the absent rollout's print becomes its tombstone"
     );
-    assert_eq!(after.len(), RECENT + SETTLED - 1);
+    assert_eq!(after.len(), RECENT + SETTLED);
     let mut changed = 0;
     for (key, print) in &after {
         let before = &saved[key];
@@ -359,7 +358,10 @@ fn r77_wincodex_a_quiet_inventory_over_the_reply_cap_completes_and_stores_the_ne
             }
         }
     }
-    assert_eq!(changed, 1, "only the current rollout's print changes");
+    assert_eq!(
+        changed, 2,
+        "only the current rollout's print and the absent rollout's tombstone change"
+    );
     assert_eq!(
         lab.hour_input(NEW_TURN_HOUR),
         75,
@@ -367,8 +369,8 @@ fn r77_wincodex_a_quiet_inventory_over_the_reply_cap_completes_and_stores_the_ne
     );
     assert_eq!(
         lab.hour_input(QUIET_HOUR),
-        quiet_tokens - 100,
-        "the quiet rollouts keep their rows"
+        quiet_tokens,
+        "the quiet rollouts keep their rows and the absent one's stay in its tombstone"
     );
     assert_eq!(lab.hour_input(SETTLED_HOUR), settled_tokens);
     assert_eq!(lab.messages(), messages + 1);
@@ -386,13 +388,13 @@ fn r77_wincodex_a_quiet_inventory_over_the_reply_cap_completes_and_stores_the_ne
     assert_ne!(three.answer["kinds"]["codex"]["partial"], true);
     assert!(three.complete, "a quiet follow-up stays complete");
     assert_eq!(three.answer["rows"], json!([]));
-    assert_eq!(lab.prints().len(), RECENT + SETTLED - 1);
+    assert_eq!(lab.prints().len(), RECENT + SETTLED);
     assert_eq!(
         lab.hour_input(NEW_TURN_HOUR),
         75,
         "the new turn is not stored again"
     );
-    assert_eq!(lab.hour_input(QUIET_HOUR), quiet_tokens - 100);
+    assert_eq!(lab.hour_input(QUIET_HOUR), quiet_tokens);
     assert_eq!(lab.messages(), messages + 1);
     assert_eq!(
         lab.last_full_read(third + 60_000),

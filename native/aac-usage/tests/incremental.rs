@@ -2865,7 +2865,11 @@ fn a_cut_legacy_reread_of_a_print_without_a_change_stamp_checks_its_messages_and
     fs::write(fixture(home.path()), distinct_rollout(6)).unwrap();
     let delivered = drive_codex(home.path(), None, |_| None, AGENT_FRAME_BYTES, 8);
     let mut stored = delivered.last;
-    assert!(print(&stored).get("changeStamp").is_none(), "{stored}");
+    let key = only_key(&stored);
+    stored["kinds"]["codex"]["fingerprints"][&key]
+        .as_object_mut()
+        .unwrap()
+        .remove("changeStamp");
     stamp_older_classifier(&mut stored);
     let cap = one_message_cap(home.path(), &stored, 1);
     let first = codex_page(home.path(), Some(&stored), Some(4), cap);

@@ -2439,7 +2439,11 @@ fn scan_codex_work(
                             line_box.checkpoint_state(codex::is_plain("codex", path)),
                             path,
                         );
-                        collector.read_extend("codex", &key);
+                        if from == 0 {
+                            collector.read_whole("codex", &key);
+                        } else {
+                            collector.read_extend("codex", &key);
+                        }
                     }
                     return true;
                 }

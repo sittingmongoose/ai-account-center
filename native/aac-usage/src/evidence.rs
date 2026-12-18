@@ -479,8 +479,11 @@ impl Evidence {
             let held = evidence.held_files(collector, kind);
             evidence.held.insert(kind.to_string(), held);
             let read_ids: HashSet<u64> = read.values().flat_map(Records::ids).collect();
-            evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
-            if TOMBSTONE_KINDS.contains(&kind) {
+            let resumable = TOMBSTONE_KINDS.contains(&kind);
+            if !cut || resumable {
+                evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
+            }
+            if resumable {
                 evidence.kind_ids.insert(kind.to_string(), read_ids);
             }
         }
@@ -555,27 +558,33 @@ impl Evidence {
                 .then(|| self.load(kind, filekey))
                 .flatten();
             if cut || *mode == Mode::Extend {
-                let Some(old) = old else {
-                    self.uncovered.insert((kind.to_string(), filekey.clone()));
-                    self.staged.push(Staged {
-                        kind: kind.to_string(),
-                        filekey: filekey.clone(),
-                        entry: None,
-                    });
-                    continue;
-                };
-                let present: HashSet<u64> = fresh.ids().collect();
-                for rec in &old.recs {
-                    if rec.at >= min_date_ms && !rec.ids.iter().any(|id| present.contains(id)) {
-                        let carried = fresh.adopt(&old.names, rec, rec.kept);
-                        fresh.recs.push(carried);
+                match old {
+                    Some(old) => {
+                        let present: HashSet<u64> = fresh.ids().collect();
+                        for rec in &old.recs {
+                            if rec.at >= min_date_ms && !rec.ids.iter().any(|id| present.contains(id)) {
+                                let carried = fresh.adopt(&old.names, rec, rec.kept);
+                                fresh.recs.push(carried);
+                            }
+                        }
+                    }
+                    None if *mode == Mode::Whole => {}
+                    None => {
+                        self.uncovered.insert((kind.to_string(), filekey.clone()));
+                        self.staged.push(Staged {
+                            kind: kind.to_string(),
+                            filekey: filekey.clone(),
+                            entry: None,
+                        });
+                        continue;
                     }
                 }
             } else if let Some(old) = old {
                 let present: HashSet<u64> = fresh.ids().collect();
+                let whole_files = TOMBSTONE_KINDS.contains(&kind);
                 for rec in &old.recs {
                     let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
-                    if rec.at < min_date_ms || found(&present) || found(read_ids) {
+                    if rec.at < min_date_ms || found(&present) || found(read_ids) || (whole_files && !rec.kept) {
                         continue;
                     }
                     let others = elsewhere.get_or_insert_with(|| {

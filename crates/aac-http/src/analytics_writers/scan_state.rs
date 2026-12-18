@@ -6260,6 +6260,8 @@ mod tests {
         assert!(apply_codex(&store, &pass1));
         let saved1 = checkpoint_prints(&store, "fixture", "codex");
         assert_eq!(saved1.as_object().expect("saved1").len(), 40);
+        let indexed = aac_usage::protocol::scan_persistent(&build_req(&store), home.path(), &env);
+        assert_eq!(indexed["kinds"]["codex"]["state"], "ok", "{indexed}");
 
         {
             let mut file = std::fs::OpenOptions::new()

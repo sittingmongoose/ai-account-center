@@ -51,6 +51,11 @@ fn capped_scan(home: &Path, kind: &str, previous: &Value, cap: usize) -> (Value,
     (serde_json::from_slice(&bytes).unwrap(), bytes.len())
 }
 
+fn index_records(home: &Path, kind: &str, delivered: &Value) {
+    let indexed = protocol::scan_persistent(&request_with(kind, Some(delivered), json!({})), home, &Env::default());
+    assert_eq!(indexed["kinds"][kind]["state"], "ok", "{indexed}");
+}
+
 fn scan(home: &Path, kind: &str, previous: Option<&Value>) -> Value {
     scan_with(home, kind, previous, json!({}))
 }
@@ -357,6 +362,7 @@ fn recent_omp_home() -> (tempfile::TempDir, Value) {
     }
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), RECENT_OMP_SESSIONS);
+    index_records(home.path(), "omp", &first);
     (home, first)
 }
 
@@ -418,6 +424,7 @@ fn unchanged_omp_home(mtime_ms: i64) -> (tempfile::TempDir, Value) {
     );
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), UNCHANGED_OMP_SESSIONS);
+    index_records(home.path(), "omp", &first);
     (home, first)
 }
 

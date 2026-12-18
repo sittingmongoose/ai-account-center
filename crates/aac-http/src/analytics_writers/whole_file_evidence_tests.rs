@@ -17,6 +17,7 @@ struct Lab {
     sent: std::cell::Cell<usize>,
     messages: std::cell::Cell<bool>,
     states: std::cell::RefCell<Vec<Value>>,
+    settled_before: std::cell::Cell<u64>,
 }
 
 impl Lab {
@@ -45,6 +46,7 @@ impl Lab {
             sent: std::cell::Cell::new(0),
             messages: std::cell::Cell::new(true),
             states: std::cell::RefCell::new(Vec::new()),
+            settled_before: std::cell::Cell::new(0),
         }
     }
 
@@ -107,7 +109,10 @@ impl Lab {
                 "ubuntu",
                 args,
                 &kinds,
-                &HashMap::new(),
+                &match self.settled_before.get() {
+                    0 => HashMap::new(),
+                    before => HashMap::from([(kind.to_owned(), before)]),
+                },
                 self.now,
             )
             .expect("requests");
@@ -885,4 +890,105 @@ fn a_tombstone_changes_no_file_count_status_or_source_row() {
     assert_eq!(sources, today_sources, "the Analytics source list");
     assert_eq!(states, today_states, "Status and diagnostics");
     assert_eq!((kept, today), (42, 5), "only the kept usage differs");
+}
+
+#[test]
+fn a_rewritten_codex_conversation_deleted_mid_reread_keeps_the_old_turns_and_the_new_prefix() {
+    let lab = Lab::of("codex");
+    let session = "cccccccc-0000-0000-0000-000000000003";
+    let path = lab.codex_path(session);
+    lab.write(&path, &lab.codex(session, &[(0, 300)]));
+    lab.scan(true);
+    assert_eq!(lab.total(), 300);
+    let turns = [
+        (1, 23),
+        (1, 5),
+        (2, 7),
+        (2, 11),
+        (3, 13),
+        (3, 17),
+        (4, 19),
+        (4, 29),
+    ];
+    let text = lab
+        .codex(session, &turns)
+        .replacen("/home/u/p", "/home/u/q", 1);
+    lab.write(&path, &text);
+    let cut = lab.scan_lines(true, Some(4));
+    assert!(lab.partial(&cut), "an interrupted read: {cut}");
+    let prefix: u64 = cut["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["i"].as_u64().expect("input"))
+        .sum();
+    let whole: u64 = turns.iter().map(|(_, input)| input).sum();
+    assert!(prefix > 0 && prefix < whole, "{cut}");
+    std::fs::remove_file(&path).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert_eq!(
+        lab.total(),
+        300 + prefix,
+        "the turns from before the rewrite and the new prefix both stay"
+    );
+}
+
+#[test]
+fn a_tombstone_is_never_settled_and_keeps_its_rows() {
+    for incomplete in [false, true] {
+        let lab = Lab::new();
+        lab.settled_before.set((lab.now + DAY) as u64);
+        let kept = lab
+            .sessions("project")
+            .join("2026-12-17T09-00-00_kept.jsonl");
+        lab.write(&kept, &lab.record(5, "kept-turn", 0, -1));
+        let file = lab
+            .sessions("project")
+            .join("2026-12-17T10-00-00_gone.jsonl");
+        lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+        lab.scan(true);
+        lab.scan(true);
+        assert_eq!(lab.total(), 42);
+        std::fs::remove_file(&file).expect("delete");
+        let gone = lab.scan(true);
+        assert_eq!(lab.graves(&gone), 1, "{gone}");
+        let blocked = lab.sessions("blocked");
+        if incomplete {
+            lab.write(
+                &blocked.join("2026-12-17T08-00-00_other.jsonl"),
+                &lab.record(3, "blocked-turn", 0, -2),
+            );
+            lab.scan(true);
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000))
+                .expect("block");
+        }
+        for round in 0..3 {
+            let answer = lab.scan(true);
+            let grave = answer["kinds"]["omp"]["fingerprints"]
+                .as_object()
+                .and_then(|prints| {
+                    prints.values().find(|print| {
+                        print["head"]
+                            .as_str()
+                            .is_some_and(|head| head.starts_with("aac-gone-v1:"))
+                    })
+                })
+                .cloned()
+                .unwrap_or_default();
+            assert!(grave.get("pathKey").is_none(), "{grave}");
+            assert!(grave.get("settledConfirmed").is_none(), "{answer}");
+            assert_eq!(
+                lab.total(),
+                42 + 3 * u64::from(incomplete),
+                "incomplete {incomplete}, round {round}"
+            );
+        }
+        if incomplete {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755))
+                .expect("unblock");
+        }
+    }
 }

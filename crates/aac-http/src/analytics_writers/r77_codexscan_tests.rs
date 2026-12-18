@@ -321,6 +321,17 @@ fn kept_sessions(prints: &Map<String, Value>) -> BTreeMap<String, Value> {
         .collect()
 }
 
+fn tombstones(prints: &Map<String, Value>) -> usize {
+    prints
+        .values()
+        .filter(|print| {
+            print["head"]
+                .as_str()
+                .is_some_and(|head| head.starts_with("aac-gone-v1:"))
+        })
+        .count()
+}
+
 fn rebound_keys(prints: &Map<String, Value>) -> Vec<String> {
     kept_sessions(prints).into_keys().collect()
 }
@@ -408,7 +419,7 @@ fn r77_codexscan_a_rebound_rollout_keeps_the_old_session_counted_once() {
 }
 
 #[test]
-fn r77_codexscan_a_deleted_rollout_still_leaves_the_live_window() {
+fn r77_codexscan_a_deleted_rollout_keeps_its_hours_in_a_tombstone() {
     let mut lab = Lab::new();
     let start = at("2026-12-04T00:00:00.000Z");
     assert!(lab.pass(start).complete);
@@ -418,15 +429,20 @@ fn r77_codexscan_a_deleted_rollout_still_leaves_the_live_window() {
     let gone = lab.pass(start + 10 * MINUTE);
     assert!(gone.complete);
     let saved = lab.prints(start + 10 * MINUTE);
-    assert_eq!(saved.len(), 1, "the deleted rollout's print is removed");
+    assert_eq!(
+        saved.len(),
+        2,
+        "the deleted rollout's print becomes its tombstone"
+    );
+    assert_eq!(tombstones(&saved), 1);
     assert!(rebound_keys(&saved).is_empty());
     assert_eq!(
         lab.inputs(),
-        [0, 0, 0, 50],
-        "a deleted rollout's unsettled hours go, as before"
+        [100, 0, 0, 50],
+        "a deleted rollout's hours stay while they are in the window"
     );
     assert!(lab.pass(start + 20 * MINUTE).complete);
-    assert_eq!(lab.inputs(), [0, 0, 0, 50]);
+    assert_eq!(lab.inputs(), [100, 0, 0, 50]);
 }
 
 #[test]
@@ -821,7 +837,7 @@ fn r77_codexscan_an_interrupted_rebind_chain_keeps_every_earlier_session() {
 }
 
 #[test]
-fn r77_codexscan_deleting_one_of_a_plain_and_compressed_pair_drops_its_usage() {
+fn r77_codexscan_deleting_one_of_a_plain_and_compressed_pair_keeps_its_usage_once() {
     let mut lab = Lab::new();
     let plain = day_rollout(&lab, "13-00-00", 0xdddd_0001);
     std::fs::write(&plain, rollout_body(0xdddd_0001, THIRD_HOUR, 70)).expect("plain rollout");
@@ -850,13 +866,14 @@ fn r77_codexscan_deleting_one_of_a_plain_and_compressed_pair_drops_its_usage() {
         assert!(lab.pass(now).complete);
         assert_eq!(
             lab.inputs(),
-            [100, 0, 0, 50],
-            "the deleted rollout's unsettled usage goes, as in release 76"
+            [100, 0, 70, 50],
+            "the deleted rollout's usage stays in its tombstone, once"
         );
         assert_eq!(lab.hour_input(QUIET_HOUR), 30);
         let after = lab.prints(now);
         assert!(rebound_keys(&after).is_empty());
-        assert_eq!(after.len(), 3);
+        assert_eq!(after.len(), 4, "the deleted rollout's print becomes its tombstone");
+        assert_eq!(tombstones(&after), 1);
     }
 }
 
@@ -1028,7 +1045,7 @@ fn complete_pass_from(lab: &mut Lab, start: i64) -> i64 {
 }
 
 #[test]
-fn r77_astra_a_live_rollout_swapped_back_after_a_header_read_is_not_kept_past_its_deletion() {
+fn r77_astra_a_live_rollout_swapped_back_after_a_header_read_is_counted_once_past_its_deletion() {
     let mut lab = Lab::new();
     let path = day_rollout(&lab, "18-00-00", 0x8888_0001);
     std::fs::write(&path, rollout_body(0x8888_0001, THIRD_HOUR, 70)).expect("live session");
@@ -1057,12 +1074,18 @@ fn r77_astra_a_live_rollout_swapped_back_after_a_header_read_is_not_kept_past_it
     let deleted = complete_pass_from(&mut lab, swapped + 10 * MINUTE);
     assert_eq!(
         lab.inputs(),
-        [100, 200, 0, 50],
-        "a deleted rollout leaves the live window"
+        [100, 200, 70, 50],
+        "a deleted rollout's hours stay, counted once"
     );
     let saved = lab.prints(deleted);
     assert!(rebound_keys(&saved).is_empty());
-    assert!(saved.get(&file_key(0x8888_0001)).is_none());
+    assert_eq!(tombstones(&saved), 1);
+    assert!(
+        saved[&file_key(0x8888_0001)]["head"]
+            .as_str()
+            .is_some_and(|head| head.starts_with("aac-gone-v1:")),
+        "the deleted session is held only by its tombstone"
+    );
 }
 
 #[test]

@@ -88,6 +88,44 @@ fn total_input(answer: &Value) -> u64 {
         .sum()
 }
 
+fn without_tombstones(answer: &Value) -> (u64, Value) {
+    let mut rest = answer.clone();
+    let prints = rest["kinds"]["claude"]["fingerprints"].as_object_mut().unwrap();
+    let graves: Vec<String> = prints
+        .iter()
+        .filter(|(_, print)| {
+            print["head"]
+                .as_str()
+                .is_some_and(|head| head.starts_with("aac-gone-v1:"))
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in &graves {
+        prints.remove(key);
+    }
+    let mut kept = 0;
+    for list in ["rows", "srows"] {
+        let rows = rest[list].as_array_mut().unwrap();
+        rows.retain(|row| {
+            let grave = graves.iter().any(|key| row["f"] == key.as_str());
+            if grave && list == "rows" {
+                kept += row["i"].as_u64().unwrap();
+            }
+            !grave
+        });
+    }
+    let named: Vec<Value> = rest["srows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["s"].clone())
+        .collect();
+    if let Some(sessions) = rest["sessions"].as_object_mut() {
+        sessions.retain(|key, _| named.iter().any(|name| name == key.as_str()));
+    }
+    (kept, rest)
+}
+
 fn seals(ccs: &Path) -> Value {
     let path = ccs.join("analytics-sealed-folders-v1");
     serde_json::from_slice(&fs::read(&path).unwrap_or_default()).unwrap_or(Value::Null)
@@ -223,8 +261,13 @@ fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     let changed_listings = fsx::listings();
     plain = scan(home.path(), None, Some(&plain), slot);
-    assert_eq!(sealed, plain, "a removal reads and answers as before");
-    assert_eq!(total_input(&sealed), 0);
+    let (kept, rest) = without_tombstones(&sealed);
+    assert_eq!(
+        rest, plain,
+        "a removal reads and answers as before, beside its tombstone"
+    );
+    assert_eq!(total_input(&rest), 0);
+    assert_eq!(kept, 201, "the removed transcript's usage is kept by its tombstone");
     assert_eq!(
         changed_listings,
         settled_listings + 1,
