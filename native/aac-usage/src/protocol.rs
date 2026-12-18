@@ -3303,7 +3303,7 @@ fn scan_with_evidence(
     let mut prior = std::mem::take(&mut request.prior);
     let evidence = index
         .filter(|_| request.messages_before_ms.is_none())
-        .and_then(|index| crate::evidence::Evidence::open(index, home, &mut prior));
+        .and_then(|index| crate::evidence::Evidence::open(index, home, &request.kinds, &mut prior));
     let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
     collector.evidence = evidence;
     collector.capture_cwd = request.cwd;

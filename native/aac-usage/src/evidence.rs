@@ -15,6 +15,7 @@ const ENTRY_SUFFIX: &str = ".rec";
 const KEPT_SUFFIX: &str = ".kep";
 const REREAD_NAME: &str = "reread.bin";
 pub const FOLDER: &str = "analytics-records-v1";
+const KINDS: [&str; 3] = ["antigravity", "cursor", "devin"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clock {
@@ -245,7 +246,10 @@ fn valid_kind(kind: &str) -> bool {
 }
 
 impl Evidence {
-    pub fn open(index: &Path, home: &Path, prior: &mut PriorState) -> Option<Evidence> {
+    pub fn open(index: &Path, home: &Path, kinds: &[String], prior: &mut PriorState) -> Option<Evidence> {
+        if !kinds.iter().any(|kind| KINDS.contains(&kind.as_str())) {
+            return None;
+        }
         let dir = index.with_file_name(FOLDER);
         let lock = locked_dir(&dir)?;
         let home = crate::util::path_text(home);
