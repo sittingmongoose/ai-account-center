@@ -53,7 +53,9 @@ public partial class MainWindow : Window
     private AccountDashboard? dashboard;
     private readonly DispatcherTimer timer;
     private readonly Preferences preferences;
-    private bool busy, staleSample, settingsVisible, signInVisible, popupOpen, openedOnce, signInEntered;
+    private bool busy, staleSample, settingsVisible, signInVisible, popupOpen, openedOnce, signInEntered, opening;
+    private int visibleAt;
+    private DispatcherOperation? ending;
     private readonly HashSet<string> expanded = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Meter> meters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double?> shownAtHide = new(StringComparer.Ordinal);
@@ -119,7 +121,8 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(SettingsButton, "Settings");
         PaintFade(); Theme.Changed += PaintFade;
         ContentScroll.ScrollChanged += (_, _) => UpdateFade();
-        Deactivated += (_, _) => { if (!popupOpen && !signInVisible) HidePopup(); };
+        Activated += (_, _) => App.Trace(() => "panel activated, foreground " + App.ForegroundOwner());
+        Deactivated += (_, _) => OnDeactivated();
         PreviewKeyDown += OnPreviewKeyDown;
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
         timer.Tick += async (_, _) => { ReevaluateResets(); if (!signInVisible) await Refresh(false); };
@@ -202,13 +205,60 @@ public partial class MainWindow : Window
                 UpdateLayout();
                 ClearRetainedFrame(handle);
             }
+            opening = true;
             Show();
+            CompositionTarget.Rendering += OnOpeningFrame;
             PlayOpen();
             if (signInVisible && signInView is not null && !signInEntered) { signInEntered = true; signInView.PlayEntrance(true); }
             if (busy) SetRefreshing(true);
             Dispatcher.BeginInvoke(new Action(UpdateFade), DispatcherPriority.Loaded);
         }
-        Activate();
+        var activated = Activate();
+        App.Trace(() => "panel activate " + (activated ? "granted" : "refused") + ", foreground " + App.ForegroundOwner());
+    }
+
+    private void OnOpeningFrame(object? sender, EventArgs e)
+    {
+        if (Root.Opacity <= 0) return;
+        CompositionTarget.Rendering -= OnOpeningFrame;
+        visibleAt = Environment.TickCount;
+        DispatcherOperation? end = null;
+        end = ending = Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() => EndOpening(end)));
+    }
+
+    private void EndOpening(DispatcherOperation? end)
+    {
+        PeekMessage(out _, IntPtr.Zero, UnsentMessage, UnsentMessage, 0);
+        if (ending != end) return;
+        StopOpening();
+        if (IsActive) { App.Trace("panel opened active"); return; }
+        var activated = Activate();
+        App.Trace(() => "panel opened inactive, activate " + (activated ? "granted" : "refused") + ", foreground " + App.ForegroundOwner());
+    }
+
+    private void StopOpening()
+    {
+        opening = false;
+        ending = null;
+        CompositionTarget.Rendering -= OnOpeningFrame;
+    }
+
+    private static readonly uint UnsentMessage = RegisterWindowMessage("CCSBar.MainWindow.UnsentMessage");
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern bool PeekMessage(out MSG message, IntPtr window, uint first, uint last, uint remove);
+
+    private void OnDeactivated()
+    {
+        var (hide, outcome) = (IsVisible, opening, popupOpen, signInVisible) switch
+        {
+            (false, _, _, _) => (false, "already hidden"),
+            (_, true, _, _) => (false, "kept: panel is opening"),
+            (_, _, true, _) => (false, "kept: popup open"),
+            (_, _, _, true) => (false, "kept: sign-in shown"),
+            _ => (true, "hiding"),
+        };
+        App.Trace(() => "panel deactivated, foreground " + App.ForegroundOwner() + ", " + outcome);
+        if (hide) HidePopup();
     }
 
     private void ClearRetainedFrame(IntPtr handle)
@@ -229,10 +279,13 @@ public partial class MainWindow : Window
         UpdateStatus();
     }
 
-    public async Task TogglePopup()
+    public async Task TogglePopup(int? queuedAt = null)
     {
-        if (IsVisible && IsActive) { HidePopup(); return; }
-        if (!IsVisible && (DateTime.UtcNow - lastHidden).TotalMilliseconds < 350) return;
+        if (opening) { App.Trace("toggle kept open: panel is opening"); return; }
+        if (IsVisible && queuedAt is int queued && unchecked(queued - visibleAt) <= 0) { App.Trace("toggle kept open: queued before the panel was visible"); return; }
+        if (IsVisible && IsActive) { App.Trace("toggle hides: panel open and active"); HidePopup(); return; }
+        if (!IsVisible && (DateTime.UtcNow - lastHidden).TotalMilliseconds < 350) { App.Trace("toggle ignored: this click's press hid the panel"); return; }
+        App.Trace(IsVisible ? "toggle activates: panel open but inactive" : "toggle opens");
         await OpenPopup();
     }
 
@@ -240,6 +293,7 @@ public partial class MainWindow : Window
     {
         if (!IsVisible) return;
         App.Trace("panel hidden");
+        StopOpening();
         openPopup?.SetCurrentValue(Popup.IsOpenProperty, false);
         if (settingsVisible) CloseSettings(animate: false);
         foreach (var (key, meter) in meters) shownAtHide[key] = meter.Target;
@@ -1523,5 +1577,5 @@ public partial class MainWindow : Window
         if (!AllowClose) { e.Cancel = true; HidePopup(); }
         base.OnClosing(e);
     }
-    protected override void OnClosed(EventArgs e) { timer.Stop(); client?.Dispose(); Theme.Changed -= PaintFade; base.OnClosed(e); }
+    protected override void OnClosed(EventArgs e) { StopOpening(); timer.Stop(); client?.Dispose(); Theme.Changed -= PaintFade; base.OnClosed(e); }
 }
