@@ -7,8 +7,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, Write};
 use std::path::Path;
-use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[global_allocator]
 static ALLOCATOR: crate::allocator::Selected = crate::allocator::SELECTED;
@@ -21,34 +20,8 @@ const ATOMIC_RAW_BYTES: u64 = 64 << 20;
 const STEADY_KIB: usize = 88 << 10;
 const LIMIT_KIB: usize = 335 << 10;
 const CHILD: &str = "AAC_GROK_PACKED_BUDGET_CHILD";
-const CLOCK_TICKS_PER_SECOND: u64 = 100;
 const MEASURED_SOLO_CPU_SECONDS: u64 = 124;
 const SHARED_SMT_CORE_FACTOR: u64 = 2;
-const CHILD_CPU_CAP_TICKS: u64 =
-    MEASURED_SOLO_CPU_SECONDS * SHARED_SMT_CORE_FACTOR * CLOCK_TICKS_PER_SECOND;
-const CHILD_IDLE_CAP: Duration = Duration::from_secs(180);
-const CHILD_WALL_CAP: Duration = Duration::from_secs(1800);
-
-fn stat_cpu_ticks(stat: &str) -> Option<u64> {
-    let (_, fields) = stat.rsplit_once(')')?;
-    let fields: Vec<&str> = fields.split_whitespace().collect();
-    let user = fields.get(11)?.parse::<u64>().ok()?;
-    let system = fields.get(12)?.parse::<u64>().ok()?;
-    user.checked_add(system)
-}
-
-fn cpu_ticks(pid: u32) -> Option<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat_cpu_ticks(&stat)
-}
-
-#[test]
-fn cpu_ticks_read_the_user_and_system_fields_after_the_process_name() {
-    assert_eq!(
-        stat_cpu_ticks("123 (a) name) R 1 2 3 4 5 6 7 8 9 10 17 5 19"),
-        Some(22)
-    );
-}
 
 fn rss(field: &str) -> usize {
     let status = fs::read_to_string("/proc/self/status").expect("process status");
@@ -298,84 +271,24 @@ fn packed_reply_check() {
 fn packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory() {
     if let Some(evidence) = std::env::var_os(CHILD) {
         packed_reply_check();
-        if let Some(ticks) = cpu_ticks(std::process::id()) {
-            println!(
-                "packed Grok child CPU: {:.1} seconds",
-                ticks as f64 / (CLOCK_TICKS_PER_SECOND as f64)
-            );
+        if let Some(seconds) =
+            crate::analytics_writers::isolated_child::cpu_seconds(std::process::id())
+        {
+            println!("packed Grok child CPU: {seconds:.1} seconds");
         }
         fs::write(evidence, b"passed").expect("record completed packed Grok child");
         return;
     }
-    struct FixtureChild(Option<Child>);
-    impl Drop for FixtureChild {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.0.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-    let mut guard = FixtureChild(None);
-    let scratch = tempfile::tempdir().expect("guarded packed Grok child evidence");
-    let evidence = scratch.path().join("passed");
-    let test = format!(
-        "{}::packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory",
-        module_path!()
+    crate::analytics_writers::isolated_child::run_alone(
+        concat!(
+            module_path!(),
+            "::packed_grok_ingest_fits_the_dashboard_peak_at_live_steady_memory"
+        ),
+        CHILD,
+        crate::analytics_writers::isolated_child::Caps {
+            cpu_seconds: MEASURED_SOLO_CPU_SECONDS * SHARED_SMT_CORE_FACTOR,
+            idle: Duration::from_secs(180),
+            wall: Duration::from_secs(1800),
+        },
     );
-    let test = test
-        .split_once("::")
-        .expect("test module includes the crate name")
-        .1;
-    guard.0 = Some(
-        Command::new(std::env::current_exe().expect("test binary"))
-            .args(["--exact", test, "--nocapture"])
-            .env(CHILD, &evidence)
-            .spawn()
-            .expect("start isolated dashboard memory test"),
-    );
-    let started = Instant::now();
-    let first_cpu = cpu_ticks(guard.0.as_ref().expect("fixture child").id()).unwrap_or(0);
-    let mut last_cpu = first_cpu;
-    let mut last_progress = Instant::now();
-    loop {
-        let child = guard
-            .0
-            .as_mut()
-            .expect("guard keeps the running fixture child");
-        if let Some(status) = child.try_wait().expect("poll isolated dashboard test") {
-            guard.0.take();
-            assert!(
-                status.success(),
-                "isolated packed Grok ingest failed: {status}"
-            );
-            assert_eq!(
-                fs::read(&evidence).expect("the isolated test actually ran"),
-                b"passed"
-            );
-            break;
-        }
-        if let Some(ticks) = cpu_ticks(child.id()) {
-            if ticks > last_cpu {
-                last_cpu = ticks;
-                last_progress = Instant::now();
-            }
-            let used = ticks.saturating_sub(first_cpu);
-            assert!(
-                used < CHILD_CPU_CAP_TICKS,
-                "isolated packed Grok ingest used {:.1} CPU seconds over the {} CPU-second cap",
-                used as f64 / (CLOCK_TICKS_PER_SECOND as f64),
-                CHILD_CPU_CAP_TICKS / CLOCK_TICKS_PER_SECOND
-            );
-        }
-        assert!(
-            last_progress.elapsed() < CHILD_IDLE_CAP,
-            "isolated packed Grok ingest made no CPU progress for 180 seconds"
-        );
-        assert!(
-            started.elapsed() < CHILD_WALL_CAP,
-            "isolated packed Grok ingest did not finish in 1800 seconds"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }

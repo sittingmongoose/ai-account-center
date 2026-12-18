@@ -230,9 +230,20 @@ impl Lab {
     }
 
     fn apply(&mut self, now: i64, call: Call) -> (Vec<Value>, bool) {
+        let checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
+        let (states, remote) = self.apply_change(checkpoint, now, call);
+        let complete = self.apply_report(now, &states, remote);
+        (states, complete)
+    }
+
+    fn apply_change(
+        &mut self,
+        mut checkpoint: Checkpoint,
+        now: i64,
+        call: Call,
+    ) -> (Vec<Value>, Vec<Value>) {
         let skipped = matches!(call, Call::Skipped);
         let mut states = Vec::new();
-        let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
         let (applied, saved) = apply_calls(
             &mut checkpoint,
             &self.engine,
@@ -250,6 +261,20 @@ impl Lab {
             }
             None => assert!(skipped, "an answered call saves the checkpoint: {states:?}"),
         }
+        (states, applied.remote)
+    }
+
+    fn apply_report(&mut self, now: i64, states: &[Value], remote: Vec<Value>) -> bool {
+        self.apply_report_marked(now, states, remote, &mut || {})
+    }
+
+    fn apply_report_marked(
+        &mut self,
+        now: i64,
+        states: &[Value],
+        remote: Vec<Value>,
+        mark: &mut dyn FnMut(),
+    ) -> bool {
         let scanner_owned = HashSet::from([self.kind.to_owned()]);
         let no_local = HashSet::new();
         let frame = ReportFrame {
@@ -259,16 +284,16 @@ impl Lab {
             scanner_owned: &scanner_owned,
         };
         let mut shaped = Shaped::default();
-        shaped.keep(
-            &self.ingestor,
-            Shaped::build(&frame, &states, vec![0], HashMap::new(), applied.remote),
-        );
+        let built = Shaped::build(&frame, states, vec![0], HashMap::new(), remote);
+        mark();
+        shaped.keep(&self.ingestor, built);
         let (typed, remember) = shaped.finish().expect("shaped live report");
+        mark();
         let complete = typed[0].complete;
         let result = ingest_live_reports(&self.engine, typed).expect("ingest live report");
         assert!(result.refused.is_empty());
         self.ingestor.accept(remember, &result);
-        (states, complete)
+        complete
     }
 
     fn source(&self, now: i64) -> Value {
@@ -2183,6 +2208,10 @@ impl Lab {
     }
 
     fn r84_pass(&mut self, now: i64, agent_ledger: bool) -> R84Pass {
+        self.r84_pass_capped(now, agent_ledger, aac_protocol::MAX_SCAN_FRAME_BYTES)
+    }
+
+    fn r84_pass_capped(&mut self, now: i64, agent_ledger: bool, cap: usize) -> R84Pass {
         let scan_args = self.scan_args(now).expect("request fits");
         let mut text = scan_args.text.get().to_owned();
         let mut ledger = scan_args.ledger.clone();
@@ -2195,7 +2224,8 @@ impl Lab {
         } else {
             r84_without_ledger(&text)
         };
-        let bytes = self.scan_text(&agent_text, aac_protocol::MAX_SCAN_FRAME_BYTES);
+        let bytes = self.scan_text(&agent_text, cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let (request, answer) = (text.len(), bytes.len());
         let parsed: Value = serde_json::from_slice(&bytes).expect("answer json");
         let call = Call::Answered {
@@ -2436,6 +2466,7 @@ fn r84_peak_kib() -> u64 {
 
 #[cfg(target_os = "linux")]
 fn r84_reset_peak() {
+    crate::allocator::reclaim_after_pass();
     std::fs::write("/proc/self/clear_refs", "5").expect("reset the peak");
 }
 
@@ -2446,6 +2477,7 @@ struct R84Measure {
     answer: usize,
     scanner_kib: u64,
     apply_kib: u64,
+    apply_phases: [u64; 5],
     apply_secs: f64,
 }
 
@@ -2454,12 +2486,17 @@ impl std::fmt::Display for R84Measure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "request {} B (build peak {} KiB), answer {} B (in-process scanner peak {} KiB), apply peak {} KiB in {:.2} s",
+            "request {} B (build peak {} KiB), answer {} B (in-process scanner peak {} KiB), apply peak {} KiB (load {}, change and save {}, report build {}, trim {}, ingest {}) in {:.2} s",
             self.request,
             self.request_kib,
             self.answer,
             self.scanner_kib,
             self.apply_kib,
+            self.apply_phases[0],
+            self.apply_phases[1],
+            self.apply_phases[2],
+            self.apply_phases[3],
+            self.apply_phases[4],
             self.apply_secs
         )
     }
@@ -2467,109 +2504,509 @@ impl std::fmt::Display for R84Measure {
 
 #[cfg(target_os = "linux")]
 impl Lab {
-    fn r84_measure(&mut self, now: i64, count: u32) -> R84Measure {
+    fn r84_phased(&mut self, now: i64, cap: usize) -> (R84Measure, bool, bool) {
         r84_reset_peak();
         let scan_args = self.scan_args(now).expect("request fits");
         let request_kib = r84_peak_kib();
         let text = scan_args.text.get().to_owned();
         r84_reset_peak();
-        let bytes = self.scan_text(&text, aac_protocol::MAX_SCAN_FRAME_BYTES);
+        let bytes = self.scan_text(&text, cap);
         let scanner_kib = r84_peak_kib();
         let answer = bytes.len();
+        let unlisted = serde_json::from_slice::<Value>(&bytes).expect("answer json")["kinds"]
+            [self.kind]["confirmedUnlisted"]
+            == true;
         let call = Call::Answered {
             packed: scan_args.packed,
             ledger: scan_args.ledger,
             answer: Ok(scan_answer::Held::plain(bytes)),
         };
-        r84_reset_peak();
         let started = std::time::Instant::now();
-        let (_, complete) = self.apply(now, call);
-        let apply_kib = r84_peak_kib();
-        let apply_secs = started.elapsed().as_secs_f64();
-        assert!(complete, "{count}");
-        assert_eq!(self.hour_input(R84_SETTLED_HOUR), u64::from(count) * 10);
-        R84Measure {
+        r84_reset_peak();
+        let checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
+        let load_kib = r84_peak_kib();
+        r84_reset_peak();
+        let (states, remote) = self.apply_change(checkpoint, now, call);
+        let change_kib = r84_peak_kib();
+        r84_reset_peak();
+        let mut report_kib = Vec::with_capacity(3);
+        let complete = self.apply_report_marked(now, &states, remote, &mut || {
+            report_kib.push(r84_peak_kib());
+            r84_reset_peak();
+        });
+        report_kib.push(r84_peak_kib());
+        let apply_phases = [load_kib, change_kib, report_kib[0], report_kib[1], report_kib[2]];
+        let measure = R84Measure {
             request: text.len(),
             request_kib,
             answer,
             scanner_kib,
-            apply_kib,
-            apply_secs,
+            apply_kib: apply_phases.into_iter().max().unwrap_or(0),
+            apply_phases,
+            apply_secs: started.elapsed().as_secs_f64(),
+        };
+        (measure, complete, unlisted)
+    }
+
+    fn r84_measure(&mut self, now: i64, count: u32) -> R84Measure {
+        let (measure, complete, _) = self.r84_phased(now, aac_protocol::MAX_SCAN_FRAME_BYTES);
+        assert!(complete, "{count}");
+        assert_eq!(self.hour_input(R84_SETTLED_HOUR), u64::from(count) * 10);
+        measure
+    }
+}
+
+const R1_SETTLED: u32 = 2_000;
+const R1_BURST: u32 = 200;
+
+#[derive(Debug)]
+struct R1Seen {
+    answer: usize,
+    rows: usize,
+    messages: usize,
+    confirmations: usize,
+    gone: usize,
+    complete: bool,
+}
+
+impl Lab {
+    fn r1_pass(&mut self, now: i64, cap: usize) -> (R1Seen, Value) {
+        let pass = self.r84_pass_capped(now, true, cap);
+        let codex = &pass.pass.answer["kinds"]["codex"];
+        assert_ne!(
+            codex["messagePageOnly"], true,
+            "one message and no rows: {}",
+            pass.answer
+        );
+        let confirmations = codex["fingerprints"].as_object().map_or(0, |prints| {
+            prints
+                .values()
+                .filter(|print| print["settledConfirmed"] == true)
+                .count()
+        });
+        let seen = R1Seen {
+            answer: pass.answer,
+            rows: pass.pass.answer["rows"].as_array().map_or(0, Vec::len),
+            messages: pass.pass.answer["messages"].as_array().map_or(0, Vec::len),
+            confirmations,
+            gone: codex["gone"].as_array().map_or(0, Vec::len),
+            complete: pass.pass.complete,
+        };
+        (seen, pass.pass.answer)
+    }
+
+    fn r1_settle(&mut self, now: &mut i64, cap: usize, label: &str) -> (Vec<R1Seen>, Value) {
+        let mut passes = Vec::new();
+        loop {
+            let (seen, answer) = self.r1_pass(*now, cap);
+            *now += MINUTE;
+            let complete = seen.complete;
+            passes.push(seen);
+            let held = self.old_central
+                || serde_json::from_str::<Value>(
+                    self.scan_args(*now).expect("request fits").text.get(),
+                )
+                .expect("request json")["fingerprints"]["_store"]["settledLedger"]["codex"]
+                    .get("packed")
+                    .is_none();
+            if complete && held {
+                return (passes, answer);
+            }
+            assert!(
+                passes.len() < 12,
+                "{label}: no complete answer in 12 passes: {passes:?}; last codex reading {}",
+                answer["kinds"]["codex"]
+                    .as_object()
+                    .map(|reading| reading
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "fingerprints")
+                        .map(|(key, value)| format!(
+                            "{key}={}",
+                            value.to_string().chars().take(200).collect::<String>()
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(" "))
+                    .unwrap_or_default()
+            );
+        }
+    }
+}
+
+fn r1_burst_beside_settled_converges(old_central: bool) {
+    let label = if old_central {
+        "old central"
+    } else {
+        "ledger central"
+    };
+    let mut lab = Lab::new();
+    lab.per_kind = true;
+    lab.old_central = old_central;
+    let files = lab.r84_settled_rollouts(R1_SETTLED);
+    let mut dry = lab.beside();
+    dry.per_kind = true;
+    dry.old_central = old_central;
+    let mut now = at(R84_NOW);
+    let frame = aac_protocol::MAX_SCAN_FRAME_BYTES;
+    lab.r1_settle(&mut now, frame, label);
+    let mut dry_now = now;
+    dry.r1_settle(&mut dry_now, frame, label);
+    lab.r83_burst_rollouts(R1_BURST);
+    let gone = files[5].clone();
+    std::fs::remove_file(&gone).expect("remove a settled rollout");
+    let (burst_passes, _) = dry.r1_settle(&mut dry_now, frame, label);
+    let burst = burst_passes
+        .iter()
+        .map(|pass| pass.answer)
+        .max()
+        .expect("dry burst pass");
+    let (drained_passes, drained) = dry.r1_settle(&mut dry_now, frame, label);
+    let drained_seen = drained_passes.last().expect("dry steady pass");
+    let answer_len = |answer: &Value| serde_json::to_vec(answer).expect("answer").len();
+    let steady = answer_len(&drained);
+    let cap = if old_central {
+        steady + 512
+    } else {
+        steady + burst.saturating_sub(steady) / 4
+    };
+    let (passes, _) = lab.r1_settle(&mut now, cap, label);
+    let (after, last) = lab.r1_pass(now, cap);
+    now += MINUTE;
+    let summary: Vec<_> = passes
+        .iter()
+        .chain([&after])
+        .map(|pass| {
+            (
+                pass.answer,
+                pass.rows,
+                pass.messages,
+                pass.confirmations,
+                pass.gone,
+                pass.complete,
+            )
+        })
+        .collect();
+    println!(
+        "{label}: steady {steady} B, burst {burst} B, cap {cap}, passes then the next scan (answer B, rows, messages, confirmations, gone, complete) {summary:?}"
+    );
+    assert!(after.complete && after.rows == 0, "{label}: {summary:?}");
+    assert_eq!(
+        (after.confirmations, after.gone),
+        (drained_seen.confirmations, drained_seen.gone),
+        "{label}: the scan after the burst matches a home that never paged: {summary:?}"
+    );
+    assert!(
+        passes.len() > 1,
+        "{label}: the burst needs more than one page: {summary:?}"
+    );
+    assert!(
+        passes[..passes.len() - 1]
+            .iter()
+            .all(|pass| pass.rows > 1 && pass.messages > 1),
+        "{label}: rows and messages keep flowing: {summary:?}"
+    );
+    assert_eq!(
+        lab.hour_input(QUIET_HOUR),
+        u64::from(R1_BURST) * 10,
+        "{label}"
+    );
+    assert_eq!(
+        lab.hour_input(QUIET_HOUR),
+        dry.hour_input(QUIET_HOUR),
+        "{label}"
+    );
+    assert_eq!(
+        lab.hour_input(R84_SETTLED_HOUR),
+        dry.hour_input(R84_SETTLED_HOUR),
+        "{label}"
+    );
+    let codex = &last["kinds"]["codex"];
+    let slot = (now - MINUTE) as u64 / aac_usage::collector::SETTLED_CHECK_MS;
+    let keys = |lab: &Lab| -> Vec<String> {
+        r84_prints(&lab.r84_cache())
+            .as_object()
+            .map(|prints| prints.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        keys(&lab),
+        keys(&dry),
+        "{label}: the stores hold the same files after the burst"
+    );
+    if old_central {
+        assert_eq!(codex["partial"], Value::Null, "{label}: {codex}");
+        let stale = lab
+            .r84_cache()
+            .fingerprints
+            .get("codex")
+            .expect("codex prints")
+            .iter()
+            .filter(|(_, print)| {
+                print
+                    .fields()
+                    .settled_checked_slot
+                    .is_some_and(|value| value.get() != slot.to_string())
+            })
+            .count();
+        assert_eq!(
+            stale, 0,
+            "{label}: every confirmation advanced the checked slot"
+        );
+    } else {
+        assert_eq!(codex["confirmedUnlisted"], true, "{label}: {codex}");
+        assert_eq!(
+            passes.iter().map(|pass| pass.gone).sum::<usize>(),
+            1,
+            "{label}: the gone key is sent once: {summary:?}"
+        );
+        let ack = lab.r84_ack();
+        let index = lab.ccs.path().join("analytics-scan-index-v1");
+        let checked =
+            aac_usage::ledger::Store::open(&index, ack["id"].as_str().expect("id"), "codex")
+                .expect("ledger store")
+                .checked();
+        let held = aac_usage::ledger::Buckets::from_wire(ack["held"].as_str().expect("held"))
+            .expect("held");
+        let behind = held
+            .iter()
+            .filter(|bucket| checked[*bucket] != slot)
+            .count();
+        assert_eq!(
+            behind, 0,
+            "{label}: every held bucket advanced to slot {slot}"
+        );
+    }
+}
+
+#[test]
+fn r1_a_burst_beside_settled_confirmations_converges_under_the_ledger_central() {
+    r1_burst_beside_settled_converges(false);
+}
+
+#[test]
+fn r1_a_burst_beside_settled_confirmations_converges_under_an_old_central() {
+    r1_burst_beside_settled_converges(true);
+}
+
+const R84_CENTRAL_PEAK_KIB: u64 = 335 << 10;
+
+#[cfg(target_os = "linux")]
+impl Lab {
+    fn r84_real_size_sessions(&self, count: u32) {
+        let sessions = self.home.path().join(".omp/agent/sessions");
+        let hour = at(R84_SETTLED_HOUR);
+        for index in 0..count {
+            let (name, id, spread) = r84_real_session(index);
+            let used = hour + ((spread >> 8) % 3_600_000) as i64;
+            let usage = json!({"type":"message","timestamp":used,"message":{"role":"assistant",
+                "model":"fixture-model","provider":"fixture-provider",
+                "usage":{"input":10,"output":1,"cacheRead":0,"cacheWrite":0}}});
+            let cwd = format!(
+                "/home/fixture/projects/session-{index:06}/{}",
+                "w".repeat((spread % 120) as usize)
+            );
+            let header = json!({"type":"session","id":id,"cwd":cwd});
+            let path = sessions.join(name);
+            std::fs::create_dir_all(path.parent().expect("session folder"))
+                .expect("omp project folder");
+            std::fs::write(&path, format!("{header}\n{usage}\n")).expect("omp session");
+            let mtime = used as u64 + (spread >> 40) % 36_000_000;
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("omp file")
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime))
+                .expect("omp mtime");
+        }
+    }
+
+    fn r84_packed_prints(&self) -> (f64, f64, usize) {
+        let prints = r84_prints(&self.r84_cache());
+        let prints = prints.as_object().expect("prints");
+        let raw = Value::Object(prints.clone()).to_string().len();
+        let packed = aac_usage::protocol::pack_settled(prints)
+            .expect("pack")
+            .len();
+        let count = prints.len() as f64;
+        (raw as f64 / count, packed as f64 / count, packed)
+    }
+
+    fn r84_fill(&mut self, now: &mut i64, cap: usize, label: &str) -> Vec<(R84Measure, bool)> {
+        let mut passes = Vec::new();
+        loop {
+            let (measure, complete, unlisted) = self.r84_phased(*now, cap);
+            *now += MINUTE;
+            assert!(
+                measure.request <= scan_state::REQUEST_BYTES,
+                "{label}: request {} B",
+                measure.request
+            );
+            passes.push((measure, complete));
+            let next: Value =
+                serde_json::from_str(self.scan_args(*now).expect("request fits").text.get())
+                    .expect("request json");
+            if complete
+                && unlisted
+                && next["fingerprints"]["_store"]["settledLedger"][self.kind]
+                    .get("packed")
+                    .is_none()
+            {
+                return passes;
+            }
+            assert!(passes.len() < 80, "{label}: {} passes", passes.len());
         }
     }
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-#[ignore = "resets the process peak; run alone with --release --ignored --nocapture --test-threads=1"]
-fn r84_settled_omp_at_real_sizes_through_the_central() {
-    let now = at(R84_NOW);
-    for count in [10_600u32, 45_000] {
-        let mut lab = Lab::new();
-        lab.kind = "omp";
-        lab.messages = false;
-        lab.per_kind = true;
-        let sessions = lab.home.path().join(".omp/agent/sessions");
-        std::fs::create_dir_all(&sessions).expect("omp sessions");
-        let used = at(R84_SETTLED_HOUR);
-        let line = json!({"type":"message","timestamp":used,"message":{"role":"assistant",
-            "model":"fixture-model","provider":"fixture-provider",
-            "usage":{"input":10,"output":1,"cacheRead":0,"cacheWrite":0}}})
-        .to_string()
-            + "\n";
-        for index in 0..count {
-            let path = sessions.join(format!("2026-11-19T10-00-00_{index:06}.jsonl"));
-            std::fs::write(&path, &line).expect("omp session");
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .expect("omp file")
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(used as u64))
-                .expect("omp mtime");
-        }
-        let mut passes = Vec::new();
-        loop {
-            let pass = lab.r84_pass(now + passes.len() as i64 * MINUTE, true);
-            passes.push((pass.request, pass.answer, pass.pass.complete));
-            let next: Value = serde_json::from_str(
-                lab.scan_args(now + passes.len() as i64 * MINUTE)
-                    .expect("request fits")
-                    .text
-                    .get(),
+fn r84_real_session(index: u32) -> (String, String, u64) {
+    let mut state = (u64::from(index) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (high, low, spread) = (next(), next(), next());
+    let id = format!(
+        "01a1{:04x}-{:04x}-7{:03x}-{:04x}-{:012x}",
+        index & 0xffff,
+        high & 0xffff,
+        (high >> 16) & 0xfff,
+        0x8000 | ((high >> 28) & 0x3fff),
+        low & 0xffff_ffff_ffff
+    );
+    let name = format!(
+        "-home-fixture-projects-session-{:04}/2026-11-19T10-{:02}-{:02}-{:03}Z_{id}.jsonl",
+        index / 40,
+        index / 60 % 60,
+        index % 60,
+        index % 1_000
+    );
+    (name, id, spread)
+}
+
+#[cfg(target_os = "linux")]
+fn r84_real_size_check(count: u32) {
+    let mut now = at(R84_NOW);
+    let mut lab = Lab::new();
+    lab.kind = "omp";
+    lab.per_kind = true;
+    lab.r84_real_size_sessions(count);
+    let first_contact = std::time::Instant::now();
+    let seeded = lab.r84_fill(
+        &mut now,
+        aac_protocol::MAX_SCAN_FRAME_BYTES,
+        &format!("{count} from first contact"),
+    );
+    let first_secs = first_contact.elapsed().as_secs_f64();
+    let first_text: Vec<String> = seeded
+        .iter()
+        .map(|(pass, complete)| {
+            format!(
+                "({}, {}, {}, {:?}, {})",
+                pass.request, pass.answer, pass.apply_kib, pass.apply_phases, complete
             )
-            .expect("request json");
-            let done = pass.pass.complete
-                && pass.pass.answer["kinds"]["omp"]["confirmedUnlisted"] == true
-                && next["fingerprints"]["_store"]["settledLedger"]["omp"]
-                    .get("packed")
-                    .is_none();
-            if done {
-                break;
-            }
-            assert!(passes.len() < 30, "{count}: {passes:?}");
+        })
+        .collect();
+    println!(
+        "r84 central {count} first contact: {} passes in {first_secs:.1} s, (request B, answer B, apply peak KiB, [load, change and save, report build, trim, ingest] KiB, complete) {}",
+        seeded.len(),
+        first_text.join(" ")
+    );
+    assert_eq!(
+        lab.hour_input(R84_SETTLED_HOUR),
+        u64::from(count) * 10,
+        "{count}"
+    );
+    let (raw, packed, todays_packed) = lab.r84_packed_prints();
+    assert!(
+        (180.0..=200.0).contains(&packed),
+        "{count}: prints pack to {packed:.1} B, not the live Store's ~190 B"
+    );
+    let downgraded = lab.r84_pass(now, false);
+    now += MINUTE;
+    assert!(
+        !downgraded.pass.complete,
+        "{count}: an old agent's answer is partial"
+    );
+    assert!(
+        lab.r84_ack().is_null(),
+        "{count}: the old agent's answer clears the acknowledgement"
+    );
+    let started = std::time::Instant::now();
+    let refill = lab.r84_fill(
+        &mut now,
+        aac_protocol::MAX_SCAN_FRAME_BYTES,
+        &format!("{count} after the acknowledgement is lost"),
+    );
+    let refill_secs = started.elapsed().as_secs_f64();
+    assert_eq!(
+        lab.hour_input(R84_SETTLED_HOUR),
+        u64::from(count) * 10,
+        "{count}"
+    );
+    let steady = lab.r84_measure(now, count);
+    let on_disk = r84_folder_bytes(&lab.ccs.path().join("analytics-settled-ledger-v1"));
+    let refill_text: Vec<String> = refill
+        .iter()
+        .map(|(pass, complete)| format!("[{pass}, complete {complete}]"))
+        .collect();
+    println!(
+        "r84 central {count} real-size omp files ({raw:.0} B raw, {packed:.1} B packed per print), first contact fills the Store and the ledger in {} passes; today's settledPacked alone is {todays_packed} B against the {} B request cap; after the acknowledgement is lost the ledger refills in {} passes in {refill_secs:.1} s: {}; steady {steady}; ledger on disk {on_disk} B",
+        seeded.len(),
+        scan_state::REQUEST_BYTES,
+        refill.len(),
+        refill_text.join(" ")
+    );
+    assert!(steady.request < 16 * 1024, "{count}: {steady}");
+    assert!(steady.answer < 16 * 1024, "{count}: {steady}");
+    for measure in refill.iter().map(|(pass, _)| pass).chain([&steady]) {
+        for peak in [measure.request_kib, measure.scanner_kib, measure.apply_kib] {
+            assert!(peak <= R84_CENTRAL_PEAK_KIB, "{count}: {measure}");
         }
-        let mut today = lab.beside();
-        today.kind = "omp";
-        today.messages = false;
-        today.per_kind = true;
-        today.old_central = true;
-        let mut today_passes = Vec::new();
-        loop {
-            let pass = today.r84_pass(now + today_passes.len() as i64 * MINUTE, true);
-            today_passes.push((pass.request, pass.answer, pass.pass.complete));
-            if pass.pass.complete && today.hour_input(R84_SETTLED_HOUR) == u64::from(count) * 10 {
-                break;
-            }
-            assert!(today_passes.len() < 30, "{count}: {today_passes:?}");
-        }
-        let ledger = lab.r84_measure(now + passes.len() as i64 * MINUTE, count);
-        let old = today.r84_measure(now + today_passes.len() as i64 * MINUTE, count);
-        println!(
-            "r84 central {count} settled omp files: ledger fill passes (request B, answer B, complete) {passes:?}; ledger steady {ledger}; today passes {} then steady {old}",
-            today_passes.len()
-        );
-        assert!(ledger.request < 16 * 1024, "{count}: {ledger}");
-        assert!(ledger.answer < 16 * 1024, "{count}: {ledger}");
-        r84_same_store(&lab, &today, now, &format!("{count} settled omp files"));
     }
+}
+
+#[cfg(target_os = "linux")]
+fn r84_folder_bytes(path: &std::path::Path) -> u64 {
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => r84_folder_bytes(&entry.path()),
+            _ => entry.metadata().map_or(0, |meta| meta.len()),
+        })
+        .sum()
+}
+
+#[cfg(target_os = "linux")]
+fn r84_real_size_alone(test: &str, count: u32) {
+    const CHILD: &str = "AAC_R84_REAL_SIZE_CHILD";
+    if let Some(evidence) = std::env::var_os(CHILD) {
+        r84_real_size_check(count);
+        std::fs::write(evidence, b"passed").expect("record the completed real-size child");
+        return;
+    }
+    super::isolated_child::run_alone(
+        test,
+        CHILD,
+        super::isolated_child::Caps {
+            cpu_seconds: 1_200,
+            idle: std::time::Duration::from_secs(180),
+            wall: std::time::Duration::from_secs(2_400),
+        },
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r84_settled_omp_at_45k_real_sizes_through_the_central() {
+    r84_real_size_alone(
+        concat!(
+            module_path!(),
+            "::r84_settled_omp_at_45k_real_sizes_through_the_central"
+        ),
+        45_000,
+    );
 }

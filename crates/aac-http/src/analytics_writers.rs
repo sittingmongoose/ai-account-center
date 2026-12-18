@@ -20,6 +20,8 @@ mod experiment_roots;
 mod experiment_signatures;
 mod fixed_scanner;
 mod history;
+#[cfg(all(test, target_os = "linux"))]
+mod isolated_child;
 mod local_inventory;
 #[cfg(all(test, feature = "memory-twin"))]
 pub(crate) mod memory_twin;
