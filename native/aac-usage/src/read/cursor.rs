@@ -308,6 +308,13 @@ fn emit_run(
     offset: Option<u64>,
 ) -> bool {
     let at = run_time(&run[3], &run[4]);
+    let key = match &run[0] {
+        Sql::Text(run_id) => Some(util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string()),
+        _ => None,
+    };
+    if let Some(key) = &key {
+        collector.saw_records("cursor", filekey, &[key.as_str()]);
+    }
     if run[10] == Sql::Integer(2) && at.is_none_or(|at| at >= collector.min_date_ms) {
         unreadable.record(at);
     }
@@ -317,7 +324,7 @@ fn emit_run(
     if !runs_seen.insert(id) {
         return true;
     }
-    let (Sql::Text(run_id), Sql::Text(agent_id)) = (&run[0], &run[1]) else {
+    let (Some(key), Sql::Text(agent_id)) = (key, &run[1]) else {
         return false;
     };
     let numbers: Vec<Option<u64>> = run[5..9].iter().map(sqlite::count).collect();
@@ -345,7 +352,6 @@ fn emit_run(
     )))
     .unwrap_or_else(|| "unknown-cursor-model".into());
     let session_key = util::session_key("cursor", Some(agent_id));
-    let key = util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string();
     if !collector.usage(&Record {
         kind: "cursor",
         filekey,

@@ -256,6 +256,35 @@ fn a_devin_reply_deleted_inside_the_database_keeps_its_usage() {
 }
 
 #[test]
+fn a_devin_reply_left_in_place_but_unreadable_is_not_kept() {
+    let DevinCase { mut lab, conn, old_at } = devin_case();
+    let message = json!({
+        "message_id": "old",
+        "role": "assistant",
+        "metadata": {
+            "created_at": util::iso_from_ms(old_at),
+            "generation_model": "swe-2-max",
+            "request_id": "req-old",
+            "metrics": {"output_tokens": 10}
+        }
+    });
+    conn.execute(
+        "UPDATE message_nodes SET chat_message = ?1 WHERE row_id = 1",
+        [message.to_string()],
+    )
+    .unwrap();
+    let second = lab.scan();
+    assert_eq!(second["kinds"]["devin"]["unreadableRecords"], 1, "{second}");
+    assert_eq!(
+        lab.central.at_hour(old_at),
+        0,
+        "a reply still in the database is read, not kept"
+    );
+    assert_eq!(lab.central.total("i"), 50);
+    assert_eq!(lab.kept_entries(), 0);
+}
+
+#[test]
 fn a_devin_reply_left_in_place_is_counted_once() {
     let DevinCase { mut lab, conn, old_at } = devin_case();
     devin_reply(&conn, 3, "new", hour_ago(2), 70);
@@ -464,6 +493,29 @@ fn a_cursor_run_deleted_inside_a_store_keeps_its_usage() {
     assert_eq!(lab.central.at_hour(moved_at), 100);
     assert_eq!(lab.central.total("i"), 137);
     assert_eq!(lab.kept_entries(), 1);
+}
+
+#[test]
+fn a_cursor_run_left_in_place_but_unreadable_is_not_kept() {
+    let CursorCase {
+        mut lab, a, moved_at, ..
+    } = cursor_case();
+    Connection::open(&a)
+        .unwrap()
+        .execute(
+            "UPDATE runs SET usage_json = ?1 WHERE run_id = 'run-moved'",
+            [json!({"outputTokens": 20}).to_string()],
+        )
+        .unwrap();
+    let second = lab.scan();
+    assert_eq!(second["kinds"]["cursor"]["unreadableRecords"], 1, "{second}");
+    assert_eq!(
+        lab.central.at_hour(moved_at),
+        0,
+        "a run still in the store is read, not kept"
+    );
+    assert_eq!(lab.central.total("i"), 37);
+    assert_eq!(lab.kept_entries(), 0);
 }
 
 #[test]

@@ -979,6 +979,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
         let key = sqlite::text(&reply[6])
             .unwrap_or_else(|| util::sha256_hex(format!("aac-msg-v1:devin:{scoped}").as_bytes())[..16].to_string());
+        collector.saw_records("devin", &filekey, &[key.as_str()]);
         if streaming {
             pending.insert_with_node(key, at, node_opt);
             continue;
