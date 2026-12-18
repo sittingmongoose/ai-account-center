@@ -233,6 +233,9 @@ public static partial class Checks
                 App.ToggleOnClick(clicks, window);
                 var callbackWindow = clicks.CallbackWindowForCheck;
                 report.Checks["tray_callback_window_is_found"] = callbackWindow != IntPtr.Zero;
+                var forms = typeof(System.Windows.Forms.NotifyIcon).Assembly;
+                report.Notes["tray_callback_window_is_found"] = "System.Windows.Forms " + FileVersionInfo.GetVersionInfo(forms.Location).ProductVersion
+                    + ", loaded from the app folder: " + string.Equals(Path.GetDirectoryName(forms.Location), Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase);
                 var callback = Convert.ToInt32(typeof(System.Windows.Forms.NotifyIcon).GetField("WM_TRAYMOUSEMESSAGE", BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue());
                 void PostClick()
                 {

@@ -36,7 +36,8 @@ public sealed class TrayIcon : IDisposable
         ApplyTheme();
         notify.Visible = true;
         callbackWindow = CallbackWindow(notify);
-        if (callbackWindow != IntPtr.Zero) ComponentDispatcher.ThreadPreprocessMessage += OnRetrieved;
+        if (callbackWindow == IntPtr.Zero) App.Trace("tray callback window not found: clicks ordered by processing");
+        else ComponentDispatcher.ThreadPreprocessMessage += OnRetrieved;
     }
 
     internal void Clicked(Forms.MouseButtons button)
