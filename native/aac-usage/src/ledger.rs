@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 pub const BUCKETS: usize = 256;
 pub const SENT_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 const DIR_NAME: &str = "analytics-settled-ledger-v1";
-const MAGIC: &[u8; 8] = b"AACLDG1\n";
+const MAGIC: &[u8; 8] = b"AACLDG2\n";
+const SEAL_BYTES: usize = 32;
 const CHECKED_MAGIC: &[u8; 8] = b"AACLCK1\n";
 const MAX_BUCKET_BYTES: u64 = crate::prior::MAX_SETTLED_BYTES as u64;
 const KEPT_LEDGERS: usize = 4;
@@ -196,23 +197,29 @@ struct PathKeyField<'a> {
     path_key: Option<Cow<'a, str>>,
 }
 
-fn split_by_bucket(json: &[u8]) -> Option<Vec<Vec<u8>>> {
+type BucketEntries<'a> = Vec<Vec<(Cow<'a, str>, &'a RawValue)>>;
+
+fn split_by_bucket(json: &[u8]) -> Option<BucketEntries<'_>> {
     let entries: HashMap<Cow<'_, str>, &RawValue> = serde_json::from_slice(json).ok()?;
-    let mut buckets: Vec<Vec<u8>> = vec![Vec::new(); BUCKETS];
-    for (key, raw) in &entries {
+    let mut buckets: BucketEntries<'_> = vec![Vec::new(); BUCKETS];
+    for (key, raw) in entries {
         let field: PathKeyField<'_> = serde_json::from_str(raw.get()).ok()?;
-        let bucket = &mut buckets[entry_bucket(key, field.path_key.as_deref())];
-        bucket.push(if bucket.is_empty() { b'{' } else { b',' });
-        serde_json::to_writer(&mut *bucket, key).ok()?;
-        bucket.push(b':');
-        bucket.extend_from_slice(raw.get().as_bytes());
-    }
-    for bucket in &mut buckets {
-        if !bucket.is_empty() {
-            bucket.push(b'}');
-        }
+        let bucket = entry_bucket(&key, field.path_key.as_deref());
+        buckets[bucket].push((key, raw));
     }
     Some(buckets)
+}
+
+fn bucket_json(entries: &[(Cow<'_, str>, &RawValue)], out: &mut Vec<u8>) -> Option<()> {
+    out.clear();
+    for (key, raw) in entries {
+        out.push(if out.is_empty() { b'{' } else { b',' });
+        serde_json::to_writer(&mut *out, key).ok()?;
+        out.push(b':');
+        out.extend_from_slice(raw.get().as_bytes());
+    }
+    out.push(b'}');
+    Some(())
 }
 
 pub struct KindLedger {
@@ -230,15 +237,16 @@ impl KindLedger {
         self.sent.is_some()
     }
 
-    pub fn record_checked(&mut self, slot: u64, complete: bool) {
+    fn record_checked(&mut self, slot: u64, complete: bool, withheld: &Buckets) {
         let Some(store) = &self.store else {
             return;
         };
         let mut checked = self.checked.clone();
         for (bucket, value) in checked.iter_mut().enumerate() {
-            if complete && self.held.contains(bucket) {
+            let held = self.held.contains(bucket);
+            if complete && held && !withheld.contains(bucket) {
                 *value = slot;
-            } else if !self.held.contains(bucket) || self.sent.is_some_and(|sent| sent.contains(bucket)) {
+            } else if !held || withheld.contains(bucket) || self.sent.is_some_and(|sent| sent.contains(bucket)) {
                 *value = 0;
             }
         }
@@ -248,14 +256,44 @@ impl KindLedger {
     }
 }
 
+pub struct CheckedCommit {
+    kind: String,
+    ledger: KindLedger,
+    slot: u64,
+    complete: bool,
+    changed: Vec<(String, usize)>,
+}
+
+impl CheckedCommit {
+    pub fn new(kind: &str, ledger: KindLedger, slot: u64, complete: bool, changed: Vec<(String, usize)>) -> Self {
+        CheckedCommit {
+            kind: kind.to_owned(),
+            ledger,
+            slot,
+            complete,
+            changed,
+        }
+    }
+
+    pub fn commit(mut self, delivered: impl Fn(&str, &str) -> bool) {
+        let mut withheld = Buckets::default();
+        for (key, bucket) in &self.changed {
+            if !delivered(&self.kind, key) {
+                withheld.insert(*bucket);
+            }
+        }
+        self.ledger.record_checked(self.slot, self.complete, &withheld);
+    }
+}
+
 pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -> HashMap<String, KindLedger> {
     let asks = std::mem::take(&mut prior.ledger);
     let mut out = HashMap::new();
-    for (kind, ask) in asks {
+    for (kind, mut ask) in asks {
         if !kinds.contains(&kind) {
             continue;
         }
-        let store = index.and_then(|index| Store::open(index, &ask.id, &kind));
+        let mut store = index.and_then(|index| Store::open(index, &ask.id, &kind));
         let checked = store.as_ref().map_or_else(|| Box::new([0; BUCKETS]), Store::checked);
         let mut held = Buckets::default();
         let mut missing = Buckets::default();
@@ -264,8 +302,8 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
         match ask.sent {
             Some(sent) => {
                 prior.settled_packed_kinds.insert(kind.clone());
-                let json = match &ask.packed {
-                    Some(packed) => crate::prior::decode_settled(packed),
+                let json = match ask.packed.take() {
+                    Some(packed) => crate::prior::decode_settled(&packed),
                     None => Some(b"{}".to_vec()),
                 };
                 let split = json.as_deref().and_then(split_by_bucket);
@@ -273,6 +311,7 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
                     (Some(json), Some(_)) => crate::prior::unpack_settled_json_into(json, target).is_some(),
                     _ => false,
                 };
+                let mut text = Vec::new();
                 for bucket in sent.iter() {
                     let entries = split.as_ref().map(|split| split[bucket].as_slice());
                     let consistent = entries.is_some_and(|entries| !entries.is_empty() || digest(bucket) == 0);
@@ -280,15 +319,20 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
                         missing.insert(bucket);
                         continue;
                     }
-                    let saved = match (&store, entries) {
+                    let saved = match (&mut store, entries) {
                         (Some(store), Some([])) => store.remove(bucket),
-                        (Some(store), Some(entries)) => store.save(bucket, digest(bucket), entries),
+                        (Some(store), Some(entries)) => {
+                            bucket_json(entries, &mut text).is_some() && store.save(bucket, digest(bucket), &text)
+                        }
                         _ => false,
                     };
                     if saved {
                         held.insert(bucket);
                     }
                 }
+                drop(split);
+                drop(json);
+                drop(text);
                 for bucket in (0..BUCKETS).filter(|bucket| !sent.contains(*bucket)) {
                     if digest(bucket) == 0 {
                         if let Some(store) = &store {
@@ -296,7 +340,7 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
                         }
                         held.insert(bucket);
                     } else if store
-                        .as_ref()
+                        .as_mut()
                         .is_some_and(|store| store.load_into(bucket, digest(bucket), target))
                     {
                         held.insert(bucket);
@@ -307,7 +351,7 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
             }
             None => {
                 for bucket in 0..BUCKETS {
-                    let holds = match &store {
+                    let holds = match &mut store {
                         Some(store) if digest(bucket) == 0 => store.remove(bucket),
                         Some(store) => store.matches(bucket, digest(bucket)),
                         None => digest(bucket) == 0,
@@ -317,6 +361,9 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
                     }
                 }
             }
+        }
+        if let Some(store) = &mut store {
+            store.codec = Codec::default();
         }
         out.insert(
             kind,
@@ -334,8 +381,54 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
     out
 }
 
+#[derive(Default)]
+struct Codec {
+    file: Vec<u8>,
+    json: Vec<u8>,
+    frame: Vec<u8>,
+    decompressor: Option<zstd::bulk::Decompressor<'static>>,
+    compressor: Option<zstd::bulk::Compressor<'static>>,
+}
+
+impl Codec {
+    fn decompress(&mut self, frame: &[u8]) -> Option<()> {
+        let size = zstd::zstd_safe::get_frame_content_size(frame).ok().flatten()?;
+        if size > MAX_BUCKET_BYTES {
+            return None;
+        }
+        self.json.clear();
+        self.json.reserve(size as usize);
+        let decompressor = match &mut self.decompressor {
+            Some(decompressor) => decompressor,
+            slot => slot.insert(zstd::bulk::Decompressor::new().ok()?),
+        };
+        let written = decompressor.decompress_to_buffer(frame, &mut self.json).ok()?;
+        (written as u64 == size).then_some(())
+    }
+
+    fn compress(&mut self, json: &[u8]) -> Option<()> {
+        let compressor = match &mut self.compressor {
+            Some(compressor) => compressor,
+            slot => {
+                let mut compressor = zstd::bulk::Compressor::new(3).ok()?;
+                compressor
+                    .set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))
+                    .ok()?;
+                slot.insert(compressor)
+            }
+        };
+        self.frame.clear();
+        self.frame.reserve(zstd::zstd_safe::compress_bound(json.len()));
+        compressor.compress_to_buffer(json, &mut self.frame).ok()?;
+        Some(())
+    }
+}
+
 pub struct Store {
     dir: PathBuf,
+    id: String,
+    kind: String,
+    codec: Codec,
 }
 
 impl Store {
@@ -356,75 +449,90 @@ impl Store {
         }
         let _ = private_write(&owner.join(USED_FILE), &now_ms().to_le_bytes());
         prune(&root, id);
-        Some(Store { dir })
+        Some(Store {
+            dir,
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            codec: Codec::default(),
+        })
     }
 
     fn bucket_path(&self, bucket: usize) -> PathBuf {
         self.dir.join(format!("{bucket:02x}"))
     }
 
-    pub fn matches(&self, bucket: usize, digest: u64) -> bool {
-        let mut head = [0u8; MAGIC.len() + 8];
-        let Ok(meta) = fs::symlink_metadata(self.bucket_path(bucket)) else {
-            return false;
-        };
-        meta.is_file()
-            && fs::File::open(self.bucket_path(bucket))
-                .and_then(|mut file| file.read_exact(&mut head))
-                .is_ok()
-            && head.starts_with(MAGIC)
-            && head[MAGIC.len()..] == digest.to_le_bytes()
+    fn seal(id: &str, kind: &str, bucket: usize, digest: u64, json: &[u8]) -> [u8; SEAL_BYTES] {
+        let mut hash = Sha256::new();
+        hash.update(MAGIC);
+        hash.update(id.as_bytes());
+        hash.update([0]);
+        hash.update(kind.as_bytes());
+        hash.update([0]);
+        hash.update((bucket as u64).to_le_bytes());
+        hash.update(digest.to_le_bytes());
+        hash.update(json);
+        hash.finalize().into()
     }
 
-    fn read_bucket(&self, bucket: usize, digest: u64) -> Option<Vec<u8>> {
+    fn read_bucket(&mut self, bucket: usize, digest: u64) -> Option<&[u8]> {
         let path = self.bucket_path(bucket);
         let meta = fs::symlink_metadata(&path).ok()?;
         if !meta.is_file() || meta.len() > MAX_BUCKET_BYTES {
             return None;
         }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        fs::File::open(&path)
-            .ok()?
-            .take(MAX_BUCKET_BYTES)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        let body = bytes.strip_prefix(MAGIC.as_slice())?;
-        let (stored, frame) = body.split_first_chunk::<8>()?;
-        if u64::from_le_bytes(*stored) != digest {
+        let Store { id, kind, codec, .. } = self;
+        let mut file = std::mem::take(&mut codec.file);
+        file.clear();
+        let read = fs::File::open(&path)
+            .ok()
+            .and_then(|handle| handle.take(MAX_BUCKET_BYTES).read_to_end(&mut file).ok());
+        let trusted = read.and_then(|_| {
+            let body = file.strip_prefix(MAGIC.as_slice())?;
+            let (stored, body) = body.split_first_chunk::<8>()?;
+            let (seal, frame) = body.split_first_chunk::<SEAL_BYTES>()?;
+            if u64::from_le_bytes(*stored) != digest {
+                return None;
+            }
+            codec.decompress(frame)?;
+            (Self::seal(id, kind, bucket, digest, &codec.json) == *seal).then_some(())
+        });
+        codec.file = file;
+        trusted?;
+        let entries: HashMap<Cow<'_, str>, PathKeyField<'_>> = serde_json::from_slice(&codec.json).ok()?;
+        if entries.is_empty()
+            || entries
+                .iter()
+                .any(|(key, field)| entry_bucket(key, field.path_key.as_deref()) != bucket)
+        {
             return None;
         }
-        let mut json = Vec::new();
-        let decoder = zstd::stream::read::Decoder::new(frame).ok()?;
-        decoder.take(MAX_BUCKET_BYTES + 1).read_to_end(&mut json).ok()?;
-        if json.len() as u64 > MAX_BUCKET_BYTES {
-            return None;
-        }
-        serde_json::from_slice::<serde::de::IgnoredAny>(&json).ok()?;
-        Some(json)
+        drop(entries);
+        Some(&codec.json)
     }
 
-    pub fn load_into(&self, bucket: usize, digest: u64, target: &mut PriorKindMap) -> bool {
+    pub fn matches(&mut self, bucket: usize, digest: u64) -> bool {
+        self.read_bucket(bucket, digest).is_some()
+    }
+
+    pub fn load_into(&mut self, bucket: usize, digest: u64, target: &mut PriorKindMap) -> bool {
         let Some(json) = self.read_bucket(bucket, digest) else {
             return false;
         };
-        crate::prior::unpack_settled_json_into(&json, target).is_some()
+        crate::prior::unpack_settled_json_into(json, target).is_some()
     }
 
-    pub fn save(&self, bucket: usize, digest: u64, json: &[u8]) -> bool {
-        let Ok(mut encoder) = zstd::stream::write::Encoder::new(Vec::new(), 3) else {
-            return false;
-        };
-        if encoder.include_checksum(true).is_err() || encoder.write_all(json).is_err() {
+    pub fn save(&mut self, bucket: usize, digest: u64, json: &[u8]) -> bool {
+        if self.codec.compress(json).is_none() {
             return false;
         }
-        let Ok(frame) = encoder.finish() else {
-            return false;
-        };
-        let mut bytes = Vec::with_capacity(MAGIC.len() + 8 + frame.len());
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&digest.to_le_bytes());
-        bytes.extend_from_slice(&frame);
-        replace_file(&self.bucket_path(bucket), &bytes)
+        let seal = Self::seal(&self.id, &self.kind, bucket, digest, json);
+        let codec = &mut self.codec;
+        codec.file.clear();
+        codec.file.extend_from_slice(MAGIC);
+        codec.file.extend_from_slice(&digest.to_le_bytes());
+        codec.file.extend_from_slice(&seal);
+        codec.file.extend_from_slice(&codec.frame);
+        replace_file(&self.bucket_path(bucket), &self.codec.file)
     }
 
     pub fn remove(&self, bucket: usize) -> bool {

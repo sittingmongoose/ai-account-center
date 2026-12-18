@@ -14,6 +14,28 @@ pub const MAX_MESSAGES: usize = 20_000;
 
 pub type Tokens = [u64; 4];
 
+#[derive(Default)]
+pub struct FileCap {
+    to_read: usize,
+    walked: usize,
+}
+
+impl FileCap {
+    pub fn over(collector: &Collector, kind: &str, paths: &[PathBuf]) -> Self {
+        let mut cap = Self::default();
+        for path in paths {
+            cap.admit(collector, kind, path);
+        }
+        cap
+    }
+
+    pub fn admit(&mut self, collector: &Collector, kind: &str, path: &Path) -> bool {
+        self.walked += 1;
+        self.to_read += usize::from(collector.settled_key(kind, path).is_none());
+        self.to_read <= MAX_FILES && self.walked <= crate::fsx::WALK_MAX_ENTRIES
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Row {
     pub kind: String,

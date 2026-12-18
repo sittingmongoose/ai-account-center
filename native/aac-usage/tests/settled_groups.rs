@@ -544,3 +544,48 @@ fn settled_codex_rollouts_under_the_file_cap_complete_in_one_pass() {
     assert_eq!(passes[0].0, count);
     assert_eq!(passes[0].3, count as u64 * 10);
 }
+
+fn other_root_rollouts(home: &Path) -> usize {
+    let roots = [
+        home.join(".codex-t3/work/sessions/2026/11/14"),
+        home.join(".ccs/codex-instances/alt/sessions/2026/11/14"),
+    ];
+    let mut written = 0;
+    for (root_index, root) in roots.iter().enumerate() {
+        for index in 0..3 {
+            let session = format!("{:08x}-2222-4222-8222-000000000083", root_index * 16 + index);
+            write_old(
+                &root.join(format!("rollout-2026-11-14T12-00-00-{session}.jsonl")),
+                &codex_lines(&session, &[10]),
+            );
+            written += 1;
+        }
+    }
+    written
+}
+
+#[test]
+fn settled_codex_rollouts_past_the_file_cap_complete_beside_t3_and_instance_roots() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES + 500;
+    many_settled_rollouts(home.path(), count);
+    let others = other_root_rollouts(home.path());
+    let passes = passes_until_complete(home.path(), 4);
+    let last = passes.last().unwrap();
+    assert!(!last.1 && !last.2, "the source stays partial: {passes:?}");
+    assert_eq!(last.0, count + others, "{passes:?}");
+    let delivered: u64 = passes.iter().map(|pass| pass.3).sum();
+    assert_eq!(delivered, (count + others) as u64 * 10, "{passes:?}");
+}
+
+#[test]
+fn settled_codex_rollouts_under_the_file_cap_complete_beside_t3_and_instance_roots_in_one_pass() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES / 4;
+    many_settled_rollouts(home.path(), count);
+    let others = other_root_rollouts(home.path());
+    let passes = passes_until_complete(home.path(), 2);
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    assert_eq!(passes[0].0, count + others);
+    assert_eq!(passes[0].3, (count + others) as u64 * 10);
+}

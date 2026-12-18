@@ -1,5 +1,5 @@
 use super::{LineBox, Outcome, newest_first, omp_oversized_may_carry_usage, read_file_with};
-use crate::collector::{Collector, MAX_FILES, MAX_LINE_BYTES};
+use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::fsx::{self, skipped};
 use crate::util::{self, abspath, path_text};
@@ -1228,12 +1228,14 @@ pub fn collect(
     }
     let accept = |name: &str| name.ends_with(".jsonl") || is_session_filename(name);
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut cap = crate::collector::FileCap::default();
     for root in &roots {
         let start = paths.len();
         let mut capped = false;
         for path in fsx::walk_files("omp", root, &accept, collector, None) {
+            let admitted = cap.admit(collector, "omp", &path);
             paths.push(path);
-            if paths.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 capped = true;
                 break;

@@ -15,6 +15,7 @@ const USED_TEXT: &str = "2026-11-14T12:00:00Z";
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const FILES: usize = 300;
 const FRAME: usize = 8 * 1024 * 1024 + 1024;
+const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 
 fn set_mtime(path: &Path, mtime_ms: i64) {
     fs::File::options()
@@ -119,6 +120,7 @@ struct Central {
     ack: Option<Value>,
     slot: i64,
     ledger: bool,
+    messages: bool,
 }
 
 impl Central {
@@ -129,6 +131,7 @@ impl Central {
             ack: None,
             slot: NOW / SLOT_MS,
             ledger,
+            messages: false,
         }
     }
 
@@ -180,19 +183,32 @@ impl Central {
         } else {
             let (digests, buckets) = Self::digests(&settled);
             let mut ask = json!({"id": ID, "digests": digests.to_wire()});
-            match self.held() {
-                None => {
-                    if !settled.is_empty() {
-                        store["settledPacked"] = json!({kind: protocol::pack_settled(&settled).unwrap()});
+            let full = match self.held() {
+                Some(_) => None,
+                None if settled.is_empty() => Some(None),
+                None => Some(Some(protocol::pack_settled(&settled).unwrap()))
+                    .filter(|packed| packed.as_ref().is_some_and(|packed| packed.len() < REQUEST_BYTES)),
+            };
+            match full {
+                Some(packed) => {
+                    if let Some(packed) = packed {
+                        store["settledPacked"] = json!({kind: packed});
                     }
                 }
-                Some((acked, held)) => {
+                None => {
+                    let (acked, held) = self.held().unwrap_or_default();
                     let mut sent = ledger::Buckets::default();
                     let mut packed = Map::new();
+                    let mut used = 0usize;
                     for (bucket, prints) in buckets.into_iter().enumerate() {
                         if held.contains(bucket) && acked.get(bucket) == digests.get(bucket) {
                             continue;
                         }
+                        let size = Value::Object(prints.clone()).to_string().len();
+                        if used > 0 && used + size > ledger::SENT_BUDGET_BYTES {
+                            continue;
+                        }
+                        used += size;
                         sent.insert(bucket);
                         packed.extend(prints);
                     }
@@ -204,13 +220,18 @@ impl Central {
             }
             store["settledLedger"] = json!({kind: ask});
         }
-        json!({"kinds":[kind],"minDateMs":0,"fingerprints":{"_store": store, kind: unsettled},"cwd":false})
+        json!({"kinds":[kind],"minDateMs":0,"fingerprints":{"_store": store, kind: unsettled},"cwd":false,"messages":self.messages})
     }
 
     fn scan(&mut self, home: &Path) -> (Value, usize, usize) {
+        self.scan_capped(home, FRAME)
+    }
+
+    fn scan_capped(&mut self, home: &Path, cap: usize) -> (Value, usize, usize) {
         let text = self.request_value().to_string();
         let request = protocol::parse_request(text.as_bytes()).unwrap();
-        let bytes = protocol::scan_persistent_bounded_bytes(request, home, &Env::default(), FRAME);
+        let bytes = protocol::scan_persistent_bounded_bytes(request, home, &Env::default(), cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let answer: Value = serde_json::from_slice(&bytes).unwrap();
         self.apply(&answer);
         (answer, text.len(), bytes.len())
@@ -467,6 +488,123 @@ fn a_walk_cut_short_does_not_advance_the_checked_slot() {
 }
 
 #[test]
+fn a_paged_answer_advances_the_checked_slot_only_for_the_changes_it_delivered() {
+    const GROWN: usize = 60;
+    for tool in [CODEX, OMP] {
+        for cap in [12_000, FRAME] {
+            let kind = tool.kind;
+            let (home, files, mut central) = settled_tool(&tool, FILES);
+            central.scan(home.path());
+            held_everything(&tool, &mut central, home.path());
+            central.slot += 1;
+            let grown: Vec<String> = files[..GROWN]
+                .iter()
+                .map(|path| {
+                    (tool.grow)(path);
+                    central.key_of(path)
+                })
+                .collect();
+            let (page, _, _) = central.scan_capped(home.path(), cap);
+            let listed = page["kinds"][kind]["fingerprints"].as_object().unwrap();
+            let withheld: Vec<&String> = grown.iter().filter(|key| !listed.contains_key(*key)).collect();
+            if cap == FRAME {
+                assert!(withheld.is_empty(), "{kind}: the whole answer fits");
+            } else {
+                assert!(
+                    !withheld.is_empty() && withheld.len() < GROWN,
+                    "{kind}: the page withholds some changes: {} of {GROWN}",
+                    withheld.len()
+                );
+            }
+            let (next, _, _) = central.scan(home.path());
+            let relisted = next["kinds"][kind]["fingerprints"].as_object().unwrap();
+            let skipped: Vec<&&String> = withheld.iter().filter(|key| !relisted.contains_key(**key)).collect();
+            println!(
+                "{kind} cap {cap}: {} of {GROWN} changes withheld by the page, {} of them skipped on the next scan of the same slot",
+                withheld.len(),
+                skipped.len()
+            );
+            assert!(
+                skipped.is_empty(),
+                "{kind} cap {cap}: a withheld change is read again in the same slot, skipped {skipped:?}"
+            );
+        }
+    }
+}
+
+fn bucket7_print(key: &str) -> String {
+    json!({key: {"size": 10, "mtimeMs": OLD, "head": "a".repeat(64), "tail": "b".repeat(64)}}).to_string()
+}
+
+fn zstd_frame_at(bytes: &[u8]) -> usize {
+    bytes
+        .windows(4)
+        .position(|window| window == [0x28, 0xb5, 0x2f, 0xfd])
+        .unwrap()
+}
+
+#[test]
+fn a_ledger_bucket_is_trusted_only_under_its_own_seal() {
+    const DIGEST: u64 = 0x1234_5678_9abc_def0;
+    let key_a = format!("07{}", "a".repeat(62));
+    let key_b = format!("07{}", "b".repeat(62));
+    let foreign = format!("bb{}", "c".repeat(62));
+    assert_eq!(ledger::entry_bucket(&key_a, None), 7);
+    assert_eq!(ledger::entry_bucket(&key_b, None), 7);
+    assert_eq!(ledger::entry_bucket(&foreign, None), 0xbb);
+    for case in ["intact", "header only", "replaced body", "foreign entries"] {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("analytics-scan-index-v1");
+        let mut store = ledger::Store::open(&index, ID, "omp").unwrap();
+        let file = dir
+            .path()
+            .join("analytics-settled-ledger-v1")
+            .join(ID)
+            .join("omp")
+            .join("07");
+        match case {
+            "intact" => assert!(store.save(7, DIGEST, bucket7_print(&key_a).as_bytes())),
+            "header only" => {
+                assert!(store.save(7, DIGEST, bucket7_print(&key_a).as_bytes()));
+                let bytes = fs::read(&file).unwrap();
+                fs::write(&file, &bytes[..16]).unwrap();
+            }
+            "replaced body" => {
+                assert!(store.save(7, DIGEST, bucket7_print(&key_b).as_bytes()));
+                let other = fs::read(&file).unwrap();
+                assert!(store.save(7, DIGEST, bucket7_print(&key_a).as_bytes()));
+                let mut bytes = fs::read(&file).unwrap();
+                bytes.truncate(zstd_frame_at(&bytes));
+                bytes.extend_from_slice(&other[zstd_frame_at(&other)..]);
+                fs::write(&file, bytes).unwrap();
+            }
+            _ => assert!(store.save(7, DIGEST, bucket7_print(&foreign).as_bytes())),
+        }
+        let trusted = case == "intact";
+        assert_eq!(store.matches(7, DIGEST), trusted, "{case}: matches");
+        let mut target = aac_usage::prior::PriorKindMap::default();
+        assert_eq!(store.load_into(7, DIGEST, &mut target), trusted, "{case}: loads");
+        assert_eq!(target.get_str(&key_a).is_some(), trusted, "{case}");
+        assert!(target.get_str(&key_b).is_none(), "{case}");
+        assert!(target.get_str(&foreign).is_none(), "{case}");
+
+        let mut digests = ledger::Digests::default();
+        digests.set(7, DIGEST);
+        let ask = json!({"id": ID, "digests": digests.to_wire()});
+        let mut prior = aac_usage::prior::PriorState::default();
+        prior
+            .ledger
+            .insert("omp".to_owned(), ledger::LedgerAsk::from_value(&ask).unwrap());
+        let ledgers = ledger::prepare(Some(&index), &mut prior, &["omp".to_owned()]);
+        assert_eq!(
+            ledgers["omp"].held.contains(7),
+            trusted,
+            "{case}: the acknowledgement claims the bucket only under its seal"
+        );
+    }
+}
+
+#[test]
 fn a_central_without_the_ledger_gets_todays_answer() {
     for tool in [CODEX, OMP] {
         let kind = tool.kind;
@@ -532,34 +670,105 @@ fn folder_bytes(path: &Path) -> u64 {
         .sum()
 }
 
+fn omp_real_session(index: usize) -> (String, String, u64) {
+    let mut state = (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (high, low, spread) = (next(), next(), next());
+    let id = format!(
+        "01a1{:04x}-{:04x}-7{:03x}-{:04x}-{:012x}",
+        index & 0xffff,
+        high & 0xffff,
+        (high >> 16) & 0xfff,
+        0x8000 | ((high >> 28) & 0x3fff),
+        low & 0xffff_ffff_ffff
+    );
+    let name = format!(
+        "-home-fixture-projects-session-{:04}/2026-11-14T12-{:02}-{:02}-{:03}Z_{id}.jsonl",
+        index / 40,
+        index / 60 % 60,
+        index % 60,
+        index % 1_000
+    );
+    (name, id, spread)
+}
+
+fn omp_real_size_file(home: &Path, index: usize) -> PathBuf {
+    let (name, id, spread) = omp_real_session(index);
+    let path = home.join(".omp/agent/sessions").join(name);
+    let cwd = format!(
+        "/home/fixture/projects/session-{index:06}/{}",
+        "w".repeat((spread % 120) as usize)
+    );
+    let header = json!({"type":"session","id":id,"cwd":cwd}).to_string();
+    let used = USED - ((spread >> 8) % (40 * 86_400_000)) as i64;
+    let usage = json!({"type":"message","timestamp":used,"message":{"role":"assistant","model":"fixture-model",
+        "provider":"fixture-provider","usage":{"input":10,"output":1,"cacheRead":0,"cacheWrite":0}}});
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("{header}\n{usage}\n")).unwrap();
+    set_mtime(&path, used + ((spread >> 40) % 86_400_000) as i64);
+    path
+}
+
+fn packed_per_print(prints: &Map<String, Value>) -> f64 {
+    let sample: Map<String, Value> = prints.iter().take(4_000).map(|(k, v)| (k.clone(), v.clone())).collect();
+    protocol::pack_settled(&sample).unwrap().len() as f64 / sample.len() as f64
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn settled_omp_at_real_sizes_fits_the_caps_and_the_scanner_budget() {
-    const REQUEST_BYTES: usize = 8 * 1024 * 1024;
     const BUDGET_KIB: u64 = 56 * 1024;
-    for count in [10_600usize, 45_000] {
+    const RELEASE_IDLE_KIB: u64 = 4_608;
+    let idle = {
+        let empty = tempfile::tempdir().unwrap();
+        let central = Central::new("omp", true);
+        child_scan(empty.path(), &central.request_value().to_string()).1
+    };
+    for (count, past_the_cap) in [(10_600usize, false), (45_000, true)] {
         let home = tempfile::tempdir().unwrap();
         for index in 0..count {
-            omp_file(home.path(), index);
+            omp_real_size_file(home.path(), index);
         }
         let mut central = Central::new("omp", true);
-        let mut passes = 0;
+        central.messages = true;
+        let mut fill = Vec::new();
+        let mut ledger_peak = 0u64;
+        let started = std::time::Instant::now();
         while central.ack.is_none()
             || central.request_value()["fingerprints"]["_store"]["settledLedger"]["omp"]
                 .get("packed")
                 .is_some()
             || central.prints.len() < count
         {
-            central.scan(home.path());
-            passes += 1;
+            let request = central.request_value().to_string();
+            assert!(request.len() <= REQUEST_BYTES, "{count}: request {} B", request.len());
+            let delivered = central.prints.len() == count;
+            let (bytes, kib, _) = child_scan(home.path(), &request);
+            if delivered {
+                ledger_peak = ledger_peak.max(kib);
+            }
+            fill.push((request.len(), bytes.len(), kib, delivered));
+            central.apply(&serde_json::from_slice(&bytes).unwrap());
             assert!(
-                passes < 30,
-                "{count}: {} prints after {passes} passes",
+                fill.len() < 60,
+                "{count}: {} prints after {fill:?}",
                 central.prints.len()
             );
         }
+        let fill_secs = started.elapsed().as_secs_f64();
+        let per_print = packed_per_print(&central.prints);
+        assert!(
+            (180.0..=200.0).contains(&per_print),
+            "{count}: prints pack to {per_print:.1} B, not the live Store's ~190 B"
+        );
         let mut today = Central::new("omp", false);
         today.prints = central.prints.clone();
+        today.messages = true;
         let today_request = today.request_value().to_string();
         let request = central.request_value().to_string();
         let (bytes, kib, took) = child_scan(home.path(), &request);
@@ -567,27 +776,28 @@ fn settled_omp_at_real_sizes_fits_the_caps_and_the_scanner_budget() {
         let reading = &answer["kinds"]["omp"];
         assert_eq!(reading["confirmedUnlisted"], true, "{count}: {reading}");
         assert_eq!(input(&answer), 0, "{count}");
-        let today_run = (today_request.len() <= REQUEST_BYTES).then(|| child_scan(home.path(), &today_request));
         let ledger_bytes = folder_bytes(&home.path().join(".ccs/analytics-settled-ledger-v1"));
         println!(
-            "{count} settled omp files, {passes} passes to fill: ledger request {} B, answer {} B, peak {} KiB, {:.2} s, ledger on disk {ledger_bytes} B; today request {} B{}",
+            "{count} real-size settled omp files ({per_print:.1} B packed each): first fill {} passes in {fill_secs:.1} s, ledger-pass scanner peak {ledger_peak} KiB over an idle peak of {idle} KiB, (request B, answer B, peak KiB, prints already delivered) {fill:?}; steady request {} B, answer {} B, peak {kib} KiB, {:.2} s; ledger on disk {ledger_bytes} B; today's request {} B",
+            fill.len(),
             request.len(),
             bytes.len(),
-            kib,
             took.as_secs_f64(),
-            today_request.len(),
-            match &today_run {
-                Some((bytes, kib, took)) => format!(
-                    ", answer {} B, peak {kib} KiB, {:.2} s",
-                    bytes.len(),
-                    took.as_secs_f64()
-                ),
-                None => " (over the request cap)".to_owned(),
-            }
+            today_request.len()
+        );
+        assert_eq!(
+            today_request.len() > REQUEST_BYTES,
+            past_the_cap,
+            "{count}: today's request"
         );
         assert!(request.len() < 16 * 1024, "{count}: request {} B", request.len());
         assert!(bytes.len() < 16 * 1024, "{count}: answer {} B", bytes.len());
-        assert!(kib <= BUDGET_KIB, "{count}: peak {kib} KiB");
+        for peak in [kib, ledger_peak] {
+            assert!(
+                peak.saturating_sub(idle) <= BUDGET_KIB - RELEASE_IDLE_KIB,
+                "{count}: steady peak {kib} KiB, ledger-pass peak {ledger_peak} KiB, idle {idle} KiB"
+            );
+        }
         assert!(took < Duration::from_secs(90), "{count}: {took:?}");
     }
 }

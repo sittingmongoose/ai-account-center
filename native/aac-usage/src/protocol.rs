@@ -572,11 +572,13 @@ impl SettledWire {
         self.len() == 0
     }
 
-    fn key_set(&self) -> HashSet<CompactHash> {
-        match self {
-            Self::Packed(entries) => entries.iter().map(|(key, _)| key.clone()).collect(),
-            Self::Full(entries) => entries.iter().map(|(key, _, _)| key.clone()).collect(),
-        }
+    fn sorted_keys(&self) -> Vec<&CompactHash> {
+        let mut keys: Vec<&CompactHash> = match self {
+            Self::Packed(entries) => entries.iter().map(|(key, _)| key).collect(),
+            Self::Full(entries) => entries.iter().map(|(key, _, _)| key).collect(),
+        };
+        keys.sort_unstable();
+        keys
     }
 
     fn hex_keys(&self) -> HashSet<String> {
@@ -840,6 +842,7 @@ struct LedgerWire {
     id: String,
     digests: String,
     held: String,
+    sent: Option<String>,
     by_exception: bool,
     unconfirmed: Vec<CompactHash>,
 }
@@ -848,10 +851,13 @@ struct LedgerAck<'a>(&'a LedgerWire);
 
 impl Serialize for LedgerAck<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(3))?;
+        let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("id", &self.0.id)?;
         map.serialize_entry("digests", &self.0.digests)?;
         map.serialize_entry("held", &self.0.held)?;
+        if let Some(sent) = &self.0.sent {
+            map.serialize_entry("sent", sent)?;
+        }
         map.end()
     }
 }
@@ -869,27 +875,39 @@ impl KindAnswer {
 
     fn attach_ledger(
         &mut self,
-        ledger: &mut crate::ledger::KindLedger,
+        kind: &str,
+        ledger: crate::ledger::KindLedger,
         prior_keys: Vec<CompactHash>,
         slot: u64,
         ran: bool,
-    ) {
+    ) -> crate::ledger::CheckedCommit {
         let by_exception = ran && ledger.by_exception() && self.cursor_snapshot.is_none();
         let unconfirmed = if by_exception {
-            let settled = self.fingerprints.settled.key_set();
-            prior_keys.into_iter().filter(|key| !settled.contains(key)).collect()
+            let settled = self.fingerprints.settled.sorted_keys();
+            prior_keys
+                .into_iter()
+                .filter(|key| settled.binary_search(&key).is_err())
+                .collect()
         } else {
             Vec::new()
         };
-        ledger.record_checked(slot, ran && !self.partial);
         self.fingerprints.omit_confirmations = by_exception;
         self.ledger = Some(LedgerWire {
             id: ledger.id.clone(),
             digests: ledger.digests.to_wire(),
             held: ledger.held.to_wire(),
+            sent: ledger.sent.map(|sent| sent.to_wire()),
             by_exception,
             unconfirmed,
         });
+        let changed = self
+            .fingerprints
+            .fresh
+            .iter()
+            .filter(|(key, _)| !self.prior_quiet.contains(*key))
+            .map(|(key, print)| (key.clone(), crate::ledger::entry_bucket(key, print.path_key.as_deref())))
+            .collect();
+        crate::ledger::CheckedCommit::new(kind, ledger, slot, ran && !self.partial, changed)
     }
 }
 
@@ -1017,6 +1035,30 @@ impl Serialize for MessagesSlice<'_> {
     }
 }
 
+#[derive(Deserialize, Default)]
+struct Delivered<'a> {
+    #[serde(borrow, default)]
+    kinds: HashMap<std::borrow::Cow<'a, str>, DeliveredKind<'a>>,
+}
+
+#[derive(Deserialize)]
+struct DeliveredKind<'a> {
+    #[serde(borrow, default)]
+    fingerprints: HashMap<std::borrow::Cow<'a, str>, de::IgnoredAny>,
+}
+
+impl<'a> Delivered<'a> {
+    fn of(bytes: &'a [u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
+
+    fn carries(&self, kind: &str, key: &str) -> bool {
+        self.kinds
+            .get(kind)
+            .is_some_and(|data| data.fingerprints.contains_key(key))
+    }
+}
+
 struct ScanAnswer {
     truncated: bool,
     discovery_truncated: bool,
@@ -1033,6 +1075,7 @@ struct ScanAnswer {
     agy_ledger: Option<read::antigravity::AgyLedgerPlan>,
     devin_cut_plan: Option<read::devin::DevinCutPlan>,
     grok_moves: Vec<read::grok::OwnershipMove>,
+    ledger_commits: Vec<crate::ledger::CheckedCommit>,
 }
 
 impl Serialize for ScanAnswer {
@@ -2029,6 +2072,9 @@ impl ScanAnswer {
         for (_, data) in &mut self.kinds {
             data.saved_prior = None;
         }
+        for commit in std::mem::take(&mut self.ledger_commits) {
+            commit.commit(|_, _| true);
+        }
         self
     }
 
@@ -2092,6 +2138,7 @@ impl ScanAnswer {
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
         };
         page.retain_referenced_sessions();
         Some(page)
@@ -2162,6 +2209,18 @@ impl ScanAnswer {
     }
 
     fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
+        let commits = std::mem::take(&mut self.ledger_commits);
+        let bytes = self.page_bytes(cap);
+        if !commits.is_empty() {
+            let delivered = Delivered::of(&bytes);
+            for commit in commits {
+                commit.commit(|kind, key| delivered.carries(kind, key));
+            }
+        }
+        bytes
+    }
+
+    fn page_bytes(mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let mut full = encode(&self);
         if full.len() <= cap {
@@ -2560,11 +2619,19 @@ impl ScanAnswer {
             }
         }
         let total_files: usize = per_file.values().sum();
-        let full_len = serde_json::to_vec(&*self).map_or(usize::MAX, |bytes| bytes.len());
+        let costs: Vec<usize> = ordered
+            .iter()
+            .map(|key| per_file.get(key.as_str()).copied().unwrap_or(0))
+            .collect();
+        drop(per_file);
+        let encoded_len = |answer: &Self| serde_json::to_vec(answer).map_or(usize::MAX, |bytes| bytes.len());
+        let mut full_len = encoded_len(self);
+        if full_len.saturating_sub(total_files).saturating_add(costs[0]) > cap && self.shed_confirmations(active_idx) {
+            full_len = encoded_len(self);
+        }
         let mut used = full_len.saturating_sub(total_files);
         let mut keep = 0usize;
-        for key in &ordered {
-            let cost = per_file.get(key.as_str()).copied().unwrap_or(0);
+        for cost in costs {
             if keep > 0 && used + cost > cap {
                 break;
             }
@@ -2580,6 +2647,17 @@ impl ScanAnswer {
         }
         self.retain_files(active_idx, &ordered[..keep]);
         Some(FilePage { ordered, keep })
+    }
+
+    fn shed_confirmations(&mut self, active_idx: usize) -> bool {
+        let data = &mut self.kinds[active_idx].1;
+        if data.cursor_snapshot.is_some() {
+            return false;
+        }
+        let shed = !data.fingerprints.settled.is_empty();
+        data.fingerprints.settled = SettledWire::Full(Vec::new());
+        let omitted = self.omit_compact_confirmations(active_idx);
+        shed || omitted
     }
 
     fn retain_files(&mut self, active_idx: usize, kept: &[String]) {
@@ -3474,6 +3552,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     }
     request.fingerprints.clear();
     let mut ledgers = crate::ledger::prepare(index, &mut request.prior, &request.kinds);
+    let mut ledger_commits = Vec::with_capacity(ledgers.len());
     let packed_kinds: HashSet<String> = request.prior.settled_packed_kinds.clone();
     let prior = std::mem::take(&mut request.prior);
     let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
@@ -3641,8 +3720,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         if cursor_resumed {
             prune_cursor_replaced(&mut kind_answer);
         }
-        if let Some(ledger) = ledgers.get_mut(kind) {
-            kind_answer.attach_ledger(ledger, prior_keys, collector.settled_slot(), true);
+        if let Some(ledger) = ledgers.remove(kind) {
+            ledger_commits.push(kind_answer.attach_ledger(kind, ledger, prior_keys, collector.settled_slot(), true));
         }
         kind_answers.push((kind.clone(), kind_answer));
         if let Some(discovered) = discovered {
@@ -3669,8 +3748,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             env,
             &instances,
         );
-        if let Some(ledger) = ledgers.get_mut(kind) {
-            kind_answer.attach_ledger(ledger, Vec::new(), collector.settled_slot(), false);
+        if let Some(ledger) = ledgers.remove(kind) {
+            ledger_commits.push(kind_answer.attach_ledger(kind, ledger, Vec::new(), collector.settled_slot(), false));
         }
         kind_answers.push((kind.clone(), kind_answer));
     }
@@ -3793,6 +3872,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         agy_ledger: collector.agy_ledger.take(),
         devin_cut_plan: collector.devin_cut_plan.take(),
         grok_moves: std::mem::take(&mut collector.grok_moves),
+        ledger_commits,
     };
     answer.omit_quiet_by_exception();
     answer
@@ -4238,6 +4318,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         agy_ledger: None,
         devin_cut_plan: None,
         grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
     };
     let bytes = multi.bounded_bytes(cap);
     assert!(
@@ -4264,6 +4345,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         agy_ledger: None,
         devin_cut_plan: None,
         grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
     };
     let bytes = single.bounded_bytes(cap);
     assert!(
@@ -4395,6 +4477,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
         }
     };
     let base_with_small_placeholder = serde_json::to_vec(&build(false, Some(srow_aggregate_key(&srow0))))
@@ -4633,6 +4716,7 @@ fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usi
         agy_ledger: None,
         devin_cut_plan: None,
         grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
     };
     let full = serde_json::to_vec(&answer).unwrap().len();
     assert!(full > cap, "fixture {full} fits {cap}; nothing is truncated");
@@ -4882,7 +4966,7 @@ mod r75_paging_tests {
             let mut answer = empty_kind(BTreeMap::new());
             answer.fingerprints.quiet.push(quiet_key.clone());
             answer.cursor_snapshot = snapshot;
-            answer.attach_ledger(ledgers.get_mut("cursor").expect("ledger"), Vec::new(), 0, true);
+            let _ = answer.attach_ledger("cursor", ledgers.remove("cursor").expect("ledger"), Vec::new(), 0, true);
             let wire = serde_json::to_value(&answer).expect("answer");
             assert_eq!(
                 wire["fingerprints"].get(&quiet_key).is_some(),
@@ -4932,6 +5016,7 @@ mod r75_paging_tests {
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
         }
     }
 
@@ -5054,6 +5139,68 @@ mod r75_paging_tests {
         );
         answer.rows = rows;
         answer
+    }
+
+    fn r1_burst_beside_settled(settled: usize) -> ScanAnswer {
+        let mut answer = r83_burst("codex");
+        let data = &mut answer.kinds[0].1;
+        data.fingerprints.settled = SettledWire::Packed(
+            (0..settled)
+                .map(|index| {
+                    let key = CompactHash::from_text(&util::sha256_hex(format!("r1-settled-{index}").as_bytes()));
+                    (key, 7)
+                })
+                .collect(),
+        );
+        data.settled_packed = true;
+        answer
+    }
+
+    #[test]
+    fn a_burst_beside_many_settled_confirmations_pages_rows_and_messages() {
+        let full = serde_json::to_vec(&r1_burst_beside_settled(4_000)).unwrap().len();
+        let cap = full / 6;
+        let bytes = r1_burst_beside_settled(4_000).bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let codex = &page["kinds"]["codex"];
+        let prints = codex["fingerprints"].as_object().unwrap();
+        let rows = page["rows"].as_array().unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        println!(
+            "burst beside 4000 confirmations: full {full} cap {cap} page {} prints {} rows {} messages {}",
+            bytes.len(),
+            prints.len(),
+            rows.len(),
+            messages.len()
+        );
+        assert_ne!(codex["messagePageOnly"], true, "one message and no rows: {page}");
+        assert!(
+            rows.len() > 1 && messages.len() > 1,
+            "{} rows, {} messages",
+            rows.len(),
+            messages.len()
+        );
+        assert_eq!(codex["partial"], true);
+        for row in rows {
+            assert!(prints.contains_key(row["f"].as_str().unwrap()), "{row}");
+        }
+        for message in messages {
+            assert!(prints.contains_key(message["f"].as_str().unwrap()), "{message}");
+        }
+    }
+
+    #[test]
+    fn confirmations_are_shed_for_a_page_but_never_from_a_whole_cursor_snapshot() {
+        for (snapshot, shed) in [(None, true), (Some("whole"), false)] {
+            let mut answer = r1_burst_beside_settled(40);
+            answer.kinds[0].1.cursor_snapshot = snapshot;
+            answer.kinds[0].1.fingerprints.quiet.push("q".repeat(64));
+            assert_eq!(answer.shed_confirmations(0), shed, "{snapshot:?}");
+            let data = &answer.kinds[0].1;
+            assert_eq!(data.fingerprints.settled.is_empty(), shed, "{snapshot:?}");
+            assert_eq!(data.fingerprints.quiet.is_empty(), shed, "{snapshot:?}");
+        }
     }
 
     #[test]
@@ -5535,6 +5682,7 @@ mod r76_scanner_tests {
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
         }
     }
 
@@ -6201,6 +6349,7 @@ mod r77_wincodex_tests {
                 agy_ledger: None,
                 devin_cut_plan: None,
                 grok_moves: Vec::new(),
+                ledger_commits: Vec::new(),
             }
         }
     }

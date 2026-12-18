@@ -216,14 +216,8 @@ impl Seals {
             version: VERSION,
             folders: &self.folders,
         };
-        let Ok(bytes) = serde_json::to_vec(&doc) else {
-            return;
-        };
-        if bytes.len() as u64 > MAX_BYTES {
-            return;
-        }
         let temp = path.with_file_name(format!("{FILE_NAME}.new"));
-        if private_write(&temp, &bytes).is_err() || fs::rename(&temp, &path).is_err() {
+        if private_write(&temp, &doc).is_err() || fs::rename(&temp, &path).is_err() {
             let _ = fs::remove_file(&temp);
             return;
         }
@@ -242,7 +236,27 @@ fn key(kind: &str, folder: &Path) -> String {
     util::sha256_hex(format!("aac-seal-v1:{kind}\u{0}{text}").as_bytes())[..32].to_string()
 }
 
-fn private_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+struct Capped<W> {
+    inner: W,
+    left: u64,
+}
+
+impl<W: Write> Write for Capped<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() as u64 > self.left {
+            return Err(std::io::Error::other("seal store over its size limit"));
+        }
+        let written = self.inner.write(buf)?;
+        self.left -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn private_write(path: &Path, doc: &DocRef<'_>) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -250,9 +264,14 @@ fn private_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_data()
+    let file = options.open(path)?;
+    let mut out = std::io::BufWriter::new(Capped {
+        inner: file,
+        left: MAX_BYTES,
+    });
+    serde_json::to_writer(&mut out, doc)?;
+    let capped = out.into_inner().map_err(std::io::IntoInnerError::into_error)?;
+    capped.inner.sync_data()
 }
 
 #[cfg(test)]
@@ -318,6 +337,44 @@ mod tests {
         let crammed: Vec<Box<str>> = (0..MAX_NAMES).map(|n| Box::from(format!("{n:040}.jsonl"))).collect();
         seals.note("codex", Path::new("/home/fixture/huge"), stamp(1), 1, &crammed);
         assert!(seals.entry("codex", Path::new("/home/fixture/huge")).is_none());
+    }
+
+    #[test]
+    fn an_index_over_its_byte_bound_keeps_the_last_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store_path(&dir.path().join("scan-index"));
+        let mut seals = Seals::load(&path);
+        let kept = Path::new("/home/fixture/kept");
+        seals.note("codex", kept, stamp(1), 1, &[Box::from("a.jsonl")]);
+        seals.save();
+        let saved = fs::read(&path).unwrap();
+        let names: Vec<Box<str>> = (0..100).map(|n| Box::from(format!("{n:0100}.jsonl"))).collect();
+        for n in 0..1_000 {
+            seals.note(
+                "codex",
+                Path::new(&format!("/home/fixture/big/{n:04}")),
+                stamp(2),
+                1,
+                &names,
+            );
+        }
+        assert!(seals.names <= MAX_NAMES);
+        seals.save();
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert!(!path.with_file_name(format!("{FILE_NAME}.new")).exists());
+        let reloaded = Seals::load(&path);
+        assert!(reloaded.entry("codex", kept).is_some());
+        assert!(reloaded.entry("codex", Path::new("/home/fixture/big/0000")).is_none());
+        for n in 0..1_000 {
+            seals.forget("codex", Path::new(&format!("/home/fixture/big/{n:04}")));
+        }
+        seals.note("codex", Path::new("/home/fixture/later"), stamp(3), 1, &[]);
+        seals.save();
+        assert!(
+            Seals::load(&path)
+                .entry("codex", Path::new("/home/fixture/later"))
+                .is_some()
+        );
     }
 
     #[test]
