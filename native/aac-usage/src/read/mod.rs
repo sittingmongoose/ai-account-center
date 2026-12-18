@@ -1302,22 +1302,7 @@ fn read_open_file(
                     .unwrap_or(0);
             }
         } else {
-            let resumed = if initial_skip > 0 && line_box.codex_prefix.is_none() {
-                collector.prior_print("codex", filekey).and_then(|prior| {
-                    prior.msg_through().filter(|through| *through == initial_skip)?;
-                    let prefix = prior
-                        .codex_message_prefix()
-                        .filter(|prefix| prefix.end == initial_skip)?;
-                    codex::resume_plain_midstate(file, initial_skip, &prefix.digest, prefix.midstate.as_deref()?)
-                })
-            } else {
-                None
-            };
-            restored_plain = collector.restore_plain_codex_messages(
-                filekey,
-                file,
-                resumed.as_ref().or(line_box.codex_prefix.as_ref()),
-            );
+            restored_plain = collector.restore_plain_codex_messages(filekey, file, line_box.codex_prefix.as_ref());
             let floor = collector
                 .codex_message_floor(filekey)
                 .filter(|floor| initial_skip > 0 && !line_box.restarted && *floor >= initial_skip);
