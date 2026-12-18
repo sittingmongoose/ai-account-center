@@ -775,6 +775,67 @@ fn the_page_range_is_the_scripts_own() {
 }
 
 #[test]
+fn a_source_past_a_scan_frame_limit_is_never_shown_as_read_in_full() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|v| v.as_str().expect("a probe word").to_owned())
+        .collect();
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let payload = serde_json::json!({
+        "activity": {
+            "sources": [
+                {"host": "ubuntu", "tool": "codex", "state": "unreadable", "cause": "source_limit",
+                    "detail": "some usage log sources exceeded the scan limit",
+                    "lastScanAt": "2026-12-03T12:16:56.535Z", "rowCount": 120},
+                {"host": "nas1", "tool": "codex", "state": "cached", "detail": null,
+                    "lastScanAt": "2026-12-03T12:16:56.535Z", "rowCount": 120},
+            ],
+            "discovery": {"hosts": {}, "sources": []},
+        }
+    });
+    let included = analytics_usage_included::included_view(&payload, facts.now, &facts.zone, style)
+        .expect("included");
+    let codex = included["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["tool"] == "Codex")
+        .unwrap_or_else(|| panic!("the Codex row: {included}"));
+    let cell = |id: &str| {
+        codex["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .find(|cell| cell["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("the {id} cell: {codex}"))
+    };
+    assert_eq!(
+        cell("ubuntu"),
+        serde_json::json!({"id": "ubuntu", "text": "Read, partial", "tone": "cached",
+            "tip": "Some usage log sources exceeded the scan limit. Last full read Dec 3, 7:16 AM."}),
+        "prints too large for the request: the source is not read and says why"
+    );
+    let nas1 = cell("nas1");
+    assert_eq!(nas1["tone"], "cached", "{nas1}");
+    assert!(
+        nas1["text"].as_str().expect("text").starts_with("Cached"),
+        "{nas1}"
+    );
+    assert!(
+        nas1["tip"]
+            .as_str()
+            .expect("tip")
+            .contains("Last full read Dec 3, 7:16 AM"),
+        "an answer cut at the frame keeps its last full read: {nas1}"
+    );
+}
+
+#[test]
 fn a_source_paging_message_recovery_says_catching_up_in_included_usage() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
     let facts = facts(&record);

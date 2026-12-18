@@ -52,6 +52,7 @@ struct Lab {
 struct Pass {
     answer: Value,
     complete: bool,
+    states: Vec<Value>,
 }
 
 impl Lab {
@@ -152,6 +153,11 @@ impl Lab {
     }
 
     fn request(&self, now: i64) -> (String, HashSet<String>) {
+        let scan_args = self.scan_args(now).expect("request fits");
+        (scan_args.text.get().to_owned(), scan_args.packed)
+    }
+
+    fn scan_args(&self, now: i64) -> Option<scan_state::ScanArgs> {
         let kinds = ["codex".to_owned()];
         let args = scan_request(
             &kinds,
@@ -166,11 +172,9 @@ impl Lab {
         let requests = checkpoint
             .requests(&self.engine, HOST, args, &kinds, &settled, now)
             .expect("requests");
-        let scan_args = checkpoint
+        checkpoint
             .args(&self.engine, HOST, &requests, &kinds)
             .expect("args")
-            .expect("request fits");
-        (scan_args.text.get().to_owned(), scan_args.packed)
     }
 
     fn scan(&self, now: i64) -> (HashSet<String>, Vec<u8>) {
@@ -192,6 +196,20 @@ impl Lab {
 
     fn merge(&mut self, now: i64, packed: HashSet<String>, bytes: Vec<u8>) -> Pass {
         let answer: Value = serde_json::from_slice(&bytes).expect("answer json");
+        let call = Call::Answered {
+            packed,
+            answer: Ok(scan_answer::Held::plain(bytes)),
+        };
+        let (states, complete) = self.apply(now, call);
+        Pass {
+            answer,
+            complete,
+            states,
+        }
+    }
+
+    fn apply(&mut self, now: i64, call: Call) -> (Vec<Value>, bool) {
+        let skipped = matches!(call, Call::Skipped);
         let mut states = Vec::new();
         let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
         let (applied, saved) = apply_calls(
@@ -199,19 +217,18 @@ impl Lab {
             &self.engine,
             HOST,
             (now, now - 31 * DAY),
-            vec![(
-                vec!["codex".to_owned()],
-                Call::Answered {
-                    packed,
-                    answer: Ok(scan_answer::Held::plain(bytes)),
-                },
-            )],
+            vec![(vec!["codex".to_owned()], call)],
             &|_| (false, false),
             &self.pricing,
             &mut states,
         )
         .expect("apply calls");
-        saved.expect("saved option").expect("saved checkpoint");
+        match saved {
+            Some(saved) => {
+                saved.expect("saved checkpoint");
+            }
+            None => assert!(skipped, "an answered call saves the checkpoint: {states:?}"),
+        }
         let scanner_owned = HashSet::from(["codex".to_owned()]);
         let no_local = HashSet::new();
         let frame = ReportFrame {
@@ -230,7 +247,23 @@ impl Lab {
         let result = ingest_live_reports(&self.engine, typed).expect("ingest live report");
         assert!(result.refused.is_empty());
         self.ingestor.accept(remember, &result);
-        Pass { answer, complete }
+        (states, complete)
+    }
+
+    fn source(&self, now: i64) -> Value {
+        let sources = aac_store::ops::call(
+            &self.engine,
+            "activitySources",
+            &json!({"fromMs": now - 31 * DAY, "toMs": now}).to_string(),
+        )
+        .expect("activity sources");
+        sources["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["computer"] == HOST && source["tool"] == "codex")
+            .cloned()
+            .expect("the codex source")
     }
 
     fn prints(&self, now: i64) -> Map<String, Value> {
@@ -1608,4 +1641,95 @@ fn r80_a_restart_cut_before_its_first_row_counts_each_row_once() {
     assert!(finished.complete);
     assert_eq!(lab.cached_hour_input(LONG_HOUR, start + 3 * MINUTE), 600);
     assert_eq!(lab.hour_input(LONG_HOUR), 600);
+}
+
+const PAGES_PAST_THE_REQUEST: usize = 4;
+const PRINTS_PER_PAGE: usize = 10_000;
+const PRINT_NOISE_BYTES: usize = 400;
+
+fn incompressible_hex(bytes: usize) -> String {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut text = String::with_capacity(bytes);
+    while text.len() < bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        text.push_str(&format!("{state:016x}"));
+    }
+    text
+}
+
+fn codex_state(states: &[Value]) -> &Value {
+    states
+        .iter()
+        .find(|state| state["tool"] == "codex")
+        .expect("a codex source state")
+}
+
+#[test]
+fn r80_a_tool_past_either_frame_limit_is_never_ok_and_keeps_its_usage() {
+    let mut lab = Lab::new();
+    lab.quiet_rollouts(40);
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert!(lab.pass(start + MINUTE).complete);
+    let held = (lab.inputs(), lab.hour_input(QUIET_HOUR));
+    assert_eq!(held, ([100, 0, 0, 50], 400));
+    let read = lab.source(start + MINUTE);
+    assert_eq!(read["state"], "ok", "{read}");
+    let last_complete = read["lastCompleteMs"].clone();
+
+    let answer_at = start + 2 * MINUTE;
+    let (text, packed) = lab.packed_request(answer_at, |_| {});
+    let whole = lab.scan_text(&text, REPLY_CAP);
+    let compact = lab.scan_text(&text, whole.len() - 1);
+    let cut = lab.scan_text(&text, compact.len() / 2);
+    let answer_cliff = lab.merge(answer_at, packed, cut);
+    assert!(!answer_cliff.complete, "{}", answer_cliff.answer);
+    let state = codex_state(&answer_cliff.states);
+    assert_eq!(state["state"], "scanning", "{state}");
+    let shown = lab.source(answer_at);
+    assert_eq!(shown["state"], "partial", "{shown}");
+    assert_eq!(shown["cause"], Value::Null, "{shown}");
+    assert_eq!(shown["lastCompleteMs"], last_complete, "{shown}");
+    assert_eq!((lab.inputs(), lab.hour_input(QUIET_HOUR)), held);
+
+    let noise = incompressible_hex(PAGES_PAST_THE_REQUEST * PRINTS_PER_PAGE * PRINT_NOISE_BYTES);
+    let mut index = 0usize;
+    for page in 0..PAGES_PAST_THE_REQUEST {
+        let mut grown: Value = serde_json::from_slice(&whole).expect("answer json");
+        grown["kinds"]["codex"]["partial"] = json!(true);
+        let prints = grown["kinds"]["codex"]["fingerprints"]
+            .as_object_mut()
+            .expect("answer prints");
+        for _ in 0..PRINTS_PER_PAGE {
+            let key = format!("{:064x}", 0xfeed_0000_0000_u64 + index as u64);
+            let extra = &noise[index * PRINT_NOISE_BYTES..(index + 1) * PRINT_NOISE_BYTES];
+            prints.insert(
+                key.clone(),
+                json!({"pathKey": key, "size": 1, "mtimeMs": 1, "extra": extra}),
+            );
+            index += 1;
+        }
+        let grown = serde_json::to_vec(&grown).expect("grown answer");
+        assert!(grown.len() <= aac_protocol::MAX_SCAN_FRAME_BYTES);
+        let grown_at = start + (3 + page as i64) * MINUTE;
+        let packed = HashSet::from(["codex".to_owned()]);
+        assert!(!lab.merge(grown_at, packed, grown).complete);
+    }
+    let request_at = start + (3 + PAGES_PAST_THE_REQUEST as i64) * MINUTE;
+    assert!(
+        lab.scan_args(request_at).is_none(),
+        "prints that do not fit the request frame get no request"
+    );
+    let (states, complete) = lab.apply(request_at, Call::Skipped);
+    assert!(!complete);
+    let state = codex_state(&states);
+    assert_eq!(state["state"], "unreadable", "{state}");
+    assert_eq!(state["cause"], "source_limit", "{state}");
+    let shown = lab.source(request_at);
+    assert_eq!(shown["state"], "unreadable", "{shown}");
+    assert_eq!(shown["cause"], "source_limit", "{shown}");
+    assert_eq!(shown["lastCompleteMs"], last_complete, "{shown}");
+    assert_eq!((lab.inputs(), lab.hour_input(QUIET_HOUR)), held);
 }

@@ -3074,6 +3074,27 @@ mod tests {
     }
 
     #[test]
+    fn a_source_past_a_scan_frame_limit_keeps_its_last_full_read_and_reason() {
+        let last_full_read = "2026-12-04T00:01:00.000Z";
+        let last_read = "2026-12-04T00:03:00.000Z";
+        let grid = grid_from_store(&json!({"sources": [
+            {"host": "ubuntu", "tool": "codex", "state": "unreadable", "cause": "source_limit",
+                "lastFullReadAt": last_full_read, "lastReadAt": last_read},
+            {"host": "nas1", "tool": "codex", "state": "partial",
+                "lastFullReadAt": last_full_read, "lastReadAt": last_read},
+        ]}))
+        .expect("limited grid");
+        assert_eq!(grid[0]["state"], "unreadable");
+        assert_eq!(grid[0]["lastScanAt"], last_full_read);
+        assert_eq!(
+            grid[0]["detail"],
+            "some usage log sources exceeded the scan limit"
+        );
+        assert_eq!(grid[1]["state"], "cached");
+        assert_eq!(grid[1]["lastScanAt"], last_full_read);
+    }
+
+    #[test]
     fn kimi_code_rows_from_omp_logs_are_kimi_code_not_other() {
         assert_eq!(
             usage_provider_for("omp", Some("kimi-code"), Some("kimi-k3")),

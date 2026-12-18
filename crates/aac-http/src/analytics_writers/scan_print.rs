@@ -491,8 +491,10 @@ impl<'de> Deserialize<'de> for Fingerprints {
 pub(super) fn settled(fields: &Fields<'_>, cutoff: i64) -> bool {
     is_string(fields.path_key)
         && as_i64(fields.mtime_ms).is_some_and(|mtime| mtime < cutoff)
-        && fields.newest_usage_ms.is_some()
-        && as_i64(fields.newest_usage_ms).is_none_or(|usage| usage < cutoff)
+        && (fields
+            .newest_usage_ms
+            .is_some_and(|usage| usage.get() == "null")
+            || as_i64(fields.newest_usage_ms).is_some_and(|usage| usage < cutoff))
         && fields.read_through.is_none()
         && !is_true(fields.usage_skipped)
         && !is_true(fields.unread_usage)
@@ -627,6 +629,13 @@ mod tests {
             ("newestUsageMs", json!("5")),
             ("newestUsageMs", json!(null)),
             ("newestUsageMs", json!(5.5)),
+            ("newestUsageMs", json!(5.0)),
+            ("newestUsageMs", json!(1e3)),
+            ("newestUsageMs", json!(true)),
+            ("newestUsageMs", json!({"at": 5})),
+            ("newestUsageMs", json!([5])),
+            ("newestUsageMs", json!(-3)),
+            ("newestUsageMs", json!(u64::MAX)),
             ("readThrough", json!(null)),
             ("readThrough", json!(3)),
             ("usageSkipped", json!(true)),
@@ -685,6 +694,22 @@ mod tests {
             !settled(&print(unmeasured).fields(), 10),
             "a print without a usage clock was never measured, so it does not settle"
         );
+        for clock in [
+            json!(5.5),
+            json!(1.0),
+            json!("5"),
+            json!(true),
+            json!({"at": 5}),
+            json!([5]),
+            json!(u64::MAX),
+        ] {
+            let mut case = base.clone();
+            case["newestUsageMs"] = clock;
+            assert!(
+                !settled(&print(case.clone()).fields(), 10),
+                "a clock that is neither null nor an integer is not a measured clock: {case}"
+            );
+        }
     }
 
     #[test]

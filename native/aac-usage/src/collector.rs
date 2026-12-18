@@ -196,15 +196,7 @@ pub(crate) const FIRST_MESSAGE_HISTORY_SLOT: u64 = 1_796_196_600_000 / SETTLED_C
 const MAX_MESSAGE_RECOVERY_FILES_PER_KIND: usize = 128;
 
 pub fn settled_print(print: &Value, cutoff: i64) -> bool {
-    print["pathKey"].is_string()
-        && print["mtimeMs"].as_i64().is_some_and(|mtime| mtime < cutoff)
-        && print
-            .get("newestUsageMs")
-            .is_some_and(|usage| usage.as_i64().is_none_or(|usage| usage < cutoff))
-        && print.get("readThrough").is_none()
-        && print["usageSkipped"] != true
-        && print["unreadUsage"] != true
-        && !(print["msgThrough"].as_u64().is_some() && !print["msgHead"].is_string())
+    PriorPrint::from_value(print).is_some_and(|print| print.is_settled(cutoff))
 }
 
 pub fn copy_grouped(kind: &str) -> bool {

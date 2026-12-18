@@ -1839,7 +1839,7 @@ impl ScanAnswer {
         let mut moved = false;
         for (kind, data) in &mut self.kinds {
             let prior_same = match kind.as_str() {
-                read::grok::KIND => std::borrow::Cow::Borrowed(&data.prior_quiet),
+                read::grok::KIND | "omp" => std::borrow::Cow::Borrowed(&data.prior_quiet),
                 "codex" if data.settled_packed && data.cursor_snapshot.is_none() => {
                     let Some(saved_prior) = data.saved_prior.take() else {
                         continue;
