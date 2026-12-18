@@ -1564,6 +1564,16 @@ fn pass_with_lines(
     lines: Option<u64>,
     edit: impl FnOnce(&mut Map<String, Value>),
 ) -> Pass {
+    pass_capped(lab, now, lines, REPLY_CAP, edit)
+}
+
+fn pass_capped(
+    lab: &mut Lab,
+    now: i64,
+    lines: Option<u64>,
+    cap: usize,
+    edit: impl FnOnce(&mut Map<String, Value>),
+) -> Pass {
     let (text, packed) = lab.request(now);
     let mut frame: Value = serde_json::from_str(&text).expect("request json");
     edit(
@@ -1578,9 +1588,168 @@ fn pass_with_lines(
         request,
         lab.home.path(),
         &lab.env(),
-        REPLY_CAP,
+        cap,
     );
     lab.merge(now, packed, bytes)
+}
+
+fn stamp_older_classifier(prints: &mut Map<String, Value>, key: &str) {
+    let print = prints.get_mut(key).expect("long print");
+    print["usageSkipped"] = json!(true);
+    print
+        .as_object_mut()
+        .expect("print object")
+        .remove("codexOversizedChecked");
+}
+
+fn sent_messages(pass: &Pass) -> usize {
+    pass.answer["messages"].as_array().map_or(0, Vec::len)
+}
+
+const MESSAGE_FRAME_BYTES: usize = 2753;
+
+#[test]
+fn r81_a_cut_legacy_reread_under_a_bounded_frame_keeps_its_progress_and_finishes() {
+    let mut lab = Lab::new();
+    let key = long_rollout(&lab, 0x7777_0003, 10);
+    std::thread::sleep(Duration::from_millis(75));
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.hour_input(LONG_HOUR), 1000);
+
+    let mut cached = Vec::new();
+    let mut sent = Vec::new();
+    for pass in 1..=6 {
+        let now = start + pass * MINUTE;
+        let step = pass_capped(&mut lab, now, Some(4), MESSAGE_FRAME_BYTES, |prints| {
+            if pass == 1 {
+                stamp_older_classifier(prints, &key);
+            }
+        });
+        cached.push(lab.cached_hour_input(LONG_HOUR, now));
+        let print = &step.answer["kinds"]["codex"]["fingerprints"][&key];
+        println!(
+            "pass {pass}: cached {:?} messages {} replaced {} truncated {} readFrom {} readThrough {} msgThrough {}",
+            cached.last(),
+            sent_messages(&step),
+            step.answer["kinds"]["codex"]["replacedFiles"],
+            step.answer["truncated"],
+            print["readFrom"],
+            print["readThrough"],
+            print["msgThrough"]
+        );
+        sent.push(sent_messages(&step));
+    }
+    assert_eq!(cached, [200, 600, 1000, 1000, 1000, 1000]);
+    assert_eq!(sent, [0; 6]);
+    let settled = lab.pass(start + 7 * MINUTE);
+    assert!(settled.complete, "{}", settled.answer);
+    assert!(
+        settled.answer["kinds"]["codex"]
+            .get("replacedFiles")
+            .is_none()
+    );
+    assert_eq!(sent_messages(&settled), 0);
+    assert_eq!(lab.hour_input(LONG_HOUR), 1000);
+}
+
+const PRE_WINDOW_CLOCK: &str = "2026-10-01T05:00:00.000Z";
+const EDGE_HOUR: &str = "2026-11-03T00:00:00.000Z";
+const EDGE_CLOCK: &str = "2026-11-03T00:45:00.000Z";
+const HOUR: i64 = 3_600_000;
+
+fn timed_rollout(lab: &Lab, tag: u32, clocks: &[&str]) -> (PathBuf, String) {
+    let path = lab.rebound.with_file_name(format!(
+        "rollout-2026-10-01T05-00-00-{}.jsonl",
+        session_id(tag)
+    ));
+    let mut body = [
+        json!({"type": "session_meta", "payload": {"id": session_id(tag), "originator": "codex_cli_rs", "cli_version": "1"}}),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect::<String>();
+    for (index, clock) in clocks.iter().enumerate() {
+        let turn = index as u64 + 1;
+        body.push_str(&format!(
+            "{}\n",
+            json!({"timestamp": clock.replace(".000Z", "Z"), "type": "event_msg", "payload": {"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}}})
+        ));
+    }
+    std::fs::write(&path, body).expect("timed rollout");
+    (path, file_key(tag))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    DeletedBeforeCatchUp,
+    EdgeHourLeavesBeforeCatchUp,
+}
+
+fn history_after(restart: bool, ending: Ending) -> [u64; 3] {
+    let mut lab = Lab::new();
+    let mut clocks = vec![PRE_WINDOW_CLOCK; 2];
+    clocks.extend([EDGE_CLOCK; 4]);
+    clocks.extend([LONG_HOUR; 4]);
+    let (path, key) = timed_rollout(&lab, 0x7777_0004, &clocks);
+    let start = at("2026-12-04T00:30:00.000Z");
+    assert!(lab.pass(start).complete);
+    let held = [EDGE_HOUR, LONG_HOUR, FIRST_HOUR].map(|hour| lab.hour_input(hour));
+    assert_eq!(held, [400, 400, 100]);
+
+    let lagging = start + MINUTE;
+    if restart {
+        let cut = pass_with_lines(&mut lab, lagging, Some(4), |prints| {
+            let print = prints.get_mut(&key).expect("timed print");
+            print["msgThrough"] = json!(0);
+            print
+                .as_object_mut()
+                .expect("print object")
+                .remove("msgHead");
+        });
+        assert_eq!(cut.answer["kinds"]["codex"]["replacedFiles"], json!([key]));
+        assert!(!cut.complete);
+    } else {
+        assert!(lab.pass(lagging).complete);
+    }
+    let amber = [EDGE_HOUR, LONG_HOUR, FIRST_HOUR].map(|hour| lab.hour_input(hour));
+    let later = start + 2 * HOUR;
+    match ending {
+        Ending::DeletedBeforeCatchUp => {
+            std::fs::remove_file(&path).expect("delete the rollout");
+            assert!(lab.pass(start + 2 * MINUTE).complete);
+            assert!(lab.pass(later).complete);
+        }
+        Ending::EdgeHourLeavesBeforeCatchUp => {
+            for step in 0..4 {
+                if lab.pass(later + step * MINUTE).complete {
+                    break;
+                }
+            }
+            assert!(lab.pass(later + 5 * MINUTE).complete);
+        }
+    }
+    let kept = [EDGE_HOUR, LONG_HOUR, FIRST_HOUR].map(|hour| lab.hour_input(hour));
+    println!("restart {restart} {ending:?}: held {held:?} amber {amber:?} kept {kept:?}");
+    kept
+}
+
+#[test]
+fn r81_a_restart_cut_then_deleted_keeps_what_a_deletion_without_the_restart_keeps() {
+    assert_eq!(
+        history_after(true, Ending::DeletedBeforeCatchUp),
+        history_after(false, Ending::DeletedBeforeCatchUp)
+    );
+}
+
+#[test]
+fn r81_a_restart_cut_while_its_oldest_hour_leaves_the_window_keeps_that_hour() {
+    assert_eq!(
+        history_after(true, Ending::EdgeHourLeavesBeforeCatchUp),
+        history_after(false, Ending::EdgeHourLeavesBeforeCatchUp)
+    );
 }
 
 #[test]
