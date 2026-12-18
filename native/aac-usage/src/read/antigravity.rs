@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 const AGY_MAX_DBS: usize = 2_000;
+const AGY_MAX_LISTED: usize = 20_000;
 const AGY_MAX_CANDIDATES: usize = 600_000;
 const AGY_MAX_DEPTH: usize = 32;
 const AGY_MAX_DB_BYTES: u64 = 1024 * 1024 * 1024;
@@ -721,35 +722,42 @@ struct WalkState {
     unreadable: usize,
 }
 
-fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize, state: &mut WalkState) -> bool {
+#[derive(Clone, Copy, PartialEq)]
+enum Walked {
+    Done,
+    Limited,
+    Expired,
+}
+
+fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize, state: &mut WalkState) -> Walked {
     let Some(id) = fsx::identity(directory) else {
         if !matches!(fsx::metadata(directory), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
             state.unreadable += 1;
             collector.unreadable_folder("antigravity", directory);
         }
-        return true;
+        return Walked::Done;
     };
     if !state.dirs.insert(id) {
-        return true;
+        return Walked::Done;
     }
     let names = match fsx::list_dir(directory) {
         Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Walked::Done,
         Err(_) => {
             state.unreadable += 1;
             collector.unreadable_folder("antigravity", directory);
-            return true;
+            return Walked::Done;
         }
     };
     for name in names {
         if collector.expired() {
             collector.truncated = true;
-            return false;
+            return Walked::Expired;
         }
         if state.dirs.len() > crate::fsx::WALK_MAX_DIRS {
             collector.search_limit("antigravity", state.files.len(), None);
             collector.truncated = true;
-            return false;
+            return Walked::Limited;
         }
         let path = directory.join(&name);
         let real = if is_link(&path) {
@@ -773,20 +781,21 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
             if depth >= AGY_MAX_DEPTH {
                 collector.search_limit("antigravity", state.files.len(), None);
                 collector.truncated = true;
-                return false;
+                return Walked::Limited;
             }
-            if !walk(collector, &real, start, depth + 1, state) {
-                return false;
+            let walked = walk(collector, &real, start, depth + 1, state);
+            if walked != Walked::Done {
+                return walked;
             }
         } else if name.ends_with(".db") && meta.is_file() {
             let canonical = realpath(&real);
             if !state.seen.insert(canonical) {
                 continue;
             }
-            if state.files.len() >= AGY_MAX_DBS {
-                collector.search_limit("antigravity", AGY_MAX_DBS, None);
+            if state.files.len() >= AGY_MAX_LISTED {
+                collector.search_limit("antigravity", AGY_MAX_LISTED, None);
                 collector.truncated = true;
-                return false;
+                return Walked::Limited;
             }
             let session = if name.len() > 3 {
                 name.get(..name.len() - 3).unwrap_or(&name).to_string()
@@ -796,50 +805,70 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
             state.files.push((real, session));
         }
     }
-    true
+    Walked::Done
 }
 
-fn store_print(
-    files: &[(PathBuf, String)],
-    deadline: Instant,
-    prior: Option<&crate::prior::PriorPrint>,
-) -> Option<util::Print> {
-    let observed = SystemTime::now();
-    let mut digest_input = String::new();
-    let mut unverified = false;
-    let mut future = false;
-    let (mut size, mut newest) = (0u64, 0i64);
-    for (path, _) in files {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        let key = util::filekey("antigravity", path);
-        let Some(snapshot) = super::sqlite::revision_at(path, observed) else {
-            unverified = true;
-            digest_input.push_str(&format!(
-                "{key}\0unverified\0{}\n",
-                super::sqlite::unverified_revision(observed)
-            ));
-            continue;
+struct LineState {
+    line: cache::Line,
+    unverified: bool,
+    future: bool,
+}
+
+fn db_line(path: &Path, observed: SystemTime) -> LineState {
+    let key = util::filekey("antigravity", path);
+    let Some(snapshot) = super::sqlite::revision_at(path, observed) else {
+        let text = format!("{key}\0unverified\0{}\n", super::sqlite::unverified_revision(observed));
+        return LineState {
+            line: cache::Line {
+                key,
+                text,
+                size: 0,
+                newest: 0,
+            },
+            unverified: true,
+            future: false,
         };
-        future |= snapshot.future_fingerprint.is_some();
-        unverified |= snapshot.future_fingerprint.is_none() && snapshot.revision < 0;
-        let revision = snapshot
-            .future_fingerprint
-            .unwrap_or_else(|| snapshot.revision.to_string());
-        let wal_size = snapshot.wal.as_ref().map_or(0, fs::Metadata::len);
-        let wal_ns = snapshot.wal.as_ref().map_or(0, util::mtime_ns);
-        size += snapshot.db.len();
-        newest = newest
-            .max(util::mtime_ms(&snapshot.db))
-            .max((wal_ns / 1_000_000) as i64);
-        digest_input.push_str(&format!(
-            "{key}\0{}\0{}\0{wal_size}\0{wal_ns}\0{}\0{:?}\n",
-            snapshot.db.len(),
-            util::mtime_ns(&snapshot.db),
-            revision,
-            snapshot.identity,
-        ));
+    };
+    let future = snapshot.future_fingerprint.is_some();
+    let unverified = snapshot.future_fingerprint.is_none() && snapshot.revision < 0;
+    let revision = snapshot
+        .future_fingerprint
+        .unwrap_or_else(|| snapshot.revision.to_string());
+    let wal_size = snapshot.wal.as_ref().map_or(0, fs::Metadata::len);
+    let wal_ns = snapshot.wal.as_ref().map_or(0, util::mtime_ns);
+    let text = format!(
+        "{key}\0{}\0{}\0{wal_size}\0{wal_ns}\0{}\0{:?}\n",
+        snapshot.db.len(),
+        util::mtime_ns(&snapshot.db),
+        revision,
+        snapshot.identity,
+    );
+    LineState {
+        line: cache::Line {
+            key,
+            text,
+            size: snapshot.db.len(),
+            newest: util::mtime_ms(&snapshot.db).max((wal_ns / 1_000_000) as i64),
+        },
+        unverified,
+        future,
+    }
+}
+
+fn compose_print(
+    lines: &[(&cache::Line, bool, bool)],
+    observed: SystemTime,
+    prior: Option<&crate::prior::PriorPrint>,
+) -> util::Print {
+    let mut digest_input = String::new();
+    let (mut unverified, mut future) = (false, false);
+    let (mut size, mut newest) = (0u64, 0i64);
+    for (line, line_unverified, line_future) in lines {
+        digest_input.push_str(&line.text);
+        unverified |= *line_unverified;
+        future |= *line_future;
+        size += line.size;
+        newest = newest.max(line.newest);
     }
     let clock_proof = (future && !unverified).then(|| {
         util::WriteTimeProof::observe(
@@ -857,7 +886,7 @@ fn store_print(
     let mut print = util::Print::plain(size, newest, head.clone(), head);
     print.write_time_proof = clock_proof;
     print.change_stamp = change_stamp;
-    Some(print)
+    print
 }
 
 #[derive(Default)]
@@ -911,7 +940,6 @@ struct Grouping {
     groups: Vec<Group>,
     models: Vec<ModelInput>,
     merges: Vec<(u32, u32)>,
-    dbs: usize,
 }
 
 impl Grouping {
@@ -920,7 +948,6 @@ impl Grouping {
     }
 
     fn add(&mut self, session: &str, candidates: Vec<Candidate>) {
-        self.dbs += 1;
         let session = self.names.id(session);
         for candidate in candidates {
             let index = u32::try_from(self.groups.len()).expect("candidate count fits u32 ids");
@@ -1211,6 +1238,116 @@ impl KeyLedger {
     }
 }
 
+struct Listed {
+    path: PathBuf,
+    session: String,
+    state: LineState,
+    header: Option<cache::Header>,
+}
+
+enum Member {
+    Listed(usize),
+    Kept(cache::Header),
+}
+
+struct Snapshot {
+    members: Vec<Member>,
+    suspect: bool,
+}
+
+impl Snapshot {
+    fn key<'a>(&'a self, listed: &'a [Listed], member: &'a Member) -> &'a str {
+        match member {
+            Member::Listed(i) => &listed[*i].state.line.key,
+            Member::Kept(header) => &header.line.key,
+        }
+    }
+
+    fn print(
+        &self,
+        listed: &[Listed],
+        fresh: &HashSet<usize>,
+        observed: SystemTime,
+        prior: Option<&crate::prior::PriorPrint>,
+    ) -> util::Print {
+        let lines: Vec<(&cache::Line, bool, bool)> = self
+            .members
+            .iter()
+            .map(|member| match member {
+                Member::Listed(i) => {
+                    let entry = &listed[*i];
+                    match &entry.header {
+                        Some(header) if !fresh.contains(i) && header.line.text != entry.state.line.text => {
+                            (&header.line, false, false)
+                        }
+                        _ => (&entry.state.line, entry.state.unverified, entry.state.future),
+                    }
+                }
+                Member::Kept(header) => (&header.line, false, false),
+            })
+            .collect();
+        compose_print(&lines, observed, prior)
+    }
+}
+
+fn kept_unlisted(
+    cache: Option<&cache::Cache>,
+    stored: Option<&BTreeSet<String>>,
+    listed: &HashSet<String>,
+    limited: bool,
+    prior_exists: bool,
+    min_date_ms: i64,
+) -> (Vec<cache::Header>, bool) {
+    let Some(stored) = stored else {
+        return (Vec::new(), limited && prior_exists);
+    };
+    let mut kept = Vec::new();
+    let mut suspect = false;
+    for key in stored.iter().filter(|key| !listed.contains(*key)) {
+        match cache.and_then(|c| c.header(key)) {
+            Some(header) if limited || header.max_stamp.is_some_and(|stamp| stamp >= min_date_ms as f64) => {
+                kept.push(header)
+            }
+            Some(_) => {}
+            None => suspect |= limited,
+        }
+    }
+    (kept, suspect)
+}
+
+fn read_page_entry(
+    collector: &mut Collector,
+    entry: &Listed,
+    deadline: Instant,
+    unreadable: &mut usize,
+) -> Result<Option<DbRead>, ()> {
+    let meta = match fsx::metadata(&entry.path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            *unreadable += 1;
+            collector.unreadable_folder("antigravity", &entry.path);
+            return Ok(None);
+        }
+    };
+    if meta.len() > AGY_MAX_DB_BYTES {
+        *unreadable += 1;
+        return Ok(None);
+    }
+    match read_db(&entry.path, util::mtime_seconds(&meta) * 1000.0, deadline) {
+        Ok(read) => Ok(Some(read)),
+        Err(AgyError::NotConversation) => Err(()),
+        Err(_) => {
+            if !collector.expired()
+                && !matches!(fsx::metadata(&entry.path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            {
+                *unreadable += 1;
+            }
+            Ok(None)
+        }
+    }
+}
+
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
     let (dirs, present) = roots(home, env, collector);
     if !present {
@@ -1222,6 +1359,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         files: Vec::new(),
         unreadable: 0,
     };
+    let mut limited = false;
     for directory in &dirs {
         let start = state.files.len();
         let walked = walk(collector, directory, directory, 0, &mut state);
@@ -1235,19 +1373,167 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             directory.clone()
         };
         collector.count_root("antigravity", &realpath(&owner), &found);
-        if !walked {
+        match walked {
+            Walked::Done => {}
+            Walked::Limited => {
+                limited = true;
+                break;
+            }
+            Walked::Expired => return "ok",
+        }
+    }
+    let storekey = util::filekey("antigravity", home);
+    let mut cache = cache::Cache::open(collector.agy_cache_dir.as_deref(), &storekey);
+    let (prior_exists, stored) = {
+        let prior = collector.prior_print("antigravity", &storekey);
+        let stored = match prior {
+            None => Some(BTreeSet::new()),
+            Some(prior) => cache
+                .as_ref()
+                .and_then(|c| c.members(|head| prior.head_eq(head)))
+                .cloned(),
+        };
+        (prior.is_some(), stored)
+    };
+    let observed = SystemTime::now();
+    let deadline = collector.deadline();
+    let mut listed: Vec<Listed> = Vec::with_capacity(state.files.len());
+    for (path, session) in std::mem::take(&mut state.files) {
+        if Instant::now() >= deadline {
+            collector.truncated = true;
+            return "ok";
+        }
+        let line = db_line(&path, observed);
+        listed.push(Listed {
+            path,
+            session: util::prefix_chars(&session, util::SESSION_MAX_LEN),
+            state: line,
+            header: None,
+        });
+    }
+    let listed_keys: HashSet<String> = listed.iter().map(|entry| entry.state.line.key.clone()).collect();
+    let (kept, kept_suspect) = kept_unlisted(
+        cache.as_ref(),
+        stored.as_ref(),
+        &listed_keys,
+        limited,
+        prior_exists,
+        collector.min_date_ms,
+    );
+    let fast = Snapshot {
+        members: (0..listed.len())
+            .map(Member::Listed)
+            .chain(kept.iter().cloned().map(Member::Kept))
+            .collect(),
+        suspect: kept_suspect,
+    };
+    if !fast.suspect && !fast.members.is_empty() {
+        let prior = collector.prior_print("antigravity", &storekey);
+        let current = fast.print(&listed, &HashSet::new(), observed, prior);
+        let same_contents = current.change_stamp.is_none() && util::same_prior_print(prior, &current);
+        let unchanged = same_contents
+            && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)
+            && !prior.is_some_and(crate::prior::PriorPrint::has_read_through_key)
+            && !collector.store_messages_unsent("antigravity", &storekey);
+        if unchanged {
+            let mut current = current;
+            current.msg_ids = prior
+                .and_then(|prior| prior.extra("msgIds"))
+                .and_then(|raw| serde_json::from_str(raw.get()).ok());
+            let head = current.head.clone();
+            collector
+                .pending
+                .entry("antigravity".into())
+                .or_default()
+                .insert(storekey.clone(), current);
+            collector.carry_store_messages_sent("antigravity", &storekey);
+            collector.confirm_file("antigravity", &storekey);
+            if let Some(cache) = cache.as_mut() {
+                let members = fast.members.iter().map(|m| fast.key(&listed, m).to_string()).collect();
+                cache.record(&head, Some(&head), members);
+            }
             return "ok";
         }
     }
-    if state.files.is_empty() {
-        return if state.unreadable > 0 { "error" } else { "ok" };
+    if let Some(cache) = cache.as_ref() {
+        for entry in &mut listed {
+            entry.header = cache.header(&entry.state.line.key);
+        }
     }
-    let storekey = util::filekey("antigravity", home);
-    let prior = collector.prior_print("antigravity", &storekey);
-    let Some(mut current) = store_print(&state.files, collector.deadline(), prior) else {
-        collector.truncated = true;
-        return "ok";
+    let mut needs: Vec<usize> = (0..listed.len())
+        .filter(|i| {
+            listed[*i]
+                .header
+                .as_ref()
+                .is_none_or(|header| header.line.text != listed[*i].state.line.text)
+        })
+        .collect();
+    needs.sort_by_key(|i| (std::cmp::Reverse(listed[*i].state.line.newest), *i));
+    let page_len = needs.len().min(AGY_MAX_DBS);
+    let page: HashSet<usize> = needs[..page_len].iter().copied().collect();
+    let mut snapshot = Snapshot {
+        members: Vec::with_capacity(listed.len() + kept.len()),
+        suspect: kept_suspect,
     };
+    for (i, entry) in listed.iter().enumerate() {
+        if page.contains(&i) || entry.header.is_some() {
+            snapshot.members.push(Member::Listed(i));
+        } else if stored
+            .as_ref()
+            .is_none_or(|stored| stored.contains(&entry.state.line.key))
+        {
+            snapshot.suspect = true;
+        }
+    }
+    snapshot.members.extend(kept.into_iter().map(Member::Kept));
+    let page_limit = |collector: &mut Collector| {
+        if needs.len() > page_len {
+            collector.search_limit("antigravity", page_len, Some(needs.len()));
+        }
+    };
+    let mut direct: HashSet<usize> = HashSet::new();
+    let mut fresh: HashSet<usize> = HashSet::new();
+    if let Some(cache) = cache.as_ref() {
+        for &i in &needs[..page_len] {
+            if collector.expired() {
+                collector.truncated = true;
+                return "ok";
+            }
+            let read = match read_page_entry(collector, &listed[i], deadline, &mut state.unreadable) {
+                Ok(Some(read)) => Some(read),
+                Ok(None) => {
+                    if collector.expired() {
+                        collector.truncated = true;
+                        return "ok";
+                    }
+                    continue;
+                }
+                Err(()) => None,
+            };
+            let (header, written) = cache.store(&cache::Fresh {
+                line: &listed[i].state.line,
+                session: &listed[i].session,
+                read: read.as_ref(),
+            });
+            listed[i].header = header;
+            fresh.insert(i);
+            if !written && read.is_some() {
+                direct.insert(i);
+            }
+        }
+    } else {
+        direct.extend(page.iter().copied());
+        fresh.extend(page.iter().copied());
+    }
+    if snapshot.suspect || snapshot.members.is_empty() {
+        page_limit(collector);
+        if snapshot.members.is_empty() && !snapshot.suspect {
+            return if state.unreadable > 0 { "error" } else { "ok" };
+        }
+        return "ok";
+    }
+    let prior = collector.prior_print("antigravity", &storekey);
+    let mut current = snapshot.print(&listed, &fresh, observed, prior);
     current.msg_ids = prior
         .and_then(|prior| prior.extra("msgIds"))
         .and_then(|raw| serde_json::from_str(raw.get()).ok());
@@ -1256,60 +1542,151 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)
         && !prior.is_some_and(crate::prior::PriorPrint::has_read_through_key)
         && !collector.store_messages_unsent("antigravity", &storekey);
+    let head = current.head.clone();
+    let members: BTreeSet<String> = snapshot
+        .members
+        .iter()
+        .map(|m| snapshot.key(&listed, m).to_string())
+        .collect();
+    let prior_head = cache
+        .as_ref()
+        .and_then(|c| c.head_matching(|h| prior.is_some_and(|prior| prior.head_eq(h))));
+    let delivered = move |cache: Option<&mut cache::Cache>| {
+        if let Some(cache) = cache {
+            cache.record(&head, prior_head.as_deref(), members);
+            cache.prune(&listed_keys);
+        }
+    };
     collector
         .pending
         .entry("antigravity".into())
         .or_default()
         .insert(storekey.clone(), current);
+    page_limit(collector);
     if unchanged {
         collector.carry_store_messages_sent("antigravity", &storekey);
         collector.confirm_file("antigravity", &storekey);
+        delivered(cache.as_mut());
         return "ok";
     }
-    let mut grouping = Grouping::default();
+    let min_date = collector.min_date_ms as f64;
+    let mut include: Vec<bool> = vec![true; snapshot.members.len()];
     let mut named: HashMap<(u64, String), usize> = HashMap::new();
-    let deadline = collector.deadline();
-    for (opened, (path, session)) in state.files.iter().enumerate() {
+    let mut databases = 0usize;
+    {
+        fn header_of<'a>(listed: &'a [Listed], member: &'a Member) -> Option<&'a cache::Header> {
+            match member {
+                Member::Listed(i) => listed[*i].header.as_ref(),
+                Member::Kept(header) => Some(header),
+            }
+        }
+        let mut hot: HashSet<u64> = HashSet::new();
+        let mut cold: Vec<usize> = Vec::new();
+        for (index, member) in snapshot.members.iter().enumerate() {
+            let Some(header) = header_of(&listed, member) else {
+                continue;
+            };
+            if header.conversation {
+                databases += 1;
+                for (name, count) in &header.names {
+                    *named.entry(name.clone()).or_default() += count;
+                }
+            }
+            if header.conversation && header.max_stamp.is_some_and(|stamp| stamp >= min_date) {
+                hot.extend(header.hashes.iter().copied());
+            } else {
+                include[index] = false;
+                if header.conversation {
+                    cold.push(index);
+                }
+            }
+        }
+        let mut grew = true;
+        while grew {
+            grew = false;
+            cold.retain(|index| {
+                let header = header_of(&listed, &snapshot.members[*index]).expect("cold members hold a cache entry");
+                if header.hashes.iter().any(|hash| hot.contains(hash)) {
+                    include[*index] = true;
+                    hot.extend(header.hashes.iter().copied());
+                    grew = true;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+    for header in
+        listed
+            .iter_mut()
+            .filter_map(|entry| entry.header.as_mut())
+            .chain(snapshot.members.iter_mut().filter_map(|member| match member {
+                Member::Kept(header) => Some(header),
+                Member::Listed(_) => None,
+            }))
+    {
+        header.hashes = Vec::new();
+    }
+    let mut grouping = Grouping::default();
+    for (opened, member) in snapshot.members.iter().enumerate() {
+        if !include[opened] {
+            continue;
+        }
         if collector.expired() {
             collector.truncated = true;
             return "ok";
         }
-        let meta = match fsx::metadata(path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                state.unreadable += 1;
-                collector.unreadable_folder("antigravity", path);
-                continue;
+        let read: Option<DbRead> = match member {
+            Member::Listed(i) if direct.contains(i) => {
+                match read_page_entry(collector, &listed[*i], deadline, &mut state.unreadable) {
+                    Ok(read) => read,
+                    Err(()) => continue,
+                }
+            }
+            Member::Listed(i) if listed[*i].header.is_none() => continue,
+            member => {
+                let key = snapshot.key(&listed, member);
+                let loaded = cache
+                    .as_ref()
+                    .and_then(|c| c.entry(key))
+                    .and_then(|entry| entry.candidates());
+                match loaded {
+                    Some(candidates) => Some((candidates, Vec::new())),
+                    None => {
+                        state.unreadable += 1;
+                        continue;
+                    }
+                }
             }
         };
-        if meta.len() > AGY_MAX_DB_BYTES {
-            state.unreadable += 1;
+        let Some((candidates, names)) = read else {
+            if collector.expired() {
+                collector.truncated = true;
+                return "ok";
+            }
             continue;
+        };
+        if grouping.len() + candidates.len() > AGY_MAX_CANDIDATES {
+            collector.search_limit("antigravity", opened, Some(snapshot.members.len()));
+            collector.truncated = true;
+            return "ok";
         }
-        match read_db(path, util::mtime_seconds(&meta) * 1000.0, deadline) {
-            Ok((candidates, names)) => {
-                if grouping.len() + candidates.len() > AGY_MAX_CANDIDATES {
-                    collector.search_limit("antigravity", opened, Some(state.files.len()));
-                    collector.truncated = true;
-                    return "ok";
-                }
-                for name in names {
-                    *named.entry(name).or_default() += 1;
-                }
-                grouping.add(&util::prefix_chars(session, util::SESSION_MAX_LEN), candidates);
-            }
-            Err(AgyError::NotConversation) => continue,
-            Err(_) => {
-                if collector.expired() {
-                    collector.truncated = true;
-                    return "ok";
-                }
-                if !matches!(fsx::metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
-                    state.unreadable += 1;
-                }
+        let header_known = match member {
+            Member::Listed(i) => listed[*i].header.is_some(),
+            Member::Kept(_) => true,
+        };
+        if !header_known {
+            databases += 1;
+            for name in names {
+                *named.entry(name).or_default() += 1;
             }
         }
+        let session = match member {
+            Member::Listed(i) => listed[*i].session.as_str(),
+            Member::Kept(header) => header.session.as_str(),
+        };
+        grouping.add(session, candidates);
     }
     let mut ordered: Vec<((u64, String), usize)> = named.into_iter().collect();
     ordered.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1459,7 +1836,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
         }
     }
-    let databases = grouping.dbs;
     drop(grouping);
     let mut mark = floor;
     let mut complete = true;
@@ -1532,9 +1908,13 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         }
         collector.confirm_file("antigravity", &storekey);
+        delivered(cache.as_mut());
     }
     "ok"
 }
+
+#[path = "antigravity_cache.rs"]
+mod cache;
 
 #[cfg(test)]
 #[path = "antigravity_oracle.rs"]
