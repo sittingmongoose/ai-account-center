@@ -3283,7 +3283,16 @@ fn finalize_kind(
     (answer, discovery)
 }
 
-fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>) -> ScanAnswer {
+fn scan_inner(request: Request, home: &Path, env: &Env, index: Option<&Path>) -> ScanAnswer {
+    scan_with_evidence(request, home, env, index).0
+}
+
+fn scan_with_evidence(
+    mut request: Request,
+    home: &Path,
+    env: &Env,
+    index: Option<&Path>,
+) -> (ScanAnswer, Option<crate::evidence::Plan>) {
     if request.messages_before_ms.is_some() {
         request.prior = PriorState::default();
     } else if !request.fingerprints.is_empty() {
@@ -3291,8 +3300,12 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     }
     request.fingerprints.clear();
     let packed_kinds: HashSet<String> = request.prior.settled_packed_kinds.clone();
-    let prior = std::mem::take(&mut request.prior);
+    let mut prior = std::mem::take(&mut request.prior);
+    let evidence = index
+        .filter(|_| request.messages_before_ms.is_none())
+        .and_then(|index| crate::evidence::Evidence::open(index, home, &mut prior));
     let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
+    collector.evidence = evidence;
     collector.capture_cwd = request.cwd;
     collector.messages_wanted = request.messages;
     collector.messages_before_ms = request.messages_before_ms;
@@ -3386,6 +3399,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         };
         ran_kinds.insert(kind.clone());
         let expired = collector.expired();
+        let cut = expired || (collector.truncated && !cut_before) || collector.row_cap;
+        crate::evidence::Evidence::decide(&mut collector, kind, cut);
         let partial_from_run = collector.usage_partial.contains(kind)
             || (collector.truncated && !cut_before)
             || collector.row_cap
@@ -3583,7 +3598,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         Vec::new()
     };
 
-    ScanAnswer {
+    let evidence = crate::evidence::Plan::of(&mut collector, &request.kinds);
+    let answer = ScanAnswer {
         truncated: collector.truncated,
         discovery_truncated: collector.discovery_truncated,
         kinds: kind_answers,
@@ -3599,7 +3615,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         agy_ledger: collector.agy_ledger.take(),
         devin_cut_plan: collector.devin_cut_plan.take(),
         grok_moves: std::mem::take(&mut collector.grok_moves),
-    }
+    };
+    (answer, evidence)
 }
 
 pub fn scan(request: &Request, home: &Path, env: &Env) -> Value {
@@ -3621,20 +3638,27 @@ fn persistent_index(home: &Path, env: &Env) -> PathBuf {
 }
 
 pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
-    let index = persistent_index(home, env);
-    let answer = scan_inner(request.clone(), home, env, Some(&index)).uncapped();
-    serde_json::to_value(&answer).unwrap_or(Value::Null)
+    serde_json::from_slice(&scan_persistent_owned_bytes(request.clone(), home, env)).unwrap_or(Value::Null)
 }
 
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
-    let answer = scan_inner(request, home, env, Some(&index)).uncapped();
-    serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec())
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    let bytes = serde_json::to_vec(&answer.uncapped()).unwrap_or_else(|_| b"{}".to_vec());
+    if let Some(evidence) = evidence {
+        evidence.commit(&bytes);
+    }
+    bytes
 }
 
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
     let index = persistent_index(home, env);
-    scan_inner(request, home, env, Some(&index)).bounded_bytes(cap)
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    let bytes = answer.bounded_bytes(cap);
+    if let Some(evidence) = evidence {
+        evidence.commit(&bytes);
+    }
+    bytes
 }
 
 pub fn unfinished_logs(collector: &Collector, kind: &str) -> (Vec<Value>, usize) {

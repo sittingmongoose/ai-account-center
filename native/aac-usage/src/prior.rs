@@ -2086,6 +2086,23 @@ impl PriorKindMap {
         }
     }
 
+    pub fn forget(&mut self, key: &str) {
+        if self.get_str(key).is_none() {
+            return;
+        }
+        let forgotten = CompactHash::from_text(key);
+        let PriorKindMap {
+            chunks, append_blobs, ..
+        } = std::mem::take(self);
+        self.append_blobs = append_blobs;
+        for entry in chunks.into_iter().flatten() {
+            let hash = entry.key_hash();
+            if hash != forgotten {
+                self.insert(hash, entry.print);
+            }
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (CompactHash, &PriorPrint)> {
         self.chunks
             .iter()

@@ -112,6 +112,7 @@ pub struct Collector {
     pub agy_unreadable: usize,
     pub agy_ledger: Option<crate::read::antigravity::AgyLedgerPlan>,
     pub(crate) agy_cache_dir: Option<std::path::PathBuf>,
+    pub(crate) evidence: Option<crate::evidence::Evidence>,
     pub devin_cut_plan: Option<crate::read::devin::DevinCutPlan>,
     pub codex_compressed_unread: HashSet<String>,
     pub usage_partial: HashSet<String>,
@@ -364,6 +365,7 @@ impl Collector {
             agy_unreadable: 0,
             agy_ledger: None,
             agy_cache_dir: None,
+            evidence: None,
             devin_cut_plan: None,
             codex_compressed_unread: HashSet::new(),
             usage_partial: HashSet::new(),
@@ -1461,6 +1463,64 @@ impl Collector {
         true
     }
 
+    pub(crate) fn usage(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
+        if !self.usage_rows(usage) {
+            return false;
+        }
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.note(usage, self.min_date_ms);
+        }
+        true
+    }
+
+    pub(crate) fn saw_records(&mut self, kind: &str, filekey: &str, ids: &[&str]) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.saw(kind, filekey, ids);
+        }
+    }
+
+    pub(crate) fn usage_rows(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
+        self.add_classed(
+            usage.kind,
+            usage.filekey,
+            usage.model,
+            usage.provider,
+            usage.hour,
+            usage.tokens,
+            usage.cost,
+            1,
+            false,
+        ) && self.sadd_range_clock(
+            usage.kind,
+            usage.filekey,
+            usage.session,
+            usage.model,
+            usage.provider,
+            (usage.at, usage.at),
+            usage.tokens,
+            usage.cost,
+            1,
+            usage.clock == crate::evidence::Clock::Verified,
+            false,
+        )
+    }
+
+    pub(crate) fn read_whole(&mut self, kind: &str, filekey: &str) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.read_whole(kind, filekey);
+        }
+    }
+
+    pub(crate) fn withhold_kind(&mut self, kind: &str) {
+        if kind == "cursor" {
+            self.cursor_snapshot = None;
+        }
+        self.fresh.remove(kind);
+        self.usage_partial.insert(kind.to_string());
+        self.keep_confirmed_kind(kind);
+        self.verified_clocks.retain(|(held, _), _| held != kind);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn add_many(
         &mut self,
@@ -1693,6 +1753,9 @@ impl Collector {
     }
 
     pub fn drop_file_rows(&mut self, keys: &HashSet<String>) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.forget_files(keys);
+        }
         self.verified_clocks.retain(|(_, filekey), _| !keys.contains(filekey));
         self.estimated_files.retain(|(_, filekey)| !keys.contains(filekey));
         let rows: Vec<Row> = self.row_list.drain(..).filter(|r| !keys.contains(&r.filekey)).collect();

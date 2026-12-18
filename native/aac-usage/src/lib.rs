@@ -1,8 +1,10 @@
 mod clock;
 pub mod collector;
 pub mod discover;
+mod evidence;
 pub mod fsx;
 pub mod prior;
+mod private_file;
 pub mod protocol;
 pub mod read;
 mod scan_index;

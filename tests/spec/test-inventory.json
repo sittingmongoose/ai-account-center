@@ -1003,6 +1003,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/analytics_writers/record_evidence_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/analytics_writers/scan_answer.rs",
       "kind": "internal",
       "evidence": [],
@@ -3502,6 +3508,12 @@
     },
     {
       "file": "native/aac-usage/tests/readers.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/record_evidence.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

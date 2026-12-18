@@ -1,0 +1,392 @@
+#![cfg(test)]
+use super::*;
+
+const HOUR: i64 = 3_600_000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Agent {
+    Indexed,
+    WithoutIndex,
+}
+
+struct Lab {
+    _home: tempfile::TempDir,
+    root: PathBuf,
+    store: Arc<aac_store::engine::Engine>,
+    now: i64,
+    old_at: i64,
+}
+
+impl Lab {
+    fn new() -> Lab {
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path().to_path_buf();
+        let store = Arc::new(
+            aac_store::ops::open_engine(root.join("store").to_str().expect("utf8"), None, None)
+                .expect("store"),
+        );
+        let now = aac_store::engine::now_ms() as i64;
+        let old_at = (now.div_euclid(HOUR) - 4) * HOUR;
+        Lab {
+            _home: home,
+            root,
+            store,
+            now,
+            old_at,
+        }
+    }
+
+    fn cutoff(&self) -> i64 {
+        self.now - 31 * DAY
+    }
+
+    fn pass(&self, kind: &str, when: i64, agent: Agent, cap: Option<usize>) -> (String, bool) {
+        let kinds = [kind.to_owned()];
+        let cutoff = self.cutoff();
+        let mut checkpoint =
+            scan_state::Checkpoint::load(&self.store, "ubuntu").expect("checkpoint");
+        let args = scan_request(&kinds, cutoff, json!({}), false, None, true);
+        let requests = checkpoint
+            .requests(&self.store, "ubuntu", args, &kinds, &HashMap::new(), when)
+            .expect("requests");
+        let env = aac_usage::discover::Env::default();
+        let mut calls = Vec::new();
+        let mut truncated = false;
+        for batch in &requests.batches {
+            let req = checkpoint
+                .args(&self.store, "ubuntu", &requests, batch)
+                .expect("args")
+                .expect("a request");
+            let request =
+                aac_usage::protocol::parse_request(req.text.get().as_bytes()).expect("request");
+            let bytes = match (agent, cap) {
+                (Agent::Indexed, Some(cap)) => aac_usage::protocol::scan_persistent_bounded_bytes(
+                    request, &self.root, &env, cap,
+                ),
+                (Agent::Indexed, None) => {
+                    aac_usage::protocol::scan_persistent_owned_bytes(request, &self.root, &env)
+                }
+                (Agent::WithoutIndex, _) => {
+                    aac_usage::protocol::scan_owned_bytes(request, &self.root, &env)
+                }
+            };
+            let answer: Value = serde_json::from_slice(&bytes).expect("answer");
+            truncated |= answer["truncated"] == true
+                || answer["messagesCut"] == true
+                || answer["kinds"][kind]["partial"] == true;
+            calls.push((
+                batch.clone(),
+                Call::Answered {
+                    packed: req.packed,
+                    answer: Ok(scan_answer::Held::plain(bytes)),
+                },
+            ));
+        }
+        let mut states = Vec::new();
+        let (applied, saved) = apply_calls(
+            &mut checkpoint,
+            &self.store,
+            "ubuntu",
+            (when, cutoff),
+            calls,
+            &|_| (false, false),
+            &ResolverPricing::new(&self.root),
+            &mut states,
+        )
+        .expect("apply");
+        saved.expect("saved").expect("saved");
+        drop(checkpoint);
+        let owned = HashSet::from([kind.to_owned()]);
+        let none = HashSet::new();
+        let frame = ReportFrame {
+            window_from_ms: cutoff,
+            now: when,
+            local_complete: &none,
+            scanner_owned: &owned,
+        };
+        let mut shaped = Shaped::default();
+        shaped.keep_scanned(&frame, &Ingestor::default(), &states, 0, applied);
+        let (typed, _) = shaped.finish().expect("shaped");
+        let state = typed[0].state.clone();
+        assert!(
+            ingest_live_reports(&self.store, typed)
+                .expect("ingest")
+                .refused
+                .is_empty()
+        );
+        (state, truncated)
+    }
+
+    fn cold_answer_bytes(&self, kind: &str) -> usize {
+        let request = json!({"kinds":[kind],"minDateMs":self.cutoff(),"deadlineMs":80_000,
+            "presence":false,"messages":true,"fingerprints":{}});
+        let request =
+            aac_usage::protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        aac_usage::protocol::scan_owned_bytes(
+            request,
+            &self.root,
+            &aac_usage::discover::Env::default(),
+        )
+        .len()
+    }
+
+    fn input_between(&self, from: i64, to: i64) -> u64 {
+        let query = json!({"fromMs":from,"toMs":to}).to_string();
+        let answer = aac_store::ops::call(&self.store, "activityRange", &query).expect("range");
+        answer["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row[5].as_u64().expect("input"))
+            .sum()
+    }
+
+    fn input_at(&self, at: i64) -> u64 {
+        self.input_between(at, at + HOUR - 1)
+    }
+
+    fn input_total(&self) -> u64 {
+        self.input_between(self.cutoff(), self.now + HOUR)
+    }
+
+    fn kept_entries(&self, kind: &str) -> usize {
+        std::fs::read_dir(self.root.join(".ccs/analytics-records-v1").join(kind))
+            .map(|names| {
+                names
+                    .flatten()
+                    .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "kep"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+}
+
+struct Devin<'a> {
+    lab: &'a Lab,
+    conn: rusqlite::Connection,
+}
+
+impl<'a> Devin<'a> {
+    fn new(lab: &'a Lab) -> Devin<'a> {
+        let db = lab.root.join(".local/share/devin/cli/sessions.db");
+        std::fs::create_dir_all(db.parent().expect("parent")).expect("devin dir");
+        let conn = rusqlite::Connection::open(db).expect("devin db");
+        conn.execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+            CREATE TABLE message_nodes(session_id TEXT, chat_message TEXT, created_at INTEGER);
+            INSERT INTO sessions VALUES ('s','/workspace','swe-test');",
+        )
+        .expect("schema");
+        Devin { lab, conn }
+    }
+
+    fn insert(&self, id: &str, at: i64, metrics: Value, dims: Value) {
+        let payload = json!({"message_id":id,"role":"assistant","metadata":{
+            "generation_model":"swe-test","created_at":aac_num::ecma::to_iso_string(at).expect("iso"),
+            "finish_reason":null,"metrics":metrics,"response_dimensions":dims}});
+        self.conn
+            .execute(
+                "INSERT INTO message_nodes VALUES ('s', ?, ?)",
+                rusqlite::params![payload.to_string(), at / 1000],
+            )
+            .expect("insert");
+    }
+
+    fn measured(&self, id: &str, at: i64, input: u64) {
+        self.insert(
+            id,
+            at,
+            json!({"input_tokens":input,"output_tokens":23,"cache_read_tokens":0,"cache_creation_tokens":0}),
+            Value::Null,
+        );
+    }
+
+    fn interrupted(&self, at: i64) {
+        self.insert(
+            "interrupted",
+            at,
+            json!({"input_tokens":null,"output_tokens":0,"total_time_ms":981}),
+            json!([{"uid":"output_tokens","kind":{"CumulativeMetric":{"value":120}}}]),
+        );
+    }
+
+    fn delete_at(&self, at: i64) {
+        self.conn
+            .execute(
+                "DELETE FROM message_nodes WHERE created_at = ?",
+                [at / 1000],
+            )
+            .expect("delete");
+    }
+
+    fn pass(&self, when: i64, agent: Agent) -> String {
+        self.lab.pass("devin", when, agent, None).0
+    }
+}
+
+fn reviewer_case(keep_in_source: bool, agent: Agent) -> (String, u64) {
+    let lab = Lab::new();
+    let devin = Devin::new(&lab);
+    devin.measured("old", lab.old_at, 125);
+    assert_eq!(devin.pass(lab.now, agent), "ok");
+    assert_eq!(lab.input_at(lab.old_at), 125);
+    if !keep_in_source {
+        devin.delete_at(lab.old_at);
+    }
+    devin.interrupted(lab.old_at + 2 * HOUR);
+    let second = devin.pass(lab.now + 30_000, agent);
+    (second, lab.input_at(lab.old_at))
+}
+
+#[test]
+fn a_devin_reply_deleted_inside_the_database_keeps_its_stored_hour() {
+    assert_eq!(reviewer_case(false, Agent::Indexed), ("ok".into(), 125));
+}
+
+#[test]
+fn a_devin_reply_left_in_the_database_keeps_its_stored_hour() {
+    assert_eq!(reviewer_case(true, Agent::Indexed), ("ok".into(), 125));
+}
+
+#[test]
+fn a_scan_without_the_record_index_reads_the_database_as_it_is_now() {
+    assert_eq!(reviewer_case(false, Agent::WithoutIndex), ("ok".into(), 0));
+    assert_eq!(reviewer_case(true, Agent::WithoutIndex), ("ok".into(), 125));
+}
+
+#[test]
+fn a_kept_devin_hour_survives_later_writes_and_a_returning_reply_counts_once() {
+    let lab = Lab::new();
+    let devin = Devin::new(&lab);
+    devin.measured("old", lab.old_at, 125);
+    devin.measured("keeper", lab.old_at + HOUR, 50);
+    assert_eq!(devin.pass(lab.now, Agent::Indexed), "ok");
+    devin.delete_at(lab.old_at);
+    devin.measured("new", lab.old_at + 2 * HOUR, 70);
+    assert_eq!(devin.pass(lab.now + 30_000, Agent::Indexed), "ok");
+    assert_eq!(lab.input_at(lab.old_at), 125);
+    assert_eq!(lab.kept_entries("devin"), 1);
+    devin.measured("later", lab.old_at + 3 * HOUR, 5);
+    assert_eq!(devin.pass(lab.now + 60_000, Agent::Indexed), "ok");
+    assert_eq!(lab.input_at(lab.old_at), 125);
+    devin.measured("old", lab.old_at, 125);
+    assert_eq!(devin.pass(lab.now + 90_000, Agent::Indexed), "ok");
+    assert_eq!(
+        lab.input_at(lab.old_at),
+        125,
+        "the returning reply replaces the kept one"
+    );
+    assert_eq!(lab.input_at(lab.old_at + HOUR), 50);
+    assert_eq!(lab.input_total(), 250);
+    assert_eq!(lab.kept_entries("devin"), 0);
+}
+
+fn cursor_store(lab: &Lab, project: &str) -> PathBuf {
+    let db = lab.root.join(format!(
+        ".cursor/projects/{project}/sdk-agent-store/store/index.db"
+    ));
+    std::fs::create_dir_all(db.parent().expect("parent")).expect("cursor dir");
+    rusqlite::Connection::open(&db)
+        .expect("cursor db")
+        .execute_batch(
+            "CREATE TABLE runs (run_id TEXT, agent_id TEXT, model TEXT, started_at TEXT,
+              finished_at TEXT, usage_json TEXT);",
+        )
+        .expect("schema");
+    db
+}
+
+fn cursor_runs(db: &Path, runs: &[(String, i64, u64)]) {
+    let mut conn = rusqlite::Connection::open(db).expect("cursor db");
+    let tx = conn.transaction().expect("tx");
+    for (id, at, input) in runs {
+        let usage = json!({"inputTokens": input, "outputTokens": 20, "cacheReadTokens": 0,
+            "cacheWriteTokens": 0, "totalTokens": input + 20});
+        let when = aac_num::ecma::to_iso_string(*at).expect("iso");
+        tx.execute(
+            "INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)",
+            rusqlite::params![id, when, usage.to_string()],
+        )
+        .expect("run");
+    }
+    tx.commit().expect("commit");
+}
+
+fn cursor_delete(db: &Path, id: &str) {
+    rusqlite::Connection::open(db)
+        .expect("cursor db")
+        .execute("DELETE FROM runs WHERE run_id = ?1", [id])
+        .expect("delete");
+}
+
+#[test]
+fn a_cursor_run_deleted_inside_a_store_keeps_its_stored_hour() {
+    let lab = Lab::new();
+    let a = cursor_store(&lab, "a-project");
+    let b = cursor_store(&lab, "b-project");
+    cursor_runs(
+        &a,
+        &[
+            ("run-deleted".into(), lab.old_at, 100),
+            ("run-a".into(), lab.old_at + HOUR, 30),
+        ],
+    );
+    cursor_runs(&b, &[("run-b".into(), lab.old_at + 2 * HOUR, 7)]);
+    assert_eq!(lab.pass("cursor", lab.now, Agent::Indexed, None).0, "ok");
+    assert_eq!(lab.input_total(), 137);
+    cursor_delete(&a, "run-deleted");
+    assert_eq!(
+        lab.pass("cursor", lab.now + 30_000, Agent::Indexed, None).0,
+        "ok"
+    );
+    assert_eq!(lab.input_at(lab.old_at), 100);
+    assert_eq!(lab.input_total(), 137);
+    assert_eq!(lab.kept_entries("cursor"), 1);
+}
+
+#[test]
+fn a_cursor_run_moved_into_a_new_store_across_cut_pages_is_counted_once() {
+    let lab = Lab::new();
+    let a = cursor_store(&lab, "a-project");
+    let b = cursor_store(&lab, "b-project");
+    cursor_runs(
+        &a,
+        &[
+            ("run-moved".into(), lab.old_at, 100),
+            ("run-a".into(), lab.old_at + HOUR, 30),
+        ],
+    );
+    cursor_runs(&b, &[("run-b".into(), lab.old_at + 3 * HOUR, 7)]);
+    let mut when = lab.now;
+    assert_eq!(lab.pass("cursor", when, Agent::Indexed, None).0, "ok");
+    assert_eq!(lab.input_total(), 137);
+    cursor_delete(&a, "run-moved");
+    let c = cursor_store(&lab, "c-project");
+    let mut runs: Vec<(String, i64, u64)> = (0..400)
+        .map(|n| (format!("filler-{n}"), lab.old_at + 2 * HOUR + n * 1000, 1))
+        .collect();
+    runs.push(("run-moved".into(), lab.old_at, 100));
+    cursor_runs(&c, &runs);
+    let full = 537;
+    let cap = lab.cold_answer_bytes("cursor") / 4;
+    let mut totals = Vec::new();
+    let mut paged = false;
+    for _ in 0..12 {
+        when += 30_000;
+        let (_, truncated) = lab.pass("cursor", when, Agent::Indexed, Some(cap));
+        paged |= truncated;
+        totals.push(lab.input_total());
+    }
+    assert!(paged, "the pages deferred part of the answer: {totals:?}");
+    assert!(
+        totals.iter().all(|total| *total <= full),
+        "never counted twice: {totals:?}"
+    );
+    assert_eq!(
+        *totals.last().expect("totals"),
+        full,
+        "it arrives once: {totals:?}"
+    );
+    assert_eq!(lab.input_at(lab.old_at), 100);
+    assert_eq!(lab.kept_entries("cursor"), 0);
+}

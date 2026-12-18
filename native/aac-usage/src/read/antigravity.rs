@@ -1,5 +1,6 @@
 use crate::collector::{Collector, MAX_MESSAGES};
 use crate::discover::{AGY_DIRS, Env};
+use crate::evidence::{Clock, Record};
 use crate::fsx::{self, is_link, link_inside, same_or_inside};
 use crate::util::{self, abspath, path_text, realpath};
 use rusqlite::{Connection, OpenFlags, types::ValueRef as SqlRef};
@@ -1296,20 +1297,19 @@ fn kept_unlisted(
     listed: &HashSet<String>,
     limited: bool,
     prior_exists: bool,
-    min_date_ms: i64,
 ) -> (Vec<cache::Header>, bool) {
+    if !limited {
+        return (Vec::new(), false);
+    }
     let Some(stored) = stored else {
-        return (Vec::new(), limited && prior_exists);
+        return (Vec::new(), prior_exists);
     };
     let mut kept = Vec::new();
     let mut suspect = false;
     for key in stored.iter().filter(|key| !listed.contains(*key)) {
         match cache.and_then(|c| c.header(key)) {
-            Some(header) if limited || header.max_stamp.is_some_and(|stamp| stamp >= min_date_ms as f64) => {
-                kept.push(header)
-            }
-            Some(_) => {}
-            None => suspect |= limited,
+            Some(header) => kept.push(header),
+            None => suspect = true,
         }
     }
     (kept, suspect)
@@ -1412,14 +1412,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         });
     }
     let listed_keys: HashSet<String> = listed.iter().map(|entry| entry.state.line.key.clone()).collect();
-    let (kept, kept_suspect) = kept_unlisted(
-        cache.as_ref(),
-        stored.as_ref(),
-        &listed_keys,
-        limited,
-        prior_exists,
-        collector.min_date_ms,
-    );
+    let (kept, kept_suspect) = kept_unlisted(cache.as_ref(), stored.as_ref(), &listed_keys, limited, prior_exists);
     let fast = Snapshot {
         members: (0..listed.len())
             .map(Member::Listed)
@@ -1752,11 +1745,12 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut observed_pins: Vec<(Vec<String>, String, i64)> = Vec::new();
     let mut seed_recent: Vec<(String, i64)> = Vec::new();
     for group in grouping.roots() {
-        if group.stamp < collector.min_date_ms as f64 {
-            continue;
-        }
         let epoch_ms = group.stamp as i64;
-        let Some(hour) = util::hour_label(epoch_ms, collector.now_ms) else {
+        let hour = (group.stamp >= collector.min_date_ms as f64)
+            .then(|| util::hour_label(epoch_ms, collector.now_ms))
+            .flatten();
+        let Some(hour) = hour else {
+            collector.saw_records("antigravity", &storekey, &grouping.sorted_ids(group));
             continue;
         };
         let model = util::clean_model(Some(&serde_json::Value::String(
@@ -1765,32 +1759,25 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         .unwrap_or_else(|| AGY_UNKNOWN.to_string());
         let [uncached, cached, written, output] = group.tokens;
         let tokens = [uncached, output, cached, written];
-        collector.add("antigravity", &storekey, &model, None, &hour, tokens, 0.0);
         let session = grouping.names.text(group.session);
         let session_key = util::session_key("antigravity", Some(session));
-        if group.quality == 0 {
-            collector.sadd_estimated(
-                "antigravity",
-                &storekey,
-                session_key.as_deref(),
-                &model,
-                None,
-                epoch_ms,
-                tokens,
-                0.0,
-            );
-        } else {
-            collector.sadd(
-                "antigravity",
-                &storekey,
-                session_key.as_deref(),
-                &model,
-                None,
-                epoch_ms,
-                tokens,
-                0.0,
-            );
-        }
+        collector.usage(&Record {
+            kind: "antigravity",
+            filekey: &storekey,
+            ids: &grouping.sorted_ids(group),
+            at: epoch_ms,
+            hour: &hour,
+            model: &model,
+            provider: None,
+            session: session_key.as_deref(),
+            tokens,
+            cost: 0.0,
+            clock: if group.quality == 0 {
+                Clock::Estimated
+            } else {
+                Clock::Verified
+            },
+        });
         collector.note_session("antigravity", session, None);
         if collector.messages_wanted {
             let (key, smallest, aliases) = if group.ids.is_empty() {
@@ -1907,6 +1894,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
             collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         }
+        collector.read_whole("antigravity", &storekey);
         collector.confirm_file("antigravity", &storekey);
         delivered(cache.as_mut());
     }

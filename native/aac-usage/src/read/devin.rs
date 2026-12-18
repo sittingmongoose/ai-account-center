@@ -1,6 +1,7 @@
 use super::sqlite;
 use crate::collector::{Collector, DevinCursor, MAX_MESSAGES};
 use crate::discover::{Env, env_dir};
+use crate::evidence::{Clock, Record};
 use crate::prior::PriorPrint;
 use crate::util;
 use rusqlite::types::Value as Sql;
@@ -1010,12 +1011,23 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             .or_else(|| sqlite::text(&reply[16]))
             .unwrap_or_else(|| "unknown-devin-model".into());
         let model = util::clean_model(Some(&Value::String(raw_model))).unwrap_or_else(|| "unknown-devin-model".into());
-        collector.add("devin", &filekey, &model, None, &hour, tokens, 0.0);
+        let session_key = util::session_key("devin", Some(&session));
+        collector.usage(&Record {
+            kind: "devin",
+            filekey: &filekey,
+            ids: &[key.as_str()],
+            at,
+            hour: &hour,
+            model: &model,
+            provider: None,
+            session: session_key.as_deref(),
+            tokens,
+            cost: 0.0,
+            clock: Clock::Verified,
+        });
         if collector.row_cap {
             return "ok";
         }
-        let session_key = util::session_key("devin", Some(&session));
-        collector.sadd("devin", &filekey, session_key.as_deref(), &model, None, at, tokens, 0.0);
         collector.note_session("devin", &session, sqlite::text(&reply[15]));
         if node_ms == 0 {
             null_hasher.update(key.as_bytes());
@@ -1190,6 +1202,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             overflow_first_unsent.get_or_insert((node_ms, key));
         }
     }
+    collector.read_whole("devin", &filekey);
     for at in incomplete.into_values() {
         unreadable.record(at);
     }

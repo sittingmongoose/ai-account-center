@@ -1,5 +1,6 @@
 use super::sqlite;
 use crate::collector::{Collector, MAX_MESSAGES};
+use crate::evidence::{Clock, Record};
 use crate::prior::CompactHash;
 use crate::util::{self, Print, ReadProgress};
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -343,22 +344,21 @@ fn emit_run(
         sqlite::text(&run[2]).unwrap_or_else(|| "unknown-cursor-model".into()),
     )))
     .unwrap_or_else(|| "unknown-cursor-model".into());
-    collector.add("cursor", filekey, &model, None, &hour, split, 0.0);
-    if collector.row_cap {
-        return false;
-    }
     let session_key = util::session_key("cursor", Some(agent_id));
-    if !collector.sadd_range(
-        "cursor",
+    let key = util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string();
+    if !collector.usage(&Record {
+        kind: "cursor",
         filekey,
-        session_key.as_deref(),
-        &model,
-        None,
-        (epoch_ms, epoch_ms),
-        split,
-        0.0,
-        1,
-    ) {
+        ids: &[key.as_str()],
+        at: epoch_ms,
+        hour: &hour,
+        model: &model,
+        provider: None,
+        session: session_key.as_deref(),
+        tokens: split,
+        cost: 0.0,
+        clock: Clock::Verified,
+    }) {
         collector.row_cap = true;
         return false;
     }
@@ -370,7 +370,7 @@ fn emit_run(
         return false;
     }
     let held = HeldMessage {
-        key: util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string(),
+        key,
         at: epoch_ms,
         session: session_key,
         model,
@@ -867,11 +867,7 @@ fn publish_print(collector: &mut Collector, key: &str, print: Print, unreadable:
 }
 
 fn discard_set(collector: &mut Collector) {
-    collector.cursor_snapshot = None;
-    collector.fresh.remove("cursor");
-    collector.usage_partial.insert("cursor".into());
-    collector.keep_confirmed_kind("cursor");
-    collector.verified_clocks.retain(|(kind, _), _| kind != "cursor");
+    collector.withhold_kind("cursor");
 }
 
 pub fn t3_threads(home: &Path, collector: &mut Collector) -> HashMap<String, (String, String)> {
@@ -1020,7 +1016,9 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         let mut failed = 0;
         for db in &dbs {
             let key = util::filekey("cursor", db);
-            if !read_full(collector, db, &key, &mut agents, &mut seen, &mut budget, same_store_set) {
+            if read_full(collector, db, &key, &mut agents, &mut seen, &mut budget, same_store_set) {
+                collector.read_whole("cursor", &key);
+            } else {
                 if collector.expired() || collector.row_cap || budget.exceeded_rows() {
                     collector.truncated = true;
                     discard_set(collector);
