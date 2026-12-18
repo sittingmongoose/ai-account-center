@@ -807,6 +807,46 @@ fn devin_null_created_at_reply_retries_when_cut_by_message_cap() {
 }
 
 #[test]
+fn devin_interrupted_reply_without_a_node_time_is_sent_once() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let shown = json!([{"uid": "output_tokens", "group_title": "Token Usage", "kind": {"CumulativeMetric": {
+        "label": "Output tokens", "value": 120.0, "tail": " token", "plural_tail": " tokens", "prefix": ""}}}]);
+    let interrupted = json!({"message_id": "m-interrupted", "role": "assistant",
+        "metadata": {"created_at": util::iso_from_ms(1_794_430_000_000), "generation_model": "swe-2-max",
+                     "request_id": "req-m-interrupted", "finish_reason": null, "response_dimensions": shown,
+                     "metrics": {"ttft_ms": 900, "total_time_ms": 4000, "input_tokens": null, "output_tokens": 0,
+                                 "cache_read_tokens": null, "cache_creation_tokens": null}}});
+    conn.execute(
+        "INSERT INTO message_nodes VALUES (1, 's-devin', ?1, NULL)",
+        [interrupted.to_string()],
+    )
+    .unwrap();
+    let first = scan(home.path(), &["devin"], None, true);
+    let want = key16("aac-msg-v1:devin:s-devin:m-interrupted");
+    let sent = messages(&first);
+    assert!(
+        sent.iter()
+            .any(|m| m["key"] == want.as_str() && m["i"] == 0 && m["o"] == 120),
+        "{sent:?}"
+    );
+    assert!(first["kinds"]["devin"].get("unreadableRecords").is_none(), "{first}");
+    devin_insert(&conn, 2, "m-later", 1_794_430_060, 100);
+    let second = scan(home.path(), &["devin"], Some(&first), true);
+    let resent = messages(&second);
+    assert!(
+        !resent.iter().any(|m| m["key"] == want.as_str()),
+        "the interrupted reply is in the null-time digest, so it is not sent again: {resent:?}"
+    );
+    assert!(
+        resent
+            .iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:devin:s-devin:m-later").as_str()),
+        "{resent:?}"
+    );
+}
+
+#[test]
 fn store_messages_false_changed_read_preserves_mark_and_sends_new_rows() {
     let home = tempfile::tempdir().unwrap();
     let zdb = home.path().join(".zcode/cli/db/db.sqlite");

@@ -26,7 +26,19 @@ pub fn database(home: &Path, env: &Env) -> PathBuf {
         .unwrap_or(xdg)
 }
 
-const REPLIES: &str = "SELECT m.session_id, \
+macro_rules! interrupted_columns {
+    () => {
+        "CASE WHEN json_extract(m.chat_message, '$.metadata.metrics.input_tokens') IS NULL \
+         THEN (SELECT json_extract(k.value, '$.value') \
+           FROM json_each(m.chat_message, '$.metadata.response_dimensions') d, json_each(d.value, '$.kind') k \
+           WHERE json_extract(d.value, '$.uid') = 'output_tokens' LIMIT 1) END, \
+         json_extract(m.chat_message, '$.metadata.finish_reason'), \
+         json_extract(m.chat_message, '$.metadata.metrics.total_time_ms') "
+    };
+}
+
+const REPLIES: &str = concat!(
+    "SELECT m.session_id, \
      json_extract(m.chat_message, '$.message_id'), json_extract(m.chat_message, '$.metadata.request_id'), \
      json_extract(m.chat_message, '$.metadata.created_at'), m.created_at, \
      devin_node_time(m.created_at), \
@@ -35,30 +47,35 @@ const REPLIES: &str = "SELECT m.session_id, \
      json_extract(m.chat_message, '$.metadata.metrics.input_tokens'), \
      json_extract(m.chat_message, '$.metadata.metrics.output_tokens'), \
      json_extract(m.chat_message, '$.metadata.metrics.cache_read_tokens'), \
-     json_extract(m.chat_message, '$.metadata.metrics.cache_creation_tokens'), \
-     s.working_directory, s.model \
+     json_extract(m.chat_message, '$.metadata.metrics.cache_creation_tokens'), ",
+    interrupted_columns!(),
+    ", s.working_directory, s.model \
      FROM message_nodes m LEFT JOIN sessions s ON s.id = m.session_id \
      WHERE json_valid(m.chat_message) \
      AND (json_extract(m.chat_message, '$.metadata.metrics.output_tokens') IS NOT NULL \
        OR json_extract(m.chat_message, '$.metadata.metrics.input_tokens') IS NOT NULL \
        OR json_extract(m.chat_message, '$.role') = 'assistant') \
-     ORDER BY 6, 7, m.rowid";
+     ORDER BY 6, 7, m.rowid"
+);
 
-const NULL_REPLIES: &str = "SELECT m.session_id, \
+const NULL_REPLIES: &str = concat!(
+    "SELECT m.session_id, \
      json_extract(m.chat_message, '$.message_id'), json_extract(m.chat_message, '$.metadata.request_id'), \
      json_extract(m.chat_message, '$.metadata.created_at'), m.created_at, \
      devin_reply_key(m.session_id, json_extract(m.chat_message, '$.message_id'), json_extract(m.chat_message, '$.metadata.request_id')), \
      json_extract(m.chat_message, '$.metadata.metrics.input_tokens'), \
      json_extract(m.chat_message, '$.metadata.metrics.output_tokens'), \
      json_extract(m.chat_message, '$.metadata.metrics.cache_read_tokens'), \
-     json_extract(m.chat_message, '$.metadata.metrics.cache_creation_tokens') \
-     FROM message_nodes m \
+     json_extract(m.chat_message, '$.metadata.metrics.cache_creation_tokens'), ",
+    interrupted_columns!(),
+    "FROM message_nodes m \
      WHERE json_valid(m.chat_message) \
      AND devin_node_time(m.created_at) = 0 \
      AND (json_extract(m.chat_message, '$.metadata.metrics.output_tokens') IS NOT NULL \
        OR json_extract(m.chat_message, '$.metadata.metrics.input_tokens') IS NOT NULL \
        OR json_extract(m.chat_message, '$.role') = 'assistant') \
-     ORDER BY 6, m.rowid";
+     ORDER BY 6, m.rowid"
+);
 
 const MAX_PENDING_MESSAGES: usize = 4096;
 
@@ -438,7 +455,7 @@ fn scan_null_digest(
 ) -> rusqlite::Result<Option<String>> {
     let mut statement = connection.prepare(NULL_REPLIES)?;
     let rows = statement.query_map([], |row| {
-        let fields = (0..10)
+        let fields = (0..13)
             .map(|i| row.get::<_, Sql>(i))
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(fields)
@@ -465,13 +482,7 @@ fn scan_null_digest(
         if seen.contains(&scoped) {
             continue;
         }
-        let (Some(at), Some(_), Some(_), Some(_), Some(_)) = (
-            at,
-            sqlite::count(&row[6]),
-            sqlite::count(&row[7]),
-            cache_count(&row[8]),
-            cache_count(&row[9]),
-        ) else {
+        let (Some(at), ReplyUsage::Counted(_)) = (at, reply_usage(&row[6..13])) else {
             continue;
         };
         if util::hour_label(at, now_ms).is_none() {
@@ -504,6 +515,38 @@ fn cache_count(value: &Sql) -> Option<u64> {
     match value {
         Sql::Null => Some(0),
         other => sqlite::count(other),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum ReplyUsage {
+    Counted([u64; 4]),
+    NoneRecorded,
+    Unreadable,
+}
+
+fn reply_usage(fields: &[Sql]) -> ReplyUsage {
+    let [input, output, read, write, counted_output, finish, total_time] = fields else {
+        return ReplyUsage::Unreadable;
+    };
+    let (Some(read), Some(write)) = (cache_count(read), cache_count(write)) else {
+        return ReplyUsage::Unreadable;
+    };
+    if let (Some(input), Some(output)) = (sqlite::count(input), sqlite::count(output)) {
+        return ReplyUsage::Counted([input, output, read, write]);
+    }
+    let interrupted = matches!(input, Sql::Null)
+        && matches!(finish, Sql::Null)
+        && sqlite::count(output) == Some(0)
+        && !matches!(total_time, Sql::Null);
+    let shown_output = match counted_output {
+        Sql::Null => Some(0),
+        other => sqlite::count(other),
+    };
+    match (interrupted, shown_output) {
+        (true, Some(0)) if read == 0 && write == 0 => ReplyUsage::NoneRecorded,
+        (true, Some(output)) => ReplyUsage::Counted([0, output, read, write]),
+        _ => ReplyUsage::Unreadable,
     }
 }
 
@@ -675,7 +718,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         return "error";
     };
     let Ok(replies) = statement.query_map([], |row| {
-        (0..14)
+        (0..17)
             .map(|i| row.get::<_, Sql>(i))
             .collect::<rusqlite::Result<Vec<_>>>()
     }) else {
@@ -879,13 +922,13 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             continue;
         }
         let owed = prior_pending.keys.contains_key(&key);
-        let (Some(at), Some(input), Some(output), Some(read), Some(write)) = (
-            at,
-            sqlite::count(&reply[8]),
-            sqlite::count(&reply[9]),
-            cache_count(&reply[10]),
-            cache_count(&reply[11]),
-        ) else {
+        let usage = reply_usage(&reply[8..15]);
+        if at.is_some() && usage == ReplyUsage::NoneRecorded {
+            incomplete.remove(&scoped);
+            pending.keys.remove(&key);
+            continue;
+        }
+        let (Some(at), ReplyUsage::Counted(tokens)) = (at, usage) else {
             pending.insert_with_node(key, at, node_opt);
             incomplete
                 .entry(scoped)
@@ -903,17 +946,16 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         pending.keys.remove(&key);
         seen.insert(scoped);
         let raw_model = sqlite::text(&reply[7])
-            .or_else(|| sqlite::text(&reply[13]))
+            .or_else(|| sqlite::text(&reply[16]))
             .unwrap_or_else(|| "unknown-devin-model".into());
         let model = util::clean_model(Some(&Value::String(raw_model))).unwrap_or_else(|| "unknown-devin-model".into());
-        let tokens = [input, output, read, write];
         collector.add("devin", &filekey, &model, None, &hour, tokens, 0.0);
         if collector.row_cap {
             return "ok";
         }
         let session_key = util::session_key("devin", Some(&session));
         collector.sadd("devin", &filekey, session_key.as_deref(), &model, None, at, tokens, 0.0);
-        collector.note_session("devin", &session, sqlite::text(&reply[12]));
+        collector.note_session("devin", &session, sqlite::text(&reply[15]));
         if node_ms == 0 {
             null_hasher.update(key.as_bytes());
             null_hasher.update([0u8]);
