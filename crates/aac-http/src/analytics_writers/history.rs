@@ -6,6 +6,7 @@ use aac_store::{
     activity, analytics_cache, collect, contract, engine::Engine, error::Result, report,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -26,6 +27,75 @@ pub(super) struct Job {
 struct Attempts {
     scans: u8,
     partial_published: bool,
+    parked_at_activity: Option<Option<u64>>,
+}
+
+impl Attempts {
+    fn due(&mut self, live_activity: Option<u64>) -> bool {
+        match self.parked_at_activity {
+            Some(parked) if live_activity <= parked => false,
+            _ => {
+                self.parked_at_activity = None;
+                true
+            }
+        }
+    }
+
+    fn settle(
+        &mut self,
+        partial_by_content: bool,
+        sent: Option<[u8; 32]>,
+        saved: Option<[u8; 32]>,
+        live_activity: Option<u64>,
+    ) {
+        if partial_by_content && saved.is_some() && saved == sent {
+            self.parked_at_activity = Some(live_activity);
+        }
+    }
+}
+
+pub(super) type LiveActivity = HashMap<(String, String), u64>;
+
+pub(super) fn live_activity(states: &[Value]) -> LiveActivity {
+    states
+        .iter()
+        .filter_map(|source| {
+            Some((
+                (
+                    source["host"].as_str()?.to_owned(),
+                    source["tool"].as_str()?.to_owned(),
+                ),
+                source["counts"]["freshness"]["newestActivityMs"].as_u64()?,
+            ))
+        })
+        .collect()
+}
+
+fn partial_by_content(answer: &Answer, tool: &str) -> bool {
+    let read = answer.read(tool);
+    let counted = |key: &str| read[key].as_u64().is_some_and(|count| count > 0);
+    answer.truncated != true
+        && !answer.messages_cut
+        && counted("unreadableRecords")
+        && ![
+            "readFailures",
+            "unreadableFolders",
+            "compressedUnread",
+            "unfinishedCount",
+        ]
+        .iter()
+        .any(|key| counted(key))
+        && ["unreadable", "walUnread", "messageRecoveryDeferred"]
+            .iter()
+            .all(|key| read[*key] != true)
+        && !matches!(
+            read["state"].as_str(),
+            Some("pending" | "error" | "unreadable")
+        )
+}
+
+fn checkpoint_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 #[derive(Clone, Copy)]
@@ -71,9 +141,16 @@ impl<'a> Source<'a> {
     }
 
     fn load(&self, store: &Engine) -> Result<scan_state::Cache> {
+        Ok(self.load_sent(store)?.0)
+    }
+
+    fn load_sent(&self, store: &Engine) -> Result<(scan_state::Cache, Option<[u8; 32]>)> {
         match analytics_cache::get(store, &self.checkpoint())? {
-            Some(bytes) => scan_state::Cache::decode(&bytes),
-            None => Ok(scan_state::Cache::default()),
+            Some(bytes) => Ok((
+                scan_state::Cache::decode(&bytes)?,
+                Some(checkpoint_digest(&bytes)),
+            )),
+            None => Ok((scan_state::Cache::default(), None)),
         }
     }
 
@@ -97,13 +174,16 @@ impl<'a> Source<'a> {
         complete: bool,
         now: i64,
         pricing: &dyn collect::Pricing,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<[u8; 32]>)> {
         let complete = cache.apply(self.tool, response, complete, LOOKBACK);
         let unreadable_records = unreadable_records_of(response, self.tool);
         let readable = super::has_readable_records(response, &cache, self.tool);
         let (_, cause) = super::scan_state(response, self.tool, readable);
         if self.tool == "claude" {
-            analytics_cache::put(store, &self.checkpoint(), &cache.encode()?)?;
+            let checkpoint = cache.encode()?;
+            let saved = checkpoint_digest(&checkpoint);
+            analytics_cache::put(store, &self.checkpoint(), &checkpoint)?;
+            drop(checkpoint);
             let mut part = self.claude_part(cache, 0);
             super::claude_contributions::reconcile(
                 store,
@@ -127,7 +207,7 @@ impl<'a> Source<'a> {
             if complete {
                 store.set_meta(&self.ready_marker(), &self.epoch.to_string())?;
             }
-            return Ok(complete);
+            return Ok((complete, Some(saved)));
         }
         let checkpoint = (!complete).then(|| cache.encode()).transpose()?;
         self.publish(
@@ -140,10 +220,11 @@ impl<'a> Source<'a> {
             now,
             pricing,
         )?;
+        let saved = checkpoint.as_deref().map(checkpoint_digest);
         if let Some(checkpoint) = checkpoint {
             analytics_cache::put(store, &self.checkpoint(), &checkpoint)?;
         }
-        Ok(complete)
+        Ok((complete, saved))
     }
 
     fn claude_part(
@@ -224,6 +305,61 @@ impl<'a> Source<'a> {
     }
 }
 
+struct Scanned {
+    cache: scan_state::Cache,
+    sent: Option<[u8; 32]>,
+    answer: std::result::Result<Vec<u8>, aac_core::Cause>,
+    limited: bool,
+}
+
+impl Source<'_> {
+    fn conclude(
+        &self,
+        store: &Engine,
+        scanned: Scanned,
+        attempts: &mut Attempts,
+        live_activity: Option<u64>,
+        now: i64,
+        pricing: &dyn collect::Pricing,
+    ) -> bool {
+        let Scanned {
+            mut cache,
+            sent,
+            answer,
+            limited,
+        } = scanned;
+        let kinds = [self.tool.to_owned()];
+        let answer = answer.and_then(|bytes| {
+            Answer::parse(&bytes, &mut cache.strings).map_err(|_| aac_core::Cause::Damaged)
+        });
+        let Ok(mut answer) = answer else {
+            return false;
+        };
+        if !super::valid_scan_answer(&answer, &kinds) {
+            return false;
+        }
+        let readable = super::has_readable_records(&answer, &cache, self.tool);
+        let state = super::scan_state(&answer, self.tool, readable).0;
+        let complete = matches!(state, "ok" | "no_usage" | "not_installed") && !limited;
+        let by_content = partial_by_content(&answer, self.tool);
+        match self.accept(store, cache, &mut answer, complete, now, pricing) {
+            Ok((complete, saved)) => {
+                if !complete {
+                    attempts.settle(by_content, sent, saved, live_activity);
+                }
+                complete
+            }
+            Err(error) => {
+                tracing::warn!(
+                    code = error.code,
+                    "Analytics historical scan could not be committed"
+                );
+                false
+            }
+        }
+    }
+}
+
 impl Job {
     fn publish_claude(
         &mut self,
@@ -300,6 +436,7 @@ impl Job {
         agents: &Arc<Agents>,
         root: &Path,
         experiments: Option<&experiment_roots::Snapshot>,
+        live: &LiveActivity,
         now: i64,
     ) {
         if now < self.next_due {
@@ -348,15 +485,17 @@ impl Job {
             {
                 continue;
             }
+            let live_activity = live.get(&source.key()).copied();
             let attempts = self.attempts.entry(source.key()).or_default();
             if attempts.scans >= MAX_ATTEMPTS
                 || !matches!(source.done(store), Ok(false))
                 || tool == "claude" && !matches!(source.ready(store), Ok(false))
+                || !attempts.due(live_activity)
             {
                 continue;
             }
             attempts.scans += 1;
-            let Ok(cache) = source.load(store) else {
+            let Ok((cache, sent)) = source.load_sent(store) else {
                 continue;
             };
             let preferences = crate::account_reads::preferences(root);
@@ -382,7 +521,6 @@ impl Job {
             let Some((_, request)) = batches.into_iter().next() else {
                 return;
             };
-            let mut cache = cache;
             let call_id = format!("history-{}-{tool}-{now}", host.id);
             let answer = match &request {
                 Some(request) => {
@@ -396,28 +534,23 @@ impl Job {
                     .await
                 }
                 None => Err(aac_core::Cause::Refused),
-            }
-            .and_then(|bytes| {
-                Answer::parse(&bytes, &mut cache.strings).map_err(|_| aac_core::Cause::Damaged)
-            });
+            };
             drop(request);
-            let mut done = false;
-            if let Ok(mut answer) = answer
-                && super::valid_scan_answer(&answer, &kinds)
-            {
-                let readable = super::has_readable_records(&answer, &cache, tool);
-                let state = super::scan_state(&answer, tool, readable).0;
-                let complete = matches!(state, "ok" | "no_usage" | "not_installed")
-                    && !overflow.contains(tool)
-                    && !experiments.is_some_and(|snapshot| snapshot.limited(tool));
-                match source.accept(store, cache, &mut answer, complete, now, &pricing) {
-                    Ok(complete) => done = complete,
-                    Err(error) => tracing::warn!(
-                        code = error.code,
-                        "Analytics historical scan could not be committed"
-                    ),
-                }
-            }
+            let limited = overflow.contains(tool)
+                || experiments.is_some_and(|snapshot| snapshot.limited(tool));
+            let done = source.conclude(
+                store,
+                Scanned {
+                    cache,
+                    sent,
+                    answer,
+                    limited,
+                },
+                attempts,
+                live_activity,
+                now,
+                &pricing,
+            );
             if !done && attempts.scans == MAX_ATTEMPTS {
                 let _ = source.mark(store, "failed", Some("pass_limit"), now);
             }
@@ -471,14 +604,16 @@ impl Source<'_> {
         now: i64,
         pricing: &dyn collect::Pricing,
     ) -> Result<bool> {
-        self.accept(
-            store,
-            cache,
-            &mut Answer::from_value(response),
-            complete,
-            now,
-            pricing,
-        )
+        Ok(self
+            .accept(
+                store,
+                cache,
+                &mut Answer::from_value(response),
+                complete,
+                now,
+                pricing,
+            )?
+            .0)
     }
 }
 
@@ -707,6 +842,290 @@ mod tests {
                 .done(&store)
                 .expect("old receipt expires on rebuild")
         );
+    }
+
+    fn backfill_pass(
+        home: &Path,
+        store: &Engine,
+        source: &Source<'_>,
+        attempts: &mut Attempts,
+        live_activity: Option<u64>,
+        line_budget: Option<u64>,
+    ) -> Option<bool> {
+        if !attempts.due(live_activity) {
+            return None;
+        }
+        let now = aac_store::engine::now_ms() as i64;
+        let kinds = [source.tool.to_owned()];
+        let (cache, sent) = source.load_sent(store).expect("checkpoint");
+        let request = super::super::scan_request(&kinds, LOOKBACK, json!({}), false, None, false);
+        let (_, request) =
+            scan_state::requests(request, &kinds, &cache.fingerprints, &HashMap::new(), now)
+                .into_iter()
+                .next()
+                .expect("historical scanner request");
+        let mut request = aac_usage::protocol::parse_request(
+            request.expect("scan arguments").to_string().as_bytes(),
+        )
+        .expect("parse scan request");
+        request.line_budget = line_budget;
+        let env = aac_usage::discover::Env::from([
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("PATH".to_string(), String::new()),
+        ]);
+        let answer = aac_usage::protocol::scan(&request, home, &env);
+        let scanned = Scanned {
+            cache,
+            sent,
+            answer: Ok(serde_json::to_vec(&answer).expect("answer bytes")),
+            limited: false,
+        };
+        Some(source.conclude(
+            store,
+            scanned,
+            attempts,
+            live_activity,
+            now,
+            &ResolverPricing::new(home),
+        ))
+    }
+
+    fn devin_history_db(home: &Path, metrics: &[(&str, Value)]) {
+        let old = aac_store::engine::now_ms() as i64 - 40 * super::super::DAY;
+        let stamp = aac_num::ecma::to_iso_string(old).expect("reply date");
+        let db = home.join(".local/share/devin/cli/sessions.db");
+        std::fs::create_dir_all(db.parent().expect("fixture parent")).expect("fixture folder");
+        let conn = rusqlite::Connection::open(&db).expect("open fixture db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             CREATE TABLE IF NOT EXISTS message_nodes (session_id TEXT, chat_message TEXT, created_at INTEGER);
+             INSERT OR IGNORE INTO sessions VALUES ('s1', '/tmp', 'devin-model');
+             DELETE FROM message_nodes;",
+        )
+        .expect("fixture schema");
+        for (id, metrics) in metrics {
+            let message = json!({"message_id": id, "role": "assistant", "metadata": {"request_id": id,
+                "created_at": stamp, "generation_model": "devin-model", "metrics": metrics}});
+            conn.execute(
+                "INSERT INTO message_nodes VALUES ('s1', ?, ?)",
+                rusqlite::params![message.to_string(), old / 1000],
+            )
+            .expect("fixture reply");
+        }
+    }
+
+    #[test]
+    fn a_whole_backfill_that_changes_nothing_waits_for_newer_activity() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let home = dir.path();
+        let whole = json!({"input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 0, "cache_creation_tokens": 0});
+        devin_history_db(
+            home,
+            &[("m1", whole.clone()), ("m2", json!({"output_tokens": 5}))],
+        );
+        let store =
+            aac_store::ops::open_engine(home.join("store").to_str().expect("path"), None, None)
+                .expect("open activity store");
+        let source = Source {
+            computer: "ubuntu",
+            tool: "devin",
+            epoch: 0,
+        };
+        let mut attempts = Attempts::default();
+        let activity = Some(1_797_000_000_000);
+        let scans = (0..10)
+            .filter_map(|_| backfill_pass(home, &store, &source, &mut attempts, activity, None))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scans,
+            [false, false],
+            "the second whole answer equals the first, so the source waits"
+        );
+        assert!(!source.done(&store).expect("marker"));
+        devin_history_db(home, &[("m1", whole.clone()), ("m2", whole)]);
+        assert_eq!(
+            backfill_pass(home, &store, &source, &mut attempts, activity, None),
+            None,
+            "a change on disk is noticed through the live read's activity"
+        );
+        assert_eq!(
+            backfill_pass(
+                home,
+                &store,
+                &source,
+                &mut attempts,
+                Some(1_797_000_060_000),
+                None
+            ),
+            Some(true),
+            "newer activity lets the backfill finish"
+        );
+        assert!(source.done(&store).expect("marker"));
+    }
+
+    #[test]
+    fn a_parked_backfill_without_live_activity_retries_once_per_start() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let home = dir.path();
+        devin_history_db(home, &[("m2", json!({"output_tokens": 5}))]);
+        let store =
+            aac_store::ops::open_engine(home.join("store").to_str().expect("path"), None, None)
+                .expect("open activity store");
+        let source = Source {
+            computer: "ubuntu",
+            tool: "devin",
+            epoch: 0,
+        };
+        let mut attempts = Attempts::default();
+        let scans = (0..5)
+            .filter_map(|_| backfill_pass(home, &store, &source, &mut attempts, None, None))
+            .count();
+        assert_eq!(scans, 2);
+        let mut restarted = Attempts::default();
+        let scans = (0..5)
+            .filter_map(|_| backfill_pass(home, &store, &source, &mut restarted, None, None))
+            .count();
+        assert_eq!(
+            scans, 1,
+            "the checkpoint survives the restart, so one pass shows nothing changed"
+        );
+    }
+
+    #[test]
+    fn a_paged_backfill_keeps_its_cadence_while_it_progresses() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let home = dir.path();
+        let now = aac_store::engine::now_ms() as i64;
+        let stamp =
+            aac_num::ecma::to_iso_string(now - 60 * super::super::DAY).expect("old usage time");
+        let log = home.join(".codex/sessions/fixture/rollout-2026-09-20T12-00-00-3e43c7f5-744b-4790-9d0b-06042ecf0a20.jsonl");
+        std::fs::create_dir_all(log.parent().expect("rollout directory"))
+            .expect("fixture directory");
+        let mut lines = vec![
+            json!({"type":"session_meta","payload":{"id":"paged-session","originator":"codex_cli_rs","cli_version":"1"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}),
+        ];
+        for step in 1..=12u64 {
+            lines.push(
+                json!({"timestamp":stamp,"type":"event_msg","payload":{"type":"token_count",
+                "info":{"total_token_usage":{"input_tokens":10 * step,"output_tokens":step}}}}),
+            );
+        }
+        let text = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        std::fs::write(log, text).expect("write rollout");
+        let store =
+            aac_store::ops::open_engine(home.join("store").to_str().expect("path"), None, None)
+                .expect("open activity store");
+        let source = Source {
+            computer: "ubuntu",
+            tool: "codex",
+            epoch: 0,
+        };
+        let mut attempts = Attempts::default();
+        let mut passes = Vec::new();
+        for _ in 0..12 {
+            match backfill_pass(home, &store, &source, &mut attempts, Some(1), Some(3)) {
+                Some(true) => {
+                    passes.push(true);
+                    break;
+                }
+                Some(false) => passes.push(false),
+                None => panic!(
+                    "a progressing backfill was parked after {} passes",
+                    passes.len()
+                ),
+            }
+        }
+        assert_eq!(passes.last(), Some(&true), "{passes:?}");
+        assert!(passes.len() > 2, "the fixture pages: {passes:?}");
+    }
+
+    #[test]
+    fn unchanged_unreadable_data_parks_but_a_time_budget_partial_does_not() {
+        for truncated in [false, true] {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let home = dir.path();
+            let store =
+                aac_store::ops::open_engine(home.join("store").to_str().expect("path"), None, None)
+                    .expect("open activity store");
+            let source = Source {
+                computer: "ubuntu",
+                tool: "devin",
+                epoch: 0,
+            };
+            let answer = json!({
+                "version": 2, "reader": {"name": "aac-usage-scan"}, "truncated": truncated,
+                "rows": [], "srows": [], "discovery": {"kinds": {}},
+                "kinds": {"devin": {"state": "ok", "partial": true, "unreadableRecords": 1, "fingerprints": {}}},
+            });
+            let mut attempts = Attempts::default();
+            let mut scans = 0;
+            for _ in 0..4 {
+                if !attempts.due(Some(9)) {
+                    continue;
+                }
+                scans += 1;
+                let (cache, sent) = source.load_sent(&store).expect("checkpoint");
+                let scanned = Scanned {
+                    cache,
+                    sent,
+                    answer: Ok(serde_json::to_vec(&answer).expect("answer bytes")),
+                    limited: false,
+                };
+                let now = aac_store::engine::now_ms() as i64;
+                assert!(!source.conclude(
+                    &store,
+                    scanned,
+                    &mut attempts,
+                    Some(9),
+                    now,
+                    &ResolverPricing::new(home)
+                ));
+            }
+            assert_eq!(
+                scans,
+                if truncated { 4 } else { 2 },
+                "truncated {truncated}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_whole_answer_with_an_unchanged_checkpoint_parks() {
+        let digest = Some([7u8; 32]);
+        let other = Some([8u8; 32]);
+        for (by_content, sent, saved, parked) in [
+            (true, digest, digest, true),
+            (false, digest, digest, false),
+            (true, digest, other, false),
+            (true, None, digest, false),
+            (true, None, None, false),
+        ] {
+            let mut attempts = Attempts::default();
+            attempts.settle(by_content, sent, saved, Some(5));
+            assert_eq!(
+                attempts.parked_at_activity.is_some(),
+                parked,
+                "{by_content} {sent:?} {saved:?}"
+            );
+            assert_eq!(attempts.due(Some(5)), !parked);
+            assert!(attempts.due(Some(6)));
+        }
+    }
+
+    #[test]
+    fn live_activity_comes_from_the_live_source_states() {
+        let states = [
+            json!({"host":"ubuntu","tool":"devin","counts":{"freshness":{"newestActivityMs":42}}}),
+            json!({"host":"ubuntu","tool":"codex","counts":{}}),
+            json!({"host":"nas1","tool":"devin","counts":{"freshness":{"newestActivityMs":null}}}),
+        ];
+        let live = live_activity(&states);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[&("ubuntu".to_owned(), "devin".to_owned())], 42);
     }
 
     #[test]
