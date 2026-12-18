@@ -324,13 +324,9 @@ impl Shaped {
     fn keep(&mut self, ingestor: &Ingestor, built: Vec<(usize, Value)>) {
         for (index, built) in built {
             self.built.insert(index);
-            let (trimmed, mut remember) = ingestor.trim(std::slice::from_ref(&built));
-            drop(built);
-            match report::contract_reports(&trimmed) {
-                Ok(mut typed) => {
-                    if let (Some(typed), Some(remember)) = (typed.pop(), remember.pop()) {
-                        self.reports.insert(index, (typed, remember));
-                    }
+            match serde_json::from_value::<aac_store::contract::Report>(built) {
+                Ok(typed) => {
+                    self.reports.insert(index, ingestor.trim_scanner_report(typed));
                 }
                 Err(_) => self.refused = true,
             }
