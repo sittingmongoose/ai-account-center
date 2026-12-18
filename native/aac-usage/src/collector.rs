@@ -312,9 +312,10 @@ impl Collector {
     pub(crate) fn with_message_prior(
         min_date_ms: i64,
         budget_seconds: f64,
-        prior: PriorState,
+        mut prior: PriorState,
         messages: bool,
     ) -> Collector {
+        prior.keep_current_readers();
         let store_incremental = prior.store_incremental;
         let cursor_incremental = prior.cursor_incremental;
         let mut settled_paths: HashMap<String, SettledPathIndex> = HashMap::new();

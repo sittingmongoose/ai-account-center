@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub const READER_REVISION: u16 = 1;
+
 pub fn database(home: &Path, env: &Env) -> PathBuf {
     let xdg = env_dir(env, "XDG_DATA_HOME", home)
         .unwrap_or_else(|| home.join(".local").join("share"))

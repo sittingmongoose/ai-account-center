@@ -467,6 +467,7 @@ pub struct Print {
     pub(crate) grok_turns: Option<std::sync::Arc<str>>,
     pub grok_recheck: bool,
     pub grok_messages_left: bool,
+    pub reader_revision: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -573,6 +574,7 @@ impl Print {
             grok_turns: None,
             grok_recheck: false,
             grok_messages_left: false,
+            reader_revision: 0,
         }
     }
 
@@ -737,6 +739,9 @@ impl Print {
             if let Some(decoded) = progress.decoded {
                 map.insert("decodedSize".into(), Value::from(decoded));
             }
+        }
+        if self.reader_revision > 0 {
+            map.insert("readerRevision".into(), Value::from(self.reader_revision));
         }
         Value::Object(map)
     }
@@ -915,6 +920,9 @@ impl serde::Serialize for Print {
             if let Some(decoded) = progress.decoded {
                 map.serialize_entry("decodedSize", &decoded)?;
             }
+        }
+        if self.reader_revision > 0 {
+            map.serialize_entry("readerRevision", &self.reader_revision)?;
         }
         map.end()
     }

@@ -847,6 +847,72 @@ fn devin_interrupted_reply_without_a_node_time_is_sent_once() {
 }
 
 #[test]
+fn devin_prints_from_another_reader_revision_are_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    devin_insert(&conn, 1, "m-whole", 1_794_430_000, 71);
+    let shown = json!([{"uid": "output_tokens", "group_title": "Token Usage", "kind": {"CumulativeMetric": {
+        "label": "Output tokens", "value": 120.0, "tail": " token", "plural_tail": " tokens", "prefix": ""}}}]);
+    let interrupted = json!({"message_id": "m-interrupted", "role": "assistant",
+        "metadata": {"created_at": util::iso_from_ms(1_794_430_060_000), "generation_model": "swe-2-max",
+                     "request_id": "req-m-interrupted", "finish_reason": null, "response_dimensions": shown,
+                     "metrics": {"ttft_ms": 900, "total_time_ms": 4000, "input_tokens": null, "output_tokens": 0,
+                                 "cache_read_tokens": null, "cache_creation_tokens": null}}});
+    conn.execute(
+        "INSERT INTO message_nodes VALUES (2, 's-devin', ?1, 1794430060)",
+        [interrupted.to_string()],
+    )
+    .unwrap();
+    let want = key16("aac-msg-v1:devin:s-devin:m-interrupted");
+    let output = |answer: &Value| -> u64 {
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["o"].as_u64().unwrap_or(0))
+            .sum()
+    };
+    let cold = scan(home.path(), &["devin"], None, true);
+    let mut earlier = cold.clone();
+    for print in earlier["kinds"]["devin"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let print = print.as_object_mut().unwrap();
+        print.remove("readerRevision");
+        print.insert("unreadableRecords".into(), json!(1));
+        print.insert("oldestUnreadableMs".into(), json!(1_794_430_060_000_i64));
+    }
+    let upgraded = scan(home.path(), &["devin"], Some(&earlier), true);
+    let devin = &upgraded["kinds"]["devin"];
+    assert!(
+        devin.get("unreadableRecords").is_none() && devin.get("partial").is_none(),
+        "a print another reader revision made is read again, not replayed: {devin}"
+    );
+    assert_eq!(devin["state"], "ok", "{devin}");
+    assert_eq!(output(&upgraded), output(&cold));
+    assert_eq!(output(&cold), 130);
+    assert!(
+        messages(&upgraded)
+            .iter()
+            .any(|m| m["key"] == want.as_str() && m["i"] == 0 && m["o"] == 120),
+        "{upgraded}"
+    );
+    for print in cold["kinds"]["devin"]["fingerprints"].as_object().unwrap().values() {
+        assert_eq!(print["readerRevision"], 1, "{print}");
+    }
+    let steady = scan(home.path(), &["devin"], Some(&upgraded), true);
+    assert!(
+        messages(&steady).is_empty(),
+        "the current revision's print is reused: {steady}"
+    );
+    assert!(steady["rows"].as_array().unwrap().is_empty(), "{steady}");
+    assert_eq!(steady["kinds"]["devin"]["state"], "ok");
+    assert!(steady["kinds"]["devin"].get("unreadableRecords").is_none());
+}
+
+#[test]
 fn store_messages_false_changed_read_preserves_mark_and_sends_new_rows() {
     let home = tempfile::tempdir().unwrap();
     let zdb = home.path().join(".zcode/cli/db/db.sqlite");
