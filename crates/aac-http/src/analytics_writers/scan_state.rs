@@ -12,12 +12,46 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ROWS: usize = 100_000;
+const SETTLED_BYTES: usize = 64 * 1024 * 1024;
+const CACHE_PRINTS: usize = 120_000;
+
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    rows: usize,
+    bytes: usize,
+    prints: usize,
+    settled_bytes: usize,
+}
+
+const LIMITS: Limits = Limits {
+    rows: CACHE_ROWS,
+    bytes: CACHE_BYTES,
+    prints: CACHE_PRINTS,
+    settled_bytes: SETTLED_BYTES,
+};
+
+impl Limits {
+    fn check(&self, rows: usize, srows: usize, prints: usize) -> Result<()> {
+        if rows > self.rows || srows > self.rows || prints > self.prints {
+            return Err(limit("Analytics scanner row limit"));
+        }
+        Ok(())
+    }
+
+    fn check_bytes(&self, bytes: usize, settled_bytes: usize) -> Result<()> {
+        if bytes > self.bytes || settled_bytes > self.settled_bytes {
+            return Err(limit("Analytics scanner state size limit"));
+        }
+        Ok(())
+    }
+}
 const BUCKETS: u32 = 64;
 const GROK_DIRECT_JSON_ROWS: usize = 4_096;
 pub(super) const REMOTE_ARCHIVE: &str = "legacy/cache/analytics-remote-v1/";
@@ -99,6 +133,12 @@ struct Header {
     states: Map<String, Value>,
     #[serde(rename = "migratedFrom")]
     migrated_from: Option<String>,
+    #[serde(
+        default,
+        rename = "settledBefore",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    settled_before: BTreeMap<String, u64>,
 }
 
 #[cfg(test)]
@@ -106,6 +146,8 @@ struct Header {
 struct Part {
     #[serde(default)]
     fingerprints: Prints,
+    #[serde(default, rename = "settledPacked")]
+    settled_packed: Option<String>,
     #[serde(default)]
     rows: Vec<ScanRow>,
     #[serde(default)]
@@ -115,6 +157,8 @@ struct Part {
 #[derive(Serialize)]
 struct PartRef<'a> {
     fingerprints: PrintRefs<'a>,
+    #[serde(rename = "settledPacked", skip_serializing_if = "Option::is_none")]
+    settled_packed: Option<&'a str>,
     rows: &'a [&'a ScanRow],
     srows: &'a [&'a ScanRow],
     #[serde(rename = "costBasisKept", skip_serializing_if = "std::ops::Not::not")]
@@ -670,6 +714,73 @@ fn pack_settled(settled: &[(&Arc<str>, &Print)]) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(compressed))
 }
 
+fn unpack_settled(text: &str) -> Result<Prints> {
+    use base64::Engine as _;
+    use std::io::Read;
+    let compressed = base64::engine::general_purpose::STANDARD_NO_PAD.decode(text)?;
+    let limit = aac_usage::prior::MAX_SETTLED_BYTES;
+    let mut json = Vec::new();
+    zstd::stream::read::Decoder::new(compressed.as_slice())?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut json)?;
+    if json.len() > limit {
+        return Err(aac_store::error::Error::new(
+            "io",
+            "Analytics scanner state part holds too many settled prints",
+        ));
+    }
+    Ok(serde_json::from_slice(&json)?)
+}
+
+struct PartPrintRefs<'a> {
+    full: Vec<(&'a Arc<str>, &'a Print)>,
+    packed: Option<String>,
+    settled: usize,
+}
+
+impl<'a> PartPrintRefs<'a> {
+    fn split(mut prints: Vec<(&'a Arc<str>, &'a Print)>, settled_before: i64) -> Self {
+        prints.sort_by(|left, right| left.0.cmp(right.0));
+        let (settled, full): (Vec<_>, Vec<_>) = prints
+            .iter()
+            .copied()
+            .partition(|(_, print)| scan_print::settled(&print.fields(), settled_before));
+        if settled.is_empty() {
+            return PartPrintRefs {
+                full: prints,
+                packed: None,
+                settled: 0,
+            };
+        }
+        match pack_settled(&settled) {
+            Some(packed) => PartPrintRefs {
+                full,
+                settled: settled.len(),
+                packed: Some(packed),
+            },
+            None => PartPrintRefs {
+                full: prints,
+                packed: None,
+                settled: 0,
+            },
+        }
+    }
+
+    fn packed_len(&self) -> usize {
+        self.packed
+            .as_ref()
+            .map_or(0, |packed| json_len(packed.as_str()))
+    }
+}
+
+fn merge_settled(prints: &mut Prints, packed: Option<&str>) -> Result<()> {
+    if let Some(packed) = packed {
+        prints.extend(unpack_settled(packed)?.0);
+        prints.sort_unstable_keys();
+    }
+    Ok(())
+}
+
 pub(super) struct Requests {
     args: Map<String, Value>,
     settings: Value,
@@ -839,6 +950,8 @@ pub(super) struct Cache {
     pub fingerprints: Fingerprints,
     pub rows: Vec<ScanRow>,
     pub srows: Vec<ScanRow>,
+    #[cfg(test)]
+    pub settled_before: BTreeMap<String, u64>,
     states: Map<String, Value>,
     pub strings: Interner,
     saved: Saved,
@@ -882,21 +995,24 @@ fn open(store: &Engine, host: &str) -> Result<Opened> {
 }
 
 #[derive(Deserialize)]
-struct PartPrints {
+struct PartPrints<'a> {
     #[serde(default)]
     fingerprints: Prints,
+    #[serde(default, borrow, rename = "settledPacked")]
+    settled_packed: Option<Cow<'a, str>>,
     #[serde(default, rename = "costBasisKept")]
     cost_basis_kept: bool,
 }
 
-impl PartPrints {
-    fn read(kind: &str, bytes: &[u8]) -> serde_json::Result<Prints> {
-        let part = serde_json::from_slice::<PartPrints>(bytes)?;
-        Ok(if kind == COST_BASIS_KIND && !part.cost_basis_kept {
-            Prints::default()
-        } else {
-            part.fingerprints
-        })
+impl PartPrints<'_> {
+    fn read(kind: &str, bytes: &[u8]) -> Result<Prints> {
+        let part = serde_json::from_slice::<PartPrints<'_>>(bytes)?;
+        if kind == COST_BASIS_KIND && !part.cost_basis_kept {
+            return Ok(Prints::default());
+        }
+        let mut prints = part.fingerprints;
+        merge_settled(&mut prints, part.settled_packed.as_deref())?;
+        Ok(prints)
     }
 }
 
@@ -985,6 +1101,8 @@ fn changed() -> aac_store::error::Error {
 
 pub(super) struct Checkpoint {
     kinds: Vec<String>,
+    limits: Limits,
+    settled_before: BTreeMap<String, u64>,
     states: Map<String, Value>,
     saved: Saved,
     whole: Option<Box<Cache>>,
@@ -1005,6 +1123,8 @@ impl Checkpoint {
                 }
                 Checkpoint {
                     kinds,
+                    limits: LIMITS,
+                    settled_before: header.settled_before,
                     states: header.states,
                     saved: Saved {
                         header: Some(sum),
@@ -1020,6 +1140,8 @@ impl Checkpoint {
             }
             Opened::Whole(mut cache) => Checkpoint {
                 kinds: cache.fingerprints.keys().cloned().collect(),
+                limits: LIMITS,
+                settled_before: BTreeMap::new(),
                 states: std::mem::take(&mut cache.states),
                 saved: std::mem::take(&mut cache.saved),
                 whole: Some(Box::new(cache)),
@@ -1100,6 +1222,10 @@ impl Checkpoint {
         settled: &HashMap<String, u64>,
         now: i64,
     ) -> Result<Requests> {
+        for (kind, cutoff) in settled {
+            let held = self.settled_before.entry(kind.clone()).or_default();
+            *held = (*held).max(*cutoff);
+        }
         let (args, settings) = Requests::frame(args, settled, now);
         let mut paused = HashSet::new();
         if args.get("messages") == Some(&Value::Bool(true)) {
@@ -1281,6 +1407,9 @@ pub(super) fn read_kept(
             for (file, print) in part.fingerprints {
                 identities.add_text(aac_store::scan_row::shared(&file), print, &mut names);
             }
+            if let Some(packed) = part.settled_packed.as_deref() {
+                identities.add(&unpack_settled(packed)?, &mut names);
+            }
             rows.extend(part.rows);
             srows.extend(part.srows);
             Ok(())
@@ -1301,12 +1430,16 @@ struct ToolParts {
     srows: usize,
     prints: usize,
     bytes: usize,
+    settled: usize,
+    settled_bytes: usize,
 }
 
 #[derive(Deserialize)]
 struct PartKept<'a> {
     #[serde(borrow, default)]
-    fingerprints: HashMap<std::borrow::Cow<'a, str>, &'a RawValue>,
+    fingerprints: HashMap<Cow<'a, str>, &'a RawValue>,
+    #[serde(default, borrow, rename = "settledPacked")]
+    settled_packed: Option<Cow<'a, str>>,
     #[serde(default)]
     rows: Vec<ScanRow>,
     #[serde(default)]
@@ -2208,7 +2341,15 @@ impl Change<'_, '_, '_> {
             srows: cache.srows.len(),
             prints: 0,
             bytes: 0,
+            settled: 0,
+            settled_bytes: 0,
         };
+        let settled_before = self
+            .checkpoint
+            .settled_before
+            .get(kind)
+            .copied()
+            .unwrap_or(0) as i64;
         for bucket in buckets {
             let mut prior = match self.loose.as_mut() {
                 Some(loose) => loose.remove(&bucket).unwrap_or_default(),
@@ -2275,14 +2416,17 @@ impl Change<'_, '_, '_> {
             if prints.is_empty() && bucket_rows.is_empty() && bucket_srows.is_empty() {
                 continue;
             }
-            tool.prints += prints.len();
             if keep {
                 identities.add(&prints, &mut names);
             }
-            let mut sorted: Vec<(&Arc<str>, &Print)> = prints.iter().collect();
-            sorted.sort_by(|left, right| left.0.cmp(right.0));
+            let refs = PartPrintRefs::split(prints.iter().collect(), settled_before);
+            tool.prints += refs.full.len();
+            tool.settled += refs.settled;
+            let settled_bytes = refs.packed_len();
+            tool.settled_bytes += settled_bytes;
             let part = PartRef {
-                fingerprints: PrintRefs(sorted),
+                fingerprints: PrintRefs(refs.full),
+                settled_packed: refs.packed.as_deref(),
                 rows: &bucket_rows,
                 srows: &bucket_srows,
                 cost_basis_kept: kind == COST_BASIS_KIND,
@@ -2297,7 +2441,7 @@ impl Change<'_, '_, '_> {
                 let bytes = serde_json::to_vec(&part)?;
                 (bytes.len(), digest(&bytes), Some(bytes))
             };
-            tool.bytes += size;
+            tool.bytes += size - settled_bytes;
             if self.current.get(&key) != Some(&sum) {
                 if let Some(bytes) = bytes {
                     self.txn.insert(&key, &bytes)?;
@@ -2356,15 +2500,13 @@ impl Change<'_, '_, '_> {
             self.put(&kind, cache)?;
         }
         let total = |count: fn(&ToolParts) -> usize| self.tools.values().map(count).sum::<usize>();
-        if total(|tool| tool.rows) > CACHE_ROWS
-            || total(|tool| tool.srows) > CACHE_ROWS
-            || total(|tool| tool.prints) > CACHE_ROWS
-        {
-            return Err(limit("Analytics scanner row limit"));
-        }
-        if total(|tool| tool.bytes) > CACHE_BYTES {
-            return Err(limit("Analytics scanner state size limit"));
-        }
+        let limits = self.checkpoint.limits;
+        limits.check(
+            total(|tool| tool.rows),
+            total(|tool| tool.srows),
+            total(|tool| tool.prints + tool.settled),
+        )?;
+        limits.check_bytes(total(|tool| tool.bytes), total(|tool| tool.settled_bytes))?;
         let mut listed = Vec::new();
         let mut parts = HashMap::new();
         for (kind, tool) in &self.tools {
@@ -2389,6 +2531,7 @@ impl Change<'_, '_, '_> {
             parts: listed,
             states: self.checkpoint.states.clone(),
             migrated_from: self.checkpoint.saved.migrated_from.clone(),
+            settled_before: self.checkpoint.settled_before.clone(),
         })?;
         let header_sum = digest(&header);
         let mut wrote = None;
@@ -2435,6 +2578,7 @@ impl Cache {
                     .collect(),
             ),
             states: header.states,
+            settled_before: header.settled_before,
             saved: Saved {
                 header: Some(sum),
                 migrated_from: header.migrated_from,
@@ -2459,8 +2603,9 @@ impl Cache {
                 serde_json::from_slice::<Part>(bytes)
             });
             strings = held;
-            let part = part?;
+            let mut part = part?;
             let kind = kinds.get(key).copied().unwrap_or_default();
+            merge_settled(&mut part.fingerprints, part.settled_packed.as_deref())?;
             cache
                 .fingerprints
                 .entry(kind.to_owned())
@@ -2514,13 +2659,7 @@ impl Cache {
     }
 
     fn check_rows(&self) -> Result<()> {
-        if self.rows.len() > CACHE_ROWS
-            || self.srows.len() > CACHE_ROWS
-            || self.fingerprints.count() > CACHE_ROWS
-        {
-            return Err(limit("Analytics scanner row limit"));
-        }
-        Ok(())
+        LIMITS.check(self.rows.len(), self.srows.len(), self.fingerprints.count())
     }
 
     /// The cache as one document (revision 1): the historical scans' checkpoint.
@@ -2542,9 +2681,7 @@ impl Cache {
             srows: &self.srows,
             states: &self.states,
         })?;
-        if bytes.len() > CACHE_BYTES {
-            return Err(limit("Analytics scanner state size limit"));
-        }
+        LIMITS.check_bytes(bytes.len(), 0)?;
         Ok(bytes)
     }
 
@@ -2554,7 +2691,7 @@ impl Cache {
     /// oracle for [`Change`].)
     #[cfg(test)]
     pub fn save(&mut self, store: &Engine, host: &str) -> Result<Written> {
-        self.check_rows()?;
+        LIMITS.check(self.rows.len(), self.srows.len(), 0)?;
         type Group<'a> = (
             Vec<(&'a Arc<str>, &'a Print)>,
             Vec<&'a ScanRow>,
@@ -2584,22 +2721,27 @@ impl Cache {
                 .2
                 .push(row);
         }
-        let mut total = 0;
+        let (mut total, mut full, mut settled, mut settled_total) = (0, 0, 0, 0);
         let mut writes = Vec::new();
         let mut parts = HashMap::new();
         let mut listed = Vec::new();
-        for ((kind, bucket), (mut prints, rows, srows)) in groups {
-            prints.sort_by(|left, right| left.0.cmp(right.0));
+        for ((kind, bucket), (prints, rows, srows)) in groups {
+            let cutoff = self.settled_before.get(kind).copied().unwrap_or(0) as i64;
+            let refs = PartPrintRefs::split(prints, cutoff);
+            full += refs.full.len();
+            settled += refs.settled;
+            let settled_bytes = refs.packed_len();
             let bytes = serde_json::to_vec(&PartRef {
-                fingerprints: PrintRefs(prints),
+                fingerprints: PrintRefs(refs.full),
+                settled_packed: refs.packed.as_deref(),
                 rows: &rows,
                 srows: &srows,
                 cost_basis_kept: kind == COST_BASIS_KIND,
             })?;
-            total += bytes.len();
-            if total > CACHE_BYTES {
-                return Err(limit("Analytics scanner state size limit"));
-            }
+            total += bytes.len() - settled_bytes;
+            settled_total += settled_bytes;
+            LIMITS.check(0, 0, full + settled)?;
+            LIMITS.check_bytes(total, settled_total)?;
             let key = part_key(host, kind, bucket);
             let sum = digest(&bytes);
             if self.saved.parts.get(&key) != Some(&sum) {
@@ -2621,6 +2763,7 @@ impl Cache {
             parts: listed.clone(),
             states: self.states.clone(),
             migrated_from: self.saved.migrated_from.clone(),
+            settled_before: self.settled_before.clone(),
         })?;
         let header_sum = digest(&header);
         if self.saved.header != Some(header_sum) {
@@ -2914,6 +3057,10 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
 #[cfg(test)]
 #[path = "scan_state_oracle.rs"]
 mod oracle;
+
+#[cfg(test)]
+#[path = "scan_state_cap_tests.rs"]
+mod cap_tests;
 
 #[cfg(test)]
 mod tests {
