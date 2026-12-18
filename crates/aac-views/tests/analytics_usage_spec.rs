@@ -836,6 +836,62 @@ fn a_source_past_a_scan_frame_limit_is_never_shown_as_read_in_full() {
 }
 
 #[test]
+fn an_unreadable_source_reads_as_partial_exactly_when_the_store_kept_its_usage() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|v| v.as_str().expect("a probe word").to_owned())
+        .collect();
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let shown = |state: &str, cause: &str, row_count: Value| {
+        let payload = serde_json::json!({
+            "activity": {
+                "sources": [{"host": "ubuntu", "tool": "codex", "state": state, "cause": cause,
+                    "lastScanAt": "2026-12-03T12:16:56.535Z", "rowCount": row_count}],
+                "discovery": {"hosts": {}, "sources": []},
+            }
+        });
+        let included =
+            analytics_usage_included::included_view(&payload, facts.now, &facts.zone, style)
+                .expect("included");
+        let cell = included["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["tool"] == "Codex")
+            .and_then(|row| row["cells"].as_array())
+            .and_then(|cells| cells.iter().find(|cell| cell["id"] == "ubuntu"))
+            .cloned()
+            .unwrap_or_else(|| panic!("the Ubuntu Codex cell: {included}"));
+        (
+            cell["text"].as_str().expect("text").to_owned(),
+            cell["tone"].clone(),
+        )
+    };
+    let partial = ("Read, partial".to_owned(), Value::from("cached"));
+    let unread = ("Can't read".to_owned(), Value::from("unavailable"));
+    assert_eq!(shown("unreadable", "source_limit", Value::from(3)), partial);
+    assert_eq!(
+        shown("unreadable", "source_limit", Value::Null),
+        partial,
+        "kept cells without a count"
+    );
+    assert_eq!(shown("unreadable", "source_limit", Value::from(0)), unread);
+    assert_eq!(
+        shown("cached", "unreadable_folder", Value::Null).0,
+        "Read, partial"
+    );
+    assert!(
+        shown("cached", "unreadable_folder", Value::from(0))
+            .0
+            .starts_with("Cached")
+    );
+}
+
+#[test]
 fn a_source_paging_message_recovery_says_catching_up_in_included_usage() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
     let facts = facts(&record);

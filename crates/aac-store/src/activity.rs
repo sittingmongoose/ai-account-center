@@ -3344,6 +3344,36 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
         let backfill_t = read.open_table(ACT_BACKFILL)?;
         let cover_t = read.open_table(ACT_COVER)?;
         let scan_t = read.open_table(ACT_SCAN)?;
+        let hours = read.open_table(ACT_HOUR)?;
+        let mut kept: HashMap<(String, String), (u64, bool)> = HashMap::new();
+        let lo = Key::new().u32((q.from_ms / DAY_MS) as u32);
+        let hi = Key::new().u32((q.to_ms / DAY_MS) as u32).u32(u32::MAX).u32(u32::MAX);
+        for item in hours.range(lo.as_slice()..=hi.as_slice())? {
+            let (k, v) = item?;
+            let day = db::be_u32(k.value(), 0);
+            let (c, t) = (db::be_u32(k.value(), 4), db::be_u32(k.value(), 8));
+            let mut events = 0;
+            let mut missing = false;
+            let mut held = false;
+            for cell in decode_cells(v.value())? {
+                let at = (day as u64 * 24 + cell.hour as u64) * HOUR_MS;
+                if at < q.from_ms || at > q.to_ms {
+                    continue;
+                }
+                held = true;
+                events += cell.events.unwrap_or(0);
+                missing |= cell.events.is_none();
+            }
+            if held {
+                let entry = kept.entry((names.get(K_COMPUTER, c)?, names.get(K_TOOL, t)?)).or_default();
+                entry.0 += events;
+                entry.1 |= missing;
+            }
+        }
+        let usage_events = |cn: &str, tn: &str| match kept.get(&(cn.to_owned(), tn.to_owned())) {
+            Some((events, missing)) => Sum::known(*events, *missing),
+            None => json!(0),
+        };
         let mut out = Vec::new();
         let mut per_computer: BTreeMap<String, (Option<u32>, Option<u32>, Option<u64>, Vec<(u32, u32)>)> = BTreeMap::new();
         let mut per_tool: BTreeMap<(String, String), (Option<u32>, Vec<(u32, u32)>)> = BTreeMap::new();
@@ -3417,6 +3447,7 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 "skippedReads": src.skipped_reads, "skippedBeforeMs": src.skipped_before_ms,
                 "lastSkippedReadMs": src.last_skipped_read_ms,
                 "covered": covers.iter().map(|(a, b)| json!([*a as u64 * HOUR_MS, *b as u64 * HOUR_MS])).collect::<Vec<_>>(),
+                "usageEvents": usage_events(&cn, &tn),
             });
             if let Some(historical) = historical.filter(|r| !r.complete)
                 && backfill.as_ref().is_none_or(|b| b.state != "done" || b.at < historical.at)
@@ -3445,6 +3476,7 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 "futureDated": live.counts.as_ref().and_then(|c| c.future_dated),
                 "counts": live.counts, "roots": live.roots, "badSinceMs": null, "backfill": null, "covered": [],
                 "skippedReads": null, "skippedBeforeMs": null, "lastSkippedReadMs": null,
+                "usageEvents": usage_events(&cn, &tn),
             }));
         }
         let (from_h, to_h) = ((q.from_ms / HOUR_MS) as u32, (q.to_ms / HOUR_MS) as u32 + 1);

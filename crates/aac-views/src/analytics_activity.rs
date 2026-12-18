@@ -1103,7 +1103,7 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
             "host": text(source.get("host"))?,
             "state": state,
             "lastScanAt": last_scan,
-            "rowCount": 0,
+            "rowCount": source.get("usageEvents").cloned().unwrap_or(Value::Null),
             "detail": detail,
         });
         if let Some(cause) = cause {
@@ -1206,6 +1206,7 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
             "lastFullReadAt": at(source.get("lastCompleteMs"))?,
             "badSince": at(source.get("badSinceMs"))?,
             "oldestAt": at(source.get("oldestMs"))?,
+            "usageEvents": source.get("usageEvents").cloned().unwrap_or(Value::Null),
             "futureDated": match future {
                 Some(n) if n > 0.0 => js_num(n),
                 _ => Value::Null,
@@ -2954,6 +2955,7 @@ mod tests {
             let current = grid_from_store(&json!({"sources": [{
                 "host": host, "tool": "codex", "state": "unreadable", "cause": "agent_missing",
                 "lastFullReadAt": last_full_read, "lastReadAt": "2026-11-15T13:00:00.000Z",
+                "usageEvents": 0,
             }]}))
             .expect("current grid");
             assert_eq!(
@@ -2992,7 +2994,7 @@ mod tests {
     fn a_mixed_reads_detail_is_exactly_the_unreadable_count() {
         let grid = grid_from_store(&json!({"sources": [{
             "host": "ubuntu", "tool": "codex", "state": "partial",
-            "unreadableRecords": 1, "lastReadAt": "2026-12-03T16:40:48.000Z",
+            "unreadableRecords": 1, "lastReadAt": "2026-12-03T16:40:48.000Z", "usageEvents": 0,
         }]}))
         .expect("mixed grid");
         assert_eq!(
@@ -3035,7 +3037,7 @@ mod tests {
         let last_full_read = "2026-11-26T00:00:01.000Z";
         let last_read = "2026-12-03T16:40:48.000Z";
         let grid = grid_from_store(&json!({"sources": [{
-            "host": "ubuntu", "tool": "devin", "state": "partial",
+            "host": "ubuntu", "tool": "devin", "state": "partial", "usageEvents": 0,
             "unreadableRecords": 3, "lastFullReadAt": last_full_read, "lastReadAt": last_read,
         }]}))
         .expect("partial grid");
@@ -3137,6 +3139,22 @@ mod tests {
     }
 
     #[test]
+    fn grid_rows_carry_the_usage_events_the_store_kept_and_no_invented_zero() {
+        let row = |events: Option<Value>| {
+            let mut source = json!({"host": "ubuntu", "tool": "codex", "state": "unreadable",
+                "cause": "unreadable_folder", "lastReadAt": "2026-12-03T16:40:48.000Z"});
+            if let Some(events) = events {
+                source["usageEvents"] = events;
+            }
+            grid_from_store(&json!({"sources": [source]})).expect("grid")[0]["rowCount"].clone()
+        };
+        assert_eq!(row(Some(json!(1_440))), json!(1_440));
+        assert_eq!(row(Some(json!(0))), json!(0));
+        assert_eq!(row(Some(Value::Null)), Value::Null);
+        assert_eq!(row(None), Value::Null);
+    }
+
+    #[test]
     fn message_recovery_paging_names_catching_up_in_source_details() {
         let last_full_read = "2026-12-03T12:16:56.535Z";
         let grid = grid_from_store(&json!({"sources": [{
@@ -3145,6 +3163,7 @@ mod tests {
             "state": "partial",
             "cause": "message_recovery",
             "lastFullReadAt": last_full_read,
+            "usageEvents": 0,
         }]}))
         .expect("message recovery grid");
         assert_eq!(

@@ -3,7 +3,7 @@ use super::scan_state::Checkpoint;
 use super::*;
 use std::collections::BTreeMap;
 
-const HOST: &str = "linux";
+const HOST: &str = "ubuntu";
 const SETTLED_BEFORE: &str = "2026-11-20T00:00:00.000Z";
 const FIRST_HOUR: &str = "2026-12-01T10:00:00.000Z";
 const SECOND_HOUR: &str = "2026-12-02T10:00:00.000Z";
@@ -1756,6 +1756,7 @@ fn r81_a_restart_cut_while_its_oldest_hour_leaves_the_window_keeps_that_hour() {
 fn r80_a_cut_reread_counts_each_row_once_and_finishes() {
     let mut lab = Lab::new();
     let key = long_rollout(&lab, 0x7777_0001, 6);
+    std::thread::sleep(Duration::from_millis(75));
     let start = at("2026-12-04T00:00:00.000Z");
     assert!(lab.pass(start).complete);
     assert_eq!(lab.hour_input(LONG_HOUR), 600);
@@ -1792,6 +1793,7 @@ fn r80_a_restart_cut_before_its_first_row_counts_each_row_once() {
     let start = at("2026-12-04T00:00:00.000Z");
     assert!(lab.pass(start).complete);
     let key = long_rollout(&lab, 0x7777_0002, 6);
+    std::thread::sleep(Duration::from_millis(75));
     let first = pass_with_lines(&mut lab, start + MINUTE, Some(4), |_| {});
     assert!(!first.complete);
     assert_eq!(lab.cached_hour_input(LONG_HOUR, start + MINUTE), 200);
@@ -1828,6 +1830,67 @@ fn incompressible_hex(bytes: usize) -> String {
     text
 }
 
+fn codex_cell(lab: &Lab, now: i64, range: &str) -> Value {
+    let live = crate::analytics_live::Live::default();
+    let payload = crate::analytics_route::compose(
+        Arc::clone(&lab.engine),
+        lab.ccs.path(),
+        None,
+        &live,
+        Some(&format!("platform=windows&range={range}&tz=UTC")),
+        now,
+    )
+    .expect("compose");
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/spec/views/analytics/cases.json"),
+        )
+        .expect("cases.json"),
+    )
+    .expect("cases json");
+    let offsets: Vec<[i64; 2]> = record["zone"]["offsets"]
+        .as_array()
+        .expect("offsets")
+        .iter()
+        .map(|row| {
+            [
+                row[0].as_i64().expect("start"),
+                row[1].as_i64().expect("minutes"),
+            ]
+        })
+        .collect();
+    let zone = aac_num::intl::Zone::proven(
+        record["zone"]["from"].as_i64().expect("from"),
+        record["zone"]["to"].as_i64().expect("to"),
+        &offsets,
+    )
+    .expect("zone");
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|word| word.as_str().expect("probe word").to_owned())
+        .collect();
+    let style = aac_num::intl::proven_style(&probe).expect("style");
+    let included = aac_views::analytics_usage_included::included_view(&payload, now, &zone, style)
+        .expect("included view");
+    let row = included["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["tool"] == "Codex")
+        .cloned()
+        .unwrap_or_else(|| panic!("the Codex row: {included}"));
+    row["cells"]
+        .as_array()
+        .expect("cells")
+        .iter()
+        .find(|cell| cell["id"] == HOST)
+        .cloned()
+        .unwrap_or_else(|| panic!("the {HOST} cell: {row}"))
+}
+
 fn codex_state(states: &[Value]) -> &Value {
     states
         .iter()
@@ -1862,6 +1925,12 @@ fn r80_a_tool_past_either_frame_limit_is_never_ok_and_keeps_its_usage() {
     assert_eq!(shown["cause"], Value::Null, "{shown}");
     assert_eq!(shown["lastCompleteMs"], last_complete, "{shown}");
     assert_eq!((lab.inputs(), lab.hour_input(QUIET_HOUR)), held);
+    let cell = codex_cell(&lab, answer_at, "7d");
+    assert_eq!(cell["tone"], "cached", "{cell}");
+    assert!(
+        cell["text"].as_str().expect("text").starts_with("Cached"),
+        "{cell}"
+    );
 
     let noise = incompressible_hex(PAGES_PAST_THE_REQUEST * PRINTS_PER_PAGE * PRINT_NOISE_BYTES);
     let mut index = 0usize;
@@ -1901,4 +1970,16 @@ fn r80_a_tool_past_either_frame_limit_is_never_ok_and_keeps_its_usage() {
     assert_eq!(shown["cause"], "source_limit", "{shown}");
     assert_eq!(shown["lastCompleteMs"], last_complete, "{shown}");
     assert_eq!((lab.inputs(), lab.hour_input(QUIET_HOUR)), held);
+    let cell = codex_cell(&lab, request_at, "7d");
+    assert_eq!(cell["text"], "Read, partial", "{cell}");
+    assert_eq!(cell["tone"], "cached", "{cell}");
+    let tip = cell["tip"].as_str().expect("tip");
+    assert!(
+        tip.starts_with("Some usage log sources exceeded the scan limit."),
+        "{cell}"
+    );
+    assert!(tip.contains("Last full read"), "{cell}");
+    let empty = codex_cell(&lab, request_at + 10 * DAY, "24h");
+    assert_eq!(empty["text"], "Can't read", "{empty}");
+    assert_eq!(empty["tone"], "unavailable", "{empty}");
 }
