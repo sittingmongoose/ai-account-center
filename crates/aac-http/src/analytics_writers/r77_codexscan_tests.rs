@@ -872,7 +872,11 @@ fn r77_codexscan_deleting_one_of_a_plain_and_compressed_pair_keeps_its_usage_onc
         assert_eq!(lab.hour_input(QUIET_HOUR), 30);
         let after = lab.prints(now);
         assert!(rebound_keys(&after).is_empty());
-        assert_eq!(after.len(), 4, "the deleted rollout's print becomes its tombstone");
+        assert_eq!(
+            after.len(),
+            4,
+            "the deleted rollout's print becomes its tombstone"
+        );
         assert_eq!(tombstones(&after), 1);
     }
 }
