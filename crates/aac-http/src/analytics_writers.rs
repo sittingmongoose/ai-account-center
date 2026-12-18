@@ -328,7 +328,8 @@ impl Shaped {
             self.built.insert(index);
             match serde_json::from_value::<aac_store::contract::Report>(built) {
                 Ok(typed) => {
-                    self.reports.insert(index, ingestor.trim_scanner_report(typed));
+                    self.reports
+                        .insert(index, ingestor.trim_scanner_report(typed));
                 }
                 Err(_) => self.refused = true,
             }

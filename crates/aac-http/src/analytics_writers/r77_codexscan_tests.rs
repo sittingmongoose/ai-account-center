@@ -2535,7 +2535,13 @@ impl Lab {
             r84_reset_peak();
         });
         report_kib.push(r84_peak_kib());
-        let apply_phases = [load_kib, change_kib, report_kib[0], report_kib[1], report_kib[2]];
+        let apply_phases = [
+            load_kib,
+            change_kib,
+            report_kib[0],
+            report_kib[1],
+            report_kib[2],
+        ];
         let measure = R84Measure {
             request: text.len(),
             request_kib,
