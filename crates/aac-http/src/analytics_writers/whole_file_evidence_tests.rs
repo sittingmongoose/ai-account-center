@@ -546,6 +546,35 @@ fn a_deleted_claude_session_keeps_its_hours_and_a_surviving_copy_counts_once() {
 }
 
 #[test]
+fn a_renamed_claude_project_folder_counts_once_and_a_deleted_one_keeps_its_rows() {
+    let lab = Lab::of("claude");
+    let moved = "11111111-0000-0000-0000-000000000001";
+    let kept = "22222222-0000-0000-0000-000000000002";
+    let projects = lab.dir(".claude/projects");
+    lab.write(
+        &lab.dir(".claude/projects/-work-old")
+            .join(format!("{moved}.jsonl")),
+        &lab.claude(moved, "msg-1", 70, 0),
+    );
+    lab.write(
+        &lab.dir(".claude/projects/-work-kept")
+            .join(format!("{kept}.jsonl")),
+        &lab.claude(kept, "msg-2", 30, 1),
+    );
+    lab.scan(true);
+    assert_eq!(lab.total(), 100);
+    std::fs::rename(projects.join("-work-old"), projects.join("-work-new")).expect("rename");
+    let renamed = lab.scan(true);
+    assert_eq!(lab.graves(&renamed), 0, "{renamed}");
+    assert_eq!(lab.total(), 100, "a renamed folder counted twice or lost");
+    std::fs::remove_dir_all(projects.join("-work-kept")).expect("delete");
+    let deleted = lab.scan(true);
+    assert_eq!(lab.graves(&deleted), 1, "{deleted}");
+    assert!(!lab.partial(&deleted), "{deleted}");
+    assert_eq!(lab.total(), 100, "a deleted folder lost its rows");
+}
+
+#[test]
 fn a_deleted_codex_conversation_keeps_its_hours() {
     let lab = Lab::of("codex");
     let session = "cccccccc-0000-0000-0000-000000000001";
