@@ -20,7 +20,7 @@ pub fn reader_revision(kind: &str) -> u16 {
     }
 }
 
-use crate::collector::{self, Collector, MAX_FILES, MAX_LINE_BYTES};
+use crate::collector::{self, Collector, MAX_LINE_BYTES};
 use crate::fsx;
 use crate::util::{self, path_text};
 use fast_hash::DualXxh64;
@@ -1822,6 +1822,7 @@ pub fn other_files(
         .iter()
         .filter_map(|p| collector.known_identity(kind, p))
         .collect();
+    let mut cap = collector::FileCap::over(collector, kind, default_paths);
     let mut found = Vec::new();
     for root in other_dirs {
         let start = found.len();
@@ -1829,8 +1830,9 @@ pub fn other_files(
             if !identities.insert(identity) {
                 continue;
             }
+            let admitted = cap.admit(collector, kind, &path);
             found.push(path);
-            if default_paths.len() + found.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 break;
             }
@@ -1880,6 +1882,7 @@ pub fn scan_kind_files(
     other_dirs: &[PathBuf],
 ) -> bool {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut cap = collector::FileCap::default();
     for directory in dirs {
         if !fsx::discovery_metadata(collector, kind, directory).is_some_and(|meta| meta.is_dir())
             || fsx::is_link(directory)
@@ -1889,8 +1892,9 @@ pub fn scan_kind_files(
         let start = paths.len();
         let mut capped = false;
         for path in fsx::walk_files(kind, directory, accept, collector, None) {
+            let admitted = cap.admit(collector, kind, &path);
             paths.push(path);
-            if paths.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 capped = true;
                 break;

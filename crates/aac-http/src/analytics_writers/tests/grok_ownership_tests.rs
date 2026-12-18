@@ -175,6 +175,7 @@ fn a_grok_reply_over_the_projection_budget_holds_verified_usage_until_retry() {
                         vec!["grok".into()],
                         Call::Answered {
                             packed: HashSet::new(),
+                            ledger: HashSet::new(),
                             answer: Ok(Held::plain(bytes)),
                         },
                     )],

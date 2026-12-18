@@ -966,6 +966,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/analytics_writers/isolated_child.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/analytics_writers/memory_twin.rs",
       "kind": "internal",
       "evidence": [],
@@ -1010,6 +1016,12 @@
     },
     {
       "file": "crates/aac-http/src/analytics_writers/scan_answer.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/analytics_writers/scan_ledger_tests.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3562,6 +3574,12 @@
     },
     {
       "file": "native/aac-usage/tests/settled_groups.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/settled_ledger.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

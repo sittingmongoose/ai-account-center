@@ -2449,6 +2449,7 @@ pub struct PriorState {
     pub settled_slot: Option<u64>,
     pub settled_before: HashMap<String, i64>,
     pub settled_packed_kinds: HashSet<String>,
+    pub ledger: HashMap<String, crate::ledger::LedgerAsk>,
     pub kinds: HashMap<String, PriorKindMap>,
 }
 
@@ -2481,6 +2482,9 @@ impl PriorState {
                         self.settled_packed_kinds.insert(kind.clone());
                     }
                 }
+            }
+            if let Some(ledger) = store.get("settledLedger").and_then(Value::as_object) {
+                self.ledger = crate::ledger::LedgerAsk::from_map(ledger);
             }
         }
         for (kind, val) in map {
@@ -2654,6 +2658,7 @@ struct StoreSettings<'de> {
     settled_slot: Option<u64>,
     settled_before: HashMap<String, i64>,
     settled_packed: HashMap<String, Cow<'de, str>>,
+    ledger: HashMap<String, crate::ledger::LedgerAsk>,
 }
 
 impl<'de> Deserialize<'de> for StoreSettings<'de> {
@@ -2679,6 +2684,11 @@ impl<'de> Deserialize<'de> for StoreSettings<'de> {
                         }
                         "settledPacked" => {
                             out.settled_packed = map.next_value::<LenientStrMap<'de>>()?.0;
+                        }
+                        "settledLedger" => {
+                            if let Value::Object(ledger) = map.next_value::<Value>()? {
+                                out.ledger = crate::ledger::LedgerAsk::from_map(&ledger);
+                            }
                         }
                         _ => {
                             let _: IgnoredAny = map.next_value()?;
@@ -2740,6 +2750,7 @@ impl<'de> Deserialize<'de> for RawFingerprints<'de> {
                         out.state.cursor_incremental = store.cursor_incremental;
                         out.state.settled_slot = store.settled_slot;
                         out.state.settled_before = store.settled_before;
+                        out.state.ledger = store.ledger;
                         out.settled_packed_raw = store.settled_packed;
                     } else {
                         match map.next_value::<KindPrintsOrOther>()? {
@@ -2883,6 +2894,30 @@ pub fn unpack_settled_into(encoded: &str, target: &mut PriorKindMap) -> Option<(
             _ => return None,
         }
     }
+    target.finish_loading();
+    Some(())
+}
+
+pub fn decode_settled(encoded: &str) -> Option<Vec<u8>> {
+    if encoded.is_empty() {
+        return None;
+    }
+    let b64 = base64::read::DecoderReader::new(Cursor::new(encoded.as_bytes()), &STANDARD_NO_PAD);
+    let decoder = zstd::stream::read::Decoder::new(b64).ok()?;
+    let mut json = Vec::new();
+    LimitedReader {
+        inner: decoder,
+        remaining: MAX_SETTLED_BYTES,
+    }
+    .read_to_end(&mut json)
+    .ok()?;
+    Some(json)
+}
+
+pub fn unpack_settled_json_into(json: &[u8], target: &mut PriorKindMap) -> Option<()> {
+    let mut de = serde_json::Deserializer::from_slice(json);
+    InsertPriorMap(target).deserialize(&mut de).ok()?;
+    de.end().ok()?;
     target.finish_loading();
     Some(())
 }
