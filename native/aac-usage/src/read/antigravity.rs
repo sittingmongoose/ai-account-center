@@ -1,15 +1,16 @@
-use crate::collector::Collector;
+use crate::collector::{Collector, MAX_MESSAGES};
 use crate::discover::{AGY_DIRS, Env};
 use crate::fsx::{self, is_link, link_inside, same_or_inside};
 use crate::util::{self, abspath, path_text, realpath};
 use rusqlite::{Connection, OpenFlags, types::ValueRef as SqlRef};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-const AGY_MAX_DBS: usize = 10_000;
+const AGY_MAX_DBS: usize = 2_000;
 const AGY_MAX_CANDIDATES: usize = 600_000;
 const AGY_MAX_DEPTH: usize = 32;
 const AGY_MAX_DB_BYTES: u64 = 1024 * 1024 * 1024;
@@ -741,7 +742,12 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
         }
     };
     for name in names {
-        if collector.expired() || state.dirs.len() > crate::fsx::WALK_MAX_DIRS {
+        if collector.expired() {
+            collector.truncated = true;
+            return false;
+        }
+        if state.dirs.len() > crate::fsx::WALK_MAX_DIRS {
+            collector.search_limit("antigravity", state.files.len(), None);
             collector.truncated = true;
             return false;
         }
@@ -765,6 +771,7 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
                 continue;
             }
             if depth >= AGY_MAX_DEPTH {
+                collector.search_limit("antigravity", state.files.len(), None);
                 collector.truncated = true;
                 continue;
             }
@@ -953,6 +960,7 @@ impl Grouping {
     }
 
     fn merge_all(&mut self, learned: &HashMap<u64, String>) {
+        self.keys.ids = HashMap::new();
         let unknown = self.names.id(AGY_UNKNOWN);
         for (group, input) in self.groups.iter_mut().zip(std::mem::take(&mut self.models)) {
             let model = pick_model(
@@ -1261,7 +1269,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut grouping = Grouping::default();
     let mut named: HashMap<(u64, String), usize> = HashMap::new();
     let deadline = collector.deadline();
-    for (path, session) in &state.files {
+    for (opened, (path, session)) in state.files.iter().enumerate() {
         if collector.expired() {
             collector.truncated = true;
             return "ok";
@@ -1282,7 +1290,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         match read_db(path, util::mtime_seconds(&meta) * 1000.0, deadline) {
             Ok((candidates, names)) => {
                 if grouping.len() + candidates.len() > AGY_MAX_CANDIDATES {
-                    collector.search_limit("antigravity", grouping.dbs, Some(state.files.len()));
+                    collector.search_limit("antigravity", opened, Some(state.files.len()));
                     collector.truncated = true;
                     return "ok";
                 }
@@ -1322,6 +1330,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         .unwrap_or((i64::MIN, false));
     struct PendingMessage {
         epoch_ms: i64,
+        order: usize,
         quality: u8,
         key: String,
         smallest: Option<String>,
@@ -1330,7 +1339,38 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         model: String,
         tokens: [u64; 4],
     }
-    let mut pending: Vec<PendingMessage> = Vec::new();
+    impl PendingMessage {
+        fn rank(&self) -> (i64, &str, usize) {
+            (self.epoch_ms, &self.key, self.order)
+        }
+    }
+    impl PartialEq for PendingMessage {
+        fn eq(&self, other: &Self) -> bool {
+            self.rank() == other.rank()
+        }
+    }
+    impl Eq for PendingMessage {}
+    impl PartialOrd for PendingMessage {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for PendingMessage {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.rank().cmp(&other.rank())
+        }
+    }
+    let skip_messages = same_contents && !collector.store_messages_unsent("antigravity", &storekey);
+    let floor = if lookback {
+        prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+    } else {
+        prior_mark
+    };
+    let send_messages =
+        collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 && !skip_messages;
+    let sendable = MAX_MESSAGES.saturating_sub(collector.messages.len()).saturating_add(1);
+    let mut pending: BinaryHeap<PendingMessage> = BinaryHeap::new();
+    let mut pending_order = 0usize;
     let mut open_untimed: BTreeSet<String> = BTreeSet::new();
     let mut observed_pins: Vec<(Vec<String>, String, i64)> = Vec::new();
     let mut seed_recent: Vec<(String, i64)> = Vec::new();
@@ -1400,33 +1440,32 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 }
                 (key, Some(smallest), aliases)
             };
-            pending.push(PendingMessage {
-                epoch_ms,
-                quality: group.quality,
-                key,
-                smallest,
-                aliases,
-                session: session_key,
-                model,
-                tokens,
-            });
+            if send_messages && epoch_ms >= floor {
+                pending.push(PendingMessage {
+                    epoch_ms,
+                    order: pending_order,
+                    quality: group.quality,
+                    key,
+                    smallest,
+                    aliases,
+                    session: session_key,
+                    model,
+                    tokens,
+                });
+                pending_order += 1;
+                if pending.len() > sendable {
+                    pending.pop();
+                }
+            }
         }
     }
-    pending.sort_by(|a, b| a.epoch_ms.cmp(&b.epoch_ms).then_with(|| a.key.cmp(&b.key)));
-    let floor = if lookback {
-        prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
-    } else {
-        prior_mark
-    };
-    let skip_messages = same_contents && !collector.store_messages_unsent("antigravity", &storekey);
+    let databases = grouping.dbs;
+    drop(grouping);
     let mut mark = floor;
     let mut complete = true;
     let mut sent: Vec<AgySent> = Vec::new();
-    if collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 && !skip_messages {
-        for message in pending {
-            if message.epoch_ms < floor {
-                continue;
-            }
+    if send_messages {
+        for message in pending.into_sorted_vec() {
             let before = collector.messages.len();
             collector.message(
                 "antigravity",
@@ -1455,7 +1494,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     collector.agy_unreadable = state.unreadable;
-    if grouping.dbs == 0 {
+    if databases == 0 {
         return "error";
     }
     if state.unreadable == 0 {
