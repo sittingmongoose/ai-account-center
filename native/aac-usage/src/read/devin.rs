@@ -29,11 +29,9 @@ pub fn database(home: &Path, env: &Env) -> PathBuf {
 macro_rules! interrupted_columns {
     () => {
         "CASE WHEN json_extract(m.chat_message, '$.metadata.metrics.input_tokens') IS NULL \
-         THEN (SELECT json_extract(k.value, '$.value') \
-           FROM json_each(m.chat_message, '$.metadata.response_dimensions') d, json_each(d.value, '$.kind') k \
-           WHERE json_extract(d.value, '$.uid') = 'output_tokens' LIMIT 1) END, \
+         THEN m.chat_message -> '$.metadata.response_dimensions' END, \
          json_extract(m.chat_message, '$.metadata.finish_reason'), \
-         json_extract(m.chat_message, '$.metadata.metrics.total_time_ms') "
+         m.chat_message -> '$.metadata.metrics.total_time_ms' "
     };
 }
 
@@ -526,27 +524,88 @@ enum ReplyUsage {
 }
 
 fn reply_usage(fields: &[Sql]) -> ReplyUsage {
-    let [input, output, read, write, counted_output, finish, total_time] = fields else {
+    let [input, output, raw_read, raw_write, dimensions, finish, total_time] = fields else {
         return ReplyUsage::Unreadable;
     };
-    let (Some(read), Some(write)) = (cache_count(read), cache_count(write)) else {
+    let (Some(read), Some(write)) = (cache_count(raw_read), cache_count(raw_write)) else {
         return ReplyUsage::Unreadable;
     };
     if let (Some(input), Some(output)) = (sqlite::count(input), sqlite::count(output)) {
         return ReplyUsage::Counted([input, output, read, write]);
     }
-    let interrupted = matches!(input, Sql::Null)
-        && matches!(finish, Sql::Null)
-        && sqlite::count(output) == Some(0)
-        && !matches!(total_time, Sql::Null);
-    let shown_output = match counted_output {
-        Sql::Null => Some(0),
-        other => sqlite::count(other),
+    let interrupted = matches!(input, Sql::Null) && matches!(finish, Sql::Null) && sqlite::count(output) == Some(0);
+    if !interrupted || !finished_generation(total_time) {
+        return ReplyUsage::Unreadable;
+    }
+    let Some(shown) = ShownUsage::of(dimensions) else {
+        return ReplyUsage::Unreadable;
     };
-    match (interrupted, shown_output) {
-        (true, Some(0)) if read == 0 && write == 0 => ReplyUsage::NoneRecorded,
-        (true, Some(output)) => ReplyUsage::Counted([0, output, read, write]),
-        _ => ReplyUsage::Unreadable,
+    let read = match raw_read {
+        Sql::Null => shown.cached_input.unwrap_or(0),
+        _ => read,
+    };
+    match [shown.input.unwrap_or(0), shown.output.unwrap_or(0), read, write] {
+        [0, 0, 0, 0] => ReplyUsage::NoneRecorded,
+        tokens => ReplyUsage::Counted(tokens),
+    }
+}
+
+fn finished_generation(total_time: &Sql) -> bool {
+    let Sql::Text(raw) = total_time else {
+        return false;
+    };
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|value| value.as_f64())
+        .is_some_and(|ms| ms.is_finite() && ms >= 0.0)
+}
+
+#[derive(Default)]
+struct ShownUsage {
+    input: Option<u64>,
+    output: Option<u64>,
+    cached_input: Option<u64>,
+}
+
+impl ShownUsage {
+    fn of(dimensions: &Sql) -> Option<Self> {
+        let raw = match dimensions {
+            Sql::Null => return Some(Self::default()),
+            Sql::Text(raw) => raw,
+            _ => return None,
+        };
+        let items = match serde_json::from_str::<Value>(raw).ok()? {
+            Value::Null => return Some(Self::default()),
+            Value::Array(items) => items,
+            _ => return None,
+        };
+        let mut shown = Self::default();
+        for item in &items {
+            let uid = item.as_object()?.get("uid")?.as_str()?;
+            let slot = match uid {
+                "input_tokens" => &mut shown.input,
+                "output_tokens" => &mut shown.output,
+                "cached_input_tokens" => &mut shown.cached_input,
+                _ => continue,
+            };
+            if slot.is_some() {
+                return None;
+            }
+            *slot = Some(token_count(item.get("kind")?.get("CumulativeMetric")?.get("value")?)?);
+        }
+        Some(shown)
+    }
+}
+
+fn token_count(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|count| count.is_finite() && *count >= 0.0 && count.fract() == 0.0 && *count < u64::MAX as f64)
+                .map(|count| count as u64)
+        }),
+        _ => None,
     }
 }
 

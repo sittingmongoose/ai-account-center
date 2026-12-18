@@ -613,6 +613,118 @@ fn devin_records_with_a_broken_usage_report_stay_unreadable() {
     assert_eq!(sums(&answer, "devin"), [1500, 80, 110_000, 0, 2]);
 }
 
+fn shown_dimension(uid: &str, value: Value) -> Value {
+    json!({"uid": uid, "group_title": "Token Usage", "kind": {"CumulativeMetric": {"label": uid, "value": value}}})
+}
+
+#[test]
+fn devin_malformed_interrupted_reports_are_unreadable_and_the_rest_is_read() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = devin_fixture(h);
+    let output = |value: Value| Some(json!([shown_dimension("output_tokens", value)]));
+    let mut text_duration = interrupted_metrics(json!(9000));
+    text_duration["total_time_ms"] = json!("321231");
+    let cases: Vec<(&str, Value, Option<Value>)> = vec![
+        ("boolean", interrupted_metrics(json!(9000)), output(json!(true))),
+        ("text", interrupted_metrics(json!(9000)), output(json!("120"))),
+        ("explicit-null", interrupted_metrics(json!(9000)), output(Value::Null)),
+        (
+            "damaged-kind",
+            interrupted_metrics(json!(9000)),
+            Some(json!([{"uid": "output_tokens", "kind": {"CumulativeMetric": "damaged"}}])),
+        ),
+        (
+            "damaged-item",
+            interrupted_metrics(json!(9000)),
+            Some(json!([shown_dimension("output_tokens", json!(120.0)), "damaged"])),
+        ),
+        (
+            "twice",
+            interrupted_metrics(json!(9000)),
+            Some(json!([
+                shown_dimension("output_tokens", json!(120.0)),
+                shown_dimension("output_tokens", json!(7.0))
+            ])),
+        ),
+        (
+            "not-a-list",
+            interrupted_metrics(json!(9000)),
+            Some(json!({"output_tokens": 120})),
+        ),
+        ("text-duration", text_duration, output(json!(120.0))),
+    ];
+    let replies: Vec<(i64, &str, String)> = cases
+        .into_iter()
+        .zip(5..)
+        .map(|((id, metrics, dimensions), row)| (row, id, devin_reply(id, metrics, Value::Null, dimensions)))
+        .collect();
+    add_devin_replies(&db, &replies);
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env(h));
+    let devin = &answer["kinds"]["devin"];
+    assert_eq!(devin["state"], "ok", "{devin}");
+    assert_eq!(devin["unreadableRecords"], 8, "{devin}");
+    assert_eq!(devin["partial"], true, "{devin}");
+    assert!(devin.get("readFailures").is_none(), "{devin}");
+    assert_eq!(sums(&answer, "devin"), [1500, 80, 110_000, 0, 2]);
+}
+
+#[test]
+fn devin_interrupted_generation_counts_every_dimension_devin_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = devin_fixture(h);
+    let shown = json!([
+        shown_dimension("input_tokens", json!(53.0)),
+        shown_dimension("output_tokens", json!(120.0)),
+        shown_dimension("cached_input_tokens", json!(21.0)),
+    ]);
+    let only_output = json!([shown_dimension("output_tokens", json!(40))]);
+    add_devin_replies(
+        &db,
+        &[
+            (
+                5,
+                "shown",
+                devin_reply("shown", interrupted_metrics(json!(9000)), Value::Null, Some(shown)),
+            ),
+            (
+                6,
+                "only-output",
+                devin_reply(
+                    "only-output",
+                    interrupted_metrics(json!(9000)),
+                    Value::Null,
+                    Some(only_output),
+                ),
+            ),
+        ],
+    );
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env(h));
+    let devin = &answer["kinds"]["devin"];
+    assert_eq!(devin["state"], "ok", "{devin}");
+    assert!(devin.get("unreadableRecords").is_none(), "{devin}");
+    assert_eq!(sums(&answer, "devin"), [1500 + 53, 80 + 120 + 40, 110_000 + 21, 0, 4]);
+    let mut sent: Vec<(u64, u64, u64)> = answer["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message["k"] == "devin" && message["i"].as_u64() != Some(1000) && message["i"].as_u64() != Some(500)
+        })
+        .map(|message| {
+            let count = |key: &str| message[key].as_u64().unwrap_or(0);
+            (count("i"), count("o"), count("cr"))
+        })
+        .collect();
+    sent.sort();
+    assert_eq!(sent, [(0, 40, 0), (53, 120, 21)]);
+}
+
 #[cfg(unix)]
 fn rollout(session: &str, input: u64) -> String {
     [
