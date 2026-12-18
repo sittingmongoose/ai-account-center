@@ -55,6 +55,7 @@ public partial class MainWindow : Window
     private readonly Preferences preferences;
     private bool busy, staleSample, settingsVisible, signInVisible, popupOpen, openedOnce, signInEntered, opening;
     private int visibleAt;
+    private DispatcherOperation? ending;
     private readonly HashSet<string> expanded = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Meter> meters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double?> shownAtHide = new(StringComparer.Ordinal);
@@ -206,7 +207,7 @@ public partial class MainWindow : Window
             }
             opening = true;
             Show();
-            CompositionTarget.Rendering += OnFirstFrame;
+            CompositionTarget.Rendering += OnOpeningFrame;
             PlayOpen();
             if (signInVisible && signInView is not null && !signInEntered) { signInEntered = true; signInView.PlayEntrance(true); }
             if (busy) SetRefreshing(true);
@@ -216,10 +217,20 @@ public partial class MainWindow : Window
         App.Trace(() => "panel activate " + (activated ? "granted" : "refused") + ", foreground " + App.ForegroundOwner());
     }
 
-    private void OnFirstFrame(object? sender, EventArgs e)
+    private void OnOpeningFrame(object? sender, EventArgs e)
     {
-        StopOpening();
+        if (Root.Opacity <= 0) return;
+        CompositionTarget.Rendering -= OnOpeningFrame;
         visibleAt = Environment.TickCount;
+        DispatcherOperation? end = null;
+        end = ending = Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() => EndOpening(end)));
+    }
+
+    private void EndOpening(DispatcherOperation? end)
+    {
+        PeekMessage(out _, IntPtr.Zero, UnsentMessage, UnsentMessage, 0);
+        if (ending != end) return;
+        StopOpening();
         if (IsActive) { App.Trace("panel opened active"); return; }
         var activated = Activate();
         App.Trace(() => "panel opened inactive, activate " + (activated ? "granted" : "refused") + ", foreground " + App.ForegroundOwner());
@@ -228,8 +239,13 @@ public partial class MainWindow : Window
     private void StopOpening()
     {
         opening = false;
-        CompositionTarget.Rendering -= OnFirstFrame;
+        ending = null;
+        CompositionTarget.Rendering -= OnOpeningFrame;
     }
+
+    private static readonly uint UnsentMessage = RegisterWindowMessage("CCSBar.MainWindow.UnsentMessage");
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern bool PeekMessage(out MSG message, IntPtr window, uint first, uint last, uint remove);
 
     private void OnDeactivated()
     {
