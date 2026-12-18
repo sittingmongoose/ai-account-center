@@ -6,6 +6,7 @@ const HOST: &str = "ubuntu";
 const SETTLED_BEFORE: &str = "2026-11-20T00:00:00.000Z";
 const NOW: &str = "2026-12-04T12:00:00.000Z";
 const RECENT: &str = "2026-12-02T12:00:00.000Z";
+const BEFORE_SETTLE: &str = "2026-11-10T12:00:00.000Z";
 const REPLY_CAP: usize = 64 * 1024 * 1024;
 const FRAME_UNDER_QUIET_SET: usize = 10_000;
 const FRAME_OVER_QUIET_SET: usize = 20_000;
@@ -338,4 +339,56 @@ fn r82_omp_past_its_answer_cliff_still_delivers_a_new_sessions_turns() {
     assert_eq!(messages(&pass), 6, "{}", pass.answer);
     assert_eq!(lab.public_input("omp", now), 600);
     assert_eq!(lab.held_prints("omp", now + MINUTE), QUIET_SESSIONS + 1);
+}
+
+fn omp_sessions_written_at(mtime_ms: i64) -> (Lab, Pass) {
+    let now = at(NOW);
+    let mut lab = Lab::new(&["omp"]);
+    lab.quiet_omp_sessions(30, mtime_ms);
+    write_at(
+        &lab.omp_dir().join("2026-12-02T12-00-00_used.jsonl"),
+        &omp_line("2026-12-02T12:00:00Z", Some(200)),
+        at(RECENT),
+    );
+    assert_eq!(lab.pass(now, REPLY_CAP).complete.get("omp"), Some(&true));
+    let pass = lab.pass(now + MINUTE, 8_000);
+    (lab, pass)
+}
+
+#[test]
+fn r82_settled_omp_sessions_finish_an_overflowing_pass_like_unsettled_ones() {
+    let now = at(NOW);
+    for (label, mtime, settled) in [
+        ("day 13, unsettled", at(RECENT), 0),
+        ("day 15, settled", at(BEFORE_SETTLE), 30),
+    ] {
+        let (lab, pass) = omp_sessions_written_at(mtime);
+        assert_eq!(
+            pass.complete.get("omp"),
+            Some(&true),
+            "{label}: {}",
+            pass.answer
+        );
+        let prints = pass.answer["kinds"]["omp"]["fingerprints"]
+            .as_object()
+            .expect("omp prints");
+        assert_eq!(prints.len(), 31, "{label}");
+        assert!(
+            prints
+                .values()
+                .all(|print| print["settledConfirmed"] == true),
+            "{label}: every unchanged session confirms compactly: {}",
+            pass.answer
+        );
+        assert_eq!(
+            prints
+                .values()
+                .filter(|print| print["settledCheckedSlot"].is_u64())
+                .count(),
+            settled,
+            "{label}"
+        );
+        assert_eq!(lab.public_input("omp", now), 200, "{label}");
+        assert_eq!(lab.held_prints("omp", now + MINUTE), 31, "{label}");
+    }
 }

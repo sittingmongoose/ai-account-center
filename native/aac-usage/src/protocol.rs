@@ -557,7 +557,7 @@ impl Serialize for MessageWire<'_> {
 
 enum SettledWire {
     Packed(Vec<(CompactHash, u64)>),
-    Full(Vec<(CompactHash, Value)>),
+    Full(Vec<(CompactHash, u64, Value)>),
 }
 
 impl SettledWire {
@@ -570,6 +570,28 @@ impl SettledWire {
 
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    fn hex_keys(&self) -> HashSet<String> {
+        match self {
+            Self::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
+            Self::Full(entries) => entries.iter().map(|(key, _, _)| key.to_hex_string()).collect(),
+        }
+    }
+
+    fn pack(&mut self) -> bool {
+        let Self::Full(entries) = self else {
+            return false;
+        };
+        if entries.is_empty() {
+            return false;
+        }
+        let packed = std::mem::take(entries)
+            .into_iter()
+            .map(|(key, slot, _)| (key, slot))
+            .collect();
+        *self = Self::Packed(packed);
+        true
     }
 }
 
@@ -602,7 +624,7 @@ impl Serialize for KindFingerprintsWire {
                 }
             }
             SettledWire::Full(entries) => {
-                for (key, val) in entries {
+                for (key, _, val) in entries {
                     if !self.fresh.is_empty() && self.fresh.contains_key(&key.to_hex_string()) {
                         continue;
                     }
@@ -1261,10 +1283,7 @@ fn prune_cursor_replaced(data: &mut KindAnswer) {
         && data.unreadable_folders.is_none()
         && !data.wal_unread;
     if complete_inventory {
-        let settled: HashSet<String> = match &data.fingerprints.settled {
-            SettledWire::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-            SettledWire::Full(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-        };
+        let settled = data.fingerprints.settled.hex_keys();
         if let Some(files) = &mut data.replaced_files {
             files.retain(|file| !data.fingerprints.fresh.contains_key(file) && !settled.contains(file));
             if files.is_empty() {
@@ -1830,10 +1849,11 @@ impl ScanAnswer {
         }
     }
 
-    fn confirm_quiet_compactly(&mut self) -> bool {
+    fn confirm_unchanged_compactly(&mut self) -> bool {
         let active = self.active_file_keys();
         let mut moved = false;
         for (kind, data) in &mut self.kinds {
+            moved |= data.fingerprints.settled.pack();
             let prior_same = match kind.as_str() {
                 read::grok::KIND | "omp" => std::borrow::Cow::Borrowed(&data.prior_quiet),
                 "codex" if data.settled_packed && data.cursor_snapshot.is_none() => {
@@ -1847,10 +1867,7 @@ impl ScanAnswer {
             if prior_same.is_empty() {
                 continue;
             }
-            let settled: HashSet<String> = match &data.fingerprints.settled {
-                SettledWire::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-                SettledWire::Full(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
-            };
+            let settled = data.fingerprints.settled.hex_keys();
             let active_files = active.get(kind.as_str());
             let replaced = data.replaced_files.as_deref().unwrap_or_default();
             let quiet: Vec<String> = data
@@ -2034,7 +2051,7 @@ impl ScanAnswer {
                 return full;
             }
         }
-        if self.confirm_quiet_compactly() {
+        if self.confirm_unchanged_compactly() {
             full = encode(&self);
             if full.len() <= cap {
                 return full;
@@ -3113,7 +3130,7 @@ fn finalize_kind(
         if let Some(prior_map) = collector.prior_kind(kind) {
             for (key, slot) in settled_entries {
                 if let Some(prior) = prior_map.get_hash(&key) {
-                    full.push((key, prior_map.print_to_settled_json(prior, slot)));
+                    full.push((key, slot, prior_map.print_to_settled_json(prior, slot)));
                 }
             }
         }
@@ -3940,10 +3957,11 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
             )
         })
         .collect();
-    let full_entries: Vec<(CompactHash, Value)> = (0..120u64)
+    let full_entries: Vec<(CompactHash, u64, Value)> = (0..120u64)
         .map(|i| {
             (
                 CompactHash::from_text(&util::sha256_hex(format!("codex-settled-{i}").as_bytes())),
+                42,
                 json!({"size": 100, "mtimeMs": 1000, "head": "h", "tail": "t", "settledCheckedSlot": 42}),
             )
         })
@@ -4488,6 +4506,7 @@ fn r75_dropped_discovery_marks_every_open_kind_partial() {
             .map(|i| {
                 (
                     CompactHash::from_text(&util::sha256_hex(format!("r75-settled-{i}").as_bytes())),
+                    1,
                     json!({"size": 100, "mtimeMs": 1000, "head": "h", "tail": "t", "settledCheckedSlot": 1}),
                 )
             })
@@ -5225,31 +5244,48 @@ mod r76_scanner_tests {
     #[test]
     fn r76_settled_cursor_file_that_falls_out_of_a_page_stays_out_of_replaced_files() {
         let active = util::sha256_hex(b"r76-seen1-active");
-        let settled_key = util::sha256_hex(b"r76-seen1-settled");
+        let settled_keys: Vec<String> = (0..64)
+            .map(|i| util::sha256_hex(format!("r76-seen1-settled-{i}").as_bytes()))
+            .collect();
         let fresh = BTreeMap::from([(active.clone(), plain_print())]);
-        let mut kind = cursor_kind(fresh, vec![active.clone(), settled_key.clone()]);
-        kind.fingerprints.settled = SettledWire::Full(vec![(
-            CompactHash::from_text(&settled_key),
-            json!({
-                "size": 4096,
-                "mtimeMs": 1_794_747_600_000i64,
-                "head": "h".repeat(64),
-                "tail": "t".repeat(64),
-                "settledCheckedSlot": 1,
-                "pad": "x".repeat(4_000),
-            }),
-        )]);
+        let replaced = std::iter::once(active.clone())
+            .chain(settled_keys.iter().cloned())
+            .collect();
+        let mut kind = cursor_kind(fresh, replaced);
+        kind.fingerprints.settled = SettledWire::Full(
+            settled_keys
+                .iter()
+                .map(|key| {
+                    (
+                        CompactHash::from_text(key),
+                        1,
+                        json!({
+                            "size": 4096,
+                            "mtimeMs": 1_794_747_600_000i64,
+                            "head": "h".repeat(64),
+                            "tail": "t".repeat(64),
+                            "settledCheckedSlot": 1,
+                            "pad": "x".repeat(4_000),
+                        }),
+                    )
+                })
+                .collect(),
+        );
         let cap = 4_096usize;
         let bytes = answer(kind, hour_rows(&active, 40)).bounded_bytes(cap);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fingerprints = &page["kinds"]["cursor"]["fingerprints"];
-        if fingerprints.get(&settled_key).is_none() {
-            assert!(
-                !replaced_names(&page).contains(&settled_key),
-                "settled file fell out of the page and is still named for replacement: {page}"
-            );
-        }
+        let fell_out: Vec<&String> = settled_keys
+            .iter()
+            .filter(|key| fingerprints.get(key.as_str()).is_none())
+            .collect();
+        assert!(!fell_out.is_empty(), "every settled file fit the page: {page}");
+        let replaced = replaced_names(&page);
+        assert!(
+            fell_out.iter().all(|key| !replaced.contains(key)),
+            "settled file fell out of the page and is still named for replacement: {page}"
+        );
     }
 
     #[test]
