@@ -1,6 +1,7 @@
 use aac_usage::{discover::Env, protocol, util};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,6 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 const PAGE: usize = 2_000;
+const KEPT_MANIFESTS: usize = 4;
+
+type Sent = BTreeMap<String, BTreeSet<(i64, u64)>>;
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
@@ -147,6 +151,19 @@ impl Lab {
 
     fn cache_dir(&self) -> PathBuf {
         self.ccs.path().join("antigravity-dbs-v1")
+    }
+
+    fn entries(&self) -> usize {
+        fs::read_dir(self.cache_dir()).map_or(0, |names| {
+            names
+                .flatten()
+                .filter(|name| name.file_name().to_string_lossy().ends_with(".agy"))
+                .count()
+        })
+    }
+
+    fn records_dir(&self) -> PathBuf {
+        self.ccs.path().join("analytics-records-v1")
     }
 
     fn entry(&self, db: &Path) -> PathBuf {
@@ -328,8 +345,126 @@ fn a_delivered_database_past_the_page_without_its_cache_entry_freezes_until_it_i
     );
 
     let rebuilt = lab.scan(Some(&first), json!({}));
-    assert!(read(&rebuilt).get("partial").is_none(), "{}", read(&rebuilt));
+    assert_eq!(
+        read(&rebuilt)["partial"],
+        true,
+        "delivered without its manifest, so deletions since the last scan are not known: {}",
+        read(&rebuilt)
+    );
+    assert!(read(&rebuilt).get("searchLimit").is_none(), "{}", read(&rebuilt));
     assert_eq!(central.apply(&rebuilt), 100 * PAGE as u64 + 500);
+
+    let known = lab.scan(Some(&rebuilt), json!({}));
+    assert!(read(&known).get("partial").is_none(), "{}", read(&known));
+    assert_eq!(central.apply(&known), 100 * PAGE as u64 + 500);
+}
+
+fn message_keys(answer: &Value, into: &mut Sent) {
+    for message in answer["messages"].as_array().unwrap() {
+        if message["k"] == "antigravity" {
+            into.entry(message["key"].as_str().unwrap().to_string())
+                .or_default()
+                .insert((message["at"].as_i64().unwrap(), message["i"].as_u64().unwrap()));
+        }
+    }
+}
+
+fn late_read_messages(others_offset: i64, late_offset: i64) -> (Sent, i64, i64, u64) {
+    let lab = Lab::new();
+    let at = (now_ms() - 5 * HOUR) / 1000 * 1000;
+    let dbs = many(&lab, PAGE + 1, at);
+    let extra = json!({"messages": true});
+    let mut sent = BTreeMap::new();
+    let first = lab.scan(None, extra.clone());
+    assert_eq!(read(&first)["partial"], true, "{}", read(&first));
+    assert_eq!(prints(&first), 1);
+    message_keys(&first, &mut sent);
+
+    for (n, db) in dbs.iter().enumerate().skip(1) {
+        let id = format!("later-{n:05}");
+        append(db, None, &[one(&id, at + others_offset, 100)]);
+        touched(db, at + others_offset + n as i64 * 1000);
+    }
+    append(&dbs[0], None, &[one("late-later", at + late_offset, 100)]);
+    touched(&dbs[0], at - HOUR);
+
+    let second = lab.scan(Some(&first), extra.clone());
+    assert_eq!(read(&second)["partial"], true, "{}", read(&second));
+    message_keys(&second, &mut sent);
+
+    let third = lab.scan(Some(&second), extra.clone());
+    assert!(read(&third).get("partial").is_none(), "{}", read(&third));
+    message_keys(&third, &mut sent);
+
+    let settled = lab.scan(Some(&third), extra);
+    message_keys(&settled, &mut sent);
+    (sent, at, at + late_offset, input(&third))
+}
+
+fn assert_every_message_once(sent: &Sent, at: i64, late_at: i64) {
+    let messages: Vec<(i64, u64)> = sent.values().flatten().copied().collect();
+    assert_eq!(messages.len(), sent.len(), "a key that carried two different messages");
+    assert_eq!(
+        messages.iter().filter(|(when, _)| *when == at).count(),
+        PAGE + 1,
+        "every first-round message, the late database's included"
+    );
+    assert_eq!(
+        messages.iter().filter(|(when, _)| *when == late_at).count(),
+        1,
+        "the late database's second message"
+    );
+    assert_eq!(sent.len(), 2 * (PAGE + 1), "every message under one key");
+}
+
+#[test]
+fn messages_of_a_database_read_late_past_the_page_arrive_when_the_page_moved_hours_ahead() {
+    let (sent, at, late_at, paged_input) = late_read_messages(3 * HOUR, HOUR);
+    assert_eq!(paged_input, 200 * (PAGE as u64 + 1), "hourly rows stay whole");
+    assert_every_message_once(&sent, at, late_at);
+}
+
+#[test]
+fn messages_of_a_database_read_late_past_the_page_arrive_within_the_lookback() {
+    let (sent, at, late_at, paged_input) = late_read_messages(20 * 60_000, 10 * 60_000);
+    assert_eq!(paged_input, 200 * (PAGE as u64 + 1));
+    assert_every_message_once(&sent, at, late_at);
+}
+
+#[test]
+fn a_suspect_scan_prunes_orphaned_entries_and_temporary_files() {
+    let lab = Lab::new();
+    let at = (now_ms() - 3 * HOUR) / 1000 * 1000;
+    let dbs = many(&lab, PAGE, at);
+    let first = lab.scan(None, json!({}));
+    assert!(read(&first).get("partial").is_none(), "{}", read(&first));
+    let orphan = lab.cache_dir().join(format!("{}.agy", "0".repeat(64)));
+    fs::copy(lab.entry(&dbs[1]), &orphan).unwrap();
+    let temporary = lab.cache_dir().join(format!("{}.agy.next", "1".repeat(64)));
+    fs::write(&temporary, b"left by a write that stopped").unwrap();
+    fs::remove_file(lab.entry(&dbs[0])).unwrap();
+    let later = at + HOUR;
+    for (n, db) in dbs.iter().enumerate().skip(1) {
+        let id = format!("later-{n:05}");
+        append(db, None, &[one(&id, later, 100)]);
+        touched(db, later + n as i64 * 1000);
+    }
+    let newest = lab.conversations().join("conversation-newest.db");
+    append(&newest, None, &[one("usage-newest", later, 100)]);
+    touched(&newest, later + 2_500_000);
+
+    let frozen = lab.scan(Some(&first), json!({}));
+    assert_eq!(read(&frozen)["fingerprints"], json!({}), "{}", read(&frozen));
+    assert_eq!(read(&frozen)["partial"], true, "{}", read(&frozen));
+    assert!(
+        !orphan.exists(),
+        "an entry no listing or manifest names is pruned on a suspect scan"
+    );
+    assert!(
+        !temporary.exists(),
+        "a temporary file left by a stopped write is removed"
+    );
+    assert!(lab.entry(&dbs[1]).is_file());
 }
 
 fn depth_home(lab: &Lab, at: i64) -> (PathBuf, PathBuf) {
@@ -380,7 +515,7 @@ fn a_database_moved_past_the_depth_limit_keeps_its_cached_usage_while_the_rest_f
     assert_eq!(input(&whole), 700, "the whole read agrees");
 }
 
-fn damaged_cache_freezes_then_rebuilds(damage: impl Fn(&Lab, &Path)) {
+fn damaged_cache_is_left_out_visibly_then_rebuilds(damage: impl Fn(&Lab, &Path)) {
     let lab = Lab::new();
     let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
     let (shown, moved) = depth_home(&lab, at);
@@ -392,18 +527,17 @@ fn damaged_cache_freezes_then_rebuilds(damage: impl Fn(&Lab, &Path)) {
     damage(&lab, &moved);
     let hidden = hide(&lab, &moved);
     append(&shown, None, &[one("a-1", at, 400)]);
-    let frozen = lab.scan(Some(&first), json!({}));
-    assert_eq!(read(&frozen)["partial"], true, "{}", read(&frozen));
-    assert_eq!(read(&frozen)["fingerprints"], json!({}), "{}", read(&frozen));
+    let amber = lab.scan(Some(&first), json!({}));
+    assert_eq!(read(&amber)["partial"], true, "{}", read(&amber));
+    assert_eq!(prints(&amber), 1, "new hours keep flowing");
     assert_eq!(
-        input(&frozen),
-        0,
-        "an unknown database must not be dropped from the print"
+        central.apply(&amber),
+        500,
+        "the unknown database is left out while the source shows partial"
     );
-    assert_eq!(central.apply(&frozen), 300);
 
     reveal(&lab, &hidden, &moved);
-    let rebuilt = lab.scan(Some(&first), json!({}));
+    let rebuilt = lab.scan(Some(&amber), json!({}));
     assert!(read(&rebuilt).get("partial").is_none(), "{}", read(&rebuilt));
     assert_eq!(central.apply(&rebuilt), 700);
 
@@ -417,12 +551,50 @@ fn damaged_cache_freezes_then_rebuilds(damage: impl Fn(&Lab, &Path)) {
 
 #[test]
 fn a_lost_cache_freezes_then_rebuilds() {
-    damaged_cache_freezes_then_rebuilds(|lab, _| fs::remove_dir_all(lab.cache_dir()).unwrap());
+    let lab = Lab::new();
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let (shown, moved) = depth_home(&lab, at);
+    let mut central = Central::default();
+    let first = lab.scan(None, json!({}));
+    assert_eq!(central.apply(&first), 300);
+
+    fs::remove_dir_all(lab.cache_dir()).unwrap();
+    let hidden = hide(&lab, &moved);
+    append(&shown, None, &[one("a-1", at, 400)]);
+    let frozen = lab.scan(Some(&first), json!({}));
+    assert_eq!(read(&frozen)["partial"], true, "{}", read(&frozen));
+    assert_eq!(read(&frozen)["fingerprints"], json!({}), "{}", read(&frozen));
+    assert_eq!(
+        input(&frozen),
+        0,
+        "with no manifest a limited walk freezes as a whole read does"
+    );
+    assert_eq!(central.apply(&frozen), 300);
+
+    reveal(&lab, &hidden, &moved);
+    let rebuilt = lab.scan(Some(&first), json!({}));
+    assert_eq!(
+        read(&rebuilt)["partial"],
+        true,
+        "delivered without its manifest: {}",
+        read(&rebuilt)
+    );
+    assert_eq!(central.apply(&rebuilt), 700);
+
+    let known = lab.scan(Some(&rebuilt), json!({}));
+    assert!(read(&known).get("partial").is_none(), "{}", read(&known));
+
+    let hidden = hide(&lab, &moved);
+    append(&shown, None, &[one("a-2", at, 50)]);
+    let again = lab.scan(Some(&known), json!({}));
+    assert_eq!(read(&again)["partial"], true);
+    assert_eq!(input(&again), 750, "the rebuilt cache covers the hidden database again");
+    reveal(&lab, &hidden, &moved);
 }
 
 #[test]
-fn a_truncated_cache_entry_freezes_then_rebuilds() {
-    damaged_cache_freezes_then_rebuilds(|lab, db| {
+fn a_truncated_cache_entry_is_left_out_visibly_then_rebuilds() {
+    damaged_cache_is_left_out_visibly_then_rebuilds(|lab, db| {
         let entry = lab.entry(db);
         let length = fs::metadata(&entry).unwrap().len();
         fs::OpenOptions::new()
@@ -435,8 +607,8 @@ fn a_truncated_cache_entry_freezes_then_rebuilds() {
 }
 
 #[test]
-fn a_corrupt_cache_entry_freezes_then_rebuilds() {
-    damaged_cache_freezes_then_rebuilds(|lab, db| {
+fn a_corrupt_cache_entry_is_left_out_visibly_then_rebuilds() {
+    damaged_cache_is_left_out_visibly_then_rebuilds(|lab, db| {
         let entry = lab.entry(db);
         let mut data = fs::read(&entry).unwrap();
         let middle = data.len() / 2;
@@ -446,8 +618,8 @@ fn a_corrupt_cache_entry_freezes_then_rebuilds() {
 }
 
 #[test]
-fn a_foreign_cache_entry_freezes_then_rebuilds() {
-    damaged_cache_freezes_then_rebuilds(|lab, db| {
+fn a_foreign_cache_entry_is_left_out_visibly_then_rebuilds() {
+    damaged_cache_is_left_out_visibly_then_rebuilds(|lab, db| {
         let other = Lab::new();
         let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
         let (_, other_moved) = depth_home(&other, at);
@@ -485,6 +657,120 @@ fn a_deleted_database_with_window_usage_keeps_it_and_a_moved_copy_counts_once() 
     let returned = lab.scan(Some(&deleted), json!({}));
     assert_eq!(input(&returned), 350, "the moved copy dedupes against the kept one");
     assert_eq!(central.apply(&returned), 350);
+}
+
+#[test]
+fn a_deleted_database_whose_entry_is_lost_is_left_out_visibly_until_its_usage_leaves_the_window() {
+    let lab = Lab::new();
+    let now = now_ms();
+    let at = (now - 2 * HOUR) / 1000 * 1000;
+    let later = (now - HOUR) / 1000 * 1000;
+    let window = json!({"minDateMs": now - 31 * DAY});
+    let (shown, gone) = depth_home(&lab, at);
+    let mut central = Central::default();
+    let first = lab.scan(None, window.clone());
+    assert_eq!(central.apply(&first), 300);
+
+    fs::remove_file(lab.entry(&gone)).unwrap();
+    fs::remove_dir_all(lab.records_dir()).unwrap();
+    fs::remove_file(&gone).unwrap();
+    append(&shown, None, &[one("a-1", later, 50)]);
+    let deleted = lab.scan(Some(&first), window.clone());
+    assert_eq!(
+        read(&deleted)["partial"],
+        true,
+        "a delivered database with no trusted entry is unknown: {}",
+        read(&deleted)
+    );
+    assert_eq!(prints(&deleted), 1);
+    assert_eq!(central.apply(&deleted), 150);
+
+    append(&shown, None, &[one("a-2", later, 25)]);
+    let flowing = lab.scan(Some(&deleted), window);
+    assert_eq!(read(&flowing)["partial"], true, "{}", read(&flowing));
+    assert_eq!(
+        central.apply(&flowing),
+        175,
+        "new usage keeps flowing while the source is partial"
+    );
+
+    append(&shown, None, &[one("a-3", later, 5)]);
+    let past = lab.scan(Some(&flowing), json!({"minDateMs": at + 1000}));
+    assert!(
+        read(&past).get("partial").is_none(),
+        "the prior delivery's usage left the window: {}",
+        read(&past)
+    );
+    assert_eq!(input(&past), 80);
+}
+
+#[test]
+fn a_deleted_database_with_an_intact_entry_keeps_its_usage_without_partial() {
+    let lab = Lab::new();
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let (shown, gone) = depth_home(&lab, at);
+    let first = lab.scan(None, json!({}));
+    assert_eq!(input(&first), 300);
+    fs::remove_file(&gone).unwrap();
+    append(&shown, None, &[one("a-1", at, 50)]);
+    let deleted = lab.scan(Some(&first), json!({}));
+    assert!(read(&deleted).get("partial").is_none(), "{}", read(&deleted));
+    assert_eq!(prints(&deleted), 1);
+    assert_eq!(input(&deleted), 350);
+}
+
+#[test]
+fn a_lost_cache_folder_with_a_deletion_since_the_last_scan_shows_partial_for_one_scan() {
+    let lab = Lab::new();
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let (shown, gone) = depth_home(&lab, at);
+    let mut central = Central::default();
+    let first = lab.scan(None, json!({}));
+    assert_eq!(central.apply(&first), 300);
+
+    fs::remove_dir_all(lab.cache_dir()).unwrap();
+    fs::remove_dir_all(lab.records_dir()).unwrap();
+    fs::remove_file(&gone).unwrap();
+    append(&shown, None, &[one("a-1", at, 50)]);
+    let lost = lab.scan(Some(&first), json!({}));
+    assert_eq!(read(&lost)["partial"], true, "{}", read(&lost));
+    assert_eq!(central.apply(&lost), 150, "delivered as a whole read, the loss shown");
+
+    append(&shown, None, &[one("a-2", at, 25)]);
+    let known = lab.scan(Some(&lost), json!({}));
+    assert!(read(&known).get("partial").is_none(), "{}", read(&known));
+    assert_eq!(central.apply(&known), 175);
+}
+
+#[test]
+fn transient_databases_leave_no_entries_while_the_source_shows_partial() {
+    let lab = Lab::new();
+    let at = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let (shown, moved) = depth_home(&lab, at);
+    let first = lab.scan(None, json!({}));
+    assert_eq!(input(&first), 300);
+    fs::remove_file(lab.entry(&moved)).unwrap();
+    let hidden = hide(&lab, &moved);
+    append(&shown, None, &[one("a-1", at, 400)]);
+    let bound = 2 + KEPT_MANIFESTS;
+    for n in 0..12 {
+        let transient = lab.conversations().join(format!("c{n:02}.db"));
+        let id = format!("t-{n}");
+        append(&transient, None, &[one(&id, at, 10)]);
+        let answer = lab.scan(Some(&first), json!({}));
+        assert!(
+            lab.entries() <= bound,
+            "entries at {n}: {}, past the listed databases and the kept snapshots",
+            lab.entries()
+        );
+        assert_eq!(read(&answer)["partial"], true, "{}", read(&answer));
+        fs::remove_file(&transient).unwrap();
+    }
+    reveal(&lab, &hidden, &moved);
+    let rebuilt = lab.scan(Some(&first), json!({}));
+    assert!(read(&rebuilt).get("partial").is_none(), "{}", read(&rebuilt));
+    assert_eq!(input(&rebuilt), 700);
+    assert!(lab.entries() <= bound, "{}", lab.entries());
 }
 
 #[test]

@@ -3598,7 +3598,7 @@ fn scan_with_evidence(
         Vec::new()
     };
 
-    let evidence = crate::evidence::Plan::of(&mut collector, &request.kinds);
+    let evidence = crate::evidence::Plan::of(&mut collector);
     let answer = ScanAnswer {
         truncated: collector.truncated,
         discovery_truncated: collector.discovery_truncated,

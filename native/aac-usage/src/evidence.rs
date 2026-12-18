@@ -1,6 +1,8 @@
 use crate::collector::{Collector, Tokens};
 use crate::prior::PriorState;
-use crate::private_file::{Reader, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing};
+use crate::private_file::{
+    Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
+};
 use crate::read::fast_hash::key_hash;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -235,6 +237,7 @@ pub struct Evidence {
     rereading: HashSet<(String, String)>,
     staged: Vec<Staged>,
     reread_next: BTreeSet<(String, String)>,
+    held: HashMap<String, HashSet<String>>,
 }
 
 fn valid_filekey(filekey: &str) -> bool {
@@ -268,6 +271,7 @@ impl Evidence {
             rereading,
             staged: Vec::new(),
             reread_next: BTreeSet::new(),
+            held: HashMap::new(),
         })
     }
 
@@ -349,6 +353,10 @@ impl Evidence {
             .insert(filekey.to_string());
     }
 
+    pub(crate) fn holds(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
+        self.held(collector, kind, filekey) && self.load(kind, filekey).is_some()
+    }
+
     fn held(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
         collector.prior_print(kind, filekey).is_some()
             || self.rereading.contains(&(kind.to_string(), filekey.to_string()))
@@ -376,6 +384,10 @@ impl Evidence {
         let Some(mut evidence) = collector.evidence.take() else {
             return;
         };
+        if KINDS.contains(&kind) {
+            let held = evidence.held_files(collector, kind);
+            evidence.held.insert(kind.to_string(), held);
+        }
         let mut read = evidence.read.remove(kind).unwrap_or_default();
         let whole = evidence.whole.remove(kind).unwrap_or_default();
         if !cut {
@@ -524,9 +536,13 @@ impl Evidence {
                 }
             }
         }
+        remove_temp_files(&self.dir);
         for (kind, keys) in held {
+            remove_temp_files(&self.dir.join(kind));
+            let delivered = delivered.get(kind);
             for (filekey, kept) in self.stored(kind) {
                 if !keys.contains(&filekey)
+                    && !delivered.is_some_and(|keys| keys.contains(&filekey))
                     && let Some(path) = self.entry_path(kind, &filekey, kept)
                 {
                     let _ = fs::remove_file(path);
@@ -545,27 +561,16 @@ impl Evidence {
         }
     }
 
-    fn held_files(collector: &Collector, kinds: &[String]) -> HashMap<String, HashSet<String>> {
-        let Some(evidence) = collector.evidence.as_ref() else {
-            return HashMap::new();
-        };
-        kinds
-            .iter()
-            .filter(|kind| collector.prior.kinds.contains_key(*kind) || collector.fresh.contains_key(*kind))
-            .map(|kind| {
-                let keys = evidence
-                    .stored(kind)
-                    .into_iter()
-                    .map(|(filekey, _)| filekey)
-                    .filter(|filekey| {
-                        evidence.held(collector, kind, filekey)
-                            || collector
-                                .fresh
-                                .get(kind)
-                                .is_some_and(|prints| prints.contains_key(filekey))
-                    })
-                    .collect();
-                (kind.clone(), keys)
+    fn held_files(&self, collector: &Collector, kind: &str) -> HashSet<String> {
+        self.stored(kind)
+            .into_iter()
+            .map(|(filekey, _)| filekey)
+            .filter(|filekey| {
+                self.held(collector, kind, filekey)
+                    || collector
+                        .fresh
+                        .get(kind)
+                        .is_some_and(|prints| prints.contains_key(filekey))
             })
             .collect()
     }
@@ -591,9 +596,11 @@ struct DeliveredKind<'a> {
 }
 
 impl Plan {
-    pub fn of(collector: &mut Collector, kinds: &[String]) -> Option<Plan> {
-        let held = Evidence::held_files(collector, kinds);
-        collector.evidence.take().map(|evidence| Plan { evidence, held })
+    pub fn of(collector: &mut Collector) -> Option<Plan> {
+        collector.evidence.take().map(|mut evidence| Plan {
+            held: std::mem::take(&mut evidence.held),
+            evidence,
+        })
     }
 
     pub fn commit(self, answer: &[u8]) {
@@ -611,5 +618,16 @@ impl Plan {
             })
             .unwrap_or_default();
         self.evidence.commit(&delivered, &self.held);
+    }
+}
+
+fn remove_temp_files(dir: &Path) {
+    let Ok(names) = fs::read_dir(dir) else {
+        return;
+    };
+    for name in names.flatten() {
+        if name.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
+            let _ = fs::remove_file(name.path());
+        }
     }
 }

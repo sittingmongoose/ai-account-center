@@ -750,3 +750,83 @@ fn a_scan_of_kinds_without_record_evidence_leaves_no_index() {
     lab.scan();
     assert!(lab.ccs.path().join(RECORDS).exists());
 }
+
+#[test]
+fn a_deleted_antigravity_conversation_needs_only_the_record_index_to_keep_its_usage() {
+    for lost in ["entry", "folder"] {
+        let AgyCase {
+            mut lab, one, moved_at, ..
+        } = agy_case();
+        let cache = lab.ccs.path().join("antigravity-dbs-v1");
+        match lost {
+            "entry" => fs::remove_file(cache.join(format!("{}.agy", util::filekey("antigravity", &one)))).unwrap(),
+            _ => fs::remove_dir_all(&cache).unwrap(),
+        }
+        fs::remove_file(&one).unwrap();
+        let answer = lab.scan();
+        assert_ne!(answer["kinds"]["antigravity"]["partial"], true, "{lost}: {answer}");
+        assert_eq!(lab.central.at_hour(moved_at), 100, "{lost}");
+        assert_eq!(lab.central.total("i"), 137, "{lost}");
+    }
+}
+
+#[test]
+fn a_deleted_antigravity_conversation_without_its_record_index_shows_partial() {
+    let AgyCase { mut lab, one, .. } = agy_case();
+    fs::remove_dir_all(lab.ccs.path().join(RECORDS)).unwrap();
+    fs::remove_file(&one).unwrap();
+    let answer = lab.scan();
+    assert_eq!(answer["kinds"]["antigravity"]["partial"], true, "{answer}");
+    assert_eq!(lab.central.total("i"), 7, "delivered without it, the loss shown");
+}
+
+#[test]
+fn entries_of_files_the_central_no_longer_holds_and_stray_temp_files_are_removed() {
+    let DevinCase { mut lab, .. } = devin_case();
+    assert_eq!(lab.entries().len(), 1);
+    fs::write(lab.records().join("stray.rec.next"), b"partial").unwrap();
+    fs::write(lab.ccs.path().join(RECORDS).join("reread.bin.next"), b"partial").unwrap();
+    lab.scan();
+    assert_eq!(lab.entries().len(), 1, "a held file keeps its entry");
+    fs::remove_file(lab.home.path().join(".local/share/devin/cli/sessions.db")).unwrap();
+    lab.central = Central::default();
+    lab.scan();
+    assert!(lab.entries().is_empty(), "{:?}", lab.entries());
+    assert!(!lab.ccs.path().join(RECORDS).join("reread.bin.next").exists());
+}
+
+#[test]
+fn a_store_that_appears_later_keeps_the_usage_of_a_run_deleted_inside_it() {
+    let CursorCase { mut lab, .. } = cursor_case();
+    let c = cursor_store(&lab, "c-project");
+    cursor_run(&c, "run-c", hour_ago(6), 40);
+    cursor_run(&c, "run-c-keeper", hour_ago(6) + 1000, 2);
+    lab.scan();
+    assert_eq!(lab.central.total("i"), 179);
+    cursor_delete(&c, "run-c");
+    lab.scan();
+    assert_eq!(
+        lab.central.total("i"),
+        179,
+        "the later store's deleted run keeps its usage"
+    );
+    assert_eq!(lab.kept_entries(), 1);
+}
+
+#[test]
+fn the_entry_of_a_deleted_store_leaves_once_the_central_drops_it() {
+    let CursorCase { mut lab, a, .. } = cursor_case();
+    let filekey = util::filekey("cursor", &a);
+    let entry = |lab: &Lab| lab.records().join(format!("{filekey}.rec")).exists();
+    assert!(entry(&lab));
+    assert_eq!(lab.entries().len(), 2);
+    fs::remove_file(&a).unwrap();
+    lab.scan();
+    assert!(
+        !lab.central.prints.contains_key(&filekey),
+        "the whole snapshot drops the store"
+    );
+    lab.scan();
+    assert!(!entry(&lab), "{:?}", lab.entries());
+    assert_eq!(lab.entries().len(), 1, "the other store keeps its entry");
+}

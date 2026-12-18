@@ -3,6 +3,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
+pub(crate) const TEMP_SUFFIX: &str = ".next";
+
 pub(crate) struct Writer(pub(crate) Vec<u8>);
 
 impl Writer {
@@ -116,7 +118,7 @@ pub(crate) fn private_options() -> OpenOptions {
 }
 
 pub(crate) fn write_replacing(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let temp = dir.join(format!("{name}.next"));
+    let temp = dir.join(format!("{name}{TEMP_SUFFIX}"));
     let mut file = private_options().open(&temp)?;
     file.set_len(0)?;
     file.write_all(bytes)?;
