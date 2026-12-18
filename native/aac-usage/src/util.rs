@@ -479,6 +479,10 @@ pub struct ReadProgress {
     pub decoded: Option<u64>,
 }
 
+pub fn record_tuple(session: Option<&str>, epoch_ms: i64, model: &str, tokens: &crate::collector::Tokens) -> String {
+    format!("t:{}|{}|{}|{:?}", session.unwrap_or(""), epoch_ms, model, tokens)
+}
+
 pub fn display_name(path: &Path) -> String {
     let name = path
         .file_name()

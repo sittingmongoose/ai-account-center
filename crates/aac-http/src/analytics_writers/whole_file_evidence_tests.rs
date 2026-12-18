@@ -1,0 +1,888 @@
+#![cfg(test)]
+use super::*;
+use std::io::Write as _;
+use std::path::Path;
+
+const HOUR: i64 = 3_600_000;
+
+struct Lab {
+    kind: &'static str,
+    _home: tempfile::TempDir,
+    root: PathBuf,
+    store: Arc<aac_store::engine::Engine>,
+    now: i64,
+    at: i64,
+    window: std::cell::Cell<i64>,
+    cap: std::cell::Cell<Option<usize>>,
+    sent: std::cell::Cell<usize>,
+    messages: std::cell::Cell<bool>,
+    states: std::cell::RefCell<Vec<Value>>,
+}
+
+impl Lab {
+    fn new() -> Lab {
+        Lab::of("omp")
+    }
+
+    fn of(kind: &'static str) -> Lab {
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path().to_path_buf();
+        let store = Arc::new(
+            aac_store::ops::open_engine(root.join("store").to_str().expect("utf8"), None, None)
+                .expect("store"),
+        );
+        let now = aac_store::engine::now_ms() as i64;
+        let at = (now.div_euclid(HOUR) - 5) * HOUR + 25 * 60_000;
+        Lab {
+            kind,
+            _home: home,
+            root,
+            store,
+            now,
+            at,
+            window: std::cell::Cell::new(now - 31 * DAY),
+            cap: std::cell::Cell::new(None),
+            sent: std::cell::Cell::new(0),
+            messages: std::cell::Cell::new(true),
+            states: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn cutoff(&self) -> i64 {
+        self.window.get()
+    }
+
+    fn iso(&self, hours_later: i64) -> String {
+        aac_num::ecma::to_iso_string(self.at + hours_later * HOUR).expect("iso")
+    }
+
+    fn dir(&self, relative: &str) -> PathBuf {
+        let dir = self.root.join(relative);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    fn sessions(&self, folder: &str) -> PathBuf {
+        let dir = self.root.join(".omp/agent/sessions").join(folder);
+        std::fs::create_dir_all(&dir).expect("sessions dir");
+        dir
+    }
+
+    fn record(&self, input: u64, id: &str, width: usize, hours_later: i64) -> String {
+        let at = aac_num::ecma::to_iso_string(self.at + hours_later * HOUR).expect("iso");
+        json!({"type": "message", "id": id, "timestamp": at,
+            "message": {"role": "assistant", "model": "test-model", "content": "x".repeat(width),
+              "usage": {"input": input, "output": 1, "cacheRead": 0, "cacheWrite": 0}}})
+        .to_string()
+            + "\n"
+    }
+
+    fn write(&self, path: &Path, text: &str) {
+        std::fs::write(path, text).expect("write");
+    }
+
+    fn append(&self, path: &Path, text: &str) {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open")
+            .write_all(text.as_bytes())
+            .expect("append");
+    }
+
+    fn scan(&self, indexed: bool) -> Value {
+        self.scan_lines(indexed, None)
+    }
+
+    fn scan_lines(&self, indexed: bool, lines: Option<u64>) -> Value {
+        let kind = self.kind;
+        let kinds = [kind.to_owned()];
+        let cutoff = self.cutoff();
+        let mut checkpoint =
+            scan_state::Checkpoint::load(&self.store, "ubuntu").expect("checkpoint");
+        let args = scan_request(&kinds, cutoff, json!({}), false, None, self.messages.get());
+        let requests = checkpoint
+            .requests(
+                &self.store,
+                "ubuntu",
+                args,
+                &kinds,
+                &HashMap::new(),
+                self.now,
+            )
+            .expect("requests");
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), self.root.to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let mut calls = Vec::new();
+        let mut last = Value::Null;
+        for batch in &requests.batches {
+            let req = checkpoint
+                .args(&self.store, "ubuntu", &requests, batch)
+                .expect("args")
+                .expect("a request");
+            let mut request =
+                aac_usage::protocol::parse_request(req.text.get().as_bytes()).expect("request");
+            request.line_budget = lines;
+            let bytes = if let Some(cap) = self.cap.get().filter(|_| indexed) {
+                aac_usage::protocol::scan_persistent_bounded_bytes(request, &self.root, &env, cap)
+            } else if indexed {
+                aac_usage::protocol::scan_persistent_owned_bytes(request, &self.root, &env)
+            } else {
+                aac_usage::protocol::scan_owned_bytes(request, &self.root, &env)
+            };
+            self.sent.set(bytes.len());
+            last = serde_json::from_slice(&bytes).expect("answer");
+            calls.push((
+                batch.clone(),
+                Call::Answered {
+                    packed: req.packed,
+                    answer: Ok(scan_answer::Held::plain(bytes)),
+                },
+            ));
+        }
+        let mut states = Vec::new();
+        let (applied, saved) = apply_calls(
+            &mut checkpoint,
+            &self.store,
+            "ubuntu",
+            (self.now, cutoff),
+            calls,
+            &|_| (false, false),
+            &ResolverPricing::new(&self.root),
+            &mut states,
+        )
+        .expect("apply");
+        saved.expect("saved").expect("saved");
+        drop(checkpoint);
+        let owned = HashSet::from([kind.to_owned()]);
+        let none = HashSet::new();
+        let frame = ReportFrame {
+            window_from_ms: cutoff,
+            now: self.now,
+            local_complete: &none,
+            scanner_owned: &owned,
+        };
+        let mut shaped = Shaped::default();
+        let pricing = ResolverPricing::new(&self.root);
+        let claude = shaped.keep_scanned(&frame, &Ingestor::default(), &states, 0, applied);
+        shape_claude(
+            &self.store,
+            claude.into_iter().collect(),
+            &mut states,
+            &pricing,
+            &frame,
+            &mut shaped,
+            &Ingestor::default(),
+        );
+        *self.states.borrow_mut() = states.clone();
+        let (typed, _) = shaped.finish().expect("shaped");
+        assert!(
+            ingest_live_reports(&self.store, typed)
+                .expect("ingest")
+                .refused
+                .is_empty()
+        );
+        last
+    }
+
+    fn total(&self) -> u64 {
+        let query = json!({"fromMs": self.cutoff(), "toMs": self.now + HOUR}).to_string();
+        let answer = aac_store::ops::call(&self.store, "activityRange", &query).expect("range");
+        answer["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row[5].as_u64().expect("input"))
+            .sum()
+    }
+
+    fn graves(&self, answer: &Value) -> usize {
+        answer["kinds"][self.kind]["fingerprints"]
+            .as_object()
+            .map(|prints| {
+                prints
+                    .values()
+                    .filter(|print| {
+                        print["head"]
+                            .as_str()
+                            .is_some_and(|head| head.starts_with("aac-gone-v1:"))
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn records_dir(&self) -> PathBuf {
+        self.root.join(".ccs/analytics-records-v1")
+    }
+
+    fn entries(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut folders = vec![self.records_dir().join(aac_usage::kind_folder(self.kind))];
+        while let Some(folder) = folders.pop() {
+            for item in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = item.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    fn partial(&self, answer: &Value) -> bool {
+        answer["kinds"][self.kind]["partial"] == true
+    }
+
+    fn claude(&self, session: &str, id: &str, input: u64, hours_later: i64) -> String {
+        json!({"type": "assistant", "timestamp": self.iso(hours_later), "sessionId": session,
+            "cwd": "/home/u/proj", "requestId": format!("r-{id}"),
+            "message": {"id": id, "model": "claude-opus-5-5",
+              "usage": {"input_tokens": input, "output_tokens": 1}}})
+        .to_string()
+            + "\n"
+    }
+
+    fn codex_path(&self, session: &str) -> PathBuf {
+        let iso = self.iso(0);
+        let folder = format!(
+            ".codex/sessions/{}/{}/{}",
+            &iso[0..4],
+            &iso[5..7],
+            &iso[8..10]
+        );
+        let stamp = iso[0..19].replace(':', "-");
+        self.dir(&folder)
+            .join(format!("rollout-{stamp}-{session}.jsonl"))
+    }
+
+    fn codex(&self, session: &str, turns: &[(i64, u64)]) -> String {
+        let mut lines = vec![
+            json!({"timestamp": self.iso(0), "type": "session_meta",
+                "payload": {"id": session, "model_provider": "openai", "cwd": "/home/u/p"}}),
+            json!({"timestamp": self.iso(0), "type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+        ];
+        let mut total = 0;
+        for (hours_later, input) in turns {
+            total += input;
+            lines.push(json!({"timestamp": self.iso(*hours_later), "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                  "total_token_usage": {"input_tokens": total, "cached_input_tokens": 0, "output_tokens": 1},
+                  "last_token_usage": {"input_tokens": input, "cached_input_tokens": 0, "output_tokens": 1}}}}));
+        }
+        lines.iter().map(|line| line.to_string() + "\n").collect()
+    }
+
+    fn muse(&self, input: u64, hours_later: i64) -> String {
+        json!({"recorded_at": self.at + hours_later * HOUR, "payload": {"event": {
+            "kind": "model_completed", "model": "fixture-model",
+            "usage": {"input_tokens": input, "output_tokens": 1,
+              "cache_read_tokens": 0, "cache_write_tokens": 0}}}})
+        .to_string()
+            + "\n"
+    }
+
+    fn vibe_session(&self, id: &str) -> PathBuf {
+        let folder = self.dir(&format!(".vibe/logs/session/unified/{id}"));
+        self.write(
+            &folder.join("meta.json"),
+            &json!({"session_id": id, "start_time": self.iso(0),
+                "environment": {"working_directory": "/home/u/work"},
+                "config": {"active_model": "devstral-3", "model_name": "devstral-3"}})
+            .to_string(),
+        );
+        self.dir(&format!(".vibe/logs/session/unified/{id}/journal"))
+            .join("0000000000000001.jsonl")
+    }
+
+    fn vibe(&self, action: &str, input: u64, hours_later: i64) -> String {
+        json!({"type": "core_input", "sequence": 1, "payload": {"input": {
+            "command": {"action_id": action, "type": "generate", "result": {"usage": {
+                "input_tokens": input, "output_tokens": 1, "cached_input_tokens": 0,
+                "cache_write_tokens": 0, "reasoning_tokens": 0, "total_tokens": input + 1}}},
+            "determinism": {"random_seed": 0, "time_unix_ms": self.at + hours_later * HOUR},
+            "input_id": "in-1", "protocol_version": 1}}})
+        .to_string()
+            + "\n"
+    }
+}
+
+#[test]
+fn a_deleted_session_file_keeps_its_hours_while_they_are_in_the_window() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    lab.scan(true);
+    assert_eq!(lab.total(), 37);
+    std::fs::remove_file(&file).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.total(), 37, "the deleted file's hours stay");
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    let again = lab.scan(true);
+    assert_eq!(lab.total(), 37, "the unchanged tombstone keeps them");
+    assert_eq!(lab.graves(&again), 1);
+}
+
+#[test]
+fn a_deleted_session_file_without_the_record_index_is_dropped_as_today() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    lab.scan(true);
+    std::fs::remove_dir_all(lab.records_dir()).expect("lose the index");
+    std::fs::remove_file(&file).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 0);
+    assert_eq!(lab.total(), 0, "no trusted record: today's behavior");
+    assert_ne!(
+        gone["kinds"]["omp"]["partial"], true,
+        "an upgrade looks clean"
+    );
+}
+
+fn move_and_append(width: usize) -> u64 {
+    let lab = Lab::new();
+    let old = lab
+        .sessions("before")
+        .join("2026-12-17T10-00-00_move.jsonl");
+    let new = lab.sessions("after").join("2026-12-17T10-00-00_move.jsonl");
+    lab.write(&old, &lab.record(37, "original", width, 0));
+    lab.scan(true);
+    assert_eq!(lab.total(), 37);
+    std::fs::rename(&old, &new).expect("rename");
+    lab.append(&new, &lab.record(21, "append", 0, 1));
+    let after = lab.scan(true);
+    assert_eq!(lab.graves(&after), 0, "{after}");
+    lab.total()
+}
+
+#[test]
+fn a_renamed_and_appended_session_counts_once_whatever_its_length() {
+    assert_eq!(move_and_append(400), 58, "a long file");
+    assert_eq!(move_and_append(0), 58, "a short file whose head changes");
+}
+
+#[test]
+fn a_replacement_with_the_same_head_and_usage_keeps_both_turns() {
+    let lab = Lab::new();
+    let old = lab.sessions("before").join("2026-12-17T10-00-00_a.jsonl");
+    let new = lab.sessions("after").join("2026-12-17T10-00-00_b.jsonl");
+    let prefix = " ".repeat(275) + "\n";
+    lab.write(&old, &(prefix.clone() + &lab.record(64, "old-turn", 0, 0)));
+    lab.scan(true);
+    std::fs::rename(&old, &new).expect("rename");
+    lab.scan(true);
+    assert_eq!(lab.total(), 64, "a true rename counts once");
+    lab.write(&old, &(prefix + &lab.record(64, "new-turn", 0, 0)));
+    std::fs::remove_file(&new).expect("delete");
+    lab.scan(true);
+    assert_eq!(
+        lab.total(),
+        128,
+        "an independent turn is not the deleted one"
+    );
+}
+
+#[test]
+fn a_different_session_at_a_reused_path_keeps_the_old_one() {
+    for (replacement, expected) in [(false, 79), (true, 158)] {
+        let lab = Lab::new();
+        let path = lab
+            .sessions("project")
+            .join("2026-12-17T10-00-00_reuse.jsonl");
+        let original = lab.record(79, "first-turn", 0, 0);
+        lab.write(&path, &original);
+        lab.scan(true);
+        std::fs::remove_file(&path).expect("delete");
+        lab.scan(true);
+        assert_eq!(lab.total(), 79);
+        let returned = if replacement {
+            lab.record(79, "other-turn", 0, 1)
+        } else {
+            original
+        };
+        lab.write(&path, &returned);
+        lab.scan(true);
+        assert_eq!(lab.total(), expected, "replacement: {replacement}");
+    }
+}
+
+#[test]
+fn a_move_read_before_its_absence_is_confirmed_counts_once() {
+    let lab = Lab::new();
+    let source = lab
+        .sessions("source")
+        .join("2026-12-17T10-00-00_moved.jsonl");
+    let text = lab.record(57, "moved-turn", 0, 0);
+    lab.write(&source, &text);
+    let blocked = lab.sessions("blocked");
+    lab.write(
+        &blocked.join("2026-12-17T09-00-00_other.jsonl"),
+        &lab.record(5, "other-turn", 0, -1),
+    );
+    lab.scan(true);
+    assert_eq!(lab.total(), 62);
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).expect("block");
+    let destination = lab
+        .sessions("destination")
+        .join("2026-12-17T10-00-00_moved.jsonl");
+    std::fs::rename(&source, &destination).expect("move");
+    let partial = lab.scan(true);
+    assert_eq!(partial["kinds"]["omp"]["partial"], true, "{partial}");
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).expect("unblock");
+    let complete = lab.scan(true);
+    assert_ne!(complete["kinds"]["omp"]["partial"], true, "{complete}");
+    assert_eq!(lab.graves(&complete), 0, "{complete}");
+    assert_eq!(lab.total(), 62, "the moved turn counts once");
+}
+
+#[test]
+fn a_kept_turn_that_shows_up_in_another_file_leaves_the_tombstone_in_the_same_answer() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_back.jsonl");
+    let text = lab.record(37, "turn-1", 0, 0);
+    lab.write(&file, &text);
+    lab.scan(true);
+    std::fs::remove_file(&file).expect("delete");
+    lab.scan(true);
+    assert_eq!(lab.total(), 37);
+    let restored = lab
+        .sessions("restored")
+        .join("2026-12-17T10-00-00_back.jsonl");
+    lab.write(&restored, &text);
+    let back = lab.scan(true);
+    assert_eq!(lab.graves(&back), 0, "{back}");
+    assert_eq!(lab.total(), 37, "counted once, in its new file");
+}
+
+#[test]
+fn a_file_deleted_during_an_incomplete_scan_keeps_its_rows_until_a_complete_one() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    let blocked = lab.sessions("blocked");
+    lab.write(
+        &blocked.join("2026-12-17T09-00-00_other.jsonl"),
+        &lab.record(5, "other-turn", 0, -1),
+    );
+    lab.scan(true);
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).expect("block");
+    std::fs::remove_file(&file).expect("delete");
+    let partial = lab.scan(true);
+    assert_eq!(lab.graves(&partial), 0, "{partial}");
+    assert_eq!(lab.total(), 42);
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).expect("unblock");
+    let complete = lab.scan(true);
+    assert_eq!(lab.graves(&complete), 1, "{complete}");
+    assert_eq!(lab.total(), 42);
+}
+
+#[test]
+fn an_upgraded_index_reads_unchanged_files_again_before_it_keeps_deletions() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_old.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    lab.scan(false);
+    assert_eq!(lab.total(), 37);
+    let first = lab.scan(true);
+    assert_ne!(first["kinds"]["omp"]["partial"], true, "{first}");
+    assert_eq!(
+        lab.total(),
+        37,
+        "re-reading an unchanged file counts it once"
+    );
+    std::fs::remove_file(&file).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert_eq!(lab.total(), 37);
+}
+
+#[test]
+fn a_deleted_claude_session_keeps_its_hours_and_a_surviving_copy_counts_once() {
+    let lab = Lab::of("claude");
+    let session = "11111111-0000-0000-0000-000000000001";
+    let text = lab.claude(session, "msg-1", 41, 0);
+    let first = lab
+        .dir(".claude/projects/-home-u-one")
+        .join(format!("{session}.jsonl"));
+    let copy = lab
+        .dir(".claude/projects/-home-u-two")
+        .join(format!("{session}.jsonl"));
+    lab.write(&first, &text);
+    lab.write(&copy, &text);
+    let both = lab.scan(true);
+    assert_eq!(lab.total(), 41, "copies of one session count once: {both}");
+    std::fs::remove_file(&first).expect("delete one copy");
+    let one = lab.scan(true);
+    assert_eq!(lab.graves(&one), 0, "{one}");
+    assert_eq!(lab.total(), 41);
+    std::fs::remove_file(&copy).expect("delete the other copy");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert!(!lab.partial(&gone), "{gone}");
+    assert_eq!(lab.total(), 41, "the deleted session's hours stay");
+}
+
+#[test]
+fn a_deleted_codex_conversation_keeps_its_hours() {
+    let lab = Lab::of("codex");
+    let session = "cccccccc-0000-0000-0000-000000000001";
+    let path = lab.codex_path(session);
+    lab.write(&path, &lab.codex(session, &[(0, 300), (1, 45)]));
+    lab.scan(true);
+    assert_eq!(lab.total(), 345);
+    std::fs::remove_file(&path).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert!(!lab.partial(&gone), "{gone}");
+    assert_eq!(lab.total(), 345);
+}
+
+#[test]
+fn a_codex_conversation_deleted_after_an_interrupted_reread_keeps_what_was_read() {
+    for rewritten in [true, false] {
+        let lab = Lab::of("codex");
+        let session = "cccccccc-0000-0000-0000-000000000002";
+        let path = lab.codex_path(session);
+        lab.write(&path, &lab.codex(session, &[(0, 300)]));
+        lab.scan(true);
+        assert_eq!(lab.total(), 300);
+        let turns = [
+            (0, 300),
+            (1, 45),
+            (1, 7),
+            (2, 11),
+            (2, 13),
+            (3, 17),
+            (3, 19),
+            (4, 23),
+            (4, 29),
+        ];
+        let mut text = lab.codex(session, &turns);
+        if rewritten {
+            text = text.replacen("/home/u/p", "/home/u/q", 1);
+        }
+        lab.write(&path, &text);
+        let cut = lab.scan_lines(true, Some(7));
+        assert!(
+            lab.partial(&cut),
+            "rewritten {rewritten}: an interrupted read: {cut}"
+        );
+        let read = lab.total();
+        let whole: u64 = turns.iter().map(|(_, input)| input).sum();
+        let delivered = if rewritten { read > 300 } else { read == 300 };
+        assert!(delivered && read < whole, "rewritten {rewritten}: {read}");
+        std::fs::remove_file(&path).expect("delete");
+        let gone = lab.scan(true);
+        assert_eq!(lab.graves(&gone), 1, "rewritten {rewritten}: {gone}");
+        assert_eq!(
+            lab.total(),
+            read,
+            "rewritten {rewritten}: nothing read before the interruption is lost"
+        );
+    }
+}
+
+#[test]
+fn a_deleted_muse_session_keeps_its_hours() {
+    let lab = Lab::of("muse");
+    let folder = lab.dir(".local/share/muse/sessions/session-gone");
+    lab.write(
+        &folder.join("session.jsonl"),
+        &(lab.muse(23, 0) + &lab.muse(4, 1)),
+    );
+    lab.scan(true);
+    assert_eq!(lab.total(), 27);
+    std::fs::remove_dir_all(&folder).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert!(!lab.partial(&gone), "{gone}");
+    assert_eq!(lab.total(), 27);
+}
+
+#[test]
+fn a_deleted_vibe_session_keeps_its_hours() {
+    let lab = Lab::of("vibe");
+    let id = "vvvvvvvv-0000-0000-0000-000000000001";
+    let journal = lab.vibe_session(id);
+    lab.write(
+        &journal,
+        &(lab.vibe("a-1", 600, 0) + &lab.vibe("a-2", 50, 1)),
+    );
+    lab.scan(true);
+    assert_eq!(lab.total(), 650);
+    std::fs::remove_dir_all(lab.root.join(".vibe/logs/session/unified").join(id)).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert!(!lab.partial(&gone), "{gone}");
+    assert_eq!(lab.total(), 650);
+}
+
+#[test]
+fn a_tombstone_leaves_with_the_window_and_takes_its_entry() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    lab.scan(true);
+    std::fs::remove_file(&file).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert_eq!(lab.entries().len(), 1);
+    lab.window.set(lab.at + HOUR);
+    let aged = lab.scan(true);
+    assert_eq!(lab.graves(&aged), 0, "{aged}");
+    assert!(!lab.partial(&aged), "{aged}");
+    assert!(lab.entries().is_empty(), "{:?}", lab.entries());
+}
+
+#[test]
+fn a_damaged_entry_of_a_deleted_file_sends_no_evidence() {
+    for damage in ["truncated", "flipped"] {
+        let lab = Lab::new();
+        let file = lab
+            .sessions("project")
+            .join("2026-12-17T10-00-00_gone.jsonl");
+        lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+        lab.scan(true);
+        let entry = lab.entries().pop().expect("an entry");
+        let mut bytes = std::fs::read(&entry).expect("entry");
+        if damage == "truncated" {
+            bytes.truncate(bytes.len() / 2);
+        } else {
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 0x55;
+        }
+        std::fs::write(&entry, bytes).expect("damage");
+        std::fs::remove_file(&file).expect("delete");
+        let gone = lab.scan(true);
+        assert_eq!(lab.graves(&gone), 0, "{damage}: {gone}");
+        assert_eq!(lab.total(), 0, "{damage}: today's behavior");
+        lab.scan(true);
+        assert_eq!(lab.total(), 0, "{damage}: nothing is invented later");
+    }
+}
+
+#[test]
+fn a_damaged_entry_of_another_file_withholds_a_deletion_until_it_is_read_again() {
+    let lab = Lab::new();
+    let kept = lab
+        .sessions("project")
+        .join("2026-12-17T09-00-00_kept.jsonl");
+    lab.write(&kept, &lab.record(5, "kept-turn", 0, -1));
+    lab.scan(true);
+    let kept_entry = lab.entries().pop().expect("an entry");
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    lab.scan(true);
+    assert_eq!(lab.total(), 42);
+    let bytes = std::fs::read(&kept_entry).expect("entry");
+    std::fs::write(&kept_entry, &bytes[..bytes.len() / 2]).expect("damage");
+    std::fs::remove_file(&file).expect("delete");
+    let withheld = lab.scan(true);
+    assert!(lab.partial(&withheld), "{withheld}");
+    assert_eq!(lab.total(), 42, "a partial answer keeps the rows");
+    let read = lab.scan(true);
+    assert_eq!(lab.graves(&read), 1, "{read}");
+    assert!(!lab.partial(&read), "{read}");
+    assert_eq!(lab.total(), 42);
+}
+
+fn grave_key(answer: &Value) -> Option<String> {
+    answer["kinds"]["omp"]["fingerprints"]
+        .as_object()?
+        .iter()
+        .find(|(_, print)| {
+            print["head"]
+                .as_str()
+                .is_some_and(|head| head.starts_with("aac-gone-v1:"))
+        })
+        .map(|(key, _)| key.clone())
+}
+
+fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u64>, Value, usize) {
+    let lab = Lab::new();
+    lab.messages.set(messages);
+    let old = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_old.jsonl");
+    lab.write(
+        &old,
+        &(lab.record(37, "moved-turn", 0, 0) + &lab.record(5, "left-turn", 0, 1)),
+    );
+    lab.scan(true);
+    assert_eq!(lab.total(), 42);
+    std::fs::remove_file(&old).expect("delete");
+    let new = lab
+        .sessions(name)
+        .join(format!("2026-12-17T10-00-00_{name}.jsonl"));
+    lab.write(
+        &new,
+        &(lab.record(37, "moved-turn", 0, 0) + &lab.record(11, "new-turn", 0, 2)),
+    );
+    lab.cap.set(cap);
+    let first = lab.scan(true);
+    let length = lab.sent.get();
+    let mut totals = vec![lab.total()];
+    for _ in 0..10 {
+        let page = lab.scan(true);
+        totals.push(lab.total());
+        if !lab.partial(&page) && page["messagesCut"] != true {
+            break;
+        }
+    }
+    (totals, first, length)
+}
+
+#[test]
+fn a_tombstone_is_paged_ahead_of_the_file_that_holds_its_moved_records() {
+    let mut orders = HashSet::new();
+    for n in 0..12 {
+        let name = format!("dest{n}");
+        let (whole, answer, length) = moved_record_pages(&name, None, false);
+        assert_eq!(whole, vec![53, 53], "{name}: one answer");
+        let grave = grave_key(&answer).expect("a tombstone");
+        let destination = answer["kinds"]["omp"]["fingerprints"]
+            .as_object()
+            .expect("prints")
+            .keys()
+            .find(|key| **key != grave)
+            .expect("the destination")
+            .clone();
+        orders.insert(destination < grave);
+        let (paged, first, _) = moved_record_pages(&name, Some(length - 1), false);
+        assert_eq!(first["kinds"]["omp"]["partial"], true, "{name}: {first}");
+        assert!(
+            grave_key(&first).is_some(),
+            "{name}: the tombstone comes first: {first}"
+        );
+        assert_eq!(
+            first["kinds"]["omp"]["fingerprints"]
+                .as_object()
+                .map(|prints| prints.len()),
+            Some(1),
+            "{name}: {first}"
+        );
+        assert!(
+            paged.iter().all(|total| *total <= 53),
+            "{name}: never counted twice: {paged:?}"
+        );
+        assert_eq!(paged.last(), Some(&53), "{name}: {paged:?}");
+        for less in [1, 300, 600, 900] {
+            let (pages, _, _) = moved_record_pages(&name, Some(length - less), true);
+            assert!(
+                pages.iter().all(|total| *total <= 53),
+                "{name} with messages, cap less {less}: never counted twice: {pages:?}"
+            );
+            assert_eq!(pages.last(), Some(&53), "{name} less {less}: {pages:?}");
+        }
+    }
+    assert_eq!(orders.len(), 2, "both key orders were covered");
+}
+
+#[test]
+fn a_tombstone_whose_rows_span_pages_delivers_them_once() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_long.jsonl");
+    let text: String = (0..60)
+        .map(|n| lab.record(n + 1, &format!("turn-{n}"), 0, -5 * n as i64))
+        .collect();
+    lab.write(&file, &text);
+    lab.scan(true);
+    let whole = lab.total();
+    assert_eq!(whole, (1..=60).sum::<u64>());
+    std::fs::remove_file(&file).expect("delete");
+    lab.cap.set(Some(6_000));
+    let mut pages = 0;
+    loop {
+        let page = lab.scan(true);
+        pages += 1;
+        assert!(lab.total() <= whole, "page {pages}: {}", lab.total());
+        if !lab.partial(&page) {
+            break;
+        }
+        assert!(pages < 40, "{page}");
+    }
+    assert!(pages > 1, "the tombstone needed more than one page");
+    assert_eq!(lab.total(), whole);
+    lab.cap.set(None);
+    let again = lab.scan(true);
+    assert_eq!(lab.graves(&again), 1, "{again}");
+    assert_eq!(
+        lab.total(),
+        whole,
+        "an unchanged tombstone keeps every page"
+    );
+}
+
+fn views_after_a_deletion(indexed: bool) -> (Value, Value, u64) {
+    let lab = Lab::new();
+    let kept = lab
+        .sessions("project")
+        .join("2026-12-17T09-00-00_kept.jsonl");
+    lab.write(&kept, &lab.record(5, "kept-turn", 0, -1));
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    lab.scan(true);
+    if !indexed {
+        std::fs::remove_dir_all(lab.records_dir()).expect("lose the index");
+    }
+    std::fs::remove_file(&file).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), usize::from(indexed), "{gone}");
+    let query = json!({"fromMs": lab.cutoff(), "toMs": lab.now + HOUR}).to_string();
+    let mut sources = aac_store::ops::call(&lab.store, "activitySources", &query).expect("sources")
+        ["sources"]
+        .clone();
+    for source in sources.as_array_mut().expect("sources") {
+        let source = source.as_object_mut().expect("a source");
+        for timing in [
+            "oldestMs",
+            "newestMs",
+            "lastReadMs",
+            "lastCompleteMs",
+            "usageEvents",
+            "covered",
+        ] {
+            source.remove(timing);
+        }
+    }
+    let mut states = json!(*lab.states.borrow());
+    for state in states.as_array_mut().expect("states") {
+        state.as_object_mut().expect("a state").remove("lastScanAt");
+    }
+    (sources, states, lab.total())
+}
+
+#[test]
+fn a_tombstone_changes_no_file_count_status_or_source_row() {
+    let (sources, states, kept) = views_after_a_deletion(true);
+    let (today_sources, today_states, today) = views_after_a_deletion(false);
+    assert_eq!(sources, today_sources, "the Analytics source list");
+    assert_eq!(states, today_states, "Status and diagnostics");
+    assert_eq!((kept, today), (42, 5), "only the kept usage differs");
+}

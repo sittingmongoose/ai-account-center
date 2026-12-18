@@ -17,7 +17,37 @@ const ENTRY_SUFFIX: &str = ".rec";
 const KEPT_SUFFIX: &str = ".kep";
 const REREAD_NAME: &str = "reread.bin";
 pub const FOLDER: &str = "analytics-records-v1";
-const KINDS: [&str; 3] = ["antigravity", "cursor", "devin"];
+const KINDS: [&str; 8] = [
+    "antigravity",
+    "claude",
+    "codex",
+    "cursor",
+    "devin",
+    "muse",
+    "omp",
+    "vibe",
+];
+const TOMBSTONE_KINDS: [&str; 5] = ["claude", "codex", "muse", "omp", "vibe"];
+const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
+const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
+
+pub fn kind_folder(kind: &str) -> String {
+    format!("{kind}.r{}", crate::read::reader_revision(kind))
+}
+
+pub(crate) fn is_tombstone(print: &crate::prior::PriorPrint) -> bool {
+    print.head_string().is_some_and(|head| head.starts_with(TOMBSTONE_HEAD))
+}
+
+pub(crate) fn is_fresh_tombstone(print: &crate::util::Print) -> bool {
+    print.head.starts_with(TOMBSTONE_HEAD)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Whole,
+    Extend,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clock {
@@ -105,12 +135,12 @@ impl Records {
         self.recs.push(rec);
     }
 
-    fn adopt(&mut self, from: &Names, rec: &Rec) -> Rec {
+    fn adopt(&mut self, from: &Names, rec: &Rec, kept: bool) -> Rec {
         Rec {
             model: self.names.id(from.text(rec.model)),
             provider: self.names.id(from.text(rec.provider)),
             session: self.names.id(from.text(rec.session)),
-            kept: true,
+            kept,
             ..rec.clone()
         }
     }
@@ -233,11 +263,14 @@ pub struct Evidence {
     home: String,
     _lock: File,
     read: HashMap<String, BTreeMap<String, Records>>,
-    whole: HashMap<String, BTreeSet<String>>,
+    modes: HashMap<String, BTreeMap<String, Mode>>,
     rereading: HashSet<(String, String)>,
     staged: Vec<Staged>,
     reread_next: BTreeSet<(String, String)>,
     held: HashMap<String, HashSet<String>>,
+    kind_ids: HashMap<String, HashSet<u64>>,
+    backfill: HashSet<(String, String)>,
+    uncovered: HashSet<(String, String)>,
 }
 
 fn valid_filekey(filekey: &str) -> bool {
@@ -249,7 +282,13 @@ fn valid_kind(kind: &str) -> bool {
 }
 
 impl Evidence {
-    pub fn open(index: &Path, home: &Path, kinds: &[String], prior: &mut PriorState) -> Option<Evidence> {
+    pub fn open(
+        index: &Path,
+        home: &Path,
+        kinds: &[String],
+        prior: &mut PriorState,
+        min_date_ms: i64,
+    ) -> Option<Evidence> {
         if !kinds.iter().any(|kind| KINDS.contains(&kind.as_str())) {
             return None;
         }
@@ -262,17 +301,59 @@ impl Evidence {
                 prints.forget(filekey);
             }
         }
-        Some(Evidence {
+        let mut evidence = Evidence {
             dir,
             home,
             _lock: lock,
             read: HashMap::new(),
-            whole: HashMap::new(),
+            modes: HashMap::new(),
             rereading,
             staged: Vec::new(),
             reread_next: BTreeSet::new(),
             held: HashMap::new(),
-        })
+            kind_ids: HashMap::new(),
+            backfill: HashSet::new(),
+            uncovered: HashSet::new(),
+        };
+        evidence.backfill = evidence.plan_backfill(kinds, prior, min_date_ms);
+        Some(evidence)
+    }
+
+    fn plan_backfill(&self, kinds: &[String], prior: &PriorState, min_date_ms: i64) -> HashSet<(String, String)> {
+        let mut out = HashSet::new();
+        for kind in kinds.iter().filter(|kind| TOMBSTONE_KINDS.contains(&kind.as_str())) {
+            let Some(prints) = prior.kinds.get(kind) else {
+                continue;
+            };
+            let stored: HashSet<String> = self.stored(kind).into_iter().map(|(key, _)| key).collect();
+            let mut wanted: Vec<(i64, u64, String)> = prints
+                .iter()
+                .filter(|(_, print)| !is_tombstone(print))
+                .filter_map(|(hash, print)| {
+                    let newest = print.newest_usage_ms().filter(|newest| *newest >= min_date_ms)?;
+                    let key = hash.to_hex_string();
+                    (!stored.contains(&key)).then(|| (newest, print.size().unwrap_or(0), key))
+                })
+                .collect();
+            wanted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+            let mut spent = 0u64;
+            for (_, size, key) in wanted {
+                if spent > 0 && spent.saturating_add(size) > BACKFILL_BYTES {
+                    break;
+                }
+                spent = spent.saturating_add(size);
+                out.insert((kind.clone(), key));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn backfills(&self, kind: &str, filekey: &str) -> bool {
+        self.backfill.contains(&(kind.to_string(), filekey.to_string()))
+    }
+
+    fn kind_dir(&self, kind: &str) -> PathBuf {
+        self.dir.join(kind_folder(kind))
     }
 
     fn take_rereads(dir: &Path, home: &str) -> HashSet<(String, String)> {
@@ -302,7 +383,7 @@ impl Evidence {
 
     fn entry_path(&self, kind: &str, filekey: &str, kept: bool) -> Option<PathBuf> {
         let suffix = if kept { KEPT_SUFFIX } else { ENTRY_SUFFIX };
-        (valid_kind(kind) && valid_filekey(filekey)).then(|| self.dir.join(kind).join(format!("{filekey}{suffix}")))
+        (valid_kind(kind) && valid_filekey(filekey)).then(|| self.kind_dir(kind).join(format!("{filekey}{suffix}")))
     }
 
     fn load(&self, kind: &str, filekey: &str) -> Option<Records> {
@@ -341,16 +422,24 @@ impl Evidence {
         for files in self.read.values_mut() {
             files.retain(|filekey, _| !filekeys.contains(filekey));
         }
-        for files in self.whole.values_mut() {
-            files.retain(|filekey| !filekeys.contains(filekey));
+        for files in self.modes.values_mut() {
+            files.retain(|filekey, _| !filekeys.contains(filekey));
         }
     }
 
     pub(crate) fn read_whole(&mut self, kind: &str, filekey: &str) {
-        self.whole
+        self.modes
             .entry(kind.to_string())
             .or_default()
-            .insert(filekey.to_string());
+            .insert(filekey.to_string(), Mode::Whole);
+    }
+
+    pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
+        self.modes
+            .entry(kind.to_string())
+            .or_default()
+            .entry(filekey.to_string())
+            .or_insert(Mode::Extend);
     }
 
     pub(crate) fn holds(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
@@ -363,7 +452,7 @@ impl Evidence {
     }
 
     fn stored(&self, kind: &str) -> Vec<(String, bool)> {
-        let Ok(names) = fs::read_dir(self.dir.join(kind)) else {
+        let Ok(names) = fs::read_dir(self.kind_dir(kind)) else {
             return Vec::new();
         };
         names
@@ -384,16 +473,22 @@ impl Evidence {
         let Some(mut evidence) = collector.evidence.take() else {
             return;
         };
+        let mut read = evidence.read.remove(kind).unwrap_or_default();
+        let modes = evidence.modes.remove(kind).unwrap_or_default();
         if KINDS.contains(&kind) {
             let held = evidence.held_files(collector, kind);
             evidence.held.insert(kind.to_string(), held);
-        }
-        let mut read = evidence.read.remove(kind).unwrap_or_default();
-        let whole = evidence.whole.remove(kind).unwrap_or_default();
-        if !cut {
-            evidence.settle(collector, kind, &mut read, whole);
+            let read_ids: HashSet<u64> = read.values().flat_map(Records::ids).collect();
+            evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
+            if TOMBSTONE_KINDS.contains(&kind) {
+                evidence.kind_ids.insert(kind.to_string(), read_ids);
+            }
         }
         collector.evidence = Some(evidence);
+    }
+
+    fn is_grave(collector: &Collector, kind: &str, filekey: &str) -> bool {
+        collector.prior_print(kind, filekey).is_some_and(is_tombstone)
     }
 
     fn settle(
@@ -401,30 +496,31 @@ impl Evidence {
         collector: &mut Collector,
         kind: &str,
         read: &mut BTreeMap<String, Records>,
-        whole: BTreeSet<String>,
+        modes: BTreeMap<String, Mode>,
+        read_ids: &HashSet<u64>,
+        cut: bool,
     ) {
-        let delivered: BTreeSet<String> = whole
+        let delivered: BTreeMap<String, Mode> = modes
             .into_iter()
-            .filter(|filekey| {
+            .filter(|(filekey, _)| {
                 collector
                     .fresh
                     .get(kind)
                     .is_some_and(|prints| prints.contains_key(filekey))
             })
             .collect();
-        let read_ids: HashSet<u64> = read.values().flat_map(Records::ids).collect();
         if read_ids.is_empty() && delivered.is_empty() {
             return;
         }
         let stored = self.stored(kind);
         let undelivered: Vec<&String> = stored
             .iter()
-            .filter(|(filekey, _)| !delivered.contains(filekey) && self.held(collector, kind, filekey))
+            .filter(|(filekey, _)| !delivered.contains_key(filekey) && self.held(collector, kind, filekey))
             .map(|(filekey, _)| filekey)
             .collect();
         let mut holders: Vec<String> = Vec::new();
-        for (filekey, kept) in &stored {
-            if !*kept || !undelivered.contains(&filekey) {
+        for (filekey, kept) in stored.iter().filter(|_| !cut) {
+            if !*kept || !undelivered.contains(&filekey) || Self::is_grave(collector, kind, filekey) {
                 continue;
             }
             match self.load(kind, filekey) {
@@ -452,17 +548,34 @@ impl Evidence {
         let mut elsewhere: Option<HashSet<u64>> = None;
         let min_date_ms = collector.min_date_ms;
         let now_ms = collector.now_ms;
-        for filekey in &delivered {
+        for (filekey, mode) in &delivered {
             let mut fresh = read.remove(filekey).unwrap_or_default();
             let old = self
                 .held(collector, kind, filekey)
                 .then(|| self.load(kind, filekey))
                 .flatten();
-            if let Some(old) = old {
+            if cut || *mode == Mode::Extend {
+                let Some(old) = old else {
+                    self.uncovered.insert((kind.to_string(), filekey.clone()));
+                    self.staged.push(Staged {
+                        kind: kind.to_string(),
+                        filekey: filekey.clone(),
+                        entry: None,
+                    });
+                    continue;
+                };
+                let present: HashSet<u64> = fresh.ids().collect();
+                for rec in &old.recs {
+                    if rec.at >= min_date_ms && !rec.ids.iter().any(|id| present.contains(id)) {
+                        let carried = fresh.adopt(&old.names, rec, rec.kept);
+                        fresh.recs.push(carried);
+                    }
+                }
+            } else if let Some(old) = old {
                 let present: HashSet<u64> = fresh.ids().collect();
                 for rec in &old.recs {
                     let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
-                    if rec.at < min_date_ms || found(&present) || found(&read_ids) {
+                    if rec.at < min_date_ms || found(&present) || found(read_ids) {
                         continue;
                     }
                     let others = elsewhere.get_or_insert_with(|| {
@@ -492,7 +605,7 @@ impl Evidence {
                         clock: rec.clock,
                     };
                     if collector.usage_rows(&usage) {
-                        let kept = fresh.adopt(&old.names, rec);
+                        let kept = fresh.adopt(&old.names, rec, true);
                         fresh.recs.push(kept);
                     }
                 }
@@ -513,7 +626,7 @@ impl Evidence {
             if !delivered.get(&kind).is_some_and(|keys| keys.contains(&filekey)) {
                 continue;
             }
-            let folder = self.dir.join(&kind);
+            let folder = self.kind_dir(&kind);
             let current = match entry {
                 Some((bytes, kept)) => {
                     let written = private_dir(&folder).is_some()
@@ -537,8 +650,9 @@ impl Evidence {
             }
         }
         remove_temp_files(&self.dir);
+        self.remove_stale_folders();
         for (kind, keys) in held {
-            remove_temp_files(&self.dir.join(kind));
+            remove_temp_files(&self.kind_dir(kind));
             let delivered = delivered.get(kind);
             for (filekey, kept) in self.stored(kind) {
                 if !keys.contains(&filekey)
@@ -574,6 +688,262 @@ impl Evidence {
             })
             .collect()
     }
+
+    pub fn tombstones(collector: &mut Collector, kind: &str, complete: bool) -> bool {
+        if !TOMBSTONE_KINDS.contains(&kind) {
+            return true;
+        }
+        let Some(mut evidence) = collector.evidence.take() else {
+            return true;
+        };
+        let whole = evidence.bury(collector, kind, complete);
+        collector.evidence = Some(evidence);
+        whole
+    }
+
+    fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> bool {
+        let read_ids = self.kind_ids.remove(kind).unwrap_or_default();
+        let min_date_ms = collector.min_date_ms;
+        let listed: HashSet<&String> = collector
+            .fresh
+            .get(kind)
+            .map(|prints| prints.keys().collect())
+            .unwrap_or_default();
+        let settled: HashSet<String> = collector
+            .settled
+            .get(kind)
+            .map(|entries| entries.keys().map(|key| key.to_hex_string()).collect())
+            .unwrap_or_default();
+        let stored: HashSet<String> = self.stored(kind).into_iter().map(|(key, _)| key).collect();
+        let staged: HashSet<String> = self
+            .staged
+            .iter()
+            .filter(|staged| staged.kind == kind)
+            .map(|staged| staged.filekey.clone())
+            .collect();
+        let mut graves: Vec<Grave> = Vec::new();
+        let mut gone: Vec<String> = Vec::new();
+        let mut uncovered = false;
+        for (hash, print) in collector.prior_kind(kind).into_iter().flat_map(|prior| prior.iter()) {
+            let key = hash.to_hex_string();
+            let grave = is_tombstone(print);
+            let in_window = print.newest_usage_ms().is_some_and(|newest| newest >= min_date_ms);
+            if listed.contains(&key) || settled.contains(&key) {
+                let known = stored.contains(&key) || staged.contains(&key);
+                if in_window && !grave && (!known || self.uncovered.contains(&(kind.to_string(), key))) {
+                    uncovered = true;
+                }
+                continue;
+            }
+            if grave {
+                let resume = print.read_through().and_then(|from| {
+                    serde_json::from_value::<crate::protocol::AggregateCursor>(print.read_state_json())
+                        .ok()
+                        .filter(|cursor| cursor.aggregate_page)
+                        .map(|cursor| (from, cursor.after))
+                });
+                graves.push(Grave {
+                    key,
+                    head: print.head_string(),
+                    resume,
+                });
+            } else if in_window {
+                gone.push(key);
+            }
+        }
+        drop(listed);
+        let mut whole = true;
+        let mut released: Vec<String> = Vec::new();
+        for Grave { key, head, resume } in graves {
+            let Some(old) = self.load(kind, &key) else {
+                released.push(key);
+                continue;
+            };
+            let kept: Vec<&Rec> = old
+                .recs
+                .iter()
+                .filter(|rec| rec.at >= min_date_ms && !rec.ids.iter().any(|id| read_ids.contains(id)))
+                .collect();
+            if kept.is_empty() && complete {
+                released.push(key);
+                continue;
+            }
+            if let Some(resume) = resume {
+                if head.as_deref() == Some(grave_head(&old, &kept).as_str()) {
+                    collector.grave_resumes.insert((kind.to_string(), key.clone()), resume);
+                }
+                whole &= self.raise(collector, kind, &key, &old, &kept, None);
+            } else {
+                whole &= self.raise(collector, kind, &key, &old, &kept, head.as_deref());
+            }
+        }
+        if complete && uncovered && !gone.is_empty() {
+            whole = false;
+        }
+        if complete && !uncovered && !gone.is_empty() {
+            'gone: {
+                let gone_keys: HashSet<&String> = gone.iter().collect();
+                let mut elsewhere: HashSet<u64> = HashSet::new();
+                for key in stored.iter().filter(|key| {
+                    !gone_keys.contains(key)
+                        && !staged.contains(*key)
+                        && (self.held(collector, kind, key)
+                            || collector
+                                .fresh
+                                .get(kind)
+                                .is_some_and(|prints| prints.contains_key(*key)))
+                }) {
+                    match self.load(kind, key) {
+                        Some(records) => elsewhere.extend(records.ids()),
+                        None => {
+                            for kept in [false, true] {
+                                if let Some(path) = self.entry_path(kind, key, kept) {
+                                    let _ = fs::remove_file(path);
+                                }
+                            }
+                            whole = false;
+                            break 'gone;
+                        }
+                    }
+                }
+                for key in &gone {
+                    let Some(old) = self.load(kind, key) else {
+                        released.push(key.clone());
+                        continue;
+                    };
+                    let kept: Vec<&Rec> = old
+                        .recs
+                        .iter()
+                        .filter(|rec| {
+                            rec.at >= min_date_ms
+                                && !rec.ids.iter().any(|id| read_ids.contains(id) || elsewhere.contains(id))
+                        })
+                        .collect();
+                    if kept.is_empty() {
+                        released.push(key.clone());
+                        continue;
+                    }
+                    elsewhere.extend(kept.iter().flat_map(|rec| rec.ids.iter().copied()));
+                    whole &= self.raise(collector, kind, key, &old, &kept, None);
+                }
+            }
+        }
+        if let Some(held) = self.held.get_mut(kind) {
+            for key in &released {
+                held.remove(key);
+            }
+        }
+        whole
+    }
+
+    fn raise(
+        &mut self,
+        collector: &mut Collector,
+        kind: &str,
+        filekey: &str,
+        old: &Records,
+        kept: &[&Rec],
+        prior_head: Option<&str>,
+    ) -> bool {
+        let head = grave_head(old, kept);
+        let newest = kept.iter().map(|rec| rec.at).max();
+        if prior_head != Some(head.as_str()) {
+            let mut entry = Records::default();
+            let mut whole = true;
+            for rec in kept {
+                let Some(hour) = crate::util::hour_label(rec.at, collector.now_ms) else {
+                    continue;
+                };
+                let usage = Record {
+                    kind,
+                    filekey,
+                    ids: &[],
+                    at: rec.at,
+                    hour: &hour,
+                    model: old.names.text(rec.model).unwrap_or_default(),
+                    provider: old.names.text(rec.provider),
+                    session: old.names.text(rec.session),
+                    tokens: rec.tokens,
+                    cost: rec.cost,
+                    clock: rec.clock,
+                };
+                whole &= collector.usage_rows(&usage);
+                let carried = entry.adopt(&old.names, rec, true);
+                entry.recs.push(carried);
+            }
+            if !whole {
+                collector.drop_file_rows(&HashSet::from([filekey.to_string()]));
+                return false;
+            }
+            let bytes = (!entry.recs.is_empty())
+                .then(|| entry.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
+            self.staged.push(Staged {
+                kind: kind.to_string(),
+                filekey: filekey.to_string(),
+                entry: bytes.map(|bytes| (bytes, true)),
+            });
+        }
+        let mut print = crate::util::Print::plain(0, newest.unwrap_or(0), head.clone(), head);
+        print.newest_usage_ms = newest;
+        print.usage_clock = true;
+        print.reader_revision = crate::read::reader_revision(kind);
+        if kept.iter().any(|rec| rec.clock == Clock::Estimated) {
+            print.estimated_clock = Some(true);
+        }
+        collector
+            .fresh
+            .entry(kind.to_string())
+            .or_default()
+            .insert(filekey.to_string(), print);
+        true
+    }
+
+    fn remove_stale_folders(&self) {
+        let current: HashSet<String> = KINDS.iter().map(|kind| kind_folder(kind)).collect();
+        let Ok(names) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for name in names.flatten() {
+            let text = name.file_name().to_string_lossy().into_owned();
+            let ours = KINDS
+                .iter()
+                .any(|kind| text == *kind || text.strip_prefix(kind).is_some_and(|rest| rest.starts_with(".r")));
+            if ours && !current.contains(&text) && name.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = fs::remove_dir_all(name.path());
+            }
+        }
+    }
+}
+
+fn grave_digest(old: &Records, kept: &[&Rec]) -> String {
+    let mut lines: Vec<String> = kept
+        .iter()
+        .map(|rec| {
+            format!(
+                "{:?}|{}|{}|{}|{}|{:?}|{}|{}",
+                rec.ids,
+                rec.at,
+                old.names.text(rec.model).unwrap_or_default(),
+                old.names.text(rec.provider).unwrap_or_default(),
+                old.names.text(rec.session).unwrap_or_default(),
+                rec.tokens,
+                rec.cost.to_bits(),
+                u8::from(rec.clock == Clock::Estimated)
+            )
+        })
+        .collect();
+    lines.sort();
+    crate::util::sha256_hex(lines.join("\n").as_bytes())[..32].to_string()
+}
+
+struct Grave {
+    key: String,
+    head: Option<String>,
+    resume: Option<(u64, crate::protocol::AggregateKey)>,
+}
+
+fn grave_head(old: &Records, kept: &[&Rec]) -> String {
+    format!("{TOMBSTONE_HEAD}{}", grave_digest(old, kept))
 }
 
 pub struct Plan {

@@ -2,6 +2,7 @@ mod clock;
 pub mod collector;
 pub mod discover;
 mod evidence;
+pub use evidence::kind_folder;
 pub mod fsx;
 pub mod prior;
 mod private_file;

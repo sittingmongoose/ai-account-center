@@ -35,6 +35,8 @@ mod record_evidence_tests;
 mod scan_answer;
 mod scan_print;
 mod scan_state;
+#[cfg(test)]
+mod whole_file_evidence_tests;
 
 const TICK_MS: u64 = 15_000;
 const FIRST_PASS_MS: u64 = 20_000;

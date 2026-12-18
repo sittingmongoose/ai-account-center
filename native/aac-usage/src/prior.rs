@@ -1115,7 +1115,7 @@ impl PriorPrint {
         }
     }
 
-    fn head_string(&self) -> Option<String> {
+    pub(crate) fn head_string(&self) -> Option<String> {
         if self.flags & FLAG_HEAD_SHA != 0 {
             Some(encode_sha256_string(&self.head_sha))
         } else {

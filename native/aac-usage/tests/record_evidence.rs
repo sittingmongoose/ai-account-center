@@ -150,7 +150,7 @@ impl Lab {
     }
 
     fn records(&self) -> PathBuf {
-        self.ccs.path().join(RECORDS).join(self.kind)
+        self.ccs.path().join(RECORDS).join(aac_usage::kind_folder(self.kind))
     }
 
     fn entries(&self) -> Vec<PathBuf> {
@@ -791,7 +791,7 @@ fn an_antigravity_step_moved_into_a_database_past_the_page_is_counted_once() {
 
 #[test]
 fn a_scan_of_kinds_without_record_evidence_leaves_no_index() {
-    for kind in ["claude", "codex", "grok", "vibe", "zcode", "omp", "muse"] {
+    for kind in ["grok", "zcode"] {
         let mut lab = Lab::new(kind);
         lab.scan();
         assert!(!lab.ccs.path().join(RECORDS).exists(), "{kind}");

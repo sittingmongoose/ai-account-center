@@ -136,6 +136,7 @@ pub struct Collector {
     pub unreadable_logs: Vec<(PathBuf, u64)>,
     pub no_session_logs: Vec<(PathBuf, u64)>,
     pub lines_left: Option<u64>,
+    pub(crate) grave_resumes: HashMap<(String, String), (u64, crate::protocol::AggregateKey)>,
     pub unreadable_records: HashMap<String, usize>,
     pub kind_wal_unread: HashSet<String>,
     pub run_stores: usize,
@@ -390,6 +391,7 @@ impl Collector {
             unreadable_logs: Vec::new(),
             no_session_logs: Vec::new(),
             lines_left: None,
+            grave_resumes: HashMap::new(),
             unreadable_records: HashMap::new(),
             kind_wal_unread: HashSet::new(),
             run_stores: 0,
@@ -972,8 +974,10 @@ impl Collector {
             .entry(kind.to_string())
             .or_default()
             .insert(key.clone(), current);
+        let backfill = self.evidence_backfill(kind, &key);
         if same
             && clock_known
+            && !backfill
             && !unsent
             && !resuming
             && !needs_checkpoint
@@ -1515,6 +1519,18 @@ impl Collector {
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.read_whole(kind, filekey);
         }
+    }
+
+    pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.read_extend(kind, filekey);
+        }
+    }
+
+    pub(crate) fn evidence_backfill(&self, kind: &str, filekey: &str) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.backfills(kind, filekey))
     }
 
     pub(crate) fn withhold_kind(&mut self, kind: &str) {

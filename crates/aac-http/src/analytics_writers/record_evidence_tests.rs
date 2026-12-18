@@ -150,14 +150,18 @@ impl Lab {
     }
 
     fn kept_entries(&self, kind: &str) -> usize {
-        std::fs::read_dir(self.root.join(".ccs/analytics-records-v1").join(kind))
-            .map(|names| {
-                names
-                    .flatten()
-                    .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "kep"))
-                    .count()
-            })
-            .unwrap_or(0)
+        std::fs::read_dir(
+            self.root
+                .join(".ccs/analytics-records-v1")
+                .join(aac_usage::kind_folder(kind)),
+        )
+        .map(|names| {
+            names
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "kep"))
+                .count()
+        })
+        .unwrap_or(0)
     }
 }
 

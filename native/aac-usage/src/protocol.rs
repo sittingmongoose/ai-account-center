@@ -2383,7 +2383,8 @@ impl ScanAnswer {
                     .get(key)
                     .is_some_and(|p| p.progress.as_ref().is_some_and(|prog| prog.from.is_some()));
                 let unchanged = unchanged_ref.contains(key);
-                (!resuming, unchanged, key.clone())
+                let withdrawal = !unchanged && fresh_ref.get(key).is_some_and(crate::evidence::is_fresh_tombstone);
+                (!withdrawal, !resuming, unchanged, key.clone())
             });
             let mut per_file: HashMap<&str, usize> = HashMap::new();
             for (key, print) in fresh_ref {
@@ -3098,6 +3099,12 @@ fn finalize_kind(
         partial = true;
     }
     let unreadable = kind == "antigravity" && collector.agy_unreadable > 0;
+    let enumerated = ran
+        && !partial
+        && matches!(state, "ok" | "no_usage")
+        && !collector.truncated
+        && !collector.row_cap
+        && !collector.expired();
 
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);
@@ -3126,6 +3133,9 @@ fn finalize_kind(
         None
     };
 
+    if ran && !crate::evidence::Evidence::tombstones(collector, kind, enumerated) {
+        partial = true;
+    }
     let settled_entries = collector.settled.remove(kind).unwrap_or_default();
     let settled = if packed {
         SettledWire::Packed(settled_entries.into_iter().collect())
@@ -3303,7 +3313,9 @@ fn scan_with_evidence(
     let mut prior = std::mem::take(&mut request.prior);
     let evidence = index
         .filter(|_| request.messages_before_ms.is_none())
-        .and_then(|index| crate::evidence::Evidence::open(index, home, &request.kinds, &mut prior));
+        .and_then(|index| {
+            crate::evidence::Evidence::open(index, home, &request.kinds, &mut prior, request.min_date_ms)
+        });
     let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
     collector.evidence = evidence;
     collector.capture_cwd = request.cwd;
@@ -3444,6 +3456,7 @@ fn scan_with_evidence(
             env,
             &instances,
         );
+        aggregate_resumes.extend(collector.grave_resumes.drain());
         let mut cursor_resumed = false;
         for (filekey, print) in &mut kind_answer.fingerprints.fresh {
             if paged_by_reader(print) {

@@ -958,6 +958,11 @@ pub fn read_file_with(
     }
     if outcome == Outcome::Ok {
         save_append(collector, kind, path, filekey, line_box, saved_from);
+        if saved_from == 0 {
+            collector.read_whole(kind, filekey);
+        } else {
+            collector.read_extend(kind, filekey);
+        }
     }
     outcome
 }
@@ -967,7 +972,11 @@ fn append_checkpoint<'a>(
     kind: &str,
     key: &str,
 ) -> Option<(&'a crate::prior::PriorKindMap, &'a crate::prior::PriorPrint, u64)> {
-    if collector.capture.is_some() || collector.skip.is_some() || !collector.store_incremental {
+    if collector.capture.is_some()
+        || collector.skip.is_some()
+        || !collector.store_incremental
+        || collector.evidence_backfill(kind, key)
+    {
         return None;
     }
     let prior_map = collector.prior_kind(kind)?;
@@ -2430,6 +2439,7 @@ fn scan_codex_work(
                             line_box.checkpoint_state(codex::is_plain("codex", path)),
                             path,
                         );
+                        collector.read_extend("codex", &key);
                     }
                     return true;
                 }
@@ -2446,6 +2456,11 @@ fn scan_codex_work(
                     }
                     collector.confirm_file("codex", &key);
                     collector.finish_resumed("codex", &key, from);
+                    if from == 0 && append == 0 {
+                        collector.read_whole("codex", &key);
+                    } else {
+                        collector.read_extend("codex", &key);
+                    }
                     handled_as = CodexHandled::Read(path.clone());
                     break;
                 }
