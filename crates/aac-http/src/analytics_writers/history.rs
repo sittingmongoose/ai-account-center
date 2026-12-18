@@ -27,15 +27,15 @@ pub(super) struct Job {
 struct Attempts {
     scans: u8,
     partial_published: bool,
-    parked_at_activity: Option<Option<u64>>,
+    parked_at: Option<Live>,
 }
 
 impl Attempts {
-    fn due(&mut self, live_activity: Option<u64>) -> bool {
-        match self.parked_at_activity {
-            Some(parked) if live_activity <= parked => false,
+    fn due(&mut self, live: Live) -> bool {
+        match self.parked_at {
+            Some(parked) if !live.moved_since(parked) => false,
             _ => {
-                self.parked_at_activity = None;
+                self.parked_at = None;
                 true
             }
         }
@@ -46,29 +46,65 @@ impl Attempts {
         partial_by_content: bool,
         sent: Option<[u8; 32]>,
         saved: Option<[u8; 32]>,
-        live_activity: Option<u64>,
+        live: Live,
     ) {
         if partial_by_content && saved.is_some() && saved == sent {
-            self.parked_at_activity = Some(live_activity);
+            self.parked_at = Some(live);
         }
     }
 }
 
-pub(super) type LiveActivity = HashMap<(String, String), u64>;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Live {
+    newest_activity_ms: Option<u64>,
+    revision: u64,
+}
 
-pub(super) fn live_activity(states: &[Value]) -> LiveActivity {
-    states
+impl Live {
+    fn moved_since(self, parked: Live) -> bool {
+        self.newest_activity_ms > parked.newest_activity_ms || self.revision != parked.revision
+    }
+}
+
+pub(super) type LiveRevisions = HashMap<(String, String), u64>;
+
+pub(super) type LiveSources = HashMap<(String, String), Live>;
+
+pub(super) fn note_live_revisions(revisions: &mut LiveRevisions, host: &str, revised: &[String]) {
+    for tool in revised {
+        let revision = revisions
+            .entry((host.to_owned(), tool.clone()))
+            .or_default();
+        *revision = revision.wrapping_add(1);
+    }
+}
+
+pub(super) fn live_sources(states: &[Value], revisions: &LiveRevisions) -> LiveSources {
+    let mut live: LiveSources = revisions
         .iter()
-        .filter_map(|source| {
-            Some((
-                (
-                    source["host"].as_str()?.to_owned(),
-                    source["tool"].as_str()?.to_owned(),
-                ),
-                source["counts"]["freshness"]["newestActivityMs"].as_u64()?,
-            ))
+        .map(|(key, revision)| {
+            (
+                key.clone(),
+                Live {
+                    newest_activity_ms: None,
+                    revision: *revision,
+                },
+            )
         })
-        .collect()
+        .collect();
+    for source in states {
+        let (Some(host), Some(tool), Some(activity)) = (
+            source["host"].as_str(),
+            source["tool"].as_str(),
+            source["counts"]["freshness"]["newestActivityMs"].as_u64(),
+        ) else {
+            continue;
+        };
+        live.entry((host.to_owned(), tool.to_owned()))
+            .or_default()
+            .newest_activity_ms = Some(activity);
+    }
+    live
 }
 
 fn partial_by_content(answer: &Answer, tool: &str) -> bool {
@@ -318,7 +354,7 @@ impl Source<'_> {
         store: &Engine,
         scanned: Scanned,
         attempts: &mut Attempts,
-        live_activity: Option<u64>,
+        live: Live,
         now: i64,
         pricing: &dyn collect::Pricing,
     ) -> bool {
@@ -345,7 +381,7 @@ impl Source<'_> {
         match self.accept(store, cache, &mut answer, complete, now, pricing) {
             Ok((complete, saved)) => {
                 if !complete {
-                    attempts.settle(by_content, sent, saved, live_activity);
+                    attempts.settle(by_content, sent, saved, live);
                 }
                 complete
             }
@@ -436,7 +472,7 @@ impl Job {
         agents: &Arc<Agents>,
         root: &Path,
         experiments: Option<&experiment_roots::Snapshot>,
-        live: &LiveActivity,
+        live: &LiveSources,
         now: i64,
     ) {
         if now < self.next_due {
@@ -485,12 +521,12 @@ impl Job {
             {
                 continue;
             }
-            let live_activity = live.get(&source.key()).copied();
+            let live = live.get(&source.key()).copied().unwrap_or_default();
             let attempts = self.attempts.entry(source.key()).or_default();
             if attempts.scans >= MAX_ATTEMPTS
                 || !matches!(source.done(store), Ok(false))
                 || tool == "claude" && !matches!(source.ready(store), Ok(false))
-                || !attempts.due(live_activity)
+                || !attempts.due(live)
             {
                 continue;
             }
@@ -547,7 +583,7 @@ impl Job {
                     limited,
                 },
                 attempts,
-                live_activity,
+                live,
                 now,
                 &pricing,
             );
@@ -849,10 +885,10 @@ mod tests {
         store: &Engine,
         source: &Source<'_>,
         attempts: &mut Attempts,
-        live_activity: Option<u64>,
+        live: Live,
         line_budget: Option<u64>,
     ) -> Option<bool> {
-        if !attempts.due(live_activity) {
+        if !attempts.due(live) {
             return None;
         }
         let now = aac_store::engine::now_ms() as i64;
@@ -884,10 +920,17 @@ mod tests {
             store,
             scanned,
             attempts,
-            live_activity,
+            live,
             now,
             &ResolverPricing::new(home),
         ))
+    }
+
+    fn at_activity(newest_activity_ms: u64) -> Live {
+        Live {
+            newest_activity_ms: Some(newest_activity_ms),
+            revision: 0,
+        }
     }
 
     fn devin_history_db(home: &Path, metrics: &[(&str, Value)]) {
@@ -932,7 +975,7 @@ mod tests {
             epoch: 0,
         };
         let mut attempts = Attempts::default();
-        let activity = Some(1_797_000_000_000);
+        let activity = at_activity(1_797_000_000_000);
         let scans = (0..10)
             .filter_map(|_| backfill_pass(home, &store, &source, &mut attempts, activity, None))
             .collect::<Vec<_>>();
@@ -946,7 +989,7 @@ mod tests {
         assert_eq!(
             backfill_pass(home, &store, &source, &mut attempts, activity, None),
             None,
-            "a change on disk is noticed through the live read's activity"
+            "a change on disk is noticed through the live read"
         );
         assert_eq!(
             backfill_pass(
@@ -954,7 +997,7 @@ mod tests {
                 &store,
                 &source,
                 &mut attempts,
-                Some(1_797_000_060_000),
+                at_activity(1_797_000_060_000),
                 None
             ),
             Some(true),
@@ -978,12 +1021,16 @@ mod tests {
         };
         let mut attempts = Attempts::default();
         let scans = (0..5)
-            .filter_map(|_| backfill_pass(home, &store, &source, &mut attempts, None, None))
+            .filter_map(|_| {
+                backfill_pass(home, &store, &source, &mut attempts, Live::default(), None)
+            })
             .count();
         assert_eq!(scans, 2);
         let mut restarted = Attempts::default();
         let scans = (0..5)
-            .filter_map(|_| backfill_pass(home, &store, &source, &mut restarted, None, None))
+            .filter_map(|_| {
+                backfill_pass(home, &store, &source, &mut restarted, Live::default(), None)
+            })
             .count();
         assert_eq!(
             scans, 1,
@@ -1027,7 +1074,14 @@ mod tests {
         let mut attempts = Attempts::default();
         let mut passes = Vec::new();
         for _ in 0..12 {
-            match backfill_pass(home, &store, &source, &mut attempts, Some(1), Some(3)) {
+            match backfill_pass(
+                home,
+                &store,
+                &source,
+                &mut attempts,
+                at_activity(1),
+                Some(3),
+            ) {
                 Some(true) => {
                     passes.push(true);
                     break;
@@ -1064,7 +1118,7 @@ mod tests {
             let mut attempts = Attempts::default();
             let mut scans = 0;
             for _ in 0..4 {
-                if !attempts.due(Some(9)) {
+                if !attempts.due(at_activity(9)) {
                     continue;
                 }
                 scans += 1;
@@ -1080,7 +1134,7 @@ mod tests {
                     &store,
                     scanned,
                     &mut attempts,
-                    Some(9),
+                    at_activity(9),
                     now,
                     &ResolverPricing::new(home)
                 ));
@@ -1104,28 +1158,233 @@ mod tests {
             (true, None, digest, false),
             (true, None, None, false),
         ] {
+            let parked_at = Live {
+                newest_activity_ms: Some(5),
+                revision: 3,
+            };
             let mut attempts = Attempts::default();
-            attempts.settle(by_content, sent, saved, Some(5));
+            attempts.settle(by_content, sent, saved, parked_at);
             assert_eq!(
-                attempts.parked_at_activity.is_some(),
+                attempts.parked_at.is_some(),
                 parked,
                 "{by_content} {sent:?} {saved:?}"
             );
-            assert_eq!(attempts.due(Some(5)), !parked);
-            assert!(attempts.due(Some(6)));
+            assert_eq!(attempts.due(parked_at), !parked);
+            assert!(attempts.due(Live {
+                newest_activity_ms: Some(6),
+                ..parked_at
+            }));
+            attempts.settle(by_content, sent, saved, parked_at);
+            assert!(attempts.due(Live {
+                revision: 5,
+                ..parked_at
+            }));
+            attempts.settle(
+                by_content,
+                sent,
+                saved,
+                Live {
+                    revision: 5,
+                    ..parked_at
+                },
+            );
+            assert_eq!(
+                attempts.due(Live {
+                    revision: 5,
+                    ..parked_at
+                }),
+                !parked,
+                "a revision that moved twice wakes the source once"
+            );
         }
     }
 
     #[test]
-    fn live_activity_comes_from_the_live_source_states() {
+    fn live_sources_join_the_live_activity_and_the_live_revisions() {
         let states = [
             json!({"host":"ubuntu","tool":"devin","counts":{"freshness":{"newestActivityMs":42}}}),
             json!({"host":"ubuntu","tool":"codex","counts":{}}),
             json!({"host":"nas1","tool":"devin","counts":{"freshness":{"newestActivityMs":null}}}),
         ];
-        let live = live_activity(&states);
-        assert_eq!(live.len(), 1);
-        assert_eq!(live[&("ubuntu".to_owned(), "devin".to_owned())], 42);
+        let mut revisions = LiveRevisions::new();
+        note_live_revisions(&mut revisions, "ubuntu", &["devin".to_owned()]);
+        note_live_revisions(&mut revisions, "nas1", &["devin".to_owned()]);
+        note_live_revisions(&mut revisions, "nas1", &["devin".to_owned()]);
+        let live = live_sources(&states, &revisions);
+        assert_eq!(live.len(), 2);
+        assert_eq!(
+            live[&("ubuntu".to_owned(), "devin".to_owned())],
+            Live {
+                newest_activity_ms: Some(42),
+                revision: 1
+            }
+        );
+        assert_eq!(
+            live[&("nas1".to_owned(), "devin".to_owned())],
+            Live {
+                newest_activity_ms: None,
+                revision: 2
+            }
+        );
+    }
+
+    fn add_devin_reply(conn: &rusqlite::Connection, id: &str, at: i64, metrics: Value) {
+        let message = json!({"message_id": id, "role": "assistant", "metadata": {"request_id": id,
+            "created_at": aac_num::ecma::to_iso_string(at).expect("reply date"),
+            "generation_model": "devin-model", "metrics": metrics}});
+        conn.execute(
+            "INSERT INTO message_nodes VALUES ('s1', ?, ?)",
+            rusqlite::params![message.to_string(), at / 1000],
+        )
+        .expect("fixture reply");
+    }
+
+    fn live_pass(home: &Path, store: &Engine, revisions: &mut LiveRevisions, now: i64) -> Live {
+        let kinds = ["devin".to_owned()];
+        let cutoff = now - 31 * super::super::DAY;
+        let mut checkpoint =
+            scan_state::Checkpoint::load(store, "ubuntu").expect("live checkpoint");
+        let args = super::super::scan_request(&kinds, cutoff, json!({}), false, None, true);
+        let requests = checkpoint
+            .requests(store, "ubuntu", args, &kinds, &HashMap::new(), now)
+            .expect("live requests");
+        let request = checkpoint
+            .args(store, "ubuntu", &requests, &kinds)
+            .expect("live arguments")
+            .expect("a live request");
+        let parsed = aac_usage::protocol::parse_request(request.text.get().as_bytes())
+            .expect("parse live request");
+        let env = aac_usage::discover::Env::from([
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("PATH".to_string(), String::new()),
+        ]);
+        let bytes = aac_usage::protocol::scan_owned_bytes(parsed, home, &env);
+        let mut states = Vec::new();
+        let (applied, saved) = super::super::apply_calls(
+            &mut checkpoint,
+            store,
+            "ubuntu",
+            (now, cutoff),
+            vec![(
+                kinds.to_vec(),
+                super::super::Call::Answered {
+                    packed: request.packed,
+                    answer: Ok(super::super::scan_answer::Held::plain(bytes)),
+                },
+            )],
+            &|_| (false, false),
+            &ResolverPricing::new(home),
+            &mut states,
+        )
+        .expect("live apply");
+        saved.expect("live save").expect("live checkpoint saved");
+        note_live_revisions(revisions, "ubuntu", &applied.revised);
+        live_sources(&states, revisions)[&("ubuntu".to_owned(), "devin".to_owned())]
+    }
+
+    #[test]
+    fn a_parked_backfill_wakes_when_the_live_read_sees_its_source_change() {
+        for (case, change, expected) in [
+            ("a repair of history only", "repair", vec![Some(true)]),
+            ("unchanged damage", "none", vec![None]),
+            (
+                "newer live activity",
+                "newer",
+                vec![Some(false), Some(false), None],
+            ),
+            (
+                "one unrelated write",
+                "once",
+                vec![Some(false), Some(false), None],
+            ),
+            (
+                "two unrelated writes",
+                "twice",
+                vec![Some(false), Some(false), None],
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("fixture home");
+            let home = dir.path();
+            let db = home.join(".local/share/devin/cli/sessions.db");
+            std::fs::create_dir_all(db.parent().expect("fixture parent")).expect("fixture folder");
+            let conn = rusqlite::Connection::open(&db).expect("open fixture db");
+            conn.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+                 CREATE TABLE message_nodes (session_id TEXT, chat_message TEXT, created_at INTEGER);
+                 INSERT INTO sessions VALUES ('s1', '/work', 'devin-model');",
+            )
+            .expect("fixture schema");
+            let now = aac_store::engine::now_ms() as i64;
+            let recent = now - super::super::DAY;
+            let historical = now - 45 * super::super::DAY;
+            let whole = |input: u64, output: u64| json!({"input_tokens": input, "output_tokens": output, "cache_read_tokens": 0, "cache_creation_tokens": 0});
+            add_devin_reply(&conn, "recent", recent, whole(71, 13));
+            add_devin_reply(
+                &conn,
+                "historical-neighbor",
+                historical - 3_600_000,
+                whole(91, 17),
+            );
+            add_devin_reply(
+                &conn,
+                "historical-target",
+                historical,
+                json!({"input_tokens": null, "output_tokens": 9}),
+            );
+            let store =
+                aac_store::ops::open_engine(home.join("store").to_str().expect("path"), None, None)
+                    .expect("open activity store");
+            let source = Source {
+                computer: "ubuntu",
+                tool: "devin",
+                epoch: 0,
+            };
+            let mut revisions = LiveRevisions::new();
+            let mut attempts = Attempts::default();
+            let before = live_pass(home, &store, &mut revisions, now);
+            let parked = (0..3)
+                .map(|_| backfill_pass(home, &store, &source, &mut attempts, before, None))
+                .collect::<Vec<_>>();
+            assert_eq!(parked, [Some(false), Some(false), None], "{case}");
+            let write = |sql: &str| conn.execute_batch(sql).expect("fixture write");
+            match change {
+                "repair" => {
+                    write(&format!(
+                        "DELETE FROM message_nodes WHERE created_at = {}",
+                        historical / 1000
+                    ));
+                    add_devin_reply(&conn, "historical-target", historical, whole(61, 9));
+                }
+                "newer" => add_devin_reply(&conn, "recent-new", recent + 3_600_000, whole(89, 19)),
+                "once" => write("UPDATE sessions SET working_directory = '/moved'"),
+                "twice" => {
+                    write("UPDATE sessions SET working_directory = '/moved'");
+                    live_pass(home, &store, &mut revisions, now + 1);
+                    write("UPDATE sessions SET working_directory = '/moved-again'");
+                }
+                _ => {}
+            }
+            let after = live_pass(home, &store, &mut revisions, now + 2);
+            assert_eq!(
+                after.newest_activity_ms > before.newest_activity_ms,
+                change == "newer",
+                "{case}: {before:?} {after:?}"
+            );
+            assert_eq!(
+                after.revision != before.revision,
+                change != "none",
+                "{case}: {before:?} {after:?}"
+            );
+            let woken = (0..expected.len())
+                .map(|_| backfill_pass(home, &store, &source, &mut attempts, after, None))
+                .collect::<Vec<_>>();
+            assert_eq!(woken, expected, "{case}");
+            assert_eq!(
+                source.done(&store).expect("marker"),
+                change == "repair",
+                "{case}"
+            );
+        }
     }
 
     #[test]
