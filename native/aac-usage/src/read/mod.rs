@@ -38,6 +38,7 @@ pub struct LineBox {
     plain_message_cut: Option<u64>,
     plain_file_stamp: Option<codex::PlainFileStamp>,
     plain_message_verify: Option<(u64, String)>,
+    plain_message_verify_same: bool,
     plain_message_mismatch: bool,
     plain_append_from: u64,
     pub codex_prefix_saved: Option<String>,
@@ -129,10 +130,10 @@ impl LineBox {
                     codex::settled_bind(stamp, &current.head, &current.tail, self.through, &digest, &midstate)
                 });
             let prefix = util::CodexMessagePrefix::v2(self.through, digest, midstate, bind, tail);
-            let through = if self.plain_message_verify.is_some() {
-                0
-            } else {
-                self.plain_message_cut.unwrap_or(self.through)
+            let through = match &self.plain_message_verify {
+                Some((verify_end, _)) if self.plain_message_verify_same && self.through < *verify_end => self.through,
+                Some(_) => 0,
+                None => self.plain_message_cut.unwrap_or(self.through),
             };
             collector.save_plain_codex_messages(key, through, prefix, complete);
         }
@@ -1284,6 +1285,7 @@ fn read_open_file(
             if let Some((through, digest)) = candidate {
                 line_box.message_from = through;
                 line_box.plain_message_verify = Some((through, digest));
+                line_box.plain_message_verify_same = collector.holds_same_codex_file(filekey);
                 inline_verify = true;
             } else {
                 restored_plain = collector.restore_plain_codex_messages(filekey, file, None);
@@ -1295,7 +1297,22 @@ fn read_open_file(
                     .unwrap_or(0);
             }
         } else {
-            restored_plain = collector.restore_plain_codex_messages(filekey, file, line_box.codex_prefix.as_ref());
+            let resumed = if initial_skip > 0 && line_box.codex_prefix.is_none() {
+                collector.prior_print("codex", filekey).and_then(|prior| {
+                    prior.msg_through().filter(|through| *through == initial_skip)?;
+                    let prefix = prior
+                        .codex_message_prefix()
+                        .filter(|prefix| prefix.end == initial_skip)?;
+                    codex::resume_plain_midstate(file, initial_skip, &prefix.digest, prefix.midstate.as_deref()?)
+                })
+            } else {
+                None
+            };
+            restored_plain = collector.restore_plain_codex_messages(
+                filekey,
+                file,
+                resumed.as_ref().or(line_box.codex_prefix.as_ref()),
+            );
             let message_from = collector
                 .pending
                 .get(kind)
@@ -2373,7 +2390,7 @@ fn scan_codex_work(
             };
             #[cfg(feature = "test-seams")]
             codex::seam::body_opening(path);
-            let replaces_prior = collector.codex_replaces_prior(&key, path);
+            let replaces_prior = collector.codex_replaces_prior(&key);
             let (from, state) = collector.resume_point("codex", &key);
             let mut line_box = LineBox {
                 through: from,

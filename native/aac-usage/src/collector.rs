@@ -471,20 +471,26 @@ impl Collector {
                     .is_some_and(|stamp| current.change_stamp != Some(stamp))
     }
 
-    pub(crate) fn codex_replaces_prior(&self, key: &str, path: &Path) -> bool {
-        let plain = crate::read::codex::is_plain("codex", path);
-        self.store_incremental
-            && self.prior_print("codex", key).is_some_and(|prior| {
-                plain && prior.needs_append_prefix()
-                    || self
-                        .pending
-                        .get("codex")
-                        .and_then(|prints| prints.get(key))
-                        .is_some_and(|current| {
-                            util::same_prior_print(Some(prior), current)
-                                && Self::codex_needs_whole_reread(prior, current, plain)
-                        })
-            })
+    fn holds_same_file(prior: &PriorPrint, current: &Print) -> bool {
+        util::same_prior_print(Some(prior), current)
+            && (!prior.has_file_identity()
+                || current
+                    .file_identity
+                    .as_deref()
+                    .is_some_and(|identity| prior.file_identity_eq_str(identity)))
+    }
+
+    pub(crate) fn holds_same_codex_file(&self, key: &str) -> bool {
+        self.prior_print("codex", key).is_some_and(|prior| {
+            self.pending
+                .get("codex")
+                .and_then(|prints| prints.get(key))
+                .is_some_and(|current| Self::holds_same_file(prior, current))
+        })
+    }
+
+    pub(crate) fn codex_replaces_prior(&self, key: &str) -> bool {
+        self.store_incremental && self.holds_same_codex_file(key)
     }
 
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
@@ -832,22 +838,14 @@ impl Collector {
             current.tail = util::sha256_hex(format!("{}\n{}", current.tail, deps).as_bytes());
         }
         let prior = self.prior_print(kind, &key);
-        let same = util::same_prior_print(prior, &current)
-            && prior.is_none_or(|p| !p.session_rebound())
-            && prior.is_none_or(|p| {
-                !p.has_file_identity()
-                    || current
-                        .file_identity
-                        .as_deref()
-                        .is_some_and(|identity| p.file_identity_eq_str(identity))
-            });
+        let same = prior.is_some_and(|p| Self::holds_same_file(p, &current) && !p.session_rebound());
         let replay_prefix = prior.is_some_and(|print| self.needs_codex_prefix_replay(kind, path, print));
         let reread_codex = self.store_incremental
             && kind == "codex"
             && same
             && prior.is_some_and(|prior| Self::codex_needs_whole_reread(prior, &current, plain_codex));
         let recheck_codex_skipped =
-            reread_codex && prior.is_some_and(|prior| prior.usage_skip_predates_classifier(kind));
+            kind == "codex" && prior.is_some_and(|prior| prior.usage_skip_predates_classifier(kind));
         if same && !replay_prefix && !reread_codex {
             current.append_state = self
                 .prior
@@ -988,6 +986,10 @@ impl Collector {
         let Some(mut print) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
         };
+        self.carry_prior_flags(kind, key, &mut print, self.usage_skip_rechecks.contains(key));
+        if print.usage_skipped == Some(true) || print.unread_usage == Some(true) {
+            self.usage_partial.insert(kind.to_string());
+        }
         if self.messages_wanted && !crate::read::codex::is_plain(kind, path) {
             if self.messages_cut {
                 if let Some(last) = self.msg_cursor.remove(&(kind.to_owned(), key.to_owned())) {
@@ -1085,16 +1087,7 @@ impl Collector {
         let Some(mut print) = self.pending.get("omp").and_then(|m| m.get(key)).cloned() else {
             return;
         };
-        if let Some(prior) = self.prior_print("omp", key)
-            && util::same_prior_print(Some(prior), &print)
-        {
-            if prior.unread_usage() {
-                print.unread_usage = Some(true);
-            }
-            if prior.estimated_clock() {
-                print.estimated_clock = Some(true);
-            }
-        }
+        self.carry_prior_flags("omp", key, &mut print, true);
         print.usage_skipped = Some(true);
         print.omp_oversized_checked = false;
         print.progress = Some(ReadProgress {
@@ -1128,31 +1121,37 @@ impl Collector {
         }
     }
 
-    fn keep_confirmed(&mut self, kind: &str, key: &str, mut pending: Print) {
-        let rechecked_skip = self.usage_skip_rechecks.remove(key);
-        let verified_append = pending
+    fn carry_prior_flags(&self, kind: &str, key: &str, print: &mut Print, rechecked_skip: bool) {
+        let verified_append = print
             .progress
             .as_ref()
             .is_some_and(|progress| progress.from.is_some_and(|from| from > 0) && progress.through.is_none());
-        if let Some(prior) = self.prior_print(kind, key)
-            && (util::same_prior_print(Some(prior), &pending) || verified_append)
-        {
-            if !rechecked_skip && prior.usage_skipped() {
-                pending.usage_skipped = Some(true);
-            }
-            if !rechecked_skip && prior.omp_oversized_checked() {
-                pending.omp_oversized_checked = true;
-            }
-            if !rechecked_skip && prior.codex_oversized_checked() {
-                pending.codex_oversized_checked = true;
-            }
-            if prior.unread_usage() {
-                pending.unread_usage = Some(true);
-            }
-            if prior.estimated_clock() {
-                pending.estimated_clock = Some(true);
-            }
+        let Some(prior) = self.prior_print(kind, key) else {
+            return;
+        };
+        if !util::same_prior_print(Some(prior), print) && !verified_append {
+            return;
         }
+        if !rechecked_skip && prior.usage_skipped() {
+            print.usage_skipped = Some(true);
+        }
+        if !rechecked_skip && prior.omp_oversized_checked() {
+            print.omp_oversized_checked = true;
+        }
+        if !rechecked_skip && prior.codex_oversized_checked() {
+            print.codex_oversized_checked = true;
+        }
+        if prior.unread_usage() {
+            print.unread_usage = Some(true);
+        }
+        if prior.estimated_clock() {
+            print.estimated_clock = Some(true);
+        }
+    }
+
+    fn keep_confirmed(&mut self, kind: &str, key: &str, mut pending: Print) {
+        let rechecked_skip = self.usage_skip_rechecks.remove(key);
+        self.carry_prior_flags(kind, key, &mut pending, rechecked_skip);
         if self.estimated_files.iter().any(|(k, f)| k == kind && f == key) {
             pending.estimated_clock = Some(true);
         }

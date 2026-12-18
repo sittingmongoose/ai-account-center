@@ -1498,3 +1498,114 @@ fn r79_codex_interior_edit_with_restored_mtime_repairs_usage_without_messages() 
 fn r79_codex_interior_edit_with_restored_mtime_repairs_usage_with_messages() {
     codex_interior_correction_with_restored_mtime(true);
 }
+
+const LONG_HOUR: &str = "2026-12-02T20:00:00.000Z";
+
+fn long_rollout(lab: &Lab, tag: u32, turns: u64) -> String {
+    let path = lab.rebound.with_file_name(format!(
+        "rollout-2026-12-02T20-00-00-{}.jsonl",
+        session_id(tag)
+    ));
+    let when = LONG_HOUR.replace(".000Z", "Z");
+    let mut body = [
+        json!({"type": "session_meta", "payload": {"id": session_id(tag), "originator": "codex_cli_rs", "cli_version": "1"}}),
+        json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect::<String>();
+    for turn in 1..=turns {
+        body.push_str(&format!(
+            "{}\n",
+            json!({"timestamp": when, "type": "event_msg", "payload": {"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}}})
+        ));
+    }
+    std::fs::write(&path, body).expect("long rollout");
+    file_key(tag)
+}
+
+fn pass_with_lines(
+    lab: &mut Lab,
+    now: i64,
+    lines: Option<u64>,
+    edit: impl FnOnce(&mut Map<String, Value>),
+) -> Pass {
+    let (text, packed) = lab.request(now);
+    let mut frame: Value = serde_json::from_str(&text).expect("request json");
+    edit(
+        frame["fingerprints"]["codex"]
+            .as_object_mut()
+            .expect("codex prints"),
+    );
+    let mut request =
+        aac_usage::protocol::parse_request(frame.to_string().as_bytes()).expect("agent request");
+    request.line_budget = lines;
+    let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(
+        request,
+        lab.home.path(),
+        &lab.env(),
+        REPLY_CAP,
+    );
+    lab.merge(now, packed, bytes)
+}
+
+#[test]
+fn r80_a_cut_reread_counts_each_row_once_and_finishes() {
+    let mut lab = Lab::new();
+    let key = long_rollout(&lab, 0x7777_0001, 6);
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert_eq!(lab.hour_input(LONG_HOUR), 600);
+
+    let reread = pass_with_lines(&mut lab, start + MINUTE, Some(4), |prints| {
+        let print = prints.get_mut(&key).expect("long print");
+        print["usageSkipped"] = json!(true);
+        print
+            .as_object_mut()
+            .expect("print object")
+            .remove("codexOversizedChecked");
+    });
+    assert_eq!(
+        reread.answer["kinds"]["codex"]["replacedFiles"],
+        json!([key])
+    );
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + MINUTE), 200);
+
+    let resumed = pass_with_lines(&mut lab, start + 2 * MINUTE, Some(2), |_| {});
+    assert!(!resumed.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + 2 * MINUTE), 400);
+
+    let finished = pass_with_lines(&mut lab, start + 3 * MINUTE, None, |_| {});
+    assert!(finished.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + 3 * MINUTE), 600);
+    assert_eq!(lab.hour_input(LONG_HOUR), 600);
+    assert_eq!(lab.hour_input(FIRST_HOUR), 100);
+    assert_eq!(lab.hour_input(BYSTANDER_HOUR), 50);
+}
+
+#[test]
+fn r80_a_restart_cut_before_its_first_row_counts_each_row_once() {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    let key = long_rollout(&lab, 0x7777_0002, 6);
+    let first = pass_with_lines(&mut lab, start + MINUTE, Some(4), |_| {});
+    assert!(!first.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + MINUTE), 200);
+
+    let restarted = pass_with_lines(&mut lab, start + 2 * MINUTE, Some(2), |prints| {
+        let print = prints.get_mut(&key).expect("long print");
+        print["msgThrough"] = json!(0);
+        print
+            .as_object_mut()
+            .expect("print object")
+            .remove("msgHead");
+    });
+    assert!(!restarted.complete);
+
+    let finished = pass_with_lines(&mut lab, start + 3 * MINUTE, None, |_| {});
+    assert!(finished.complete);
+    assert_eq!(lab.cached_hour_input(LONG_HOUR, start + 3 * MINUTE), 600);
+    assert_eq!(lab.hour_input(LONG_HOUR), 600);
+}
