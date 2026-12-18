@@ -220,6 +220,55 @@ fn check_settled(home: &Path, path: &Path) {
 }
 
 #[test]
+fn a_parsed_request_settles_only_a_null_or_older_integer_usage_clock() {
+    let clocks = [
+        (Some(json!(null)), true),
+        (Some(json!(1)), true),
+        (Some(json!(-3)), true),
+        (Some(json!(9)), true),
+        (Some(json!(10)), false),
+        (Some(json!(20)), false),
+        (None, false),
+        (Some(json!(5.5)), false),
+        (Some(json!(1.0)), false),
+        (Some(json!(1e3)), false),
+        (Some(json!("1")), false),
+        (Some(json!(false)), false),
+        (Some(json!({})), false),
+        (Some(json!([])), false),
+        (Some(json!(u64::MAX)), false),
+        (Some(json!(i64::MAX as u64 + 1)), false),
+    ];
+    let mut prints = serde_json::Map::new();
+    for (n, (clock, _)) in clocks.iter().enumerate() {
+        let mut print = json!({"pathKey": "p", "mtimeMs": 1});
+        if let Some(clock) = clock {
+            print["newestUsageMs"] = clock.clone();
+        }
+        prints.insert(format!("{n:064x}"), print);
+    }
+    let packed = protocol::pack_settled(&prints).expect("pack settled");
+    let plain = json!({"kinds":["omp"],"minDateMs":0,"cwd":false,"fingerprints":{
+        "_store":{"settledBefore":{"omp":10},"settledSlot":1},"omp":prints}});
+    let packed = json!({"kinds":["omp"],"minDateMs":0,"cwd":false,"fingerprints":{
+        "_store":{"settledBefore":{"omp":10},"settledSlot":1,"settledPacked":{"omp":packed}}}});
+    let mut wrong = Vec::new();
+    for (label, request) in [("plain", plain), ("packed", packed)] {
+        let parsed = protocol::parse_request(request.to_string().as_bytes()).expect("parse request");
+        let kind = parsed.prior.kinds.get("omp").expect("omp prints");
+        for (n, (clock, settles)) in clocks.iter().enumerate() {
+            let got = kind
+                .get_hash(&aac_usage::prior::CompactHash::from_text(&format!("{n:064x}")))
+                .map(|print| print.is_settled(10));
+            if got != Some(*settles) {
+                wrong.push(format!("{label} {clock:?} expected {settles} got {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
 fn settled_packed_parses_into_typed_prior_without_value_map_and_keeps_scan_parity() {
     let home = tempfile::tempdir().unwrap();
     let path = fixture(home.path());

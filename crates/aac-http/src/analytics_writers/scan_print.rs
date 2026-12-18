@@ -669,8 +669,28 @@ mod tests {
         no_usage["newestUsageMs"] = json!(null);
         cases.push(json!(5));
         cases.push(json!({"pathKey":"k","mtimeMs":-1,"newestUsageMs":-3}));
+        let mut boundaries = Vec::new();
+        for (mtime, usage) in [(5, json!(4)), (4, json!(5)), (5, json!(null))] {
+            let mut edge = base.clone();
+            edge["mtimeMs"] = json!(mtime);
+            edge["newestUsageMs"] = usage;
+            boundaries.push(edge.clone());
+            cases.push(edge);
+        }
+        for edge in boundaries {
+            assert!(
+                !settled(&print(edge.clone()).fields(), 5),
+                "a clock equal to the cutoff is not older than it: {edge}"
+            );
+            assert!(
+                !aac_usage::collector::settled_print(&edge, 5),
+                "a clock equal to the cutoff is not older than it: {edge}"
+            );
+            assert!(settled(&print(edge.clone()).fields(), 6), "{edge}");
+            assert!(aac_usage::collector::settled_print(&edge, 6), "{edge}");
+        }
         for case in cases {
-            for cutoff in [0, 10] {
+            for cutoff in [0, 4, 5, 6, 10] {
                 assert_eq!(
                     settled(&print(case.clone()).fields(), cutoff),
                     aac_usage::collector::settled_print(&case, cutoff),
