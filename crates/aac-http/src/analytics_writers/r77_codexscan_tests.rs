@@ -1983,3 +1983,116 @@ fn r80_a_tool_past_either_frame_limit_is_never_ok_and_keeps_its_usage() {
     assert_eq!(empty["text"], "Can't read", "{empty}");
     assert_eq!(empty["tone"], "unavailable", "{empty}");
 }
+
+const R83_BURST: u32 = 9_000;
+const R83_FITS: u32 = 2_500;
+
+impl Lab {
+    fn r83_burst_rollouts(&self, count: u32) {
+        let day = self.rebound.parent().expect("rollout dir");
+        for index in 0..count {
+            let tag = 0x2000_0000 + index;
+            std::fs::write(
+                day.join(format!(
+                    "rollout-2026-12-01T12-00-00-{}.jsonl",
+                    session_id(tag)
+                )),
+                rollout_body(tag, QUIET_HOUR, 10),
+            )
+            .expect("burst session");
+        }
+    }
+
+    fn r83_framed_pass(&mut self, now: i64) -> (usize, Pass) {
+        let args = self.scan_args(now).expect("the request fits");
+        let request =
+            aac_usage::protocol::parse_request(args.text.get().as_bytes()).expect("agent request");
+        let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(
+            request,
+            self.home.path(),
+            &self.env(),
+            aac_protocol::MAX_SCAN_FRAME_BYTES,
+        );
+        (bytes.len(), self.merge(now, args.packed, bytes))
+    }
+}
+
+fn r83_burst_passes(count: u32) -> Vec<(usize, usize, usize, u64, bool)> {
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert!(lab.pass(start + MINUTE).complete);
+    let held = lab.inputs();
+    lab.r83_burst_rollouts(count);
+    let mut passes = Vec::new();
+    let mut now = start + MINUTE;
+    loop {
+        now += MINUTE;
+        let (bytes, pass) = lab.r83_framed_pass(now);
+        let codex = &pass.answer["kinds"]["codex"];
+        assert_ne!(
+            codex["messagePageOnly"],
+            true,
+            "pass {}: one message and no rows ({bytes} B)",
+            passes.len() + 1
+        );
+        assert!(bytes <= aac_protocol::MAX_SCAN_FRAME_BYTES);
+        assert_eq!(lab.inputs(), held, "earlier usage is kept");
+        passes.push((
+            bytes,
+            pass.answer["rows"].as_array().map_or(0, Vec::len),
+            pass.answer["messages"].as_array().map_or(0, Vec::len),
+            lab.hour_input(QUIET_HOUR),
+            pass.complete,
+        ));
+        println!(
+            "r83 burst {count} pass {}: {:?}",
+            passes.len(),
+            passes.last()
+        );
+        if pass.complete || passes.len() >= 12 {
+            break;
+        }
+    }
+    passes
+}
+
+#[test]
+fn r83_a_codex_burst_past_the_answer_frame_keeps_rows_and_messages_flowing() {
+    let passes = r83_burst_passes(R83_BURST);
+    let mut delivered = 0;
+    for (index, (_, rows, messages, quiet, _)) in passes.iter().enumerate() {
+        if index + 1 < passes.len() {
+            assert!(
+                *rows > 1 && *messages > 1,
+                "pass {}: {rows} rows, {messages} messages",
+                index + 1
+            );
+        }
+        assert!(*quiet >= delivered, "pass {}: usage went back", index + 1);
+        if *rows > 0 {
+            assert!(
+                *quiet > delivered,
+                "pass {}: rows stalled at {quiet}",
+                index + 1
+            );
+        }
+        delivered = *quiet;
+    }
+    let last = passes.last().expect("a pass");
+    assert!(last.4, "the burst completes: {passes:?}");
+    assert!(
+        passes.len() > 1,
+        "the burst needs more than one page: {passes:?}"
+    );
+    assert_eq!(delivered, u64::from(R83_BURST) * 10);
+}
+
+#[test]
+fn r83_a_codex_burst_that_fits_the_frame_completes_in_one_pass() {
+    let passes = r83_burst_passes(R83_FITS);
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    assert!(passes[0].4);
+    assert_eq!(passes[0].3, u64::from(R83_FITS) * 10);
+    assert_eq!(passes[0].2, R83_FITS as usize);
+}

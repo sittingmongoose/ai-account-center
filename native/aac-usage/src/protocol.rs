@@ -1342,6 +1342,11 @@ impl KindAnswer {
     }
 }
 
+struct FilePage {
+    ordered: Vec<String>,
+    keep: usize,
+}
+
 struct StashedQuiet {
     prev_truncated: bool,
     kinds: Vec<StashedKindQuiet>,
@@ -2111,6 +2116,43 @@ impl ScanAnswer {
                 self.messages_cut = true;
                 base = encode(&self).len();
             }
+            let mut narrowed = false;
+            let mut file_page: Option<FilePage> = None;
+            while base + reserve + json_size(&MessageWire(&self.messages[0])) > cap {
+                let Some(active_idx) = self.active_kind_index() else {
+                    break;
+                };
+                if self.kinds.len() > 1 && !narrowed {
+                    self.narrow_to_kind(active_idx);
+                    narrowed = true;
+                } else if let Some(page) = file_page.as_mut() {
+                    if page.keep <= 1 {
+                        break;
+                    }
+                    page.keep = (page.keep / 2).max(1);
+                    self.retain_files(active_idx, &page.ordered[..page.keep]);
+                } else {
+                    self.messages_wanted = true;
+                    file_page = self.page_files(active_idx, cap.saturating_sub(reserve));
+                    self.messages_wanted = false;
+                    if file_page.is_none() {
+                        break;
+                    }
+                }
+                stashed_quiet = None;
+                if self.messages.is_empty() {
+                    self.messages_wanted = true;
+                    return self.page_aggregate(cap);
+                }
+                self.messages_wanted = true;
+                let trimmed = encode(&self);
+                if trimmed.len() <= cap {
+                    return trimmed;
+                }
+                drop(trimmed);
+                self.messages_wanted = false;
+                base = encode(&self).len();
+            }
             let (mut saved_fresh, mut saved_partial) = self.snapshot_fresh();
             let initial_keep = |messages: &[Message], base_len: usize| -> usize {
                 let mut left = cap.saturating_sub(base_len + reserve);
@@ -2315,15 +2357,8 @@ impl ScanAnswer {
         self.capped_pending_page(cap, current)
     }
 
-    fn page_aggregate(mut self, cap: usize) -> Vec<u8> {
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
-        let current = encode(&self);
-        if current.len() <= cap {
-            return current;
-        }
-
-        let active_idx = self
-            .kinds
+    fn active_kind_index(&self) -> Option<usize> {
+        self.kinds
             .iter()
             .position(|(_, data)| {
                 data.fingerprints
@@ -2345,28 +2380,117 @@ impl ScanAnswer {
                 self.kinds
                     .iter()
                     .position(|(_, data)| !data.fingerprints.fresh.is_empty())
-            });
-        let Some(active_idx) = active_idx else {
+            })
+    }
+
+    fn narrow_to_kind(&mut self, active_idx: usize) {
+        let active_kind = self.kinds[active_idx].0.clone();
+        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
+        self.truncated = true;
+        for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
+            if idx != active_idx {
+                *data = KindAnswer::pending();
+            } else if fresh_replacements {
+                data.retain_fresh_replacements();
+            }
+        }
+        if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
+            kinds_obj.retain(|k, _| k == &active_kind);
+        }
+        self.rows.retain(|r| r.kind == active_kind);
+        self.srows.retain(|r| r.kind == active_kind);
+        self.messages.retain(|m| m.kind == active_kind);
+        self.retain_referenced_sessions();
+    }
+
+    fn page_files(&mut self, active_idx: usize, cap: usize) -> Option<FilePage> {
+        let (active_kind, data) = &self.kinds[active_idx];
+        if data.fingerprints.fresh.len() <= 1 {
+            return None;
+        }
+        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
+        let mut ordered: Vec<String> = data.fingerprints.fresh.keys().cloned().collect();
+        ordered.sort_by_key(|key| {
+            let resuming = data
+                .fingerprints
+                .fresh
+                .get(key)
+                .is_some_and(|p| p.progress.as_ref().is_some_and(|prog| prog.from.is_some()));
+            (!resuming, data.prior_unchanged.contains(key), key.clone())
+        });
+        let mut per_file: HashMap<&str, usize> = HashMap::new();
+        for (key, print) in &data.fingerprints.fresh {
+            *per_file.entry(key.as_str()).or_default() += key.len() + 4 + json_size(print);
+        }
+        if fresh_replacements {
+            for key in data.replaced_files.iter().flatten() {
+                *per_file.entry(key.as_str()).or_default() += json_size(key) + 1;
+            }
+        }
+        for row in &self.rows {
+            *per_file.entry(row.filekey.as_str()).or_default() += json_size(&RowWire(row)) + 1;
+        }
+        for srow in &self.srows {
+            *per_file.entry(srow.filekey.as_str()).or_default() += json_size(&SessionRowWire(srow)) + 1;
+        }
+        if self.messages_wanted {
+            for message in self.messages.iter().filter(|m| &m.kind == active_kind) {
+                *per_file.entry(message.filekey.as_str()).or_default() += json_size(&MessageWire(message)) + 1;
+            }
+        }
+        let total_files: usize = per_file.values().sum();
+        let full_len = serde_json::to_vec(&*self).map_or(usize::MAX, |bytes| bytes.len());
+        let mut used = full_len.saturating_sub(total_files);
+        let mut keep = 0usize;
+        for key in &ordered {
+            let cost = per_file.get(key.as_str()).copied().unwrap_or(0);
+            if keep > 0 && used + cost > cap {
+                break;
+            }
+            used += cost;
+            keep += 1;
+        }
+        let keep = keep.max(1).min(ordered.len().saturating_sub(1));
+        self.truncated = true;
+        let data = &mut self.kinds[active_idx].1;
+        data.partial = true;
+        if self.kinds[active_idx].0 == "cursor" {
+            prune_cursor_replaced(&mut self.kinds[active_idx].1);
+        }
+        self.retain_files(active_idx, &ordered[..keep]);
+        Some(FilePage { ordered, keep })
+    }
+
+    fn retain_files(&mut self, active_idx: usize, kept: &[String]) {
+        let kept: HashSet<&str> = kept.iter().map(String::as_str).collect();
+        let (active_kind, data) = &mut self.kinds[active_idx];
+        data.fingerprints.fresh.retain(|k, _| kept.contains(k.as_str()));
+        if matches!(active_kind.as_str(), "codex" | "claude") {
+            data.retain_fresh_replacements();
+        }
+        let active_kind = active_kind.as_str();
+        self.rows.retain(|r| kept.contains(r.filekey.as_str()));
+        self.srows.retain(|r| kept.contains(r.filekey.as_str()));
+        self.messages
+            .retain(|m| m.kind == active_kind && kept.contains(m.filekey.as_str()));
+        self.retain_referenced_sessions();
+    }
+
+    fn page_aggregate(mut self, cap: usize) -> Vec<u8> {
+        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        let current = encode(&self);
+        if current.len() <= cap {
+            return current;
+        }
+
+        let Some(active_idx) = self.active_kind_index() else {
             return self.bound_empty_aggregate(cap, current);
         };
         let active_kind = self.kinds[active_idx].0.clone();
         let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
 
         if self.kinds.len() > 1 {
-            self.truncated = true;
-            for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
-                if idx != active_idx {
-                    *data = KindAnswer::pending();
-                } else if fresh_replacements {
-                    data.retain_fresh_replacements();
-                }
-            }
-            if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
-                kinds_obj.retain(|k, _| k == &active_kind);
-            }
-            self.rows.retain(|r| r.kind == active_kind);
-            self.srows.retain(|r| r.kind == active_kind);
-            self.retain_referenced_sessions();
+            self.narrow_to_kind(active_idx);
             let page = encode(&self);
             if page.len() <= cap {
                 return page;
@@ -2374,76 +2498,15 @@ impl ScanAnswer {
         }
 
         let mut cursor_pruned = false;
-        if self.kinds[active_idx].1.fingerprints.fresh.len() > 1 {
-            let mut ordered: Vec<String> = self.kinds[active_idx].1.fingerprints.fresh.keys().cloned().collect();
-            let fresh_ref = &self.kinds[active_idx].1.fingerprints.fresh;
-            let unchanged_ref = &self.kinds[active_idx].1.prior_unchanged;
-            ordered.sort_by_key(|key| {
-                let resuming = fresh_ref
-                    .get(key)
-                    .is_some_and(|p| p.progress.as_ref().is_some_and(|prog| prog.from.is_some()));
-                let unchanged = unchanged_ref.contains(key);
-                (!resuming, unchanged, key.clone())
-            });
-            let mut per_file: HashMap<&str, usize> = HashMap::new();
-            for (key, print) in fresh_ref {
-                *per_file.entry(key.as_str()).or_default() += key.len() + 4 + json_size(print);
-            }
-            if fresh_replacements {
-                for key in self.kinds[active_idx].1.replaced_files.iter().flatten() {
-                    *per_file.entry(key.as_str()).or_default() += json_size(key) + 1;
-                }
-            }
-            for row in &self.rows {
-                *per_file.entry(row.filekey.as_str()).or_default() += json_size(&RowWire(row)) + 1;
-            }
-            for srow in &self.srows {
-                *per_file.entry(srow.filekey.as_str()).or_default() += json_size(&SessionRowWire(srow)) + 1;
-            }
-            let total_files: usize = per_file.values().sum();
-            let full_len = encode(&self).len();
-            let base_est = full_len.saturating_sub(total_files);
-            let mut used = base_est;
-            let mut keep = 0usize;
-            for key in &ordered {
-                let cost = per_file.get(key.as_str()).copied().unwrap_or(0);
-                if keep > 0 && used + cost > cap {
-                    break;
-                }
-                used += cost;
-                keep += 1;
-            }
-            keep = keep.max(1).min(ordered.len().saturating_sub(1));
-            self.truncated = true;
-            let data = &mut self.kinds[active_idx].1;
-            data.partial = true;
-            if active_kind == "cursor" {
-                prune_cursor_replaced(data);
-                cursor_pruned = true;
-            }
-            let kept_set: HashSet<String> = ordered.iter().take(keep).cloned().collect();
-            data.fingerprints.fresh.retain(|k, _| kept_set.contains(k));
-            if fresh_replacements {
-                data.retain_fresh_replacements();
-            }
-            self.rows.retain(|r| kept_set.contains(&r.filekey));
-            self.srows.retain(|r| kept_set.contains(&r.filekey));
-            self.retain_referenced_sessions();
+        if let Some(FilePage { ordered, mut keep }) = self.page_files(active_idx, cap) {
+            cursor_pruned = active_kind == "cursor";
             let mut page = encode(&self);
             if page.len() <= cap {
                 return page;
             }
             while keep > 1 && page.len() > cap {
                 keep = (keep / 2).max(1);
-                let kept_set: HashSet<String> = ordered.iter().take(keep).cloned().collect();
-                let data = &mut self.kinds[active_idx].1;
-                data.fingerprints.fresh.retain(|k, _| kept_set.contains(k));
-                if fresh_replacements {
-                    data.retain_fresh_replacements();
-                }
-                self.rows.retain(|r| kept_set.contains(&r.filekey));
-                self.srows.retain(|r| kept_set.contains(&r.filekey));
-                self.retain_referenced_sessions();
+                self.retain_files(active_idx, &ordered[..keep]);
                 page = encode(&self);
                 if page.len() <= cap {
                     return page;
@@ -4761,6 +4824,122 @@ mod r75_paging_tests {
             one_message_pages.is_empty(),
             "kinds whose droppable quiet set held the frame, sending one message and no rows: {one_message_pages:?}"
         );
+    }
+
+    const R83_FILES: usize = 200;
+    const R83_TURNS: usize = 2;
+
+    fn r83_burst(kind: &str) -> ScanAnswer {
+        let mut fresh = BTreeMap::new();
+        let mut messages = Vec::new();
+        let mut rows = Vec::new();
+        for file in 0..R83_FILES {
+            let key = util::sha256_hex(format!("r83-{kind}-burst-{file}").as_bytes());
+            let mut print = Print::plain(4096, 1_794_747_600_000, "h".repeat(64), "t".repeat(64));
+            print.usage_clock = true;
+            print.msg_through = Some(R83_TURNS as u64 * 100);
+            print.msg_head = Some("h".repeat(64));
+            fresh.insert(key.clone(), print);
+            for turn in 0..R83_TURNS {
+                messages.push(sample_message(
+                    kind,
+                    &key,
+                    &format!("r83-{kind}-{file}-{turn}"),
+                    1_794_747_600_000 + turn as i64,
+                    Some(turn as u64 * 100),
+                ));
+            }
+            rows.push(Row {
+                kind: kind.to_owned(),
+                filekey: key,
+                model: "fixture-model".to_owned(),
+                provider: None,
+                hour: "2026-11-14 12:00".to_owned(),
+                session: Some(format!("aac-session-v1:r83-{file}")),
+                tokens: [20, 10, 0, 0],
+                cost: 0.0,
+                events: R83_TURNS as u64,
+                stamped: false,
+            });
+        }
+        let mut answer = make_answer(
+            vec![(kind.to_owned(), empty_kind(fresh))],
+            messages,
+            false,
+            json!({"kinds": {}}),
+        );
+        answer.rows = rows;
+        answer
+    }
+
+    #[test]
+    fn r83_a_burst_past_the_frame_pages_rows_and_messages_together() {
+        for kind in ["codex", "omp"] {
+            let mut rows_only = r83_burst(kind);
+            rows_only.messages.clear();
+            let rows_only = serde_json::to_vec(&rows_only).unwrap().len();
+            let cap = rows_only / 4;
+            let bytes = r83_burst(kind).bounded_bytes(cap);
+            assert!(bytes.len() <= cap, "{kind}: {} > {cap}", bytes.len());
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_ne!(
+                page["kinds"][kind]["messagePageOnly"], true,
+                "{kind}: one message and no rows: {page}"
+            );
+            let prints = page["kinds"][kind]["fingerprints"].as_object().unwrap();
+            let rows = page["rows"].as_array().unwrap();
+            let messages = page["messages"].as_array().unwrap();
+            assert!(prints.len() > 1, "{kind}: {} prints", prints.len());
+            assert!(prints.len() < R83_FILES, "{kind}: the page holds every file");
+            assert_eq!(rows.len(), prints.len(), "{kind}: one row per kept file");
+            assert_eq!(page["kinds"][kind]["partial"], true, "{kind}");
+            assert_eq!(page["truncated"], true, "{kind}");
+            for row in rows {
+                assert!(prints.contains_key(row["f"].as_str().unwrap()), "{kind}: {row}");
+            }
+            for message in messages {
+                assert!(prints.contains_key(message["f"].as_str().unwrap()), "{kind}: {message}");
+            }
+            let mut delivered: HashMap<&str, usize> = HashMap::new();
+            for message in messages {
+                *delivered.entry(message["f"].as_str().unwrap()).or_default() += 1;
+            }
+            for (key, print) in prints {
+                let sent = delivered.get(key.as_str()).copied().unwrap_or(0);
+                let through = print["msgThrough"].as_u64();
+                if sent == R83_TURNS {
+                    assert_eq!(through, Some(R83_TURNS as u64 * 100), "{kind}: {key} {print}");
+                } else {
+                    assert_eq!(
+                        through,
+                        Some(sent as u64 * 100),
+                        "{kind}: {key} rewound to its last sent turn: {print}"
+                    );
+                }
+            }
+            assert!(
+                messages.len() >= prints.len(),
+                "{kind}: {} messages for {} files",
+                messages.len(),
+                prints.len()
+            );
+        }
+    }
+
+    #[test]
+    fn r83_a_burst_that_fits_the_frame_goes_out_whole() {
+        for kind in ["codex", "omp"] {
+            let whole = serde_json::to_vec(&r83_burst(kind)).unwrap();
+            let bytes = r83_burst(kind).bounded_bytes(whole.len());
+            assert_eq!(bytes, whole, "{kind}");
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(page["rows"].as_array().unwrap().len(), R83_FILES, "{kind}");
+            assert_eq!(
+                page["messages"].as_array().unwrap().len(),
+                R83_FILES * R83_TURNS,
+                "{kind}"
+            );
+        }
     }
 
     #[test]

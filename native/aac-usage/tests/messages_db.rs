@@ -1886,7 +1886,7 @@ fn bounded_scan(home: &Path, kind: &str, prior: Option<&Value>, cap: usize) -> V
 }
 
 #[test]
-fn cursor_copy_of_a_run_dropped_by_the_fallback_is_sent_after_the_original_loses_it() {
+fn cursor_copy_of_a_run_deferred_by_a_file_page_is_sent_after_the_original_loses_it() {
     let home = tempfile::tempdir().unwrap();
     let original = cursor_store_at(home.path(), "a-original", true);
     let copy = cursor_store_at(home.path(), "b-copy", true);
@@ -1895,7 +1895,16 @@ fn cursor_copy_of_a_run_dropped_by_the_fallback_is_sent_after_the_original_loses
     cursor_run(&original, "keeper-run", now - 2 * 3_600_000 + 1000, 50);
     cursor_run(&copy, "shared-run", now - 2 * 3_600_000, 100);
     let fallback = cursor_bounded_scan(home.path(), None, 1);
-    assert!(fallback.get("messages").is_none(), "hours-only fallback: {fallback}");
+    let paged = fallback["kinds"]["cursor"]["fingerprints"].as_object().unwrap();
+    assert_eq!(paged.len(), 1, "one store per page: {fallback}");
+    assert_eq!(fallback["kinds"]["cursor"]["partial"], true, "{fallback}");
+    assert_eq!(fallback["truncated"], true, "{fallback}");
+    assert!(
+        messages(&fallback)
+            .iter()
+            .all(|m| paged.contains_key(m["f"].as_str().unwrap())),
+        "{fallback}"
+    );
 
     Connection::open(&original)
         .unwrap()
