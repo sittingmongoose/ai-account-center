@@ -157,10 +157,18 @@ pub struct Collector {
     message_recoveries: HashMap<String, usize>,
     pub(crate) message_recovery_deferred: HashSet<String>,
     usage_skip_rechecks: HashSet<String>,
+    codex_plans: HashMap<String, CodexPlan>,
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
     seals: crate::seal::Seals,
     pub(crate) decoded: Option<crate::read::decoded::Cache>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CodexPlan {
+    held_same: bool,
+    message_floor: Option<u64>,
+    read_from: Option<u64>,
 }
 
 #[derive(Default)]
@@ -399,6 +407,7 @@ impl Collector {
             message_recoveries: HashMap::new(),
             message_recovery_deferred: HashSet::new(),
             usage_skip_rechecks: HashSet::new(),
+            codex_plans: HashMap::new(),
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
             seals: crate::seal::Seals::none(),
@@ -454,13 +463,12 @@ impl Collector {
         self.store_incremental && print.needs_append_prefix() && crate::read::codex::is_plain(kind, path)
     }
 
-    fn codex_needs_whole_reread(prior: &PriorPrint, current: &Print, plain: bool) -> bool {
-        prior.usage_skip_predates_classifier("codex")
-            || plain
-                && !prior.has_read_through_key()
-                && prior
-                    .change_stamp()
-                    .is_some_and(|stamp| current.change_stamp != Some(stamp))
+    fn codex_stamp_agrees(prior: &PriorPrint, current: &Print, plain: bool) -> bool {
+        !plain
+            || prior.has_read_through_key()
+            || prior
+                .change_stamp()
+                .is_none_or(|stamp| current.change_stamp == Some(stamp))
     }
 
     fn holds_same_file(prior: &PriorPrint, current: &Print) -> bool {
@@ -472,17 +480,32 @@ impl Collector {
                     .is_some_and(|identity| prior.file_identity_eq_str(identity)))
     }
 
-    pub(crate) fn holds_same_codex_file(&self, key: &str) -> bool {
-        self.prior_print("codex", key).is_some_and(|prior| {
-            self.pending
-                .get("codex")
-                .and_then(|prints| prints.get(key))
-                .is_some_and(|current| Self::holds_same_file(prior, current))
-        })
+    pub(crate) fn codex_replaces_prior(&self, key: &str) -> bool {
+        self.store_incremental && self.codex_plans.get(key).is_some_and(|plan| plan.held_same)
     }
 
-    pub(crate) fn codex_replaces_prior(&self, key: &str) -> bool {
-        self.store_incremental && self.holds_same_codex_file(key)
+    pub(crate) fn codex_message_floor(&self, key: &str) -> Option<u64> {
+        self.codex_plans.get(key).and_then(|plan| plan.message_floor)
+    }
+
+    pub(crate) fn note_codex_read_from(&mut self, key: &str, from: u64) {
+        if let Some(plan) = self.codex_plans.get_mut(key) {
+            plan.read_from = Some(from);
+        }
+    }
+
+    pub(crate) fn keep_prior_message_cursor(&mut self, key: &str) {
+        let Some(prior) = self.prior.get("codex", key) else {
+            return;
+        };
+        let through = prior.msg_through();
+        let head = prior.msg_head().map(CompactHash::to_hex_string);
+        let prefix = prior.codex_message_prefix().cloned();
+        self.set_pending("codex", key, |print| {
+            print.msg_through = through;
+            print.msg_head = head;
+            print.codex_message_prefix = prefix;
+        });
     }
 
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
@@ -830,14 +853,25 @@ impl Collector {
             current.tail = util::sha256_hex(format!("{}\n{}", current.tail, deps).as_bytes());
         }
         let prior = self.prior_print(kind, &key);
-        let same = prior.is_some_and(|p| Self::holds_same_file(p, &current) && !p.session_rebound());
+        let held_same = prior.is_some_and(|p| Self::holds_same_file(p, &current));
+        let same = held_same && prior.is_some_and(|p| !p.session_rebound());
         let replay_prefix = prior.is_some_and(|print| self.needs_codex_prefix_replay(kind, path, print));
+        let codex_unchanged = self.store_incremental
+            && kind == "codex"
+            && same
+            && prior.is_some_and(|p| Self::codex_stamp_agrees(p, &current, plain_codex));
         let reread_codex = self.store_incremental
             && kind == "codex"
             && same
-            && prior.is_some_and(|prior| Self::codex_needs_whole_reread(prior, &current, plain_codex));
-        let recheck_codex_skipped =
-            kind == "codex" && prior.is_some_and(|prior| prior.usage_skip_predates_classifier(kind));
+            && (!codex_unchanged || prior.is_some_and(|prior| prior.usage_skip_predates_classifier(kind)));
+        let messages_unchanged = codex_unchanged
+            && (!plain_codex
+                || prior
+                    .and_then(PriorPrint::change_stamp)
+                    .is_some_and(|stamp| current.change_stamp == Some(stamp)));
+        let message_floor = (messages_unchanged && self.messages_wanted)
+            .then(|| prior.and_then(PriorPrint::msg_through))
+            .flatten();
         if same && !replay_prefix && !reread_codex {
             current.append_state = self
                 .prior
@@ -914,8 +948,18 @@ impl Collector {
         if let Some(point) = resume {
             self.resume.insert((kind.to_string(), key.clone()), point);
         }
+        if kind == "codex" {
+            self.codex_plans.insert(
+                key.clone(),
+                CodexPlan {
+                    held_same,
+                    message_floor,
+                    read_from: None,
+                },
+            );
+        }
         let unsent = self.messages_wanted && (current.msg_through.is_none() || current.msg_head.is_none());
-        if recheck_omp_skipped || recheck_codex_skipped {
+        if recheck_omp_skipped {
             self.usage_skip_rechecks.insert(key.clone());
         }
         let recheck_grok = current.grok_recheck || (current.grok_messages_left && self.messages_wanted);
@@ -957,11 +1001,15 @@ impl Collector {
         through: u64,
         prefix: util::CodexMessagePrefix,
         complete: bool,
+        floor: Option<u64>,
     ) {
         self.msg_cursor.remove(&("codex".to_owned(), key.to_owned()));
-        self.set_pending("codex", key, |print| {
-            print.set_codex_message_cursor(through, prefix, complete);
-        });
+        match floor {
+            Some(floor) if prefix.end < floor => self.keep_prior_message_cursor(key),
+            _ => self.set_pending("codex", key, |print| {
+                print.set_codex_message_cursor(through.max(floor.unwrap_or(0)), prefix, complete);
+            }),
+        }
     }
 
     pub fn resume_point(&self, kind: &str, key: &str) -> (u64, Value) {
@@ -974,6 +1022,9 @@ impl Collector {
     pub fn cut_file(&mut self, kind: &str, key: &str, from: u64, through: u64, state: Value, path: &Path) {
         if through <= from {
             return;
+        }
+        if kind == "codex" {
+            self.note_codex_read_from(key, from);
         }
         let Some(mut print) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
@@ -990,7 +1041,7 @@ impl Collector {
                 }
             } else {
                 self.msg_cursor.remove(&(kind.to_owned(), key.to_owned()));
-                print.msg_through = Some(through);
+                print.msg_through = Some(through.max(self.codex_message_floor(key).unwrap_or(0)));
                 print.msg_head = None;
             }
         }
@@ -1114,14 +1165,19 @@ impl Collector {
     }
 
     fn carry_prior_flags(&self, kind: &str, key: &str, print: &mut Print, rechecked_skip: bool) {
-        let verified_append = print
-            .progress
-            .as_ref()
-            .is_some_and(|progress| progress.from.is_some_and(|from| from > 0) && progress.through.is_none());
         let Some(prior) = self.prior_print(kind, key) else {
             return;
         };
-        if !util::same_prior_print(Some(prior), print) && !verified_append {
+        let carries = if kind == "codex" {
+            self.codex_plans.get(key).is_none_or(|plan| plan.read_from != Some(0))
+        } else {
+            let verified_append = print
+                .progress
+                .as_ref()
+                .is_some_and(|progress| progress.from.is_some_and(|from| from > 0) && progress.through.is_none());
+            util::same_prior_print(Some(prior), print) || verified_append
+        };
+        if !carries {
             return;
         }
         if !rechecked_skip && prior.usage_skipped() {
@@ -1720,10 +1776,11 @@ impl Collector {
         if kind == "claude" {
             self.replaced_files.clear();
         }
-        if matches!(kind, "omp" | "codex") {
+        if kind == "omp" {
             self.usage_skip_rechecks.clear();
         }
         if kind == "codex" {
+            self.codex_plans.clear();
             self.codex_replaced_files.clear();
             self.codex_compressed_unread.clear();
             self.unreadable_logs.clear();
