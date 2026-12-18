@@ -426,7 +426,7 @@ fn devin_unreadable_replies_count_only_inside_the_requested_window() {
     let connection = Connection::open(db).unwrap();
     let message = json!({"message_id": "m-unreadable", "role": "assistant", "content": "",
         "metadata": {"created_at": AT, "generation_model": "swe-2-max",
-                     "metrics": {"input_tokens": null, "output_tokens": 7}}});
+                     "metrics": {"input_tokens": null, "output_tokens": 0}}});
     connection
         .execute(
             "INSERT INTO message_nodes VALUES (5, 'devin-session-1', 'node-5', NULL, ?1, 1789771814, NULL)",
