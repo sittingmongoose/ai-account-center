@@ -1370,6 +1370,13 @@ impl PriorPrint {
         self.extra("zcodeMsgRowid").and_then(|value| value.get().parse().ok())
     }
 
+    pub fn reader_revision(&self) -> Option<u16> {
+        match self.extra("readerRevision") {
+            None => Some(0),
+            Some(value) => value.get().parse().ok(),
+        }
+    }
+
     fn field_text(&self, name: &str) -> Option<&str> {
         self.rare
             .as_deref()?
@@ -2064,6 +2071,21 @@ impl PriorKindMap {
         self.entry_at(idx).map(|e| &e.print)
     }
 
+    pub fn retain(&mut self, keep: impl Fn(&PriorPrint) -> bool) {
+        if self.chunks.iter().flatten().all(|entry| keep(&entry.print)) {
+            return;
+        }
+        let PriorKindMap {
+            chunks, append_blobs, ..
+        } = std::mem::take(self);
+        self.append_blobs = append_blobs;
+        for entry in chunks.into_iter().flatten() {
+            if keep(&entry.print) {
+                self.insert(entry.key_hash(), entry.print);
+            }
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (CompactHash, &PriorPrint)> {
         self.chunks
             .iter()
@@ -2457,6 +2479,13 @@ impl PriorState {
                     entry.insert(CompactHash::from_text(key), print);
                 }
             }
+        }
+    }
+
+    pub fn keep_current_readers(&mut self) {
+        for (kind, prints) in &mut self.kinds {
+            let revision = crate::read::reader_revision(kind);
+            prints.retain(|print| print.reader_revision() == Some(revision));
         }
     }
 

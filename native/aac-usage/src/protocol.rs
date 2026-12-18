@@ -3001,6 +3001,10 @@ fn finalize_kind(
         }
         finalize_kind_clocks(collector, kind);
     }
+    let revision = read::reader_revision(kind);
+    for print in collector.fresh.get_mut(kind).into_iter().flat_map(BTreeMap::values_mut) {
+        print.reader_revision = revision;
+    }
 
     let mut partial = partial_from_run;
     let read_failures = collector.read_failures.get(kind).filter(|f| !f.is_empty()).map(|f| {

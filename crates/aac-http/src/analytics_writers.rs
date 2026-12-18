@@ -53,6 +53,7 @@ struct WriterState {
     scanning_since: Option<i64>,
     generation: u64,
     experiments: Option<Arc<experiment_roots::Snapshot>>,
+    live_revisions: history::LiveRevisions,
 }
 
 #[derive(Default)]
@@ -348,6 +349,7 @@ impl Shaped {
             claude,
             remote,
             grok,
+            revised: _,
         } = applied;
         let mut indexes = Self::computer_sources(states, start, frame.scanner_owned);
         indexes.retain(|index| !grok.contains_key(index));
@@ -1061,6 +1063,7 @@ struct Applied<'h> {
     claude: Option<ClaudePart<'h>>,
     remote: Vec<Value>,
     grok: std::collections::BTreeMap<usize, report::ScannerReportRows>,
+    revised: Vec<String>,
 }
 
 fn message_batch<T>(messages: &mut impl Iterator<Item = T>, limit: usize) -> Option<Vec<T>> {
@@ -1264,6 +1267,7 @@ fn apply_calls<'h>(
                 claude: None,
                 remote: Vec::new(),
                 grok: std::collections::BTreeMap::new(),
+                revised: Vec::new(),
             };
             for (batch, call) in calls {
                 let (packed, answer) = match call {
@@ -1335,6 +1339,9 @@ fn apply_calls<'h>(
                                     change.apply(kind, cache, answer, complete)
                                 },
                             )?;
+                            if change.revised() {
+                                applied.revised.push(kind.clone());
+                            }
                             let msgs: Vec<_> = answer
                                 .take_messages(kind)
                                 .into_iter()
@@ -1483,6 +1490,7 @@ async fn activity_pass(
     let mut mapped: Vec<Value> = Vec::new();
     let mut mapped_state = false;
     let mut mapped_complete = false;
+    let mut revised: Vec<(&str, Vec<String>)> = Vec::new();
     'computers: for computer in &computers {
         let host = computer.id.as_str();
         let mut checkpoint = match scan_state::Checkpoint::load(engine, host) {
@@ -1601,7 +1609,7 @@ async fn activity_pass(
             &pricing,
             &mut states,
         );
-        let (applied, saved) = match changed {
+        let (mut applied, saved) = match changed {
             Ok(changed) => changed,
             Err(error) => {
                 tracing::warn!(
@@ -1637,11 +1645,15 @@ async fn activity_pass(
             }
         }
         drop(checkpoint);
+        revised.push((host, std::mem::take(&mut applied.revised)));
         claude.extend(shaped.keep_scanned(&frame, &guard.ingestor, &states, start_state, applied));
     }
     let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
     if generation != guard.generation {
         return;
+    }
+    for (host, tools) in revised {
+        history::note_live_revisions(&mut guard.live_revisions, host, &tools);
     }
     shape_claude(
         engine,
@@ -1855,17 +1867,20 @@ pub(crate) async fn analytics_jobs(
                 )
                 .await;
                 if !activity_stop.load(Ordering::Acquire) {
-                    let experiments = activity_state
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .experiments
-                        .clone();
+                    let (experiments, live) = {
+                        let state = activity_state.lock().unwrap_or_else(|p| p.into_inner());
+                        (
+                            state.experiments.clone(),
+                            history::live_sources(&state.states, &state.live_revisions),
+                        )
+                    };
                     history
                         .run(
                             &engine,
                             &agents,
                             &activity_root,
                             experiments.as_deref(),
+                            &live,
                             aac_store::engine::now_ms() as i64,
                         )
                         .await;

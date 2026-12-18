@@ -1764,6 +1764,12 @@ impl Change<'_, '_, '_> {
         &mut self.checkpoint.strings
     }
 
+    pub fn revised(&self) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|plan| !plan.replace.is_empty())
+    }
+
     /// Whether `file`'s rows were accepted by the most recent [`Self::apply`] call.
     pub fn accepted_file(&self, file: &str) -> bool {
         self.plan

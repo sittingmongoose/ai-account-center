@@ -448,6 +448,283 @@ fn devin_unreadable_replies_count_only_inside_the_requested_window() {
     assert_eq!(sums(&answer, "devin"), [0, 0, 0, 0, 0]);
 }
 
+fn devin_reply(id: &str, metrics: Value, finish: Value, dimensions: Option<Value>) -> String {
+    let mut metadata = json!({"num_tokens": 0, "is_user_input": null, "request_id": format!("r-{id}"),
+        "metrics": metrics, "finish_reason": finish, "started_generation_at": AT, "created_at": AT,
+        "generation_model": "swe-2-1-max", "telemetry": {"source": "assistant", "operation": "inference"}});
+    if let Some(dimensions) = dimensions {
+        metadata["response_dimensions"] = dimensions;
+    }
+    json!({"message_id": id, "role": "assistant", "content": format!("{SECRET} partial"), "tool_calls": [],
+        "thinking": {"thinking": format!("{SECRET} thought"), "signature": "", "signature_type": "OpenAI"},
+        "metadata": metadata})
+    .to_string()
+}
+
+fn interrupted_metrics(ttft_ms: Value) -> Value {
+    json!({"ttft_ms": ttft_ms, "total_time_ms": 321231, "input_tokens": null, "output_tokens": 0,
+        "cache_read_tokens": null, "cache_creation_tokens": null, "context_input_tokens": null,
+        "tpot_ms": 0.0, "tokens_per_sec": 0.0})
+}
+
+fn shown_usage(output: Value) -> Value {
+    let metric = |uid: &str, label: &str, value: Value| {
+        json!({"uid": uid, "group_title": "Token Usage", "kind": {"CumulativeMetric": {"label": label,
+            "value": value, "tail": " token", "plural_tail": " tokens", "prefix": ""}}})
+    };
+    json!([
+        {"uid": "agent_messages", "group_title": "Response Statistics", "kind": {"CumulativeMetric": {
+            "label": "Agent messages", "value": 1.0, "tail": " message", "plural_tail": " messages", "prefix": ""}}},
+        {"uid": "model", "group_title": "Response Statistics", "kind": {"Metric": {"label": "Model", "value": "SWE-2.1 Max"}}},
+        metric("input_tokens", "Input tokens", json!(0.0)),
+        metric("output_tokens", "Output tokens", output),
+        metric("cached_input_tokens", "Cached input tokens", json!(0.0)),
+    ])
+}
+
+fn add_devin_replies(db: &Path, replies: &[(i64, &str, String)]) {
+    let connection = Connection::open(db).unwrap();
+    for (row, id, message) in replies {
+        connection
+            .execute(
+                "INSERT INTO message_nodes VALUES (?1, 'devin-session-1', ?2, NULL, ?3, 1789771814, NULL)",
+                rusqlite::params![row, format!("node-{row}-{id}"), message],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn devin_interrupted_generations_are_read_with_the_usage_devin_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = devin_fixture(h);
+    let streamed = devin_reply(
+        "int-1",
+        interrupted_metrics(json!(16202)),
+        Value::Null,
+        Some(shown_usage(json!(3647.0))),
+    );
+    let copied = devin_reply(
+        "int-2",
+        interrupted_metrics(json!(351438)),
+        Value::Null,
+        Some(shown_usage(json!(294.0))),
+    );
+    add_devin_replies(
+        &db,
+        &[
+            (5, "int-1", streamed),
+            (6, "int-2", copied.clone()),
+            (7, "int-2", copied),
+            (
+                8,
+                "int-3",
+                devin_reply("int-3", interrupted_metrics(json!(11678)), Value::Null, None),
+            ),
+            (
+                9,
+                "int-4",
+                devin_reply("int-4", interrupted_metrics(Value::Null), Value::Null, None),
+            ),
+        ],
+    );
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env(h));
+    let devin = &answer["kinds"]["devin"];
+    assert_eq!(devin["state"], "ok", "{devin}");
+    assert!(devin.get("unreadableRecords").is_none(), "{devin}");
+    assert!(devin.get("partial").is_none(), "{devin}");
+    assert_eq!(sums(&answer, "devin"), [1500, 80 + 3647 + 294, 110_000, 0, 4]);
+    let sent: Vec<(u64, u64)> = answer["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["k"] == "devin")
+        .map(|message| (message["i"].as_u64().unwrap(), message["o"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert!(sent.contains(&(0, 3647)) && sent.contains(&(0, 294)), "{sent:?}");
+    assert!(!answer.to_string().contains(SECRET));
+}
+
+#[test]
+fn devin_records_with_a_broken_usage_report_stay_unreadable() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = devin_fixture(h);
+    let finished = devin_reply("finished", interrupted_metrics(json!(9000)), json!("end_turn"), None);
+    let mut half = interrupted_metrics(json!(9000));
+    half["output_tokens"] = json!(5);
+    let mut unfinished = interrupted_metrics(json!(9000));
+    unfinished["total_time_ms"] = Value::Null;
+    add_devin_replies(
+        &db,
+        &[
+            (5, "finished", finished),
+            (6, "half", devin_reply("half", half, Value::Null, None)),
+            (
+                7,
+                "text",
+                devin_reply(
+                    "text",
+                    interrupted_metrics(json!(9000)),
+                    Value::Null,
+                    Some(shown_usage(json!("lots"))),
+                ),
+            ),
+            (
+                8,
+                "negative",
+                devin_reply(
+                    "negative",
+                    interrupted_metrics(json!(9000)),
+                    Value::Null,
+                    Some(shown_usage(json!(-3.0))),
+                ),
+            ),
+            (
+                9,
+                "fraction",
+                devin_reply(
+                    "fraction",
+                    interrupted_metrics(json!(9000)),
+                    Value::Null,
+                    Some(shown_usage(json!(2.5))),
+                ),
+            ),
+            (
+                10,
+                "unfinished",
+                devin_reply("unfinished", unfinished, Value::Null, Some(shown_usage(json!(40.0)))),
+            ),
+        ],
+    );
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env(h));
+    assert_eq!(
+        answer["kinds"]["devin"]["unreadableRecords"], 6,
+        "{}",
+        answer["kinds"]["devin"]
+    );
+    assert_eq!(answer["kinds"]["devin"]["partial"], true);
+    assert_eq!(sums(&answer, "devin"), [1500, 80, 110_000, 0, 2]);
+}
+
+fn shown_dimension(uid: &str, value: Value) -> Value {
+    json!({"uid": uid, "group_title": "Token Usage", "kind": {"CumulativeMetric": {"label": uid, "value": value}}})
+}
+
+#[test]
+fn devin_malformed_interrupted_reports_are_unreadable_and_the_rest_is_read() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = devin_fixture(h);
+    let output = |value: Value| Some(json!([shown_dimension("output_tokens", value)]));
+    let mut text_duration = interrupted_metrics(json!(9000));
+    text_duration["total_time_ms"] = json!("321231");
+    let cases: Vec<(&str, Value, Option<Value>)> = vec![
+        ("boolean", interrupted_metrics(json!(9000)), output(json!(true))),
+        ("text", interrupted_metrics(json!(9000)), output(json!("120"))),
+        ("explicit-null", interrupted_metrics(json!(9000)), output(Value::Null)),
+        (
+            "damaged-kind",
+            interrupted_metrics(json!(9000)),
+            Some(json!([{"uid": "output_tokens", "kind": {"CumulativeMetric": "damaged"}}])),
+        ),
+        (
+            "damaged-item",
+            interrupted_metrics(json!(9000)),
+            Some(json!([shown_dimension("output_tokens", json!(120.0)), "damaged"])),
+        ),
+        (
+            "twice",
+            interrupted_metrics(json!(9000)),
+            Some(json!([
+                shown_dimension("output_tokens", json!(120.0)),
+                shown_dimension("output_tokens", json!(7.0))
+            ])),
+        ),
+        (
+            "not-a-list",
+            interrupted_metrics(json!(9000)),
+            Some(json!({"output_tokens": 120})),
+        ),
+        ("text-duration", text_duration, output(json!(120.0))),
+    ];
+    let replies: Vec<(i64, &str, String)> = cases
+        .into_iter()
+        .zip(5..)
+        .map(|((id, metrics, dimensions), row)| (row, id, devin_reply(id, metrics, Value::Null, dimensions)))
+        .collect();
+    add_devin_replies(&db, &replies);
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env(h));
+    let devin = &answer["kinds"]["devin"];
+    assert_eq!(devin["state"], "ok", "{devin}");
+    assert_eq!(devin["unreadableRecords"], 8, "{devin}");
+    assert_eq!(devin["partial"], true, "{devin}");
+    assert!(devin.get("readFailures").is_none(), "{devin}");
+    assert_eq!(sums(&answer, "devin"), [1500, 80, 110_000, 0, 2]);
+}
+
+#[test]
+fn devin_interrupted_generation_counts_every_dimension_devin_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = devin_fixture(h);
+    let shown = json!([
+        shown_dimension("input_tokens", json!(53.0)),
+        shown_dimension("output_tokens", json!(120.0)),
+        shown_dimension("cached_input_tokens", json!(21.0)),
+    ]);
+    let only_output = json!([shown_dimension("output_tokens", json!(40))]);
+    add_devin_replies(
+        &db,
+        &[
+            (
+                5,
+                "shown",
+                devin_reply("shown", interrupted_metrics(json!(9000)), Value::Null, Some(shown)),
+            ),
+            (
+                6,
+                "only-output",
+                devin_reply(
+                    "only-output",
+                    interrupted_metrics(json!(9000)),
+                    Value::Null,
+                    Some(only_output),
+                ),
+            ),
+        ],
+    );
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env(h));
+    let devin = &answer["kinds"]["devin"];
+    assert_eq!(devin["state"], "ok", "{devin}");
+    assert!(devin.get("unreadableRecords").is_none(), "{devin}");
+    assert_eq!(sums(&answer, "devin"), [1500 + 53, 80 + 120 + 40, 110_000 + 21, 0, 4]);
+    let mut sent: Vec<(u64, u64, u64)> = answer["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message["k"] == "devin" && message["i"].as_u64() != Some(1000) && message["i"].as_u64() != Some(500)
+        })
+        .map(|message| {
+            let count = |key: &str| message[key].as_u64().unwrap_or(0);
+            (count("i"), count("o"), count("cr"))
+        })
+        .collect();
+    sent.sort();
+    assert_eq!(sent, [(0, 40, 0), (53, 120, 21)]);
+}
+
 #[cfg(unix)]
 fn rollout(session: &str, input: u64) -> String {
     [

@@ -13,6 +13,13 @@ pub mod sqlite;
 pub mod vibe;
 pub mod zcode;
 
+pub fn reader_revision(kind: &str) -> u16 {
+    match kind {
+        "devin" => devin::READER_REVISION,
+        _ => 0,
+    }
+}
+
 use crate::collector::{self, Collector, MAX_FILES, MAX_LINE_BYTES};
 use crate::fsx;
 use crate::util::{self, path_text};
