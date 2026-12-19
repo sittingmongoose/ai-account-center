@@ -242,19 +242,46 @@ pub fn refresh_recorded(drafts: &mut Drafts, cards: &[Card]) {
 pub fn entries(drafts: &Drafts, cards: &[Card]) -> Vec<AnswerEntry> {
     cards
         .iter()
-        .filter(|c| c.can_answer() && standing(drafts, c) == Standing::Ready)
+        .filter(|c| {
+            c.can_answer() && matches!(standing(drafts, c), Standing::Ready | Standing::Changed)
+        })
         .map(|c| entry_from(c, &drafts[&c.id]))
         .collect()
 }
 
+fn drafted_version(c: &Card, d: &Draft) -> (u64, String) {
+    let current = c.version_key();
+    let stale = if !d.choice.is_empty() && d.version != current {
+        Some(&d.version)
+    } else if !d.note.trim().is_empty() && d.note_version != current {
+        Some(&d.note_version)
+    } else {
+        None
+    };
+    let Some(original) = stale else {
+        return (c.seq, c.card_sha256.clone());
+    };
+    let Some((head, sha)) = original.rsplit_once('#') else {
+        return (c.seq, c.card_sha256.clone());
+    };
+    let Some((_, seq)) = head.rsplit_once('#') else {
+        return (c.seq, c.card_sha256.clone());
+    };
+    match seq.parse() {
+        Ok(seq) => (seq, sha.to_string()),
+        Err(_) => (c.seq, c.card_sha256.clone()),
+    }
+}
+
 fn entry_from(c: &Card, d: &Draft) -> AnswerEntry {
     let kind = entry_kind(c, d);
+    let (card_seq, card_sha256) = drafted_version(c, d);
     let mut entry = AnswerEntry {
         entry_id: String::new(),
         kind: kind.to_string(),
         card_id: c.id.clone(),
-        card_seq: c.seq,
-        card_sha256: c.card_sha256.clone(),
+        card_seq,
+        card_sha256,
         choice: if kind == "answer" {
             d.choice.clone()
         } else {
