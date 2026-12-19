@@ -22,9 +22,16 @@ fn scan(home: &Path, ccs: Option<&Path>, previous: Option<&Value>, slot: i64) ->
             let env: Env = [("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned())]
                 .into_iter()
                 .collect();
-            protocol::scan_persistent(&request, home, &env)
+            let mut answer = protocol::scan_persistent(&request, home, &env);
+            assert_eq!(answer["reader"]["tombstones"], true, "{}", answer["reader"]);
+            answer["reader"].as_object_mut().unwrap().remove("tombstones");
+            answer
         }
-        None => protocol::scan(&request, home, &Env::default()),
+        None => {
+            let answer = protocol::scan(&request, home, &Env::default());
+            assert_eq!(answer["reader"]["tombstones"], Value::Null, "{}", answer["reader"]);
+            answer
+        }
     }
 }
 
