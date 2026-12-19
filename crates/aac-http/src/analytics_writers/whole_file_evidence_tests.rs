@@ -5,6 +5,40 @@ use std::path::Path;
 
 const HOUR: i64 = 3_600_000;
 
+struct Blocked(PathBuf);
+
+impl Blocked {
+    fn new(dir: &Path) -> Blocked {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).expect("block");
+        Blocked(dir.to_path_buf())
+    }
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+fn a_blocked_folder_is_open_again_after_a_panic_inside_its_guard() {
+    let home = tempfile::tempdir().expect("home");
+    let dir = home.path().join("blocked");
+    std::fs::create_dir(&dir).expect("dir");
+    std::fs::write(dir.join("file"), "x").expect("file");
+    let unwound = std::panic::catch_unwind(|| {
+        let _blocked = Blocked::new(&dir);
+        panic!("an assertion failed while the folder was blocked");
+    });
+    assert!(unwound.is_err());
+    assert!(
+        std::fs::read_dir(&dir).is_ok(),
+        "the guard reopened the folder"
+    );
+}
+
 struct Lab {
     kind: &'static str,
     _home: tempfile::TempDir,
@@ -620,15 +654,14 @@ fn a_move_read_before_its_absence_is_confirmed_counts_once() {
     );
     lab.scan(true);
     assert_eq!(lab.total(), 62);
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).expect("block");
+    let block = Blocked::new(&blocked);
     let destination = lab
         .sessions("destination")
         .join("2026-12-17T10-00-00_moved.jsonl");
     std::fs::rename(&source, &destination).expect("move");
     let partial = lab.scan(true);
     assert_eq!(partial["kinds"]["omp"]["partial"], true, "{partial}");
-    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).expect("unblock");
+    drop(block);
     let complete = lab.scan(true);
     assert_ne!(complete["kinds"]["omp"]["partial"], true, "{complete}");
     assert_eq!(lab.graves(&complete), 0, "{complete}");
@@ -669,13 +702,12 @@ fn a_file_deleted_during_an_incomplete_scan_keeps_its_rows_until_a_complete_one(
         &lab.record(5, "other-turn", 0, -1),
     );
     lab.scan(true);
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).expect("block");
+    let block = Blocked::new(&blocked);
     std::fs::remove_file(&file).expect("delete");
     let partial = lab.scan(true);
     assert_eq!(lab.graves(&partial), 0, "{partial}");
     assert_eq!(lab.total(), 42);
-    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).expect("unblock");
+    drop(block);
     let complete = lab.scan(true);
     assert_eq!(lab.graves(&complete), 1, "{complete}");
     assert_eq!(lab.total(), 42);
@@ -1293,16 +1325,14 @@ fn a_tombstone_is_never_settled_and_keeps_its_rows() {
         let gone = lab.scan(true);
         assert_eq!(lab.graves(&gone), 1, "{gone}");
         let blocked = lab.sessions("blocked");
-        if incomplete {
+        let block = incomplete.then(|| {
             lab.write(
                 &blocked.join("2026-12-17T08-00-00_other.jsonl"),
                 &lab.record(3, "blocked-turn", 0, -2),
             );
             lab.scan(true);
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000))
-                .expect("block");
-        }
+            Blocked::new(&blocked)
+        });
         for round in 0..3 {
             let answer = lab.scan(true);
             let grave = answer["kinds"]["omp"]["fingerprints"]
@@ -1324,11 +1354,7 @@ fn a_tombstone_is_never_settled_and_keeps_its_rows() {
                 "incomplete {incomplete}, round {round}"
             );
         }
-        if incomplete {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755))
-                .expect("unblock");
-        }
+        drop(block);
     }
 }
 
