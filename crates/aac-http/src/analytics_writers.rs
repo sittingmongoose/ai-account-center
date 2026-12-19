@@ -784,6 +784,9 @@ fn scan_source_state(
     let unmeasured_files = discovery["unmeasuredFiles"]
         .as_u64()
         .filter(|count| (1..=MAX_FILE_COUNT).contains(count));
+    let files_found = discovery["counts"]["filesFound"]
+        .as_u64()
+        .filter(|count| *count <= MAX_FILE_COUNT);
     let unread_usage = (discovery["unreadUsage"] == true).then_some(true);
     let estimated_clock = (discovery["estimatedClock"] == true).then_some(true);
     let unreadable_records = answer.read(kind)["unreadableRecords"]
@@ -803,6 +806,7 @@ fn scan_source_state(
         || unreadable_records.is_some()
     {
         source["counts"] = json!(Counts {
+            files_found,
             freshness,
             unmeasured_files,
             unread_usage,

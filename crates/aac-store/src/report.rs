@@ -496,10 +496,14 @@ fn report_header(
     let (mut state, mut cause) = report_state(source, has_cells);
     let mut counts = source["counts"].as_object().cloned().unwrap_or_default();
     let freshness = &source["counts"]["freshness"];
+    let only_kept_rows =
+        source["state"] == "ok" && source["counts"]["filesFound"] == 0 && freshness["activityComplete"] == true;
     if cause.is_none() && matches!(state.as_str(), "ok" | "no_usage") {
         cause = match freshness["state"].as_str() {
             Some("stale") => Some("newer_activity".into()),
-            Some("unknown") if source["state"] == "ok" || freshness["activityComplete"] == false => {
+            Some("unknown")
+                if (source["state"] == "ok" && !only_kept_rows) || freshness["activityComplete"] == false =>
+            {
                 Some("freshness_unverified".into())
             }
             _ => None,

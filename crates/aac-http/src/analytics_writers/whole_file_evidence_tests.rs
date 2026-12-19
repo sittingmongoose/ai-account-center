@@ -1565,3 +1565,92 @@ fn a_tombstoned_turn_found_in_another_file_by_an_old_agent_counts_once_after_the
     assert_eq!(lab.graves(&new), 0, "{new}");
     assert_eq!(lab.total(), 37, "the next new-agent scan counts it once");
 }
+
+fn source_view(lab: &Lab) -> (Value, Value, Value, u64) {
+    let query = json!({"fromMs": lab.cutoff(), "toMs": lab.now + HOUR}).to_string();
+    let answer = aac_store::ops::call(&lab.store, "activitySources", &query).expect("sources");
+    let source = answer["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["tool"] == lab.kind)
+        .cloned()
+        .unwrap_or(Value::Null);
+    (
+        source["complete"].clone(),
+        source["state"].clone(),
+        source["cause"].clone(),
+        lab.total(),
+    )
+}
+
+fn deleted_session_view(
+    bystander: Option<u64>,
+    indexed: bool,
+    left: Option<String>,
+) -> (Value, Value, Value, u64) {
+    let lab = Lab::new();
+    if let Some(input) = bystander {
+        let kept = lab
+            .sessions("project")
+            .join("2026-12-17T09-00-00_kept.jsonl");
+        lab.write(&kept, &lab.record(input, "kept-turn", 0, -1));
+    }
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(42, "turn-1", 0, 0));
+    lab.scan(indexed);
+    std::fs::remove_file(&file).expect("delete");
+    if let Some(text) = left {
+        let other = lab
+            .sessions("project")
+            .join("2026-12-17T11-00-00_quiet.jsonl");
+        lab.write(&other, &text);
+    }
+    lab.scan(indexed);
+    lab.scan(indexed);
+    source_view(&lab)
+}
+
+#[test]
+fn deleting_the_only_session_file_keeps_its_hours_with_the_source_complete() {
+    assert_eq!(
+        deleted_session_view(None, true, None),
+        (json!(true), json!("ok"), Value::Null, 42)
+    );
+}
+
+#[test]
+fn deleting_one_of_two_session_files_keeps_the_source_complete() {
+    assert_eq!(
+        deleted_session_view(Some(10), true, None),
+        (json!(true), json!("ok"), Value::Null, 52)
+    );
+}
+
+#[test]
+fn deleting_the_only_session_file_without_the_record_index_leaves_no_usage() {
+    assert_eq!(
+        deleted_session_view(None, false, None),
+        (json!(true), json!("no_usage"), Value::Null, 0)
+    );
+}
+
+#[test]
+fn a_kept_deletion_beside_a_file_without_usage_stays_unverified() {
+    let lab = Lab::new();
+    let quiet = json!({"type": "message", "id": "ask-1", "timestamp": lab.iso(1),
+        "message": {"role": "user", "content": "hello"}})
+    .to_string()
+        + "\n";
+    assert_eq!(
+        deleted_session_view(None, true, Some(quiet)),
+        (
+            json!(false),
+            json!("partial"),
+            json!("freshness_unverified"),
+            42
+        )
+    );
+}
