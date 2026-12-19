@@ -220,12 +220,25 @@ fn windows_claude_source_key(target: &UsageFailoverTarget, host: &UsageHost) -> 
         .then(|| aac_core::sha256_hex(host.key()))
 }
 
-fn usage_rank(host: &str) -> u64 {
-    computers()
+fn usage_rank_in(values: &Value, host: &str) -> u64 {
+    let Some(entries) = values.as_object() else {
+        return u64::MAX;
+    };
+    entries
         .get(host)
         .and_then(|c| c.get("usageOrder"))
         .and_then(Value::as_u64)
+        .or_else(|| {
+            entries
+                .keys()
+                .position(|key| key == host)
+                .map(|index| index as u64 + 1)
+        })
         .unwrap_or(u64::MAX)
+}
+
+fn usage_rank(host: &str) -> u64 {
+    usage_rank_in(computers(), host)
 }
 
 fn claude_kind_rank(candidate: &UsageCandidate) -> u8 {
@@ -3862,6 +3875,21 @@ mod tests {
             "mac ranks before windows in usageOrder, so the mac login leads even while the windows desktop is readable again: {healthy}"
         );
         assert_eq!(healthy["windows"][0]["usedPercent"], 52.0);
+    }
+
+    #[test]
+    fn usage_rank_falls_back_to_computers_object_position() {
+        let values = json!({
+            "first": {"usageOrder": 20},
+            "second": {},
+            "third": {"usageOrder": 4},
+            "fourth": {}
+        });
+        assert_eq!(usage_rank_in(&values, "first"), 20);
+        assert_eq!(usage_rank_in(&values, "second"), 2);
+        assert_eq!(usage_rank_in(&values, "third"), 4);
+        assert_eq!(usage_rank_in(&values, "fourth"), 4);
+        assert_eq!(usage_rank_in(&values, "missing"), u64::MAX);
     }
 
     struct WindowsClaudeFixture {
