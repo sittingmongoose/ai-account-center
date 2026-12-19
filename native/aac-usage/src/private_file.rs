@@ -215,7 +215,7 @@ mod tests {
 
     fn while_a_forked_child_holds_copies<T>(during: impl FnOnce() -> T) -> T {
         let (mut forked, tell) = std::io::pipe().expect("fork pipe");
-        let (wait, release) = std::io::pipe().expect("release pipe");
+        let (wait, mut release) = std::io::pipe().expect("release pipe");
         let release_fd = release.as_raw_fd();
         let mut command = std::process::Command::new("/bin/true");
         unsafe {
@@ -236,7 +236,7 @@ mod tests {
             forked.read_exact(&mut byte).expect("the forked child reports");
         });
         let out = during();
-        drop(release);
+        release.write_all(b"g").expect("release the forked child");
         let status = child_status
             .recv_timeout(WAIT_CAP)
             .unwrap_or_else(|_| panic!("the released child did not exit within {WAIT_CAP:?}"));
@@ -283,7 +283,7 @@ mod tests {
         private_dir(&dir).expect("records folder");
         let mut holder = std::process::Command::new("flock")
             .arg(dir.join("lock"))
-            .args(["sh", "-c", "echo held; cat >/dev/null"])
+            .args(["sh", "-c", "echo held; read -r _"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -298,7 +298,12 @@ mod tests {
         });
         assert_eq!(line.trim(), "held");
         assert_eq!(state(&locked_dir(&dir)), "busy");
-        drop(holder.stdin.take());
+        holder
+            .stdin
+            .take()
+            .expect("holder input")
+            .write_all(b"end\n")
+            .expect("release the other process");
         let status = within_cap("the other process's exit", move || holder.wait());
         assert!(status.expect("holder status").success());
         assert_eq!(state(&locked_dir(&dir)), "held");
