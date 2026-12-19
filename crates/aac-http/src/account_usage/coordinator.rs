@@ -220,6 +220,39 @@ fn windows_claude_source_key(target: &UsageFailoverTarget, host: &UsageHost) -> 
         .then(|| aac_core::sha256_hex(host.key()))
 }
 
+fn usage_rank(host: &str) -> u64 {
+    computers()
+        .get(host)
+        .and_then(|c| c.get("usageOrder"))
+        .and_then(Value::as_u64)
+        .unwrap_or(u64::MAX)
+}
+
+fn claude_kind_rank(candidate: &UsageCandidate) -> u8 {
+    u8::from(
+        candidate
+            .selectors
+            .iter()
+            .any(|selector| selector.starts_with("claude-desktop-profile:")),
+    )
+}
+
+fn source_cooldown_key(
+    ccs_dir: &Path,
+    provider: &str,
+    host: &UsageHost,
+    candidate: &UsageCandidate,
+) -> String {
+    let ccs =
+        aac_files::path::node::resolve(ccs_dir, ccs_dir).unwrap_or_else(|_| ccs_dir.to_path_buf());
+    aac_core::sha256_hex(js_json::write(&json!([
+        ccs.to_string_lossy(),
+        provider,
+        host.key(),
+        candidate.locator,
+    ])))
+}
+
 fn response_is_rate_limited(response: &Value) -> bool {
     response.get("action").and_then(Value::as_str) == Some("collect")
         && (response.get("failureCode").and_then(Value::as_str) == Some("rate_limited")
@@ -1397,11 +1430,10 @@ impl FailoverCoordinator {
             break;
         }
         let mut peer_lists = None;
-        let signed_out_peer = if target.provider == "claude"
+        let adopted_peer = if target.provider == "claude"
             && primaries.is_empty()
             && target.expected_identity.is_none()
-            && (missing_primary || state.identity.is_none())
-            && !state.primary_sign_in.is_empty()
+            && state.identity.is_none()
             && let Some(email) = target
                 .expected_email
                 .as_deref()
@@ -1461,7 +1493,7 @@ impl FailoverCoordinator {
             } else if cached.is_none() {
                 return Ok(());
             }
-        } else if let Some(identity) = signed_out_peer {
+        } else if let Some(identity) = adopted_peer {
             if !same_identity(state.identity.as_ref(), Some(&identity)) {
                 state.saved = None;
                 state.observed_plan = None;
@@ -1469,7 +1501,11 @@ impl FailoverCoordinator {
                 state.observed_plan_peer = None;
             }
             state.identity = Some(identity);
-        } else if primaries.is_empty() && missing_primary && target.expected_identity.is_none() {
+        } else if primaries.is_empty()
+            && missing_primary
+            && target.expected_identity.is_none()
+            && target.provider != "claude"
+        {
             state.identity = None;
             state.primary = None;
             state.saved = None;
@@ -1521,7 +1557,7 @@ impl FailoverCoordinator {
                 return Ok(());
             }
         }
-        if self.apply_cooldown(target, state, &cooldown_key) {
+        if target.provider != "claude" && self.apply_cooldown(target, state, &cooldown_key) {
             return Ok(());
         }
         if primary_already_read {
@@ -1530,16 +1566,77 @@ impl FailoverCoordinator {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if rate_limit_message(message) {
-                let until = self.hold_cooldown_inner(
-                    &target.ccs_dir,
-                    &cooldown_key,
-                    self.now() + 60_000.0,
-                    None,
-                );
-                state.next_attempt = until;
-                self.set_cooldown(&target.ccs_dir, &cooldown_key, until, None);
+                if target.provider == "claude" && !primaries.is_empty() {
+                    let rate_key = source_cooldown_key(
+                        &target.ccs_dir,
+                        &target.provider,
+                        &primaries[0].0,
+                        &primaries[0].1,
+                    );
+                    let until = self.hold_cooldown_inner(
+                        &target.ccs_dir,
+                        &rate_key,
+                        self.now() + 60_000.0,
+                        None,
+                    );
+                    state.next_attempt = until;
+                    self.set_cooldown(&target.ccs_dir, &rate_key, until, None);
+                } else {
+                    let until = self.hold_cooldown_inner(
+                        &target.ccs_dir,
+                        &cooldown_key,
+                        self.now() + 60_000.0,
+                        None,
+                    );
+                    state.next_attempt = until;
+                    self.set_cooldown(&target.ccs_dir, &cooldown_key, until, None);
+                }
                 return Ok(());
             }
+        }
+        if target.provider == "claude" {
+            let peer_lists = match peer_lists {
+                Some(lists) => lists,
+                None => self.peer_lists(target, state).await,
+            };
+            let mut merged: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
+            for (host, candidate) in &primaries {
+                merged.push((host.clone(), candidate.clone(), false));
+            }
+            for (host, candidates) in &peer_lists {
+                for candidate in candidates.clone().unwrap_or_default() {
+                    merged.push((host.clone(), candidate, true));
+                }
+            }
+            merged.sort_by_key(|(host, candidate, _)| {
+                (usage_rank(&host.host), claude_kind_rank(candidate))
+            });
+            let mut tried: Vec<String> = Vec::new();
+            if primary_already_read {
+                for (host, candidate) in &primaries {
+                    tried.push(json_text(&json!([host.key(), candidate.locator])));
+                }
+            }
+            for (host, candidate, fallback) in &merged {
+                if self
+                    .attempt(
+                        target,
+                        state,
+                        host,
+                        candidate,
+                        *fallback,
+                        &mut tried,
+                        &cooldown_key,
+                        &primaries,
+                    )
+                    .await
+                    == "done"
+                {
+                    return Ok(());
+                }
+            }
+            state.next_attempt = self.now() + 30_000.0;
+            return Ok(());
         }
         let mut tried: Vec<String> = Vec::new();
         for (host, candidate) in &primaries {
@@ -1634,7 +1731,12 @@ impl FailoverCoordinator {
             return "next";
         }
         tried.push(key);
-        if self.apply_cooldown(target, state, cooldown_key) || peer_held(self) {
+        if target.provider == "claude" {
+            let source_key = source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
+            if self.cooldown_state(&target.ccs_dir, &source_key).until > self.now() {
+                return "next";
+            }
+        } else if self.apply_cooldown(target, state, cooldown_key) || peer_held(self) {
             return if self.apply_cooldown(target, state, cooldown_key) {
                 "done"
             } else {
@@ -1657,8 +1759,13 @@ impl FailoverCoordinator {
             let provider_until = now + retry_after.unwrap_or(60.0).clamp(60.0, 86_400.0) * 1000.0;
             let mut until = provider_until;
             let mut streak: Option<u8> = None;
+            let rate_key = if target.provider == "claude" {
+                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate)
+            } else {
+                cooldown_key.to_owned()
+            };
             if target.claude_desktop_cadence {
-                let previous = self.cooldown_state(&target.ccs_dir, cooldown_key);
+                let previous = self.cooldown_state(&target.ccs_dir, &rate_key);
                 let s = (previous.claude_429_streak.unwrap_or(0) + 1).min(MAX_CLAUDE_429_STREAK);
                 streak = Some(s);
                 let floor = (provider_until - now) / 1000.0;
@@ -1667,9 +1774,15 @@ impl FailoverCoordinator {
                 }
                 state.primary_failure = Some("rate_limited".into());
             }
-            state.next_attempt =
-                self.hold_cooldown_inner(&target.ccs_dir, cooldown_key, until, streak);
-            self.set_cooldown(&target.ccs_dir, cooldown_key, state.next_attempt, streak);
+            if target.provider == "claude" {
+                let held = self.hold_cooldown_inner(&target.ccs_dir, &rate_key, until, streak);
+                self.set_cooldown(&target.ccs_dir, &rate_key, held, streak);
+                state.next_attempt = provider_until;
+            } else {
+                state.next_attempt =
+                    self.hold_cooldown_inner(&target.ccs_dir, cooldown_key, until, streak);
+                self.set_cooldown(&target.ccs_dir, cooldown_key, state.next_attempt, streak);
+            }
             if let Some(peer) = &peer_key {
                 let peer_until = self.hold_cooldown_inner(&target.ccs_dir, peer, until, None);
                 self.set_cooldown(&target.ccs_dir, peer, peer_until, None);
@@ -1682,6 +1795,13 @@ impl FailoverCoordinator {
         if response.get("action").and_then(Value::as_str) != Some("collect") {
             return "next";
         }
+        let contacted = target.provider == "claude"
+            && (response_is_rate_limited(&response)
+                || response.get("sample").is_some_and(|s| !s.is_null())
+                || response
+                    .get("claudeHttp")
+                    .and_then(Value::as_array)
+                    .is_some_and(|stages| !stages.is_empty()));
         let matched_primary = primaries.iter().any(|(h, c)| {
             h.key() == host.key()
                 && c.locator == candidate.locator
@@ -1749,7 +1869,7 @@ impl FailoverCoordinator {
                 && same_identity(Some(&candidate.identity), Some(&c.identity))
         });
         if !candidate_ok {
-            return if blocked { "done" } else { "next" };
+            return if blocked || contacted { "done" } else { "next" };
         }
         if !self.matches_identity(target, state.identity.as_ref(), candidate, &host.host) {
             return "next";
@@ -1794,12 +1914,12 @@ impl FailoverCoordinator {
             .get("sample")
             .and_then(|s| parse_reading(s, self.now()));
         let Some(reading) = reading else {
-            return if blocked { "done" } else { "next" };
+            return if blocked || contacted { "done" } else { "next" };
         };
         if !reading.has_usage()
             || !email_matches(target.expected_email.as_deref(), reading.email.as_deref())
         {
-            return if blocked { "done" } else { "next" };
+            return if blocked || contacted { "done" } else { "next" };
         }
         if tracks_verified_plan(target) {
             let sampled = parse_zero(reading.sampled_at.as_deref());
@@ -1826,7 +1946,7 @@ impl FailoverCoordinator {
                         })
                     };
             } else if state.observed_plan.is_some() && reading.plan != state.observed_plan {
-                return if blocked { "done" } else { "next" };
+                return if blocked || contacted { "done" } else { "next" };
             }
         }
         if target.provider == "claude"
@@ -1867,7 +1987,12 @@ impl FailoverCoordinator {
         }
         if target.claude_desktop_cadence && reading.status == "ok" && failure_code.is_none() {
             let now = self.now();
-            let cooldown = self.cooldown_state(&target.ccs_dir, cooldown_key);
+            let cadence_key = if target.provider == "claude" {
+                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate)
+            } else {
+                cooldown_key.to_owned()
+            };
+            let cooldown = self.cooldown_state(&target.ccs_dir, &cadence_key);
             let streak = cooldown.step_down_streak();
             let floor = read_refresh_seconds(&target.ccs_dir).max(
                 response
@@ -1882,11 +2007,11 @@ impl FailoverCoordinator {
                 let requested = if streak > 0 { state.next_attempt } else { now };
                 let until = self.hold_cooldown_inner(
                     &target.ccs_dir,
-                    cooldown_key,
+                    &cadence_key,
                     requested,
                     Some(streak),
                 );
-                self.set_cooldown(&target.ccs_dir, cooldown_key, until, Some(streak));
+                self.set_cooldown(&target.ccs_dir, &cadence_key, until, Some(streak));
             }
             if state.fresh == Some(true) {
                 state.fresh_until = if cooldown.claude_429_streak.is_some_and(|n| n > 0) {
@@ -1908,7 +2033,7 @@ impl FailoverCoordinator {
                 .max(self.now() + refresh_after.min(86_400.0) * 1000.0);
             return "done";
         }
-        if reading.status == "ok" {
+        if reading.status == "ok" || contacted {
             "done"
         } else {
             "next"

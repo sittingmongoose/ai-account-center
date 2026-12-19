@@ -122,14 +122,13 @@ pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailove
             claude_profile: Some(scoped),
         });
     }
-    let claude_desktop_cadence = !primary_sources.is_empty();
     Some(UsageFailoverTarget {
         account_id: format!("claude:{}", id.unwrap_or(&email)),
         provider: "claude".into(),
         ccs_dir: root.to_path_buf(),
         binding,
         primary_sources,
-        claude_desktop_cadence,
+        claude_desktop_cadence: true,
         expected_email: Some(email),
         expected_identity: None,
     })
@@ -225,14 +224,13 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_only_profile_has_no_quota_source() {
+    fn a_mac_only_profile_has_no_desktop_quota_source() {
         let profile = json!({
             "email":"mac@example.com",
             "mac":{"launcherName":"Claude","profilePath":"/Users/x/Applications/Claude.app","canOpen":true}
         });
         let target = claude_target(std::path::Path::new("/fixture"), &profile).unwrap();
         assert!(target.primary_sources.is_empty());
-        assert!(!target.claude_desktop_cadence);
         assert_eq!(target.account_id, "claude:mac@example.com");
     }
 
