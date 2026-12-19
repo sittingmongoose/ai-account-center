@@ -348,6 +348,28 @@ pub(crate) fn should_offer(served: &str, dismissed: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildAction {
+    HandOver,
+    Announce,
+    Silent,
+}
+
+pub(crate) fn build_action(
+    state: WorkerState,
+    resumed: bool,
+    typing: bool,
+    handing_over: bool,
+) -> BuildAction {
+    if handing_over {
+        BuildAction::Silent
+    } else if state.ready() && resumed && !typing {
+        BuildAction::HandOver
+    } else {
+        BuildAction::Announce
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkerState {
     Unmanaged,
     Waiting,
@@ -541,14 +563,18 @@ fn watch_build(ctx: FrameCtx) {
                         return;
                     }
                     let (state, _) = prepare(INSTALL_WAIT_MS).await;
-                    if !state.ready() || HANDING_OVER.with(|h| h.get()) {
-                        return;
-                    }
-                    if resumed && !crate::ui::device::typing() {
-                        hand_over().await;
-                    } else {
-                        warm_runtime(&served);
-                        ctx.new_build.set(served);
+                    match build_action(
+                        state,
+                        resumed,
+                        crate::ui::device::typing(),
+                        HANDING_OVER.with(|h| h.get()),
+                    ) {
+                        BuildAction::HandOver => hand_over().await,
+                        BuildAction::Announce => {
+                            warm_runtime(&served);
+                            ctx.new_build.set(served);
+                        }
+                        BuildAction::Silent => {}
                     }
                 }
                 _ => {}
@@ -905,6 +931,34 @@ mod tests {
         assert!(WorkerState::Replaced.ready());
         assert!(!WorkerState::Installing.ready());
         assert!(!WorkerState::Current.ready());
+    }
+
+    #[test]
+    fn a_worker_that_cannot_prepare_still_announces_the_new_build() {
+        assert_eq!(
+            build_action(WorkerState::Waiting, true, false, false),
+            BuildAction::HandOver
+        );
+        assert_eq!(
+            build_action(WorkerState::Current, true, false, false),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Installing, true, false, false),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Waiting, false, false, false),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Waiting, true, true, false),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Waiting, true, false, true),
+            BuildAction::Silent
+        );
     }
 
     #[test]
