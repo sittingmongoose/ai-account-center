@@ -28,7 +28,7 @@ const KINDS: [&str; 9] = [
     "vibe",
 ];
 const TOMBSTONE_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
-const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
+pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
 const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
 
 pub fn kind_folder(kind: &str) -> String {

@@ -538,6 +538,14 @@ pub(super) fn acknowledge_messages(
     saved
 }
 
+fn is_tombstone(print: &Print) -> bool {
+    print
+        .fields()
+        .head
+        .and_then(|head| serde_json::from_str::<&str>(head.get()).ok())
+        .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
+}
+
 fn bucket(file: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for byte in file.bytes() {
@@ -1699,6 +1707,7 @@ struct Plan {
     snapshot: CursorSnapshot,
     message_cursors: MessageCursors,
     dropped_prior: bool,
+    carried: HashSet<Arc<str>>,
 }
 
 fn keep_devin_message_state(saved: Print, old: &scan_print::Fields<'_>, cutoff: i64) -> Print {
@@ -2148,7 +2157,7 @@ impl Change<'_, '_, '_> {
         }
         let key = part_key(self.host, kind, bucket);
         let (prints, _) = with_interner(Interner::default(), || {
-            self.part(&key, |bytes| Ok(PartPrints::read(kind, bytes)?))
+            self.part(&key, |bytes| PartPrints::read(kind, bytes))
         });
         prints
     }
@@ -2247,6 +2256,7 @@ impl Change<'_, '_, '_> {
         answer: &mut Answer,
         mut complete: bool,
     ) -> Result<bool> {
+        let sends_tombstones = answer.reader["tombstones"] == true;
         let state = answer.read(kind);
         let truncated = answer.truncated.clone();
         if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
@@ -2297,6 +2307,20 @@ impl Change<'_, '_, '_> {
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
         let mut whole: HashSet<Arc<str>> = HashSet::new();
         let mut kept: HashSet<Arc<str>> = HashSet::new();
+        let mut carried: HashSet<Arc<str>> = HashSet::new();
+        if !sends_tombstones {
+            for bucket in &held {
+                let fresh: HashSet<&Arc<str>> = by_bucket
+                    .get(bucket)
+                    .map(|entries| entries.iter().map(|(key, _)| key).collect())
+                    .unwrap_or_default();
+                for (key, print) in self.prior(kind, *bucket, true)?.0 {
+                    if is_tombstone(&print) && !fresh.contains(&key) {
+                        carried.insert(key);
+                    }
+                }
+            }
+        }
         let mut dropped_prior = false;
         for (bucket, entries) in &by_bucket {
             let prior = self.prior(kind, *bucket, held.contains(bucket))?;
@@ -2331,7 +2355,11 @@ impl Change<'_, '_, '_> {
                     }
                 }
             }
-            if kind == "cursor" && prior.keys().any(|key| !kept.contains(key)) {
+            if kind == "cursor"
+                && prior
+                    .keys()
+                    .any(|key| !kept.contains(key) && !carried.contains(key))
+            {
                 dropped_prior = true;
             }
         }
@@ -2352,13 +2380,22 @@ impl Change<'_, '_, '_> {
                 && state["walUnread"] != true;
         if kind == "cursor" && enumerated && !dropped_prior {
             for bucket in &held {
-                if !by_bucket.contains_key(bucket) && !self.prior(kind, *bucket, true)?.is_empty() {
+                if !by_bucket.contains_key(bucket)
+                    && self
+                        .prior(kind, *bucket, true)?
+                        .keys()
+                        .any(|key| !carried.contains(key))
+                {
                     dropped_prior = true;
                     break;
                 }
             }
         }
         let dropped_prior = enumerated && dropped_prior;
+        if !enumerated {
+            carried.clear();
+        }
+        kept.extend(carried.iter().cloned());
         let (rows, srows) = answer.take_rows(kind, |file| accepted.contains(file));
         let mut replace_rows = replace.clone();
         for row in rows.iter().chain(&srows) {
@@ -2395,6 +2432,7 @@ impl Change<'_, '_, '_> {
             snapshot,
             message_cursors: MessageCursors::Accept,
             dropped_prior,
+            carried,
         });
         Ok(complete)
     }
@@ -2500,11 +2538,12 @@ impl Change<'_, '_, '_> {
                             prints.insert(key, saved);
                         }
                     }
-                    if !plan.enumerated {
-                        for (key, old) in prior.0 {
-                            if !plan.replace.contains(&key) && !plan.rejected.contains(&key) {
-                                prints.entry(key).or_insert(old);
-                            }
+                    for (key, old) in prior.0 {
+                        if (!plan.enumerated || plan.carried.contains(&key))
+                            && !plan.replace.contains(&key)
+                            && !plan.rejected.contains(&key)
+                        {
+                            prints.entry(key).or_insert(old);
                         }
                     }
                     prints
@@ -2940,6 +2979,7 @@ impl Cache {
         mut complete: bool,
         cutoff: i64,
     ) -> bool {
+        let sends_tombstones = answer.reader["tombstones"] == true;
         let state = answer.read(kind);
         let truncated = answer.truncated.clone();
         if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
@@ -2978,7 +3018,11 @@ impl Cache {
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
         let mut whole: HashSet<Arc<str>> = HashSet::new();
         let mut prints = Prints::default();
+        let mut presented: HashSet<Arc<str>> = HashSet::new();
         for (key, print) in fresh.0 {
+            if !sends_tombstones {
+                presented.insert(Arc::clone(&key));
+            }
             match outcome(&print, prior.get(&key), snapshot) {
                 Outcome::Settled { edit } => {
                     if let Some(saved) = prior.swap_remove(&key) {
@@ -3036,11 +3080,10 @@ impl Cache {
                     .all(|field| state[field].as_u64().unwrap_or(0) == 0)
                 && state["searchLimit"].is_null()
                 && state["walUnread"] != true;
-        if !enumerated {
-            for (key, old) in prior.0 {
-                if !replace.contains(&key) && !rejected.contains(&key) {
-                    prints.entry(key).or_insert(old);
-                }
+        for (key, old) in prior.0 {
+            let carried = !sends_tombstones && !presented.contains(&key) && is_tombstone(&old);
+            if (!enumerated || carried) && !replace.contains(&key) && !rejected.contains(&key) {
+                prints.entry(key).or_insert(old);
             }
         }
         let (rows, srows) = answer.take_rows(kind, |file| accepted.contains(file));
@@ -4359,6 +4402,109 @@ mod tests {
             ],
             cutoff,
         );
+    }
+
+    fn graves_of(read: &Value, kind: &str) -> Vec<String> {
+        read["kinds"][kind]["fingerprints"]
+            .as_object()
+            .expect("prints")
+            .iter()
+            .filter(|(_, print)| {
+                print["head"]
+                    .as_str()
+                    .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    fn without_files(mut read: Value, kind: &str, files: &[String]) -> Value {
+        let prints = read["kinds"][kind]["fingerprints"]
+            .as_object_mut()
+            .expect("prints");
+        for file in files {
+            prints.remove(file);
+        }
+        for list in ["rows", "srows"] {
+            read[list]
+                .as_array_mut()
+                .expect("rows")
+                .retain(|row| !files.iter().any(|file| row["f"] == *file));
+        }
+        read
+    }
+
+    fn rows_of(store: &Engine, file: &str) -> (usize, Option<Value>) {
+        let cache = Cache::load(store, "fixture").expect("load");
+        let held = content(&cache);
+        let rows = held["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter(|row| row["f"] == file)
+            .count();
+        (rows, held["fingerprints"]["omp"].get(file).cloned())
+    }
+
+    #[test]
+    fn only_an_agent_that_sends_tombstones_releases_one_in_either_apply_path() {
+        let (one, two) = (
+            tempfile::tempdir().expect("one"),
+            tempfile::tempdir().expect("two"),
+        );
+        let (whole, parts) = (fixture_store(one.path()), fixture_store(two.path()));
+        let mut graved = tool_read("omp", 40, 1);
+        for (_, print) in graved["kinds"]["omp"]["fingerprints"]
+            .as_object_mut()
+            .expect("prints")
+            .iter_mut()
+            .step_by(4)
+        {
+            print["head"] = json!(format!("{}fixture", aac_usage::TOMBSTONE_HEAD));
+        }
+        graved["reader"] = json!({"tombstones": true});
+        let graves = graves_of(&graved, "omp");
+        assert_eq!(graves.len(), 10);
+        for store in [&whole, &parts] {
+            let mut cache = Cache::default();
+            assert!(cache.apply_value("claude", &tool_read("claude", 5, 1), true, 0));
+            assert!(cache.apply_value("omp", &graved, true, 0));
+            cache.save(store, "fixture").expect("seed save");
+        }
+        let live = "omp:/fixture/001.jsonl".to_owned();
+        let mut absent = graves.clone();
+        absent.push(live.clone());
+        let mut old = without_files(graved.clone(), "omp", &absent);
+        old.as_object_mut().expect("answer").remove("reader");
+        both_ways(&whole, &parts, &[("omp", old.clone())], 0);
+        for store in [&whole, &parts] {
+            for grave in &graves {
+                let (rows, print) = rows_of(store, grave);
+                assert_eq!(rows, 2, "{grave}: an old agent's answer keeps its rows");
+                assert!(print.is_some(), "{grave}: and its print");
+            }
+            assert_eq!(rows_of(store, &live), (0, None), "an absent live file drops");
+        }
+        both_ways(&whole, &parts, &[("omp", old)], 0);
+        let restored = graves[0].clone();
+        let mut back = without_files(tool_read("omp", 40, 2), "omp", &graves[1..]);
+        back.as_object_mut().expect("answer").remove("reader");
+        both_ways(&whole, &parts, &[("omp", back)], 0);
+        for store in [&whole, &parts] {
+            let (rows, print) = rows_of(store, &restored);
+            assert_eq!(rows, 2, "a restored file replaces its tombstone's rows once");
+            assert_eq!(print.expect("print")["head"], "h");
+            assert_eq!(rows_of(store, &graves[1]).0, 2);
+        }
+        let mut new = without_files(tool_read("omp", 40, 2), "omp", &graves[1..]);
+        new["reader"] = json!({"tombstones": true});
+        both_ways(&whole, &parts, &[("omp", new)], 0);
+        for store in [&whole, &parts] {
+            for grave in &graves[1..] {
+                assert_eq!(rows_of(store, grave), (0, None), "{grave}: a new agent releases it");
+            }
+            assert_eq!(rows_of(store, &restored).0, 2);
+        }
     }
 
     #[test]

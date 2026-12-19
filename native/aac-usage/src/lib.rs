@@ -2,7 +2,7 @@ mod clock;
 pub mod collector;
 pub mod discover;
 mod evidence;
-pub use evidence::kind_folder;
+pub use evidence::{TOMBSTONE_HEAD, kind_folder};
 pub mod fsx;
 pub mod ledger;
 pub mod prior;

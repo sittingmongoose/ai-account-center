@@ -1290,3 +1290,90 @@ fn an_upgraded_grok_index_reads_unchanged_groups_again_before_it_keeps_deletions
     assert_eq!(lab.graves(&deleted), 1, "{deleted}");
     assert_eq!(lab.total(), 35);
 }
+
+#[test]
+fn an_old_agent_scan_keeps_a_tombstone_until_a_new_agent_releases_it_with_the_window() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    let other = lab
+        .sessions("project")
+        .join("2026-12-17T09-00-00_other.jsonl");
+    let live = lab
+        .sessions("project")
+        .join("2026-12-17T11-00-00_live.jsonl");
+    lab.write(&file, &lab.record(37, "turn-1", 0, 0));
+    lab.write(&other, &lab.record(5, "other-turn", 0, -1));
+    lab.write(&live, &lab.record(100, "live-turn", 0, 2));
+    lab.scan(true);
+    std::fs::remove_file(&file).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(gone["reader"]["tombstones"], true, "{}", gone["reader"]);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert_eq!(lab.total(), 142);
+    std::fs::remove_file(&other).expect("delete the other");
+    let old = lab.scan(false);
+    assert_eq!(old["reader"]["tombstones"], Value::Null, "{}", old["reader"]);
+    assert!(!lab.partial(&old), "{old}");
+    assert_eq!(
+        lab.total(),
+        137,
+        "the tombstone stays; a file deleted under the old agent drops as before"
+    );
+    lab.scan(false);
+    assert_eq!(lab.total(), 137, "a second old-agent scan keeps it too");
+    let back = lab.scan(true);
+    assert_eq!(lab.graves(&back), 1, "{back}");
+    assert_eq!(lab.total(), 137, "the upgraded agent buries it again");
+    lab.window.set(lab.at + HOUR);
+    let aged = lab.scan(true);
+    assert_eq!(lab.graves(&aged), 0, "{aged}");
+    assert_eq!(lab.entries().len(), 1, "only the live file's entry: {:?}", lab.entries());
+}
+
+#[test]
+fn a_tombstoned_file_restored_under_an_old_agent_counts_once() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_back.jsonl");
+    let text = lab.record(37, "turn-1", 0, 0);
+    lab.write(&file, &text);
+    lab.scan(true);
+    std::fs::remove_file(&file).expect("delete");
+    lab.scan(true);
+    lab.write(&file, &text);
+    let old = lab.scan(false);
+    assert_eq!(lab.graves(&old), 0, "{old}");
+    assert_eq!(lab.total(), 37, "the restored file replaces its tombstone");
+    let new = lab.scan(true);
+    assert_eq!(lab.graves(&new), 0, "{new}");
+    assert_eq!(lab.total(), 37);
+}
+
+#[test]
+fn a_tombstoned_turn_found_in_another_file_by_an_old_agent_counts_once_after_the_next_new_scan() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_back.jsonl");
+    let text = lab.record(37, "turn-1", 0, 0);
+    lab.write(&file, &text);
+    lab.scan(true);
+    std::fs::remove_file(&file).expect("delete");
+    lab.scan(true);
+    let moved = lab
+        .sessions("restored")
+        .join("2026-12-17T10-00-00_back.jsonl");
+    lab.write(&moved, &text);
+    lab.scan(false);
+    assert_eq!(
+        lab.total(),
+        74,
+        "the bound: an old agent cannot tell the turn is the tombstone's"
+    );
+    let new = lab.scan(true);
+    assert_eq!(lab.graves(&new), 0, "{new}");
+    assert_eq!(lab.total(), 37, "the next new-agent scan counts it once");
+}

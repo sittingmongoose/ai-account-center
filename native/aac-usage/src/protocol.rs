@@ -1097,6 +1097,7 @@ struct ScanAnswer {
     devin_cut_plan: Option<read::devin::DevinCutPlan>,
     grok_moves: Vec<read::grok::OwnershipMove>,
     ledger_commits: Vec<crate::ledger::CheckedCommit>,
+    tombstones: bool,
 }
 
 impl Serialize for ScanAnswer {
@@ -1109,7 +1110,11 @@ impl Serialize for ScanAnswer {
         map.serialize_entry("rows", &RowsSlice(&self.rows))?;
         map.serialize_entry("srows", &SessionRowsSlice(&self.srows))?;
         map.serialize_entry("discovery", &self.discovery)?;
-        map.serialize_entry("reader", &version_json())?;
+        let mut reader = version_json();
+        if self.tombstones {
+            reader["tombstones"] = Value::Bool(true);
+        }
+        map.serialize_entry("reader", &reader)?;
         map.serialize_entry("sessions", &self.sessions)?;
         if self.unanswered_mounts > 0 {
             map.serialize_entry("unansweredMounts", &self.unanswered_mounts)?;
@@ -2160,6 +2165,7 @@ impl ScanAnswer {
             devin_cut_plan: None,
             grok_moves: Vec::new(),
             ledger_commits: Vec::new(),
+            tombstones: self.tombstones,
         };
         page.retain_referenced_sessions();
         Some(page)
@@ -3979,6 +3985,7 @@ fn scan_with_evidence(
         devin_cut_plan: collector.devin_cut_plan.take(),
         grok_moves: std::mem::take(&mut collector.grok_moves),
         ledger_commits,
+        tombstones: evidence.is_some(),
     };
     answer.omit_quiet_by_exception();
     (answer, evidence)
@@ -4427,6 +4434,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         devin_cut_plan: None,
         grok_moves: Vec::new(),
         ledger_commits: Vec::new(),
+        tombstones: false,
     };
     let bytes = multi.bounded_bytes(cap, None);
     assert!(
@@ -4454,6 +4462,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         devin_cut_plan: None,
         grok_moves: Vec::new(),
         ledger_commits: Vec::new(),
+        tombstones: false,
     };
     let bytes = single.bounded_bytes(cap, None);
     assert!(
@@ -4586,6 +4595,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             devin_cut_plan: None,
             grok_moves: Vec::new(),
             ledger_commits: Vec::new(),
+            tombstones: false,
         }
     };
     let base_with_small_placeholder = serde_json::to_vec(&build(false, Some(srow_aggregate_key(&srow0))))
@@ -4825,6 +4835,7 @@ fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usi
         devin_cut_plan: None,
         grok_moves: Vec::new(),
         ledger_commits: Vec::new(),
+        tombstones: false,
     };
     let full = serde_json::to_vec(&answer).unwrap().len();
     assert!(full > cap, "fixture {full} fits {cap}; nothing is truncated");
@@ -5125,6 +5136,7 @@ mod r75_paging_tests {
             devin_cut_plan: None,
             grok_moves: Vec::new(),
             ledger_commits: Vec::new(),
+            tombstones: false,
         }
     }
 
@@ -5791,6 +5803,7 @@ mod r76_scanner_tests {
             devin_cut_plan: None,
             grok_moves: Vec::new(),
             ledger_commits: Vec::new(),
+            tombstones: false,
         }
     }
 
@@ -6458,6 +6471,7 @@ mod r77_wincodex_tests {
                 devin_cut_plan: None,
                 grok_moves: Vec::new(),
                 ledger_commits: Vec::new(),
+                tombstones: false,
             }
         }
     }
