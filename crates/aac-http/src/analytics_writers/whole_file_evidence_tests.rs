@@ -193,6 +193,53 @@ impl Lab {
         last
     }
 
+    fn quiet_length(&self) -> usize {
+        let copy = tempfile::tempdir().expect("index copy");
+        let mut folders = vec![(self.root.join(".ccs"), copy.path().to_path_buf())];
+        while let Some((from, to)) = folders.pop() {
+            std::fs::create_dir_all(&to).expect("copy dir");
+            for item in std::fs::read_dir(&from).into_iter().flatten().flatten() {
+                let target = to.join(item.file_name());
+                if item.path().is_dir() {
+                    folders.push((item.path(), target));
+                } else {
+                    std::fs::copy(item.path(), target).expect("copy file");
+                }
+            }
+        }
+        let kinds = [self.kind.to_owned()];
+        let cutoff = self.cutoff();
+        let mut checkpoint =
+            scan_state::Checkpoint::load(&self.store, "ubuntu").expect("checkpoint");
+        let args = scan_request(&kinds, cutoff, json!({}), false, None, false);
+        let requests = checkpoint
+            .requests(
+                &self.store,
+                "ubuntu",
+                args,
+                &kinds,
+                &match self.settled_before.get() {
+                    0 => HashMap::new(),
+                    before => HashMap::from([(self.kind.to_owned(), before)]),
+                },
+                self.now,
+            )
+            .expect("requests");
+        assert_eq!(requests.batches.len(), 1, "one request");
+        let req = checkpoint
+            .args(&self.store, "ubuntu", &requests, &requests.batches[0])
+            .expect("args")
+            .expect("a request");
+        let request =
+            aac_usage::protocol::parse_request(req.text.get().as_bytes()).expect("request");
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), self.root.to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+            ("CCS_HOME".into(), copy.path().to_string_lossy().into_owned()),
+        ]);
+        aac_usage::protocol::scan_persistent_owned_bytes(request, &self.root, &env).len()
+    }
+
     fn total(&self) -> u64 {
         let query = json!({"fromMs": self.cutoff(), "toMs": self.now + HOUR}).to_string();
         let answer = aac_store::ops::call(&self.store, "activityRange", &query).expect("range");
@@ -906,11 +953,19 @@ fn moved_record_lab(name: &str, messages: bool, same_mtime: bool) -> Lab {
     lab
 }
 
-fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u64>, Value, usize) {
+fn moved_record_pages(
+    name: &str,
+    cap: impl Fn(usize) -> Option<usize>,
+    messages: bool,
+) -> (Vec<u64>, Value) {
     let lab = moved_record_lab(name, messages, false);
+    let measured = lab.quiet_length();
+    let cap = cap(measured);
     lab.cap.set(cap);
     let first = lab.scan(true);
-    let length = lab.sent.get();
+    if cap.is_none() && !messages {
+        assert_eq!(lab.sent.get(), measured, "{name}: the dry run measures this lab's answer");
+    }
     let mut totals = vec![lab.total()];
     for _ in 0..10 {
         let page = lab.scan(true);
@@ -919,7 +974,7 @@ fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u6
             break;
         }
     }
-    (totals, first, length)
+    (totals, first)
 }
 
 #[test]
@@ -930,7 +985,7 @@ fn a_tombstone_is_paged_ahead_of_the_file_that_holds_its_moved_records() {
             break;
         }
         let name = format!("dest{n}");
-        let (whole, answer, length) = moved_record_pages(&name, None, false);
+        let (whole, answer) = moved_record_pages(&name, |_| None, false);
         assert_eq!(whole, vec![53, 53], "{name}: one answer");
         let grave = grave_key(&answer).expect("a tombstone");
         let destination = answer["kinds"]["omp"]["fingerprints"]
@@ -941,7 +996,7 @@ fn a_tombstone_is_paged_ahead_of_the_file_that_holds_its_moved_records() {
             .expect("the destination")
             .clone();
         orders.insert(destination < grave);
-        let (paged, first, _) = moved_record_pages(&name, Some(length - 1), false);
+        let (paged, first) = moved_record_pages(&name, |length| Some(length - 1), false);
         assert_eq!(first["kinds"]["omp"]["partial"], true, "{name}: {first}");
         assert!(
             grave_key(&first).is_some(),
@@ -960,7 +1015,7 @@ fn a_tombstone_is_paged_ahead_of_the_file_that_holds_its_moved_records() {
         );
         assert_eq!(paged.last(), Some(&53), "{name}: {paged:?}");
         for less in [1, 300, 600, 900] {
-            let (pages, _, _) = moved_record_pages(&name, Some(length - less), true);
+            let (pages, _) = moved_record_pages(&name, |length| Some(length - less), true);
             assert!(
                 pages.iter().all(|total| *total <= 53),
                 "{name} with messages, cap less {less}: never counted twice: {pages:?}"
@@ -972,13 +1027,14 @@ fn a_tombstone_is_paged_ahead_of_the_file_that_holds_its_moved_records() {
 }
 
 fn moved_record_after_a_cut(
-    cap: Option<usize>,
+    short_of_whole: Option<usize>,
     messages: bool,
     same_mtime: bool,
     lines: u64,
 ) -> Vec<u64> {
     let lab = moved_record_lab("dest", messages, same_mtime);
-    lab.cap.set(cap);
+    lab.cap
+        .set(short_of_whole.map(|less| lab.quiet_length() - less));
     lab.scan_lines(true, Some(lines));
     let mut totals = vec![lab.total()];
     for _ in 0..10 {
@@ -993,14 +1049,13 @@ fn moved_record_after_a_cut(
 
 #[test]
 fn a_moved_record_counts_once_whichever_line_a_cut_stops_at() {
-    let (_, _, length) = moved_record_pages("probe", None, false);
     for same_mtime in [false, true] {
         for messages in [false, true] {
-            for cap in [None, Some(length - 1), Some(length - 300)] {
+            for short in [None, Some(1), Some(300)] {
                 for lines in 1..=3 {
-                    let totals = moved_record_after_a_cut(cap, messages, same_mtime, lines);
+                    let totals = moved_record_after_a_cut(short, messages, same_mtime, lines);
                     let case = format!(
-                        "same mtime {same_mtime}, messages {messages}, cap {cap:?}, cut after line {lines}"
+                        "same mtime {same_mtime}, messages {messages}, cap short of whole by {short:?}, cut after line {lines}"
                     );
                     assert!(
                         totals.iter().all(|total| *total <= 53),
@@ -1053,9 +1108,8 @@ fn a_scan_that_finds_the_record_index_busy_leaves_a_deleted_file_for_the_next_sc
 
 #[test]
 fn a_busy_record_index_between_the_pages_of_a_tombstone_loses_none_of_its_rows() {
-    let (_, _, length) = moved_record_pages("probe", None, false);
     let lab = moved_record_lab("dest", false, false);
-    lab.cap.set(Some(length - 1));
+    lab.cap.set(Some(lab.quiet_length() - 1));
     let first = lab.scan(true);
     assert!(
         grave_key(&first).is_some(),
