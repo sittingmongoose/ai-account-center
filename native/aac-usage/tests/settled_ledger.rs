@@ -684,8 +684,29 @@ fn a_central_without_the_ledger_gets_todays_answer() {
 }
 
 #[cfg(target_os = "linux")]
+const CHILD_SCAN_CAP: Duration = Duration::from_secs(120);
+
+#[cfg(target_os = "linux")]
+struct ScanGroup {
+    leader: i32,
+    reaped: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ScanGroup {
+    fn drop(&mut self) {
+        if !self.reaped {
+            unsafe {
+                libc::kill(-self.leader, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn child_scan(home: &Path, request: &str) -> (Vec<u8>, u64, Duration) {
     use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let probe = tempfile::tempdir().unwrap();
     let metric = probe.path().join("maxrss");
@@ -703,17 +724,32 @@ fn child_scan(home: &Path, request: &str) -> (Vec<u8>, u64, Duration) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .unwrap();
+    let mut group = ScanGroup {
+        leader: i32::try_from(child.id()).unwrap(),
+        reaped: false,
+    };
     let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
     let text = request.to_owned();
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(text.as_bytes());
     });
-    let mut stdout = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut stdout).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout.read_to_end(&mut out).map(|_| out);
+        let _ = done.send((read, child.wait()));
+    });
+    let (read, status) = finished
+        .recv_timeout(CHILD_SCAN_CAP)
+        .unwrap_or_else(|_| panic!("the scanner child did not answer within {CHILD_SCAN_CAP:?}"));
+    group.reaped = true;
     writer.join().unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(status.unwrap().success());
+    let stdout = read.unwrap();
     let kib = fs::read_to_string(&metric).unwrap().trim().parse().unwrap();
     (stdout, kib, started.elapsed())
 }
