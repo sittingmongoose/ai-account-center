@@ -2229,11 +2229,7 @@ impl ScanAnswer {
         self.grok_moves.clear();
     }
 
-    fn bounded_bytes(self, cap: usize) -> Vec<u8> {
-        self.bounded_bytes_with(cap, None)
-    }
-
-    fn bounded_bytes_with(mut self, cap: usize, evidence: Option<crate::evidence::Plan>) -> Vec<u8> {
+    fn bounded_bytes(mut self, cap: usize, evidence: Option<crate::evidence::Plan>) -> Vec<u8> {
         let commits = std::mem::take(&mut self.ledger_commits);
         let bytes = self.page_bytes(cap);
         self.commit_delivered(&bytes, commits, evidence);
@@ -2276,7 +2272,7 @@ impl ScanAnswer {
 
     fn page_bytes(&mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
-        let mut full = encode(&self);
+        let mut full = encode(self);
         if full.len() <= cap {
             return full;
         }
@@ -2285,13 +2281,13 @@ impl ScanAnswer {
                 return page;
             }
             self.defer_grok_moves();
-            full = encode(&self);
+            full = encode(self);
             if full.len() <= cap {
                 return full;
             }
         }
         if self.confirm_unchanged_compactly() {
-            full = encode(&self);
+            full = encode(self);
             if full.len() <= cap {
                 return full;
             }
@@ -2314,7 +2310,7 @@ impl ScanAnswer {
             {
                 self.truncated = true;
                 self.withhold_discovery();
-                let messages = encode(&self);
+                let messages = encode(self);
                 if messages.len() <= cap {
                     return messages;
                 }
@@ -2332,7 +2328,7 @@ impl ScanAnswer {
             let reserve = b",\"messages\":[],\"messagesCut\":true".len();
             self.messages_wanted = false;
             self.messages_cut = true;
-            let mut base = encode(&self).len();
+            let mut base = encode(self).len();
             let first_msg = json_size(&MessageWire(&self.messages[0]));
             let mut stashed_quiet: Option<StashedQuiet> = None;
             if base + reserve + first_msg > cap
@@ -2341,14 +2337,14 @@ impl ScanAnswer {
                 stashed_quiet = Some(stashed);
                 self.messages_wanted = true;
                 self.messages_cut = collector_messages_cut;
-                let trimmed = encode(&self);
+                let trimmed = encode(self);
                 if trimmed.len() <= cap {
                     return trimmed;
                 }
                 drop(trimmed);
                 self.messages_wanted = false;
                 self.messages_cut = true;
-                base = encode(&self).len();
+                base = encode(self).len();
             }
             let mut narrowed = false;
             let mut file_page: Option<FilePage> = None;
@@ -2379,13 +2375,13 @@ impl ScanAnswer {
                     return self.page_aggregate(cap);
                 }
                 self.messages_wanted = true;
-                let trimmed = encode(&self);
+                let trimmed = encode(self);
                 if trimmed.len() <= cap {
                     return trimmed;
                 }
                 drop(trimmed);
                 self.messages_wanted = false;
-                base = encode(&self).len();
+                base = encode(self).len();
             }
             let (mut saved_fresh, mut saved_partial) = self.snapshot_fresh();
             let initial_keep = |messages: &[Message], base_len: usize| -> usize {
@@ -2407,7 +2403,7 @@ impl ScanAnswer {
             loop {
                 self.apply_partial_cut(&saved_fresh, &saved_partial, keep);
                 self.messages_limit = Some(keep);
-                let bounded = encode(&self);
+                let bounded = encode(self);
                 if bounded.len() <= cap {
                     return bounded;
                 }
@@ -2419,14 +2415,14 @@ impl ScanAnswer {
                             self.messages_limit = None;
                             self.messages_wanted = true;
                             self.messages_cut = collector_messages_cut;
-                            let trimmed = encode(&self);
+                            let trimmed = encode(self);
                             if trimmed.len() <= cap {
                                 return trimmed;
                             }
                             drop(trimmed);
                             self.messages_wanted = false;
                             self.messages_cut = true;
-                            base = encode(&self).len();
+                            base = encode(self).len();
                             (saved_fresh, saved_partial) = self.snapshot_fresh();
                             keep = initial_keep(&self.messages, base);
                             self.messages_wanted = true;
@@ -2467,7 +2463,7 @@ impl ScanAnswer {
             self.messages_limit = Some(0);
             self.messages_cut = false;
             self.apply_hours_only_fallback(&saved_fresh, &saved_partial);
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2534,13 +2530,13 @@ impl ScanAnswer {
                 if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
                     kinds_obj.retain(|k, _| k == &active_kind);
                 }
-                let page = encode(&self);
+                let page = encode(self);
                 if page.len() <= cap {
                     return page;
                 }
             }
             self.withhold_discovery();
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2552,7 +2548,7 @@ impl ScanAnswer {
             let total_settled = data.fingerprints.settled.len();
             if total_settled > 0 {
                 let full_settled = std::mem::replace(&mut data.fingerprints.settled, SettledWire::Full(Vec::new()));
-                let empty_page = encode(&self);
+                let empty_page = encode(self);
                 if empty_page.len() <= cap {
                     let mut lo = 0usize;
                     let mut hi = total_settled;
@@ -2564,7 +2560,7 @@ impl ScanAnswer {
                             SettledWire::Full(entries) => SettledWire::Full(entries[..mid].to_vec()),
                         };
                         self.kinds[active_idx].1.fingerprints.settled = candidate;
-                        let page = encode(&self);
+                        let page = encode(self);
                         if page.len() <= cap {
                             best = page;
                             lo = mid;
@@ -2577,13 +2573,13 @@ impl ScanAnswer {
                 self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             }
             self.kinds[active_idx].1.replaced_files = None;
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
         } else {
             self.withhold_discovery();
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2738,7 +2734,7 @@ impl ScanAnswer {
 
     fn page_aggregate(&mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
-        let current = encode(&self);
+        let current = encode(self);
         if current.len() <= cap {
             return current;
         }
@@ -2751,7 +2747,7 @@ impl ScanAnswer {
 
         if self.kinds.len() > 1 {
             self.narrow_to_kind(active_idx);
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2760,14 +2756,14 @@ impl ScanAnswer {
         let mut cursor_pruned = false;
         if let Some(FilePage { ordered, mut keep }) = self.page_files(active_idx, cap) {
             cursor_pruned = active_kind == "cursor";
-            let mut page = encode(&self);
+            let mut page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             while keep > 1 && page.len() > cap {
                 keep = (keep / 2).max(1);
                 self.retain_files(active_idx, &ordered[..keep]);
-                page = encode(&self);
+                page = encode(self);
                 if page.len() <= cap {
                     return page;
                 }
@@ -2779,14 +2775,14 @@ impl ScanAnswer {
             data.retain_fresh_replacements();
             data.partial = true;
             self.truncated = true;
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.omit_compact_confirmations(active_idx);
             self.discovery = json!({"kinds": {}});
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2803,17 +2799,17 @@ impl ScanAnswer {
                 prune_cursor_replaced(&mut self.kinds[active_idx].1);
             }
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             self.discovery = json!({"kinds": {}});
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             if self.omit_compact_confirmations(active_idx) {
-                let page = encode(&self);
+                let page = encode(self);
                 if page.len() <= cap {
                     return page;
                 }
@@ -2894,19 +2890,19 @@ impl ScanAnswer {
             });
         }
 
-        let mut base = encode(&self).len();
+        let mut base = encode(self).len();
         let mut stripped_meta = false;
         if base > cap {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
-            base = encode(&self).len();
+            base = encode(self).len();
         }
         if base > cap {
             self.discovery = json!({"kinds": {}});
             stripped_meta = true;
-            base = encode(&self).len();
+            base = encode(self).len();
         }
         if base > cap && self.omit_compact_confirmations(active_idx) {
-            base = encode(&self).len();
+            base = encode(self).len();
         }
         if base > cap {
             return self.capped_pending_page(cap, current.clone());
@@ -2973,7 +2969,7 @@ impl ScanAnswer {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.discovery = json!({"kinds": {}});
             stripped_meta = true;
-            base = encode(&self).len();
+            base = encode(self).len();
             if base <= cap {
                 let repacked = pack(base);
                 kept_rows = repacked.0;
@@ -2983,7 +2979,7 @@ impl ScanAnswer {
             }
         }
         if kept_rows.is_empty() && kept_srows.is_empty() && self.omit_compact_confirmations(active_idx) {
-            (kept_rows, kept_srows, kept_sessions, last_key) = pack(encode(&self).len());
+            (kept_rows, kept_srows, kept_sessions, last_key) = pack(encode(self).len());
         }
 
         if kept_rows.is_empty() && kept_srows.is_empty() {
@@ -3031,11 +3027,11 @@ impl ScanAnswer {
         };
 
         apply_cursor(self, last_key);
-        let mut page = encode(&self);
+        let mut page = encode(self);
         if page.len() > cap && !stripped_meta {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.discovery = json!({"kinds": {}});
-            page = encode(&self);
+            page = encode(self);
         }
         while page.len() > cap {
             if self.rows.len() + self.srows.len() <= 1 {
@@ -3064,7 +3060,7 @@ impl ScanAnswer {
                 .map(srow_aggregate_key)
                 .or_else(|| self.rows.last().map(row_aggregate_key));
             apply_cursor(self, updated_key);
-            page = encode(&self);
+            page = encode(self);
         }
         page
     }
@@ -4029,7 +4025,7 @@ pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> 
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
     let index = persistent_index(home, env);
     let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
-    answer.bounded_bytes_with(cap, evidence)
+    answer.bounded_bytes(cap, evidence)
 }
 
 pub fn unfinished_logs(collector: &Collector, kind: &str) -> (Vec<Value>, usize) {
@@ -4132,7 +4128,7 @@ fn r70_devin_byte_pages_advance_at_a_shared_timestamp() {
         let overhead = serde_json::to_vec(&answer).unwrap().len();
         answer.discovery["fixturePad"] = json!("a".repeat(cap - overhead - 330));
         answer.messages_wanted = true;
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let sent = page["messages"].as_array().unwrap();
@@ -4182,7 +4178,7 @@ fn r71_devin_progresses_when_only_the_exact_checkpoint_fits() {
             None,
         );
         pad_for_one_devin_message(&mut answer, cap);
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let messages = page["messages"].as_array().unwrap();
@@ -4285,7 +4281,7 @@ fn r71_finalized_pending_devin_replies_progress_across_exact_frames() {
     for page_number in 0..4 {
         let mut answer = scan(&request);
         pad_for_one_devin_message(&mut answer, cap);
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let messages = page["messages"].as_array().unwrap();
@@ -4333,7 +4329,7 @@ fn r71_devin_sends_one_message_when_the_aggregate_frame_is_full() {
     };
     let mut answer = scan(&request);
     answer.discovery["fixturePad"] = json!("a".repeat(cap));
-    let bytes = answer.bounded_bytes(cap);
+    let bytes = answer.bounded_bytes(cap, None);
     assert!(bytes.len() <= cap);
     let page: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(page["kinds"]["devin"]["messagePageOnly"], true);
@@ -4428,7 +4424,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         grok_moves: Vec::new(),
         ledger_commits: Vec::new(),
     };
-    let bytes = multi.bounded_bytes(cap);
+    let bytes = multi.bounded_bytes(cap, None);
     assert!(
         bytes.len() <= cap,
         "multi-kind empty-fresh answer was {} > {cap}",
@@ -4455,7 +4451,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         grok_moves: Vec::new(),
         ledger_commits: Vec::new(),
     };
-    let bytes = single.bounded_bytes(cap);
+    let bytes = single.bounded_bytes(cap, None);
     assert!(
         bytes.len() <= cap,
         "single-kind empty-fresh answer was {} > {cap}",
@@ -4594,7 +4590,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
     let row0_len = json_size(&RowWire(&row0));
     let cap = base_with_small_placeholder + row0_len + 10;
 
-    let bytes = build(true, None).bounded_bytes(cap);
+    let bytes = build(true, None).bounded_bytes(cap, None);
     assert!(bytes.len() <= cap, "answer exceeded cap: {} > {cap}", bytes.len());
     let parsed: Value = serde_json::from_slice(&bytes).unwrap();
     let kept = parsed["rows"].as_array().unwrap().len() + parsed["srows"].as_array().unwrap().len();
@@ -4691,7 +4687,7 @@ fn r74_bounded_bytes_encoded_growth_past_estimate_rewinds_all_dropped_messages()
     let mut delivered = HashSet::new();
     let mut settled = false;
     for _ in 0..20 {
-        let bytes = scan(&request).bounded_bytes(cap);
+        let bytes = scan(&request).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "page exceeded cap: {} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         for m in page["messages"].as_array().unwrap() {
@@ -4788,7 +4784,7 @@ mod r74_wincodex_bounded_bytes {
         let cap = 512 * 1024;
         let answer = scan(&request);
         assert!(serde_json::to_vec(&answer).unwrap().len() > cap);
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "bounded answer {} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_ne!(
@@ -4828,7 +4824,7 @@ fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usi
     };
     let full = serde_json::to_vec(&answer).unwrap().len();
     assert!(full > cap, "fixture {full} fits {cap}; nothing is truncated");
-    serde_json::from_slice(&answer.bounded_bytes(cap)).unwrap()
+    serde_json::from_slice(&answer.bounded_bytes(cap, None)).unwrap()
 }
 
 #[cfg(test)]
@@ -5179,7 +5175,7 @@ mod r75_paging_tests {
                 serde_json::to_vec(&answer).unwrap().len() > room,
                 "{kind}: the quiet set overflows"
             );
-            let bytes = answer.bounded_bytes(room);
+            let bytes = answer.bounded_bytes(room, None);
             assert!(bytes.len() <= room, "{kind}: {} > {room}", bytes.len());
             let page: Value = serde_json::from_slice(&bytes).unwrap();
             if page["kinds"][kind]["messagePageOnly"] == true {
@@ -5268,7 +5264,7 @@ mod r75_paging_tests {
     fn a_burst_beside_many_settled_confirmations_pages_rows_and_messages() {
         let full = serde_json::to_vec(&r1_burst_beside_settled(4_000)).unwrap().len();
         let cap = full / 6;
-        let bytes = r1_burst_beside_settled(4_000).bounded_bytes(cap);
+        let bytes = r1_burst_beside_settled(4_000).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let codex = &page["kinds"]["codex"];
@@ -5318,7 +5314,7 @@ mod r75_paging_tests {
             rows_only.messages.clear();
             let rows_only = serde_json::to_vec(&rows_only).unwrap().len();
             let cap = rows_only / 4;
-            let bytes = r83_burst(kind).bounded_bytes(cap);
+            let bytes = r83_burst(kind).bounded_bytes(cap, None);
             assert!(bytes.len() <= cap, "{kind}: {} > {cap}", bytes.len());
             let page: Value = serde_json::from_slice(&bytes).unwrap();
             assert_ne!(
@@ -5369,7 +5365,7 @@ mod r75_paging_tests {
     fn r83_a_burst_that_fits_the_frame_goes_out_whole() {
         for kind in ["codex", "omp"] {
             let whole = serde_json::to_vec(&r83_burst(kind)).unwrap();
-            let bytes = r83_burst(kind).bounded_bytes(whole.len());
+            let bytes = r83_burst(kind).bounded_bytes(whole.len(), None);
             assert_eq!(bytes, whole, "{kind}");
             let page: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(page["rows"].as_array().unwrap().len(), R83_FILES, "{kind}");
@@ -5386,7 +5382,7 @@ mod r75_paging_tests {
         for kind in [crate::read::grok::KIND, "omp", "codex"] {
             let (answer, active, quiet) = r82_quiet_set_beside_waiting_messages(kind);
             let whole = serde_json::to_vec(&answer).unwrap();
-            let bytes = answer.bounded_bytes(whole.len());
+            let bytes = answer.bounded_bytes(whole.len(), None);
             assert_eq!(bytes, whole, "{kind}");
             let page: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(page["messages"].as_array().map(Vec::len), Some(R82_MESSAGES), "{kind}");
@@ -5437,7 +5433,7 @@ mod r75_paging_tests {
         let msg_len = json_size(&MessageWire(&m1));
         let cap = base_len + b",\"messages\":[],\"messagesCut\":true".len() + msg_len + 16;
 
-        let bytes = measure.bounded_bytes(cap);
+        let bytes = measure.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["messagesCut"], true, "{page}");
@@ -5486,7 +5482,7 @@ mod r75_paging_tests {
         measure.messages_wanted = true;
         let cap = base_len + b",\"messages\":[],\"messagesCut\":true".len() + json_size(&MessageWire(&m1)) + 16;
 
-        let bytes = measure.bounded_bytes(cap);
+        let bytes = measure.bounded_bytes(cap, None);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fp = &page["kinds"]["antigravity"]["fingerprints"][&storekey];
         assert_eq!(fp["msgThrough"].as_u64(), Some(t1), "{fp}");
@@ -5532,7 +5528,7 @@ mod r75_paging_tests {
         let base_len = serde_json::to_vec(&base_measure).unwrap().len();
         let cap = base_len - 10;
 
-        let cut_bytes = build(true).bounded_bytes(cap);
+        let cut_bytes = build(true).bounded_bytes(cap, None);
         assert!(cut_bytes.len() <= cap, "{} > {cap}", cut_bytes.len());
         let cut_page: Value = serde_json::from_slice(&cut_bytes).unwrap();
         assert_eq!(cut_page["messages"].as_array().unwrap().len(), 1, "{cut_page}");
@@ -5541,7 +5537,7 @@ mod r75_paging_tests {
             "collector messagesCut must survive quiet-print stripping (first branch): {cut_page}"
         );
 
-        let uncut_bytes = build(false).bounded_bytes(cap);
+        let uncut_bytes = build(false).bounded_bytes(cap, None);
         assert!(uncut_bytes.len() <= cap, "{} > {cap}", uncut_bytes.len());
         let uncut_page: Value = serde_json::from_slice(&uncut_bytes).unwrap();
         assert_eq!(uncut_page["messages"].as_array().unwrap().len(), 1, "{uncut_page}");
@@ -5616,7 +5612,7 @@ mod r75_paging_tests {
         let reserve = b",\"messages\":[],\"messagesCut\":true".len();
         let cap = base_len + reserve + first_msg;
 
-        let cut_bytes = build(true).bounded_bytes(cap);
+        let cut_bytes = build(true).bounded_bytes(cap, None);
         assert!(cut_bytes.len() <= cap, "{} > {cap}", cut_bytes.len());
         let cut_page: Value = serde_json::from_slice(&cut_bytes).unwrap();
         assert_eq!(cut_page["messages"].as_array().unwrap().len(), 2, "{cut_page}");
@@ -5625,7 +5621,7 @@ mod r75_paging_tests {
             "collector messagesCut must survive keep==1 quiet-print stripping: {cut_page}"
         );
 
-        let uncut_bytes = build(false).bounded_bytes(cap);
+        let uncut_bytes = build(false).bounded_bytes(cap, None);
         assert!(uncut_bytes.len() <= cap, "{} > {cap}", uncut_bytes.len());
         let uncut_page: Value = serde_json::from_slice(&uncut_bytes).unwrap();
         assert_eq!(uncut_page["messages"].as_array().unwrap().len(), 2, "{uncut_page}");
@@ -5815,7 +5811,7 @@ mod r76_scanner_tests {
         let mut rows = hour_rows(&first, 40);
         rows.extend(hour_rows(&second, 40));
         let cap = 4_096usize;
-        let bytes = answer(kind, rows).bounded_bytes(cap);
+        let bytes = answer(kind, rows).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fingerprints = page["kinds"]["cursor"]["fingerprints"]
@@ -5851,7 +5847,7 @@ mod r76_scanner_tests {
         let mut full = answer(kind, rows);
         full.kinds[0].0 = "claude".to_owned();
         let cap = 2_048;
-        let bytes = full.bounded_bytes(cap);
+        let bytes = full.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let kind = &page["kinds"]["claude"];
@@ -5893,7 +5889,7 @@ mod r76_scanner_tests {
                 .collect(),
         );
         let cap = 4_096usize;
-        let bytes = answer(kind, hour_rows(&active, 40)).bounded_bytes(cap);
+        let bytes = answer(kind, hour_rows(&active, 40)).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fingerprints = &page["kinds"]["cursor"]["fingerprints"];
@@ -5917,7 +5913,7 @@ mod r76_scanner_tests {
         print.newest_usage_ms = Some(1_794_747_600_000);
         let kind = cursor_kind(BTreeMap::from([(only.clone(), print)]), vec![only]);
         let cap = 2_048usize;
-        let bytes = answer(kind, Vec::new()).bounded_bytes(cap);
+        let bytes = answer(kind, Vec::new()).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["truncated"], true, "{page}");
@@ -6302,7 +6298,7 @@ mod r76_scanner_tests {
             stamped: false,
         }];
         let cap = 2_048usize;
-        let bytes = answer(kind, rows).bounded_bytes(cap);
+        let bytes = answer(kind, rows).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["truncated"], true, "{page}");
@@ -6479,8 +6475,8 @@ mod r77_wincodex_tests {
             "the quiet inventory must overflow the reply cap: {}",
             uncapped.len()
         );
-        let first = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP);
-        let second = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP);
+        let first = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP, None);
+        let second = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP, None);
         assert!(first.len() <= AGENT_REPLY_CAP, "{} > {AGENT_REPLY_CAP}", first.len());
         let page: Value = serde_json::from_slice(&first).expect("page");
         let codex = &page["kinds"]["codex"];
@@ -6544,7 +6540,7 @@ mod r77_wincodex_tests {
 
         let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
         let cap = uncapped.len() - 1;
-        let bytes = inventory.answer(true).bounded_bytes(cap);
+        let bytes = inventory.answer(true).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let whole: Value = serde_json::from_slice(&uncapped).expect("uncapped page");
@@ -6576,7 +6572,7 @@ mod r77_wincodex_tests {
     fn r77_wincodex_an_unpacked_request_keeps_the_full_print_wire() {
         let inventory = Inventory::quiet(300, 0);
         let uncapped = serde_json::to_vec(&inventory.answer(false)).expect("uncapped");
-        let bytes = inventory.answer(false).bounded_bytes(uncapped.len() - 1);
+        let bytes = inventory.answer(false).bounded_bytes(uncapped.len() - 1, None);
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let prints = page["kinds"]["codex"]["fingerprints"].as_object().expect("prints");
         assert!(!prints.is_empty());
@@ -6603,11 +6599,11 @@ mod r77_wincodex_tests {
         let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
 
         let before = crate::prior::saved_print_rebuilds();
-        let under = inventory.answer(true).bounded_bytes(uncapped.len());
+        let under = inventory.answer(true).bounded_bytes(uncapped.len(), None);
         let under_rebuilds = crate::prior::saved_print_rebuilds() - before;
 
         let before = crate::prior::saved_print_rebuilds();
-        let over = inventory.answer(true).bounded_bytes(uncapped.len() - 1);
+        let over = inventory.answer(true).bounded_bytes(uncapped.len() - 1, None);
         let over_rebuilds = crate::prior::saved_print_rebuilds() - before;
 
         assert_eq!(under, uncapped, "a reply under the cap is the uncapped reply");
@@ -6644,7 +6640,7 @@ mod r77_wincodex_tests {
         }
 
         let first = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
-        let over = inventory.answer(true).bounded_bytes(first.len() - 1);
+        let over = inventory.answer(true).bounded_bytes(first.len() - 1, None);
         let page: Value = serde_json::from_slice(&over).expect("page");
         assert_eq!(
             page["kinds"]["codex"]["fingerprints"][&key], marked,
@@ -6655,7 +6651,7 @@ mod r77_wincodex_tests {
         let saved = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
         let whole: Value = serde_json::from_slice(&saved).expect("whole");
         assert_eq!(whole["kinds"]["codex"]["fingerprints"][&key], marked);
-        let over = inventory.answer(true).bounded_bytes(saved.len() - 1);
+        let over = inventory.answer(true).bounded_bytes(saved.len() - 1, None);
         let page: Value = serde_json::from_slice(&over).expect("page");
         assert_eq!(
             page["kinds"]["codex"]["fingerprints"][&key],
@@ -6668,7 +6664,7 @@ mod r77_wincodex_tests {
     fn r77_wincodex_a_reply_under_the_cap_keeps_every_full_print() {
         let inventory = Inventory::quiet(50, 5);
         let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
-        let bytes = inventory.answer(true).bounded_bytes(uncapped.len());
+        let bytes = inventory.answer(true).bounded_bytes(uncapped.len(), None);
         assert_eq!(bytes, uncapped);
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let prints = page["kinds"]["codex"]["fingerprints"].as_object().expect("prints");
