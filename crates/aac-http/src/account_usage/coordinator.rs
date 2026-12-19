@@ -4549,11 +4549,16 @@ mod tests {
                 Ok(json!({"version":1,"action":"inventory","candidates":cli})),
             );
         }
+        let seed = |fixture: &Arc<FleetFixture>| {
+            for (index, email) in accounts.iter().enumerate() {
+                let key = format!("{:x}", index + 1);
+                fleet_ok_collect(fixture, "ubuntu", &format!("u{key}"), email, 30.0 + index as f64);
+                fleet_ok_collect(fixture, "mac", &format!("m{key}"), email, 40.0 + index as f64);
+                fleet_ok_collect(fixture, "windows", &format!("d{key}"), email, 50.0 + index as f64);
+            }
+        };
         for (index, email) in accounts.iter().enumerate() {
             let key = format!("{:x}", index + 1);
-            fleet_ok_collect(&fixture, "ubuntu", &format!("u{key}"), email, 30.0 + index as f64);
-            fleet_ok_collect(&fixture, "mac", &format!("m{key}"), email, 40.0 + index as f64);
-            fleet_ok_collect(&fixture, "windows", &format!("d{key}"), email, 50.0 + index as f64);
             targets.push(UsageFailoverTarget {
                 account_id: format!("claude:acct{key}"),
                 provider: "claude".into(),
@@ -4572,21 +4577,34 @@ mod tests {
             });
             templates.push(fleet_template(email));
         }
-        fleet_advance(&fixture, 900_000.0);
+        seed(&fixture);
         let rss_before = fixture_rss_bytes();
         let started = std::time::Instant::now();
+        let mut first_rows = Vec::new();
         for (target, template) in targets.iter().zip(templates.iter()) {
-            let row = coordinator.collect(target, template).await;
-            assert_eq!(row["status"], "ok", "{row}");
+            first_rows.push(coordinator.collect(target, template).await);
         }
         let elapsed = started.elapsed();
         let rss_after = fixture_rss_bytes();
         let collect_calls = fleet_calls(&fixture).len();
+        for row in &first_rows {
+            assert_eq!(
+                row["status"],
+                "ok",
+                "{row} calls={:?}",
+                fleet_calls(&fixture)
+            );
+        }
         fleet_advance(&fixture, 900_000.0);
+        seed(&fixture);
         let second = std::time::Instant::now();
         for (target, template) in targets.iter().zip(templates.iter()) {
             let row = coordinator.collect(target, template).await;
-            assert!(["ok", "cached"].contains(&row["status"].as_str().unwrap_or("")), "{row}");
+            assert!(
+                ["ok", "cached"].contains(&row["status"].as_str().unwrap_or("")),
+                "{row} calls={:?}",
+                fleet_calls(&fixture)
+            );
         }
         let elapsed_second = second.elapsed();
         let collect_calls_second = fleet_calls(&fixture).len() - collect_calls;
