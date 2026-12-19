@@ -256,6 +256,30 @@ fn a_devin_reply_deleted_inside_the_database_keeps_its_usage() {
 }
 
 #[test]
+fn a_busy_record_index_leaves_the_database_for_the_next_scan() {
+    let DevinCase { mut lab, conn, old_at } = devin_case();
+    devin_delete(&conn, 1);
+    devin_reply(&conn, 3, "new", hour_ago(2), 70);
+    fs::create_dir_all(lab.ccs.path().join(RECORDS)).unwrap();
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lab.ccs.path().join(RECORDS).join("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let busy = lab.scan();
+    drop(lock);
+    assert_eq!(busy["kinds"]["devin"]["state"], "pending", "{busy}");
+    assert_eq!(lab.central.total("i"), 175, "a busy index changes nothing");
+    let free = lab.scan();
+    assert_eq!(free["kinds"]["devin"]["state"], "ok", "{free}");
+    assert_eq!(lab.central.at_hour(old_at), 125, "the deleted reply keeps its input");
+    assert_eq!(lab.central.total("i"), 245);
+}
+
+#[test]
 fn a_devin_reply_left_in_place_but_unreadable_is_not_kept() {
     let DevinCase { mut lab, conn, old_at } = devin_case();
     let message = json!({
@@ -879,4 +903,89 @@ fn the_entry_of_a_deleted_store_leaves_once_the_central_drops_it() {
     lab.scan();
     assert!(!entry(&lab), "{:?}", lab.entries());
     assert_eq!(lab.entries().len(), 1, "the other store keeps its entry");
+}
+
+fn omp_turn(at: i64, id: &str, input: u64) -> String {
+    json!({"type": "message", "id": id, "timestamp": at,
+        "message": {"role": "assistant", "model": "fixture-model",
+            "usage": {"input": input, "output": 1, "cacheRead": 0, "cacheWrite": 0}}})
+    .to_string()
+        + "\n"
+}
+
+fn graves(answer: &Value, kind: &str) -> usize {
+    answer["kinds"][kind]["fingerprints"]
+        .as_object()
+        .map(|prints| {
+            prints
+                .values()
+                .filter(|print| {
+                    print["head"]
+                        .as_str()
+                        .is_some_and(|head| head.starts_with("aac-gone-v1:"))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn copies_deleted_together(lead: usize, restored: usize) -> (u64, u64, usize, usize) {
+    let mut lab = Lab::new("omp");
+    let at = hour_ago(3);
+    let sessions = lab.home.path().join(".omp/agent/sessions");
+    let files = [
+        (sessions.join("one/2026-12-17T10-00-00_one.jsonl"), "own-one", 5),
+        (sessions.join("two/2026-12-17T10-00-00_two.jsonl"), "own-two", 7),
+    ];
+    let bodies: Vec<String> = files
+        .iter()
+        .map(|(_, own, input)| omp_turn(at, "shared", 41) + &omp_turn(at + 60_000, own, *input))
+        .collect();
+    for ((path, _, _), body) in files.iter().zip(&bodies) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    lab.scan();
+    let first = util::filekey("omp", &files[lead].0);
+    assert!(lab.central.prints.contains_key(&first));
+    let mut prints: Vec<(String, Value)> = std::mem::take(&mut lab.central.prints).into_iter().collect();
+    prints.sort_by_key(|(key, _)| *key != first);
+    lab.central.prints = prints.into_iter().collect();
+    assert_eq!(lab.central.prints.keys().next(), Some(&first));
+    for (path, _, _) in &files {
+        fs::remove_file(path).unwrap();
+    }
+    let gone = lab.scan();
+    assert_eq!(graves(&gone, "omp"), 2, "{gone}");
+    assert_ne!(gone["kinds"]["omp"]["partial"], true, "{gone}");
+    let kept = lab.central.total("i");
+    let sizes: Vec<u64> = files
+        .iter()
+        .map(|(path, _, _)| {
+            fs::metadata(lab.records().join(format!("{}.kep", util::filekey("omp", path))))
+                .unwrap()
+                .len()
+        })
+        .collect();
+    assert_ne!(sizes[0], sizes[1]);
+    let holder = usize::from(sizes[1] > sizes[0]);
+    fs::write(&files[restored].0, &bodies[restored]).unwrap();
+    let back = lab.scan();
+    assert_eq!(graves(&back, "omp"), 1, "{back}");
+    (kept, lab.central.total("i"), lab.kept_entries(), holder)
+}
+
+#[test]
+fn records_shared_by_files_deleted_together_count_once_whichever_file_the_prior_lists_first() {
+    let mut holders = std::collections::BTreeSet::new();
+    for lead in [0, 1] {
+        for restored in [0, 1] {
+            let (kept, back, entries, holder) = copies_deleted_together(lead, restored);
+            holders.insert(holder);
+            assert_eq!(kept, 41 + 5 + 7, "lead {lead}: the shared turn once and both own turns");
+            assert_eq!(back, 41 + 5 + 7, "lead {lead}, restored {restored}: counted once");
+            assert_eq!(entries, 1, "lead {lead}, restored {restored}: one tombstone left");
+        }
+    }
+    assert_eq!(holders.len(), 2, "each file held the shared turn in one order");
 }

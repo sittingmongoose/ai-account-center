@@ -3646,11 +3646,12 @@ fn scan_with_evidence(
     let mut ledger_commits = Vec::with_capacity(ledgers.len());
     let packed_kinds: HashSet<String> = request.prior.settled_packed_kinds.clone();
     let mut prior = std::mem::take(&mut request.prior);
-    let evidence = index
-        .filter(|_| request.messages_before_ms.is_none())
-        .and_then(|index| {
-            crate::evidence::Evidence::open(index, home, &request.kinds, &mut prior, request.min_date_ms)
-        });
+    let opened = match index.filter(|_| request.messages_before_ms.is_none()) {
+        Some(index) => crate::evidence::Evidence::open(index, home, &request.kinds, &mut prior, request.min_date_ms),
+        None => Err(crate::evidence::Closed::Unavailable),
+    };
+    let index_busy = matches!(opened, Err(crate::evidence::Closed::Busy));
+    let evidence = opened.ok();
     let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
     collector.evidence = evidence;
     for (kind, ledger) in &ledgers {
@@ -3678,6 +3679,9 @@ fn scan_with_evidence(
     let mut aggregate_resumes: HashMap<(String, String), (u64, AggregateKey)> = HashMap::new();
 
     for kind in &request.kinds {
+        if index_busy && crate::evidence::Evidence::waits_for_index(kind) {
+            continue;
+        }
         collector.fresh.entry(kind.clone()).or_default();
         let cut_before = collector.truncated;
         let experiment_list = if ["claude", "codex", "omp", "muse"].contains(&kind.as_str()) {

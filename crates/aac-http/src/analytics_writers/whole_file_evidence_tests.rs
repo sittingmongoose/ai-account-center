@@ -782,7 +782,7 @@ fn grave_key(answer: &Value) -> Option<String> {
         .map(|(key, _)| key.clone())
 }
 
-fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u64>, Value, usize) {
+fn moved_record_lab(name: &str, messages: bool, same_mtime: bool) -> Lab {
     let lab = Lab::new();
     lab.messages.set(messages);
     let old = lab
@@ -794,6 +794,9 @@ fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u6
     );
     lab.scan(true);
     assert_eq!(lab.total(), 42);
+    let old_mtime = std::fs::metadata(&old)
+        .and_then(|meta| meta.modified())
+        .expect("mtime");
     std::fs::remove_file(&old).expect("delete");
     let new = lab
         .sessions(name)
@@ -802,6 +805,19 @@ fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u6
         &new,
         &(lab.record(37, "moved-turn", 0, 0) + &lab.record(11, "new-turn", 0, 2)),
     );
+    if same_mtime {
+        std::fs::File::options()
+            .write(true)
+            .open(&new)
+            .expect("open")
+            .set_modified(old_mtime)
+            .expect("mtime");
+    }
+    lab
+}
+
+fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u64>, Value, usize) {
+    let lab = moved_record_lab(name, messages, false);
     lab.cap.set(cap);
     let first = lab.scan(true);
     let length = lab.sent.get();
@@ -819,7 +835,10 @@ fn moved_record_pages(name: &str, cap: Option<usize>, messages: bool) -> (Vec<u6
 #[test]
 fn a_tombstone_is_paged_ahead_of_the_file_that_holds_its_moved_records() {
     let mut orders = HashSet::new();
-    for n in 0..12 {
+    for n in 0..64 {
+        if n >= 12 && orders.len() == 2 {
+            break;
+        }
         let name = format!("dest{n}");
         let (whole, answer, length) = moved_record_pages(&name, None, false);
         assert_eq!(whole, vec![53, 53], "{name}: one answer");
@@ -860,6 +879,117 @@ fn a_tombstone_is_paged_ahead_of_the_file_that_holds_its_moved_records() {
         }
     }
     assert_eq!(orders.len(), 2, "both key orders were covered");
+}
+
+fn moved_record_after_a_cut(
+    cap: Option<usize>,
+    messages: bool,
+    same_mtime: bool,
+    lines: u64,
+) -> Vec<u64> {
+    let lab = moved_record_lab("dest", messages, same_mtime);
+    lab.cap.set(cap);
+    lab.scan_lines(true, Some(lines));
+    let mut totals = vec![lab.total()];
+    for _ in 0..10 {
+        let page = lab.scan(true);
+        totals.push(lab.total());
+        if !lab.partial(&page) && page["truncated"] != true && page["messagesCut"] != true {
+            break;
+        }
+    }
+    totals
+}
+
+#[test]
+fn a_moved_record_counts_once_whichever_line_a_cut_stops_at() {
+    let (_, _, length) = moved_record_pages("probe", None, false);
+    for same_mtime in [false, true] {
+        for messages in [false, true] {
+            for cap in [None, Some(length - 1), Some(length - 300)] {
+                for lines in 1..=3 {
+                    let totals = moved_record_after_a_cut(cap, messages, same_mtime, lines);
+                    let case = format!(
+                        "same mtime {same_mtime}, messages {messages}, cap {cap:?}, cut after line {lines}"
+                    );
+                    assert!(
+                        totals.iter().all(|total| *total <= 53),
+                        "{case}: never counted twice: {totals:?}"
+                    );
+                    assert_eq!(totals.last(), Some(&53), "{case}: {totals:?}");
+                }
+            }
+        }
+    }
+}
+
+fn hold_record_index(lab: &Lab) -> std::fs::File {
+    std::fs::create_dir_all(lab.records_dir()).expect("records dir");
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lab.records_dir().join("lock"))
+        .expect("lock file");
+    lock.try_lock().expect("the record index is free");
+    lock
+}
+
+#[test]
+fn a_scan_that_finds_the_record_index_busy_leaves_a_deleted_file_for_the_next_scan() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(
+        &file,
+        &(lab.record(37, "first-turn", 0, 0) + &lab.record(5, "second-turn", 0, 1)),
+    );
+    lab.scan(true);
+    assert_eq!(lab.total(), 42);
+    std::fs::remove_file(&file).expect("delete");
+    let busy = {
+        let _held = hold_record_index(&lab);
+        lab.scan(true)
+    };
+    assert_eq!(busy["kinds"]["omp"]["state"], "pending", "{busy}");
+    assert_eq!(lab.total(), 42, "a busy index drops nothing: {busy}");
+    let free = lab.scan(true);
+    assert_eq!(lab.graves(&free), 1, "{free}");
+    assert!(!lab.partial(&free), "{free}");
+    assert_eq!(lab.total(), 42, "the deleted file keeps its hours");
+}
+
+#[test]
+fn a_busy_record_index_between_the_pages_of_a_tombstone_loses_none_of_its_rows() {
+    let (_, _, length) = moved_record_pages("probe", None, false);
+    let lab = moved_record_lab("dest", false, false);
+    lab.cap.set(Some(length - 1));
+    let first = lab.scan(true);
+    assert!(
+        grave_key(&first).is_some(),
+        "the tombstone comes first: {first}"
+    );
+    assert!(lab.partial(&first), "{first}");
+    let mut totals = vec![lab.total()];
+    {
+        let _held = hold_record_index(&lab);
+        lab.scan(true);
+        totals.push(lab.total());
+    }
+    for _ in 0..10 {
+        let page = lab.scan(true);
+        totals.push(lab.total());
+        if !lab.partial(&page) && page["truncated"] != true {
+            break;
+        }
+    }
+    assert!(
+        totals.iter().all(|total| *total <= 53),
+        "never counted twice: {totals:?}"
+    );
+    assert_eq!(totals.last(), Some(&53), "{totals:?}");
 }
 
 #[test]

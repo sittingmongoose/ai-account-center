@@ -1,7 +1,7 @@
 use crate::collector::{Collector, Tokens};
 use crate::prior::PriorState;
 use crate::private_file::{
-    Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
+    DirLock, Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
 };
 use crate::read::fast_hash::key_hash;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -307,6 +307,11 @@ struct Staged {
     entry: Option<(Vec<u8>, bool)>,
 }
 
+pub enum Closed {
+    Busy,
+    Unavailable,
+}
+
 pub struct Evidence {
     dir: PathBuf,
     home: String,
@@ -337,12 +342,16 @@ impl Evidence {
         kinds: &[String],
         prior: &mut PriorState,
         min_date_ms: i64,
-    ) -> Option<Evidence> {
+    ) -> Result<Evidence, Closed> {
         if !kinds.iter().any(|kind| KINDS.contains(&kind.as_str())) {
-            return None;
+            return Err(Closed::Unavailable);
         }
         let dir = index.with_file_name(FOLDER);
-        let lock = locked_dir(&dir)?;
+        let lock = match locked_dir(&dir) {
+            DirLock::Held(lock) => lock,
+            DirLock::Busy => return Err(Closed::Busy),
+            DirLock::Unavailable => return Err(Closed::Unavailable),
+        };
         let home = crate::util::path_text(home);
         let rereading = Self::take_rereads(&dir, &home);
         for (kind, filekey) in &rereading {
@@ -365,7 +374,11 @@ impl Evidence {
             uncovered: HashSet::new(),
         };
         evidence.backfill = evidence.plan_backfill(kinds, prior, min_date_ms);
-        Some(evidence)
+        Ok(evidence)
+    }
+
+    pub fn waits_for_index(kind: &str) -> bool {
+        KINDS.contains(&kind)
     }
 
     fn plan_backfill(

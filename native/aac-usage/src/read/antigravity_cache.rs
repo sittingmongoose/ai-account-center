@@ -223,7 +223,7 @@ impl Drop for Cache {
 impl Cache {
     pub fn open(dir: Option<&Path>, home: &str) -> Option<Cache> {
         let dir = dir?;
-        let lock = locked_dir(dir)?;
+        let lock = locked_dir(dir).held()?;
         let (manifests, doubt) = read_capped(&dir.join(MANIFEST_NAME), MAX_MANIFEST_BYTES)
             .and_then(|bytes| Self::decode_manifests(&bytes, home))
             .unwrap_or_default();

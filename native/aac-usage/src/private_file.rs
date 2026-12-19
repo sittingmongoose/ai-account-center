@@ -140,9 +140,31 @@ pub(crate) fn private_dir(dir: &Path) -> Option<()> {
     builder.create(dir).ok()
 }
 
-pub(crate) fn locked_dir(dir: &Path) -> Option<File> {
-    private_dir(dir)?;
-    let lock = private_options().open(dir.join("lock")).ok()?;
-    lock.try_lock().ok()?;
-    Some(lock)
+pub(crate) enum DirLock {
+    Held(File),
+    Busy,
+    Unavailable,
+}
+
+impl DirLock {
+    pub(crate) fn held(self) -> Option<File> {
+        match self {
+            DirLock::Held(lock) => Some(lock),
+            DirLock::Busy | DirLock::Unavailable => None,
+        }
+    }
+}
+
+pub(crate) fn locked_dir(dir: &Path) -> DirLock {
+    if private_dir(dir).is_none() {
+        return DirLock::Unavailable;
+    }
+    let Ok(lock) = private_options().open(dir.join("lock")) else {
+        return DirLock::Unavailable;
+    };
+    match lock.try_lock() {
+        Ok(()) => DirLock::Held(lock),
+        Err(std::fs::TryLockError::WouldBlock) => DirLock::Busy,
+        Err(std::fs::TryLockError::Error(_)) => DirLock::Unavailable,
+    }
 }
