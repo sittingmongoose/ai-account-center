@@ -262,6 +262,13 @@ fn response_is_rate_limited(response: &Value) -> bool {
 
 const COORDINATOR_SLOTS: usize = 3;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttemptOutcome {
+    Done,
+    Next,
+    SourceCooled,
+}
+
 fn request_deadline_ms(deps: &dyn FailoverDeps, action: &str) -> u64 {
     deps.request_deadline_ms(action)
         .filter(|ms| ms.is_finite() && *ms >= 0.0)
@@ -1009,6 +1016,23 @@ impl FailoverCoordinator {
         lists
     }
 
+    async fn scan_hosts(&self, target: &UsageFailoverTarget) -> Vec<UsageHost> {
+        let mut hosts: Vec<UsageHost> = target
+            .primary_sources
+            .iter()
+            .map(|s| s.host.clone())
+            .collect();
+        hosts.extend(self.deps.hosts().await);
+        let mut dedup: Vec<UsageHost> = Vec::new();
+        for host in hosts {
+            if !dedup.iter().any(|h| h.key() == host.key()) {
+                dedup.push(host);
+            }
+        }
+        dedup.sort_by_key(|host| (usage_rank(&host.host), host.key()));
+        dedup
+    }
+
     fn retain_extras(
         &self,
         target: &UsageFailoverTarget,
@@ -1569,47 +1593,99 @@ impl FailoverCoordinator {
                 return Ok(());
             }
         }
-        let peer_lists = match peer_lists {
-            Some(lists) => lists,
-            None => self.peer_lists(target, state).await,
-        };
-        let mut merged: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
-        for (host, candidate) in &primaries {
-            merged.push((host.clone(), candidate.clone(), false));
-        }
-        for (host, candidates) in &peer_lists {
-            for candidate in candidates.clone().unwrap_or_default() {
-                merged.push((host.clone(), candidate, true));
-            }
-        }
-        merged.sort_by_key(|(host, candidate, _)| {
-            (
-                usage_rank(&host.host),
-                host.key(),
-                claude_kind_rank(candidate),
-            )
-        });
+        let prelisted = peer_lists.unwrap_or_default();
         let mut tried: Vec<String> = Vec::new();
         if primary_already_read {
             for (host, candidate) in &primaries {
                 tried.push(json_text(&json!([host.key(), candidate.locator])));
             }
         }
-        for (host, candidate, fallback) in &merged {
-            if self
-                .attempt(
-                    target,
-                    state,
-                    host,
-                    candidate,
-                    *fallback,
-                    &mut tried,
-                    &primaries,
-                )
-                .await
-                == "done"
-            {
-                return Ok(());
+        let mut cooled_sources: Vec<(UsageIdentity, Option<u8>)> = Vec::new();
+        let primary_leads = target
+            .expected_email
+            .as_deref()
+            .is_none_or(|email| email.is_empty());
+        if primary_leads {
+            for (host, candidate) in &primaries {
+                match self
+                    .attempt(
+                        target,
+                        state,
+                        host,
+                        candidate,
+                        false,
+                        &mut tried,
+                        &primaries,
+                        &cooled_sources,
+                    )
+                    .await
+                {
+                    AttemptOutcome::Done => return Ok(()),
+                    AttemptOutcome::SourceCooled => {
+                        let key =
+                            source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
+                        let cooled = self.cooldown_state(&target.ccs_dir, &key);
+                        cooled_sources.push((candidate.identity.clone(), cooled.claude_429_streak));
+                    }
+                    AttemptOutcome::Next => {}
+                }
+            }
+        }
+        let mut scanned_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
+        for host in self.scan_hosts(target).await {
+            let prelisted_list = prelisted
+                .iter()
+                .find(|(seen, _)| seen.key() == host.key())
+                .map(|(_, candidates)| candidates.clone());
+            let candidates = match prelisted_list {
+                Some(candidates) => candidates,
+                None => self.inventory(target, &host).await,
+            };
+            self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
+            self.apply_inventory_sign_in(target, state, &host);
+            scanned_lists.push((host.clone(), candidates.clone()));
+            let mut entries: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
+            for (primary_host, candidate) in &primaries {
+                if primary_host.key() == host.key() {
+                    entries.push((primary_host.clone(), candidate.clone(), false));
+                }
+            }
+            for candidate in candidates.clone().unwrap_or_default() {
+                if !entries.iter().any(|(_, seen, _)| {
+                    seen.locator == candidate.locator
+                        && same_identity(Some(&seen.identity), Some(&candidate.identity))
+                }) {
+                    entries.push((host.clone(), candidate, true));
+                }
+            }
+            entries.sort_by_key(|(_, candidate, _)| claude_kind_rank(candidate));
+            for (entry_host, candidate, fallback) in &entries {
+                match self
+                    .attempt(
+                        target,
+                        state,
+                        entry_host,
+                        candidate,
+                        *fallback,
+                        &mut tried,
+                        &primaries,
+                        &cooled_sources,
+                    )
+                    .await
+                {
+                    AttemptOutcome::Done => return Ok(()),
+                    AttemptOutcome::SourceCooled => {
+                        let key = source_cooldown_key(
+                            &target.ccs_dir,
+                            &target.provider,
+                            entry_host,
+                            candidate,
+                        );
+                        let cooled = self.cooldown_state(&target.ccs_dir, &key);
+                        cooled_sources.push((candidate.identity.clone(), cooled.claude_429_streak));
+                    }
+                    AttemptOutcome::Next => {}
+                }
             }
         }
         if target.provider == "claude"
@@ -1623,7 +1699,7 @@ impl FailoverCoordinator {
                 .filter(|email| !email.is_empty());
             let mut unread = false;
             let mut evidence = false;
-            for (host, candidates) in &peer_lists {
+            for (host, candidates) in &scanned_lists {
                 let key = self.inventory_key(target, host);
                 let Some(list) = candidates else {
                     unread = true;
@@ -1683,42 +1759,33 @@ impl FailoverCoordinator {
         fallback: bool,
         tried: &mut Vec<String>,
         primaries: &[(UsageHost, UsageCandidate)],
-    ) -> &'static str {
+        cooled_sources: &[(UsageIdentity, Option<u8>)],
+    ) -> AttemptOutcome {
         if !self.matches_identity(target, state.identity.as_ref(), candidate, &host.host)
             || candidate
                 .email
                 .as_deref()
                 .is_some_and(|email| !email_matches(target.expected_email.as_deref(), Some(email)))
         {
-            return "next";
+            return AttemptOutcome::Next;
         }
-        let peer_key = if same_identity(state.identity.as_ref(), Some(&candidate.identity)) {
-            None
-        } else {
-            Some(identity_cooldown_key(
-                &target.ccs_dir,
-                &target.provider,
-                &candidate.identity,
-            ))
-        };
-        let peer_held = |s: &Self| {
-            peer_key
-                .as_ref()
-                .is_some_and(|k| s.cooldown_state(&target.ccs_dir, k).until > s.now())
-        };
-        if peer_held(self) {
-            return "next";
+        let identity_key =
+            identity_cooldown_key(&target.ccs_dir, &target.provider, &candidate.identity);
+        let identity_cooled = self.cooldown_state(&target.ccs_dir, &identity_key);
+        if identity_cooled.until > self.now() {
+            state.next_attempt = state.next_attempt.max(identity_cooled.until);
+            return AttemptOutcome::Next;
         }
         let key = json_text(&json!([host.key(), candidate.locator]));
         if tried.contains(&key) {
-            return "next";
+            return AttemptOutcome::Next;
         }
         tried.push(key);
         let source_key = source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
         let cooled = self.cooldown_state(&target.ccs_dir, &source_key);
         if cooled.until > self.now() {
             state.next_attempt = state.next_attempt.max(cooled.until);
-            return "next";
+            return AttemptOutcome::SourceCooled;
         }
         let mut request = json!({"version":1,"action":"collect","provider":target.provider,"candidate":candidate.value()});
         if let Some(profile) = self.claude_profile(target, host) {
@@ -1736,8 +1803,7 @@ impl FailoverCoordinator {
             let provider_until = now + retry_after.unwrap_or(60.0).clamp(60.0, 86_400.0) * 1000.0;
             let mut until = provider_until;
             let mut streak: Option<u8> = None;
-            let rate_key =
-                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
+            let rate_key = source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
             if target.claude_desktop_cadence {
                 let previous = self.cooldown_state(&target.ccs_dir, &rate_key);
                 let s = (previous.claude_429_streak.unwrap_or(0) + 1).min(MAX_CLAUDE_429_STREAK);
@@ -1748,20 +1814,42 @@ impl FailoverCoordinator {
                 }
                 state.primary_failure = Some("rate_limited".into());
             }
+            let repeated_streak = cooled_sources
+                .iter()
+                .filter(|(identity, _)| same_identity(Some(identity), Some(&candidate.identity)))
+                .filter_map(|(_, streak)| *streak)
+                .max();
+            let account_wide = cooled_sources
+                .iter()
+                .any(|(identity, _)| same_identity(Some(identity), Some(&candidate.identity)));
+            if account_wide && target.claude_desktop_cadence {
+                let s = repeated_streak
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .min(MAX_CLAUDE_429_STREAK)
+                    .max(streak.unwrap_or(0));
+                streak = Some(s);
+                let floor = (provider_until - now) / 1000.0;
+                if let Ok(delay) = failover::claude_delay_ms(&self.key(target), floor, s) {
+                    until = now + delay;
+                }
+            }
             let held = self.hold_cooldown_inner(&target.ccs_dir, &rate_key, until, streak);
             self.set_cooldown(&target.ccs_dir, &rate_key, held, streak);
             state.next_attempt = provider_until;
-            if let Some(peer) = &peer_key {
-                let peer_until = self.hold_cooldown_inner(&target.ccs_dir, peer, until, None);
-                self.set_cooldown(&target.ccs_dir, peer, peer_until, None);
+            if account_wide {
+                let identity_held =
+                    self.hold_cooldown_inner(&target.ccs_dir, &identity_key, until, streak);
+                self.set_cooldown(&target.ccs_dir, &identity_key, identity_held, streak);
+                state.next_attempt = state.next_attempt.max(identity_held);
             }
         }
         let response = match response {
             Ok(value) => value,
-            Err(_) => return "next",
+            Err(_) => return AttemptOutcome::Next,
         };
         if response.get("action").and_then(Value::as_str) != Some("collect") {
-            return "next";
+            return AttemptOutcome::Next;
         }
         let contacted = target.provider == "claude"
             && (response_is_rate_limited(&response)
@@ -1828,7 +1916,7 @@ impl FailoverCoordinator {
             state.observed_plan = None;
             state.observed_plan_at = None;
             state.observed_plan_peer = None;
-            return "done";
+            return AttemptOutcome::Done;
         }
         let resp_candidate = response.get("candidate").and_then(parse_candidate);
         let candidate_ok = resp_candidate.as_ref().is_some_and(|c| {
@@ -1837,10 +1925,14 @@ impl FailoverCoordinator {
                 && same_identity(Some(&candidate.identity), Some(&c.identity))
         });
         if !candidate_ok {
-            return if blocked || contacted { "done" } else { "next" };
+            return if blocked || contacted {
+                AttemptOutcome::Done
+            } else {
+                AttemptOutcome::Next
+            };
         }
         if !self.matches_identity(target, state.identity.as_ref(), candidate, &host.host) {
-            return "next";
+            return AttemptOutcome::Next;
         }
         let observed_plan = response
             .get("observedPlan")
@@ -1882,12 +1974,20 @@ impl FailoverCoordinator {
             .get("sample")
             .and_then(|s| parse_reading(s, self.now()));
         let Some(reading) = reading else {
-            return if blocked || contacted { "done" } else { "next" };
+            return if blocked || contacted {
+                AttemptOutcome::Done
+            } else {
+                AttemptOutcome::Next
+            };
         };
         if !reading.has_usage()
             || !email_matches(target.expected_email.as_deref(), reading.email.as_deref())
         {
-            return if blocked || contacted { "done" } else { "next" };
+            return if blocked || contacted {
+                AttemptOutcome::Done
+            } else {
+                AttemptOutcome::Next
+            };
         }
         if tracks_verified_plan(target) {
             let sampled = parse_zero(reading.sampled_at.as_deref());
@@ -1914,7 +2014,11 @@ impl FailoverCoordinator {
                         })
                     };
             } else if state.observed_plan.is_some() && reading.plan != state.observed_plan {
-                return if blocked || contacted { "done" } else { "next" };
+                return if blocked || contacted {
+                    AttemptOutcome::Done
+                } else {
+                    AttemptOutcome::Next
+                };
             }
         }
         if target.provider == "claude"
@@ -1951,7 +2055,7 @@ impl FailoverCoordinator {
             }
         }
         if blocked {
-            return "done";
+            return AttemptOutcome::Done;
         }
         if target.claude_desktop_cadence && reading.status == "ok" && failure_code.is_none() {
             let now = self.now();
@@ -1987,7 +2091,7 @@ impl FailoverCoordinator {
                     state.next_attempt
                 };
             }
-            return "done";
+            return AttemptOutcome::Done;
         }
         if failure_code.is_none()
             && let Some(refresh_after) = response.get("refreshAfterSeconds").and_then(Value::as_f64)
@@ -1996,12 +2100,12 @@ impl FailoverCoordinator {
             state.next_attempt = state
                 .next_attempt
                 .max(self.now() + refresh_after.min(86_400.0) * 1000.0);
-            return "done";
+            return AttemptOutcome::Done;
         }
         if reading.status == "ok" || contacted {
-            "done"
+            AttemptOutcome::Done
         } else {
-            "next"
+            AttemptOutcome::Next
         }
     }
 }
@@ -3999,6 +4103,7 @@ mod tests {
         now: Mutex<f64>,
         hosts: Vec<UsageHost>,
         inventories: Mutex<HashMap<(Option<String>, Option<String>), Result<Value, ()>>>,
+        inventory_calls: Mutex<Vec<Option<String>>>,
         collects: Mutex<HashMap<(String, String), Result<Value, ()>>>,
         collect_calls: Mutex<Vec<(Option<String>, String)>>,
     }
@@ -4012,6 +4117,10 @@ mod tests {
             Box::pin(async move {
                 let alias = host.ssh_host.clone();
                 if request["action"] == "inventory" {
+                    self.inventory_calls
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(alias.clone());
                     let profile = request
                         .get("claudeProfile")
                         .and_then(|p| p.get("id"))
@@ -4083,6 +4192,7 @@ mod tests {
                 fleet_host("windows", "fleet-windows"),
             ],
             inventories: Mutex::new(HashMap::new()),
+            inventory_calls: Mutex::new(Vec::new()),
             collects: Mutex::new(HashMap::new()),
             collect_calls: Mutex::new(Vec::new()),
         })
@@ -4170,6 +4280,14 @@ mod tests {
 
     fn fleet_advance(fixture: &FleetFixture, ms: f64) {
         *fixture.now.lock().unwrap_or_else(|e| e.into_inner()) += ms;
+    }
+
+    fn fleet_inventory_calls(fixture: &FleetFixture) -> Vec<Option<String>> {
+        fixture
+            .inventory_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn fleet_calls(fixture: &FleetFixture) -> Vec<(Option<String>, String)> {
@@ -4372,6 +4490,61 @@ mod tests {
             ],
             "the cooled ubuntu login is skipped and the windows desktop answers: {second}"
         );
+    }
+
+    #[tokio::test]
+    async fn two_throttled_logins_hold_the_identity_before_a_third_call() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_cli_inventory(&fixture, "fleet-mac", "8", "a", email);
+        let throttled = json!({"version":1,"action":"collect","sample":null,"failureCode":"rate_limited",
+            "retryAfterSeconds":60,"claudeHttp":[{"stage":"oauth_usage","status":429,"retryAfterSeconds":60}]});
+        fleet_collect_reply(&fixture, "ubuntu", "7", throttled.clone());
+        fleet_collect_reply(&fixture, "mac", "8", throttled);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "unavailable", "{first}");
+        assert_eq!(
+            fleet_calls(&fixture),
+            [(Some("fleet-ubuntu".to_owned()), "7".repeat(64))],
+            "the first 429 ends that refresh: {first}"
+        );
+
+        fleet_advance(&fixture, 61_000.0);
+        let second = coordinator.collect(&target, &template).await;
+        assert_eq!(second["status"], "unavailable", "{second}");
+        assert_eq!(
+            fleet_calls(&fixture),
+            [
+                (Some("fleet-ubuntu".to_owned()), "7".repeat(64)),
+                (Some("fleet-mac".to_owned()), "8".repeat(64)),
+            ],
+            "the cooled first login is skipped and the second login is the one new call: {second}"
+        );
+        let held_until = coordinator.cooldown_until(&target);
+        let now = *fixture.now.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            held_until > now + 60_000.0,
+            "the second 429 holds the identity with backoff, until={held_until} now={now}"
+        );
+
+        fleet_advance(&fixture, 61_000.0);
+        let held = coordinator.collect(&target, &template).await;
+        assert_eq!(held["status"], "unavailable", "{held}");
+        assert_eq!(
+            fleet_calls(&fixture).len(),
+            2,
+            "no third provider call while the identity hold lasts: {held}"
+        );
+
+        let now = *fixture.now.lock().unwrap_or_else(|e| e.into_inner());
+        fleet_advance(&fixture, held_until - now + 1_000.0);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 51.0);
+        let recovered = coordinator.collect(&target, &template).await;
+        assert_eq!(recovered["status"], "ok", "{recovered}");
+        assert_eq!(recovered["windows"][0]["usedPercent"], 51.0, "{recovered}");
+        assert_eq!(fleet_calls(&fixture).len(), 3, "{recovered}");
     }
 
     #[tokio::test]
@@ -4616,6 +4789,11 @@ mod tests {
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["windows"][0]["usedPercent"], 24.0, "{row}");
         assert_eq!(
+            fleet_inventory_calls(&fixture),
+            [Some("fleet-ubuntu".to_owned())],
+            "one source, one inventory: {row}"
+        );
+        assert_eq!(
             fleet_calls(&fixture),
             [(Some("fleet-ubuntu".to_owned()), "5".repeat(64))],
             "one source, one call: {row}"
@@ -4633,6 +4811,11 @@ mod tests {
         let row = coordinator.collect(&target, &template).await;
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["windows"][0]["usedPercent"], 31.0, "{row}");
+        assert_eq!(
+            fleet_inventory_calls(&fixture),
+            [Some("fleet-ubuntu".to_owned())],
+            "one source, one inventory: {row}"
+        );
         assert_eq!(
             fleet_calls(&fixture),
             [(Some("fleet-ubuntu".to_owned()), "9".repeat(64))],
