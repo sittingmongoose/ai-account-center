@@ -4486,6 +4486,123 @@ mod tests {
         );
     }
 
+    fn fixture_rss_bytes() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("VmHWM"))
+                    .and_then(|line| {
+                        line.split_whitespace()
+                            .nth(1)
+                            .and_then(|kb| kb.parse::<u64>().ok())
+                    })
+            })
+            .unwrap_or(0)
+            * 1024
+    }
+
+    #[tokio::test]
+    async fn measure_full_claude_refresh_fixture_cost() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let fixture = fleet();
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let accounts = ["alpha@example.test", "beta@example.test", "gamma@example.test", "delta@example.test"];
+        let mut targets = Vec::new();
+        let mut templates = Vec::new();
+        let desktops: Vec<Value> = accounts
+            .iter()
+            .enumerate()
+            .map(|(index, email)| {
+                fleet_candidate(
+                    &format!("d{:x}", index + 1),
+                    &["claude-desktop-profile:default", "claude-profile:default"],
+                    &format!("{:x}", index + 1),
+                    email,
+                )
+            })
+            .collect();
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":desktops})),
+        );
+        for (alias, prefix) in [("fleet-ubuntu", "u"), ("fleet-mac", "m")] {
+            let cli: Vec<Value> = accounts
+                .iter()
+                .enumerate()
+                .map(|(index, email)| {
+                    fleet_candidate(
+                        &format!("{prefix}{:x}", index + 1),
+                        &["discover", "claude-profile:default"],
+                        &format!("{:x}", index + 1),
+                        email,
+                    )
+                })
+                .collect();
+            fleet_inventory(
+                &fixture,
+                alias,
+                None,
+                Ok(json!({"version":1,"action":"inventory","candidates":cli})),
+            );
+        }
+        for (index, email) in accounts.iter().enumerate() {
+            let key = format!("{:x}", index + 1);
+            fleet_ok_collect(&fixture, "ubuntu", &format!("u{key}"), email, 30.0 + index as f64);
+            fleet_ok_collect(&fixture, "mac", &format!("m{key}"), email, 40.0 + index as f64);
+            fleet_ok_collect(&fixture, "windows", &format!("d{key}"), email, 50.0 + index as f64);
+            targets.push(UsageFailoverTarget {
+                account_id: format!("claude:acct{key}"),
+                provider: "claude".into(),
+                ccs_dir: dir.path().to_owned(),
+                binding: format!(r#"{{"id":"acct{key}","email":"{email}"}}"#),
+                primary_sources: vec![PrimarySource {
+                    host: fleet_host("windows", "fleet-windows"),
+                    selector: "claude-desktop-profile:default".into(),
+                    claude_profile: Some(
+                        json!({"id":"default","email":email,"isDefault":true}),
+                    ),
+                }],
+                claude_desktop_cadence: true,
+                expected_email: Some((*email).into()),
+                expected_identity: None,
+            });
+            templates.push(fleet_template(email));
+        }
+        fleet_advance(&fixture, 900_000.0);
+        let rss_before = fixture_rss_bytes();
+        let started = std::time::Instant::now();
+        for (target, template) in targets.iter().zip(templates.iter()) {
+            let row = coordinator.collect(target, template).await;
+            assert_eq!(row["status"], "ok", "{row}");
+        }
+        let elapsed = started.elapsed();
+        let rss_after = fixture_rss_bytes();
+        let collect_calls = fleet_calls(&fixture).len();
+        fleet_advance(&fixture, 900_000.0);
+        let second = std::time::Instant::now();
+        for (target, template) in targets.iter().zip(templates.iter()) {
+            let row = coordinator.collect(target, template).await;
+            assert!(["ok", "cached"].contains(&row["status"].as_str().unwrap_or("")), "{row}");
+        }
+        let elapsed_second = second.elapsed();
+        let collect_calls_second = fleet_calls(&fixture).len() - collect_calls;
+        println!(
+            "MEASURE claude-refresh accounts={} first_ms={} second_ms={} first_collects={} second_collects={} rss_before={} rss_after={} rss_delta={}",
+            accounts.len(),
+            elapsed.as_millis(),
+            elapsed_second.as_millis(),
+            collect_calls,
+            collect_calls_second,
+            rss_before,
+            rss_after,
+            rss_after as i64 - rss_before as i64,
+        );
+    }
+
     #[tokio::test]
     async fn older_agent_ok_reply_without_http_evidence_still_reads() {
         let (fixture, target, template, _dir) = fleet_setup();
