@@ -592,7 +592,7 @@ fn a_kept_cursor_run_appended_to_another_store_waits_for_its_holder() {
     lab.messages = false;
     let incremental = |lab: &Lab| {
         json!({"fingerprints": {
-            "_store": {"cursorIncremental": true},
+            "_store": {"cursorIncremental": true, "cursorTombstones": true},
             "cursor": Value::Object(lab.central.prints.clone()),
         }})
     };

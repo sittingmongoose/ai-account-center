@@ -911,10 +911,10 @@ pub fn t3_threads(home: &Path, collector: &mut Collector) -> HashMap<String, (St
     found
 }
 
-fn held_stores(prior: &crate::prior::PriorKindMap) -> usize {
+fn held_stores(prior: &crate::prior::PriorKindMap, central_takes_tombstones: bool) -> usize {
     prior
         .iter()
-        .filter(|(_, print)| !crate::evidence::is_tombstone(print))
+        .filter(|(_, print)| !(central_takes_tombstones && crate::evidence::is_tombstone(print)))
         .count()
 }
 
@@ -971,7 +971,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
     let cutoff = collector.min_date_ms;
     let deltas = collector
         .prior_kind("cursor")
-        .filter(|prior| inventory_complete && held_stores(prior) == dbs.len())
+        .filter(|prior| inventory_complete && held_stores(prior, collector.cursor_tombstones) == dbs.len())
         .and_then(|_| {
             dbs.iter()
                 .enumerate()
@@ -1027,7 +1027,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         budget = new_budget();
         let same_store_set = inventory_complete
             && collector.prior_kind("cursor").is_some_and(|prior| {
-                held_stores(prior) == dbs.len()
+                held_stores(prior, collector.cursor_tombstones) == dbs.len()
                     && dbs
                         .iter()
                         .all(|db| prior.get_str(&util::filekey("cursor", db)).is_some())

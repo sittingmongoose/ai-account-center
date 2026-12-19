@@ -809,6 +809,7 @@ impl Requests {
             .is_some_and(|kinds| kinds.iter().any(|kind| kind == "cursor"))
         {
             settings["cursorIncremental"] = Value::Bool(true);
+            settings["cursorTombstones"] = Value::Bool(true);
         }
         let mut args = match args {
             Value::Object(args) => args,
@@ -4569,7 +4570,8 @@ mod tests {
         let prints = cache.fingerprints.to_value()["cursor"].clone();
         let request = json!({"kinds": ["cursor"], "minDateMs": cutoff, "deadlineMs": 80_000,
             "presence": false, "messages": false,
-            "fingerprints": {"_store": {"cursorIncremental": true}, "cursor": prints}});
+            "fingerprints": {"_store": {"cursorIncremental": true, "cursorTombstones": true},
+                "cursor": prints}});
         let request =
             aac_usage::protocol::parse_request(request.to_string().as_bytes()).expect("request");
         let bytes = aac_usage::protocol::scan_persistent_owned_bytes(

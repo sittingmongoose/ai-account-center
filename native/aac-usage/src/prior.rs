@@ -2468,6 +2468,7 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
 pub struct PriorState {
     pub store_incremental: bool,
     pub cursor_incremental: bool,
+    pub cursor_tombstones: bool,
     pub settled_slot: Option<u64>,
     pub settled_before: HashMap<String, i64>,
     pub settled_packed_kinds: HashSet<String>,
@@ -2488,6 +2489,7 @@ impl PriorState {
         }
         if let Some(store) = map.get("_store").and_then(Value::as_object) {
             self.cursor_incremental = store.get("cursorIncremental").and_then(Value::as_bool) == Some(true);
+            self.cursor_tombstones = store.get("cursorTombstones").and_then(Value::as_bool) == Some(true);
             if let Some(slot) = store.get("settledSlot").and_then(Value::as_u64) {
                 self.settled_slot = Some(slot);
             }
@@ -2677,6 +2679,7 @@ impl<'de> Deserialize<'de> for LenientStrMap<'de> {
 #[derive(Default)]
 struct StoreSettings<'de> {
     cursor_incremental: bool,
+    cursor_tombstones: bool,
     settled_slot: Option<u64>,
     settled_before: HashMap<String, i64>,
     settled_packed: HashMap<String, Cow<'de, str>>,
@@ -2697,6 +2700,9 @@ impl<'de> Deserialize<'de> for StoreSettings<'de> {
                     match key.as_ref() {
                         "cursorIncremental" => {
                             out.cursor_incremental = map.next_value::<Value>()?.as_bool() == Some(true);
+                        }
+                        "cursorTombstones" => {
+                            out.cursor_tombstones = map.next_value::<Value>()?.as_bool() == Some(true);
                         }
                         "settledSlot" => {
                             out.settled_slot = map.next_value::<LenientU64>()?.0;
@@ -2770,6 +2776,7 @@ impl<'de> Deserialize<'de> for RawFingerprints<'de> {
                         let store: StoreSettings<'de> = map.next_value()?;
                         out.state.store_incremental = true;
                         out.state.cursor_incremental = store.cursor_incremental;
+                        out.state.cursor_tombstones = store.cursor_tombstones;
                         out.state.settled_slot = store.settled_slot;
                         out.state.settled_before = store.settled_before;
                         out.state.ledger = store.ledger;

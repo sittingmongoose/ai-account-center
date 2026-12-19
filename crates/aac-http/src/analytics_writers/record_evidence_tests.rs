@@ -17,6 +17,7 @@ struct Lab {
     old_at: i64,
     window: std::cell::Cell<Option<i64>>,
     messages: std::cell::Cell<bool>,
+    central_declares_cursor_tombstones: std::cell::Cell<bool>,
 }
 
 impl Lab {
@@ -37,6 +38,7 @@ impl Lab {
             old_at,
             window: std::cell::Cell::new(None),
             messages: std::cell::Cell::new(true),
+            central_declares_cursor_tombstones: std::cell::Cell::new(true),
         }
     }
 
@@ -73,8 +75,16 @@ impl Lab {
                 .args(&self.store, "ubuntu", &requests, batch)
                 .expect("args")
                 .expect("a request");
+            let mut wire: Value = serde_json::from_str(req.text.get()).expect("request json");
+            if !self.central_declares_cursor_tombstones.get() {
+                wire["fingerprints"]["_store"]
+                    .as_object_mut()
+                    .expect("store settings")
+                    .remove("cursorTombstones")
+                    .expect("the central declares cursor tombstones");
+            }
             let request =
-                aac_usage::protocol::parse_request(req.text.get().as_bytes()).expect("request");
+                aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("request");
             let bytes = match (agent, cap) {
                 (Agent::Indexed, Some(cap)) => aac_usage::protocol::scan_persistent_bounded_bytes(
                     request, &self.root, &env, cap,
@@ -450,6 +460,37 @@ fn remove_store(db: &Path) {
             .expect("the project folder of the store"),
     )
     .expect("delete the project");
+}
+
+#[test]
+fn a_central_that_does_not_declare_cursor_tombstones_gets_whole_cursor_snapshots_beside_a_grave() {
+    let lab = Lab::new();
+    lab.messages.set(false);
+    lab.central_declares_cursor_tombstones.set(false);
+    let (a, b) = two_stores(&lab);
+    let mut when = lab.now;
+    assert_eq!(lab.pass("cursor", when, Agent::Indexed, None).0, "ok");
+    remove_store(&b);
+    let mut snapshots = Vec::new();
+    for _ in 0..3 {
+        when += 30_000;
+        let (state, _, quiet) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+        assert_eq!(state, "ok");
+        assert_eq!(graves(&quiet, "cursor"), 1, "{quiet}");
+        snapshots.push(quiet["kinds"]["cursor"]["cursorSnapshot"].clone());
+    }
+    assert_eq!(snapshots, vec![json!("whole"); 3]);
+    assert_eq!(lab.input_total(), 137);
+    cursor_runs(&a, &[("run-a-new".into(), lab.old_at + 3 * HOUR, 1000)]);
+    when += 30_000;
+    let (state, _, found) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(
+        found["kinds"]["cursor"]["cursorSnapshot"], "whole",
+        "{found}"
+    );
+    assert_eq!(lab.input_total(), 1137);
+    assert_eq!(lab.input_at(lab.old_at + 2 * HOUR), 7);
 }
 
 #[test]

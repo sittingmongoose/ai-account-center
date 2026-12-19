@@ -163,6 +163,7 @@ pub struct Collector {
     pub kind_wal_unread: HashSet<String>,
     pub run_stores: usize,
     pub cursor_incremental: bool,
+    pub cursor_tombstones: bool,
     pub cursor_snapshot: Option<&'static str>,
     pub root_failures: HashMap<(String, PathBuf), (&'static str, &'static str)>,
     pub unreadable_folders: HashMap<String, BTreeSet<String>>,
@@ -350,6 +351,7 @@ impl Collector {
         prior.keep_current_readers();
         let store_incremental = prior.store_incremental;
         let cursor_incremental = prior.cursor_incremental;
+        let cursor_tombstones = prior.cursor_tombstones;
         let mut settled_paths: HashMap<String, SettledPathIndex> = HashMap::new();
         let recover_messages = messages && prior.settled_slot.is_none_or(|slot| slot >= FIRST_MESSAGE_HISTORY_SLOT);
         for (kind, cutoff) in &prior.settled_before {
@@ -425,6 +427,7 @@ impl Collector {
             kind_wal_unread: HashSet::new(),
             run_stores: 0,
             cursor_incremental,
+            cursor_tombstones,
             cursor_snapshot: None,
             root_failures: HashMap::new(),
             unreadable_folders: HashMap::new(),
