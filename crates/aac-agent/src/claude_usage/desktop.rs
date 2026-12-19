@@ -244,7 +244,7 @@ pub(crate) fn canonical_profile_directory_below(
         .map(plain_path)
         .map_err(|_| Unavailable::new("unavailable"))
 }
-fn mac_profile_path(id: &str, home: &Path, is_default: bool) -> PathBuf {
+pub(crate) fn mac_profile_path(id: &str, home: &Path, is_default: bool) -> PathBuf {
     home.join("Library/Application Support")
         .join(if is_default {
             "Claude".to_owned()
