@@ -791,11 +791,9 @@ fn an_antigravity_step_moved_into_a_database_past_the_page_is_counted_once() {
 
 #[test]
 fn a_scan_of_kinds_without_record_evidence_leaves_no_index() {
-    for kind in ["grok", "zcode"] {
-        let mut lab = Lab::new(kind);
-        lab.scan();
-        assert!(!lab.ccs.path().join(RECORDS).exists(), "{kind}");
-    }
+    let mut lab = Lab::new("zcode");
+    lab.scan();
+    assert!(!lab.ccs.path().join(RECORDS).exists());
     let mut lab = Lab::new("devin");
     let conn = devin_db(&lab);
     devin_reply(&conn, 1, "one", hour_ago(2), 10);

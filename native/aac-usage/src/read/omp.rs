@@ -1104,6 +1104,8 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
         tokens,
         cost,
         clock: Clock::Verified,
+        stamped: false,
+        events: 1,
     });
     if let Some(raw) = session.as_deref() {
         collector.note_session(kind, raw, line_box.cwd.clone());

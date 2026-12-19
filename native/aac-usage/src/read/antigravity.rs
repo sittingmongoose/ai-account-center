@@ -1883,6 +1883,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             } else {
                 Clock::Verified
             },
+            stamped: false,
+            events: 1,
         });
         collector.note_session("antigravity", session, None);
         if collector.messages_wanted {

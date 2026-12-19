@@ -143,6 +143,7 @@ impl Lab {
                 batch.clone(),
                 Call::Answered {
                     packed: req.packed,
+                    ledger: req.ledger,
                     answer: Ok(scan_answer::Held::plain(bytes)),
                 },
             ));
@@ -314,6 +315,33 @@ impl Lab {
             "input_id": "in-1", "protocol_version": 1}}})
         .to_string()
             + "\n"
+    }
+
+    fn grok_session(&self, id: &str, parent: Option<&str>, turns: &[(&str, u64, i64)]) -> PathBuf {
+        let folder = self.dir(&format!(".grok/agent-host/sessions/{id}"));
+        let turns: Vec<Value> = turns
+            .iter()
+            .map(|(turn, input, hours_later)| {
+                let usage = json!({"inputTokens": input, "outputTokens": 1, "cachedReadTokens": 0,
+                    "cacheCreationTokens": 0, "reasoningTokens": 0, "totalTokens": input + 1,
+                    "modelCalls": 1});
+                let mut row = usage.clone();
+                row["turnId"] = json!(turn);
+                row["turnNumber"] = json!(1);
+                row["endedAt"] = json!(self.iso(*hours_later));
+                row["primaryModelId"] = json!("grok-4.6");
+                row["modelUsage"] = json!({"grok-4.6": usage});
+                row
+            })
+            .collect();
+        self.write(
+            &folder.join("usage.json"),
+            &json!({"sessionId": id, "turns": turns}).to_string(),
+        );
+        if let Some(parent) = parent {
+            self.write(&folder.join("grok-fork"), parent);
+        }
+        folder
     }
 }
 
@@ -1020,4 +1048,115 @@ fn a_tombstone_is_never_settled_and_keeps_its_rows() {
                 .expect("unblock");
         }
     }
+}
+
+#[test]
+fn a_deleted_grok_session_keeps_its_hours() {
+    let lab = Lab::of("grok");
+    let gone = lab.grok_session("g-gone", None, &[("t-1", 30, 0), ("t-2", 12, 1)]);
+    lab.grok_session("g-kept", None, &[("t-3", 5, 0)]);
+    lab.scan(true);
+    assert_eq!(lab.total(), 47);
+    std::fs::remove_dir_all(&gone).expect("delete");
+    let deleted = lab.scan(true);
+    assert_eq!(lab.graves(&deleted), 1, "{deleted}");
+    assert!(!lab.partial(&deleted), "{deleted}");
+    assert_eq!(lab.total(), 47, "the deleted session's hours stay");
+    let again = lab.scan(true);
+    assert_eq!(lab.graves(&again), 1, "{again}");
+    assert_eq!(lab.total(), 47);
+}
+
+#[test]
+fn a_deleted_grok_session_without_the_record_index_is_dropped_as_today() {
+    let lab = Lab::of("grok");
+    let gone = lab.grok_session("g-gone", None, &[("t-1", 30, 0)]);
+    lab.grok_session("g-kept", None, &[("t-3", 5, 0)]);
+    lab.scan(false);
+    std::fs::remove_dir_all(&gone).expect("delete");
+    let deleted = lab.scan(false);
+    assert_eq!(lab.graves(&deleted), 0, "{deleted}");
+    assert_eq!(lab.total(), 5);
+}
+
+#[test]
+fn a_deleted_grok_fork_parent_counts_each_copied_turn_once() {
+    let lab = Lab::of("grok");
+    let parent = lab.grok_session("g-parent", None, &[("t-1", 30, 0), ("t-2", 12, 1)]);
+    lab.grok_session(
+        "g-fork",
+        Some("g-parent"),
+        &[("t-1", 30, 0), ("t-2", 12, 1), ("t-3", 7, 2)],
+    );
+    lab.scan(true);
+    assert_eq!(lab.total(), 49);
+    std::fs::remove_dir_all(&parent).expect("delete the parent");
+    let deleted = lab.scan(true);
+    assert_eq!(
+        lab.graves(&deleted),
+        0,
+        "every parent turn lives on in the fork: {deleted}"
+    );
+    assert!(!lab.partial(&deleted), "{deleted}");
+    assert_eq!(lab.total(), 49, "the copied turns count once");
+}
+
+#[test]
+fn a_deleted_grok_fork_keeps_its_own_turns_in_its_parents_group() {
+    let lab = Lab::of("grok");
+    lab.grok_session("g-parent", None, &[("t-1", 30, 0)]);
+    let fork = lab.grok_session("g-fork", Some("g-parent"), &[("t-1", 30, 0), ("t-3", 7, 2)]);
+    lab.scan(true);
+    assert_eq!(lab.total(), 37);
+    std::fs::remove_dir_all(&fork).expect("delete the fork");
+    let deleted = lab.scan(true);
+    assert!(!lab.partial(&deleted), "{deleted}");
+    assert_eq!(lab.total(), 37, "the fork's own turn stays once");
+    lab.scan(true);
+    assert_eq!(lab.total(), 37);
+}
+
+#[test]
+fn a_renamed_grok_session_counts_once() {
+    let lab = Lab::of("grok");
+    let old = lab.grok_session("g-old", None, &[("t-1", 30, 0), ("t-2", 12, 1)]);
+    lab.scan(true);
+    assert_eq!(lab.total(), 42);
+    std::fs::remove_dir_all(&old).expect("delete");
+    lab.grok_session("g-new", None, &[("t-1", 30, 0), ("t-2", 12, 1)]);
+    let moved = lab.scan(true);
+    assert_eq!(lab.graves(&moved), 0, "{moved}");
+    assert_eq!(lab.total(), 42, "a moved session counts once");
+}
+
+#[test]
+fn a_grok_turn_removed_inside_a_present_session_is_dropped_as_today() {
+    let lab = Lab::of("grok");
+    lab.grok_session("g-one", None, &[("t-1", 30, 0), ("t-2", 12, 1)]);
+    lab.scan(true);
+    assert_eq!(lab.total(), 42);
+    lab.grok_session("g-one", None, &[("t-1", 30, 0)]);
+    let rewritten = lab.scan(true);
+    assert_eq!(lab.graves(&rewritten), 0, "{rewritten}");
+    assert_eq!(lab.total(), 30);
+}
+
+#[test]
+fn an_upgraded_grok_index_reads_unchanged_groups_again_before_it_keeps_deletions() {
+    let lab = Lab::of("grok");
+    let gone = lab.grok_session("g-gone", None, &[("t-1", 30, 0)]);
+    lab.grok_session("g-kept", None, &[("t-3", 5, 0)]);
+    lab.scan(false);
+    let upgraded = lab.scan(true);
+    assert!(!lab.partial(&upgraded), "{upgraded}");
+    assert_eq!(lab.total(), 35);
+    assert_eq!(
+        lab.entries().len(),
+        2,
+        "both groups were read again for the index"
+    );
+    std::fs::remove_dir_all(&gone).expect("delete");
+    let deleted = lab.scan(true);
+    assert_eq!(lab.graves(&deleted), 1, "{deleted}");
+    assert_eq!(lab.total(), 35);
 }

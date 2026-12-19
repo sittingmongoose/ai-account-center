@@ -5399,7 +5399,7 @@ mod tests {
             let held = grok_settle(dir.path(), now, cap, 195, 195, &label);
             let expected = if deleted {
                 std::fs::remove_dir_all(&donor).expect("the donor is deleted");
-                135
+                195
             } else {
                 grok_session(
                     dir.path(),

@@ -199,6 +199,8 @@ fn count(collector: &mut Collector, kind: &str, filekey: &str, pending: &Pending
         tokens: pending.tokens,
         cost: 0.0,
         clock: Clock::Verified,
+        stamped: false,
+        events: 1,
     });
     let past = pending.offset >= message_from;
     if past {

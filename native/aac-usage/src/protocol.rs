@@ -1045,6 +1045,14 @@ struct Delivered<'a> {
 struct DeliveredKind<'a> {
     #[serde(borrow, default)]
     fingerprints: HashMap<std::borrow::Cow<'a, str>, de::IgnoredAny>,
+    #[serde(default, rename = "messagePageOnly")]
+    message_page_only: bool,
+}
+
+#[derive(Deserialize)]
+struct AtomicWrapper<'a> {
+    #[serde(borrow, rename = "grokAtomic")]
+    grok_atomic: Option<std::borrow::Cow<'a, str>>,
 }
 
 impl<'a> Delivered<'a> {
@@ -1052,10 +1060,23 @@ impl<'a> Delivered<'a> {
         serde_json::from_slice(bytes).unwrap_or_default()
     }
 
+    fn applied(bytes: &[u8]) -> Option<Vec<u8>> {
+        const KEY: &[u8] = b"\"grokAtomic\"";
+        if !bytes.windows(KEY.len()).any(|window| window == KEY) {
+            return None;
+        }
+        let wrapper: AtomicWrapper<'_> = serde_json::from_slice(bytes).ok()?;
+        unpack_grok_atomic(&wrapper.grok_atomic?)
+    }
+
     fn carries(&self, kind: &str, key: &str) -> bool {
         self.kinds
             .get(kind)
             .is_some_and(|data| data.fingerprints.contains_key(key))
+    }
+
+    fn carries_rows(&self, kind: &str) -> bool {
+        self.kinds.get(kind).is_some_and(|data| !data.message_page_only)
     }
 }
 
@@ -2208,19 +2229,52 @@ impl ScanAnswer {
         self.grok_moves.clear();
     }
 
-    fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
+    fn bounded_bytes(self, cap: usize) -> Vec<u8> {
+        self.bounded_bytes_with(cap, None)
+    }
+
+    fn bounded_bytes_with(mut self, cap: usize, evidence: Option<crate::evidence::Plan>) -> Vec<u8> {
         let commits = std::mem::take(&mut self.ledger_commits);
         let bytes = self.page_bytes(cap);
-        if !commits.is_empty() {
-            let delivered = Delivered::of(&bytes);
-            for commit in commits {
-                commit.commit(|kind, key| delivered.carries(kind, key));
-            }
-        }
+        self.commit_delivered(&bytes, commits, evidence);
         bytes
     }
 
-    fn page_bytes(mut self, cap: usize) -> Vec<u8> {
+    fn commit_delivered(
+        &self,
+        bytes: &[u8],
+        commits: Vec<crate::ledger::CheckedCommit>,
+        evidence: Option<crate::evidence::Plan>,
+    ) {
+        if commits.is_empty() && evidence.is_none() {
+            return;
+        }
+        let atomic = Delivered::applied(bytes);
+        let delivered = Delivered::of(atomic.as_deref().unwrap_or(bytes));
+        for commit in commits {
+            commit.commit(|kind, key| delivered.carries(kind, key));
+        }
+        let Some(evidence) = evidence else {
+            return;
+        };
+        let omitted: HashMap<&str, HashSet<&str>> = self
+            .kinds
+            .iter()
+            .filter(|(_, data)| data.fingerprints.omit_confirmations && !data.fingerprints.quiet.is_empty())
+            .map(|(kind, data)| {
+                (
+                    kind.as_str(),
+                    data.fingerprints.quiet.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        evidence.commit(|kind, key| {
+            delivered.carries_rows(kind)
+                && (delivered.carries(kind, key) || omitted.get(kind).is_some_and(|keys| keys.contains(key)))
+        });
+    }
+
+    fn page_bytes(&mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let mut full = encode(&self);
         if full.len() <= cap {
@@ -2460,7 +2514,7 @@ impl ScanAnswer {
         self.discovery = json!({"kinds": {}});
     }
 
-    fn bound_empty_aggregate(mut self, cap: usize, current: Vec<u8>) -> Vec<u8> {
+    fn bound_empty_aggregate(&mut self, cap: usize, current: Vec<u8>) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         self.truncated = true;
         let active_idx = self
@@ -2682,7 +2736,7 @@ impl ScanAnswer {
         self.retain_referenced_sessions();
     }
 
-    fn page_aggregate(mut self, cap: usize) -> Vec<u8> {
+    fn page_aggregate(&mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let current = encode(&self);
         if current.len() <= cap {
@@ -2976,7 +3030,7 @@ impl ScanAnswer {
             }
         };
 
-        apply_cursor(&mut self, last_key);
+        apply_cursor(self, last_key);
         let mut page = encode(&self);
         if page.len() > cap && !stripped_meta {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
@@ -3009,7 +3063,7 @@ impl ScanAnswer {
                 .last()
                 .map(srow_aggregate_key)
                 .or_else(|| self.rows.last().map(row_aggregate_key));
-            apply_cursor(&mut self, updated_key);
+            apply_cursor(self, updated_key);
             page = encode(&self);
         }
         page
@@ -3282,7 +3336,7 @@ fn finalize_kind(
         f.len()
     });
     let cursor_snapshot = (kind == "cursor" && ran).then_some(collector.cursor_snapshot).flatten();
-    let replaced_files = if cursor_snapshot == Some("whole") {
+    let mut replaced_files = if cursor_snapshot == Some("whole") {
         collector
             .prior_kind(kind)
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
@@ -3404,6 +3458,18 @@ fn finalize_kind(
 
     if ran && !crate::evidence::Evidence::tombstones(collector, kind, enumerated) {
         partial = true;
+    }
+    if let Some(files) = replaced_files.as_mut() {
+        let fresh = collector.fresh.get(kind);
+        let listed = files.len();
+        files.retain(|key| {
+            !fresh
+                .and_then(|prints| prints.get(key))
+                .is_some_and(crate::evidence::is_fresh_tombstone)
+        });
+        if files.is_empty() && listed > 0 {
+            replaced_files = None;
+        }
     }
     let settled_entries = collector.settled.remove(kind).unwrap_or_default();
     let settled = if packed {
@@ -3954,21 +4020,16 @@ pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
     let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
-    let bytes = serde_json::to_vec(&answer.uncapped()).unwrap_or_else(|_| b"{}".to_vec());
-    if let Some(evidence) = evidence {
-        evidence.commit(&bytes);
-    }
+    let answer = answer.uncapped();
+    let bytes = serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec());
+    answer.commit_delivered(&bytes, Vec::new(), evidence);
     bytes
 }
 
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
     let index = persistent_index(home, env);
     let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
-    let bytes = answer.bounded_bytes(cap);
-    if let Some(evidence) = evidence {
-        evidence.commit(&bytes);
-    }
-    bytes
+    answer.bounded_bytes_with(cap, evidence)
 }
 
 pub fn unfinished_logs(collector: &Collector, kind: &str) -> (Vec<Value>, usize) {

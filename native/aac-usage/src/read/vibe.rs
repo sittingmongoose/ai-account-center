@@ -113,6 +113,8 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         tokens,
         cost: 0.0,
         clock: Clock::Verified,
+        stamped: false,
+        events: 1,
     });
     if let Some(raw) = session.as_deref() {
         collector.note_session(kind, raw, line_box.cwd.clone());

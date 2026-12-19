@@ -78,6 +78,7 @@ impl Lab {
                 batch.clone(),
                 Call::Answered {
                     packed: req.packed,
+                    ledger: req.ledger,
                     answer: Ok(scan_answer::Held::plain(bytes)),
                 },
             ));

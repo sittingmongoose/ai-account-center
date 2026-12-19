@@ -2383,23 +2383,62 @@ fn r84_a_removed_settled_rollout_leaves_the_store_as_todays_absence_does() {
         ledger.r84_pass(now + step * MINUTE, true);
         today.r84_pass(now + step * MINUTE, true);
     }
+    let held = ledger.r84_cache().fingerprints["codex"].len();
     std::fs::remove_file(&files[5]).expect("remove");
     let new = ledger.r84_pass(now + 5 * MINUTE, true);
     let old = today.r84_pass(now + 5 * MINUTE, true);
     assert!(new.pass.complete && old.pass.complete);
-    assert_eq!(
-        new.pass.answer["kinds"]["codex"]["gone"]
-            .as_array()
-            .map(Vec::len),
-        Some(1),
-        "{}",
-        new.pass.answer["kinds"]["codex"]
-    );
+    let codex = &new.pass.answer["kinds"]["codex"];
+    assert!(codex.get("gone").is_none(), "{codex}");
+    assert_eq!(r84_tombstones(&new.pass.answer), 1, "{codex}");
     r84_same_store(&ledger, &today, now, "after the removal");
+    assert_eq!(ledger.r84_cache().fingerprints["codex"].len(), held);
+
+    for lab in [&ledger, &today] {
+        std::fs::remove_dir_all(lab.ccs.path().join("analytics-records-v1"))
+            .expect("lose the record index");
+    }
+    std::fs::remove_file(&files[6]).expect("remove");
+    let mut gone = 0;
+    let mut step = 6;
+    loop {
+        let new = ledger.r84_pass(now + step * MINUTE, true);
+        let old = today.r84_pass(now + step * MINUTE, true);
+        gone += new.pass.answer["kinds"]["codex"]["gone"]
+            .as_array()
+            .map_or(0, Vec::len);
+        if new.pass.complete && old.pass.complete && gone > 0 {
+            break;
+        }
+        step += 1;
+        assert!(step < 9, "the removals land within three passes");
+    }
     assert_eq!(
-        ledger.r84_cache().fingerprints["codex"].len(),
-        R84_FILES as usize + 1
+        gone, 2,
+        "the tombstone and the second removal are each sent once"
     );
+    r84_same_store(
+        &ledger,
+        &today,
+        now,
+        "after a removal without the record index",
+    );
+    assert_eq!(ledger.r84_cache().fingerprints["codex"].len(), held - 2);
+}
+
+fn r84_tombstones(answer: &Value) -> usize {
+    answer["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .map_or(0, |prints| {
+            prints
+                .values()
+                .filter(|print| {
+                    print["head"]
+                        .as_str()
+                        .is_some_and(|head| head.starts_with("aac-gone-v1:"))
+                })
+                .count()
+        })
 }
 
 #[test]
@@ -2599,6 +2638,7 @@ struct R1Seen {
     messages: usize,
     confirmations: usize,
     gone: usize,
+    buried: usize,
     complete: bool,
 }
 
@@ -2623,6 +2663,7 @@ impl Lab {
             messages: pass.pass.answer["messages"].as_array().map_or(0, Vec::len),
             confirmations,
             gone: codex["gone"].as_array().map_or(0, Vec::len),
+            buried: r84_tombstones(&pass.pass.answer),
             complete: pass.pass.complete,
         };
         (seen, pass.pass.answer)
@@ -2787,9 +2828,12 @@ fn r1_burst_beside_settled_converges(old_central: bool) {
     } else {
         assert_eq!(codex["confirmedUnlisted"], true, "{label}: {codex}");
         assert_eq!(
-            passes.iter().map(|pass| pass.gone).sum::<usize>(),
+            passes
+                .iter()
+                .map(|pass| pass.gone + pass.buried)
+                .sum::<usize>(),
             1,
-            "{label}: the gone key is sent once: {summary:?}"
+            "{label}: the removed rollout is sent once: {summary:?}"
         );
         let ack = lab.r84_ack();
         let index = lab.ccs.path().join("analytics-scan-index-v1");

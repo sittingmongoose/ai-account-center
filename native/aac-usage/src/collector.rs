@@ -572,6 +572,10 @@ impl Collector {
         );
     }
 
+    pub(crate) fn ledger_missing_buckets(&self, kind: &str) -> bool {
+        self.ledger.get(kind).is_some_and(|view| !view.missing.is_empty())
+    }
+
     pub fn defers(&self, kind: &str, path: &Path) -> bool {
         let Some(view) = self.ledger.get(kind).filter(|view| !view.missing.is_empty()) else {
             return false;
@@ -623,7 +627,8 @@ impl Collector {
         } else {
             false
         };
-        if !unchanged || scheduled || self.needs_codex_prefix_replay(kind, path, print) {
+        let backfill = self.evidence_backfill_hash(kind, &key);
+        if !unchanged || scheduled || backfill || self.needs_codex_prefix_replay(kind, path, print) {
             if let Some(map) = self.settled_paths.get_mut(kind) {
                 map.remove_str(&lookup, prints);
             }
@@ -1554,10 +1559,30 @@ impl Collector {
         if !self.usage_rows(usage) {
             return false;
         }
+        self.note_record(usage);
+        true
+    }
+
+    pub(crate) fn note_record(&mut self, usage: &crate::evidence::Record<'_>) {
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.note(usage, self.min_date_ms);
         }
-        true
+    }
+
+    pub(crate) fn keep_in_place(&mut self, filekey: &str) {
+        self.grok_replaced_files.remove(filekey);
+        for unit in &mut self.grok_moves {
+            if let Some(at) = unit.retired.iter().position(|key| key == filekey) {
+                unit.retired.remove(at);
+                unit.fresh.push(filekey.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn record_sessions(&mut self, kind: &str, filekey: &str, sessions: HashSet<String>) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.sessions(kind, filekey, sessions);
+        }
     }
 
     pub(crate) fn record_evidence_held(&self, kind: &str, filekey: &str) -> bool {
@@ -1572,7 +1597,20 @@ impl Collector {
         }
     }
 
+    pub(crate) fn rows_fit(&self, extra: usize) -> bool {
+        let limit = |plain: usize| {
+            if self.grok_atomic_rows {
+                crate::read::grok::MAX_ATOMIC_ROWS
+            } else {
+                plain
+            }
+        };
+        self.row_list.len().saturating_add(extra) <= limit(MAX_ROWS)
+            && self.srow_list.len().saturating_add(extra) <= limit(MAX_SROWS)
+    }
+
     pub(crate) fn usage_rows(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
+        let events = usage.events;
         self.add_classed(
             usage.kind,
             usage.filekey,
@@ -1581,8 +1619,8 @@ impl Collector {
             usage.hour,
             usage.tokens,
             usage.cost,
-            1,
-            false,
+            events,
+            usage.stamped,
         ) && self.sadd_range_clock(
             usage.kind,
             usage.filekey,
@@ -1592,9 +1630,9 @@ impl Collector {
             (usage.at, usage.at),
             usage.tokens,
             usage.cost,
-            1,
+            events,
             usage.clock == crate::evidence::Clock::Verified,
-            false,
+            usage.stamped,
         )
     }
 
@@ -1604,10 +1642,22 @@ impl Collector {
         }
     }
 
+    pub(crate) fn read_exact(&mut self, kind: &str, filekey: &str) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.read_exact(kind, filekey);
+        }
+    }
+
     pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.read_extend(kind, filekey);
         }
+    }
+
+    fn evidence_backfill_hash(&self, kind: &str, key: &CompactHash) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.backfilling() && evidence.backfills(kind, &key.to_hex_string()))
     }
 
     pub(crate) fn evidence_backfill(&self, kind: &str, filekey: &str) -> bool {

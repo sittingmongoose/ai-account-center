@@ -921,6 +921,8 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         tokens,
         cost: 0.0,
         clock: Clock::Verified,
+        stamped: false,
+        events: 1,
     });
     collector.note_session(kind, &session, line_box.cwd.clone());
     if line_box.offset >= line_box.message_from {

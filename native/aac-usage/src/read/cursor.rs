@@ -364,6 +364,8 @@ fn emit_run(
         tokens: split,
         cost: 0.0,
         clock: Clock::Verified,
+        stamped: false,
+        events: 1,
     }) {
         collector.row_cap = true;
         return false;

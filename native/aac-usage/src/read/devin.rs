@@ -1025,6 +1025,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             tokens,
             cost: 0.0,
             clock: Clock::Verified,
+            stamped: false,
+            events: 1,
         });
         if collector.row_cap {
             return "ok";

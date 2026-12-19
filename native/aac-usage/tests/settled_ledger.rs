@@ -1,6 +1,7 @@
 use aac_usage::{collector, discover::Env, ledger, protocol};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
@@ -366,16 +367,70 @@ fn a_ledger_source_answers_by_exception_once_its_buckets_are_held() {
 }
 
 #[test]
-fn a_removed_settled_file_is_named_gone() {
+fn a_removed_settled_file_keeps_its_window_usage_in_a_tombstone() {
+    let tool = CODEX;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::remove_file(&files[7]).unwrap();
+    let (answer, _, _) = held_everything(&tool, &mut central, home.path());
+    assert!(answer["kinds"][kind].get("gone").is_none(), "{answer}");
+    assert_eq!(input(&answer), 10, "the tombstone carries the file's rows");
+    assert_eq!(central.prints.len(), FILES);
+    assert!(
+        central.prints[&key]["head"]
+            .as_str()
+            .is_some_and(|head| head.starts_with("aac-gone-v1:")),
+        "{}",
+        central.prints[&key]
+    );
+}
+
+#[test]
+fn a_removed_settled_file_whose_records_live_in_other_files_is_named_gone() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    assert_eq!(
+        fs::read(&files[7]).unwrap(),
+        fs::read(&files[8]).unwrap(),
+        "every fixture file holds the same turn"
+    );
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::remove_file(&files[7]).unwrap();
+    let (answer, _, _) = held_everything(&tool, &mut central, home.path());
+    assert_eq!(answer["kinds"][kind]["gone"], json!([key]), "{answer}");
+    assert_eq!(central.prints.len(), FILES - 1);
+    assert!(!central.prints.contains_key(&key));
+}
+
+#[test]
+fn a_removed_settled_file_without_the_record_index_is_named_gone() {
     for tool in [CODEX, OMP] {
         let kind = tool.kind;
         let (home, files, mut central) = settled_tool(&tool, FILES);
         central.scan(home.path());
         held_everything(&tool, &mut central, home.path());
         let key = central.key_of(&files[7]);
+        fs::remove_dir_all(home.path().join(".ccs/analytics-records-v1")).unwrap();
         fs::remove_file(&files[7]).unwrap();
-        let (answer, _, _) = held_everything(&tool, &mut central, home.path());
-        assert_eq!(answer["kinds"][kind]["gone"], json!([key]), "{kind}");
+        let mut waiting = 0;
+        let answer = loop {
+            let (answer, _, _) = central.scan(home.path());
+            if answer["kinds"][kind]["partial"] != true {
+                break answer;
+            }
+            waiting += 1;
+            assert!(
+                waiting <= 1,
+                "{kind}: the index converges after one partial scan: {answer}"
+            );
+        };
+        assert_eq!(answer["kinds"][kind]["gone"], json!([key]), "{kind}: {answer}");
         assert_eq!(central.prints.len(), FILES - 1, "{kind}");
         assert!(!central.prints.contains_key(&key), "{kind}");
     }
@@ -799,5 +854,48 @@ fn settled_omp_at_real_sizes_fits_the_caps_and_the_scanner_budget() {
             );
         }
         assert!(took < Duration::from_secs(90), "{count}: {took:?}");
+    }
+}
+
+fn record_entries(home: &Path) -> BTreeSet<String> {
+    fs::read_dir(home.join(".ccs/analytics-records-v1"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|kind| fs::read_dir(kind.path()).into_iter().flatten().flatten())
+        .filter_map(|entry| Some(entry.path().file_stem()?.to_str()?.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_cut_pass_keeps_the_record_entries_of_every_file_it_did_not_deliver() {
+    for tool in [CODEX, OMP] {
+        let (home, _, _) = settled_tool(&tool, FILES);
+        let before = record_entries(home.path());
+        assert_eq!(before.len(), FILES, "{}: the first pass records every file", tool.kind);
+        let body = json!({"kinds":[tool.kind],"minDateMs":0,"fingerprints":{},"cwd":false,"messages":false});
+        let mut request = protocol::parse_request(body.to_string().as_bytes()).unwrap();
+        request.line_budget = Some(FILES as u64 / 3);
+        let bytes = protocol::scan_persistent_bounded_bytes(request, home.path(), &Env::default(), FRAME);
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["truncated"], true, "{}: the pass is cut", tool.kind);
+        let delivered: BTreeSet<&str> = answer["kinds"][tool.kind]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            delivered.len() < FILES / 2,
+            "{}: {} delivered",
+            tool.kind,
+            delivered.len()
+        );
+        let after = record_entries(home.path());
+        let lost: Vec<&String> = before
+            .difference(&after)
+            .filter(|key| !delivered.contains(key.as_str()))
+            .collect();
+        assert!(lost.is_empty(), "{}: {lost:?}", tool.kind);
     }
 }

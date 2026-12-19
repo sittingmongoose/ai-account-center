@@ -248,7 +248,8 @@ fn a_deleted_donor_never_erases_its_orphan_at_the_settlement_boundary() {
         }
     }
     for (cap, unrelated, after) in witnesses {
-        let total = 135 + unrelated;
+        let kept_by_the_deleted_donor = if cap.is_some() { 60 } else { 0 };
+        let total = 135 + kept_by_the_deleted_donor + unrelated;
         assert!(
             after.iter().all(|pass| pass.input >= total
                 && pass.checkpoint >= total
@@ -587,10 +588,12 @@ impl Log {
 struct History {
     files: [Option<Log>; SLOTS.len()],
     verified: [Vec<u8>; SLOTS.len()],
+    keeps_deleted: bool,
+    kept: Vec<u8>,
 }
 
 impl History {
-    fn new() -> Self {
+    fn new(keeps_deleted: bool) -> Self {
         Self {
             files: [
                 Some(Log::readable(vec![0, 2], None)),
@@ -604,6 +607,17 @@ impl History {
                 None,
             ],
             verified: std::array::from_fn(|_| Vec::new()),
+            keeps_deleted,
+            kept: Vec::new(),
+        }
+    }
+
+    fn delete(&mut self, slot: usize) {
+        let observed = self.keeps_deleted && self.all_readable();
+        if let Some(log) = self.files[slot].take()
+            && observed
+        {
+            self.kept.extend(log.ids);
         }
     }
 
@@ -635,6 +649,7 @@ impl History {
                 })
             })
             .flatten()
+            .chain(&self.kept)
             .copied()
             .collect();
         unique.into_iter().map(fixture_tokens).sum()
@@ -1101,8 +1116,14 @@ impl Round {
                 }
             }
             Event::DeleteDonor => {
+                if history.keeps_deleted && history.all_readable() {
+                    sequence.settle(
+                        history,
+                        "deliver the donor's latest turns before deleting it",
+                    );
+                }
                 sequence.change(history, "delete a donor and add a competing group", |h| {
-                    h.files[0] = None;
+                    h.delete(0);
                     h.files[4] = Some(Log::readable(vec![self.choose, self.added + 1], None));
                 });
                 if history.all_readable() {
@@ -1148,7 +1169,7 @@ impl Round {
                 sequence.settle(history, "repair converges");
             }
             Event::DeleteCompetitor => {
-                sequence.change(history, "delete the added group", |h| h.files[4] = None);
+                sequence.change(history, "delete the added group", |h| h.delete(4));
                 sequence.settle(history, "all surviving files readable");
             }
             Event::InvalidMark => {
@@ -1233,7 +1254,7 @@ fn generated_sequence_reopens(seeds: &[u64], at: i64, caps: &[Option<usize>]) ->
                 passes: 0,
                 last_complete: false,
             };
-            let mut history = History::new();
+            let mut history = History::new(cap.is_some());
             let mut generator = seed;
             history.render(home.path(), at, None);
             sequence.settle(&mut history, "seeded parent, fork, and orphans");

@@ -1269,6 +1269,7 @@ mod tests {
                 kinds.to_vec(),
                 super::super::Call::Answered {
                     packed: request.packed,
+                    ledger: request.ledger,
                     answer: Ok(super::super::scan_answer::Held::plain(bytes)),
                 },
             )],
