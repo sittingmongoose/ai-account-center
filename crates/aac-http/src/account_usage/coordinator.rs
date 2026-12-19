@@ -4646,6 +4646,93 @@ mod tests {
         );
     }
 
+    fn single_source_target(ccs: &Path, provider: &str) -> (UsageFailoverTarget, Value) {
+        let account = format!("{provider}:fixture");
+        let target = UsageFailoverTarget {
+            account_id: account.clone(),
+            provider: provider.into(),
+            ccs_dir: ccs.to_owned(),
+            binding: format!(r#"["{account}","{provider}","ubuntu",null,{{"kind":"discover"}}]"#),
+            primary_sources: vec![PrimarySource {
+                host: fleet_host("ubuntu", "fleet-ubuntu"),
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let template = json!({
+            "id": account, "provider": provider, "platform": "ubuntu",
+            "status": "unavailable", "email": null, "windows": []
+        });
+        (target, template)
+    }
+
+    fn single_source_inventory(fixture: &FleetFixture, kind: &str, key: &str, locator: &str) {
+        let candidate = json!({
+            "locator": locator.repeat(64), "selectors": ["discover"], "revision": "2".repeat(64),
+            "identity": {"kind": kind, "key": key.repeat(64)},
+            "email": null, "plan": null
+        });
+        fleet_inventory(
+            fixture,
+            "fleet-ubuntu",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[candidate]})),
+        );
+    }
+
+    fn single_source_ok_collect(fixture: &FleetFixture, locator: &str, percent: f64) {
+        let at = fleet_now_iso(fixture);
+        fleet_collect_reply(
+            fixture,
+            "ubuntu",
+            locator,
+            json!({
+                "version":1,"action":"collect","failureCode":null,
+                "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                    "windows":[{"key":"five_hour","label":"5-hour","usedPercent":percent}]}
+            }),
+        );
+    }
+
+    #[tokio::test]
+    async fn cursor_single_source_scan_reads_the_one_login_and_rows_carry_the_sample() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let fixture = fleet();
+        let (target, template) = single_source_target(dir.path(), "cursor");
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        single_source_inventory(&fixture, "cursor-subject", "c", "5");
+        single_source_ok_collect(&fixture, "5", 24.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 24.0, "{row}");
+        assert_eq!(
+            fleet_calls(&fixture),
+            [(Some("fleet-ubuntu".to_owned()), "5".repeat(64))],
+            "one source, one call: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn discover_single_source_scan_reads_the_one_login_and_rows_carry_the_sample() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let fixture = fleet();
+        let (target, template) = single_source_target(dir.path(), "zai");
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        single_source_inventory(&fixture, "zai-credential", "d", "9");
+        single_source_ok_collect(&fixture, "9", 31.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 31.0, "{row}");
+        assert_eq!(
+            fleet_calls(&fixture),
+            [(Some("fleet-ubuntu".to_owned()), "9".repeat(64))],
+            "one source, one call: {row}"
+        );
+    }
+
     #[tokio::test]
     async fn older_agent_ok_reply_without_http_evidence_still_reads() {
         let (fixture, target, template, _dir) = fleet_setup();
