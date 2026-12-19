@@ -122,6 +122,7 @@ struct Central {
     slot: i64,
     ledger: bool,
     messages: bool,
+    min_date_ms: i64,
 }
 
 impl Central {
@@ -133,6 +134,7 @@ impl Central {
             slot: NOW / SLOT_MS,
             ledger,
             messages: false,
+            min_date_ms: 0,
         }
     }
 
@@ -221,7 +223,7 @@ impl Central {
             }
             store["settledLedger"] = json!({kind: ask});
         }
-        json!({"kinds":[kind],"minDateMs":0,"fingerprints":{"_store": store, kind: unsettled},"cwd":false,"messages":self.messages})
+        json!({"kinds":[kind],"minDateMs":self.min_date_ms,"fingerprints":{"_store": store, kind: unsettled},"cwd":false,"messages":self.messages})
     }
 
     fn scan(&mut self, home: &Path) -> (Value, usize, usize) {
@@ -418,18 +420,21 @@ fn a_removed_settled_file_without_the_record_index_is_named_gone() {
         let key = central.key_of(&files[7]);
         fs::remove_dir_all(home.path().join(".ccs/analytics-records-v1")).unwrap();
         fs::remove_file(&files[7]).unwrap();
-        let mut waiting = 0;
-        let answer = loop {
+        for scan in 0..3 {
             let (answer, _, _) = central.scan(home.path());
-            if answer["kinds"][kind]["partial"] != true {
-                break answer;
-            }
-            waiting += 1;
-            assert!(
-                waiting <= 1,
-                "{kind}: the index converges after one partial scan: {answer}"
+            let reading = &answer["kinds"][kind];
+            assert_eq!(
+                reading["partial"], true,
+                "{kind}, scan {scan}: the lost index held the removed file, so its removal is withheld: {reading}"
             );
-        };
+            assert!(reading.get("gone").is_none(), "{kind}, scan {scan}: {reading}");
+            assert!(reading.get("confirmedUnlisted").is_none(), "{kind}, scan {scan}");
+            assert_eq!(central.prints.len(), FILES, "{kind}, scan {scan}");
+            assert!(central.prints.contains_key(&key), "{kind}, scan {scan}");
+        }
+        central.min_date_ms = USED + 3_600_000;
+        let (answer, _, _) = central.scan(home.path());
+        assert!(answer["kinds"][kind].get("partial").is_none(), "{kind}: {answer}");
         assert_eq!(answer["kinds"][kind]["gone"], json!([key]), "{kind}: {answer}");
         assert_eq!(central.prints.len(), FILES - 1, "{kind}");
         assert!(!central.prints.contains_key(&key), "{kind}");

@@ -2399,11 +2399,38 @@ fn r84_a_removed_settled_rollout_leaves_the_store_as_todays_absence_does() {
             .expect("lose the record index");
     }
     std::fs::remove_file(&files[6]).expect("remove");
-    let mut gone = 0;
-    let mut step = 6;
-    loop {
+    let settled_hour = ledger.hour_input(R84_SETTLED_HOUR);
+    for step in 6..9 {
         let new = ledger.r84_pass(now + step * MINUTE, true);
         let old = today.r84_pass(now + step * MINUTE, true);
+        let codex = &new.pass.answer["kinds"]["codex"];
+        assert!(
+            !new.pass.complete && !old.pass.complete,
+            "pass {step}: the lost index held both removals, so both stay withheld: {codex}"
+        );
+        assert_eq!(codex["partial"], true, "pass {step}: {codex}");
+        assert!(codex.get("gone").is_none(), "pass {step}: {codex}");
+        assert_eq!(
+            r84_tombstones(&new.pass.answer),
+            0,
+            "pass {step}: {codex}"
+        );
+        r84_same_store(
+            &ledger,
+            &today,
+            now,
+            "while a lost record index withholds the removals",
+        );
+        assert_eq!(ledger.hour_input(R84_SETTLED_HOUR), settled_hour);
+        assert_eq!(ledger.r84_cache().fingerprints["codex"].len(), held);
+    }
+
+    let past_window = at(R84_SETTLED_HOUR) + 31 * DAY + HOUR;
+    let mut gone = 0;
+    let mut step = 0;
+    loop {
+        let new = ledger.r84_pass(past_window + step * MINUTE, true);
+        let old = today.r84_pass(past_window + step * MINUTE, true);
         gone += new.pass.answer["kinds"]["codex"]["gone"]
             .as_array()
             .map_or(0, Vec::len);
@@ -2411,7 +2438,10 @@ fn r84_a_removed_settled_rollout_leaves_the_store_as_todays_absence_does() {
             break;
         }
         step += 1;
-        assert!(step < 9, "the removals land within three passes");
+        assert!(
+            step < 3,
+            "the removals land within three passes once their hours leave the window"
+        );
     }
     assert_eq!(
         gone, 2,
@@ -2420,9 +2450,10 @@ fn r84_a_removed_settled_rollout_leaves_the_store_as_todays_absence_does() {
     r84_same_store(
         &ledger,
         &today,
-        now,
-        "after a removal without the record index",
+        past_window,
+        "after the withheld removals leave the window",
     );
+    assert_eq!(ledger.hour_input(R84_SETTLED_HOUR), settled_hour);
     assert_eq!(ledger.r84_cache().fingerprints["codex"].len(), held - 2);
 }
 
