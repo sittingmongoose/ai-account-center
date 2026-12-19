@@ -148,8 +148,10 @@ fn desktop_candidates_with(
     ccs: &Path,
     claude_profile: Option<&Value>,
     decrypt: DesktopDecrypt,
+    mac: bool,
 ) -> Desktop {
     let mut out = Desktop::default();
+    let launcher_key = if mac { "mac" } else { "windows" };
     let families = ["claude-profile:*", "claude-desktop-profile:*"];
     let manifest = match proof::scope_opt(|| {
         read(&ccs.join("claude-desktop-profiles.json"), CORE_CAP, true)
@@ -166,12 +168,13 @@ fn desktop_candidates_with(
         vec![]
     };
     if let Some(selected) = claude_profile {
-        let mut windows =
+        let mut launcher =
             json!({"isDefault": selected.get("isDefault").cloned().unwrap_or(json!(false))});
         if let Some(path) = selected.get("profilePath") {
-            windows["profilePath"] = path.clone();
+            launcher["profilePath"] = path.clone();
         }
-        let entry = json!({"id":selected["id"],"email":selected["email"],"windows":windows});
+        let mut entry = json!({"id":selected["id"],"email":selected["email"]});
+        entry[launcher_key] = launcher;
         profiles.retain(|p| p.get("id") != Some(&selected["id"]));
         profiles.insert(0, entry);
     }
@@ -195,15 +198,23 @@ fn desktop_candidates_with(
     ]
     .map(String::from)
     .to_vec();
-    for root in [
-        desktop::windows_profile_path("default", home, true),
-        home.join("AppData/Roaming/Claude"),
-    ] {
+    let store = if mac {
+        home.join("Library/Application Support")
+    } else {
+        home.join("AppData/Roaming")
+    };
+    let mut default_roots = vec![if mac {
+        desktop::mac_profile_path("default", home, true)
+    } else {
+        desktop::windows_profile_path("default", home, true)
+    }];
+    if !mac {
+        default_roots.push(home.join("AppData/Roaming/Claude"));
+    }
+    for root in default_roots {
         put(&mut roots, (root, defaults.clone(), None, "default".into()));
     }
-    let roaming = match proof::scope_opt(|| {
-        children_below(home, &home.join("AppData/Roaming"), true, 1024)
-    }) {
+    let roaming = match proof::scope_opt(|| children_below(home, &store, true, 1024)) {
         Some(dirs) => dirs,
         None => {
             out.incomplete.extend(families.map(String::from));
@@ -236,7 +247,7 @@ fn desktop_candidates_with(
     for (profile_index, profile) in profiles.iter().take(MAX_SOURCES).enumerate() {
         let (Some(id), Some(launcher)) = (
             profile["id"].as_str().filter(|id| matches(SAFE_NAME, id)),
-            profile["windows"].as_object().filter(|o| !o.is_empty()),
+            profile[launcher_key].as_object().filter(|o| !o.is_empty()),
         ) else {
             continue;
         };
@@ -251,9 +262,14 @@ fn desktop_candidates_with(
         let is_default = launcher.get("isDefault") == Some(&json!(true));
         let supplied = launcher.get("profilePath");
         let mut root = match supplied {
+            None if mac => desktop::mac_profile_path(id, home, is_default),
             None => desktop::windows_profile_path(id, home, is_default),
             Some(Value::String(s)) if s.chars().count() <= 4096 && Path::new(s).is_absolute() => {
-                desktop::resolve_windows_profile_root(Path::new(s), home)
+                if mac {
+                    PathBuf::from(s)
+                } else {
+                    desktop::resolve_windows_profile_root(Path::new(s), home)
+                }
             }
             Some(_) => continue,
         };
@@ -266,7 +282,11 @@ fn desktop_candidates_with(
             match checked_profile_root(&root, None) {
                 Err(()) => out.incomplete.extend(bound.clone()),
                 Ok(Some(canonical)) => {
-                    let moved = desktop::resolve_windows_profile_root(&canonical, home);
+                    let moved = if mac {
+                        canonical.clone()
+                    } else {
+                        desktop::resolve_windows_profile_root(&canonical, home)
+                    };
                     root = if moved != canonical {
                         match checked_profile_root(&moved, None) {
                             Ok(Some(current)) => current,
@@ -433,7 +453,11 @@ fn desktop_root(
 }
 
 fn inventory(c: &Context) -> Value {
-    inventory_with(c, c.platform == "windows", desktop::decrypt_cache)
+    inventory_with(
+        c,
+        c.platform == "windows" || c.platform == "mac",
+        desktop::decrypt_cache,
+    )
 }
 
 fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -> Value {
@@ -441,7 +465,13 @@ fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -
         return proof::fallback();
     }
     let desktop = if include_desktop {
-        desktop_candidates_with(&c.home, &c.ccs, c.claude_profile.as_ref(), decrypt)
+        desktop_candidates_with(
+            &c.home,
+            &c.ccs,
+            c.claude_profile.as_ref(),
+            decrypt,
+            c.platform == "mac",
+        )
     } else {
         Desktop::default()
     };
@@ -1397,6 +1427,104 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn mac_desktop_discovery_reads_application_support_roots_and_mac_launchers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude"));
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude-work"));
+        write(
+            &home.join(".ccs/claude-desktop-profiles.json"),
+            json!({"version":1,"profiles":[
+                {"id":"livia","email":"livia@example.test",
+                 "mac":{"launcherName":"Claude","isDefault":false,
+                        "profilePath":home.join("Library/Application Support/Claude-livia").to_string_lossy()}},
+                {"id":"winonly","email":"winonly@example.test",
+                 "windows":{"launcherName":"Claude","isDefault":true,
+                            "profilePath":"C:\\Users\\x\\AppData\\Roaming\\Claude"}}
+            ]}),
+        );
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude-livia"));
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "mac",
+            home: home.to_path_buf(),
+            ccs: home.join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory_with(&ctx, true, discovery_fixture_cache));
+        let mut selectors: Vec<&str> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| {
+                c["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+            })
+            .collect();
+        selectors.sort();
+        selectors.dedup();
+        for expected in [
+            "claude-desktop-profile:default",
+            "claude-desktop-profile:work",
+            "claude-desktop-profile:livia",
+        ] {
+            assert!(
+                selectors.contains(&expected),
+                "missing {expected} in {selectors:?}: {out}"
+            );
+        }
+        assert!(
+            !selectors.contains(&"claude-desktop-profile:winonly"),
+            "a windows-only launcher produces no mac desktop candidate: {out}"
+        );
+        let livia = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| {
+                c["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == "claude-desktop-profile:livia")
+            })
+            .unwrap_or_else(|| panic!("no livia candidate: {out}"));
+        assert_eq!(livia["email"], "livia@example.test", "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_desktop_discovery_marks_an_undecryptable_cache_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude"));
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "mac",
+            home: home.to_path_buf(),
+            ccs: home.join(".ccs"),
+            claude_profile: None,
+        };
+        let failing: DesktopDecrypt =
+            |_: &Path| Err(crate::claude_usage::Unavailable::new("unavailable"));
+        let out = proof::scope(|| inventory_with(&ctx, true, failing));
+        assert_eq!(out["candidates"], json!([]), "{out}");
+        assert_eq!(
+            out["incompleteSelectors"],
+            json!([
+                "claude-desktop-profile:default",
+                "claude-profile:default",
+                "discover"
+            ]),
+            "{out}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn desktop_discovery_reports_a_dangling_default_store_root() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
@@ -1448,7 +1576,7 @@ mod tests {
         discovery_fixture_markers(&home_under_link.join("AppData/Roaming/Claude-work"));
         discovery_fixture_markers(&home_under_link.join("custom-profile"));
 
-        let above = desktop_candidates_with(&home_under_link, &ccs, None, discovery_fixture_cache);
+        let above = desktop_candidates_with(&home_under_link, &ccs, None, discovery_fixture_cache, false);
         assert_eq!(above.rows.len(), 4);
         assert!(above.incomplete.is_empty(), "{:?}", above.incomplete);
 
@@ -1462,6 +1590,7 @@ mod tests {
             &ccs,
             Some(&configured_profile),
             discovery_fixture_cache,
+            false,
         );
         assert!(configured.selected_rows.is_empty());
         assert_eq!(configured.rows.len(), 4);
@@ -1480,7 +1609,7 @@ mod tests {
         std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
         discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude"));
         discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude-work"));
-        let at_home = desktop_candidates_with(&linked_home, &ccs, None, discovery_fixture_cache);
+        let at_home = desktop_candidates_with(&linked_home, &ccs, None, discovery_fixture_cache, false);
         assert_eq!(at_home.rows.len(), 8);
         assert!(at_home.incomplete.is_empty(), "{:?}", at_home.incomplete);
 
@@ -1495,7 +1624,7 @@ mod tests {
         )
         .unwrap();
         let below_store =
-            desktop_candidates_with(&home_below_store, &ccs, None, discovery_fixture_cache);
+            desktop_candidates_with(&home_below_store, &ccs, None, discovery_fixture_cache, false);
         assert_eq!(below_store.rows.len(), 4);
         let mut store_incomplete = below_store.incomplete;
         store_incomplete.sort();
@@ -1515,7 +1644,7 @@ mod tests {
         std::fs::create_dir_all(home_below.join("AppData/Roaming")).unwrap();
         std::os::unix::fs::symlink(&outside, home_below.join("AppData/Roaming/Claude-linked"))
             .unwrap();
-        let below_leaf = desktop_candidates_with(&home_below, &ccs, None, discovery_fixture_cache);
+        let below_leaf = desktop_candidates_with(&home_below, &ccs, None, discovery_fixture_cache, false);
         assert!(below_leaf.rows.is_empty());
         let mut leaf_incomplete = below_leaf.incomplete;
         leaf_incomplete.sort();
@@ -1531,7 +1660,7 @@ mod tests {
         std::fs::create_dir_all(&home_appdata_link).unwrap();
         std::os::unix::fs::symlink(&outside_appdata, home_appdata_link.join("AppData")).unwrap();
         let below_appdata =
-            desktop_candidates_with(&home_appdata_link, &ccs, None, discovery_fixture_cache);
+            desktop_candidates_with(&home_appdata_link, &ccs, None, discovery_fixture_cache, false);
         assert!(below_appdata.rows.is_empty());
         let mut appdata_incomplete = below_appdata.incomplete;
         appdata_incomplete.sort();
