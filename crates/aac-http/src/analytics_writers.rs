@@ -4474,7 +4474,8 @@ mod tests {
     fn a_grok_build_fork_of_a_gone_parent_read_in_message_pages_lands_its_usage_once() {
         let now = aac_store::engine::now_ms() as i64 - 60_000;
         let at = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
-        for cap in (1_150..=2_500).step_by(150) {
+        let recorded_mark = r#","recorded":true"#.len();
+        for cap in (1_150 + recorded_mark..=2_500 + recorded_mark).step_by(150) {
             let dir = tempfile::tempdir().expect("fixture home");
             let fork = grok_session(
                 dir.path(),
