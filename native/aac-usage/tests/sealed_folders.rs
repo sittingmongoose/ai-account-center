@@ -25,6 +25,14 @@ fn scan(home: &Path, ccs: Option<&Path>, previous: Option<&Value>, slot: i64) ->
             let mut answer = protocol::scan_persistent(&request, home, &env);
             assert_eq!(answer["reader"]["tombstones"], true, "{}", answer["reader"]);
             answer["reader"].as_object_mut().unwrap().remove("tombstones");
+            if let Some(prints) = answer["kinds"]["claude"]["fingerprints"].as_object_mut() {
+                for print in prints.values_mut() {
+                    if let Some(recorded) = print.as_object_mut().unwrap().remove("recorded") {
+                        assert_eq!(recorded, true);
+                        assert!(print.get("size").is_some_and(|size| size != 0), "{print}");
+                    }
+                }
+            }
             answer
         }
         None => {

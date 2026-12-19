@@ -54,6 +54,7 @@ const FLAG_FILE_DEV_RARE: u32 = 1 << 23;
 const FLAG_SETTLED_SLOT_RARE: u32 = 1 << 24;
 const FLAG_SESSION_REBOUND: u32 = 1 << 25;
 const FLAG_APPEND_PREFIX: u32 = 1 << 26;
+const FLAG_RECORDED: u32 = 1 << 27;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CompactHash {
@@ -1285,6 +1286,10 @@ impl PriorPrint {
         self.flags & FLAG_SESSION_REBOUND != 0
     }
 
+    pub fn recorded(&self) -> bool {
+        self.flags & FLAG_RECORDED != 0
+    }
+
     pub fn wal_unread(&self) -> bool {
         self.flags & FLAG_WAL_UNREAD != 0
     }
@@ -1603,6 +1608,9 @@ impl PriorPrint {
         if self.session_rebound() {
             map.insert("sessionRebound".into(), Value::Bool(true));
         }
+        if self.recorded() {
+            map.insert("recorded".into(), Value::Bool(true));
+        }
         if self.flags & FLAG_HAS_UNREAD_USAGE != 0 {
             map.insert("unreadUsage".into(), Value::from(self.unread_usage()));
         }
@@ -1829,6 +1837,13 @@ impl PriorPrint {
                     self.flags |= FLAG_SESSION_REBOUND;
                 } else {
                     self.flags &= !FLAG_SESSION_REBOUND;
+                }
+            }
+            "recorded" => {
+                if v.as_bool() == Some(true) {
+                    self.flags |= FLAG_RECORDED;
+                } else {
+                    self.flags &= !FLAG_RECORDED;
                 }
             }
             "optionalRoot" => {
@@ -2309,6 +2324,13 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                                 print.flags |= FLAG_SESSION_REBOUND;
                             } else {
                                 print.flags &= !FLAG_SESSION_REBOUND;
+                            }
+                        }
+                        "recorded" => {
+                            if map.next_value::<LenientBool>()?.0 == Some(true) {
+                                print.flags |= FLAG_RECORDED;
+                            } else {
+                                print.flags &= !FLAG_RECORDED;
                             }
                         }
                         "optionalRoot" => {

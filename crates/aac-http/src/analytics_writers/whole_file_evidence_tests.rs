@@ -363,23 +363,125 @@ fn a_deleted_session_file_keeps_its_hours_while_they_are_in_the_window() {
     assert_eq!(lab.graves(&again), 1);
 }
 
-#[test]
-fn a_deleted_session_file_without_the_record_index_is_dropped_as_today() {
+fn victim_lab(loss: &str) -> (Lab, PathBuf) {
     let lab = Lab::new();
+    let kept = lab
+        .sessions("project")
+        .join("2026-12-17T11-00-00_kept.jsonl");
+    let victim = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_victim.jsonl");
+    lab.write(&kept, &lab.record(5, "kept-turn", 0, 2));
+    lab.scan(true);
+    let kept_entries = lab.entries();
+    lab.write(&victim, &lab.record(37, "victim-turn", 0, 0));
+    lab.scan(true);
+    assert_eq!(lab.total(), 42);
+    let entry = lab
+        .entries()
+        .into_iter()
+        .find(|entry| !kept_entries.contains(entry))
+        .expect("the victim's entry");
+    match loss {
+        "intact" => {}
+        "missing" => std::fs::remove_file(&entry).expect("lose the entry"),
+        "truncated" => {
+            let bytes = std::fs::read(&entry).expect("entry");
+            std::fs::write(&entry, &bytes[..bytes.len() / 2]).expect("truncate");
+        }
+        "flipped" => {
+            let mut bytes = std::fs::read(&entry).expect("entry");
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 0x55;
+            std::fs::write(&entry, bytes).expect("flip");
+        }
+        "folder" => std::fs::remove_dir_all(lab.records_dir()).expect("lose the index"),
+        other => panic!("no loss named {other}"),
+    }
+    (lab, victim)
+}
+
+#[test]
+fn a_deleted_file_whose_entry_the_index_held_is_withheld_until_its_hours_leave_the_window() {
+    for loss in ["missing", "truncated", "flipped", "folder"] {
+        let (lab, victim) = victim_lab(loss);
+        std::fs::remove_file(&victim).expect("delete");
+        let first = lab.scan(true);
+        assert!(lab.partial(&first), "{loss}: {first}");
+        assert_eq!(lab.graves(&first), 0, "{loss}: {first}");
+        assert_eq!(lab.total(), 42, "{loss}: the deletion is withheld");
+        let second = lab.scan(true);
+        assert!(lab.partial(&second), "{loss}: {second}");
+        assert_eq!(lab.total(), 42, "{loss}: and stays withheld");
+        lab.window.set(lab.at + HOUR);
+        let aged = lab.scan(true);
+        assert!(!lab.partial(&aged), "{loss}: {aged}");
+        assert_eq!(lab.graves(&aged), 0, "{loss}: {aged}");
+        assert_eq!(lab.total(), 5, "{loss}: released once its hours left");
+        lab.scan(true);
+        assert_eq!(lab.entries().len(), 1, "{loss}: {:?}", lab.entries());
+    }
+}
+
+#[test]
+fn a_deleted_file_whose_entry_is_intact_keeps_its_hours_with_state_ok() {
+    let (lab, victim) = victim_lab("intact");
+    std::fs::remove_file(&victim).expect("delete");
+    let gone = lab.scan(true);
+    assert!(!lab.partial(&gone), "{gone}");
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert_eq!(lab.total(), 42);
+}
+
+#[test]
+fn a_tombstone_whose_entry_stops_loading_is_withheld_until_its_hours_leave_the_window() {
+    for loss in ["missing", "truncated"] {
+        let (lab, victim) = victim_lab("intact");
+        std::fs::remove_file(&victim).expect("delete");
+        let buried = lab.scan(true);
+        assert_eq!(lab.graves(&buried), 1, "{loss}: {buried}");
+        let entries = lab.entries();
+        let grave = entries
+            .iter()
+            .find(|entry| entry.extension().is_some_and(|ext| ext == "kep"))
+            .expect("the tombstone's entry");
+        if loss == "missing" {
+            std::fs::remove_file(grave).expect("lose the entry");
+        } else {
+            let bytes = std::fs::read(grave).expect("entry");
+            std::fs::write(grave, &bytes[..bytes.len() / 2]).expect("truncate");
+        }
+        let lost = lab.scan(true);
+        assert!(lab.partial(&lost), "{loss}: {lost}");
+        assert_eq!(lab.total(), 42, "{loss}: the tombstone stays");
+        lab.window.set(lab.at + HOUR);
+        let aged = lab.scan(true);
+        assert!(!lab.partial(&aged), "{loss}: {aged}");
+        assert_eq!(lab.graves(&aged), 0, "{loss}: {aged}");
+    }
+}
+
+#[test]
+fn a_file_deleted_before_a_fresh_upgrade_indexed_it_is_dropped_as_today() {
+    let lab = Lab::new();
+    let kept = lab
+        .sessions("project")
+        .join("2026-12-17T11-00-00_kept.jsonl");
     let file = lab
         .sessions("project")
         .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&kept, &lab.record(5, "kept-turn", 0, 2));
     lab.write(&file, &lab.record(37, "turn-1", 0, 0));
-    lab.scan(true);
-    std::fs::remove_dir_all(lab.records_dir()).expect("lose the index");
+    lab.scan(false);
+    assert_eq!(lab.total(), 42);
     std::fs::remove_file(&file).expect("delete");
-    let gone = lab.scan(true);
-    assert_eq!(lab.graves(&gone), 0);
-    assert_eq!(lab.total(), 0, "no trusted record: today's behavior");
-    assert_ne!(
-        gone["kinds"]["omp"]["partial"], true,
-        "an upgrade looks clean"
-    );
+    let upgraded = lab.scan(true);
+    assert!(!lab.partial(&upgraded), "{upgraded}");
+    assert_eq!(lab.graves(&upgraded), 0, "{upgraded}");
+    assert_eq!(lab.total(), 5, "no file the index held: today's drop");
+    let next = lab.scan(true);
+    assert!(!lab.partial(&next), "{next}");
+    assert_eq!(lab.total(), 5);
 }
 
 fn move_and_append(width: usize) -> u64 {
@@ -719,27 +821,15 @@ fn a_tombstone_leaves_with_the_window_and_takes_its_entry() {
 #[test]
 fn a_damaged_entry_of_a_deleted_file_sends_no_evidence() {
     for damage in ["truncated", "flipped"] {
-        let lab = Lab::new();
-        let file = lab
-            .sessions("project")
-            .join("2026-12-17T10-00-00_gone.jsonl");
-        lab.write(&file, &lab.record(37, "turn-1", 0, 0));
-        lab.scan(true);
-        let entry = lab.entries().pop().expect("an entry");
-        let mut bytes = std::fs::read(&entry).expect("entry");
-        if damage == "truncated" {
-            bytes.truncate(bytes.len() / 2);
-        } else {
-            let middle = bytes.len() / 2;
-            bytes[middle] ^= 0x55;
-        }
-        std::fs::write(&entry, bytes).expect("damage");
-        std::fs::remove_file(&file).expect("delete");
+        let (lab, victim) = victim_lab(damage);
+        std::fs::remove_file(&victim).expect("delete");
         let gone = lab.scan(true);
         assert_eq!(lab.graves(&gone), 0, "{damage}: {gone}");
-        assert_eq!(lab.total(), 0, "{damage}: today's behavior");
-        lab.scan(true);
-        assert_eq!(lab.total(), 0, "{damage}: nothing is invented later");
+        assert!(
+            gone["rows"].as_array().is_none_or(|rows| rows.is_empty()),
+            "{damage}: no row comes from a bad entry: {gone}"
+        );
+        assert_eq!(lab.total(), 42, "{damage}: the central keeps what it had");
     }
 }
 
@@ -1039,12 +1129,9 @@ fn views_after_a_deletion(indexed: bool) -> (Value, Value, u64) {
         .sessions("project")
         .join("2026-12-17T10-00-00_gone.jsonl");
     lab.write(&file, &lab.record(37, "turn-1", 0, 0));
-    lab.scan(true);
-    if !indexed {
-        std::fs::remove_dir_all(lab.records_dir()).expect("lose the index");
-    }
+    lab.scan(indexed);
     std::fs::remove_file(&file).expect("delete");
-    let gone = lab.scan(true);
+    let gone = lab.scan(indexed);
     assert_eq!(lab.graves(&gone), usize::from(indexed), "{gone}");
     let query = json!({"fromMs": lab.cutoff(), "toMs": lab.now + HOUR}).to_string();
     let mut sources = aac_store::ops::call(&lab.store, "activitySources", &query).expect("sources")

@@ -460,6 +460,7 @@ pub struct Print {
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
     pub session_rebound: bool,
+    pub recorded: bool,
     pub msg_ids: Option<Value>,
     pub msg_copies: Option<bool>,
     pub msg_future_after: Option<i64>,
@@ -571,6 +572,7 @@ impl Print {
             append_state: None,
             optional_root: None,
             session_rebound: false,
+            recorded: false,
             msg_ids: None,
             msg_copies: None,
             msg_future_after: None,
@@ -720,6 +722,9 @@ impl Print {
         }
         if self.session_rebound {
             map.insert("sessionRebound".into(), Value::Bool(true));
+        }
+        if self.recorded {
+            map.insert("recorded".into(), Value::Bool(true));
         }
         if let Some(unread) = self.unread_usage {
             map.insert("unreadUsage".into(), Value::from(unread));
@@ -901,6 +906,9 @@ impl serde::Serialize for Print {
         }
         if self.session_rebound {
             map.serialize_entry("sessionRebound", &true)?;
+        }
+        if self.recorded {
+            map.serialize_entry("recorded", &true)?;
         }
         if let Some(unread) = self.unread_usage {
             map.serialize_entry("unreadUsage", &unread)?;

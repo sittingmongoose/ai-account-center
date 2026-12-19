@@ -846,6 +846,7 @@ impl Evidence {
             |print: &crate::prior::PriorPrint| print.newest_usage_ms().is_some_and(|newest| newest >= min_date_ms);
         let mut graves: Vec<Grave> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
+        let mut withheld: HashSet<String> = HashSet::new();
         for (hash, print) in collector.prior_kind(kind).into_iter().flat_map(|prior| prior.iter()) {
             let key = hash.to_hex_string();
             if present(collector, &key, &hash) {
@@ -858,12 +859,18 @@ impl Evidence {
                         .filter(|cursor| cursor.aggregate_page)
                         .map(|cursor| (from, cursor.after))
                 });
+                if in_window(print) {
+                    withheld.insert(key.clone());
+                }
                 graves.push(Grave {
                     key,
                     head: print.head_string(),
                     resume,
                 });
             } else if in_window(print) {
+                if print.recorded() {
+                    withheld.insert(key.clone());
+                }
                 gone.push(key);
             }
         }
@@ -895,7 +902,11 @@ impl Evidence {
         let mut released: Vec<String> = Vec::new();
         for Grave { key, head, resume } in graves {
             let Some(old) = self.load(kind, &key) else {
-                released.push(key);
+                if withheld.contains(&key) {
+                    whole = false;
+                } else {
+                    released.push(key);
+                }
                 continue;
             };
             let kept: Vec<&Rec> = old
@@ -937,7 +948,11 @@ impl Evidence {
             if damaged.is_empty() {
                 for key in &gone {
                     let Some(old) = self.load(kind, key) else {
-                        released.push(key.clone());
+                        if withheld.contains(key) {
+                            whole = false;
+                        } else {
+                            released.push(key.clone());
+                        }
                         continue;
                     };
                     let kept: Vec<&Rec> = old
@@ -969,7 +984,28 @@ impl Evidence {
         if let Some(unheld) = self.unheld.get_mut(kind) {
             unheld.extend(released);
         }
+        self.mark_recorded(collector, kind);
         whole
+    }
+
+    fn mark_recorded(&self, collector: &mut Collector, kind: &str) {
+        let stored = self.stored_set(kind);
+        let staged: HashMap<&str, bool> = self
+            .staged
+            .iter()
+            .filter(|staged| staged.kind == kind)
+            .map(|staged| (staged.filekey.as_str(), staged.entry.is_some()))
+            .collect();
+        let Some(fresh) = collector.fresh.get_mut(kind) else {
+            return;
+        };
+        for (key, print) in fresh.iter_mut() {
+            print.recorded = !is_fresh_tombstone(print)
+                && staged
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or_else(|| stored.contains(&key_hash(key)));
+        }
     }
 
     fn raise(
