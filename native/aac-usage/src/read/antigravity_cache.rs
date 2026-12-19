@@ -1,8 +1,8 @@
 use super::{Candidate, DbRead};
-use crate::private_file::{Reader, TEMP_SUFFIX, Writer, locked_dir, read_capped, unsealed, write_replacing};
+use crate::private_file::{HeldLock, Reader, TEMP_SUFFIX, Writer, locked_dir, read_capped, unsealed, write_replacing};
 use crate::read::fast_hash::key_hash;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const ENTRY_MAGIC: &[u8; 8] = b"AACAGYE1";
@@ -206,7 +206,7 @@ type Manifests = Vec<(String, BTreeSet<String>)>;
 pub(super) struct Cache {
     dir: PathBuf,
     home: String,
-    _lock: File,
+    _lock: HeldLock,
     manifests: Manifests,
     doubt: Option<Doubt>,
     prune_listed: Option<HashSet<String>>,

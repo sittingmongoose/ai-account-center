@@ -1,11 +1,11 @@
 use crate::collector::{Collector, Tokens};
 use crate::prior::PriorState;
 use crate::private_file::{
-    DirLock, Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
+    DirLock, HeldLock, Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
 };
 use crate::read::fast_hash::key_hash;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const ENTRY_MAGIC: &[u8; 8] = b"AACRECE1";
@@ -342,7 +342,7 @@ pub enum Closed {
 pub struct Evidence {
     dir: PathBuf,
     home: String,
-    _lock: File,
+    _lock: HeldLock,
     read: HashMap<String, BTreeMap<String, Records>>,
     modes: HashMap<String, BTreeMap<String, Mode>>,
     rereading: HashSet<(String, String)>,

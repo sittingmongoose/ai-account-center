@@ -141,14 +141,22 @@ pub(crate) fn private_dir(dir: &Path) -> Option<()> {
     builder.create(dir).ok()
 }
 
+pub(crate) struct HeldLock(File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(crate) enum DirLock {
-    Held(File),
+    Held(HeldLock),
     Busy,
     Unavailable,
 }
 
 impl DirLock {
-    pub(crate) fn held(self) -> Option<File> {
+    pub(crate) fn held(self) -> Option<HeldLock> {
         match self {
             DirLock::Held(lock) => Some(lock),
             DirLock::Busy | DirLock::Unavailable => None,
@@ -156,16 +164,143 @@ impl DirLock {
     }
 }
 
+pub(crate) fn lock_file(path: &Path) -> DirLock {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return DirLock::Unavailable;
+    }
+    let Ok(lock) = private_options().open(path) else {
+        return DirLock::Unavailable;
+    };
+    match lock.try_lock() {
+        Ok(()) => DirLock::Held(HeldLock(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => DirLock::Busy,
+        Err(std::fs::TryLockError::Error(_)) => DirLock::Unavailable,
+    }
+}
+
 pub(crate) fn locked_dir(dir: &Path) -> DirLock {
     if private_dir(dir).is_none() {
         return DirLock::Unavailable;
     }
-    let Ok(lock) = private_options().open(dir.join("lock")) else {
-        return DirLock::Unavailable;
-    };
-    match lock.try_lock() {
-        Ok(()) => DirLock::Held(lock),
-        Err(std::fs::TryLockError::WouldBlock) => DirLock::Busy,
-        Err(std::fs::TryLockError::Error(_)) => DirLock::Unavailable,
+    lock_file(&dir.join("lock"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const WAIT_CAP: Duration = Duration::from_secs(30);
+
+    fn state(lock: &DirLock) -> &'static str {
+        match lock {
+            DirLock::Held(_) => "held",
+            DirLock::Busy => "busy",
+            DirLock::Unavailable => "unavailable",
+        }
+    }
+
+    fn within_cap<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sent, got) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(work());
+        });
+        got.recv_timeout(WAIT_CAP)
+            .unwrap_or_else(|_| panic!("{what} did not happen within {WAIT_CAP:?}"))
+    }
+
+    fn while_a_forked_child_holds_copies<T>(during: impl FnOnce() -> T) -> T {
+        let (mut forked, tell) = std::io::pipe().expect("fork pipe");
+        let (wait, release) = std::io::pipe().expect("release pipe");
+        let release_fd = release.as_raw_fd();
+        let mut command = std::process::Command::new("/bin/true");
+        unsafe {
+            command.pre_exec(move || {
+                libc::close(release_fd);
+                let _ = (&tell).write(b"f");
+                let mut byte = [0u8; 1];
+                let _ = (&wait).read(&mut byte);
+                Ok(())
+            });
+        }
+        let (exited, child_status) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = exited.send(command.status().map(|status| status.success()));
+        });
+        within_cap("the forked child's report", move || {
+            let mut byte = [0u8; 1];
+            forked.read_exact(&mut byte).expect("the forked child reports");
+        });
+        let out = during();
+        drop(release);
+        let status = child_status
+            .recv_timeout(WAIT_CAP)
+            .unwrap_or_else(|_| panic!("the released child did not exit within {WAIT_CAP:?}"));
+        assert!(status.expect("the child ran"), "the released child exits cleanly");
+        out
+    }
+
+    fn free_right_after_drop(take: fn(&Path) -> DirLock, path: &Path) {
+        let held = take(path).held().expect("the first holder takes the lock");
+        let again = while_a_forked_child_holds_copies(|| {
+            drop(held);
+            take(path)
+        });
+        assert_eq!(state(&again), "held", "a forked child's copy kept the dropped lock");
+    }
+
+    #[test]
+    fn the_record_index_lock_is_free_after_drop_while_a_forked_child_holds_a_copy() {
+        let home = tempfile::tempdir().expect("home");
+        free_right_after_drop(locked_dir, &home.path().join("records"));
+    }
+
+    #[test]
+    fn the_scan_index_lock_is_free_after_drop_while_a_forked_child_holds_a_copy() {
+        let home = tempfile::tempdir().expect("home");
+        free_right_after_drop(lock_file, &home.path().join("index.lock"));
+    }
+
+    #[test]
+    fn a_lock_still_held_answers_busy_while_a_forked_child_holds_a_copy() {
+        let home = tempfile::tempdir().expect("home");
+        let dir = home.path().join("records");
+        let held = locked_dir(&dir).held().expect("the first holder takes the lock");
+        let again = while_a_forked_child_holds_copies(|| locked_dir(&dir));
+        assert_eq!(state(&again), "busy");
+        drop(held);
+        assert_eq!(state(&locked_dir(&dir)), "held");
+    }
+
+    #[test]
+    fn a_lock_held_by_another_process_answers_busy_until_that_process_ends() {
+        let home = tempfile::tempdir().expect("home");
+        let dir = home.path().join("records");
+        private_dir(&dir).expect("records folder");
+        let mut holder = std::process::Command::new("flock")
+            .arg(dir.join("lock"))
+            .args(["sh", "-c", "echo held; cat >/dev/null"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the flock tool runs");
+        let stdout = holder.stdout.take().expect("holder output");
+        let line = within_cap("the other process's lock", move || {
+            let mut line = String::new();
+            std::io::BufReader::new(stdout)
+                .read_line(&mut line)
+                .expect("holder line");
+            line
+        });
+        assert_eq!(line.trim(), "held");
+        assert_eq!(state(&locked_dir(&dir)), "busy");
+        drop(holder.stdin.take());
+        let status = within_cap("the other process's exit", move || holder.wait());
+        assert!(status.expect("holder status").success());
+        assert_eq!(state(&locked_dir(&dir)), "held");
     }
 }
