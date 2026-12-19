@@ -4295,6 +4295,7 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
     assert_eq!(saved.len(), 3);
     assert_eq!(seen_sessions.len(), 750);
 
+    let held: BTreeSet<String> = saved.keys().cloned().collect();
     fs::remove_dir_all(home.path().join(".cursor/projects/p-a")).unwrap();
     let mut deleted_settled = false;
     for step in 0..8 {
@@ -4313,7 +4314,20 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
         deleted_settled,
         "deleting 1 of 3 oversized cursor stores did not settle"
     );
-    assert_eq!(saved.len(), 2);
+    assert_eq!(
+        saved.keys().cloned().collect::<BTreeSet<_>>(),
+        held,
+        "the deleted store keeps its key as a tombstone"
+    );
+    let graves = saved
+        .values()
+        .filter(|print| {
+            print["head"]
+                .as_str()
+                .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
+        })
+        .count();
+    assert_eq!(graves, 1, "only the deleted store is a tombstone");
 
     let devin_db = home.path().join(".local/share/devin/cli/sessions.db");
     fs::create_dir_all(devin_db.parent().unwrap()).unwrap();
