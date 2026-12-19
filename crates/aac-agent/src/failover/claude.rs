@@ -634,7 +634,11 @@ impl Drop for OwnLock {
 fn own_lock(storage: &Path) -> Option<OwnLock> {
     let lock_path = PathBuf::from(format!("{}.lock", storage.to_string_lossy()));
     for _ in 0..100 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
             Ok(mut file) => {
                 use std::io::Write;
                 let _ = write!(file, "{}", std::process::id());
@@ -663,7 +667,10 @@ async fn refresh_own(
 ) -> Result<(String, Option<f64>), Failure> {
     let storage = PathBuf::from(candidate["_own_storage"].as_str().unwrap_or(""));
     if storage.as_os_str().is_empty()
-        || storage.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
+        || storage
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
             != Some("claude-own-logins".to_owned())
     {
         return Err(Failure("needs_sign_in", None));
@@ -708,7 +715,11 @@ async fn refresh_own(
     obj.insert("refreshToken".into(), json!(refresh));
     obj.insert("expiresAt".into(), json!(number_value(new_expires)));
     let bytes = serde_json::to_vec(&credentials).map_err(|_| Failure("needs_sign_in", None))?;
-    let tmp = PathBuf::from(format!("{}.tmp-{}", storage.to_string_lossy(), std::process::id()));
+    let tmp = PathBuf::from(format!(
+        "{}.tmp-{}",
+        storage.to_string_lossy(),
+        std::process::id()
+    ));
     std::fs::write(&tmp, &bytes).map_err(|_| Failure("needs_sign_in", None))?;
     #[cfg(unix)]
     {
@@ -1169,8 +1180,9 @@ mod tests {
     fn aac_own_login_is_the_first_candidate_and_no_own_dir_means_no_own_candidate() {
         let dir = live_fixture();
         let home = dir.path().to_string_lossy().to_string();
-        let out = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
-            .expect("inventory");
+        let out =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .expect("inventory");
         let selectors: Vec<String> = out["candidates"]
             .as_array()
             .unwrap()
@@ -1183,8 +1195,9 @@ mod tests {
             "neighbor: no own login, Part 1 behavior {out}"
         );
         own_login_fixture(dir.path(), "gmail", 9_000_000_000_000);
-        let out = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
-            .expect("inventory");
+        let out =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .expect("inventory");
         let first = &out["candidates"][0];
         assert_eq!(first["email"], "own@example.test", "{out}");
         assert!(
@@ -1224,21 +1237,34 @@ mod tests {
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
         let home = dir.path().to_string_lossy().to_string();
         let inventory =
-            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inventory["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
         let requests = worker.join().unwrap();
         assert_eq!(out["failureCode"], Value::Null, "{out}");
-        assert!(requests[0].starts_with("POST /v1/oauth/token "), "{requests:?}");
+        assert!(
+            requests[0].starts_with("POST /v1/oauth/token "),
+            "{requests:?}"
+        );
         assert!(requests[0].contains("own-refresh-token"), "{requests:?}");
         assert!(requests[1].contains("rotated-token"), "{requests:?}");
         let stored: Value =
-            serde_json::from_slice(&std::fs::read(&own_credentials).expect("own credentials")).unwrap();
-        assert_eq!(stored["claudeAiOauth"]["accessToken"], "rotated-token", "{stored}");
-        assert_eq!(stored["claudeAiOauth"]["refreshToken"], "rotated-refresh", "{stored}");
+            serde_json::from_slice(&std::fs::read(&own_credentials).expect("own credentials"))
+                .unwrap();
+        assert_eq!(
+            stored["claudeAiOauth"]["accessToken"], "rotated-token",
+            "{stored}"
+        );
+        assert_eq!(
+            stored["claudeAiOauth"]["refreshToken"], "rotated-refresh",
+            "{stored}"
+        );
         assert!(
-            stored["claudeAiOauth"]["expiresAt"].as_i64().is_some_and(|e| e > now + 3_000_000),
+            stored["claudeAiOauth"]["expiresAt"]
+                .as_i64()
+                .is_some_and(|e| e > now + 3_000_000),
             "{stored}"
         );
         assert_eq!(
@@ -1264,15 +1290,26 @@ mod tests {
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
         let home = dir.path().to_string_lossy().to_string();
         let inventory =
-            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inventory["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
         let requests = worker.join().unwrap();
         assert_eq!(out["failureCode"], "needs_sign_in", "{out}");
-        assert_eq!(requests.len(), 1, "one refresh attempt, no further provider calls: {requests:?}");
-        assert_eq!(std::fs::read(&own_credentials).expect("own credentials"), own_before);
-        assert_eq!(std::fs::read(&live_credentials).expect("live credentials"), live_before);
+        assert_eq!(
+            requests.len(),
+            1,
+            "one refresh attempt, no further provider calls: {requests:?}"
+        );
+        assert_eq!(
+            std::fs::read(&own_credentials).expect("own credentials"),
+            own_before
+        );
+        assert_eq!(
+            std::fs::read(&live_credentials).expect("live credentials"),
+            live_before
+        );
     }
 
     #[test]
@@ -1292,7 +1329,8 @@ mod tests {
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
         let home = dir.path().to_string_lossy().to_string();
         let inventory =
-            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inventory["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
