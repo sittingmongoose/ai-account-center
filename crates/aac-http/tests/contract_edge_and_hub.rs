@@ -871,6 +871,17 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     assert_eq!(unknown_page.status(), StatusCode::FOUND);
     assert_eq!(unknown_page.headers().get(header::LOCATION).unwrap(), "/");
 
+    let stale_pkg = srv
+        .req(Method::GET, "/pkg/0123456789ab/aac_web_bg.wasm")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        stale_pkg.status(),
+        StatusCode::NOT_FOUND,
+        "a missing versioned pkg asset must not redirect to the shell page"
+    );
+
     let login = srv
         .req(Method::POST, "/api/auth/login")
         .json(&json!({"username": USERNAME, "password": PASSWORD}))

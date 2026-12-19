@@ -432,6 +432,30 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_choice_is_sent_with_its_drafted_version_so_the_server_can_refuse_it() {
+        let before = card("x", 1, None);
+        let after = card("x", 2, None);
+        let mut d = Drafts::new();
+        toggle(&mut d, &before, "A");
+        let ready = entries(&d, std::slice::from_ref(&before));
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].card_seq, 1);
+        assert_eq!(ready[0].card_sha256, "h1");
+        let sent = entries(&d, std::slice::from_ref(&after));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].card_seq, 1);
+        assert_eq!(sent[0].card_sha256, "h1");
+        assert_eq!(sent[0].choice, vec!["A".to_string()]);
+        let mut notes = Drafts::new();
+        set_note(&mut notes, &before, "why".into());
+        let noted = entries(&notes, std::slice::from_ref(&after));
+        assert_eq!(noted.len(), 1);
+        assert_eq!(noted[0].kind, "note");
+        assert_eq!(noted[0].card_seq, 1);
+        assert_eq!(noted[0].card_sha256, "h1");
+    }
+
+    #[test]
     fn a_draft_keeps_its_entry_id_until_recorded_and_a_new_draft_gets_a_new_one() {
         let a = card("a", 1, None);
         let n = card("n", 1, None);
