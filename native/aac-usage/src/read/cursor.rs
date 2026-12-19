@@ -911,11 +911,16 @@ pub fn t3_threads(home: &Path, collector: &mut Collector) -> HashMap<String, (St
     found
 }
 
-fn held_stores(prior: &crate::prior::PriorKindMap, central_takes_tombstones: bool) -> usize {
+fn held_stores(prior: &crate::prior::PriorKindMap) -> usize {
     prior
         .iter()
-        .filter(|(_, print)| !(central_takes_tombstones && crate::evidence::is_tombstone(print)))
+        .filter(|(_, print)| !crate::evidence::is_tombstone(print))
         .count()
+}
+
+fn deltas_fit(prior: &crate::prior::PriorKindMap, stores: usize, central_takes_tombstones: bool) -> bool {
+    held_stores(prior) == stores
+        && (central_takes_tombstones || !prior.iter().any(|(_, print)| crate::evidence::is_tombstone(print)))
 }
 
 pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'static str {
@@ -971,7 +976,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
     let cutoff = collector.min_date_ms;
     let deltas = collector
         .prior_kind("cursor")
-        .filter(|prior| inventory_complete && held_stores(prior, collector.cursor_tombstones) == dbs.len())
+        .filter(|prior| inventory_complete && deltas_fit(prior, dbs.len(), collector.cursor_tombstones))
         .and_then(|_| {
             dbs.iter()
                 .enumerate()
@@ -1027,7 +1032,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         budget = new_budget();
         let same_store_set = inventory_complete
             && collector.prior_kind("cursor").is_some_and(|prior| {
-                held_stores(prior, collector.cursor_tombstones) == dbs.len()
+                held_stores(prior) == dbs.len()
                     && dbs
                         .iter()
                         .all(|db| prior.get_str(&util::filekey("cursor", db)).is_some())
