@@ -603,6 +603,7 @@ fn roots(
         for (scope, base) in [
             (ccs, ccs.join("instances")),
             (home, home.join(".claude-t3")),
+            (ccs, ccs.join("claude-own-logins")),
         ] {
             if crate::files::linked_within(scope, &base) && dir_state(&base).0 {
                 crate::proof::reject();
@@ -1196,6 +1197,21 @@ pub(crate) fn claude_profile_dirs(home: &Path, ccs: &Path) -> Vec<ClaudeProfileD
     out
 }
 
+pub(crate) fn own_login_valid(dir: &Path, expected_email: &str) -> bool {
+    let metadata = read(&dir.join(".claude.json")).unwrap_or(Value::Null);
+    let email = metadata["oauthAccount"]["emailAddress"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if email.is_empty() || email != expected_email.to_ascii_lowercase() {
+        return false;
+    }
+    let stored = read(&dir.join(".credentials.json")).unwrap_or(Value::Null);
+    let oauth = &stored["claudeAiOauth"];
+    !oauth["accessToken"].as_str().is_none_or(|v| v.is_empty())
+        && !oauth["refreshToken"].as_str().is_none_or(|v| v.is_empty())
+}
+
 pub(crate) fn find_claude_profile_dir(
     home: &Path,
     ccs: &Path,
@@ -1207,4 +1223,34 @@ pub(crate) fn find_claude_profile_dir(
     claude_profile_dirs(home, ccs)
         .into_iter()
         .find(|entry| entry.name == profile)
+}
+
+#[cfg(test)]
+mod own_login_tests {
+    use super::own_login_valid;
+
+    #[test]
+    fn own_login_install_guard_requires_the_bound_email_and_both_tokens() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("gmail");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::write(
+            root.join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"Owner@Example.test"}}"#,
+        )
+        .expect("metadata");
+        std::fs::write(
+            root.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}"#,
+        )
+        .expect("credentials");
+        assert!(own_login_valid(&root, "owner@example.test"));
+        assert!(!own_login_valid(&root, "someone-else@example.test"));
+        std::fs::write(
+            root.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a"}}"#,
+        )
+        .expect("credentials");
+        assert!(!own_login_valid(&root, "owner@example.test"));
+    }
 }

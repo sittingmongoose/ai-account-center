@@ -623,6 +623,105 @@ async fn usage(
         Failure(code, retry)
     })
 }
+const OWN_REFRESH_SKEW_MS: f64 = 600_000.0;
+
+struct OwnLock(PathBuf);
+impl Drop for OwnLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+fn own_lock(storage: &Path) -> Option<OwnLock> {
+    let lock_path = PathBuf::from(format!("{}.lock", storage.to_string_lossy()));
+    for _ in 0..100 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            Ok(mut file) => {
+                use std::io::Write;
+                let _ = write!(file, "{}", std::process::id());
+                return Some(OwnLock(lock_path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&lock_path)
+                    .and_then(|m| m.modified())
+                    .map(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 30))
+                    .unwrap_or(false);
+                if stale {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+async fn refresh_own(
+    candidate: &Value,
+    client: &Client,
+    now: f64,
+) -> Result<(String, Option<f64>), Failure> {
+    let storage = PathBuf::from(candidate["_own_storage"].as_str().unwrap_or(""));
+    if storage.as_os_str().is_empty()
+        || storage.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
+            != Some("claude-own-logins".to_owned())
+    {
+        return Err(Failure("needs_sign_in", None));
+    }
+    let _lock = own_lock(&storage).ok_or(Failure("needs_sign_in", None))?;
+    let raw = std::fs::read(&storage).map_err(|_| Failure("needs_sign_in", None))?;
+    if raw.len() > desktop::MAX_BYTES {
+        return Err(Failure("needs_sign_in", None));
+    }
+    let mut credentials: Value =
+        serde_json::from_slice(&raw).map_err(|_| Failure("needs_sign_in", None))?;
+    let oauth = credentials["claudeAiOauth"].clone();
+    let stored_refresh = oauth["refreshToken"].as_str().unwrap_or("").to_owned();
+    let stored_access = oauth["accessToken"].as_str().unwrap_or("").to_owned();
+    let stored_expires = oauth["expiresAt"].as_f64();
+    if stored_expires.is_some_and(|e| e > now + OWN_REFRESH_SKEW_MS) && !stored_access.is_empty() {
+        return Ok((stored_access, stored_expires));
+    }
+    if stored_refresh.is_empty() {
+        return Err(Failure("needs_sign_in", None));
+    }
+    let rotated = client
+        .refresh_token(&stored_refresh, http::CLAUDE_CODE_CLIENT_ID)
+        .await
+        .map_err(|_| Failure("needs_sign_in", None))?;
+    let access = rotated["access_token"].as_str().unwrap_or("").to_owned();
+    let expires_in = rotated["expires_in"].as_f64().filter(|v| *v > 0.0);
+    if access.is_empty() || expires_in.is_none() {
+        return Err(Failure("needs_sign_in", None));
+    }
+    let expires_in = expires_in.unwrap();
+    let refresh = rotated["refresh_token"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&stored_refresh)
+        .to_owned();
+    let new_expires = now + expires_in * 1000.0;
+    let Some(obj) = credentials["claudeAiOauth"].as_object_mut() else {
+        return Err(Failure("needs_sign_in", None));
+    };
+    obj.insert("accessToken".into(), json!(access));
+    obj.insert("refreshToken".into(), json!(refresh));
+    obj.insert("expiresAt".into(), json!(number_value(new_expires)));
+    let bytes = serde_json::to_vec(&credentials).map_err(|_| Failure("needs_sign_in", None))?;
+    let tmp = PathBuf::from(format!("{}.tmp-{}", storage.to_string_lossy(), std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(|_| Failure("needs_sign_in", None))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &storage).map_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+        Failure("needs_sign_in", None)
+    })?;
+    Ok((access, Some(new_expires)))
+}
+
 async fn collect_inner(
     candidate: &Value,
     c: &Context,
@@ -640,16 +739,21 @@ async fn collect_inner(
         _ => Ok(()),
     };
     let now = crate::claude_usage::now_ms() as f64;
-    if candidate["_expires"]
-        .as_f64()
-        .is_some_and(|e| e <= now + 30000.0)
-    {
+    let client = Client::new(Duration::from_secs(12), Duration::from_secs(5))
+        .ok_or(Failure("unavailable", None))?;
+    let (token_owned, expires) = if candidate["_mode"] == "aac-own" {
+        refresh_own(candidate, &client, now).await?
+    } else {
+        (
+            candidate["_token"].as_str().unwrap_or("").to_owned(),
+            candidate["_expires"].as_f64(),
+        )
+    };
+    if expires.is_some_and(|e| e <= now + 30000.0) {
         return Err(Failure("needs_sign_in", None));
     }
     verify_root()?;
-    let token = candidate["_token"].as_str().unwrap_or("");
-    let client = Client::new(Duration::from_secs(12), Duration::from_secs(5))
-        .ok_or(Failure("unavailable", None))?;
+    let token = token_owned.as_str();
     let profile = get(&client, http::PROFILE, "oauth_profile", token, observed).await?;
     let (account, org) = (&profile["account"], &profile["organization"]);
     let account = if account.is_object() {
@@ -1045,6 +1149,156 @@ mod tests {
             before_metadata,
             "the login metadata is never rewritten"
         );
+    }
+
+    fn own_login_fixture(dir: &Path, name: &str, expires_at: i64) {
+        let root = dir.join(".ccs/claude-own-logins").join(name);
+        write(
+            &root.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222",
+                "organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}),
+        );
+        write(
+            &root.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"own-stale-token","refreshToken":"own-refresh-token",
+                "expiresAt":expires_at,"subscriptionType":"max"}}),
+        );
+    }
+
+    #[test]
+    fn aac_own_login_is_the_first_candidate_and_no_own_dir_means_no_own_candidate() {
+        let dir = live_fixture();
+        let home = dir.path().to_string_lossy().to_string();
+        let out = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+            .expect("inventory");
+        let selectors: Vec<String> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| c["selectors"].as_array().into_iter().flatten())
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !selectors.iter().any(|v| v.starts_with("aac-own-login:")),
+            "neighbor: no own login, Part 1 behavior {out}"
+        );
+        own_login_fixture(dir.path(), "gmail", 9_000_000_000_000);
+        let out = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+            .expect("inventory");
+        let first = &out["candidates"][0];
+        assert_eq!(first["email"], "own@example.test", "{out}");
+        assert!(
+            first["selectors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("aac-own-login:gmail")),
+            "{out}"
+        );
+        assert!(!out.to_string().contains("own-stale-token"), "{out}");
+    }
+
+    #[test]
+    fn near_expiry_own_login_refresh_rotates_only_the_own_file() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let own_credentials = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let live_credentials = dir.path().join(".claude/.credentials.json");
+        let live_before = std::fs::read(&live_credentials).expect("live credentials");
+        let usage = json!({"five_hour":{"utilization":12,"resets_at":"2026-11-26T20:00:00Z"},
+            "cedar_ember":{"eligible":true,"grants":[]},
+            "juniper_tide":{"eligible":false,"available":false,"resets_per_week":0,"next_available_at":null}});
+        let profile = json!({"account":{"uuid":"22222222-2222-2222-2222-222222222222","email":"own@example.test","has_claude_max":true},
+            "organization":{"uuid":"44444444-4444-4444-4444-444444444444","rate_limit_tier":"default_claude_max_20x"}});
+        let rotated = json!({"access_token":"rotated-token","refresh_token":"rotated-refresh","expires_in":3600});
+        let prepaid = json!({"amount":2500,"currency":"USD","next_expires_at":null});
+        let (origin, worker) = server_with(vec![
+            ("200 OK", rotated.to_string()),
+            ("200 OK", profile.to_string()),
+            ("200 OK", usage.to_string()),
+            ("200 OK", prepaid.to_string()),
+        ]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], Value::Null, "{out}");
+        assert!(requests[0].starts_with("POST /v1/oauth/token "), "{requests:?}");
+        assert!(requests[0].contains("own-refresh-token"), "{requests:?}");
+        assert!(requests[1].contains("rotated-token"), "{requests:?}");
+        let stored: Value =
+            serde_json::from_slice(&std::fs::read(&own_credentials).expect("own credentials")).unwrap();
+        assert_eq!(stored["claudeAiOauth"]["accessToken"], "rotated-token", "{stored}");
+        assert_eq!(stored["claudeAiOauth"]["refreshToken"], "rotated-refresh", "{stored}");
+        assert!(
+            stored["claudeAiOauth"]["expiresAt"].as_i64().is_some_and(|e| e > now + 3_000_000),
+            "{stored}"
+        );
+        assert_eq!(
+            std::fs::read(&live_credentials).expect("live credentials"),
+            live_before,
+            "refresh never writes a live-session login file"
+        );
+        assert!(!out.to_string().contains("rotated-token"), "{out}");
+    }
+
+    #[test]
+    fn failed_own_refresh_needs_sign_in_and_writes_nothing() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let own_credentials = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let live_credentials = dir.path().join(".claude/.credentials.json");
+        let own_before = std::fs::read(&own_credentials).expect("own credentials");
+        let live_before = std::fs::read(&live_credentials).expect("live credentials");
+        let (origin, worker) = server_with(vec![("401 Unauthorized", "{}".to_owned())]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "needs_sign_in", "{out}");
+        assert_eq!(requests.len(), 1, "one refresh attempt, no further provider calls: {requests:?}");
+        assert_eq!(std::fs::read(&own_credentials).expect("own credentials"), own_before);
+        assert_eq!(std::fs::read(&live_credentials).expect("live credentials"), live_before);
+    }
+
+    #[test]
+    fn own_login_profile_mismatch_is_refused() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let usage = json!({"five_hour":{"utilization":12,"resets_at":"2026-11-26T20:00:00Z"}});
+        let profile = json!({"account":{"uuid":"22222222-2222-2222-2222-222222222222","email":"someone-else@example.test","has_claude_max":true},
+            "organization":{"uuid":"44444444-4444-4444-4444-444444444444","rate_limit_tier":"default_claude_max_20x"}});
+        let rotated = json!({"access_token":"rotated-token","refresh_token":"rotated-refresh","expires_in":3600});
+        let (origin, worker) = server_with(vec![
+            ("200 OK", rotated.to_string()),
+            ("200 OK", profile.to_string()),
+            ("200 OK", usage.to_string()),
+        ]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let _ = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "identity_mismatch", "{out}");
+        assert!(out.get("sample").is_none_or(|s| s.is_null()), "{out}");
     }
 
     fn server_with(
