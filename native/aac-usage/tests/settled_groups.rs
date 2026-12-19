@@ -435,7 +435,11 @@ fn settled_omp_sessions_confirm_compactly_when_an_unpacked_answer_overflows() {
         ("settled", OLD, UNCHANGED_OMP_SESSIONS),
     ] {
         let (home, first) = unchanged_omp_home(mtime);
-        let whole = protocol::scan_persistent(&request_with("omp", Some(&first), json!({})), home.path(), &Env::default());
+        let whole = protocol::scan_persistent(
+            &request_with("omp", Some(&first), json!({})),
+            home.path(),
+            &Env::default(),
+        );
         let whole_bytes = serde_json::to_vec(&whole).unwrap().len();
 
         let (under, _) = capped_scan(home.path(), "omp", &first, whole_bytes);

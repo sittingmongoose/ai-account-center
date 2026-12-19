@@ -1,4 +1,4 @@
-use super::{DayTrim, Ingestor, Remember, cell_day, digest, PartDigest};
+use super::{DayTrim, Ingestor, PartDigest, Remember, cell_day, digest};
 use aac_num::ecma::parse_instant;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;

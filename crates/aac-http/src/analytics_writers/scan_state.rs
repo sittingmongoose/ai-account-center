@@ -4498,7 +4498,11 @@ mod tests {
                 assert_eq!(rows, 2, "{grave}: an old agent's answer keeps its rows");
                 assert!(print.is_some(), "{grave}: and its print");
             }
-            assert_eq!(rows_of(store, &live), (0, None), "an absent live file drops");
+            assert_eq!(
+                rows_of(store, &live),
+                (0, None),
+                "an absent live file drops"
+            );
         }
         both_ways(&whole, &parts, &[("omp", old)], 0);
         let restored = graves[0].clone();
@@ -4507,7 +4511,10 @@ mod tests {
         both_ways(&whole, &parts, &[("omp", back)], 0);
         for store in [&whole, &parts] {
             let (rows, print) = rows_of(store, &restored);
-            assert_eq!(rows, 2, "a restored file replaces its tombstone's rows once");
+            assert_eq!(
+                rows, 2,
+                "a restored file replaces its tombstone's rows once"
+            );
             assert_eq!(print.expect("print")["head"], "h");
             assert_eq!(rows_of(store, &graves[1]).0, 2);
         }
@@ -4516,14 +4523,20 @@ mod tests {
         both_ways(&whole, &parts, &[("omp", new)], 0);
         for store in [&whole, &parts] {
             for grave in &graves[1..] {
-                assert_eq!(rows_of(store, grave), (0, None), "{grave}: a new agent releases it");
+                assert_eq!(
+                    rows_of(store, grave),
+                    (0, None),
+                    "{grave}: a new agent releases it"
+                );
             }
             assert_eq!(rows_of(store, &restored).0, 2);
         }
     }
 
     fn cursor_fixture_store(home: &std::path::Path, project: &str) -> std::path::PathBuf {
-        let db = home.join(format!(".cursor/projects/{project}/sdk-agent-store/store/index.db"));
+        let db = home.join(format!(
+            ".cursor/projects/{project}/sdk-agent-store/store/index.db"
+        ));
         std::fs::create_dir_all(db.parent().expect("parent")).expect("cursor dir");
         rusqlite::Connection::open(&db)
             .expect("cursor db")
@@ -4542,7 +4555,11 @@ mod tests {
             .expect("cursor db")
             .execute(
                 "INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)",
-                rusqlite::params![id, aac_num::ecma::to_iso_string(at).expect("iso"), usage.to_string()],
+                rusqlite::params![
+                    id,
+                    aac_num::ecma::to_iso_string(at).expect("iso"),
+                    usage.to_string()
+                ],
             )
             .expect("run");
     }

@@ -235,7 +235,10 @@ impl Lab {
         let env = aac_usage::discover::Env::from([
             ("HOME".into(), self.root.to_string_lossy().into_owned()),
             ("PATH".into(), String::new()),
-            ("CCS_HOME".into(), copy.path().to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                copy.path().to_string_lossy().into_owned(),
+            ),
         ]);
         aac_usage::protocol::scan_persistent_owned_bytes(request, &self.root, &env).len()
     }
@@ -964,7 +967,11 @@ fn moved_record_pages(
     lab.cap.set(cap);
     let first = lab.scan(true);
     if cap.is_none() && !messages {
-        assert_eq!(lab.sent.get(), measured, "{name}: the dry run measures this lab's answer");
+        assert_eq!(
+            lab.sent.get(),
+            measured,
+            "{name}: the dry run measures this lab's answer"
+        );
     }
     let mut totals = vec![lab.total()];
     for _ in 0..10 {
@@ -1455,7 +1462,12 @@ fn an_old_agent_scan_keeps_a_tombstone_until_a_new_agent_releases_it_with_the_wi
     assert_eq!(lab.total(), 142);
     std::fs::remove_file(&other).expect("delete the other");
     let old = lab.scan(false);
-    assert_eq!(old["reader"]["tombstones"], Value::Null, "{}", old["reader"]);
+    assert_eq!(
+        old["reader"]["tombstones"],
+        Value::Null,
+        "{}",
+        old["reader"]
+    );
     assert!(!lab.partial(&old), "{old}");
     assert_eq!(
         lab.total(),
@@ -1470,7 +1482,12 @@ fn an_old_agent_scan_keeps_a_tombstone_until_a_new_agent_releases_it_with_the_wi
     lab.window.set(lab.at + HOUR);
     let aged = lab.scan(true);
     assert_eq!(lab.graves(&aged), 0, "{aged}");
-    assert_eq!(lab.entries().len(), 1, "only the live file's entry: {:?}", lab.entries());
+    assert_eq!(
+        lab.entries().len(),
+        1,
+        "only the live file's entry: {:?}",
+        lab.entries()
+    );
 }
 
 #[test]

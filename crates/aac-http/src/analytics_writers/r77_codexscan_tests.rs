@@ -2410,11 +2410,7 @@ fn r84_a_removed_settled_rollout_leaves_the_store_as_todays_absence_does() {
         );
         assert_eq!(codex["partial"], true, "pass {step}: {codex}");
         assert!(codex.get("gone").is_none(), "pass {step}: {codex}");
-        assert_eq!(
-            r84_tombstones(&new.pass.answer),
-            0,
-            "pass {step}: {codex}"
-        );
+        assert_eq!(r84_tombstones(&new.pass.answer), 0, "pass {step}: {codex}");
         r84_same_store(
             &ledger,
             &today,

@@ -502,8 +502,15 @@ fn a_deleted_cursor_store_lets_quiet_scans_return_to_deltas_and_leaves_with_the_
     when += 30_000;
     let (state, _, delta) = lab.pass_answer("cursor", when, Agent::Indexed, None);
     assert_eq!(state, "ok");
-    assert_eq!(delta["kinds"]["cursor"]["cursorSnapshot"], "delta", "{delta}");
-    assert_eq!(lab.input_total(), 1137, "a delta beside a tombstone is applied");
+    assert_eq!(
+        delta["kinds"]["cursor"]["cursorSnapshot"], "delta",
+        "{delta}"
+    );
+    assert_eq!(
+        lab.input_total(),
+        1137,
+        "a delta beside a tombstone is applied"
+    );
     assert_eq!(lab.input_at(lab.old_at + 2 * HOUR), 7);
     lab.window.set(Some(lab.old_at + 3 * HOUR));
     when += 30_000;
@@ -527,9 +534,16 @@ fn a_deleted_devin_database_keeps_its_usage_and_a_restored_one_counts_once() {
     let folder = lab.root.join(".local/share/devin/cli");
     std::fs::remove_dir_all(&folder).expect("delete the database");
     let (state, _, gone) = lab.pass_answer("devin", lab.now + 30_000, Agent::Indexed, None);
-    assert_eq!(state, "not_installed", "the database is gone, its history stays");
+    assert_eq!(
+        state, "not_installed",
+        "the database is gone, its history stays"
+    );
     assert_eq!(graves(&gone, "devin"), 1, "{gone}");
-    assert_eq!(lab.input_total(), 175, "the deleted database keeps its usage");
+    assert_eq!(
+        lab.input_total(),
+        175,
+        "the deleted database keeps its usage"
+    );
     assert_eq!(lab.input_at(lab.old_at), 125);
     let (_, _, again) = lab.pass_answer("devin", lab.now + 60_000, Agent::Indexed, None);
     assert_eq!(graves(&again, "devin"), 1, "{again}");
@@ -595,7 +609,10 @@ fn run_deleted_after_delta_scans(born_in_delta: bool) -> (u64, usize) {
     when += 30_000;
     let (state, _, whole) = lab.pass_answer("cursor", when, Agent::Indexed, None);
     assert_eq!(state, "ok");
-    assert_eq!(whole["kinds"]["cursor"]["cursorSnapshot"], "whole", "{whole}");
+    assert_eq!(
+        whole["kinds"]["cursor"]["cursorSnapshot"], "whole",
+        "{whole}"
+    );
     (lab.input_total(), lab.kept_entries("cursor"))
 }
 
