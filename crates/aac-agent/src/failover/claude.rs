@@ -1576,7 +1576,8 @@ mod tests {
         discovery_fixture_markers(&home_under_link.join("AppData/Roaming/Claude-work"));
         discovery_fixture_markers(&home_under_link.join("custom-profile"));
 
-        let above = desktop_candidates_with(&home_under_link, &ccs, None, discovery_fixture_cache, false);
+        let above =
+            desktop_candidates_with(&home_under_link, &ccs, None, discovery_fixture_cache, false);
         assert_eq!(above.rows.len(), 4);
         assert!(above.incomplete.is_empty(), "{:?}", above.incomplete);
 
@@ -1609,7 +1610,8 @@ mod tests {
         std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
         discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude"));
         discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude-work"));
-        let at_home = desktop_candidates_with(&linked_home, &ccs, None, discovery_fixture_cache, false);
+        let at_home =
+            desktop_candidates_with(&linked_home, &ccs, None, discovery_fixture_cache, false);
         assert_eq!(at_home.rows.len(), 8);
         assert!(at_home.incomplete.is_empty(), "{:?}", at_home.incomplete);
 
@@ -1623,8 +1625,13 @@ mod tests {
             home_below_store.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc"),
         )
         .unwrap();
-        let below_store =
-            desktop_candidates_with(&home_below_store, &ccs, None, discovery_fixture_cache, false);
+        let below_store = desktop_candidates_with(
+            &home_below_store,
+            &ccs,
+            None,
+            discovery_fixture_cache,
+            false,
+        );
         assert_eq!(below_store.rows.len(), 4);
         let mut store_incomplete = below_store.incomplete;
         store_incomplete.sort();
@@ -1644,7 +1651,8 @@ mod tests {
         std::fs::create_dir_all(home_below.join("AppData/Roaming")).unwrap();
         std::os::unix::fs::symlink(&outside, home_below.join("AppData/Roaming/Claude-linked"))
             .unwrap();
-        let below_leaf = desktop_candidates_with(&home_below, &ccs, None, discovery_fixture_cache, false);
+        let below_leaf =
+            desktop_candidates_with(&home_below, &ccs, None, discovery_fixture_cache, false);
         assert!(below_leaf.rows.is_empty());
         let mut leaf_incomplete = below_leaf.incomplete;
         leaf_incomplete.sort();
@@ -1659,8 +1667,13 @@ mod tests {
         discovery_fixture_markers(&outside_appdata.join("Roaming/Claude-work"));
         std::fs::create_dir_all(&home_appdata_link).unwrap();
         std::os::unix::fs::symlink(&outside_appdata, home_appdata_link.join("AppData")).unwrap();
-        let below_appdata =
-            desktop_candidates_with(&home_appdata_link, &ccs, None, discovery_fixture_cache, false);
+        let below_appdata = desktop_candidates_with(
+            &home_appdata_link,
+            &ccs,
+            None,
+            discovery_fixture_cache,
+            false,
+        );
         assert!(below_appdata.rows.is_empty());
         let mut appdata_incomplete = below_appdata.incomplete;
         appdata_incomplete.sort();

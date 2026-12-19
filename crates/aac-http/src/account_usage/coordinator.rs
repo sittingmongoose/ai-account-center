@@ -1609,7 +1609,11 @@ impl FailoverCoordinator {
                 }
             }
             merged.sort_by_key(|(host, candidate, _)| {
-                (usage_rank(&host.host), host.key(), claude_kind_rank(candidate))
+                (
+                    usage_rank(&host.host),
+                    host.key(),
+                    claude_kind_rank(candidate),
+                )
             });
             let mut tried: Vec<String> = Vec::new();
             if primary_already_read {
@@ -1785,7 +1789,8 @@ impl FailoverCoordinator {
         }
         tried.push(key);
         if target.provider == "claude" {
-            let source_key = source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
+            let source_key =
+                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
             if self.cooldown_state(&target.ccs_dir, &source_key).until > self.now() {
                 return "next";
             }
@@ -4202,7 +4207,13 @@ mod tests {
         aac_num::ecma::to_iso_string(now as i64).expect("iso")
     }
 
-    fn fleet_ok_collect(fixture: &FleetFixture, host: &str, locator: &str, email: &str, percent: f64) {
+    fn fleet_ok_collect(
+        fixture: &FleetFixture,
+        host: &str,
+        locator: &str,
+        email: &str,
+        percent: f64,
+    ) {
         let at = fleet_now_iso(fixture);
         fleet_collect_reply(
             fixture,
@@ -4262,7 +4273,13 @@ mod tests {
             .clone()
     }
 
-    fn fleet_cli_inventory(fixture: &FleetFixture, alias: &str, locator: &str, key: &str, email: &str) {
+    fn fleet_cli_inventory(
+        fixture: &FleetFixture,
+        alias: &str,
+        locator: &str,
+        key: &str,
+        email: &str,
+    ) {
         let cli = fleet_candidate(locator, &["discover", "claude-profile:default"], key, email);
         fleet_inventory(
             fixture,
@@ -4287,7 +4304,12 @@ mod tests {
         );
     }
 
-    fn fleet_setup() -> (Arc<FleetFixture>, UsageFailoverTarget, Value, tempfile::TempDir) {
+    fn fleet_setup() -> (
+        Arc<FleetFixture>,
+        UsageFailoverTarget,
+        Value,
+        tempfile::TempDir,
+    ) {
         let dir = tempfile::tempdir().expect("ccs");
         let fixture = fleet();
         let target = fleet_target(dir.path(), "owner@example.test");
@@ -4508,7 +4530,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("ccs");
         let fixture = fleet();
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
-        let accounts = ["alpha@example.test", "beta@example.test", "gamma@example.test", "delta@example.test"];
+        let accounts = [
+            "alpha@example.test",
+            "beta@example.test",
+            "gamma@example.test",
+            "delta@example.test",
+        ];
         let mut targets = Vec::new();
         let mut templates = Vec::new();
         let desktops: Vec<Value> = accounts
@@ -4567,9 +4594,7 @@ mod tests {
                 primary_sources: vec![PrimarySource {
                     host: fleet_host("windows", "fleet-windows"),
                     selector: "claude-desktop-profile:default".into(),
-                    claude_profile: Some(
-                        json!({"id":"default","email":email,"isDefault":true}),
-                    ),
+                    claude_profile: Some(json!({"id":"default","email":email,"isDefault":true})),
                 }],
                 claude_desktop_cadence: true,
                 expected_email: Some((*email).into()),
