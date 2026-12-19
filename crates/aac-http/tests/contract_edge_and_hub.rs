@@ -872,7 +872,7 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     assert_eq!(unknown_page.headers().get(header::LOCATION).unwrap(), "/");
 
     let stale_pkg = srv
-        .req(Method::GET, "/pkg/0123456789ab/aac_web_bg.wasm")
+        .req(Method::GET, "/pkg/fedcba987654/aac_web_bg.wasm")
         .send()
         .await
         .unwrap();
