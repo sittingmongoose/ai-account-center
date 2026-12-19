@@ -34,6 +34,7 @@ impl Writer {
     pub(crate) fn sealed(mut self) -> Vec<u8> {
         let sum = Sha256::digest(&self.0);
         self.0.extend_from_slice(&sum);
+        self.0.shrink_to_fit();
         self.0
     }
 }

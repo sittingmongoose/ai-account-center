@@ -74,8 +74,34 @@ pub struct Record<'a> {
 }
 
 #[derive(Clone)]
+enum Ids {
+    One(u64),
+    Many(Box<[u64]>),
+}
+
+impl From<Vec<u64>> for Ids {
+    fn from(ids: Vec<u64>) -> Ids {
+        match ids.as_slice() {
+            [id] => Ids::One(*id),
+            _ => Ids::Many(ids.into_boxed_slice()),
+        }
+    }
+}
+
+impl std::ops::Deref for Ids {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        match self {
+            Ids::One(id) => std::slice::from_ref(id),
+            Ids::Many(ids) => ids,
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Rec {
-    ids: Box<[u64]>,
+    ids: Ids,
     at: i64,
     model: u32,
     provider: u32,
@@ -157,7 +183,7 @@ impl Records {
         ids.sort_unstable();
         ids.dedup();
         let rec = Rec {
-            ids: ids.into_boxed_slice(),
+            ids: Ids::from(ids),
             at: usage.at,
             model: self.names.id(Some(usage.model)),
             provider: self.names.id(usage.provider),
@@ -280,7 +306,7 @@ impl Records {
                 return None;
             }
             recs.push(Rec {
-                ids: ids.into_boxed_slice(),
+                ids: Ids::from(ids),
                 at,
                 model,
                 provider,
@@ -518,6 +544,7 @@ impl Evidence {
             .entry(kind.to_string())
             .or_default()
             .insert(filekey.to_string(), Mode::Whole);
+        self.read_done(kind, filekey);
     }
 
     pub(crate) fn read_exact(&mut self, kind: &str, filekey: &str) {
@@ -525,6 +552,7 @@ impl Evidence {
             .entry(kind.to_string())
             .or_default()
             .insert(filekey.to_string(), Mode::Exact);
+        self.read_done(kind, filekey);
     }
 
     pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
@@ -533,6 +561,14 @@ impl Evidence {
             .or_default()
             .entry(filekey.to_string())
             .or_insert(Mode::Extend);
+        self.read_done(kind, filekey);
+    }
+
+    fn read_done(&mut self, kind: &str, filekey: &str) {
+        if let Some(records) = self.read.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
+            records.recs.shrink_to_fit();
+            records.seen.shrink_to_fit();
+        }
     }
 
     pub(crate) fn holds(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
@@ -1096,7 +1132,7 @@ fn grave_digest(old: &Records, kept: &[&Rec]) -> String {
         .map(|rec| {
             format!(
                 "{:?}|{}|{}|{}|{}|{:?}|{}|{}",
-                rec.ids,
+                &rec.ids[..],
                 rec.at,
                 old.names.text(rec.model).unwrap_or_default(),
                 old.names.text(rec.provider).unwrap_or_default(),
@@ -1147,5 +1183,37 @@ fn remove_temp_files(dir: &Path) {
         if name.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
             let _ = fs::remove_file(name.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grave_digest_lists_each_records_ids_as_before() {
+        let mut old = Records::default();
+        let model = old.names.add("m");
+        let one = Rec {
+            ids: Ids::from(vec![7]),
+            at: 1,
+            model,
+            provider: 0,
+            session: 0,
+            tokens: [1, 2, 3, 4],
+            cost: 0.5,
+            clock: Clock::Verified,
+            stamped: false,
+            eventless: false,
+            kept: false,
+        };
+        let two = Rec {
+            ids: Ids::from(vec![8, 9]),
+            ..one.clone()
+        };
+        let line = |ids: &str| format!("{ids}|1|m|||[1, 2, 3, 4]|{}|0", 0.5f64.to_bits());
+        let lines = format!("{}\n{}", line("[7]"), line("[8, 9]"));
+        let expected = crate::util::sha256_hex(lines.as_bytes())[..32].to_string();
+        assert_eq!(grave_digest(&old, &[&two, &one]), expected);
     }
 }
