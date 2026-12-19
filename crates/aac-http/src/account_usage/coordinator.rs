@@ -237,7 +237,7 @@ fn usage_rank_in(values: &Value, host: &str) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-fn usage_rank(host: &str) -> u64 {
+pub(crate) fn usage_rank(host: &str) -> u64 {
     usage_rank_in(computers(), host)
 }
 
