@@ -305,19 +305,20 @@ fn staged_parent_dir(home: &Path, runtime_dir: Option<&Path>) -> Result<PathBuf,
             return Ok(candidate);
         }
     }
-    if home.is_absolute() && is_owned_real_dir(home) {
-        let cache = home.join(".cache");
-        if ensure_owned_dir(&cache).is_ok() {
-            let aac_cache = cache.join("ai-account-center");
-            if ensure_owned_dir(&aac_cache).is_ok() {
-                let candidate = aac_cache.join("agy-usage");
-                if ensure_owner_private_dir(&candidate).is_ok() {
-                    return Ok(candidate);
-                }
-            }
-        }
+    let candidate = private_cache_dir(home)?.join("agy-usage");
+    ensure_owner_private_dir(&candidate)?;
+    Ok(candidate)
+}
+
+pub(crate) fn private_cache_dir(home: &Path) -> Result<PathBuf, ()> {
+    if !home.is_absolute() || !is_owned_real_dir(home) {
+        return Err(());
     }
-    Err(())
+    let cache = home.join(".cache");
+    ensure_owned_dir(&cache)?;
+    let aac_cache = cache.join("ai-account-center");
+    ensure_owned_dir(&aac_cache)?;
+    Ok(aac_cache)
 }
 
 struct StagedAgyHome {
@@ -680,17 +681,66 @@ where
     W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
     N: FnMut() -> Instant,
 {
-    let mut try_wait = wait_model.try_wait;
-    let mut now = wait_model.now;
-    #[cfg(all(test, unix))]
-    let observe_drain = wait_model.observe_drain;
     if !validate_agy_binary(binary) {
         return AgyUsageOutcome::UnsafeBinary;
     }
     let Ok(staged) = StagedAgyHome::create(home, runtime_dir, token_bytes) else {
         return AgyUsageOutcome::StagingUnavailable;
     };
+    run_staged(&staged, binary, timeout_ms, stop, wait_model)
+}
 
+/// Let `agy` renew a copy of a sign-in in a private staged home and return that copy as `agy`
+/// left it, so the caller can use a current access token without touching the original file.
+pub fn refreshed_token(
+    binary: &Path,
+    home: &Path,
+    token_bytes: &[u8],
+    timeout_ms: u64,
+) -> Option<Vec<u8>> {
+    if !validate_agy_binary(binary) {
+        return None;
+    }
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let staged = StagedAgyHome::create(home, runtime_dir.as_deref(), token_bytes).ok()?;
+    run_staged(
+        &staged,
+        binary,
+        timeout_ms,
+        stop_flag(),
+        AgyWaitModel {
+            try_wait: std::process::Child::try_wait,
+            now: Instant::now,
+            #[cfg(all(test, unix))]
+            observe_drain: None,
+        },
+    );
+    aac_files::read_bounded(
+        &staged
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token"),
+        MAX_ACCESS_TOKEN_BYTES,
+    )
+    .ok()
+}
+
+fn run_staged<W, N>(
+    staged: &StagedAgyHome,
+    binary: &Path,
+    timeout_ms: u64,
+    stop: &AtomicBool,
+    wait_model: AgyWaitModel<W, N>,
+) -> AgyUsageOutcome
+where
+    W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+    N: FnMut() -> Instant,
+{
+    let mut try_wait = wait_model.try_wait;
+    let mut now = wait_model.now;
+    #[cfg(all(test, unix))]
+    let observe_drain = wait_model.observe_drain;
     let mut dbus_addr = std::ffi::OsString::from("unix:path=");
     dbus_addr.push(staged.path().join("no-bus"));
     let staged_tmp = staged.path().join("tmp");
@@ -782,7 +832,7 @@ where
     };
     running.stop();
 
-    let outcome = match wait_result {
+    match wait_result {
         WaitResult::Oversized => AgyUsageOutcome::OversizedOutput,
         WaitResult::TimedOut | WaitResult::Stopped => AgyUsageOutcome::Timeout,
         WaitResult::Exited(code) => {
@@ -798,9 +848,7 @@ where
                 None => AgyUsageOutcome::Timeout,
             }
         }
-    };
-    drop(staged);
-    outcome
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -1246,14 +1294,26 @@ pub fn run_agy_usage_for_home(
     else {
         return AgyUsageOutcome::Unavailable;
     };
-    let binary = match binary_override {
-        Some(path) => path.to_path_buf(),
-        None => match default_agy_binary(home) {
-            Some(path) => path,
-            None => return AgyUsageOutcome::UnsupportedPlatform,
-        },
+    run_agy_usage_for_token(home, binary_override, &token_bytes, timeout_ms)
+}
+
+/// Read quotas for one sign-in the caller already holds, on a staged copy in the agent's home.
+pub fn run_agy_usage_for_token(
+    home: &Path,
+    binary_override: Option<&Path>,
+    token_bytes: &[u8],
+    timeout_ms: u64,
+) -> AgyUsageOutcome {
+    let Some(binary) = agy_binary(home, binary_override) else {
+        return AgyUsageOutcome::UnsupportedPlatform;
     };
-    run_agy_usage_with_token_bytes(&binary, home, &token_bytes, timeout_ms)
+    run_agy_usage_with_token_bytes(&binary, home, token_bytes, timeout_ms)
+}
+
+pub(crate) fn agy_binary(home: &Path, binary_override: Option<&Path>) -> Option<PathBuf> {
+    binary_override
+        .map(Path::to_path_buf)
+        .or_else(|| default_agy_binary(home))
 }
 
 #[cfg(all(test, unix))]

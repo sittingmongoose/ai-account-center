@@ -54,7 +54,8 @@ pub enum Location {
 impl Location {
     pub fn applies_to(self, provider: ToolProvider) -> bool {
         match self {
-            Self::CodexHome | Self::T3Home => provider == ToolProvider::Codex,
+            Self::CodexHome => provider == ToolProvider::Codex,
+            Self::T3Home => matches!(provider, ToolProvider::Codex | ToolProvider::Antigravity),
             Self::AntigravityCli => provider == ToolProvider::Antigravity,
             Self::Muse => provider == ToolProvider::Muse,
             Self::Cursor => provider == ToolProvider::Cursor,

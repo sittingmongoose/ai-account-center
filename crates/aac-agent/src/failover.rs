@@ -889,6 +889,95 @@ mod table_tests {
         assert!(answer["candidates"].is_array(), "{answer}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_confirmed_t3_antigravity_sign_in_is_listed_and_read_on_a_staged_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let private = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("fixture mode");
+        };
+        let dir = tempfile::tempdir().expect("fixture home");
+        let home = dir.path().canonicalize().expect("canonical home");
+        private(&home, 0o700);
+        let instance = home.join(
+            ".t3/userdata/providers/antigravity/7a892446acca817197bb724e938bc6dac3eed2cacf7be9203eac290f1034d119/antigravity-acp",
+        );
+        fs::create_dir_all(&instance).expect("T3 instance home");
+        let sign_in = instance.join("antigravity-oauth-token");
+        let original = json!({
+            "auth_method": "consumer",
+            "id_token_email": "person@example.com",
+            "token": {
+                "access_token": "access-a",
+                "refresh_token": "refresh-a",
+                "token_type": "Bearer",
+                "expiry": "2099-12-30T00:00:00.123456789Z",
+                "expires_in": 3599
+            }
+        })
+        .to_string();
+        fs::write(&sign_in, &original).expect("T3 sign-in");
+        private(&sign_in, 0o600);
+        let cache = home.join(".cache/ai-account-center");
+        fs::create_dir_all(&cache).expect("agent cache");
+        let answers = cache.join("antigravity-t3-identities.json");
+        let refresh_key = aac_core::sha256_hex("antigravity-t3:refresh-a");
+        fs::write(
+            &answers,
+            json!({"version": 1, "proofs": {refresh_key: {
+                "email": "person@example.com",
+                "subject": "1234",
+                "verifiedAt": "2026-11-29T00:00:00Z"
+            }}})
+            .to_string(),
+        )
+        .expect("remembered answer");
+        private(&answers, 0o600);
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).expect("agy directory");
+        private(&bin, 0o755);
+        aac_test_support::write_executable(
+            bin.join("agy"),
+            br#"#!/bin/sh
+printf '%s' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"5-Hour Limit Remaining","window":"5h","remaining_fraction":0.75,"reset_time":"2099-12-03T04:00:00Z"}]}]}}}'
+"#,
+            0o700,
+        )
+        .expect("fake agy");
+
+        let listed = inventory("antigravity", &home);
+        let candidates = listed["candidates"].as_array().expect("candidates");
+        assert_eq!(candidates.len(), 1, "{listed}");
+        let candidate = candidates[0].clone();
+        assert_eq!(candidate["selectors"], json!(["t3"]));
+        assert_eq!(candidate["email"], "person@example.com");
+        assert!(candidate.get("_agyToken").is_none(), "{candidate}");
+        assert_eq!(listed["loginInventory"][0]["location"], "t3-home");
+
+        let read = run(&json!({
+            "version": 1,
+            "action": "collect",
+            "provider": "antigravity",
+            "homeDir": home.to_string_lossy(),
+            "ccsDir": home.join(".ccs").to_string_lossy(),
+            "candidate": candidate,
+        }))
+        .expect("collect");
+        assert!(read["failureCode"].is_null(), "{read}");
+        assert_eq!(read["sample"]["status"], "ok", "{read}");
+        assert!(
+            read["sample"]["windows"]
+                .as_array()
+                .is_some_and(|windows| !windows.is_empty()),
+            "{read}"
+        );
+        assert_eq!(
+            fs::read_to_string(&sign_in).expect("sign-in"),
+            original,
+            "T3's sign-in is only read"
+        );
+    }
+
     #[test]
     fn omp_cursor_inventory_keeps_its_location_when_grok_supplies_the_session() {
         struct CursorFixture;

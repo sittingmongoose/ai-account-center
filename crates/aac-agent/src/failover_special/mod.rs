@@ -5,6 +5,7 @@
 //! candidate; collection proves the sign-in works by reading Antigravity limits through
 //! `agy usage` alone, never through Google. Fields prefixed with `_` are private process
 //! data, never part of the wire inventory.
+mod t3;
 pub(crate) mod wallet;
 
 use crate::desktop_usage::AGY_REQUIRED_BUDGET_SECONDS;
@@ -33,6 +34,7 @@ use std::{
     sync::LazyLock,
     time::Instant,
 };
+pub use t3::IdentityTransport;
 
 const MAX_BYTES: usize = 1024 * 1024;
 const IDENTITY_KIND: &str = "antigravity-subject";
@@ -83,6 +85,8 @@ pub struct SpecialEnv<'a> {
     pub post_collect_hook: Option<&'a (dyn Fn() + Send + Sync)>,
     #[allow(missing_docs)]
     pub agy_binary: Option<PathBuf>,
+    /// Override Google's account check for T3's Antigravity sign-ins.
+    pub identity: Option<&'a dyn IdentityTransport>,
 }
 
 /// Stateful adapter entrypoint aligned with `failover::Adapter`.
@@ -105,6 +109,11 @@ impl SpecialAdapter {
         ccs: &Path,
     ) -> Result<Value, ()> {
         Ok(inventory(provider, home, platform, Some(ccs)).into_inventory_value())
+    }
+
+    /// Confirm the accounts of this computer's sign-ins that inventory cannot read offline.
+    pub async fn prepare_for(&mut self, provider: &str, home: &Path) {
+        prepare(provider, home, &SpecialEnv::default()).await;
     }
 
     /// Collect one previously inventoried private candidate.
@@ -695,6 +704,7 @@ pub fn inventory_with(
             let disc =
                 tracker.attribute(&["discover".to_owned()], |t| discover_antigravity(home, t));
             out.extend(disc);
+            out.extend(tracker.attribute(&["t3".to_owned()], |t| t3::candidates(home, t)));
             out
         }
         ProviderId::OpencodeWallet => tracker.attribute(&["wallet".to_owned()], |t| {
@@ -706,6 +716,13 @@ pub fn inventory_with(
         candidates,
         incomplete_selectors: tracker.incomplete_selectors(),
         read_failures: tracker.total_failures(),
+    }
+}
+
+/// Confirm, with the provider, the accounts of sign-ins that local files do not name.
+pub async fn prepare(provider: &str, home: &Path, env: &SpecialEnv<'_>) {
+    if parse_special_provider(provider) == Some(ProviderId::Antigravity) {
+        t3::prove(home, env).await;
     }
 }
 
@@ -748,6 +765,10 @@ async fn collect_antigravity(
     let home_owned = home.to_path_buf();
     let bin_owned = env.agy_binary.clone();
     let access_owned = credential.access.clone();
+    let token_owned = candidate
+        .get("_agyToken")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let expiry_ms = credential
         .expires
         .filter(|v| v.is_finite())
@@ -757,15 +778,21 @@ async fn collect_antigravity(
         AGY_REQUIRED_BUDGET_SECONDS,
         started.elapsed().as_secs_f64(),
     );
-    let outcome = tokio::task::spawn_blocking(move || {
-        crate::agy_usage::run_agy_usage_for_home(
+    let outcome = tokio::task::spawn_blocking(move || match token_owned {
+        Some(token) => crate::agy_usage::run_agy_usage_for_token(
+            &home_owned,
+            bin_owned.as_deref(),
+            token.as_bytes(),
+            timeout_ms,
+        ),
+        None => crate::agy_usage::run_agy_usage_for_home(
             &home_owned,
             bin_owned.as_deref(),
             &access_owned,
             expiry_ms,
             now_ms,
             timeout_ms,
-        )
+        ),
     })
     .await
     .unwrap_or(crate::agy_usage::AgyUsageOutcome::Unavailable);
