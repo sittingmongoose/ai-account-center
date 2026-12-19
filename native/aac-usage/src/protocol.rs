@@ -843,6 +843,7 @@ struct LedgerWire {
     digests: String,
     held: String,
     sent: Option<String>,
+    next: Option<usize>,
     by_exception: bool,
     unconfirmed: Vec<CompactHash>,
 }
@@ -857,6 +858,9 @@ impl Serialize for LedgerAck<'_> {
         map.serialize_entry("held", &self.0.held)?;
         if let Some(sent) = &self.0.sent {
             map.serialize_entry("sent", sent)?;
+        }
+        if let Some(next) = self.0.next {
+            map.serialize_entry("next", &next)?;
         }
         map.end()
     }
@@ -897,6 +901,7 @@ impl KindAnswer {
             digests: ledger.digests.to_wire(),
             held: ledger.held.to_wire(),
             sent: ledger.sent.map(|sent| sent.to_wire()),
+            next: ledger.next,
             by_exception,
             unconfirmed,
         });

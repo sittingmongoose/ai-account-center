@@ -1048,3 +1048,32 @@ fn a_cut_pass_keeps_the_record_entries_of_every_file_it_did_not_deliver() {
         assert!(lost.is_empty(), "{}: {lost:?}", tool.kind);
     }
 }
+
+#[test]
+fn the_acknowledgement_echoes_the_central_resume_bucket() {
+    let home = tempfile::tempdir().unwrap();
+    omp_file(home.path(), 0);
+    for (next, echoed) in [(Some(json!(37)), Some(37)), (None, None), (Some(json!(256)), None)] {
+        let mut ask = json!({
+            "id": ID,
+            "digests": ledger::Digests::default().to_wire(),
+            "sent": ledger::Buckets::default().to_wire(),
+        });
+        if let Some(next) = &next {
+            ask["next"] = next.clone();
+        }
+        let request = json!({
+            "kinds": ["omp"],
+            "minDateMs": 0,
+            "fingerprints": {"_store": {"settledBefore": {"omp": CUTOFF}, "settledSlot": NOW / SLOT_MS, "settledLedger": {"omp": ask}}, "omp": {}},
+            "cwd": false,
+            "messages": false,
+        });
+        let request = protocol::parse_request(request.to_string().as_bytes()).unwrap();
+        let bytes = protocol::scan_persistent_bounded_bytes(request, home.path(), &Env::default(), FRAME);
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        let ack = &answer["kinds"]["omp"]["settledLedger"];
+        assert!(ack.is_object(), "{next:?}: {answer}");
+        assert_eq!(ack["next"].as_u64(), echoed, "{next:?}: {ack}");
+    }
+}

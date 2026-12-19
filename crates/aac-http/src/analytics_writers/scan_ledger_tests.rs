@@ -93,6 +93,9 @@ impl Agent {
         if let Some(sent) = sent {
             ack["sent"] = json!(sent.to_wire());
         }
+        if let Some(next) = ask.get("next") {
+            ack["next"] = next.clone();
+        }
         json!({ "settledLedger": ack })
     }
 }
@@ -225,4 +228,97 @@ fn an_unwritable_ledger_store_still_visits_every_bucket() {
             assert!(filled.requests.len() <= rounds, "{:?}", filled.requests);
         }
     }
+}
+
+fn uneven_prints() -> Fingerprints {
+    let mut hex = Hex(0x2545_f491_4f6c_dd1d);
+    let mut prints = serde_json::Map::new();
+    for bucket in 0..BUCKETS {
+        let count = match bucket {
+            0..36 => 150,
+            255 => 40,
+            _ => 400,
+        };
+        for index in 0..count {
+            let head = hex.next(64);
+            let at = 1_797_000_000_000 + (bucket * 1_000 + index) as i64 * 1_000;
+            let size = 200 + (index * 7919) % 400_000;
+            let print = json!({
+                "newestUsageMs": at, "size": size, "mtimeMs": at, "head": head, "tail": head,
+                "msgThrough": size, "msgHead": head, "pathKey": format!("{bucket:02x}{}", hex.next(62)),
+                "fileIdentity": format!("2e:{:x}", 0x7a0_0000 + bucket * 1_000 + index),
+                "appendState": {"head": head, "tail": head, "parser": {"model": "fixture-model",
+                    "provider": "fixture-provider", "previous": null, "sessionDigest": hex.next(16),
+                    "prefixHash": null}},
+                "settledCheckedSlot": 2_995_949,
+            });
+            prints.insert(hex.next(64), print);
+        }
+    }
+    Fingerprints::from_value(&json!({ KIND: prints }))
+}
+
+fn passes_to_visit_all(sent: &[Buckets]) -> Option<usize> {
+    let mut visited = Buckets::default();
+    sent.iter().position(|sent| {
+        for bucket in sent.iter() {
+            visited.insert(bucket);
+        }
+        visited == Buckets::all()
+    })
+    .map(|index| index + 1)
+}
+
+#[test]
+fn an_unwritable_ledger_store_visits_uneven_buckets_within_twice_the_packed_passes() {
+    let fingerprints = uneven_prints();
+    let prints = fingerprints.get(KIND).expect("prints");
+    let mut sizes = vec![0usize; BUCKETS];
+    for (key, print) in prints.iter() {
+        let path_key = print.fields().path_key.expect("pathKey");
+        let path_key: String = serde_json::from_str(path_key.get()).expect("pathKey");
+        sizes[usize::from_str_radix(&path_key[..2], 16).expect("hex")] +=
+            key.len() + 2 + print.text().len() + 2;
+    }
+    let total: usize = sizes.iter().sum();
+    let largest = sizes.iter().copied().max().expect("buckets");
+    assert!(largest <= SENT_BUDGET_BYTES, "{largest} B");
+    let packed = total.div_ceil(SENT_BUDGET_BYTES);
+    let bound = 2 * packed - 1;
+    let writable = fill(&fingerprints, true, bound + 4);
+    let unwritable = fill(&fingerprints, false, bound + 4);
+    let writable_passes = passes_to_visit_all(&writable.sent);
+    let unwritable_passes = passes_to_visit_all(&unwritable.sent);
+    let first_sent = |fill: &Fill| -> Vec<(Option<usize>, Option<usize>, usize)> {
+        fill.sent
+            .iter()
+            .take(4)
+            .map(|sent| (sent.iter().next(), sent.iter().last(), sent.iter().count()))
+            .collect()
+    };
+    println!(
+        "uneven buckets, {total} B in all, {packed} budgets: writable visits all in {writable_passes:?} of {} passes, unwritable in {unwritable_passes:?}; first sent (first, last, count) writable {:?} unwritable {:?}",
+        writable.requests.len(),
+        first_sent(&writable),
+        first_sent(&unwritable)
+    );
+    let writable_passes = writable_passes.expect("the writable store visits every bucket");
+    assert!(writable_passes <= packed + 2, "writable {writable_passes} passes against {packed} budgets");
+    let unwritable_passes = unwritable_passes.unwrap_or_else(|| {
+        let mut visited = Buckets::default();
+        for sent in &unwritable.sent {
+            for bucket in sent.iter() {
+                visited.insert(bucket);
+            }
+        }
+        panic!(
+            "the unwritable store visited {}/256 buckets in {} passes",
+            visited.iter().count(),
+            unwritable.sent.len()
+        )
+    });
+    assert!(
+        unwritable_passes <= bound && unwritable_passes <= 2 * writable_passes,
+        "unwritable {unwritable_passes} passes against the bound {bound} and writable {writable_passes}"
+    );
 }

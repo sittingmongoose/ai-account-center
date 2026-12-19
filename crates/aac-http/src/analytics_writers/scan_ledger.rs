@@ -18,6 +18,7 @@ struct Ack {
     digests: Digests,
     held: Buckets,
     sent: Buckets,
+    next: Option<usize>,
 }
 
 impl Ledger {
@@ -34,6 +35,10 @@ impl Ledger {
                         None => Buckets::default(),
                         Some(sent) => Buckets::from_wire(sent.as_str()?)?,
                     },
+                    next: ack["next"]
+                        .as_u64()
+                        .and_then(|next| usize::try_from(next).ok())
+                        .filter(|next| *next < BUCKETS),
                 })
             });
         Ledger { id, ack }
@@ -108,11 +113,14 @@ impl<'p, 'a> Plan<'p, 'a> {
     }
 
     fn first_bucket(&self) -> usize {
-        self.ledger
-            .ack
-            .as_ref()
-            .and_then(|ack| ack.sent.iter().last())
-            .map_or(0, |last| (last + 1) % BUCKETS)
+        self.ledger.ack.as_ref().map_or(0, |ack| {
+            ack.next.unwrap_or_else(|| {
+                ack.sent
+                    .iter()
+                    .last()
+                    .map_or(0, |last| (last + 1) % BUCKETS)
+            })
+        })
     }
 
     pub fn ask(
@@ -128,12 +136,14 @@ impl<'p, 'a> Plan<'p, 'a> {
         let mut used = 0usize;
         let mut prints: Vec<(&'a Arc<str>, &'a Print)> = Vec::new();
         let first = self.first_bucket();
+        let mut next = None;
         for bucket in (first..BUCKETS).chain(0..first) {
             if self.held(bucket) || self.members[bucket].is_empty() && self.digests.get(bucket) == 0
             {
                 continue;
             }
             if used > 0 && used + self.sizes[bucket] > budget {
+                next.get_or_insert(bucket);
                 continue;
             }
             used += self.sizes[bucket];
@@ -145,6 +155,7 @@ impl<'p, 'a> Plan<'p, 'a> {
             );
         }
         ask["sent"] = json!(sent.to_wire());
+        ask["next"] = json!(next.unwrap_or(first));
         if !prints.is_empty() {
             ask["packed"] = json!(pack(&prints)?);
         }

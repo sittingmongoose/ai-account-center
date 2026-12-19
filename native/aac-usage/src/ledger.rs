@@ -161,6 +161,7 @@ pub struct LedgerAsk {
     pub id: String,
     pub digests: Digests,
     pub sent: Option<Buckets>,
+    pub next: Option<usize>,
     pub packed: Option<String>,
 }
 
@@ -176,10 +177,16 @@ impl LedgerAsk {
             None => None,
             Some(packed) => Some(packed.as_str()?.to_owned()),
         };
+        let next = value
+            .get("next")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|next| usize::try_from(next).ok())
+            .filter(|next| *next < BUCKETS);
         Some(LedgerAsk {
             id,
             digests,
             sent,
+            next,
             packed,
         })
     }
@@ -259,6 +266,7 @@ pub struct KindLedger {
     pub held: Buckets,
     pub missing: Buckets,
     pub sent: Option<Buckets>,
+    pub next: Option<usize>,
     pub checked: Box<[u64; BUCKETS]>,
     store: Option<Store>,
 }
@@ -403,6 +411,7 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
                 held,
                 missing,
                 sent: ask.sent,
+                next: ask.next,
                 checked,
                 store,
             },
