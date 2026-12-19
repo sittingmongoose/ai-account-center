@@ -4226,6 +4226,15 @@ fn r74_cursor_single_oversized_store_pages_and_settles() {
 
 #[test]
 fn r74_cursor_multiple_oversized_stores_page_and_settle() {
+    cursor_multiple_oversized_stores_page_and_settle(true);
+}
+
+#[test]
+fn r74_cursor_multiple_oversized_stores_settle_for_a_central_without_cursor_tombstones() {
+    cursor_multiple_oversized_stores_page_and_settle(false);
+}
+
+fn cursor_multiple_oversized_stores_page_and_settle(declared: bool) {
     let home = tempfile::tempdir().unwrap();
     let at_ms = (now_ms() / 3_600_000 - 2) * 3_600_000;
     let at_iso = util::iso_from_ms(at_ms);
@@ -4236,7 +4245,9 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
     write_cursor_store(&db_b, "store-b", &model, 250, &at_iso);
 
     let cutoff = at_ms - 86_400_000;
-    let base_req = json!({"kinds": ["cursor"], "minDateMs": cutoff, "messages": false, "cwd": false});
+    let store = json!({"cursorTombstones": declared});
+    let base_req = json!({"kinds": ["cursor"], "minDateMs": cutoff, "messages": false, "cwd": false,
+        "fingerprints": {"_store": store.clone()}});
     let uncapped_bytes = bounded_in_process(home.path(), &base_req, 64 * 1024 * 1024);
     let cap = uncapped_bytes.len() * 2 / 3;
 
@@ -4314,11 +4325,6 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
         deleted_settled,
         "deleting 1 of 3 oversized cursor stores did not settle"
     );
-    assert_eq!(
-        saved.keys().cloned().collect::<BTreeSet<_>>(),
-        held,
-        "the deleted store keeps its key as a tombstone"
-    );
     let graves = saved
         .values()
         .filter(|print| {
@@ -4327,7 +4333,17 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
                 .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
         })
         .count();
-    assert_eq!(graves, 1, "only the deleted store is a tombstone");
+    if declared {
+        assert_eq!(
+            saved.keys().cloned().collect::<BTreeSet<_>>(),
+            held,
+            "the deleted store keeps its key as a tombstone"
+        );
+        assert_eq!(graves, 1, "only the deleted store is a tombstone");
+    } else {
+        assert_eq!(saved.len(), 2, "the deleted store leaves as before");
+        assert_eq!(graves, 0);
+    }
 
     let devin_db = home.path().join(".local/share/devin/cli/sessions.db");
     fs::create_dir_all(devin_db.parent().unwrap()).unwrap();
@@ -4366,7 +4382,7 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
             "minDateMs": cutoff,
             "messages": false,
             "cwd": false,
-            "fingerprints": {"cursor": Value::Object(saved.clone())},
+            "fingerprints": {"_store": store.clone(), "cursor": Value::Object(saved.clone())},
         });
         if !saved_devin.is_empty() {
             req["fingerprints"]["devin"] = Value::Object(saved_devin.clone());

@@ -630,7 +630,7 @@ impl Evidence {
             if !cut || SESSION_KINDS.contains(&kind) {
                 evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
             }
-            if TOMBSTONE_KINDS.contains(&kind) {
+            if Self::buries(collector, kind) {
                 evidence.kind_ids.insert(kind.to_string(), read_ids);
             }
         }
@@ -856,8 +856,12 @@ impl Evidence {
         unheld
     }
 
+    fn buries(collector: &Collector, kind: &str) -> bool {
+        TOMBSTONE_KINDS.contains(&kind) && (kind != "cursor" || collector.cursor_tombstones)
+    }
+
     pub fn tombstones(collector: &mut Collector, kind: &str, complete: bool) -> bool {
-        if !TOMBSTONE_KINDS.contains(&kind) {
+        if !Self::buries(collector, kind) {
             return true;
         }
         let Some(mut evidence) = collector.evidence.take() else {

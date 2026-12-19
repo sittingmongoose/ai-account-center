@@ -91,6 +91,7 @@ struct Lab {
     central: Central,
     min_date_ms: i64,
     messages: bool,
+    declares_cursor_tombstones: bool,
 }
 
 impl Lab {
@@ -102,6 +103,7 @@ impl Lab {
             central: Central::default(),
             min_date_ms: now_ms() - 31 * DAY,
             messages: true,
+            declares_cursor_tombstones: true,
         }
     }
 
@@ -126,6 +128,9 @@ impl Lab {
             "messages": self.messages,
             "fingerprints": {self.kind: Value::Object(self.central.prints.clone())},
         });
+        if self.kind == "cursor" && self.declares_cursor_tombstones {
+            body["fingerprints"]["_store"] = json!({"cursorTombstones": true});
+        }
         for (key, value) in extra.as_object().unwrap() {
             body[key] = value.clone();
         }
@@ -885,6 +890,26 @@ fn a_store_that_appears_later_keeps_the_usage_of_a_run_deleted_inside_it() {
         "the later store's deleted run keeps its usage"
     );
     assert_eq!(lab.kept_entries(), 1);
+}
+
+#[test]
+fn a_central_without_cursor_tombstones_drops_a_deleted_store_as_before() {
+    let CursorCase { mut lab, a, .. } = cursor_case();
+    lab.declares_cursor_tombstones = false;
+    let filekey = util::filekey("cursor", &a);
+    let entry = |lab: &Lab, suffix: &str| lab.records().join(format!("{filekey}.{suffix}")).exists();
+    assert!(entry(&lab, "rec"));
+    fs::remove_file(&a).unwrap();
+    let gone = lab.scan();
+    assert!(
+        !lab.central.prints.contains_key(&filekey),
+        "the whole snapshot drops the store: {gone}"
+    );
+    assert_eq!(lab.central.total("i"), 7, "the base's loss, not a stall: {gone}");
+    assert_eq!(lab.kept_entries(), 0, "{:?}", lab.entries());
+    lab.scan();
+    assert!(!entry(&lab, "rec") && !entry(&lab, "kep"), "{:?}", lab.entries());
+    assert_eq!(lab.entries().len(), 1, "the other store keeps its entry");
 }
 
 #[test]

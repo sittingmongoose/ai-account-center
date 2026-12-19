@@ -463,34 +463,41 @@ fn remove_store(db: &Path) {
 }
 
 #[test]
-fn a_central_that_does_not_declare_cursor_tombstones_gets_whole_cursor_snapshots_beside_a_grave() {
+fn a_central_that_stops_declaring_cursor_tombstones_gets_the_base_deletion_and_counts_new_usage() {
     let lab = Lab::new();
     lab.messages.set(false);
-    lab.central_declares_cursor_tombstones.set(false);
     let (a, b) = two_stores(&lab);
     let mut when = lab.now;
     assert_eq!(lab.pass("cursor", when, Agent::Indexed, None).0, "ok");
     remove_store(&b);
-    let mut snapshots = Vec::new();
-    for _ in 0..3 {
-        when += 30_000;
-        let (state, _, quiet) = lab.pass_answer("cursor", when, Agent::Indexed, None);
-        assert_eq!(state, "ok");
-        assert_eq!(graves(&quiet, "cursor"), 1, "{quiet}");
-        snapshots.push(quiet["kinds"]["cursor"]["cursorSnapshot"].clone());
-    }
-    assert_eq!(snapshots, vec![json!("whole"); 3]);
+    when += 30_000;
+    let (_, _, gone) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+    assert_eq!(graves(&gone, "cursor"), 1, "{gone}");
     assert_eq!(lab.input_total(), 137);
+    lab.central_declares_cursor_tombstones.set(false);
+    when += 30_000;
+    let (state, _, released) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(
+        released["kinds"]["cursor"]["cursorSnapshot"], "whole",
+        "{released}"
+    );
+    assert_eq!(graves(&released, "cursor"), 0, "{released}");
+    assert_eq!(
+        lab.input_total(),
+        130,
+        "the deleted store leaves as on the base"
+    );
+    quiet_until_delta(&lab, &mut when);
     cursor_runs(&a, &[("run-a-new".into(), lab.old_at + 3 * HOUR, 1000)]);
     when += 30_000;
     let (state, _, found) = lab.pass_answer("cursor", when, Agent::Indexed, None);
     assert_eq!(state, "ok");
     assert_eq!(
-        found["kinds"]["cursor"]["cursorSnapshot"], "whole",
+        found["kinds"]["cursor"]["cursorSnapshot"], "delta",
         "{found}"
     );
-    assert_eq!(lab.input_total(), 1137);
-    assert_eq!(lab.input_at(lab.old_at + 2 * HOUR), 7);
+    assert_eq!(lab.input_total(), 1130);
 }
 
 #[test]
