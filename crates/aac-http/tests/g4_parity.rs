@@ -152,7 +152,7 @@ fn target(value: &Value, ccs_dir: PathBuf) -> UsageFailoverTarget {
 }
 
 #[cfg(unix)]
-const G4_CORPUS_SHA256: &str = "8699e4e75b3a0ac7bb12667af523835f6e449984f2eaa46715b40e2a3bda5774";
+const G4_CORPUS_SHA256: &str = "2ab4779466f3e06f1c976ea10763a78271f4167cc1df36b4c33c15479b0a8d0f";
 
 #[cfg(unix)]
 fn load_corpus() -> Value {
