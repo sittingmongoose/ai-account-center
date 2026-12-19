@@ -10,6 +10,9 @@ use std::{
 const ORIGIN: &str = "https://api.anthropic.com";
 pub(crate) const PROFILE: &str = "/api/oauth/profile";
 pub(crate) const USAGE: &str = "/api/oauth/usage?cedar_ember=1&at_wall=1";
+const TOKEN_ORIGIN: &str = "https://platform.claude.com";
+const TOKEN_ROUTE: &str = "/v1/oauth/token";
+pub(crate) const CLAUDE_CODE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88aa-309b3274a973";
 const READ_ONLY_USER_AGENT: &str = "CCS-ReadOnly-Usage/1.0";
 const CLI_FLOOR: (u32, u32, u32) = (2, 1, 325);
 static CLI_VERSION: LazyLock<Regex> =
@@ -151,6 +154,60 @@ impl Client {
     }
     pub(crate) async fn usage(&self, token: &str, user_agent: &str) -> Result<Value, HttpError> {
         self.send(USAGE, token, None, user_agent).await
+    }
+    pub(crate) async fn refresh_token(
+        &self,
+        refresh_token: &str,
+        client_id: &str,
+    ) -> Result<Value, HttpError> {
+        #[cfg(test)]
+        let origin = TEST_ORIGIN
+            .with(|o| o.borrow().clone())
+            .unwrap_or_else(|| TOKEN_ORIGIN.into());
+        #[cfg(not(test))]
+        let origin = TOKEN_ORIGIN;
+        let Some(remaining) = self.remaining() else {
+            return Err(HttpError::transport());
+        };
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", client_id),
+        ];
+        let response = self
+            .client
+            .post(format!("{origin}{TOKEN_ROUTE}"))
+            .timeout(remaining.min(self.per_request))
+            .header("User-Agent", READ_ONLY_USER_AGENT)
+            .header("Accept", "application/json")
+            .form(&form)
+            .send()
+            .await
+            .map_err(|_| HttpError::transport())?;
+        let status = response.status().as_u16();
+        let retry = retry_after(
+            response
+                .headers()
+                .get("Retry-After")
+                .and_then(|h| h.to_str().ok()),
+            aac_core::UtcMs::now().map(|t| t.get() as i64).unwrap_or(0),
+        );
+        if !(200..300).contains(&status) {
+            return Err(HttpError {
+                status: Some(status),
+                retry_after: retry,
+                invalid: false,
+            });
+        }
+        let bytes = self.body(response).await?;
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) if v.is_object() => Ok(v),
+            _ => Err(HttpError {
+                status: Some(status),
+                retry_after: None,
+                invalid: true,
+            }),
+        }
     }
     pub(crate) async fn prepaid(
         &self,
