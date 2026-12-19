@@ -994,6 +994,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
             "same"
         });
         for mut delta in deltas {
+            let extends = !delta.runs.is_empty();
             let mut unreadable = sqlite::unreadable_before(collector, "cursor", &delta.key);
             let mut copies = collector
                 .prior_print("cursor", &delta.key)
@@ -1017,6 +1018,9 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
             seen.finish_store(true);
             delta.print.msg_copies = copies.then_some(true);
             publish_print(collector, &delta.key, delta.print, &unreadable);
+            if extends {
+                collector.read_extend("cursor", &delta.key);
+            }
         }
     } else {
         drop(owners);

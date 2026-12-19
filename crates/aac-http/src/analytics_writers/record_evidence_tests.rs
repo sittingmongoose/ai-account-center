@@ -556,3 +556,55 @@ fn deleting_the_last_cursor_store_keeps_its_usage() {
     assert_eq!(graves(&gone, "cursor"), 1, "{gone}");
     assert_eq!(lab.input_total(), 30);
 }
+
+fn quiet_until_delta(lab: &Lab, when: &mut i64) {
+    let mut snapshots = Vec::new();
+    for _ in 0..3 {
+        *when += 30_000;
+        let (state, _, quiet) = lab.pass_answer("cursor", *when, Agent::Indexed, None);
+        assert_eq!(state, "ok");
+        snapshots.push(quiet["kinds"]["cursor"]["cursorSnapshot"].clone());
+        if snapshots.last() == Some(&json!("delta")) {
+            return;
+        }
+    }
+    panic!("quiet scans never reached a delta: {snapshots:?}");
+}
+
+fn run_deleted_after_delta_scans(born_in_delta: bool) -> (u64, usize) {
+    let lab = Lab::new();
+    lab.messages.set(false);
+    let (a, _) = two_stores(&lab);
+    let mut when = lab.now;
+    if !born_in_delta {
+        cursor_runs(&a, &[("run-gone".into(), lab.old_at + 3 * HOUR, 100)]);
+    }
+    assert_eq!(lab.pass("cursor", when, Agent::Indexed, None).0, "ok");
+    quiet_until_delta(&lab, &mut when);
+    if born_in_delta {
+        cursor_runs(&a, &[("run-gone".into(), lab.old_at + 3 * HOUR, 100)]);
+        when += 30_000;
+        let (state, _, born) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+        assert_eq!(state, "ok");
+        assert_eq!(born["kinds"]["cursor"]["cursorSnapshot"], "delta", "{born}");
+    }
+    assert_eq!(lab.input_total(), 237);
+    cursor_delete(&a, "run-gone");
+    let c = cursor_store(&lab, "c-project");
+    cursor_runs(&c, &[("run-c".into(), lab.old_at + 4 * HOUR, 1)]);
+    when += 30_000;
+    let (state, _, whole) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(whole["kinds"]["cursor"]["cursorSnapshot"], "whole", "{whole}");
+    (lab.input_total(), lab.kept_entries("cursor"))
+}
+
+#[test]
+fn a_cursor_run_born_in_a_delta_scan_and_deleted_keeps_its_usage_at_the_next_whole() {
+    assert_eq!(run_deleted_after_delta_scans(true), (238, 1));
+}
+
+#[test]
+fn a_cursor_run_born_before_delta_scans_and_deleted_keeps_its_usage_at_the_next_whole() {
+    assert_eq!(run_deleted_after_delta_scans(false), (238, 1));
+}
