@@ -1609,7 +1609,7 @@ impl FailoverCoordinator {
                 }
             }
             merged.sort_by_key(|(host, candidate, _)| {
-                (usage_rank(&host.host), claude_kind_rank(candidate))
+                (usage_rank(&host.host), host.key(), claude_kind_rank(candidate))
             });
             let mut tried: Vec<String> = Vec::new();
             if primary_already_read {
@@ -1632,6 +1632,59 @@ impl FailoverCoordinator {
                     .await
                     == "done"
                 {
+                    return Ok(());
+                }
+            }
+            if missing_primary && primaries.is_empty() && target.expected_identity.is_none() {
+                let email = target
+                    .expected_email
+                    .as_deref()
+                    .filter(|email| !email.is_empty());
+                let mut unread = false;
+                let mut evidence = false;
+                for (host, candidates) in &peer_lists {
+                    let key = self.inventory_key(target, host);
+                    let Some(list) = candidates else {
+                        unread = true;
+                        continue;
+                    };
+                    let gaps = self
+                        .unread_selectors
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
+                    if !gaps.is_empty() {
+                        unread = true;
+                    }
+                    let sign_ins = self
+                        .sign_in_selectors
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
+                    if !sign_ins.is_empty() {
+                        evidence = true;
+                    }
+                    for candidate in list {
+                        if same_identity(state.identity.as_ref(), Some(&candidate.identity))
+                            || email.is_some_and(|email| {
+                                email_matches(Some(email), candidate.email.as_deref())
+                            })
+                        {
+                            evidence = true;
+                        }
+                    }
+                }
+                if !unread && !evidence {
+                    state.identity = None;
+                    state.primary = None;
+                    state.saved = None;
+                    state.observed_plan = None;
+                    state.observed_plan_at = None;
+                    state.observed_plan_peer = None;
                     return Ok(());
                 }
             }
@@ -2211,7 +2264,9 @@ impl FailoverCoordinator {
         if template.get("provider").and_then(Value::as_str) != Some("claude") {
             result["platform"] = json!(helper_platform(&saved.host));
         }
-        if saved.host != result.get("platform").and_then(Value::as_str).unwrap_or("") {
+        if target.provider == "claude"
+            || saved.host != result.get("platform").and_then(Value::as_str).unwrap_or("")
+        {
             result["host"] = json!(saved.host);
         } else {
             result.as_object_mut().map(|m| m.remove("host"));
@@ -3786,7 +3841,11 @@ mod tests {
         assert_eq!(peeked["windows"], json!([]));
         let healthy = coordinator.collect(&work_target, &work_tmpl).await;
         assert_eq!(healthy["status"], "ok", "{healthy}");
-        assert_eq!(healthy["windows"][0]["usedPercent"], 54.0);
+        assert_eq!(
+            healthy["source"], "Verified quota on Mac (fallback)",
+            "mac ranks before windows in usageOrder, so the mac login leads even while the windows desktop is readable again: {healthy}"
+        );
+        assert_eq!(healthy["windows"][0]["usedPercent"], 52.0);
     }
 
     struct WindowsClaudeFixture {
@@ -4276,7 +4335,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signed_out_windows_desktop_falls_back_to_ubuntu_claude_code() {
+    async fn undecryptable_windows_desktop_cache_falls_back_to_ubuntu_claude_code() {
         let (fixture, target, template, _dir) = fleet_setup();
         let email = "owner@example.test";
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
@@ -4285,7 +4344,7 @@ mod tests {
             "fleet-windows",
             Some("default"),
             Ok(json!({"version":1,"action":"inventory","candidates":[],
-                "incompleteSelectors":["claude-desktop-profile:default"]})),
+                "incompleteSelectors":["claude-desktop-profile:default","claude-profile:default"]})),
         );
         fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
         fleet_ok_collect(&fixture, "ubuntu", "7", email, 42.0);
@@ -4293,6 +4352,45 @@ mod tests {
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["windows"][0]["usedPercent"], 42.0, "{row}");
         assert_eq!(row["host"], "ubuntu", "{row}");
+    }
+
+    #[tokio::test]
+    async fn signed_out_ubuntu_login_falls_back_to_the_windows_desktop() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let expired = fleet_candidate(
+            "1",
+            &["claude-desktop-profile:default", "claude-profile:default"],
+            "a",
+            email,
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[expired]})),
+        );
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"needs_sign_in"}),
+        );
+        fleet_ok_collect(&fixture, "windows", "1", email, 49.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 49.0, "{row}");
+        assert_eq!(row["host"], "windows", "{row}");
+        assert_eq!(
+            fleet_calls(&fixture),
+            [
+                (Some("fleet-ubuntu".to_owned()), "7".repeat(64)),
+                (Some("fleet-windows".to_owned()), "1".repeat(64)),
+            ],
+            "the signed-out ubuntu login is tried first, then the windows desktop answers: {row}"
+        );
     }
 
     #[tokio::test]
