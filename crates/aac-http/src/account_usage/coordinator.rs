@@ -4516,7 +4516,7 @@ mod tests {
             .enumerate()
             .map(|(index, email)| {
                 fleet_candidate(
-                    &format!("d{:x}", index + 1),
+                    &format!("{:x}", index + 1),
                     &["claude-desktop-profile:default", "claude-profile:default"],
                     &format!("{:x}", index + 1),
                     email,
@@ -4529,13 +4529,13 @@ mod tests {
             Some("default"),
             Ok(json!({"version":1,"action":"inventory","candidates":desktops})),
         );
-        for (alias, prefix) in [("fleet-ubuntu", "u"), ("fleet-mac", "m")] {
+        for alias in ["fleet-ubuntu", "fleet-mac"] {
             let cli: Vec<Value> = accounts
                 .iter()
                 .enumerate()
                 .map(|(index, email)| {
                     fleet_candidate(
-                        &format!("{prefix}{:x}", index + 1),
+                        &format!("{:x}", index + 1),
                         &["discover", "claude-profile:default"],
                         &format!("{:x}", index + 1),
                         email,
@@ -4552,9 +4552,9 @@ mod tests {
         let seed = |fixture: &Arc<FleetFixture>| {
             for (index, email) in accounts.iter().enumerate() {
                 let key = format!("{:x}", index + 1);
-                fleet_ok_collect(fixture, "ubuntu", &format!("u{key}"), email, 30.0 + index as f64);
-                fleet_ok_collect(fixture, "mac", &format!("m{key}"), email, 40.0 + index as f64);
-                fleet_ok_collect(fixture, "windows", &format!("d{key}"), email, 50.0 + index as f64);
+                fleet_ok_collect(fixture, "ubuntu", &key, email, 30.0 + index as f64);
+                fleet_ok_collect(fixture, "mac", &key, email, 40.0 + index as f64);
+                fleet_ok_collect(fixture, "windows", &key, email, 50.0 + index as f64);
             }
         };
         for (index, email) in accounts.iter().enumerate() {
