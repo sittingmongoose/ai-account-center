@@ -712,11 +712,37 @@ fn legacy_settled_slot() -> u64 {
         / aac_usage::collector::SETTLED_CHECK_MS
 }
 
+fn unfinished_claude(answer: &Value) -> bool {
+    answer["kinds"]["claude"]["partial"] == true || answer["kinds"]["claude"]["state"] == "pending"
+}
+
+fn keep_as_the_central_does(store: &mut serde_json::Map<String, Value>, answered: &Value) {
+    for (key, print) in answered.as_object().into_iter().flatten() {
+        if print["settledConfirmed"] != true {
+            store.insert(key.clone(), print.clone());
+        } else if let Some(saved) = store.get_mut(key)
+            && let Some(slot) = print.get("settledCheckedSlot")
+        {
+            saved["settledCheckedSlot"] = slot.clone();
+        }
+    }
+}
+
 #[test]
 fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
+    twelve_thousand_settled_claude_files(None);
+}
+
+#[test]
+fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages_after_a_deadline_cut() {
+    twelve_thousand_settled_claude_files(Some(1_000));
+}
+
+fn twelve_thousand_settled_claude_files(first_deadline_ms: Option<u64>) {
     use std::io::Write;
 
     const AGENT_BODY_CAP: usize = 8_389_552;
+    const MAX_ANSWERS: usize = 32;
     const SETTLED_COUNT: usize = 12_000;
     let now_ms = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -812,13 +838,16 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
         + "\n";
     fs::write(&active_path, active_line.as_bytes()).expect("write active file");
 
-    let packed = protocol::pack_settled(&settled_map).expect("pack 12k settled prints");
     let env = Env::from([
         ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
         ("HOME".into(), home.path().to_string_lossy().into_owned()),
         ("PATH".into(), String::new()),
     ]);
-    let build_req = |messages: bool| {
+    let request = |messages: bool, deadline_ms: Option<u64>, store: &serde_json::Map<String, Value>| {
+        let (settled, recent): (serde_json::Map<String, Value>, serde_json::Map<String, Value>) = store
+            .iter()
+            .map(|(key, print)| (key.clone(), print.clone()))
+            .partition(|(_, print)| aac_usage::collector::settled_print(print, settled_before));
         let mut req = json!({
             "kinds": ["claude"],
             "minDateMs": 0,
@@ -827,31 +856,48 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
                 "_store": {
                     "settledBefore": {"claude": settled_before},
                     "settledSlot": slot,
-                    "settledPacked": {"claude": packed}
+                    "settledPacked": {"claude": protocol::pack_settled(&settled).expect("pack settled prints")}
                 },
-                "claude": {}
+                "claude": Value::Object(recent)
             }
         });
         if messages {
             req["messages"] = json!(true);
         }
+        if let Some(deadline_ms) = deadline_ms {
+            req["deadlineMs"] = json!(deadline_ms);
+        }
         protocol::parse_request(req.to_string().as_bytes()).expect("parse 12k request")
     };
+    let whole_answer = |messages: bool| {
+        let mut store = settled_map.clone();
+        let mut sent_messages = Vec::new();
+        let mut deadline_ms = first_deadline_ms;
+        for _ in 0..MAX_ANSWERS {
+            let bytes = protocol::scan_persistent_bounded_bytes(
+                request(messages, deadline_ms.take(), &store),
+                home.path(),
+                &env,
+                AGENT_BODY_CAP,
+            );
+            assert!(
+                bytes.len() <= AGENT_BODY_CAP,
+                "messages={messages} reply {} exceeded agent cap {AGENT_BODY_CAP}",
+                bytes.len()
+            );
+            let answer: Value = serde_json::from_slice(&bytes).expect("parse bounded reply");
+            keep_as_the_central_does(&mut store, &answer["kinds"]["claude"]["fingerprints"]);
+            sent_messages.extend(answer["messages"].as_array().into_iter().flatten().cloned());
+            if !unfinished_claude(&answer) && answer["messagesCut"] != true {
+                return (bytes, sent_messages);
+            }
+        }
+        panic!("the messages={messages} answer did not become whole within {MAX_ANSWERS} answers");
+    };
 
-    let without_msgs = protocol::scan_persistent_bounded_bytes(build_req(false), home.path(), &env, AGENT_BODY_CAP);
-    let with_msgs = protocol::scan_persistent_bounded_bytes(build_req(true), home.path(), &env, AGENT_BODY_CAP);
+    let (without_msgs, _) = whole_answer(false);
+    let (with_msgs, msgs) = whole_answer(true);
 
-    assert!(
-        without_msgs.len() <= AGENT_BODY_CAP,
-        "messages=false reply {} exceeded cap {AGENT_BODY_CAP}",
-        without_msgs.len()
-    );
-    assert!(
-        with_msgs.len() <= AGENT_BODY_CAP,
-        "messages=true reply {} exceeded agent cap {AGENT_BODY_CAP} (messages=false was {})",
-        with_msgs.len(),
-        without_msgs.len()
-    );
     assert!(
         with_msgs.len() <= without_msgs.len() + 65_536,
         "messages=true reply ({}) should stay close to messages=false ({})",
@@ -861,7 +907,6 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
 
     let parsed: Value = serde_json::from_slice(&with_msgs).expect("parse bounded reply");
     assert_eq!(parsed["kinds"]["claude"]["settledPacked"], true);
-    let msgs = parsed["messages"].as_array().expect("messages array");
     assert_eq!(
         msgs.len(),
         1,
