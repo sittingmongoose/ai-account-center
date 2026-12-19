@@ -891,17 +891,28 @@ fn a_store_that_appears_later_keeps_the_usage_of_a_run_deleted_inside_it() {
 fn the_entry_of_a_deleted_store_leaves_once_the_central_drops_it() {
     let CursorCase { mut lab, a, .. } = cursor_case();
     let filekey = util::filekey("cursor", &a);
-    let entry = |lab: &Lab| lab.records().join(format!("{filekey}.rec")).exists();
-    assert!(entry(&lab));
+    let entry = |lab: &Lab, suffix: &str| lab.records().join(format!("{filekey}.{suffix}")).exists();
+    assert!(entry(&lab, "rec"));
     assert_eq!(lab.entries().len(), 2);
     fs::remove_file(&a).unwrap();
     lab.scan();
     assert!(
-        !lab.central.prints.contains_key(&filekey),
-        "the whole snapshot drops the store"
+        lab.central.prints.contains_key(&filekey),
+        "the deleted store is kept by its tombstone"
     );
+    assert!(entry(&lab, "kep"), "{:?}", lab.entries());
+    assert_eq!(lab.central.total("i"), 137);
+    lab.min_date_ms = hour_ago(4) + HOUR;
+    let aged = lab.scan();
+    assert_ne!(aged["kinds"]["cursor"]["partial"], true, "{aged}");
+    assert!(
+        aged["kinds"]["cursor"]["fingerprints"].get(&filekey).is_none(),
+        "the tombstone leaves with the window: {aged}"
+    );
+    lab.central.prints.remove(&filekey);
+    lab.central.rows.remove(&filekey);
     lab.scan();
-    assert!(!entry(&lab), "{:?}", lab.entries());
+    assert!(!entry(&lab, "rec") && !entry(&lab, "kep"), "{:?}", lab.entries());
     assert_eq!(lab.entries().len(), 1, "the other store keeps its entry");
 }
 

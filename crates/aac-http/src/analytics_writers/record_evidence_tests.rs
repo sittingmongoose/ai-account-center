@@ -15,6 +15,8 @@ struct Lab {
     store: Arc<aac_store::engine::Engine>,
     now: i64,
     old_at: i64,
+    window: std::cell::Cell<Option<i64>>,
+    messages: std::cell::Cell<bool>,
 }
 
 impl Lab {
@@ -33,25 +35,39 @@ impl Lab {
             store,
             now,
             old_at,
+            window: std::cell::Cell::new(None),
+            messages: std::cell::Cell::new(true),
         }
     }
 
     fn cutoff(&self) -> i64 {
-        self.now - 31 * DAY
+        self.window.get().unwrap_or(self.now - 31 * DAY)
     }
 
     fn pass(&self, kind: &str, when: i64, agent: Agent, cap: Option<usize>) -> (String, bool) {
+        let (state, truncated, _) = self.pass_answer(kind, when, agent, cap);
+        (state, truncated)
+    }
+
+    fn pass_answer(
+        &self,
+        kind: &str,
+        when: i64,
+        agent: Agent,
+        cap: Option<usize>,
+    ) -> (String, bool, Value) {
         let kinds = [kind.to_owned()];
         let cutoff = self.cutoff();
         let mut checkpoint =
             scan_state::Checkpoint::load(&self.store, "ubuntu").expect("checkpoint");
-        let args = scan_request(&kinds, cutoff, json!({}), false, None, true);
+        let args = scan_request(&kinds, cutoff, json!({}), false, None, self.messages.get());
         let requests = checkpoint
             .requests(&self.store, "ubuntu", args, &kinds, &HashMap::new(), when)
             .expect("requests");
         let env = aac_usage::discover::Env::default();
         let mut calls = Vec::new();
         let mut truncated = false;
+        let mut last = Value::Null;
         for batch in &requests.batches {
             let req = checkpoint
                 .args(&self.store, "ubuntu", &requests, batch)
@@ -74,6 +90,7 @@ impl Lab {
             truncated |= answer["truncated"] == true
                 || answer["messagesCut"] == true
                 || answer["kinds"][kind]["partial"] == true;
+            last = answer;
             calls.push((
                 batch.clone(),
                 Call::Answered {
@@ -115,7 +132,7 @@ impl Lab {
                 .refused
                 .is_empty()
         );
-        (state, truncated)
+        (state, truncated, last)
     }
 
     fn cold_answer_bytes(&self, kind: &str) -> usize {
@@ -394,4 +411,148 @@ fn a_cursor_run_moved_into_a_new_store_across_cut_pages_is_counted_once() {
     );
     assert_eq!(lab.input_at(lab.old_at), 100);
     assert_eq!(lab.kept_entries("cursor"), 0);
+}
+
+fn graves(answer: &Value, kind: &str) -> usize {
+    answer["kinds"][kind]["fingerprints"]
+        .as_object()
+        .map(|prints| {
+            prints
+                .values()
+                .filter(|print| {
+                    print["head"]
+                        .as_str()
+                        .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn two_stores(lab: &Lab) -> (PathBuf, PathBuf) {
+    let a = cursor_store(lab, "a-project");
+    let b = cursor_store(lab, "b-project");
+    cursor_runs(
+        &a,
+        &[
+            ("run-a-old".into(), lab.old_at, 100),
+            ("run-a".into(), lab.old_at + HOUR, 30),
+        ],
+    );
+    cursor_runs(&b, &[("run-b".into(), lab.old_at + 2 * HOUR, 7)]);
+    (a, b)
+}
+
+fn remove_store(db: &Path) {
+    std::fs::remove_dir_all(
+        db.ancestors()
+            .nth(3)
+            .expect("the project folder of the store"),
+    )
+    .expect("delete the project");
+}
+
+#[test]
+fn a_deleted_cursor_store_keeps_its_usage_and_a_restored_one_counts_once() {
+    let lab = Lab::new();
+    let (_, b) = two_stores(&lab);
+    assert_eq!(lab.pass("cursor", lab.now, Agent::Indexed, None).0, "ok");
+    assert_eq!(lab.input_total(), 137);
+    remove_store(&b);
+    let (state, _, gone) = lab.pass_answer("cursor", lab.now + 30_000, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(graves(&gone, "cursor"), 1, "{gone}");
+    assert_eq!(lab.input_total(), 137, "the deleted store keeps its usage");
+    assert_eq!(lab.input_at(lab.old_at + 2 * HOUR), 7);
+    let (state, _, again) = lab.pass_answer("cursor", lab.now + 60_000, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(graves(&again, "cursor"), 1, "{again}");
+    assert_eq!(lab.input_total(), 137);
+    let b = cursor_store(&lab, "b-project");
+    cursor_runs(&b, &[("run-b".into(), lab.old_at + 2 * HOUR, 7)]);
+    let (state, _, back) = lab.pass_answer("cursor", lab.now + 90_000, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(graves(&back, "cursor"), 0, "{back}");
+    assert_eq!(lab.input_total(), 137, "the restored store counts once");
+    assert_eq!(lab.kept_entries("cursor"), 0);
+}
+
+#[test]
+fn a_deleted_cursor_store_lets_quiet_scans_return_to_deltas_and_leaves_with_the_window() {
+    let lab = Lab::new();
+    lab.messages.set(false);
+    let (a, b) = two_stores(&lab);
+    let mut when = lab.now;
+    assert_eq!(lab.pass("cursor", when, Agent::Indexed, None).0, "ok");
+    remove_store(&b);
+    when += 30_000;
+    let (_, _, gone) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+    assert_eq!(gone["kinds"]["cursor"]["cursorSnapshot"], "whole", "{gone}");
+    assert_eq!(graves(&gone, "cursor"), 1, "{gone}");
+    let mut snapshots = Vec::new();
+    for _ in 0..2 {
+        when += 30_000;
+        let (state, _, quiet) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+        assert_eq!(state, "ok");
+        snapshots.push(quiet["kinds"]["cursor"]["cursorSnapshot"].clone());
+    }
+    assert_eq!(snapshots.last(), Some(&json!("delta")), "{snapshots:?}");
+    assert_eq!(lab.input_total(), 137);
+    cursor_runs(&a, &[("run-a-new".into(), lab.old_at + 3 * HOUR, 1000)]);
+    when += 30_000;
+    let (state, _, delta) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(delta["kinds"]["cursor"]["cursorSnapshot"], "delta", "{delta}");
+    assert_eq!(lab.input_total(), 1137, "a delta beside a tombstone is applied");
+    assert_eq!(lab.input_at(lab.old_at + 2 * HOUR), 7);
+    lab.window.set(Some(lab.old_at + 3 * HOUR));
+    when += 30_000;
+    let (state, _, aged) = lab.pass_answer("cursor", when, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(graves(&aged, "cursor"), 0, "{aged}");
+    assert_eq!(lab.kept_entries("cursor"), 0);
+    assert_eq!(lab.input_total(), 1000);
+}
+
+#[test]
+fn a_deleted_devin_database_keeps_its_usage_and_a_restored_one_counts_once() {
+    let lab = Lab::new();
+    let devin = Devin::new(&lab);
+    devin.measured("old", lab.old_at, 125);
+    devin.measured("keeper", lab.old_at + HOUR, 50);
+    assert_eq!(devin.pass(lab.now, Agent::Indexed), "ok");
+    assert_eq!(lab.input_total(), 175);
+    let Devin { conn, .. } = devin;
+    drop(conn);
+    let folder = lab.root.join(".local/share/devin/cli");
+    std::fs::remove_dir_all(&folder).expect("delete the database");
+    let (state, _, gone) = lab.pass_answer("devin", lab.now + 30_000, Agent::Indexed, None);
+    assert_eq!(state, "not_installed", "the database is gone, its history stays");
+    assert_eq!(graves(&gone, "devin"), 1, "{gone}");
+    assert_eq!(lab.input_total(), 175, "the deleted database keeps its usage");
+    assert_eq!(lab.input_at(lab.old_at), 125);
+    let (_, _, again) = lab.pass_answer("devin", lab.now + 60_000, Agent::Indexed, None);
+    assert_eq!(graves(&again, "devin"), 1, "{again}");
+    assert_eq!(lab.input_total(), 175);
+    let devin = Devin::new(&lab);
+    devin.measured("old", lab.old_at, 125);
+    devin.measured("keeper", lab.old_at + HOUR, 50);
+    let (state, _, back) = lab.pass_answer("devin", lab.now + 90_000, Agent::Indexed, None);
+    assert_eq!(state, "ok");
+    assert_eq!(graves(&back, "devin"), 0, "{back}");
+    assert_eq!(lab.input_total(), 175, "the restored database counts once");
+    assert_eq!(lab.kept_entries("devin"), 0);
+}
+
+#[test]
+fn deleting_the_last_cursor_store_keeps_its_usage() {
+    let lab = Lab::new();
+    let a = cursor_store(&lab, "a-project");
+    cursor_runs(&a, &[("run-a".into(), lab.old_at, 30)]);
+    assert_eq!(lab.pass("cursor", lab.now, Agent::Indexed, None).0, "ok");
+    remove_store(&a);
+    let (state, _, gone) = lab.pass_answer("cursor", lab.now + 30_000, Agent::Indexed, None);
+    assert_eq!(state, "partial", "no store is left, its history stays");
+    assert_eq!(graves(&gone, "cursor"), 1, "{gone}");
+    assert_eq!(lab.input_total(), 30);
 }

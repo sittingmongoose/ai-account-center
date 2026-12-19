@@ -3426,7 +3426,7 @@ fn finalize_kind(
     let unreadable = kind == "antigravity" && collector.agy_unreadable > 0;
     let enumerated = ran
         && !partial
-        && matches!(state, "ok" | "no_usage")
+        && matches!(state, "ok" | "no_usage" | "not_installed")
         && !collector.truncated
         && !collector.row_cap
         && !collector.expired();

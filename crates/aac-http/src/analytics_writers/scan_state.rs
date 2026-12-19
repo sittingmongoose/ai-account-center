@@ -1633,6 +1633,11 @@ fn cursor_continues(old: &scan_print::Fields<'_>, fresh: &scan_print::Fields<'_>
 
 fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outcome {
     let fields = print.fields();
+    let snapshot = if is_tombstone(print) {
+        CursorSnapshot::Legacy
+    } else {
+        snapshot
+    };
     match snapshot {
         CursorSnapshot::Whole => {
             return Outcome::Accepted {
@@ -2297,12 +2302,18 @@ impl Change<'_, '_, '_> {
         if let Some(loose) = &self.loose {
             held.extend(loose.keys().copied());
         }
-        if snapshot == CursorSnapshot::Delta
-            && held.iter().any(|bucket| !by_bucket.contains_key(bucket))
-        {
-            return Ok(false);
+        if snapshot == CursorSnapshot::Delta {
+            for bucket in held.iter().filter(|bucket| !by_bucket.contains_key(bucket)) {
+                if self
+                    .prior(kind, *bucket, true)?
+                    .values()
+                    .any(|print| !is_tombstone(print))
+                {
+                    return Ok(false);
+                }
+            }
         }
-        let mut prior_count = 0;
+        let mut unpresented = false;
         let mut accepted: HashSet<Arc<str>> = HashSet::new();
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
         let mut whole: HashSet<Arc<str>> = HashSet::new();
@@ -2324,7 +2335,6 @@ impl Change<'_, '_, '_> {
         let mut dropped_prior = false;
         for (bucket, entries) in &by_bucket {
             let prior = self.prior(kind, *bucket, held.contains(bucket))?;
-            prior_count += prior.len();
             for (key, print) in entries {
                 match outcome(print, prior.get(key), snapshot) {
                     Outcome::Settled { .. } => {
@@ -2362,9 +2372,11 @@ impl Change<'_, '_, '_> {
             {
                 dropped_prior = true;
             }
+            unpresented |= prior
+                .iter()
+                .any(|(key, print)| !kept.contains(key) && !is_tombstone(print));
         }
-        if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || prior_count != kept.len())
-        {
+        if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || unpresented) {
             return Ok(false);
         }
         let enumerated = snapshot != CursorSnapshot::Legacy
@@ -3064,7 +3076,10 @@ impl Cache {
             }
         }
         if snapshot == CursorSnapshot::Delta
-            && (!rejected.is_empty() || prior.len() != prints.len())
+            && (!rejected.is_empty()
+                || prior
+                    .iter()
+                    .any(|(key, old)| !prints.contains_key(key) && !is_tombstone(old)))
         {
             self.fingerprints.insert(kind.to_owned(), prior);
             return false;
@@ -4505,6 +4520,121 @@ mod tests {
             }
             assert_eq!(rows_of(store, &restored).0, 2);
         }
+    }
+
+    fn cursor_fixture_store(home: &std::path::Path, project: &str) -> std::path::PathBuf {
+        let db = home.join(format!(".cursor/projects/{project}/sdk-agent-store/store/index.db"));
+        std::fs::create_dir_all(db.parent().expect("parent")).expect("cursor dir");
+        rusqlite::Connection::open(&db)
+            .expect("cursor db")
+            .execute_batch(
+                "CREATE TABLE runs (run_id TEXT, agent_id TEXT, model TEXT, started_at TEXT,
+                  finished_at TEXT, usage_json TEXT);",
+            )
+            .expect("schema");
+        db
+    }
+
+    fn cursor_fixture_run(db: &std::path::Path, id: &str, at: i64, input: u64) {
+        let usage = json!({"inputTokens": input, "outputTokens": 20, "cacheReadTokens": 0,
+            "cacheWriteTokens": 0, "totalTokens": input + 20});
+        rusqlite::Connection::open(db)
+            .expect("cursor db")
+            .execute(
+                "INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)",
+                rusqlite::params![id, aac_num::ecma::to_iso_string(at).expect("iso"), usage.to_string()],
+            )
+            .expect("run");
+    }
+
+    fn cursor_fixture_answer(home: &std::path::Path, whole: &Engine, cutoff: i64) -> Value {
+        let cache = Cache::load(whole, "fixture").expect("whole load");
+        let prints = cache.fingerprints.to_value()["cursor"].clone();
+        let request = json!({"kinds": ["cursor"], "minDateMs": cutoff, "deadlineMs": 80_000,
+            "presence": false, "messages": false,
+            "fingerprints": {"_store": {"cursorIncremental": true}, "cursor": prints}});
+        let request =
+            aac_usage::protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        let bytes = aac_usage::protocol::scan_persistent_owned_bytes(
+            request,
+            home,
+            &aac_usage::discover::Env::default(),
+        );
+        serde_json::from_slice(&bytes).expect("answer")
+    }
+
+    #[test]
+    fn a_cursor_tombstone_beside_delta_answers_applies_alike_in_either_path() {
+        let (one, two, home) = (
+            tempfile::tempdir().expect("one"),
+            tempfile::tempdir().expect("two"),
+            tempfile::tempdir().expect("home"),
+        );
+        let (whole, parts) = (fixture_store(one.path()), fixture_store(two.path()));
+        for store in [&whole, &parts] {
+            let mut cache = Cache::default();
+            assert!(cache.apply_value("claude", &tool_read("claude", 5, 1), true, 0));
+            cache.save(store, "fixture").expect("seed save");
+        }
+        let hour = 3_600_000;
+        let at = (aac_store::engine::now_ms() as i64 / hour - 5) * hour;
+        let cutoff = at - 2 * hour;
+        let a = cursor_fixture_store(home.path(), "a-project");
+        let b = cursor_fixture_store(home.path(), "b-project");
+        cursor_fixture_run(&a, "run-a", at, 100);
+        cursor_fixture_run(&b, "run-b", at + hour, 7);
+        let cursor_input = |store: &Engine| -> u64 {
+            content(&Cache::load(store, "fixture").expect("load"))["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .filter(|row| row["k"] == "cursor")
+                .map(|row| row["i"].as_u64().expect("input"))
+                .sum()
+        };
+        let mut snapshots = Vec::new();
+        let mut step = |label: &str, input: u64| {
+            let answer = cursor_fixture_answer(home.path(), &whole, cutoff);
+            snapshots.push(answer["kinds"]["cursor"]["cursorSnapshot"].clone());
+            both_ways(&whole, &parts, &[("cursor", answer.clone())], cutoff);
+            assert_eq!(cursor_input(&whole), input, "{label}: {snapshots:?}");
+            answer
+        };
+        step("first", 107);
+        std::fs::remove_dir_all(b.ancestors().nth(3).expect("project")).expect("delete");
+        let gone = step("deleted", 107);
+        assert!(
+            gone["kinds"]["cursor"]["fingerprints"]
+                .as_object()
+                .expect("prints")
+                .values()
+                .any(|print| print["head"]
+                    .as_str()
+                    .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))),
+            "{gone}"
+        );
+        step("quiet", 107);
+        step("quiet again", 107);
+        cursor_fixture_run(&a, "run-a-new", at + 2 * hour, 1000);
+        step("delta", 1107);
+        cursor_fixture_run(&a, "run-b", at + hour, 7);
+        let released = step("released in a delta", 1107);
+        let held = content(&Cache::load(&whole, "fixture").expect("load"));
+        assert!(
+            held["fingerprints"]["cursor"]
+                .as_object()
+                .expect("prints")
+                .values()
+                .all(|print| !print["head"]
+                    .as_str()
+                    .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))),
+            "the tombstone leaves once its run is found: {released}"
+        );
+        assert_eq!(
+            snapshots[4..],
+            [json!("delta"), json!("delta")],
+            "{snapshots:?}"
+        );
     }
 
     #[test]

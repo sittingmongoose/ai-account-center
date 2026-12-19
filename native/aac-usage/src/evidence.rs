@@ -27,7 +27,8 @@ const KINDS: [&str; 9] = [
     "omp",
     "vibe",
 ];
-const TOMBSTONE_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
+const SESSION_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
+const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok", "muse", "omp", "vibe"];
 pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
 const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -388,7 +389,7 @@ impl Evidence {
         min_date_ms: i64,
     ) -> HashMap<String, HashSet<String>> {
         let mut out = HashMap::new();
-        for kind in kinds.iter().filter(|kind| TOMBSTONE_KINDS.contains(&kind.as_str())) {
+        for kind in kinds.iter().filter(|kind| SESSION_KINDS.contains(&kind.as_str())) {
             let Some(prints) = prior.kinds.get(kind) else {
                 continue;
             };
@@ -590,11 +591,10 @@ impl Evidence {
             };
             evidence.unheld.insert(kind.to_string(), unheld);
             let read_ids: HashSet<u64> = read.values().flat_map(Records::ids).collect();
-            let resumable = TOMBSTONE_KINDS.contains(&kind);
-            if !cut || resumable {
+            if !cut || SESSION_KINDS.contains(&kind) {
                 evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
             }
-            if resumable {
+            if TOMBSTONE_KINDS.contains(&kind) {
                 evidence.kind_ids.insert(kind.to_string(), read_ids);
             }
         }
@@ -696,7 +696,7 @@ impl Evidence {
                 && let Some(old) = old
             {
                 let present: HashSet<u64> = fresh.ids().collect();
-                let whole_files = TOMBSTONE_KINDS.contains(&kind);
+                let whole_files = SESSION_KINDS.contains(&kind);
                 for rec in &old.recs {
                     let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
                     let in_place = whole_files && !rec.kept && fresh.has_session(old.names.text(rec.session));
