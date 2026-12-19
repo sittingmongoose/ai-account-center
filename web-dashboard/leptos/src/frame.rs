@@ -364,8 +364,10 @@ pub(crate) fn build_action(
         BuildAction::Silent
     } else if state.ready() && resumed && !typing {
         BuildAction::HandOver
-    } else {
+    } else if state.ready() || state == WorkerState::Installing {
         BuildAction::Announce
+    } else {
+        BuildAction::Silent
     }
 }
 
@@ -934,14 +936,14 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_that_cannot_prepare_still_announces_the_new_build() {
+    fn a_slow_worker_announces_and_a_refused_worker_stays_silent() {
         assert_eq!(
             build_action(WorkerState::Waiting, true, false, false),
             BuildAction::HandOver
         );
         assert_eq!(
             build_action(WorkerState::Current, true, false, false),
-            BuildAction::Announce
+            BuildAction::Silent
         );
         assert_eq!(
             build_action(WorkerState::Installing, true, false, false),
