@@ -71,6 +71,7 @@ fn packed_per_print(fingerprints: &Fingerprints) -> f64 {
 struct Agent {
     held: Buckets,
     writable: bool,
+    echoes_next: bool,
 }
 
 impl Agent {
@@ -93,7 +94,7 @@ impl Agent {
         if let Some(sent) = sent {
             ack["sent"] = json!(sent.to_wire());
         }
-        if let Some(next) = ask.get("next") {
+        if let Some(next) = ask.get("next").filter(|_| self.echoes_next) {
             ack["next"] = next.clone();
         }
         json!({ "settledLedger": ack })
@@ -107,11 +108,16 @@ struct Fill {
 }
 
 fn fill(fingerprints: &Fingerprints, writable: bool, limit: usize) -> Fill {
+    fill_with(fingerprints, writable, true, limit)
+}
+
+fn fill_with(fingerprints: &Fingerprints, writable: bool, echoes_next: bool, limit: usize) -> Fill {
     let requests = kind_requests(fingerprints);
     let batch = [KIND.to_owned()];
     let mut agent = Agent {
         held: Buckets::default(),
         writable,
+        echoes_next,
     };
     let mut state: Option<Value> = None;
     let mut out = Fill {
@@ -260,13 +266,14 @@ fn uneven_prints() -> Fingerprints {
 
 fn passes_to_visit_all(sent: &[Buckets]) -> Option<usize> {
     let mut visited = Buckets::default();
-    sent.iter().position(|sent| {
-        for bucket in sent.iter() {
-            visited.insert(bucket);
-        }
-        visited == Buckets::all()
-    })
-    .map(|index| index + 1)
+    sent.iter()
+        .position(|sent| {
+            for bucket in sent.iter() {
+                visited.insert(bucket);
+            }
+            visited == Buckets::all()
+        })
+        .map(|index| index + 1)
 }
 
 #[test]
@@ -303,7 +310,36 @@ fn an_unwritable_ledger_store_visits_uneven_buckets_within_twice_the_packed_pass
         first_sent(&unwritable)
     );
     let writable_passes = writable_passes.expect("the writable store visits every bucket");
-    assert!(writable_passes <= packed + 2, "writable {writable_passes} passes against {packed} budgets");
+    assert!(
+        writable_passes <= packed + 2,
+        "writable {writable_passes} passes against {packed} budgets"
+    );
+    let old_writable = fill_with(&fingerprints, true, false, bound + 4);
+    let old_unwritable = fill_with(&fingerprints, false, false, bound + 4);
+    let old_visited = |fill: &Fill| {
+        let mut visited = Buckets::default();
+        for sent in &fill.sent {
+            for bucket in sent.iter() {
+                visited.insert(bucket);
+            }
+        }
+        visited.iter().count()
+    };
+    println!(
+        "an agent without the echo: writable visits all in {:?} of {} passes, unwritable visits {}/256 in {} passes",
+        passes_to_visit_all(&old_writable.sent),
+        old_writable.requests.len(),
+        old_visited(&old_unwritable),
+        old_unwritable.sent.len()
+    );
+    assert_eq!(
+        (
+            passes_to_visit_all(&old_writable.sent),
+            old_writable.requests.len()
+        ),
+        (Some(writable_passes), writable.requests.len()),
+        "a writable store fills in the same passes with and without the echo"
+    );
     let unwritable_passes = unwritable_passes.unwrap_or_else(|| {
         let mut visited = Buckets::default();
         for sent in &unwritable.sent {

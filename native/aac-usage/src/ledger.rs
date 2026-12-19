@@ -213,7 +213,10 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<&
 fn entry_hash(key: &str, raw: &str) -> Option<(usize, u64)> {
     let fields: EntryFields<'_> = serde_json::from_str(raw).ok()?;
     let bucket = entry_bucket(key, fields.path_key.as_deref());
-    Some((bucket, print_hash(key, raw, fields.settled_checked_slot.map(RawValue::get))))
+    Some((
+        bucket,
+        print_hash(key, raw, fields.settled_checked_slot.map(RawValue::get)),
+    ))
 }
 
 pub struct Verified<'j> {

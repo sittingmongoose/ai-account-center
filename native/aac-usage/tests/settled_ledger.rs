@@ -113,8 +113,7 @@ fn input(answer: &Value) -> u64 {
 
 fn central_hash(key: &str, print: &Value) -> u64 {
     let text = print.to_string();
-    let fields: std::collections::HashMap<String, &serde_json::value::RawValue> =
-        serde_json::from_str(&text).unwrap();
+    let fields: std::collections::HashMap<String, &serde_json::value::RawValue> = serde_json::from_str(&text).unwrap();
     let slot = fields.get("settledCheckedSlot").map(|raw| raw.get());
     ledger::print_hash(key, &text, slot)
 }
@@ -637,7 +636,11 @@ fn seal_unchecked(home: &Path, bucket: usize, digest: u64, json: &[u8]) {
     fs::write(dir.join(format!("{bucket:02x}")), file).unwrap();
 }
 
-fn prepare_omp(index: &Path, digests: &ledger::Digests, sent: Option<&str>) -> (ledger::KindLedger, aac_usage::prior::PriorKindMap) {
+fn prepare_omp(
+    index: &Path,
+    digests: &ledger::Digests,
+    sent: Option<&str>,
+) -> (ledger::KindLedger, aac_usage::prior::PriorKindMap) {
     let mut ask = json!({"id": ID, "digests": digests.to_wire()});
     if let Some(json) = sent {
         let mut buckets = ledger::Buckets::default();
@@ -703,7 +706,10 @@ fn a_ledger_bucket_is_trusted_only_when_its_content_sums_to_its_digest() {
             "{case} under digest A: (matches, loads, loaded B, held on disk, held from wire, missing from wire, wire trusts B, wire sealed)"
         );
         if trusted {
-            assert!(!store.matches(7, digest_b), "content A compared against digest B is a plain miss");
+            assert!(
+                !store.matches(7, digest_b),
+                "content A compared against digest B is a plain miss"
+            );
             assert!(store.matches(7, digest_a), "the miss leaves the sealed bucket in place");
             assert!(loaded_map.get_str(&key_a).is_some());
         }
@@ -721,8 +727,14 @@ fn a_ledger_bucket_is_trusted_only_under_its_own_seal() {
     let (json_a, digest) = bucket7(&key_a);
     let (json_b, digest_b) = bucket7(&key_b);
     let (json_foreign, digest_foreign) = bucket7(&foreign);
-    assert!(ledger::verify(7, digest, json_b.as_bytes()).is_none(), "content B never verifies under digest A");
-    assert!(ledger::verify(7, digest_foreign, json_foreign.as_bytes()).is_none(), "entries of bucket bb never verify for bucket 07");
+    assert!(
+        ledger::verify(7, digest, json_b.as_bytes()).is_none(),
+        "content B never verifies under digest A"
+    );
+    assert!(
+        ledger::verify(7, digest_foreign, json_foreign.as_bytes()).is_none(),
+        "entries of bucket bb never verify for bucket 07"
+    );
     let content_a = ledger::verify(7, digest, json_a.as_bytes()).unwrap();
     let content_b = ledger::verify(7, digest_b, json_b.as_bytes()).unwrap();
     for case in ["intact", "header only", "replaced body", "foreign entries"] {
