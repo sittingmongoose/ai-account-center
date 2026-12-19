@@ -142,7 +142,33 @@ the kit's test server; the retired Slint app downloaded about 3.9 MB and drew af
 measurements, `share/ai-account-center/2026-11-14-leptos-finish/`). Each tab reads only its own data, its module loads
 on first use, and nothing loops while idle.
 
+## Landscape audio
+
+Landscapes starts muted. The player can enable music, environmental sounds and interactions separately.
+The service worker saves all 17 recordings for offline use, about 24.6 MiB in addition to the dashboard
+and artwork. Playback opens the audio context on demand and decodes only the enabled channels for the
+current scene. The speaker button closes the mixer and restores the previous channel choices on the next tap.
+
+The build uses the checked-in recordings. To change them, run these commands from the project root with
+NumPy, SciPy, curl and FFmpeg with libmp3lame available. We verified the render with Python 3.14.4,
+NumPy 2.5.5, SciPy 1.18.1 and FFmpeg 8.0.1.
+
+```sh
+python3 scripts/hologram/score/render.py --fetch
+python3 scripts/hologram/score/render.py --compare
+python3 scripts/hologram/recordings.py target/landscape-score/audio
+```
+
+The first step checks the pinned samples and field recordings. Omit `--fetch` for an offline run with
+those inputs already in `target/landscape-score`. The second renders a fresh copy for comparison.
+The last writes the MP3 files and their content addresses and clip boundaries in `hologram/recordings.js`.
+Keep them together. [The Duo scene guide](../docs/duo-scene-design.md#score-the-place-and-let-the-player-interrupt)
+describes the timing and listening checks.
+
 ## Validation
+
+Put `ffmpeg` on the test machine's PATH. The audio tests decode the packaged recordings to check
+their timing, channel balance, cue boundaries and loop joins.
 
 ```sh
 node --test web-dashboard/tests/*.test.mjs

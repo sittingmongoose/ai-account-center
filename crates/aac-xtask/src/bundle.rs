@@ -78,6 +78,102 @@ fn modes(_dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn verify_recordings(
+    dir: &Path,
+    page: &str,
+    originals: &[String],
+    modules: &mut BTreeMap<String, usize>,
+) -> Result<()> {
+    let marker = page.contains("aac-landscape-recordings");
+    let media: Vec<_> = originals.iter().filter(|f| f.ends_with(".mp3")).collect();
+    let Some(script) = modules.keys().find(|f| f.ends_with("/acoustics.mjs")) else {
+        return require(
+            !marker && media.is_empty(),
+            "Unexpected landscape recordings.",
+        );
+    };
+    let source = fs::read_to_string(dir.join(script))?;
+    if !marker && media.is_empty() && !source.contains(".mp3") {
+        return Ok(());
+    }
+    let count = ui::sound_files().count();
+    require(
+        marker && media.len() == count && page.matches(".mp3\"").count() == count,
+        "Incomplete landscape recording manifest.",
+    )?;
+    ui::check_recording_urls(&source, media.iter().copied())?;
+    let mut total = 0;
+    for (name, limit) in ui::sound_files() {
+        let suffix = format!("/{name}");
+        let path = media
+            .iter()
+            .copied()
+            .find(|f| f.ends_with(&suffix))
+            .ok_or("Missing landscape recording.")?;
+        let bytes = fs::read(dir.join(path))?;
+        let quoted = format!("\"/{path}\"");
+        require(
+            bytes.len() >= 1024
+                && bytes.len() <= limit
+                && *path == ui::recording_path(&name, &bytes)
+                && page.matches(&quoted).count() == 1,
+            &format!("Invalid landscape recording: {path}."),
+        )?;
+        total += bytes.len();
+        modules.insert(path.clone(), limit);
+    }
+    require(
+        total <= ui::RECORDING_LIMIT,
+        "Landscape audio exceeds 36 MiB.",
+    )
+}
+
+fn verify_hologram(
+    dir: &Path,
+    page: &str,
+    originals: &[String],
+) -> Result<BTreeMap<String, usize>> {
+    let mut modules = BTreeMap::new();
+    for (name, budget) in ui::HOLOGRAM_MODULES {
+        let suffix = format!("/{name}.mjs");
+        for path in originals.iter().filter(|path| path.ends_with(&suffix)) {
+            let source = fs::read_to_string(dir.join(path))?;
+            require(
+                !source.is_empty()
+                    && !source.contains("WebAssembly")
+                    && !source.contains(".wasm")
+                    && *path == ui::hologram_path(name, source.as_bytes())
+                    && page.matches(&format!("'/{path}'")).count() == 1
+                    && (name != "detector" || source.contains("export function aacHologramModel(")),
+                &format!("Invalid content-addressed hologram module: {path}."),
+            )?;
+            modules.insert(path.clone(), budget);
+        }
+        require(
+            modules
+                .keys()
+                .filter(|path| path.ends_with(&suffix))
+                .count()
+                <= 1,
+            "Duplicate hologram module.",
+        )?;
+    }
+    if !modules.is_empty() || page.contains("aacLoadHologram") || page.contains("aacLoadDetector") {
+        require(
+            modules.len() == ui::HOLOGRAM_MODULES.len()
+                && page.contains("window.aacLoadHologram")
+                && page.contains("window.aacLoadLandscapes")
+                && page.contains("window.aacLoadScenery")
+                && page.contains("window.aacLoadAcoustics")
+                && page.contains("window.aacLoadDetector")
+                && page.contains("window.aacHologramModel"),
+            "Missing packaged hologram loaders or modules.",
+        )?;
+    }
+    verify_recordings(dir, page, originals, &mut modules)?;
+    Ok(modules)
+}
+
 /// Verify the complete packaged Leptos payload and gzip budgets.
 pub fn verify(dir: &Path) -> Result<Value> {
     let m = read_json(&dir.join("ui-build-manifest.json"))?;
@@ -164,10 +260,14 @@ pub fn verify(dir: &Path) -> Result<Value> {
     )?;
     let page = fs::read_to_string(dir.join("app/index.html"))?;
     require(
-        page.contains(&format!("/pkg/{id}/aac_web.js"))
+        ui::runtime_first(&page, id)
             && page.contains(&format!("/pkg/{id}/aac_web_bg.wasm"))
             && !page.contains("{{PKG}}")
-            && !page.contains("{{CSS}}"),
+            && !ui::HOLOGRAM_MODULES
+                .iter()
+                .any(|(name, _)| page.contains(&format!("{{{{{}}}}}", name.to_uppercase())))
+            && !page.contains("{{CSS}}")
+            && !page.contains("{{RECORDINGS}}"),
         "The packaged app/index.html must start the versioned WebAssembly runtime.",
     )?;
     for f in ["sw.js", ui::SW_RUNTIME] {
@@ -207,6 +307,15 @@ pub fn verify(dir: &Path) -> Result<Value> {
         .filter(|f| !f.ends_with(".br") && !f.ends_with(".gz"))
         .cloned()
         .collect();
+    require(
+        originals
+            .iter()
+            .filter(|path| path.ends_with(".wasm"))
+            .count()
+            == 1,
+        "The dashboard must ship only its WebAssembly runtime.",
+    )?;
+    let lazy = verify_hologram(dir, &page, &originals)?;
     let expected = ui::precache_list(&originals, &fs::read(dir.join("app/app.css"))?);
     let marker = "var PRECACHE = ";
     let stamped = sw
@@ -233,16 +342,25 @@ pub fn verify(dir: &Path) -> Result<Value> {
             &format!("Bundle entry too large: {f} {n} bytes gzipped (max: {max} bytes)."),
         )?;
     }
-    let total = originals
-        .iter()
-        .try_fold(0usize, |sum, f| -> Result<usize> {
-            Ok(sum + gzip(&fs::read(dir.join(f))?)?)
-        })?;
+    let mut total = 0;
+    let mut base = 0;
+    for f in &originals {
+        let bytes = gzip(&fs::read(dir.join(f))?)?;
+        if let Some(max) = lazy.get(f) {
+            require(
+                bytes <= *max,
+                &format!("Bundle entry too large: {f} {bytes} bytes gzipped (max: {max} bytes)."),
+            )?;
+        } else {
+            base += bytes;
+        }
+        total += bytes;
+    }
     require(
-        total <= 4 * 1024 * 1024,
+        base <= 4 * 1024 * 1024,
         &format!(
             "Bundle too large: {:.1}KB gzipped (max: 4096KB).",
-            total as f64 / 1024.0
+            base as f64 / 1024.0
         ),
     )?;
     read_manifest_payload(dir, &m, &files)?;
@@ -332,4 +450,57 @@ pub(crate) fn read_manifest_payload(
         &format!("{unnamed} ({})", differ.join(", ")),
     )?;
     Ok(payload)
+}
+
+#[cfg(test)]
+mod recordings_tests {
+    use super::*;
+
+    #[test]
+    fn recording_paths_are_bound_to_the_asset_the_scene_requests_and_the_page_caches() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let script = "pkg/123456abcdef/acoustics.mjs".to_owned();
+        let mut page = String::from("<meta name=\"aac-landscape-recordings\" content='[");
+        let mut assets = Vec::new();
+        let mut marks = Vec::new();
+        for (j, (file, _)) in ui::sound_files().enumerate() {
+            let bytes = vec![u8::try_from(j)?; 8192];
+            let path = ui::recording_path(&file, &bytes);
+            let target = dir.join(&path);
+            fs::create_dir_all(target.parent().ok_or("missing output directory")?)?;
+            fs::write(target, bytes)?;
+            marks.push(format!("\"/{path}\""));
+            assets.push(path);
+        }
+        assert_eq!(assets.len(), 17);
+        let source = marks.join(",");
+        page.push_str(&source);
+        page.push_str("]'>");
+        let index = dir.join(&script);
+        fs::create_dir_all(index.parent().ok_or("missing output directory")?)?;
+        fs::write(&index, &source)?;
+        let check = |page: &str, files: &[String]| {
+            let mut modules = BTreeMap::from([(script.clone(), 256_000)]);
+            verify_recordings(dir, page, files, &mut modules).map(|()| modules.len())
+        };
+        assert_eq!(check(&page, &assets)?, 18);
+        assert!(check(&page, &assets[1..]).is_err());
+        assert!(check(&page.replace(&marks[2], &marks[5]), &assets).is_err());
+        assert!(check(&page.replace("aac-landscape-recordings", "audio"), &assets).is_err());
+        assert!(check("", &[]).is_err());
+        fs::write(&index, source.replace(&marks[3], &marks[1]))?;
+        assert!(check(&page, &assets).is_err());
+        fs::write(&index, source.replace("touch.mp3", "touch.mp3.bak"))?;
+        assert!(check(&page, &assets).is_err());
+        fs::write(&index, format!("{source},{}", marks[5]))?;
+        assert!(check(&page, &assets).is_err());
+        fs::write(&index, &source)?;
+        fs::write(dir.join(&assets[4]), vec![13; 8192])?;
+        assert!(check(&page, &assets).is_err());
+        fs::write(&index, "export const sample=0")?;
+        assert_eq!(check("", &[])?, 1);
+        Ok(())
+    }
 }

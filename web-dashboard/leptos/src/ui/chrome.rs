@@ -245,6 +245,7 @@ fn tab_links(ctx: FrameCtx) -> impl IntoView {
 fn tools(ctx: FrameCtx) -> impl IntoView {
     let pill = update_pill(ctx);
     view! {
+        <crate::hologram::Entry ctx=ctx/>
         <RefreshButton ctx=ctx/>
         <button class="icon-btn" class:upd-run=move || pill.with(|p| p.running)
             aria-label=move || pill.with(|p| p.label()) title=move || pill.with(|p| p.tip())
@@ -313,6 +314,7 @@ fn AccountMenu(ctx: FrameCtx) -> impl IntoView {
 
 #[component]
 pub fn FrameShell(ctx: FrameCtx, children: Children) -> impl IntoView {
+    crate::hologram::provide_mode(ctx);
     let theme = ctx.theme;
     let cycle = move |_| {
         let next = match theme.get_untracked().as_str() {
@@ -333,6 +335,7 @@ pub fn FrameShell(ctx: FrameCtx, children: Children) -> impl IntoView {
                     <nav class="nav">{tab_links(ctx)}</nav>
                     <div class="chrome-right">
                         {status_words(ctx)}
+                        <crate::hologram::Entry ctx=ctx/>
                         <RefreshButton ctx=ctx/>
                         <button class="upd-btn" class:upd-run=move || pill.with(|p| p.running) title=move || pill.with(|p| p.tip())
                             on:click=move |_| ctx.update_apps()>{update_icon(pill)}<span class="tnum">{move || pill.with(|p| p.label())}</span></button>

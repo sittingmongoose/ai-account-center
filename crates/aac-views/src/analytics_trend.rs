@@ -589,6 +589,7 @@ mod tests {
             }),
             cost_missing: false,
             blend: Vec::new(),
+            gap_tools: Vec::new(),
         }
     }
 
@@ -767,6 +768,7 @@ mod tests {
             }),
             cost_missing: false,
             blend: Vec::new(),
+            gap_tools: Vec::new(),
         };
         let range = BlockRange {
             a2: 1_762_056_000_000,

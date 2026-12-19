@@ -1,0 +1,113 @@
+import { reels } from './recordings.js';
+
+const rate = 44100;
+
+export function landscapeDuration(name) {
+  for (const field of Object.values(reels.ambience)) {
+    const clip = field.clips[name];
+    if (clip) return clip[1] / rate;
+  }
+  return 0;
+}
+
+async function checked(response, reel) {
+  if (!response?.ok || response.redirected) throw new Error('Missing recording');
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength !== reel.bytes) throw new Error('Incomplete recording');
+  if (globalThis.crypto?.subtle) {
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    const id = Array.from(new Uint8Array(hash, 0, 6), n => n.toString(16).padStart(2, '0')).join('');
+    if (!reel.url.startsWith('/pkg/' + id + '/')) throw new Error('Wrong recording');
+  }
+  return bytes;
+}
+
+async function recording(reel, signal) {
+  try {
+    const response = await fetch(reel.url, { mode: 'same-origin', signal });
+    return await checked(response, reel);
+  } catch (error) {
+    if (signal.aborted || !('caches' in globalThis)) throw error;
+    for (const name of await caches.keys()) {
+      if (signal.aborted) throw error;
+      if (!name.startsWith('aac-shell-')) continue;
+      try {
+        const saved = await (await caches.open(name)).match(reel.url);
+        if (saved) return await checked(saved, reel);
+      } catch {
+        continue;
+      }
+    }
+    throw error;
+  }
+}
+
+function closeSeam(buffer, offset, frames, padding) {
+  const n = Math.round(buffer.sampleRate * .012);
+  if (offset < n || frames < n || !n) throw new Error('Invalid recording cue');
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const data = buffer.getChannelData(channel);
+    const end = offset + frames;
+    for (let i = 0; i < n; i++) {
+      const x = i / n;
+      const w = x * x * (3 - 2 * x);
+      data[end - n + i] += w * (data[offset - n + i] - data[end - n + i]);
+    }
+    const bridge = Math.min(12, n);
+    const correction = (data[offset] - data[end - 1]) * .5;
+    for (let i = 0; i < bridge; i++) {
+      const x = 1 - i / bridge;
+      const step = x * x * (3 - 2 * x) * correction;
+      data[end - 1 - i] += step;
+      data[offset + i] -= step;
+    }
+    if (padding) data.copyWithin(end, offset, offset + Math.min(padding, bridge));
+  }
+}
+
+export function recordingBank(reel, buffer) {
+  const extra = buffer.duration - reel.frames / rate;
+  if (!Number.isFinite(extra) || extra < -.003 || extra > .08 || buffer.numberOfChannels !== reel.channels) {
+    throw new Error('Incorrect recording format');
+  }
+  const delay = extra > .022 ? 1105 / rate : 0;
+  const padding = Math.round((reel.loopPadding ?? 0) / rate * buffer.sampleRate);
+  const clips = new Map();
+  for (const [name, [first, length, loop]] of Object.entries(reel.clips)) {
+    const offset = Math.round((first / rate + delay) * buffer.sampleRate);
+    const frames = Math.round(length / rate * buffer.sampleRate);
+    if (offset < 0 || frames < 1 || offset + frames > buffer.length) throw new Error('Invalid recording cue');
+    if (loop) {
+      if (padding < 0 || offset < padding || offset + frames + padding > buffer.length) throw new Error('Invalid loop padding');
+      closeSeam(buffer, offset, frames, padding);
+    }
+    const start = offset / buffer.sampleRate;
+    const duration = frames / buffer.sampleRate;
+    clips.set(name, {
+      start, duration, loop,
+      play(source, when, seek = 0) {
+        source.buffer = buffer;
+        if (loop) {
+          source.loop = true;
+          source.loopStart = start;
+          source.loopEnd = start + duration;
+          source.start(when, start + (seek % duration));
+        } else if (seek < duration) {
+          source.start(when, start + seek, duration - seek);
+        } else {
+          return false;
+        }
+        return true;
+      },
+    });
+  }
+  return { clips, meter: reel.meter, tempi: reel.tempi, title: reel.title };
+}
+
+export async function openBank(context, channel, kind, signal, read = recording) {
+  const reel = channel === 'sounds' ? reels.sounds : reels[channel][kind];
+  const bytes = await read(reel, signal);
+  if (signal.aborted) return;
+  const buffer = await context.decodeAudioData(bytes);
+  if (!signal.aborted) return recordingBank(reel, buffer);
+}

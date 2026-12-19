@@ -114,20 +114,185 @@ pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
     fingerprint_inputs(&root.join("web-dashboard/leptos"), &[])?;
     fingerprint_inputs(root, &leptos_inputs())
 }
+
+pub(crate) const HOLOGRAM_MODULES: [(&str, usize); 5] = [
+    ("hologram", 128 * 1024),
+    ("detector", 2304 * 1024),
+    ("landscapes", 384 * 1024),
+    ("scenery", 4480 * 1024),
+    ("acoustics", 832 * 1024),
+];
+const HOLOGRAM_SCRIPT: &str = "scripts/bundle-hologram.mjs";
+
+pub(crate) fn hologram_path(name: &str, bytes: &[u8]) -> String {
+    format!("pkg/{}/{name}.mjs", &sha(bytes)[..12])
+}
+
+pub(crate) fn sound_files() -> impl Iterator<Item = (String, usize)> {
+    [
+        "skyline", "columns", "ribbon", "heat", "stack", "deck", "ring", "beams",
+    ]
+    .into_iter()
+    .flat_map(|kind| {
+        [
+            (format!("score-{kind}.mp3"), 4 * 1024 * 1024),
+            (format!("field-{kind}.mp3"), 2 * 1024 * 1024),
+        ]
+    })
+    .chain([("touch.mp3".to_owned(), 1024 * 1024)])
+}
+
+pub(crate) fn recording_path(name: &str, bytes: &[u8]) -> String {
+    format!("pkg/{}/{name}", &sha(bytes)[..12])
+}
+
+pub(crate) const RECORDING_LIMIT: usize = 36 * 1024 * 1024;
+
+pub(crate) fn check_recording_urls<'a>(
+    source: &str,
+    paths: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let mut count = 0;
+    for path in paths {
+        if !['"', '\'', '`']
+            .iter()
+            .any(|quote| source.contains(&format!("{quote}/{path}{quote}")))
+        {
+            return Err(format!("The sound player does not reference /{path}.").into());
+        }
+        count += 1;
+    }
+    if count != sound_files().count() || source.matches(".mp3").count() != count {
+        return Err("Incomplete landscape player recordings.".into());
+    }
+    Ok(())
+}
+
+fn package_recordings(root: &Path, files: &mut BTreeMap<String, Vec<u8>>) -> Result<String> {
+    let dir = root.join("web-dashboard/hologram/recordings");
+    let mut addresses = Vec::new();
+    let mut total = 0;
+    for (name, budget) in sound_files() {
+        let bytes = fs::read(dir.join(&name))?;
+        if bytes.len() > budget || bytes.len() < 1024 {
+            return Err(format!("Unexpected landscape recording size for {name}").into());
+        }
+        total += bytes.len();
+        if total > RECORDING_LIMIT {
+            return Err("Landscape audio exceeds 36 MiB.".into());
+        }
+        let path = recording_path(&name, &bytes);
+        addresses.push(format!("/{path}"));
+        files.insert(path, bytes);
+    }
+    Ok(serde_json::to_string(&addresses)?)
+}
+
+fn bundle_hologram(root: &Path) -> Result<BTreeMap<String, String>> {
+    let output = Command::new("bun")
+        .arg(HOLOGRAM_SCRIPT)
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "Hologram bundling failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn packaged_hologram(root: &Path, manifest: &Value) -> Result<BTreeMap<String, String>> {
+    let mut modules = BTreeMap::new();
+    let files = manifest["files"]
+        .as_array()
+        .ok_or("Missing packaged files")?;
+    for (name, _) in HOLOGRAM_MODULES {
+        let suffix = format!("/{name}.mjs");
+        let path = files
+            .iter()
+            .filter_map(|row| row["path"].as_str())
+            .find(|path| path.ends_with(&suffix))
+            .ok_or("Missing packaged hologram module")?;
+        if !crate::bundle::safe_path(path) {
+            return Err("Invalid packaged hologram path".into());
+        }
+        let source = fs::read_to_string(root.join("dist/ui").join(path))?;
+        if hologram_path(name, source.as_bytes()) != path {
+            return Err("Incorrect packaged hologram module hash".into());
+        }
+        modules.insert(name.into(), source);
+    }
+    Ok(modules)
+}
+
 /// Render app files with runtime and stylesheet addresses.
 pub fn staged_app_files(crate_dir: &Path, id: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+    render_app(crate_dir, id, bundle_hologram)
+}
+
+pub(crate) fn runtime_first(page: &str, id: &str) -> bool {
+    page.split_once("/pkg/")
+        .is_some_and(|(_, path)| path.starts_with(&format!("{id}/aac_web.js")))
+}
+
+fn render_app(
+    crate_dir: &Path,
+    id: &str,
+    modules: impl FnOnce(&Path) -> Result<BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let template = fs::read_to_string(crate_dir.join("index.html"))?;
     if !template.contains("{{PKG}}") || !template.contains("{{CSS}}") {
         return Err("The Leptos page template must reference {{PKG}} and {{CSS}}.".into());
     }
     let css = fs::read(crate_dir.join("style/app.css"))?;
-    let html = template
+    let mut html = template
         .replace("{{PKG}}", &format!("/pkg/{id}"))
         .replace("{{CSS}}", &format!("/app/app.css?v={}", &sha(&css)[..12]));
-    let mut map = BTreeMap::from([
-        ("app/index.html".into(), html.into_bytes()),
-        ("app/app.css".into(), css),
-    ]);
+    let mut map = BTreeMap::new();
+    let root = crate_dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("Missing dashboard root")?;
+    if root.join(HOLOGRAM_SCRIPT).exists()
+        || HOLOGRAM_MODULES
+            .iter()
+            .any(|(name, _)| html.contains(&format!("{{{{{}}}}}", name.to_uppercase())))
+    {
+        let mut bundles = modules(root)?;
+        let player = bundles.get("acoustics").ok_or("Missing landscape player")?;
+        if html.contains("{{RECORDINGS}}") || player.contains(".mp3") {
+            if html.matches("{{RECORDINGS}}").count() != 1
+                || !html.contains("aac-landscape-recordings")
+            {
+                return Err("Expected one landscape recording manifest.".into());
+            }
+            let list = package_recordings(root, &mut map)?;
+            check_recording_urls(player, map.keys())?;
+            html = html.replace("{{RECORDINGS}}", &list);
+        }
+        for (name, _) in HOLOGRAM_MODULES {
+            let token = format!("{{{{{}}}}}", name.to_uppercase());
+            if html.matches(&token).count() != 1 {
+                return Err(format!("Expected one {token} loader in the dashboard.").into());
+            }
+            let bytes = bundles
+                .remove(name)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing hologram bundle")?
+                .into_bytes();
+            let path = hologram_path(name, &bytes);
+            html = html.replace(&token, &format!("/{path}"));
+            map.insert(path, bytes);
+        }
+    }
+    if html.contains("{{PAGE_ID}}") && !runtime_first(&html, id) {
+        return Err("Older tabs need the runtime as the first package URL on the page.".into());
+    }
+    html = html.replace("{{PAGE_ID}}", &sha(html.as_bytes())[..12]);
+    map.insert("app/index.html".into(), html.into_bytes());
+    map.insert("app/app.css".into(), css);
     for font in ["MartianMono.ttf", "OFL-MartianMono.txt"] {
         map.insert(
             format!("app/{font}"),
@@ -887,7 +1052,9 @@ pub(crate) fn validate_manifest_stamps(
         );
     }
     let id = manifest["buildId"].as_str().ok_or("Missing build id")?;
-    let mut staged = staged_app_files(&root.join("web-dashboard/leptos"), id)?;
+    let mut staged = render_app(&root.join("web-dashboard/leptos"), id, |root| {
+        packaged_hologram(root, manifest)
+    })?;
     staged.insert(SW_RUNTIME.into(), read_worker()?);
     let shell = shell_fingerprint(&root.join("web-dashboard/public"), &staged)?;
     let hash = shell["sha256"].as_str().ok_or("Missing shell hash")?;
@@ -941,6 +1108,45 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soundtrack_package_binds_all_seventeen_independent_recordings_to_the_shell() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let dest = root.join("web-dashboard/hologram/recordings");
+        fs::create_dir_all(&dest)?;
+        let mut bytes = vec![0; 2048];
+        for (n, (name, _)) in sound_files().enumerate() {
+            bytes[0] = u8::try_from(n)?;
+            fs::write(dest.join(name), &bytes)?;
+        }
+        let pack = || -> Result<Vec<String>> {
+            let mut files = BTreeMap::new();
+            let list: Vec<String> = serde_json::from_str(&package_recordings(root, &mut files)?)?;
+            let cache = precache_list(&files.keys().cloned().collect::<Vec<_>>(), b"");
+            assert_eq!(files.len(), 17);
+            assert_eq!(list.len(), files.len());
+            assert!(list.iter().all(|p| cache.contains(p)));
+            Ok(list)
+        };
+        let a = pack()?;
+        bytes[0] = 45;
+        let path = dest.join("score-skyline.mp3");
+        fs::write(&path, &bytes)?;
+        let b = pack()?;
+        assert_ne!(a[0], b[0]);
+        assert_eq!(a[1..], b[1..]);
+        assert_eq!(
+            b[0],
+            format!("/pkg/{}/score-skyline.mp3", &sha(&bytes)[..12])
+        );
+        fs::write(&path, [0; 64])?;
+        assert!(package_recordings(root, &mut BTreeMap::new()).is_err());
+        fs::remove_file(&path)?;
+        assert!(package_recordings(root, &mut BTreeMap::new()).is_err());
+        Ok(())
+    }
+
     use base64::Engine as _;
 
     const NAMED_WASM: [u8; 19] = [

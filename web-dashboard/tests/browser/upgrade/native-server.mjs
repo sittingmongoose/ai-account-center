@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homeSubstitutes } from './home-recovery.mjs';
+import { stampPriorRenderer } from './renderer-fixture.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.argv[2]);
@@ -39,17 +40,21 @@ function readManifest(dir) {
   return JSON.parse(fs.readFileSync(path.join(dir, 'ui-build-manifest.json'), 'utf8'));
 }
 
-function buildOlderUi(sourceUiDir, destDir) {
-  const manifest = readManifest(sourceUiDir);
-  const pkg = manifest.buildId;
-  const stamp = manifest.shellBuildId;
-  const ids = { pkg: flipHex(pkg), stamp: flipHex(stamp) };
+function copyUncompressedUi(sourceUiDir, destDir) {
   fs.rmSync(destDir, { recursive: true, force: true });
   fs.cpSync(sourceUiDir, destDir, {
     recursive: true,
     dereference: true,
     filter: (source) => !/\.(br|gz)$/.test(source),
   });
+}
+
+function buildOlderUi(sourceUiDir, destDir) {
+  const manifest = readManifest(sourceUiDir);
+  const pkg = manifest.buildId;
+  const stamp = manifest.shellBuildId;
+  const ids = { pkg: flipHex(pkg), stamp: flipHex(stamp) };
+  copyUncompressedUi(sourceUiDir, destDir);
   fs.renameSync(path.join(destDir, 'pkg', pkg), path.join(destDir, 'pkg', ids.pkg));
   const rewrite = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -229,6 +234,13 @@ const builds = {
 };
 builds.second = builds.older;
 
+if (currentManifest.files?.some(file => file.path.endsWith('/hologram.mjs')) &&
+    fs.readFileSync(path.join(uiDir, 'app/index.html'), 'utf8').includes('data-aac-page=')) {
+  const dir = path.join(runTempDir, 'prior-renderer');
+  copyUncompressedUi(uiDir, dir);
+  builds.priorRenderer = buildSummary(dir, stampPriorRenderer(dir));
+}
+
 const backends = {};
 
 const mainPort = await freePort();
@@ -262,6 +274,7 @@ const started = [
   await startStaticBackend('older', olderUiDir),
 ];
 backends.second = backends.older;
+if (builds.priorRenderer) started.push(await startStaticBackend('priorRenderer', builds.priorRenderer.dir));
 
 for (const [name, envKey] of [
   ['previous', 'AAC_UPGRADE_PREVIOUS_UI'],
@@ -277,7 +290,7 @@ for (const [name, envKey] of [
 await Promise.all(started.map(({ name, child, port: p }) => waitForHealth(name, child, p)));
 
 const homeReads = homeSubstitutes(JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/home-view.json'), 'utf8')));
-const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, homeFixture: false };
+const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, shortSong: false, homeFixture: false };
 const isApiPath = (pathname) => /^\/(?:api|v0)(?:\/|$)|^\/ws$/i.test(pathname);
 
 function readJsonBody(req) {
@@ -402,6 +415,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const body = await readJsonBody(req);
         if (typeof body.oldWorker === 'boolean') state.oldWorker = body.oldWorker;
+        if (typeof body.shortSong === 'boolean') state.shortSong = body.shortSong;
         if (typeof body.homeFixture === 'boolean') state.homeFixture = body.homeFixture;
         if (typeof body.uiVersion === 'string') state.uiVersion = body.uiVersion;
         if (typeof body.delayClassicMs === 'number' && Number.isFinite(body.delayClassicMs) && body.delayClassicMs >= 0) {
@@ -419,6 +433,14 @@ const server = http.createServer(async (req, res) => {
       }
       return;
     }
+  }
+
+  if (state.shortSong && req.method === 'GET' && /^\/pkg\/[a-f0-9]{12}\/score-heat\.mp3$/.test(pathname) &&
+      currentManifest.files.some(file => '/' + file.path === pathname)) {
+    const bytes = fs.readFileSync(path.join(uiDir, pathname)).subarray(0, -1024);
+    res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': bytes.length, 'cache-control': 'no-store' });
+    res.end(bytes);
+    return;
   }
 
   if (state.failPath && pathname === state.failPath) {

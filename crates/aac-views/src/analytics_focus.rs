@@ -9,7 +9,7 @@
 use crate::analytics_accounts::{self, Account, QuotaWindow};
 use crate::analytics_charts::{dash_line, dash_polyline};
 use crate::analytics_quota::{self, Projection, Sample};
-use crate::analytics_quota_view::{Ctx, window_shape};
+use crate::analytics_quota_view::{Ctx, current, window_shape};
 use crate::analytics_spark;
 use crate::analytics_time::{self, D, H};
 use crate::analytics_view;
@@ -91,13 +91,13 @@ struct Dot {
 }
 
 #[derive(Clone, Debug)]
-struct SeriesRef {
-    account: usize,
-    window: usize,
+pub(crate) struct SeriesRef {
+    pub(crate) account: usize,
+    pub(crate) window: usize,
     shade: usize,
     dash: usize,
     width: f64,
-    name: String,
+    pub(crate) name: String,
     tag: String,
 }
 
@@ -318,35 +318,11 @@ impl Pen {
     }
 }
 
-/// `focusChart`: one account's chart, its geometry and every word it draws.
-#[allow(clippy::too_many_lines, clippy::collapsible_if)]
-pub fn focus_chart(
-    payload: &Value,
+pub(crate) fn focus_series(
     accounts: &[Account],
     account: &Account,
     ctx: &Ctx,
-    zone: &Zone,
-    style: intl::Style,
-) -> R<Value> {
-    let now = ctx.now;
-    let w = ctx
-        .focus_width
-        .filter(|w| w.is_finite())
-        .map_or(1200.0, |w| w.max(320.0));
-    let h = ctx
-        .focus_height
-        .filter(|h| h.is_finite())
-        .map_or(270.0, |h| h.max(160.0));
-    let (pl, pr, ptop, pb) = PAD;
-    let plot_w = w - pl - pr;
-    let plot_h = h - ptop - pb;
-    let obs_w = ecma::math_round(plot_w * 0.7);
-    let gap = 18.0;
-    let obs_end = pl + obs_w;
-    let f_start = pl + obs_w + gap;
-    let hist = analytics_accounts::history_start(payload, now)?;
-    let t0 = (now - 7 * D).max(hist - 20 * 60_000);
-    let t1 = now;
+) -> R<(bool, bool, Vec<SeriesRef>)> {
     let prim = account.main().map(|w| w.key.clone());
     let peers: Vec<&Account> = accounts
         .iter()
@@ -443,6 +419,39 @@ pub fn focus_chart(
             });
         }
     }
+    Ok((comparable, cmp, series))
+}
+
+/// `focusChart`: one account's chart, its geometry and every word it draws.
+#[allow(clippy::too_many_lines, clippy::collapsible_if)]
+pub fn focus_chart(
+    payload: &Value,
+    accounts: &[Account],
+    account: &Account,
+    ctx: &Ctx,
+    zone: &Zone,
+    style: intl::Style,
+) -> R<Value> {
+    let now = ctx.now;
+    let w = ctx
+        .focus_width
+        .filter(|w| w.is_finite())
+        .map_or(1200.0, |w| w.max(320.0));
+    let h = ctx
+        .focus_height
+        .filter(|h| h.is_finite())
+        .map_or(270.0, |h| h.max(160.0));
+    let (pl, pr, ptop, pb) = PAD;
+    let plot_w = w - pl - pr;
+    let plot_h = h - ptop - pb;
+    let obs_w = ecma::math_round(plot_w * 0.7);
+    let gap = 18.0;
+    let obs_end = pl + obs_w;
+    let f_start = pl + obs_w + gap;
+    let hist = analytics_accounts::history_start(payload, now)?;
+    let t0 = (now - 7 * D).max(hist - 20 * 60_000);
+    let t1 = now;
+    let (comparable, cmp, series) = focus_series(accounts, account, ctx)?;
     let provider_label = analytics_quota::quota_providers()
         .into_iter()
         .find(|(id, _)| *id == account.provider)
@@ -492,18 +501,21 @@ pub fn focus_chart(
                 .collect()
         })
         .collect();
+    let readings: Vec<_> = series
+        .iter()
+        .map(|s| {
+            let a = &accounts[s.account];
+            current(a, &a.windows[s.window], ctx)
+        })
+        .collect();
     let projections: Vec<Projection> = series
         .iter()
         .enumerate()
         .map(|(i, s)| {
             let a = &accounts[s.account];
-            analytics_quota::project(
-                &window_shape(&a.windows[s.window]),
-                now,
-                &histories[i],
-                zone,
-                style,
-            )
+            let mut window = window_shape(&a.windows[s.window]);
+            window.used = readings[i].0;
+            analytics_quota::project(&window, now, &histories[i], zone, style)
         })
         .collect();
     let reset_max = series
@@ -524,11 +536,7 @@ pub fn focus_chart(
                     .filter(|p| p.t >= t0)
                     .map(|p| p.v.unwrap_or(0.0))
             })
-            .chain(
-                series
-                    .iter()
-                    .map(|s| accounts[s.account].windows[s.window].used.unwrap_or(0.0)),
-            ),
+            .chain(readings.iter().filter_map(|v| v.0)),
     );
     let y = |v: f64| ptop + plot_h - v / ymax * plot_h;
     let ticks: Vec<f64> = [0.0, 25.0, 50.0, 75.0, 100.0]
@@ -855,9 +863,7 @@ pub fn focus_chart(
             }
             prev = Some(*p);
         }
-        let cur = accounts[s.account].windows[s.window]
-            .used
-            .filter(|v| v.is_finite());
+        let cur = readings[si].0;
         if let Some(prev) = prev {
             let at = if cur.is_some() {
                 now
@@ -1178,12 +1184,10 @@ pub fn focus_chart(
     let value_at = |si: usize, t: i64, forecast: bool| -> R<Value> {
         if !forecast {
             if t >= now - 60_000 {
-                return Ok(
-                    match accounts[series[si].account].windows[series[si].window].used {
-                        Some(v) => json!(v),
-                        None => Value::Null,
-                    },
-                );
+                return Ok(match readings[si].0 {
+                    Some(v) => json!(v),
+                    None => Value::Null,
+                });
             }
             let h = &histories[si];
             let mut lo = 0usize;
@@ -1206,7 +1210,7 @@ pub fn focus_chart(
             });
         }
         let pr = &projections[si];
-        let Some(cur) = accounts[series[si].account].windows[series[si].window].used else {
+        let Some(cur) = readings[si].0 else {
             return Ok(Value::Null);
         };
         if accounts[series[si].account].windows[series[si].window]
@@ -1245,7 +1249,11 @@ pub fn focus_chart(
                 }
                 _ => "no reading".to_owned(),
             };
-            rows.push(json!({ "name": s.name, "value": value, "shade": s.shade }));
+            let mut row = json!({ "name": s.name, "value": value, "shade": s.shade });
+            if t >= now - 60_000 && readings[si].1 && v.is_number() {
+                row["cached"] = Value::Bool(true);
+            }
+            rows.push(row);
         }
         let pv_index = if account.provider == "antigravity" && !cmp {
             0

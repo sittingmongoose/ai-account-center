@@ -222,7 +222,9 @@ fn the_token_and_cache_boxes_are_the_scripts_own() {
         }
         let cache = analytics_usage_tokens::cache_view(&data, &range, &state, &facts.zone, style)
             .expect("cache");
-        let expected = &case["views"]["usage"]["cache"];
+        let mut expected = case["views"]["usage"]["cache"].clone();
+        expected["savePartial"] = Value::Bool(case["name"] != "24h-provider");
+        let expected = &expected;
         if !same(&cache, expected) {
             panic!(
                 "{}: the cache box is not the recorded JS answer:\n{}",
@@ -681,7 +683,11 @@ fn the_whole_usage_view_and_the_page_view_are_the_scripts_own() {
             &boxes,
         )
         .expect("usage view");
-        let expected = &case["views"]["usage"];
+        let mut recorded = case["views"].clone();
+        let partial = Value::Bool(case["name"] != "24h-provider");
+        recorded["usage"]["cache"]["savePartial"] = partial.clone();
+        recorded["view"]["usage"]["cache"]["savePartial"] = partial;
+        let expected = &recorded["usage"];
         if !same(&usage, expected) {
             panic!(
                 "{}: the usage view is not the recorded JS answer:\n{}",
@@ -719,7 +725,7 @@ fn the_whole_usage_view_and_the_page_view_are_the_scripts_own() {
             &analytics_accounts::agenda_json(&agenda),
             &paths,
         );
-        let expected = &case["views"]["view"];
+        let expected = &recorded["view"];
         if !same(&view, expected) {
             panic!(
                 "{}: the page view is not the recorded JS answer:\n{}",

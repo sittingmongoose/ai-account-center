@@ -1,0 +1,136 @@
+import * as THREE from 'three';
+import { hourTick } from '../guides.js';
+import { architecture } from './architecture.js';
+import { artwork } from './artwork.js';
+import { carvedGeometry,finishMaterial,sculpture } from './sculpture.js';
+import { coastLight,rotatingOptic,seascape,shaft } from './coast-light.js';
+import { headland } from './headland.js';
+import { breakers } from './breakers.js';
+import { seawall } from './seawall.js';
+import { reflections } from './mirror.js';
+import { atlantic } from './atlantic.js';
+import { mariner } from './mariner.js';
+import { hourGlass,hourPosition } from './hour-glass.js';
+
+const week=['Mo','Tu','We','Th','Fr','Sa','Su'];
+
+function subtitles(kit,mode) {
+  const frames=[];
+  const orientation=new THREE.Matrix4();
+  const center=new THREE.Vector3(0,mode==='dial'?11.5:13,0);
+  const up=new THREE.Vector3(0,1,0);
+  const viewUp=new THREE.Vector3();
+  function text(word,w,h,x,y,z,rows=1) {
+    const mesh=kit.label(word,w,rows>1?h*1.6:h,{color:'#f5fdff',background:mode==='dial'?'rgba(5,17,26,.7)':undefined,weight:710,size:.84,shadow:true,readout:true,fit:true});
+    mesh.userData.light=true;
+    mesh.raycast=()=>{};
+    mesh.position.set(x,y,z);
+    mesh.renderOrder=18;
+    if(mesh.material) mesh.material.depthTest=false;
+    kit.root.add(mesh);
+    frames.push({mesh,anchor:mesh.position.clone(),h});
+  }
+  if(mode==='map'||mode==='city') {
+    week.forEach((word,i)=>text(word,3.94,2.48,-33.1,.9,hourPosition(mode,0,i)[1]));
+  }
+  for (let i=0;i<4;i++) {
+    const col=i*6;
+    const word=hourTick(kit.exhibit.items,col);
+    const [x,z]=hourPosition(mode,col,0);
+    const dial=mode==='dial';
+    const anchor=dial? [x*1.224,i===0?8.76:i===2?1.04:2.41,i===0?2.74:i===2?26.63:z] :
+      [x+(i===0?1.44:0),.91,mode==='day'?20.4:23.82];
+    const height=dial ? [2.42,1.79,1.22,1.79][i] : 1.98;
+    const aspect=dial ? [2.52,2.4,3.51,2.4][i] : 3.51;
+    const lines=word.split('\n');
+    const width=dial ? aspect : Math.max(aspect,...lines.map(line=>line.length*.48));
+    text(word,height*width,height,...anchor,lines.length);
+  }
+  kit.prepareView(eye=>{
+    viewUp.setFromMatrixColumn(orientation.lookAt(eye,center,up),1);
+    for(const {mesh,anchor,h} of frames) {
+      const scale=kit.phase.folded && mode==='dial' ? 1.27 : 1;
+      mesh.position.copy(anchor);
+      mesh.scale.setScalar(kit.period?.(mesh.position,viewUp,h)??scale);
+      mesh.quaternion.setFromRotationMatrix(orientation.lookAt(eye,mesh.position,viewUp));
+    }
+  });
+  kit.animate(t=>{
+    for(const {mesh} of frames) mesh.visible=t>.32;
+  });
+}
+
+export function lighthouse(kit) {
+  const {root,exhibit,selected}=kit;
+  const items=exhibit.items;
+  const first=items.find(i=>i.id===selected) ?? items[0];
+  if (!first) return;
+  const sunlight=coastLight(kit,first.col);
+  const {light}=sunlight;
+  seascape(kit,light);
+  const details=carvedGeometry(kit,'Lighthouse',artwork.beacon);
+  const steel=finishMaterial(kit,'COAST',{
+    ...light,sky:light.trade,coastSun:light.towerSun,
+    stoneColor:{value:kit.textures?.acquire?.('lime') ?? null},
+    stoneRelief:{value:kit.textures?.acquire?.('lime-relief') ?? null},
+  });
+  rotatingOptic(steel);
+  const building=sculpture(kit,details,steel,'Lighthouse');
+  details.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,3.8,0),7.35);
+  building.position.set(-5,9.52,-9);
+  const land=new THREE.Group();
+  land.name='Cape';
+  land.position.set(1.35,0,2.43);
+  land.scale.set(1.27,1.36,1.27);
+  root.add(land);
+  building.scale.setScalar(4.35);
+  headland({...kit,root:land},light);
+  root.traverse(node=>{
+    if (node.isMesh && !node.material.transparent) node.layers.enable(reflections);
+  });
+  kit.animate(t=>{
+    const rise=THREE.MathUtils.smootherstep(t,.03,.52);
+    building.visible=rise>0;
+    const scale=4.35*Math.max(.002,rise);
+    building.scale.set(scale*1.27,scale,scale*1.27);
+    building.position.y=9.52*rise;
+  });
+  const mode=exhibit.heatView ?? 'day';
+  if (mode==='day'||mode==='dial') seawall(kit,light,mode);
+  const bars=hourGlass(kit,light,first);
+  const lift=mode==='dial' ? artwork.tideClock({
+    ...architecture,Group:THREE.Group,MathUtils:THREE.MathUtils,
+  },kit,light,reflections,bars.field,bars.sort) : kit;
+  bars.field.layers.enable(reflections);
+  subtitles(lift,mode);
+  const indicate=mode==='dial' ? mariner(lift,light,first) : null;
+  atlantic(kit,light);
+  artwork.cutters(architecture,kit,light,reflections);
+  const surf=new THREE.Group();
+  surf.name='Western reef';
+  surf.position.set(-.3,0,1.35);
+  surf.scale.set(1.34,1.91,1.27);
+  root.add(surf);
+  breakers({...kit,root:surf},light);
+  const beam=shaft(kit,light,building);
+  beam.layers.enable(reflections);
+  kit.phase.beam=beam;
+  kit.hours={
+    get changing(){return sunlight.changing;},
+    advance(delta) {
+      if (!sunlight.changing) return false;
+      const active=sunlight.advance(delta);
+      indicate?.pointHand();
+      return active;
+    },
+    select(chart,id) {
+      if(chart.items!==items || chart.heatView!==exhibit.heatView) return false;
+      const hour=items.find(i=>i.id===id);
+      if (!hour) return false;
+      bars.update(hour);
+      indicate?.select(hour);
+      sunlight.set(hour.col);
+      return true;
+    },
+  };
+}
