@@ -845,8 +845,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let owners =
-                Owners::defaults(aac_files::registry::rows().expect("bundled private files"));
+            let owners = super::super::tests::collection_owners();
             let deps = std::sync::Arc::new(ThreeStoredKeys {
                 now: std::sync::atomic::AtomicI64::new(1_795_280_400_000),
                 unreadable: std::sync::atomic::AtomicBool::new(false),
@@ -970,20 +969,76 @@ mod tests {
                     false,
                 )
                 .await;
+            let kept: Vec<(String, String, String, Option<f64>)> = fallback_rows
+                .iter()
+                .map(|row| {
+                    (
+                        row["id"].as_str().unwrap_or("").to_owned(),
+                        row["label"].as_str().unwrap_or("").to_owned(),
+                        row["status"].as_str().unwrap_or("").to_owned(),
+                        row["windows"][0]["usedPercent"].as_f64(),
+                    )
+                })
+                .collect();
+            let want: Vec<(String, String, String, Option<f64>)> = expected
+                .iter()
+                .map(|(id, label, _, used)| {
+                    (
+                        (*id).to_owned(),
+                        (*label).to_owned(),
+                        "cached".to_owned(),
+                        Some(*used),
+                    )
+                })
+                .collect();
+            assert_eq!(kept, want, "{mode}: unreadable store keeps each known key");
+            assert!(
+                producer
+                    .resolve_recheck("opencode-go:usage:cccccccc")
+                    .await
+                    .is_some(),
+                "{mode}: unreadable store keeps each key's recheck"
+            );
+
+            let unseen = tempfile::tempdir().expect("fixture root");
+            let unseen = fs::canonicalize(unseen.path()).expect("canonical root");
+            set_mode(&unseen, 0o700);
+            registry(
+                &unseen,
+                json!([{
+                    "id":"opencode-go:usage","provider":"opencode-go","platform":"ubuntu",
+                    "sshHost":null,"label":"OpenCode Go","credential":{"kind":"discover"},
+                    "createdAt":null,"createdBy":"migration"
+                }]),
+            );
+            let mut first = Producer::new(unseen.clone(), super::super::tests::collection_owners());
+            first.failover =
+                std::sync::Arc::new(crate::account_usage::coordinator::FailoverCoordinator::new(
+                    deps.clone(),
+                    super::super::tests::collection_owners(),
+                ));
+            let unseen_disk = super::super::Disk::load(&unseen).expect("load disk");
+            let unseen_rows = first
+                .additional(
+                    unseen_disk.sources,
+                    unseen_disk.legacy,
+                    unseen_disk.source_problem,
+                    false,
+                    deps.now.load(std::sync::atomic::Ordering::Relaxed),
+                    false,
+                )
+                .await;
             assert_eq!(
-                fallback_rows
+                unseen_rows
                     .iter()
                     .filter_map(|row| row["id"].as_str())
                     .collect::<Vec<_>>(),
                 ["opencode-go:usage"],
-                "{mode}: unreadable store keeps bare entry"
+                "{mode}: a store never read keeps the bare entry"
             );
             assert!(
-                producer
-                    .resolve_recheck("opencode-go:usage")
-                    .await
-                    .is_some(),
-                "{mode}: unreadable store keeps bare recheck"
+                first.resolve_recheck("opencode-go:usage").await.is_some(),
+                "{mode}: a store never read keeps the bare recheck"
             );
         }
 

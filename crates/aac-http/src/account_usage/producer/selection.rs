@@ -1,4 +1,5 @@
 use super::{Producer, source_host};
+use crate::account_usage::contract::parse_identity;
 use crate::account_usage::coordinator::{Discovered, UsageHost, UsageIdentity};
 use crate::account_usage::{
     cursor::Command,
@@ -64,6 +65,51 @@ fn settle_unread(
         }
     }
     Some(found)
+}
+
+fn discovery_memory_key(target_key: &str) -> String {
+    aac_core::sha256_hex(aac_views::js_json::write(&json!([
+        "discovered-usage-keys",
+        target_key
+    ])))
+}
+
+fn discovery_record(key: &str, found: &[(UsageIdentity, bool)], hosts: &[UsageHost]) -> Value {
+    json!({
+        "version":1,"key":key,"identity":null,"primary":null,
+        "saved":{
+            "found":found.iter().map(|(identity, bound)| json!({"identity":identity.value(),"bound":bound})).collect::<Vec<_>>(),
+            "hosts":hosts.iter().map(UsageHost::value).collect::<Vec<_>>()
+        },
+        "nextAttempt":0
+    })
+}
+
+type Remembered = (Vec<(UsageIdentity, bool)>, Vec<UsageHost>);
+
+fn remembered_discovery(record: Option<Value>, key: &str) -> Option<Remembered> {
+    let record = record.filter(|record| record["version"] == 1 && record["key"] == key)?;
+    let saved = &record["saved"];
+    let found = saved["found"]
+        .as_array()?
+        .iter()
+        .map(|row| Some((parse_identity(&row["identity"])?, row["bound"].as_bool()?)))
+        .collect::<Option<Vec<_>>>()?;
+    let hosts = saved["hosts"]
+        .as_array()?
+        .iter()
+        .map(|host| {
+            Some(UsageHost {
+                host: host["host"].as_str()?.to_owned(),
+                platform: host["platform"].as_str()?.to_owned(),
+                ssh_host: match &host["sshHost"] {
+                    Value::Null => None,
+                    alias => Some(alias.as_str()?.to_owned()),
+                },
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((found, hosts))
 }
 
 fn pinned_sources(
@@ -237,6 +283,7 @@ impl Producer {
             }
             let target = super::failover::additional_target(&self.root, source, legacy);
             let failover = self.failover();
+            let memory = discovery_memory_key(&failover.key(&target));
             let (found, hosts) = match failover
                 .discovered_identities_with_hosts(
                     &target,
@@ -245,7 +292,12 @@ impl Producer {
                 )
                 .await
             {
-                None => (None, Vec::new()),
+                None => {
+                    match remembered_discovery(self.saved_observation(&memory).await, &memory) {
+                        Some((found, hosts)) => (Some(found), hosts),
+                        None => (None, Vec::new()),
+                    }
+                }
                 Some((discovered, hosts)) => {
                     let known = |selector: &str| {
                         sources
@@ -263,7 +315,13 @@ impl Producer {
                             })
                     };
                     match settle_unread(discovered, known) {
-                        Some(found) => (Some(found), hosts),
+                        Some(found) => {
+                            self.save_observation(
+                                &memory,
+                                &discovery_record(&memory, &found, &hosts),
+                            );
+                            (Some(found), hosts)
+                        }
                         None => continue,
                     }
                 }

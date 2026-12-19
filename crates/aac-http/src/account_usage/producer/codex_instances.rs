@@ -27,6 +27,7 @@ pub(super) enum Unavailable {
     NoLogin,
     FallbackListUnreadable,
     FallbackComputersUnreadable(Vec<String>),
+    NotListedThen(Box<Unavailable>),
     RouteRefused(aac_status::computers::RouteRefusal),
 }
 
@@ -56,10 +57,121 @@ impl Unavailable {
                 )
                 .into();
             }
+            Unavailable::NotListedThen(then) => {
+                return format!("{} {}", Unavailable::NotListed.message(), then.message()).into();
+            }
             Unavailable::RouteRefused(reason) => reason.message(),
         };
         message.into()
     }
+
+    pub(super) fn after_unlisted_primary(self) -> Unavailable {
+        match self {
+            Unavailable::NoLogin => Unavailable::NotListed,
+            then => Unavailable::NotListedThen(Box::new(then)),
+        }
+    }
+
+    pub(super) fn may_show_last_good(&self) -> bool {
+        matches!(
+            self,
+            Unavailable::NotListed
+                | Unavailable::NotListedThen(_)
+                | Unavailable::FallbackListUnreadable
+                | Unavailable::FallbackComputersUnreadable(_)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Grade {
+    Failed,
+    Rejected,
+    Refused,
+    Stale,
+    Fresh,
+}
+
+const PASSING_FAILURES: &[&str] = &[
+    "rate_limited",
+    "network_error",
+    "provider_error",
+    "busy",
+    "unavailable",
+    "invalid_response",
+    "error",
+    "local_storage_error",
+    "source_changed",
+];
+
+pub(super) fn grade(sample: Option<&Value>, failure: Option<&str>) -> Grade {
+    let status = sample.and_then(|reading| reading["status"].as_str());
+    let measured =
+        sample.is_some_and(|reading| !rows::windows(&reading["windows"], 256).is_empty());
+    if failure == Some("needs_sign_in") || status == Some("needs_sign_in") {
+        Grade::Refused
+    } else if failure.is_none() && status == Some("ok") && measured {
+        Grade::Fresh
+    } else if matches!(status, Some("ok" | "cached")) && measured {
+        Grade::Stale
+    } else if failure.is_none_or(|code| PASSING_FAILURES.contains(&code)) {
+        Grade::Failed
+    } else {
+        Grade::Rejected
+    }
+}
+
+pub(super) struct LastGood {
+    reading: Value,
+    shown: Value,
+    host: Option<(String, String)>,
+}
+
+pub(super) fn last_good_record(
+    key: &str,
+    pin: &CodexPin,
+    login: &Value,
+    reading: &Value,
+    host: Option<(&str, &str)>,
+) -> Value {
+    json!({
+        "version":1,"key":key,
+        "identity":{"kind":"codex-principal-v1","key":pin.identity},
+        "primary":null,
+        "saved":{
+            "reading":reading,
+            "shown":{"email":login["email"],"plan":login["plan"]},
+            "host":host.map(|(id, label)| json!({"id":id,"label":label}))
+        },
+        "nextAttempt":0
+    })
+}
+
+pub(super) fn last_good(record: Option<Value>, key: &str, pin: &CodexPin) -> Option<LastGood> {
+    let record = record?;
+    let saved = &record["saved"];
+    let matches = record["version"] == 1
+        && record["key"] == key
+        && record["identity"]["kind"] == "codex-principal-v1"
+        && record["identity"]["key"] == pin.identity.as_str()
+        && grade(Some(&saved["reading"]), None) == Grade::Fresh;
+    if !matches {
+        return None;
+    }
+    let mut reading = saved["reading"].clone();
+    reading["status"] = json!("cached");
+    let host = &saved["host"];
+    Some(LastGood {
+        reading,
+        shown: json!({
+            "email":saved["shown"]["email"].as_str().unwrap_or(&pin.email),
+            "plan":saved["shown"]["plan"]
+        }),
+        host: host["id"]
+            .as_str()
+            .zip(host["label"].as_str())
+            .map(|(id, label)| (id.to_owned(), label.to_owned())),
+    })
 }
 
 fn selectors(row: &Value) -> impl Iterator<Item = &str> {
@@ -152,6 +264,30 @@ pub(super) fn unavailable_row(
     let mut row = rows::codex(name, false, false, Some(&shown), None, None, display);
     row["source"] = json!(SOURCE);
     row["message"] = json!(why.message());
+    row
+}
+
+pub(super) fn last_good_row(
+    name: &str,
+    active: bool,
+    cached: &LastGood,
+    display: Option<&str>,
+) -> Value {
+    let mut row = rows::codex(
+        name,
+        active,
+        false,
+        Some(&cached.shown),
+        Some(&cached.reading),
+        None,
+        display,
+    );
+    row["source"] = json!(SOURCE);
+    if let Some((id, label)) = &cached.host {
+        row["source"] = json!(format!("Codex T3 login on {label}"));
+        row["host"] = json!(id);
+        row["hostLabel"] = json!(label);
+    }
     row
 }
 
