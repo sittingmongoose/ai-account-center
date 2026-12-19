@@ -95,9 +95,23 @@ impl<'a> CodexFound<'a> {
     fn new(
         computer: Option<&'a CodexFallbackComputer>,
         login: &'a Value,
-        (sample, failure): (Option<Value>, Option<String>),
+        (mut sample, failure): (Option<Value>, Option<String>),
     ) -> Self {
+        use codex_instances::Grade;
         let grade = codex_instances::grade(sample.as_ref(), failure.as_deref());
+        let claims_usage = sample
+            .as_ref()
+            .is_some_and(|reading| matches!(reading["status"].as_str(), Some("ok" | "cached")));
+        match grade {
+            Grade::Fresh => {}
+            Grade::Stale => {
+                if let Some(reading) = sample.as_mut() {
+                    reading["status"] = json!("cached");
+                }
+            }
+            _ if claims_usage => sample = None,
+            _ => {}
+        }
         Self {
             computer,
             login,
@@ -112,6 +126,28 @@ impl<'a> CodexFound<'a> {
             other
         } else {
             self
+        }
+    }
+
+    fn limited(&self) -> bool {
+        self.failure.as_deref() == Some("rate_limited")
+    }
+
+    fn merged(
+        primary: Result<Self, codex_instances::Unavailable>,
+        searched: Result<Self, codex_instances::Unavailable>,
+    ) -> Result<Self, codex_instances::Unavailable> {
+        use codex_instances::{Grade, Unavailable};
+        match (primary, searched) {
+            (primary, Ok(searched)) if searched.grade >= Grade::Stale => Ok(match primary {
+                Ok(primary) => primary.better(searched),
+                Err(_) => searched,
+            }),
+            (Ok(primary), _) => Ok(primary),
+            (Err(Unavailable::NoLogin), searched) => searched,
+            (Err(why), Ok(_)) => Err(why),
+            (Err(Unavailable::NotListed), Err(why)) => Err(why.after_unlisted_primary()),
+            (Err(_), Err(why)) => Err(why),
         }
     }
 }
@@ -566,7 +602,7 @@ impl Producer {
                         .read_primary_reply("ubuntu", Some(&computer.id), "codex", login, now)
                         .await;
                     let found = CodexFound::new(Some(computer), login, reply);
-                    if found.grade == Grade::Fresh {
+                    if found.grade == Grade::Fresh || found.limited() {
                         return Ok(found);
                     }
                     best = Some(match best {
@@ -586,7 +622,7 @@ impl Producer {
         }
     }
 
-    fn codex_last_good_key(&self, pin: &CodexPin) -> String {
+    fn codex_identity_key(&self, pin: &CodexPin) -> String {
         identity_key(
             &self.root,
             "codex",
@@ -594,38 +630,47 @@ impl Producer {
         )
     }
 
-    fn save_codex_last_good(&self, pin: &CodexPin, found: &CodexFound<'_>) {
+    fn codex_held(&self, pin: &CodexPin, now: i64) -> bool {
+        let now = now_at_least(now) as f64;
+        super::failover::persisted(&self.root, &self.codex_identity_key(pin), now)
+            .is_ok_and(|held| held.is_some_and(|held| held.until > now))
+    }
+
+    async fn save_codex_last_good(&self, pin: &CodexPin, found: &CodexFound<'_>) {
         let Some(reading) = found.sample.as_ref() else {
             return;
         };
-        let key = self.codex_last_good_key(pin);
-        self.save_observation(
+        let key = self.codex_identity_key(pin);
+        let record = codex_instances::last_good_record(
             &key,
-            &codex_instances::last_good_record(
-                &key,
-                pin,
-                found.login,
-                reading,
-                found
-                    .computer
-                    .map(|computer| (computer.id.as_str(), computer.label.as_str())),
-            ),
+            pin,
+            found.login,
+            reading,
+            found
+                .computer
+                .map(|computer| (computer.id.as_str(), computer.label.as_str())),
         );
+        self.save_observation(key, record).await;
     }
 
     async fn codex_last_good(&self, pin: &CodexPin) -> Option<codex_instances::LastGood> {
-        let key = self.codex_last_good_key(pin);
+        let key = self.codex_identity_key(pin);
         codex_instances::last_good(self.saved_observation(&key).await, &key, pin)
     }
 
-    fn save_observation(&self, key: &str, record: &Value) {
-        let _ = crate::collection_cache::write(
-            &self.owners,
-            &self.root,
-            crate::collection_cache::OBSERVATIONS,
-            key,
-            &aac_views::js_json::write(record),
-        );
+    async fn save_observation(&self, key: String, record: Value) {
+        let owners = self.owners.clone();
+        let root = self.root.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::collection_cache::write(
+                &owners,
+                &root,
+                crate::collection_cache::OBSERVATIONS,
+                &key,
+                &aac_views::js_json::write(&record),
+            )
+        })
+        .await;
     }
 
     async fn saved_observation(&self, key: &str) -> Option<Value> {
@@ -773,7 +818,13 @@ impl Producer {
                     }
                 };
                 let found = match primary {
-                    Ok(found) if matches!(found.grade, Grade::Fresh | Grade::Refused) => Ok(found),
+                    Ok(found)
+                        if matches!(found.grade, Grade::Fresh | Grade::Refused)
+                            || found.limited() =>
+                    {
+                        Ok(found)
+                    }
+                    primary if self.codex_held(pin, now) => primary,
                     primary => {
                         let searched = match fallback
                             .get_or_init(|| self.codex_fallback_computers(here, alias_ref))
@@ -782,15 +833,7 @@ impl Producer {
                             Some(computers) => self.codex_fallback_read(computers, pin, now).await,
                             None => Err(Unavailable::FallbackListUnreadable),
                         };
-                        match (primary, searched) {
-                            (Ok(primary), Ok(searched)) => Ok(primary.better(searched)),
-                            (Ok(primary), Err(_)) => Ok(primary),
-                            (Err(_), Ok(searched)) => Ok(searched),
-                            (Err(Unavailable::NotListed), Err(why)) => {
-                                Err(why.after_unlisted_primary())
-                            }
-                            (Err(_), Err(why)) => Err(why),
-                        }
+                        CodexFound::merged(primary, searched)
                     }
                 };
                 let is_active = active == Some(name.as_str());
@@ -818,7 +861,7 @@ impl Producer {
                     }
                 };
                 if found.grade == Grade::Fresh {
-                    self.save_codex_last_good(pin, &found);
+                    self.save_codex_last_good(pin, &found).await;
                 }
                 let mut row = codex_instances::read_row(
                     &name,
@@ -829,9 +872,7 @@ impl Producer {
                     label.as_deref(),
                 );
                 if let Some(computer) = found.computer {
-                    row["source"] = json!(format!("Codex T3 login on {}", computer.label));
-                    row["host"] = json!(computer.id);
-                    row["hostLabel"] = json!(computer.label);
+                    codex_instances::from_computer(&mut row, &computer.id, &computer.label);
                 }
                 row
             })
@@ -866,7 +907,11 @@ impl Producer {
         let reply = self
             .attempt(platform, alias, provider, candidate, None, now)
             .await?;
-        let failure = reply["failureCode"].as_str().map(str::to_owned);
+        let failure = if limited(&reply) {
+            Some("rate_limited".to_owned())
+        } else {
+            reply["failureCode"].as_str().map(str::to_owned)
+        };
         let sample = confirmed(&reply, candidate)
             .then(|| {
                 reply
@@ -2141,7 +2186,10 @@ mod tests {
     }
 
     fn codex_fallback_producer(root: &Path) -> Producer {
-        let owners = collection_owners();
+        codex_fallback_producer_owned(root, collection_owners())
+    }
+
+    fn codex_fallback_producer_owned(root: &Path, owners: Owners) -> Producer {
         let agents = Agents::new(root.to_path_buf()).with_fixture_registry();
         Producer::shared(
             root.to_path_buf(),
@@ -2449,9 +2497,18 @@ mod tests {
         pins: &[(&str, char)],
         reply: impl Fn(&str, &str, &Value) -> Result<Value, &'static str> + Send + Sync + 'static,
     ) -> (Vec<Value>, Vec<(String, String)>) {
+        outage_rows_owned(root, collection_owners(), pins, reply).await
+    }
+
+    async fn outage_rows_owned(
+        root: &Path,
+        owners: Owners,
+        pins: &[(&str, char)],
+        reply: impl Fn(&str, &str, &Value) -> Result<Value, &'static str> + Send + Sync + 'static,
+    ) -> (Vec<Value>, Vec<(String, String)>) {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = calls.clone();
-        let mut producer = codex_fallback_producer(root);
+        let mut producer = codex_fallback_producer_owned(root, owners);
         producer.dashboard_computer_fixture = Some(None);
         producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
             assert_eq!(platform, "ubuntu");
@@ -2696,6 +2753,268 @@ mod tests {
         assert_eq!(rows[0]["sampledAt"], "2026-11-29T15:00:00.000Z");
         assert_eq!(rows[0]["source"], "Codex T3 login on 1070ti");
         assert_eq!(rows[0]["host"], "1070ti");
+    }
+
+    async fn seed_codex_reading(root: &Path) {
+        let (rows, _) = outage_rows(root, &[("work", 'a')], |host, verb, args| {
+            match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, None, 24.0, "2026-11-29T13:00:00.000Z")
+                }
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        })
+        .await;
+        assert_eq!(rows[0]["status"], "ok", "{}", rows[0]);
+    }
+
+    fn assert_seeded_reading(row: &Value) {
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_eq!(row["sampledAt"], "2026-11-29T13:00:00.000Z");
+        assert_eq!(row["windows"][0]["usedPercent"], 24.0);
+        assert_eq!(row["source"], "Codex T3 login on Ubuntu");
+    }
+
+    #[tokio::test]
+    async fn step3_codex_fallback_refusals_never_replace_the_t3_computers_answer() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        seed_codex_reading(dir.path()).await;
+        let refusing = |host: &str, verb: &str, args: &Value| match (host, verb) {
+            ("nas1", "failover-inventory") => outage_inventory(vec![outage_login('a', '3')]),
+            ("nas1", "failover-collect") => outage_collect(args, Some("needs_sign_in"), 0.0, ""),
+            ("odroid", "failover-inventory") => outage_inventory(vec![outage_login('a', '4')]),
+            ("odroid", "failover-collect") => outage_collect(args, Some("not_installed"), 0.0, ""),
+            ("1070ti", "failover-inventory") => outage_inventory(vec![]),
+            _ => panic!("unexpected call {host} {verb}"),
+        };
+
+        let (rows, _) = outage_rows(dir.path(), &[("work", 'a')], move |host, verb, args| {
+            if host == "ubuntu" {
+                Err("transport fixture unavailable")
+            } else {
+                refusing(host, verb, args)
+            }
+        })
+        .await;
+        assert_seeded_reading(&rows[0]);
+
+        let (rows, _) = outage_rows(
+            dir.path(),
+            &[("work", 'a')],
+            move |host, verb, args| match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, Some("network_error"), 0.0, "")
+                }
+                _ => refusing(host, verb, args),
+            },
+        )
+        .await;
+        assert_seeded_reading(&rows[0]);
+
+        let (rows, _) = outage_rows(
+            dir.path(),
+            &[("work", 'a')],
+            move |host, verb, args| match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, Some("inactive_subscription"), 0.0, "")
+                }
+                _ => refusing(host, verb, args),
+            },
+        )
+        .await;
+        assert_eq!(rows[0]["status"], "unavailable", "{}", rows[0]);
+        assert_eq!(rows[0]["source"], "Codex T3 login on Ubuntu");
+        assert!(rows[0]["sampledAt"].is_null());
+    }
+
+    #[tokio::test]
+    async fn step3_codex_never_searches_other_computers_while_the_account_is_rate_limited() {
+        let limited = |host: &str, verb: &str, args: &Value| match (host, verb) {
+            ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+            ("ubuntu", "failover-collect") => Ok(json!({
+                "version": 1, "action": "collect", "candidate": args["candidate"],
+                "failureCode": "rate_limited", "retryAfterSeconds": 600, "sample": null
+            })),
+            _ => panic!("rate-limited account searched {host} {verb}"),
+        };
+        let unwritable = tempfile::tempdir().expect("fixture root");
+        let (_, calls) = outage_rows_owned(
+            unwritable.path(),
+            Owners::defaults(aac_files::registry::rows().expect("bundled private files")),
+            &[("work", 'a')],
+            limited,
+        )
+        .await;
+        assert_eq!(
+            calls,
+            [
+                outage_call("ubuntu", "inventory"),
+                outage_call("ubuntu", "collect")
+            ]
+        );
+
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (_, calls) = outage_rows(dir.path(), &[("work", 'a')], limited).await;
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        let (_, calls) = outage_rows(dir.path(), &[("work", 'a')], limited).await;
+        assert_eq!(
+            calls,
+            [outage_call("ubuntu", "inventory")],
+            "the hold stops both the read and the search"
+        );
+
+        let fresh = tempfile::tempdir().expect("fixture root");
+        let (_, calls) = outage_rows(fresh.path(), &[("work", 'a')], |host, verb, args| {
+            match (host, verb) {
+                ("ubuntu", _) => Err("transport fixture unavailable"),
+                ("nas1", "failover-inventory") => outage_inventory(vec![outage_login('a', '3')]),
+                ("nas1", "failover-collect") => outage_collect(args, Some("rate_limited"), 0.0, ""),
+                _ => panic!("search continued after a rate limit: {host} {verb}"),
+            }
+        })
+        .await;
+        assert_eq!(
+            calls,
+            [
+                outage_call("ubuntu", "inventory"),
+                outage_call("nas1", "inventory"),
+                outage_call("nas1", "collect")
+            ]
+        );
+    }
+
+    fn save_codex_record(root: &Path, record: impl FnOnce(&str) -> Value) {
+        let key = identity_key(
+            root,
+            "codex",
+            &json!({"kind":"codex-principal-v1","key":"a".repeat(64)}),
+        );
+        crate::collection_cache::write(
+            &collection_owners(),
+            root,
+            crate::collection_cache::OBSERVATIONS,
+            &key,
+            &aac_views::js_json::write(&record(&key)),
+        )
+        .expect("saved fixture record");
+    }
+
+    fn saved_codex_record(key: &str, sampled: Value, shown_email: &str, host: Value) -> Value {
+        json!({
+            "version": 1, "key": key,
+            "identity": {"kind": "codex-principal-v1", "key": "a".repeat(64)},
+            "primary": null,
+            "saved": {
+                "reading": {
+                    "provider": "codex", "platform": "ubuntu", "status": "ok",
+                    "sampledAt": sampled, "fetchedAt": sampled,
+                    "windows": [{"key": "five_hour", "label": "5-hour usage", "usedPercent": 24.0,
+                        "remainingPercent": 76.0, "resetAt": "2026-11-29T19:00:00.000Z",
+                        "windowMinutes": 300}]
+                },
+                "shown": {"email": shown_email, "plan": "pro"},
+                "host": host
+            },
+            "nextAttempt": 0
+        })
+    }
+
+    async fn unreachable_everywhere(root: &Path) -> Value {
+        let (rows, _) = outage_rows(root, &[("work", 'a')], |_, _, _| {
+            Err("transport fixture unavailable")
+        })
+        .await;
+        rows[0].clone()
+    }
+
+    #[tokio::test]
+    async fn step3_codex_shows_only_well_formed_saved_readings() {
+        let fixture = |sampled: Value, email: &'static str, host: Value| {
+            let dir = tempfile::tempdir().expect("fixture root");
+            save_codex_record(dir.path(), |key| {
+                saved_codex_record(key, sampled, email, host)
+            });
+            dir
+        };
+        let at = json!("2026-11-29T13:00:00.000Z");
+        for (why, dir) in [
+            (
+                "no sample time",
+                fixture(Value::Null, "fixture@example.test", Value::Null),
+            ),
+            (
+                "blank sample time",
+                fixture(json!(""), "fixture@example.test", Value::Null),
+            ),
+            (
+                "host without a label",
+                fixture(at.clone(), "fixture@example.test", json!({"id":"1070ti"})),
+            ),
+            (
+                "blank host label",
+                fixture(
+                    at.clone(),
+                    "fixture@example.test",
+                    json!({"id":"1070ti","label":" "}),
+                ),
+            ),
+        ] {
+            let row = unreachable_everywhere(dir.path()).await;
+            assert_eq!(row["status"], "unavailable", "{why}: {row}");
+            assert!(row["sampledAt"].is_null(), "{why}: {row}");
+        }
+
+        let blank_email = fixture(at.clone(), "", json!({"id":"1070ti","label":"1070ti"}));
+        let row = unreachable_everywhere(blank_email.path()).await;
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_eq!(row["email"], "fixture@example.test");
+        assert_eq!(row["source"], "Codex T3 login on 1070ti");
+
+        let timeless = tempfile::tempdir().expect("fixture root");
+        let (rows, _) = outage_rows(
+            timeless.path(),
+            &[("work", 'a')],
+            |host, verb, args| match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => outage_collect(args, None, 24.0, ""),
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected call {host} {verb}"),
+            },
+        )
+        .await;
+        assert_ne!(
+            rows[0]["status"], "ok",
+            "a reading without a time is not fresh: {}",
+            rows[0]
+        );
+        let row = unreachable_everywhere(timeless.path()).await;
+        assert_eq!(
+            row["status"], "unavailable",
+            "nothing timeless was saved: {row}"
+        );
+    }
+
+    #[test]
+    fn a_reading_that_came_with_a_failure_is_shown_as_cached() {
+        let login = json!({});
+        let sample = json!({
+            "status": "ok", "sampledAt": "2026-11-29T13:00:00.000Z",
+            "windows": [{"key": "five_hour", "usedPercent": 24.0}]
+        });
+        let found = CodexFound::new(
+            None,
+            &login,
+            (Some(sample.clone()), Some("source_changed".into())),
+        );
+        assert_eq!(found.grade, codex_instances::Grade::Stale);
+        assert_eq!(found.sample.expect("kept")["status"], "cached");
+        let found = CodexFound::new(None, &login, (Some(sample), None));
+        assert_eq!(found.grade, codex_instances::Grade::Fresh);
+        assert_eq!(found.sample.expect("kept")["status"], "ok");
     }
 
     #[tokio::test]

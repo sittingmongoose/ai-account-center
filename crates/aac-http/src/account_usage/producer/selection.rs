@@ -87,26 +87,45 @@ fn discovery_record(key: &str, found: &[(UsageIdentity, bool)], hosts: &[UsageHo
 
 type Remembered = (Vec<(UsageIdentity, bool)>, Vec<UsageHost>);
 
-fn remembered_discovery(record: Option<Value>, key: &str) -> Option<Remembered> {
+const MAX_REMEMBERED: usize = 32;
+
+fn discovered_kind(source: &Source) -> Option<&'static str> {
+    match (&source.credential, source.provider.as_str()) {
+        (Credential::Discover, "opencode-go") => Some("opencode-go-credential"),
+        _ => None,
+    }
+}
+
+fn remembered_discovery(
+    record: Option<Value>,
+    key: &str,
+    kind: &str,
+    configured: &[UsageHost],
+) -> Option<Remembered> {
     let record = record.filter(|record| record["version"] == 1 && record["key"] == key)?;
     let saved = &record["saved"];
     let found = saved["found"]
-        .as_array()?
+        .as_array()
+        .filter(|rows| rows.len() <= MAX_REMEMBERED)?
         .iter()
-        .map(|row| Some((parse_identity(&row["identity"])?, row["bound"].as_bool()?)))
+        .map(|row| {
+            let identity = parse_identity(&row["identity"]).filter(|id| id.kind == kind)?;
+            Some((identity, row["bound"].as_bool()?))
+        })
         .collect::<Option<Vec<_>>>()?;
+    let unique = found
+        .iter()
+        .enumerate()
+        .all(|(index, (identity, _))| found[..index].iter().all(|(seen, _)| seen != identity));
     let hosts = saved["hosts"]
-        .as_array()?
+        .as_array()
+        .filter(|hosts| unique && hosts.len() == found.len())?
         .iter()
         .map(|host| {
-            Some(UsageHost {
-                host: host["host"].as_str()?.to_owned(),
-                platform: host["platform"].as_str()?.to_owned(),
-                ssh_host: match &host["sshHost"] {
-                    Value::Null => None,
-                    alias => Some(alias.as_str()?.to_owned()),
-                },
-            })
+            configured
+                .iter()
+                .find(|known| known.value() == *host)
+                .cloned()
         })
         .collect::<Option<Vec<_>>>()?;
     Some((found, hosts))
@@ -275,12 +294,10 @@ impl Producer {
             if sources::is_discovered_key_record(source) {
                 continue;
             }
-            if source.provider != "opencode-go"
-                || !matches!(source.credential, Credential::Discover)
-            {
+            let Some(kind) = discovered_kind(source) else {
                 out.push((source.clone(), None));
                 continue;
-            }
+            };
             let target = super::failover::additional_target(&self.root, source, legacy);
             let failover = self.failover();
             let memory = discovery_memory_key(&failover.key(&target));
@@ -293,7 +310,13 @@ impl Producer {
                 .await
             {
                 None => {
-                    match remembered_discovery(self.saved_observation(&memory).await, &memory) {
+                    let configured = self.configured_usage_hosts(&target).await;
+                    match remembered_discovery(
+                        self.saved_observation(&memory).await,
+                        &memory,
+                        kind,
+                        &configured,
+                    ) {
                         Some((found, hosts)) => (Some(found), hosts),
                         None => (None, Vec::new()),
                     }
@@ -316,10 +339,8 @@ impl Producer {
                     };
                     match settle_unread(discovered, known) {
                         Some(found) => {
-                            self.save_observation(
-                                &memory,
-                                &discovery_record(&memory, &found, &hosts),
-                            );
+                            let record = discovery_record(&memory, &found, &hosts);
+                            self.save_observation(memory, record).await;
                             (Some(found), hosts)
                         }
                         None => continue,
@@ -329,6 +350,29 @@ impl Producer {
             out.extend(pinned_sources(source, found, &hosts, &sources));
         }
         out
+    }
+
+    async fn configured_usage_hosts(
+        &self,
+        target: &crate::account_usage::coordinator::UsageFailoverTarget,
+    ) -> Vec<UsageHost> {
+        let mut hosts: Vec<UsageHost> = target
+            .primary_sources
+            .iter()
+            .map(|source| source.host.clone())
+            .collect();
+        hosts.extend(
+            self.agents
+                .usage_hosts()
+                .await
+                .into_iter()
+                .map(|host| UsageHost {
+                    host: host.id,
+                    platform: host.platform.to_owned(),
+                    ssh_host: host.alias,
+                }),
+        );
+        hosts
     }
 
     pub(super) async fn pinned_row(

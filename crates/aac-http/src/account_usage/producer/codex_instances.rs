@@ -1,5 +1,6 @@
 use super::{inventory_complete, rows, valid_candidate};
 use aac_files::login_rollback::{CodexPin, Switch};
+use aac_views::antigravity::display_text;
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -106,8 +107,10 @@ const PASSING_FAILURES: &[&str] = &[
 
 pub(super) fn grade(sample: Option<&Value>, failure: Option<&str>) -> Grade {
     let status = sample.and_then(|reading| reading["status"].as_str());
-    let measured =
-        sample.is_some_and(|reading| !rows::windows(&reading["windows"], 256).is_empty());
+    let measured = sample.is_some_and(|reading| {
+        rows::stamp(&reading["sampledAt"]).is_some()
+            && !rows::windows(&reading["windows"], 256).is_empty()
+    });
     if failure == Some("needs_sign_in") || status == Some("needs_sign_in") {
         Grade::Refused
     } else if failure.is_none() && status == Some("ok") && measured {
@@ -158,20 +161,29 @@ pub(super) fn last_good(record: Option<Value>, key: &str, pin: &CodexPin) -> Opt
     if !matches {
         return None;
     }
+    let host = match &saved["host"] {
+        Value::Null => None,
+        host => Some((
+            display_text(Some(&host["id"]), 64)?,
+            display_text(Some(&host["label"]), 96)?,
+        )),
+    };
     let mut reading = saved["reading"].clone();
     reading["status"] = json!("cached");
-    let host = &saved["host"];
     Some(LastGood {
         reading,
         shown: json!({
-            "email":saved["shown"]["email"].as_str().unwrap_or(&pin.email),
+            "email":rows::email(&saved["shown"]["email"]).unwrap_or_else(|| pin.email.clone()),
             "plan":saved["shown"]["plan"]
         }),
-        host: host["id"]
-            .as_str()
-            .zip(host["label"].as_str())
-            .map(|(id, label)| (id.to_owned(), label.to_owned())),
+        host,
     })
+}
+
+pub(super) fn from_computer(row: &mut Value, id: &str, label: &str) {
+    row["source"] = json!(format!("Codex T3 login on {label}"));
+    row["host"] = json!(id);
+    row["hostLabel"] = json!(label);
 }
 
 fn selectors(row: &Value) -> impl Iterator<Item = &str> {
@@ -284,9 +296,7 @@ pub(super) fn last_good_row(
     );
     row["source"] = json!(SOURCE);
     if let Some((id, label)) = &cached.host {
-        row["source"] = json!(format!("Codex T3 login on {label}"));
-        row["host"] = json!(id);
-        row["hostLabel"] = json!(label);
+        from_computer(&mut row, id, label);
     }
     row
 }

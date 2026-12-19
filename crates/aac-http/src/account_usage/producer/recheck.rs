@@ -710,6 +710,119 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_remembered_opencode_go_discovery_names_only_configured_computers_and_distinct_keys()
+    {
+        let identity = |kind: &str, key: &str| json!({"kind": kind, "key": key.repeat(64)});
+        let ubuntu = json!({"host": "ubuntu", "platform": "ubuntu", "sshHost": null});
+        let cases = [
+            (
+                "an unknown platform",
+                json!([{"identity": identity("opencode-go-credential", "a"), "bound": false}]),
+                json!([{"host": "ubuntu", "platform": "bogus-os", "sshHost": null}]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "an unconfigured computer",
+                json!([{"identity": identity("opencode-go-credential", "a"), "bound": false}]),
+                json!([{"host": "elsewhere", "platform": "ubuntu", "sshHost": "elsewhere"}]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "a repeated key",
+                json!([
+                    {"identity": identity("opencode-go-credential", "a"), "bound": false},
+                    {"identity": identity("opencode-go-credential", "a"), "bound": false}
+                ]),
+                json!([ubuntu, ubuntu]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "another provider's identity",
+                json!([{"identity": identity("codex-principal-v1", "a"), "bound": false}]),
+                json!([ubuntu]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "a key without its computer",
+                json!([{"identity": identity("opencode-go-credential", "a"), "bound": false}]),
+                json!([]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "a well-formed memory",
+                json!([
+                    {"identity": identity("opencode-go-credential", "a"), "bound": false},
+                    {"identity": identity("opencode-go-credential", "b"), "bound": false}
+                ]),
+                json!([ubuntu, ubuntu]),
+                vec!["opencode-go:usage:aaaaaaaa", "opencode-go:usage:bbbbbbbb"],
+            ),
+        ];
+        for (why, found, hosts, want) in cases {
+            let dir = tempfile::tempdir().expect("fixture root");
+            let root = fs::canonicalize(dir.path()).expect("canonical root");
+            set_mode(&root, 0o700);
+            registry(
+                &root,
+                json!([{
+                    "id":"opencode-go:usage","provider":"opencode-go","platform":"ubuntu",
+                    "sshHost":null,"label":"OpenCode Go","credential":{"kind":"discover"},
+                    "createdAt":null,"createdBy":"migration"
+                }]),
+            );
+            let owners = super::super::tests::collection_owners();
+            let deps = std::sync::Arc::new(ThreeStoredKeys {
+                now: std::sync::atomic::AtomicI64::new(1_795_280_400_000),
+                unreadable: std::sync::atomic::AtomicBool::new(true),
+                collected: std::sync::Mutex::default(),
+            });
+            let mut producer = Producer::new(root.clone(), owners.clone());
+            producer.failover = std::sync::Arc::new(
+                crate::account_usage::coordinator::FailoverCoordinator::new(deps, owners.clone()),
+            );
+            let disk = super::super::Disk::load(&root).expect("load disk");
+            let source = disk
+                .sources
+                .iter()
+                .find(|source| source.provider == "opencode-go")
+                .expect("discover entry")
+                .clone();
+            let target = super::super::failover::additional_target(&root, &source, disk.legacy);
+            let memory = aac_core::sha256_hex(aac_views::js_json::write(&json!([
+                "discovered-usage-keys",
+                producer.failover.key(&target)
+            ])));
+            crate::collection_cache::write(
+                &owners,
+                &root,
+                crate::collection_cache::OBSERVATIONS,
+                &memory,
+                &aac_views::js_json::write(&json!({
+                    "version": 1, "key": memory, "identity": null, "primary": null,
+                    "saved": {"found": found, "hosts": hosts}, "nextAttempt": 0
+                })),
+            )
+            .expect("remembered fixture");
+            let rows = producer
+                .additional(
+                    vec![source],
+                    disk.legacy,
+                    disk.source_problem,
+                    false,
+                    1_795_280_400_000,
+                    false,
+                )
+                .await;
+            let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+            assert_eq!(ids, want, "{why}");
+            assert!(
+                rows.iter().all(|row| row["platform"] == "ubuntu"),
+                "{why}: {rows:?}"
+            );
+        }
+    }
+
     #[test]
     fn only_a_digest_after_an_opencode_go_entry_id_is_a_per_key_row() {
         assert_eq!(
