@@ -907,28 +907,6 @@ impl FailoverCoordinator {
         self.deps.transport(host, request).await
     }
 
-    fn apply_cooldown(
-        &self,
-        target: &UsageFailoverTarget,
-        state: &mut State,
-        cooldown_key: &str,
-    ) -> bool {
-        let merged = self.cooldown_state(&target.ccs_dir, cooldown_key);
-        if merged.until <= self.now() {
-            self.cooldowns
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(cooldown_key);
-            return false;
-        }
-        self.cooldowns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cooldown_key.to_owned(), merged);
-        state.next_attempt = state.next_attempt.max(merged.until);
-        true
-    }
-
     async fn cursor_session(
         &self,
         target: &UsageFailoverTarget,
@@ -1557,16 +1535,13 @@ impl FailoverCoordinator {
                 return Ok(());
             }
         }
-        if target.provider != "claude" && self.apply_cooldown(target, state, &cooldown_key) {
-            return Ok(());
-        }
         if primary_already_read {
             let message = template
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if rate_limit_message(message) {
-                if target.provider == "claude" && !primaries.is_empty() {
+                if !primaries.is_empty() {
                     let rate_key = source_cooldown_key(
                         &target.ccs_dir,
                         &target.provider,
@@ -1594,152 +1569,104 @@ impl FailoverCoordinator {
                 return Ok(());
             }
         }
-        if target.provider == "claude" {
-            let peer_lists = match peer_lists {
-                Some(lists) => lists,
-                None => self.peer_lists(target, state).await,
-            };
-            let mut merged: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
-            for (host, candidate) in &primaries {
-                merged.push((host.clone(), candidate.clone(), false));
-            }
-            for (host, candidates) in &peer_lists {
-                for candidate in candidates.clone().unwrap_or_default() {
-                    merged.push((host.clone(), candidate, true));
-                }
-            }
-            merged.sort_by_key(|(host, candidate, _)| {
-                (
-                    usage_rank(&host.host),
-                    host.key(),
-                    claude_kind_rank(candidate),
-                )
-            });
-            let mut tried: Vec<String> = Vec::new();
-            if primary_already_read {
-                for (host, candidate) in &primaries {
-                    tried.push(json_text(&json!([host.key(), candidate.locator])));
-                }
-            }
-            for (host, candidate, fallback) in &merged {
-                if self
-                    .attempt(
-                        target,
-                        state,
-                        host,
-                        candidate,
-                        *fallback,
-                        &mut tried,
-                        &cooldown_key,
-                        &primaries,
-                    )
-                    .await
-                    == "done"
-                {
-                    return Ok(());
-                }
-            }
-            if missing_primary && primaries.is_empty() && target.expected_identity.is_none() {
-                let email = target
-                    .expected_email
-                    .as_deref()
-                    .filter(|email| !email.is_empty());
-                let mut unread = false;
-                let mut evidence = false;
-                for (host, candidates) in &peer_lists {
-                    let key = self.inventory_key(target, host);
-                    let Some(list) = candidates else {
-                        unread = true;
-                        continue;
-                    };
-                    let gaps = self
-                        .unread_selectors
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&key)
-                        .cloned()
-                        .unwrap_or_default();
-                    if !gaps.is_empty() {
-                        unread = true;
-                    }
-                    let sign_ins = self
-                        .sign_in_selectors
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&key)
-                        .cloned()
-                        .unwrap_or_default();
-                    if !sign_ins.is_empty() {
-                        evidence = true;
-                    }
-                    for candidate in list {
-                        if same_identity(state.identity.as_ref(), Some(&candidate.identity))
-                            || email.is_some_and(|email| {
-                                email_matches(Some(email), candidate.email.as_deref())
-                            })
-                        {
-                            evidence = true;
-                        }
-                    }
-                }
-                if !unread && !evidence {
-                    state.identity = None;
-                    state.primary = None;
-                    state.saved = None;
-                    state.observed_plan = None;
-                    state.observed_plan_at = None;
-                    state.observed_plan_peer = None;
-                    return Ok(());
-                }
-            }
-            state.next_attempt = self.now() + 30_000.0;
-            return Ok(());
-        }
-        let mut tried: Vec<String> = Vec::new();
-        for (host, candidate) in &primaries {
-            if !primary_already_read {
-                if self
-                    .attempt(
-                        target,
-                        state,
-                        host,
-                        candidate,
-                        false,
-                        &mut tried,
-                        &cooldown_key,
-                        &primaries,
-                    )
-                    .await
-                    == "done"
-                {
-                    return Ok(());
-                }
-            } else {
-                tried.push(json_text(&json!([host.key(), candidate.locator])));
-            }
-        }
         let peer_lists = match peer_lists {
             Some(lists) => lists,
             None => self.peer_lists(target, state).await,
         };
-        for (host, candidates) in peer_lists {
-            for candidate in candidates.unwrap_or_default() {
-                if self
-                    .attempt(
-                        target,
-                        state,
-                        &host,
-                        &candidate,
-                        true,
-                        &mut tried,
-                        &cooldown_key,
-                        &primaries,
-                    )
-                    .await
-                    == "done"
-                {
-                    return Ok(());
+        let mut merged: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
+        for (host, candidate) in &primaries {
+            merged.push((host.clone(), candidate.clone(), false));
+        }
+        for (host, candidates) in &peer_lists {
+            for candidate in candidates.clone().unwrap_or_default() {
+                merged.push((host.clone(), candidate, true));
+            }
+        }
+        merged.sort_by_key(|(host, candidate, _)| {
+            (
+                usage_rank(&host.host),
+                host.key(),
+                claude_kind_rank(candidate),
+            )
+        });
+        let mut tried: Vec<String> = Vec::new();
+        if primary_already_read {
+            for (host, candidate) in &primaries {
+                tried.push(json_text(&json!([host.key(), candidate.locator])));
+            }
+        }
+        for (host, candidate, fallback) in &merged {
+            if self
+                .attempt(
+                    target,
+                    state,
+                    host,
+                    candidate,
+                    *fallback,
+                    &mut tried,
+                    &primaries,
+                )
+                .await
+                == "done"
+            {
+                return Ok(());
+            }
+        }
+        if target.provider == "claude"
+            && missing_primary
+            && primaries.is_empty()
+            && target.expected_identity.is_none()
+        {
+            let email = target
+                .expected_email
+                .as_deref()
+                .filter(|email| !email.is_empty());
+            let mut unread = false;
+            let mut evidence = false;
+            for (host, candidates) in &peer_lists {
+                let key = self.inventory_key(target, host);
+                let Some(list) = candidates else {
+                    unread = true;
+                    continue;
+                };
+                let gaps = self
+                    .unread_selectors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_default();
+                if !gaps.is_empty() {
+                    unread = true;
                 }
+                let sign_ins = self
+                    .sign_in_selectors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_default();
+                if !sign_ins.is_empty() {
+                    evidence = true;
+                }
+                for candidate in list {
+                    if same_identity(state.identity.as_ref(), Some(&candidate.identity))
+                        || email.is_some_and(|email| {
+                            email_matches(Some(email), candidate.email.as_deref())
+                        })
+                    {
+                        evidence = true;
+                    }
+                }
+            }
+            if !unread && !evidence {
+                state.identity = None;
+                state.primary = None;
+                state.saved = None;
+                state.observed_plan = None;
+                state.observed_plan_at = None;
+                state.observed_plan_peer = None;
+                return Ok(());
             }
         }
         state.next_attempt = self.now() + 30_000.0;
@@ -1755,7 +1682,6 @@ impl FailoverCoordinator {
         candidate: &UsageCandidate,
         fallback: bool,
         tried: &mut Vec<String>,
-        cooldown_key: &str,
         primaries: &[(UsageHost, UsageCandidate)],
     ) -> &'static str {
         if !self.matches_identity(target, state.identity.as_ref(), candidate, &host.host)
@@ -1788,18 +1714,11 @@ impl FailoverCoordinator {
             return "next";
         }
         tried.push(key);
-        if target.provider == "claude" {
-            let source_key =
-                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
-            if self.cooldown_state(&target.ccs_dir, &source_key).until > self.now() {
-                return "next";
-            }
-        } else if self.apply_cooldown(target, state, cooldown_key) || peer_held(self) {
-            return if self.apply_cooldown(target, state, cooldown_key) {
-                "done"
-            } else {
-                "next"
-            };
+        let source_key = source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
+        let cooled = self.cooldown_state(&target.ccs_dir, &source_key);
+        if cooled.until > self.now() {
+            state.next_attempt = state.next_attempt.max(cooled.until);
+            return "next";
         }
         let mut request = json!({"version":1,"action":"collect","provider":target.provider,"candidate":candidate.value()});
         if let Some(profile) = self.claude_profile(target, host) {
@@ -1817,11 +1736,8 @@ impl FailoverCoordinator {
             let provider_until = now + retry_after.unwrap_or(60.0).clamp(60.0, 86_400.0) * 1000.0;
             let mut until = provider_until;
             let mut streak: Option<u8> = None;
-            let rate_key = if target.provider == "claude" {
-                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate)
-            } else {
-                cooldown_key.to_owned()
-            };
+            let rate_key =
+                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
             if target.claude_desktop_cadence {
                 let previous = self.cooldown_state(&target.ccs_dir, &rate_key);
                 let s = (previous.claude_429_streak.unwrap_or(0) + 1).min(MAX_CLAUDE_429_STREAK);
@@ -1832,15 +1748,9 @@ impl FailoverCoordinator {
                 }
                 state.primary_failure = Some("rate_limited".into());
             }
-            if target.provider == "claude" {
-                let held = self.hold_cooldown_inner(&target.ccs_dir, &rate_key, until, streak);
-                self.set_cooldown(&target.ccs_dir, &rate_key, held, streak);
-                state.next_attempt = provider_until;
-            } else {
-                state.next_attempt =
-                    self.hold_cooldown_inner(&target.ccs_dir, cooldown_key, until, streak);
-                self.set_cooldown(&target.ccs_dir, cooldown_key, state.next_attempt, streak);
-            }
+            let held = self.hold_cooldown_inner(&target.ccs_dir, &rate_key, until, streak);
+            self.set_cooldown(&target.ccs_dir, &rate_key, held, streak);
+            state.next_attempt = provider_until;
             if let Some(peer) = &peer_key {
                 let peer_until = self.hold_cooldown_inner(&target.ccs_dir, peer, until, None);
                 self.set_cooldown(&target.ccs_dir, peer, peer_until, None);
@@ -2045,11 +1955,8 @@ impl FailoverCoordinator {
         }
         if target.claude_desktop_cadence && reading.status == "ok" && failure_code.is_none() {
             let now = self.now();
-            let cadence_key = if target.provider == "claude" {
-                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate)
-            } else {
-                cooldown_key.to_owned()
-            };
+            let cadence_key =
+                source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
             let cooldown = self.cooldown_state(&target.ccs_dir, &cadence_key);
             let streak = cooldown.step_down_streak();
             let floor = read_refresh_seconds(&target.ccs_dir).max(
