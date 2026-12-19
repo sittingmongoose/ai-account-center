@@ -3339,6 +3339,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/src/evidence.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/src/fsx.rs",
       "kind": "internal",
       "evidence": [],
