@@ -111,6 +111,14 @@ fn input(answer: &Value) -> u64 {
         .sum()
 }
 
+fn central_hash(key: &str, print: &Value) -> u64 {
+    let text = print.to_string();
+    let fields: std::collections::HashMap<String, &serde_json::value::RawValue> =
+        serde_json::from_str(&text).unwrap();
+    let slot = fields.get("settledCheckedSlot").map(|raw| raw.get());
+    ledger::print_hash(key, &text, slot)
+}
+
 fn bucket_of(key: &str, print: &Value) -> usize {
     ledger::entry_bucket(key, print["pathKey"].as_str())
 }
@@ -155,10 +163,8 @@ impl Central {
         let mut digests = ledger::Digests::default();
         let mut buckets = vec![Map::new(); ledger::BUCKETS];
         for (key, print) in settled {
-            let mut text = print.clone();
-            text.as_object_mut().unwrap().remove("settledCheckedSlot");
             let bucket = bucket_of(key, print);
-            digests.add(bucket, ledger::print_hash(key, &text.to_string(), None));
+            digests.add(bucket, central_hash(key, print));
             buckets[bucket].insert(key.clone(), print.clone());
         }
         (digests, buckets)
@@ -603,15 +609,122 @@ fn zstd_frame_at(bytes: &[u8]) -> usize {
         .unwrap()
 }
 
+fn bucket7(key: &str) -> (String, u64) {
+    let text = bucket7_print(key);
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let digest = central_hash(key, &value[key]);
+    (text, digest)
+}
+
+fn seal_unchecked(home: &Path, bucket: usize, digest: u64, json: &[u8]) {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"AACLDG2\n");
+    hash.update(ID.as_bytes());
+    hash.update([0]);
+    hash.update(b"omp");
+    hash.update([0]);
+    hash.update((bucket as u64).to_le_bytes());
+    hash.update(digest.to_le_bytes());
+    hash.update(json);
+    let seal: [u8; 32] = hash.finalize().into();
+    let mut file = b"AACLDG2\n".to_vec();
+    file.extend_from_slice(&digest.to_le_bytes());
+    file.extend_from_slice(&seal);
+    file.extend_from_slice(&zstd::bulk::compress(json, 3).unwrap());
+    let dir = home.join("analytics-settled-ledger-v1").join(ID).join("omp");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{bucket:02x}")), file).unwrap();
+}
+
+fn prepare_omp(index: &Path, digests: &ledger::Digests, sent: Option<&str>) -> (ledger::KindLedger, aac_usage::prior::PriorKindMap) {
+    let mut ask = json!({"id": ID, "digests": digests.to_wire()});
+    if let Some(json) = sent {
+        let mut buckets = ledger::Buckets::default();
+        buckets.insert(7);
+        ask["sent"] = json!(buckets.to_wire());
+        let prints: Map<String, Value> = serde_json::from_str(json).unwrap();
+        ask["packed"] = json!(protocol::pack_settled(&prints).unwrap());
+    }
+    let mut prior = aac_usage::prior::PriorState::default();
+    prior
+        .ledger
+        .insert("omp".to_owned(), ledger::LedgerAsk::from_value(&ask).unwrap());
+    let mut ledgers = ledger::prepare(Some(index), &mut prior, &["omp".to_owned()]);
+    (
+        ledgers.remove("omp").unwrap(),
+        prior.kinds.remove("omp").unwrap_or_default(),
+    )
+}
+
+#[test]
+fn a_ledger_bucket_is_trusted_only_when_its_content_sums_to_its_digest() {
+    let key_a = format!("07{}", "a".repeat(62));
+    let key_b = format!("07{}", "b".repeat(62));
+    let (json_a, digest_a) = bucket7(&key_a);
+    let (json_b, digest_b) = bucket7(&key_b);
+    assert_ne!(digest_a, digest_b);
+    let mut digests = ledger::Digests::default();
+    digests.set(7, digest_a);
+    for (case, json, trusted) in [("content A", &json_a, true), ("content B", &json_b, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("analytics-scan-index-v1");
+        let mut store = ledger::Store::open(&index, ID, "omp").unwrap();
+        seal_unchecked(dir.path(), 7, digest_a, json.as_bytes());
+        let matches = store.matches(7, digest_a);
+        let mut loaded_map = aac_usage::prior::PriorKindMap::default();
+        let loaded = store.load_into(7, digest_a, &mut loaded_map);
+        let (held, _) = prepare_omp(&index, &digests, None);
+
+        let wire_dir = tempfile::tempdir().unwrap();
+        let wire_index = wire_dir.path().join("analytics-scan-index-v1");
+        let (wire, wire_prior) = prepare_omp(&wire_index, &digests, Some(json));
+        let wire_saved = fs::read_dir(wire_dir.path().join("analytics-settled-ledger-v1").join(ID).join("omp"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name() == "07");
+        let observed = (
+            matches,
+            loaded,
+            loaded_map.get_str(&key_b).is_some(),
+            held.held.contains(7),
+            wire.held.contains(7),
+            wire.missing.contains(7),
+            wire_prior.get_str(&key_b).is_some(),
+            wire_saved,
+        );
+        let expected = if trusted {
+            (true, true, false, true, true, false, false, true)
+        } else {
+            (false, false, false, false, false, true, false, false)
+        };
+        assert_eq!(
+            observed, expected,
+            "{case} under digest A: (matches, loads, loaded B, held on disk, held from wire, missing from wire, wire trusts B, wire sealed)"
+        );
+        if trusted {
+            assert!(!store.matches(7, digest_b), "content A compared against digest B is a plain miss");
+            assert!(store.matches(7, digest_a), "the miss leaves the sealed bucket in place");
+            assert!(loaded_map.get_str(&key_a).is_some());
+        }
+    }
+}
+
 #[test]
 fn a_ledger_bucket_is_trusted_only_under_its_own_seal() {
-    const DIGEST: u64 = 0x1234_5678_9abc_def0;
     let key_a = format!("07{}", "a".repeat(62));
     let key_b = format!("07{}", "b".repeat(62));
     let foreign = format!("bb{}", "c".repeat(62));
     assert_eq!(ledger::entry_bucket(&key_a, None), 7);
     assert_eq!(ledger::entry_bucket(&key_b, None), 7);
     assert_eq!(ledger::entry_bucket(&foreign, None), 0xbb);
+    let (json_a, digest) = bucket7(&key_a);
+    let (json_b, digest_b) = bucket7(&key_b);
+    let (json_foreign, digest_foreign) = bucket7(&foreign);
+    assert!(ledger::verify(7, digest, json_b.as_bytes()).is_none(), "content B never verifies under digest A");
+    assert!(ledger::verify(7, digest_foreign, json_foreign.as_bytes()).is_none(), "entries of bucket bb never verify for bucket 07");
+    let content_a = ledger::verify(7, digest, json_a.as_bytes()).unwrap();
+    let content_b = ledger::verify(7, digest_b, json_b.as_bytes()).unwrap();
     for case in ["intact", "header only", "replaced body", "foreign entries"] {
         let dir = tempfile::tempdir().unwrap();
         let index = dir.path().join("analytics-scan-index-v1");
@@ -623,41 +736,36 @@ fn a_ledger_bucket_is_trusted_only_under_its_own_seal() {
             .join("omp")
             .join("07");
         match case {
-            "intact" => assert!(store.save(7, DIGEST, bucket7_print(&key_a).as_bytes())),
+            "intact" => assert!(store.save(&content_a)),
             "header only" => {
-                assert!(store.save(7, DIGEST, bucket7_print(&key_a).as_bytes()));
+                assert!(store.save(&content_a));
                 let bytes = fs::read(&file).unwrap();
                 fs::write(&file, &bytes[..16]).unwrap();
             }
             "replaced body" => {
-                assert!(store.save(7, DIGEST, bucket7_print(&key_b).as_bytes()));
+                assert!(store.save(&content_b));
                 let other = fs::read(&file).unwrap();
-                assert!(store.save(7, DIGEST, bucket7_print(&key_a).as_bytes()));
+                assert!(store.save(&content_a));
                 let mut bytes = fs::read(&file).unwrap();
                 bytes.truncate(zstd_frame_at(&bytes));
                 bytes.extend_from_slice(&other[zstd_frame_at(&other)..]);
                 fs::write(&file, bytes).unwrap();
             }
-            _ => assert!(store.save(7, DIGEST, bucket7_print(&foreign).as_bytes())),
+            _ => seal_unchecked(dir.path(), 7, digest, json_foreign.as_bytes()),
         }
         let trusted = case == "intact";
-        assert_eq!(store.matches(7, DIGEST), trusted, "{case}: matches");
+        assert_eq!(store.matches(7, digest), trusted, "{case}: matches");
         let mut target = aac_usage::prior::PriorKindMap::default();
-        assert_eq!(store.load_into(7, DIGEST, &mut target), trusted, "{case}: loads");
+        assert_eq!(store.load_into(7, digest, &mut target), trusted, "{case}: loads");
         assert_eq!(target.get_str(&key_a).is_some(), trusted, "{case}");
         assert!(target.get_str(&key_b).is_none(), "{case}");
         assert!(target.get_str(&foreign).is_none(), "{case}");
 
         let mut digests = ledger::Digests::default();
-        digests.set(7, DIGEST);
-        let ask = json!({"id": ID, "digests": digests.to_wire()});
-        let mut prior = aac_usage::prior::PriorState::default();
-        prior
-            .ledger
-            .insert("omp".to_owned(), ledger::LedgerAsk::from_value(&ask).unwrap());
-        let ledgers = ledger::prepare(Some(&index), &mut prior, &["omp".to_owned()]);
+        digests.set(7, digest);
+        let (ledger, _) = prepare_omp(&index, &digests, None);
         assert_eq!(
-            ledgers["omp"].held.contains(7),
+            ledger.held.contains(7),
             trusted,
             "{case}: the acknowledgement claims the bucket only under its seal"
         );

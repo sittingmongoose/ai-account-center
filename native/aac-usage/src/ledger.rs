@@ -192,9 +192,40 @@ impl LedgerAsk {
 }
 
 #[derive(Deserialize)]
-struct PathKeyField<'a> {
+struct EntryFields<'a> {
     #[serde(rename = "pathKey", borrow, default)]
     path_key: Option<Cow<'a, str>>,
+    #[serde(rename = "settledCheckedSlot", borrow, default, deserialize_with = "present")]
+    settled_checked_slot: Option<&'a RawValue>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(deserializer).map(Some)
+}
+
+fn entry_hash(key: &str, raw: &str) -> Option<(usize, u64)> {
+    let fields: EntryFields<'_> = serde_json::from_str(raw).ok()?;
+    let bucket = entry_bucket(key, fields.path_key.as_deref());
+    Some((bucket, print_hash(key, raw, fields.settled_checked_slot.map(RawValue::get))))
+}
+
+pub struct Verified<'j> {
+    bucket: usize,
+    digest: u64,
+    json: &'j [u8],
+}
+
+pub fn verify(bucket: usize, digest: u64, json: &[u8]) -> Option<Verified<'_>> {
+    let entries: HashMap<Cow<'_, str>, &RawValue> = serde_json::from_slice(json).ok()?;
+    let mut sum = 0u64;
+    for (key, raw) in &entries {
+        let (home, hash) = entry_hash(key, raw.get())?;
+        if home != bucket {
+            return None;
+        }
+        sum = sum.wrapping_add(hash);
+    }
+    (!entries.is_empty() && sum == digest).then_some(Verified { bucket, digest, json })
 }
 
 type BucketEntries<'a> = Vec<Vec<(Cow<'a, str>, &'a RawValue)>>;
@@ -203,7 +234,7 @@ fn split_by_bucket(json: &[u8]) -> Option<BucketEntries<'_>> {
     let entries: HashMap<Cow<'_, str>, &RawValue> = serde_json::from_slice(json).ok()?;
     let mut buckets: BucketEntries<'_> = vec![Vec::new(); BUCKETS];
     for (key, raw) in entries {
-        let field: PathKeyField<'_> = serde_json::from_str(raw.get()).ok()?;
+        let field: EntryFields<'_> = serde_json::from_str(raw.get()).ok()?;
         let bucket = entry_bucket(&key, field.path_key.as_deref());
         buckets[bucket].push((key, raw));
     }
@@ -307,24 +338,23 @@ pub fn prepare(index: Option<&Path>, prior: &mut PriorState, kinds: &[String]) -
                     None => Some(b"{}".to_vec()),
                 };
                 let split = json.as_deref().and_then(split_by_bucket);
-                let unpacked = match (&json, &split) {
-                    (Some(json), Some(_)) => crate::prior::unpack_settled_json_into(json, target).is_some(),
-                    _ => false,
-                };
                 let mut text = Vec::new();
                 for bucket in sent.iter() {
-                    let entries = split.as_ref().map(|split| split[bucket].as_slice());
-                    let consistent = entries.is_some_and(|entries| !entries.is_empty() || digest(bucket) == 0);
-                    if !unpacked || !consistent {
-                        missing.insert(bucket);
-                        continue;
-                    }
-                    let saved = match (&mut store, entries) {
-                        (Some(store), Some([])) => store.remove(bucket),
-                        (Some(store), Some(entries)) => {
-                            bucket_json(entries, &mut text).is_some() && store.save(bucket, digest(bucket), &text)
+                    let saved = match split.as_ref().map(|split| split[bucket].as_slice()) {
+                        Some([]) if digest(bucket) == 0 => store.as_ref().is_some_and(|store| store.remove(bucket)),
+                        Some(entries) if !entries.is_empty() && bucket_json(entries, &mut text).is_some() => {
+                            let Some(content) = verify(bucket, digest(bucket), &text)
+                                .filter(|_| crate::prior::unpack_settled_json_into(&text, target).is_some())
+                            else {
+                                missing.insert(bucket);
+                                continue;
+                            };
+                            store.as_mut().is_some_and(|store| store.save(&content))
                         }
-                        _ => false,
+                        _ => {
+                            missing.insert(bucket);
+                            continue;
+                        }
                     };
                     if saved {
                         held.insert(bucket);
@@ -498,15 +528,7 @@ impl Store {
         });
         codec.file = file;
         trusted?;
-        let entries: HashMap<Cow<'_, str>, PathKeyField<'_>> = serde_json::from_slice(&codec.json).ok()?;
-        if entries.is_empty()
-            || entries
-                .iter()
-                .any(|(key, field)| entry_bucket(key, field.path_key.as_deref()) != bucket)
-        {
-            return None;
-        }
-        drop(entries);
+        verify(bucket, digest, &codec.json)?;
         Some(&codec.json)
     }
 
@@ -521,7 +543,8 @@ impl Store {
         crate::prior::unpack_settled_json_into(json, target).is_some()
     }
 
-    pub fn save(&mut self, bucket: usize, digest: u64, json: &[u8]) -> bool {
+    pub fn save(&mut self, content: &Verified<'_>) -> bool {
+        let Verified { bucket, digest, json } = *content;
         if self.codec.compress(json).is_none() {
             return false;
         }
