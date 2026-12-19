@@ -295,6 +295,10 @@ impl Lab {
         answer["kinds"][self.kind]["partial"] == true
     }
 
+    fn unfinished(&self, answer: &Value) -> bool {
+        self.partial(answer) || answer["kinds"][self.kind]["state"] == "pending"
+    }
+
     fn claude(&self, session: &str, id: &str, input: u64, hours_later: i64) -> String {
         json!({"type": "assistant", "timestamp": self.iso(hours_later), "sessionId": session,
             "cwd": "/home/u/proj", "requestId": format!("r-{id}"),
@@ -977,7 +981,7 @@ fn moved_record_pages(
     for _ in 0..10 {
         let page = lab.scan(true);
         totals.push(lab.total());
-        if !lab.partial(&page) && page["messagesCut"] != true {
+        if !lab.unfinished(&page) && page["messagesCut"] != true {
             break;
         }
     }
@@ -1047,7 +1051,7 @@ fn moved_record_after_a_cut(
     for _ in 0..10 {
         let page = lab.scan(true);
         totals.push(lab.total());
-        if !lab.partial(&page) && page["truncated"] != true && page["messagesCut"] != true {
+        if !lab.unfinished(&page) && page["truncated"] != true && page["messagesCut"] != true {
             break;
         }
     }
@@ -1132,7 +1136,7 @@ fn a_busy_record_index_between_the_pages_of_a_tombstone_loses_none_of_its_rows()
     for _ in 0..10 {
         let page = lab.scan(true);
         totals.push(lab.total());
-        if !lab.partial(&page) && page["truncated"] != true {
+        if !lab.unfinished(&page) && page["truncated"] != true {
             break;
         }
     }
@@ -1163,7 +1167,7 @@ fn a_tombstone_whose_rows_span_pages_delivers_them_once() {
         let page = lab.scan(true);
         pages += 1;
         assert!(lab.total() <= whole, "page {pages}: {}", lab.total());
-        if !lab.partial(&page) {
+        if !lab.unfinished(&page) {
             break;
         }
         assert!(pages < 40, "{page}");
