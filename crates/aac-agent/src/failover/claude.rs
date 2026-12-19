@@ -986,6 +986,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn expired_cli_login_is_never_rewritten_or_refreshed() {
+        let dir = fixture();
+        let home = dir.path().to_string_lossy().to_string();
+        let credentials = dir.path().join(".claude/.credentials.json");
+        let metadata = dir.path().join(".claude.json");
+        let before_credentials = std::fs::read(&credentials).expect("credentials");
+        let before_metadata = std::fs::read(&metadata).expect("metadata");
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .expect("inventory");
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted}))
+            .expect("collect");
+        assert_eq!(out["failureCode"], "needs_sign_in");
+        assert!(
+            out.get("claudeHttp").is_none(),
+            "an expired login is skipped without a refresh call"
+        );
+        assert_eq!(
+            std::fs::read(&credentials).expect("credentials"),
+            before_credentials,
+            "the credentials file is never rewritten"
+        );
+        assert_eq!(
+            std::fs::read(&metadata).expect("metadata"),
+            before_metadata,
+            "the login metadata is never rewritten"
+        );
+    }
+
     fn server_with(
         responses: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
