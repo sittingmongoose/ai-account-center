@@ -737,16 +737,22 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_question_holds_its_draft_back_until_looked_at() {
+    fn a_changed_question_sends_its_drafted_version_for_the_server_to_refuse() {
         let old = card("a", 1, Some("A"));
         let new = card("a", 2, Some("A"));
         let mut d = Drafts::new();
         toggle(&mut d, &old, "A");
         assert_eq!(standing(&d, &new), Standing::Changed);
-        assert!(entries(&d, std::slice::from_ref(&new)).is_empty());
+        let held = entries(&d, std::slice::from_ref(&new));
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].card_seq, held[0].card_sha256.as_str()), (1, "h1"));
+        assert_eq!(held[0].choice, vec!["A".to_string()]);
         set_note(&mut d, &new, "why?".into());
         assert_eq!(standing(&d, &new), Standing::Changed);
-        assert!(entries(&d, std::slice::from_ref(&new)).is_empty());
+        let held = entries(&d, std::slice::from_ref(&new));
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].card_seq, held[0].card_sha256.as_str()), (1, "h1"));
+        assert_eq!(held[0].note, "why?");
         toggle(&mut d, &new, "B");
         assert_eq!(d["a"].choice, vec!["B"]);
         assert_eq!(standing(&d, &new), Standing::Ready);
@@ -757,13 +763,16 @@ mod tests {
     }
 
     #[test]
-    fn a_note_written_on_an_older_version_waits_until_edited() {
+    fn a_note_written_on_an_older_version_sends_its_drafted_version() {
         let old = card("a", 1, None);
         let new = card("a", 2, None);
         let mut d = Drafts::new();
         set_note(&mut d, &old, "keep it small".into());
         assert_eq!(standing(&d, &new), Standing::Changed);
-        assert!(entries(&d, std::slice::from_ref(&new)).is_empty());
+        let held = entries(&d, std::slice::from_ref(&new));
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].kind, "note");
+        assert_eq!((held[0].card_seq, held[0].card_sha256.as_str()), (1, "h1"));
         use_recommendations(&mut d, std::slice::from_ref(&new));
         assert_eq!(standing(&d, &new), Standing::Changed);
         set_note(&mut d, &new, "keep it small".into());
