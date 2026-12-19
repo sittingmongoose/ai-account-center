@@ -1,9 +1,11 @@
 //! Read the installed account sources and publish a complete Accounts generation.
+mod antigravity;
 mod claude;
 mod codex_instances;
 mod codex_local;
 mod failover;
 mod history;
+mod reading;
 pub mod recheck;
 mod selection;
 mod signin_state;
@@ -88,7 +90,7 @@ struct CodexFound<'a> {
     login: &'a Value,
     sample: Option<Value>,
     failure: Option<String>,
-    grade: codex_instances::Grade,
+    grade: reading::Grade,
 }
 
 impl<'a> CodexFound<'a> {
@@ -97,8 +99,8 @@ impl<'a> CodexFound<'a> {
         login: &'a Value,
         (mut sample, failure): (Option<Value>, Option<String>),
     ) -> Self {
-        use codex_instances::Grade;
-        let grade = codex_instances::grade(sample.as_ref(), failure.as_deref());
+        use reading::Grade;
+        let grade = reading::grade(sample.as_ref(), failure.as_deref());
         let claims_usage = sample
             .as_ref()
             .is_some_and(|reading| matches!(reading["status"].as_str(), Some("ok" | "cached")));
@@ -137,7 +139,8 @@ impl<'a> CodexFound<'a> {
         primary: Result<Self, codex_instances::Unavailable>,
         searched: Result<Self, codex_instances::Unavailable>,
     ) -> Result<Self, codex_instances::Unavailable> {
-        use codex_instances::{Grade, Unavailable};
+        use codex_instances::Unavailable;
+        use reading::Grade;
         match (primary, searched) {
             (primary, Ok(searched)) if searched.grade >= Grade::Stale => Ok(match primary {
                 Ok(primary) => primary.better(searched),
@@ -298,8 +301,14 @@ impl Producer {
         let logins_step3 = logins_mode != codex_instances::Mode::Saved;
         let codex = self.codex_rows(disk.codex, &entries, now, logins_mode);
         let credits_fut = self.api_credits.load_bounded(now, Duration::ZERO);
-        let (additional, codex, claude, api_credits) =
-            tokio::join!(additional, codex, claude, credits_fut);
+        let antigravity = async {
+            match &companions.antigravity {
+                Some(shown) => Some(self.antigravity_rows(shown).await),
+                None => None,
+            }
+        };
+        let (additional, codex, claude, api_credits, antigravity) =
+            tokio::join!(additional, codex, claude, credits_fut, antigravity);
         let mut samples = Vec::with_capacity(4);
         for (selected, desktop) in [Desktop::Mac, Desktop::Windows].into_iter().enumerate() {
             let mut rows = codex.clone();
@@ -311,7 +320,7 @@ impl Producer {
                 }
             }
             rows.extend(additional.iter().cloned());
-            if let Some(antigravity) = &companions.antigravity {
+            if let Some(antigravity) = &antigravity {
                 rows.extend(antigravity.iter().cloned());
             }
             api_credits.attach_rows(&mut rows);
@@ -574,7 +583,8 @@ impl Producer {
         pin: &CodexPin,
         now: i64,
     ) -> Result<CodexFound<'a>, codex_instances::Unavailable> {
-        use codex_instances::{Grade, Unavailable};
+        use codex_instances::Unavailable;
+        use reading::Grade;
         let mut unreadable = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
@@ -715,8 +725,9 @@ impl Producer {
         mode: codex_instances::Mode,
         now: i64,
     ) -> Vec<Value> {
-        use codex_instances::{Grade, Mode, Unavailable};
+        use codex_instances::{Mode, Unavailable};
         use futures_util::{StreamExt, stream};
+        use reading::Grade;
         let Mode::Instance(pins) = mode else {
             return profiles
                 .iter()
@@ -3010,10 +3021,10 @@ mod tests {
             &login,
             (Some(sample.clone()), Some("source_changed".into())),
         );
-        assert_eq!(found.grade, codex_instances::Grade::Stale);
+        assert_eq!(found.grade, reading::Grade::Stale);
         assert_eq!(found.sample.expect("kept")["status"], "cached");
         let found = CodexFound::new(None, &login, (Some(sample), None));
-        assert_eq!(found.grade, codex_instances::Grade::Fresh);
+        assert_eq!(found.grade, reading::Grade::Fresh);
         assert_eq!(found.sample.expect("kept")["status"], "ok");
     }
 

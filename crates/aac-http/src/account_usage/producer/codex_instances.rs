@@ -1,6 +1,5 @@
-use super::{inventory_complete, rows, valid_candidate};
+use super::{inventory_complete, reading, rows, valid_candidate};
 use aac_files::login_rollback::{CodexPin, Switch};
-use aac_views::antigravity::display_text;
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -84,50 +83,14 @@ impl Unavailable {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Grade {
-    Failed,
-    Rejected,
-    Refused,
-    Stale,
-    Fresh,
-}
-
-const PASSING_FAILURES: &[&str] = &[
-    "rate_limited",
-    "network_error",
-    "provider_error",
-    "busy",
-    "unavailable",
-    "invalid_response",
-    "error",
-    "local_storage_error",
-    "source_changed",
-];
-
-pub(super) fn grade(sample: Option<&Value>, failure: Option<&str>) -> Grade {
-    let status = sample.and_then(|reading| reading["status"].as_str());
-    let measured = sample.is_some_and(|reading| {
-        rows::stamp(&reading["sampledAt"]).is_some()
-            && !rows::windows(&reading["windows"], 256).is_empty()
-    });
-    if failure == Some("needs_sign_in") || status == Some("needs_sign_in") {
-        Grade::Refused
-    } else if failure.is_none() && status == Some("ok") && measured {
-        Grade::Fresh
-    } else if matches!(status, Some("ok" | "cached")) && measured {
-        Grade::Stale
-    } else if failure.is_none_or(|code| PASSING_FAILURES.contains(&code)) {
-        Grade::Failed
-    } else {
-        Grade::Rejected
-    }
-}
-
 pub(super) struct LastGood {
     reading: Value,
     shown: Value,
     host: Option<(String, String)>,
+}
+
+fn identity(pin: &CodexPin) -> Value {
+    json!({"kind":"codex-principal-v1","key":pin.identity})
 }
 
 pub(super) fn last_good_record(
@@ -137,46 +100,24 @@ pub(super) fn last_good_record(
     reading: &Value,
     host: Option<(&str, &str)>,
 ) -> Value {
-    json!({
-        "version":1,"key":key,
-        "identity":{"kind":"codex-principal-v1","key":pin.identity},
-        "primary":null,
-        "saved":{
-            "reading":reading,
-            "shown":{"email":login["email"],"plan":login["plan"]},
-            "host":host.map(|(id, label)| json!({"id":id,"label":label}))
-        },
-        "nextAttempt":0
-    })
+    reading::saved_record(
+        key,
+        &identity(pin),
+        reading,
+        json!({"email":login["email"],"plan":login["plan"]}),
+        host,
+    )
 }
 
 pub(super) fn last_good(record: Option<Value>, key: &str, pin: &CodexPin) -> Option<LastGood> {
-    let record = record?;
-    let saved = &record["saved"];
-    let matches = record["version"] == 1
-        && record["key"] == key
-        && record["identity"]["kind"] == "codex-principal-v1"
-        && record["identity"]["key"] == pin.identity.as_str()
-        && grade(Some(&saved["reading"]), None) == Grade::Fresh;
-    if !matches {
-        return None;
-    }
-    let host = match &saved["host"] {
-        Value::Null => None,
-        host => Some((
-            display_text(Some(&host["id"]), 64)?,
-            display_text(Some(&host["label"]), 96)?,
-        )),
-    };
-    let mut reading = saved["reading"].clone();
-    reading["status"] = json!("cached");
+    let saved = reading::saved(record, key, &identity(pin))?;
     Some(LastGood {
-        reading,
         shown: json!({
-            "email":rows::email(&saved["shown"]["email"]).unwrap_or_else(|| pin.email.clone()),
-            "plan":saved["shown"]["plan"]
+            "email":rows::email(&saved.shown["email"]).unwrap_or_else(|| pin.email.clone()),
+            "plan":saved.shown["plan"]
         }),
-        host,
+        reading: saved.reading,
+        host: saved.host,
     })
 }
 
