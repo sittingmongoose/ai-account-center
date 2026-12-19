@@ -237,6 +237,28 @@ mod tests {
     }
 
     #[test]
+    fn every_claude_target_carries_the_throttle_cadence() {
+        for profile in [
+            json!({
+                "email":"mac@example.com",
+                "mac":{"launcherName":"Claude","profilePath":"/Users/x/Applications/Claude.app","canOpen":true}
+            }),
+            json!({"email":"plain@example.com"}),
+            json!({
+                "email":"owner@example.com","id":"livia",
+                "windows":{"launcherName":"Claude","profilePath":"C:\\Users\\x\\AppData\\Local\\Claude",
+                           "isDefault":true,"sshHost":"fixture-windows"}
+            }),
+        ] {
+            let target = claude_target(std::path::Path::new("/fixture"), &profile).unwrap();
+            assert!(
+                target.claude_desktop_cadence,
+                "every Claude target spaces its reads: {profile}"
+            );
+        }
+    }
+
+    #[test]
     fn additional_target_uses_the_registry_row_as_its_binding() {
         let source = crate::account_usage::sources::Source {
             id: "cursor:acct:00000001".into(),
