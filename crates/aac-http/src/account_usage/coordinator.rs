@@ -1944,11 +1944,8 @@ impl FailoverCoordinator {
                 && c.locator == candidate.locator
                 && same_identity(Some(&c.identity), Some(&candidate.identity))
         });
-        let primary_source = matched_primary
-            || target
-                .primary_sources
-                .iter()
-                .any(|s| s.host.key() == host.key() && candidate.selectors.contains(&s.selector));
+        let primary_source =
+            matched_primary || Self::uses_primary_selector(target, host, candidate);
         let failure_code = response
             .get("failureCode")
             .and_then(Value::as_str)
@@ -3476,7 +3473,7 @@ mod tests {
             "work must fail over to Mac peer when Windows inventory fails: {w_failover}"
         );
         assert_eq!(
-            w_failover["source"], "Verified quota on Mac (fallback)",
+            w_failover["source"], "Verified quota on Mac",
             "{w_failover}"
         );
         assert_eq!(w_failover["windows"][0]["usedPercent"], 19.0);
@@ -3928,7 +3925,7 @@ mod tests {
         let w_peer = coordinator.collect(&work_target, &work_tmpl).await;
         assert_eq!(w_peer["status"], "ok", "{w_peer}");
         assert_eq!(
-            w_peer["source"], "Verified quota on Mac (fallback)",
+            w_peer["source"], "Verified quota on Mac",
             "{w_peer}"
         );
         assert_eq!(w_peer["windows"][0]["usedPercent"], 52.0);
@@ -3966,7 +3963,7 @@ mod tests {
         let healthy = coordinator.collect(&work_target, &work_tmpl).await;
         assert_eq!(healthy["status"], "ok", "{healthy}");
         assert_eq!(
-            healthy["source"], "Verified quota on Mac (fallback)",
+            healthy["source"], "Verified quota on Mac",
             "mac ranks before windows in usageOrder, so the mac login leads even while the windows desktop is readable again: {healthy}"
         );
         assert_eq!(healthy["windows"][0]["usedPercent"], 52.0);
@@ -4119,7 +4116,7 @@ mod tests {
         fixture.sample("spare-windows", 52);
         let fallback = coordinator.collect(&target, &template).await;
         assert_eq!(
-            fallback["source"], "Verified quota on Windows (fallback)",
+            fallback["source"], "Verified quota on Windows",
             "{fallback}"
         );
         assert_eq!(fallback["windows"][0]["usedPercent"], 52.0);
@@ -4164,7 +4161,7 @@ mod tests {
         fixture.sample("spare-windows", 61);
         let fallback = coordinator.collect(&target, &template).await;
         assert_eq!(
-            fallback["source"], "Verified quota on Windows (fallback)",
+            fallback["source"], "Verified quota on Windows",
             "{fallback}"
         );
         assert_eq!(fallback["windows"][0]["usedPercent"], 61.0);
