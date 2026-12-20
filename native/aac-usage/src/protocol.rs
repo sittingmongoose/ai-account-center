@@ -2693,10 +2693,9 @@ impl ScanAnswer {
             .map(|key| per_file.get(key.as_str()).copied().unwrap_or(0))
             .collect();
         drop(per_file);
-        let encoded_len = |answer: &Self| serde_json::to_vec(answer).map_or(usize::MAX, |bytes| bytes.len());
-        let mut full_len = encoded_len(self);
+        let mut full_len = json_size(self);
         if full_len.saturating_sub(total_files).saturating_add(costs[0]) > cap && self.shed_confirmations(active_idx) {
-            full_len = encoded_len(self);
+            full_len = json_size(self);
         }
         let mut used = full_len.saturating_sub(total_files);
         let mut keep = 0usize;
@@ -3678,7 +3677,7 @@ fn finalize_kind(
 }
 
 fn scan_inner(request: Request, home: &Path, env: &Env, index: Option<&Path>) -> ScanAnswer {
-    scan_with_evidence(request, home, env, index).0
+    scan_with_evidence(request, home, env, index, None).0
 }
 
 fn scan_with_evidence(
@@ -3686,6 +3685,7 @@ fn scan_with_evidence(
     home: &Path,
     env: &Env,
     index: Option<&Path>,
+    output_cap: Option<usize>,
 ) -> (ScanAnswer, Option<crate::evidence::Plan>) {
     if request.messages_before_ms.is_some() {
         request.prior = PriorState::default();
@@ -3712,6 +3712,7 @@ fn scan_with_evidence(
     collector.messages_wanted = request.messages;
     collector.messages_before_ms = request.messages_before_ms;
     collector.lines_left = request.line_budget;
+    collector.output_cap = output_cap;
     if let Some(index) = index {
         collector.open_seals(&crate::seal::store_path(index));
         collector.decoded = Some(read::decoded::Cache::beside(index));
@@ -3883,7 +3884,7 @@ fn scan_with_evidence(
         if let Some(discovered) = discovered {
             discovery_kinds.insert(kind.clone(), discovered);
         }
-        if expired {
+        if expired || collector.output_full(kind) {
             break;
         }
     }
@@ -4071,16 +4072,40 @@ pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
 
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
-    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index), None);
     let answer = answer.uncapped();
     let bytes = serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec());
     answer.commit_delivered(&bytes, Vec::new(), evidence);
     bytes
 }
 
+fn min_bounded_frame_bytes(kinds: &[String]) -> usize {
+    let answer = ScanAnswer {
+        truncated: true,
+        discovery_truncated: false,
+        kinds: kinds.iter().map(|kind| (kind.clone(), KindAnswer::pending())).collect(),
+        rows: Vec::new(),
+        srows: Vec::new(),
+        discovery: json!({"kinds": {}}),
+        sessions: Map::new(),
+        unanswered_mounts: 0,
+        messages_wanted: false,
+        messages: Vec::new(),
+        messages_limit: None,
+        messages_cut: false,
+        agy_ledger: None,
+        devin_cut_plan: None,
+        grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
+        tombstones: true,
+    };
+    json_size(&answer)
+}
+
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
     let index = persistent_index(home, env);
-    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    let output_cap = (cap >= min_bounded_frame_bytes(&request.kinds)).then_some(cap);
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index), output_cap);
     answer.bounded_bytes(cap, evidence)
 }
 

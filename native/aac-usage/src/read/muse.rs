@@ -375,6 +375,10 @@ pub fn collect(
     for group in super::ranked_groups(&candidates, &|p| session_of(p), &|p| {
         std::fs::metadata(p).ok().map(|m| m.len())
     }) {
+        if collector.expired() || collector.output_full("muse") {
+            collector.truncated = true;
+            return "ok";
+        }
         let Some(first) = group.first() else {
             continue;
         };

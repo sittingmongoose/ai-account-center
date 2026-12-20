@@ -1268,7 +1268,7 @@ pub fn collect(
     }
     repairs.sort_by_key(|(size, _)| *size);
     for path in regular.into_iter().chain(repairs.into_iter().map(|(_, p)| p)) {
-        if collector.expired() {
+        if collector.expired() || collector.output_full("omp") {
             collector.truncated = true;
             return "ok";
         }

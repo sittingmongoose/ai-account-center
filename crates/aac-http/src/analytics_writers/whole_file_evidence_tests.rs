@@ -1883,7 +1883,9 @@ fn many_absent_unrecorded_unstored_prints_are_forgotten_alongside_real_tombstone
         });
         prints.insert(key, scan_print::Print::from_value(&value));
     }
-    cache.save(&lab.store, "ubuntu").expect("save absent prints");
+    cache
+        .save(&lab.store, "ubuntu")
+        .expect("save absent prints");
     assert_eq!(
         scan_state::Cache::load(&lab.store, "ubuntu")
             .expect("check saved")
@@ -1907,4 +1909,153 @@ fn many_absent_unrecorded_unstored_prints_are_forgotten_alongside_real_tombstone
         held, 2,
         "absent unrecorded unstored prints must be forgotten while kept file and real tombstone remain"
     );
+}
+
+#[test]
+fn an_output_cap_stop_after_whole_delivery_keeps_missing_records_and_unvisited_files() {
+    for moved_to_unvisited in [false, true] {
+        let lab = Lab::new();
+        lab.messages.set(false);
+        let dir = lab.sessions("project");
+        let a = (0..64usize)
+            .map(|k| dir.join(format!("2026-12-17T10-00-{k:02}_a{k:02}.jsonl")))
+            .min_by_key(|p| aac_usage::util::filekey("omp", p))
+            .expect("min a");
+        lab.write(
+            &a,
+            &format!(
+                "{}{}",
+                lab.record(40, "t1", 0, 0),
+                lab.record(60, "t2", 0, 1)
+            ),
+        );
+        let mut rest = Vec::new();
+        for i in 0..16usize {
+            let path = dir.join(format!("2026-12-17T11-{i:02}-00_c{i:02}.jsonl"));
+            lab.write(&path, &lab.record(10, &format!("c{i}-0"), 0, 0));
+            rest.push(path);
+        }
+        lab.scan(true);
+        assert_eq!(lab.total(), 260);
+
+        std::fs::remove_file(&a).expect("delete a");
+        let buried = lab.scan(true);
+        assert_eq!(lab.graves(&buried), 1, "{buried}");
+        assert_eq!(lab.total(), 260);
+
+        lab.write(&a, &lab.record(60, "t2", 0, 1));
+        let mut extras = Vec::new();
+        for i in 0..16usize {
+            let path = dir.join(format!("2026-12-17T12-{i:02}-00_n{i:02}.jsonl"));
+            let mut body = String::new();
+            for h in 0..6i64 {
+                body.push_str(&lab.record(5, &format!("n{i}-{h}"), 0, h));
+            }
+            lab.write(&path, &body);
+            extras.push(path);
+        }
+        if moved_to_unvisited {
+            let last = rest.last().expect("last");
+            lab.write(
+                last,
+                &format!(
+                    "{}{}",
+                    lab.record(10, "c15-0", 0, 0),
+                    lab.record(40, "t1", 0, 0)
+                ),
+            );
+        }
+        let now = std::time::SystemTime::now();
+        std::fs::File::options()
+            .write(true)
+            .open(&a)
+            .expect("open a")
+            .set_modified(now - std::time::Duration::from_secs(5))
+            .expect("mtime a");
+        for (i, path) in extras.iter().enumerate() {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("open n")
+                .set_modified(now - std::time::Duration::from_secs(10 + i as u64 * 5))
+                .expect("mtime n");
+        }
+        for (i, path) in rest.iter().enumerate() {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("open c")
+                .set_modified(now - std::time::Duration::from_secs(200 + i as u64 * 5))
+                .expect("mtime c");
+        }
+
+        let a_key = aac_usage::util::filekey("omp", &a);
+        let last_key = aac_usage::util::filekey("omp", rest.last().expect("last"));
+        let last_rec = lab
+            .records_dir()
+            .join(aac_usage::kind_folder("omp"))
+            .join(format!("{last_key}.rec"));
+        assert!(
+            last_rec.exists(),
+            "last file must have a stored record file"
+        );
+
+        lab.cap.set(Some(12_000));
+        let cut = lab.scan(true);
+        assert_eq!(cut["truncated"], true, "moved={moved_to_unvisited}: {cut}");
+        assert!(lab.partial(&cut), "moved={moved_to_unvisited}: {cut}");
+        assert!(
+            cut["kinds"]["omp"]["fingerprints"].get(&a_key).is_some(),
+            "moved={moved_to_unvisited}: a must be delivered in the cut pass: {cut}"
+        );
+        assert!(
+            cut["kinds"]["omp"]["fingerprints"].get(&last_key).is_none(),
+            "moved={moved_to_unvisited}: oldest file must be unvisited in the cut pass: {cut}"
+        );
+        assert_eq!(
+            lab.graves(&cut),
+            0,
+            "unvisited files must not become tombstones: {cut}"
+        );
+        assert!(
+            last_rec.exists(),
+            "unvisited file's record file must stay on disk"
+        );
+        let held_mid = scan_state::Cache::load(&lab.store, "ubuntu")
+            .expect("mid cache")
+            .fingerprints["omp"]
+            .len();
+        assert!(
+            held_mid >= 17,
+            "unvisited files must not be forgotten: {held_mid}"
+        );
+        let (complete, state, _, _) = source_view(&lab);
+        assert_eq!(complete, json!(false));
+        assert_ne!(state, json!("ok"));
+
+        let mut finished = false;
+        for _ in 0..40 {
+            let page = lab.scan(true);
+            let (done, st, _, _) = source_view(&lab);
+            if done == json!(true) && st == json!("ok") && !lab.partial(&page) {
+                finished = true;
+                break;
+            }
+        }
+        assert!(
+            finished,
+            "moved={moved_to_unvisited}: capped resume did not finish"
+        );
+        let expected = 100 + 16 * 10 + 16 * 30;
+        assert_eq!(
+            source_view(&lab),
+            (json!(true), json!("ok"), Value::Null, expected),
+            "moved={moved_to_unvisited}: every file read and missing record counted once"
+        );
+        let held_end = scan_state::Cache::load(&lab.store, "ubuntu")
+            .expect("end cache")
+            .fingerprints["omp"]
+            .len();
+        assert_eq!(held_end, 33);
+    }
 }

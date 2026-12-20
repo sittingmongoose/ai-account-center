@@ -1190,6 +1190,9 @@ impl Evidence {
     fn commit(mut self, delivered: impl Fn(&str, &str) -> bool, unheld: &HashMap<String, HashSet<String>>) {
         for Staged { kind, filekey, entry } in std::mem::take(&mut self.staged) {
             if !delivered(&kind, &filekey) {
+                if self.rereading.contains_key(&(kind.clone(), filekey.clone())) {
+                    self.reread_next.insert((kind, filekey));
+                }
                 continue;
             }
             let folder = self.kind_dir(&kind);

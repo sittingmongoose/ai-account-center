@@ -200,7 +200,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let listed: Vec<PathBuf> = files.iter().map(|(path, _, _)| path.clone()).collect();
     collector.count_root("vibe", &util::realpath(&session_root), &listed);
     for (path, session, model) in files {
-        if collector.expired() {
+        if collector.expired() || collector.output_full("vibe") {
             collector.truncated = true;
             return "ok";
         }

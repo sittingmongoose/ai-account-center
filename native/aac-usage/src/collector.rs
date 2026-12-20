@@ -77,6 +77,41 @@ pub struct SessionEvidence {
     pub hash: String,
     pub cwd: Option<String>,
     pub t3: Option<(String, String)>,
+    pub(crate) counted_wire: bool,
+}
+
+impl SessionEvidence {
+    fn wire_bytes(&self, key: &str) -> usize {
+        let base = if self.cwd.is_some() { 119 } else { 26 };
+        base + key.len() + self.hash.len()
+    }
+}
+
+fn row_min_wire(row: &Row) -> usize {
+    67 + row.kind.len()
+        + row.filekey.len()
+        + row.model.len()
+        + row.hour.len()
+        + row.provider.as_ref().map_or(0, |p| 7 + p.len())
+        + row.session.as_ref().map_or(0, |s| 7 + s.len())
+        + if row.stamped { 22 } else { 0 }
+}
+
+fn srow_min_wire(row: &SessionRow) -> usize {
+    79 + row.kind.len()
+        + row.filekey.len()
+        + row.session.len()
+        + row.model.len()
+        + row.provider.as_ref().map_or(0, |p| 7 + p.len())
+        + if row.stamped { 22 } else { 0 }
+}
+
+fn print_min_wire(key: &str, print: &Print) -> usize {
+    50 + key.len()
+        + print.head.len()
+        + print.tail.len()
+        + print.path_key.as_ref().map_or(0, |v| 13 + v.len())
+        + print.file_identity.as_ref().map_or(0, |v| 18 + v.len())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,6 +194,11 @@ pub struct Collector {
     pub unreadable_logs: Vec<(PathBuf, u64)>,
     pub no_session_logs: Vec<(PathBuf, u64)>,
     pub lines_left: Option<u64>,
+    pub(crate) output_cap: Option<usize>,
+    row_wire_bytes: usize,
+    srow_wire_bytes: usize,
+    fresh_print_wire_bytes: usize,
+    session_wire_bytes: usize,
     pub(crate) grave_resumes: HashMap<(String, String), (u64, crate::protocol::AggregateKey)>,
     pub unreadable_records: HashMap<String, usize>,
     pub kind_wal_unread: HashSet<String>,
@@ -424,6 +464,11 @@ impl Collector {
             unreadable_logs: Vec::new(),
             no_session_logs: Vec::new(),
             lines_left: None,
+            output_cap: None,
+            row_wire_bytes: 0,
+            srow_wire_bytes: 0,
+            fresh_print_wire_bytes: 0,
+            session_wire_bytes: 0,
             grave_resumes: HashMap::new(),
             unreadable_records: HashMap::new(),
             kind_wal_unread: HashSet::new(),
@@ -459,6 +504,48 @@ impl Collector {
 
     pub fn expired(&self) -> bool {
         self.lines_left == Some(0) || crate::clock::now() >= self.deadline
+    }
+
+    pub fn output_full(&self, kind: &str) -> bool {
+        let Some(cap) = self.output_cap else {
+            return false;
+        };
+        if kind == crate::read::grok::KIND {
+            return false;
+        }
+        self.row_wire_bytes
+            .saturating_add(self.srow_wire_bytes)
+            .saturating_add(self.fresh_print_wire_bytes)
+            .saturating_add(self.session_wire_bytes)
+            > cap
+    }
+
+    fn counts_toward_output(&self, kind: &str, filekey: &str) -> bool {
+        !self
+            .prior_print(kind, filekey)
+            .is_some_and(PriorPrint::has_read_through_key)
+    }
+
+    fn fresh_print_weight(&self, kind: &str, key: &str, print: &Print) -> usize {
+        if self.messages_before_ms.is_none() && self.prior_print(kind, key).is_none() {
+            print_min_wire(key, print)
+        } else {
+            0
+        }
+    }
+
+    fn insert_fresh(&mut self, kind: &str, key: String, print: Print) {
+        let add = self.fresh_print_weight(kind, &key, &print);
+        let prev = self
+            .fresh
+            .entry(kind.to_string())
+            .or_default()
+            .insert(key.clone(), print);
+        if let Some(old) = prev {
+            let sub = self.fresh_print_weight(kind, &key, &old);
+            self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_sub(sub);
+        }
+        self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_add(add);
     }
 
     pub fn count_line(&mut self) {
@@ -1160,10 +1247,7 @@ impl Collector {
             name: Some(util::display_name(path)),
             decoded: decoded_size(path),
         });
-        self.fresh
-            .entry(kind.to_string())
-            .or_default()
-            .insert(key.to_string(), print);
+        self.insert_fresh(kind, key.to_string(), print);
     }
 
     pub fn finish_resumed(&mut self, kind: &str, key: &str, from: u64) {
@@ -1252,10 +1336,7 @@ impl Collector {
             name: Some(util::display_name(path)),
             decoded: None,
         });
-        self.fresh
-            .entry("omp".to_string())
-            .or_default()
-            .insert(key.to_string(), print);
+        self.insert_fresh("omp", key.to_string(), print);
     }
 
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
@@ -1314,10 +1395,7 @@ impl Collector {
         if pending.usage_skipped == Some(true) || pending.unread_usage == Some(true) {
             self.usage_partial.insert(kind.to_string());
         }
-        self.fresh
-            .entry(kind.to_string())
-            .or_default()
-            .insert(key.to_string(), pending);
+        self.insert_fresh(kind, key.to_string(), pending);
     }
 
     pub fn set_pending<F: FnOnce(&mut Print)>(&mut self, kind: &str, key: &str, change: F) {
@@ -1327,10 +1405,11 @@ impl Collector {
     }
 
     pub fn reopen_file(&mut self, kind: &str, key: &str) {
-        for prints in [self.fresh.get_mut(kind), self.pending.get_mut(kind)]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(old) = self.fresh.get_mut(kind).and_then(|prints| prints.remove(key)) {
+            let sub = self.fresh_print_weight(kind, key, &old);
+            self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_sub(sub);
+        }
+        if let Some(prints) = self.pending.get_mut(kind) {
             prints.remove(key);
         }
         self.resume.remove(&(kind.to_string(), key.to_string()));
@@ -1552,7 +1631,7 @@ impl Collector {
                     self.row_cap = true;
                     return false;
                 }
-                self.row_list.push(Row {
+                let row = Row {
                     kind: kind.to_string(),
                     filekey: filekey.to_string(),
                     model: model.to_string(),
@@ -1563,7 +1642,11 @@ impl Collector {
                     cost: 0.0,
                     events: 0,
                     stamped,
-                });
+                };
+                if self.counts_toward_output(kind, filekey) {
+                    self.row_wire_bytes = self.row_wire_bytes.saturating_add(row_min_wire(&row));
+                }
+                self.row_list.push(row);
                 self.rows.insert(key, self.row_list.len() - 1);
                 self.row_list.len() - 1
             }
@@ -1697,7 +1780,12 @@ impl Collector {
         if kind == "cursor" {
             self.cursor_snapshot = None;
         }
-        self.fresh.remove(kind);
+        if let Some(removed) = self.fresh.remove(kind) {
+            for (key, print) in removed {
+                let sub = self.fresh_print_weight(kind, &key, &print);
+                self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_sub(sub);
+            }
+        }
         self.usage_partial.insert(kind.to_string());
         self.keep_confirmed_kind(kind);
         self.verified_clocks.retain(|(held, _), _| held != kind);
@@ -1732,7 +1820,7 @@ impl Collector {
                     self.row_cap = true;
                     return false;
                 }
-                self.row_list.push(Row {
+                let row = Row {
                     kind: kind.to_string(),
                     filekey: filekey.to_string(),
                     model: model.to_string(),
@@ -1743,7 +1831,11 @@ impl Collector {
                     cost: 0.0,
                     events: 0,
                     stamped: false,
-                });
+                };
+                if self.counts_toward_output(kind, filekey) {
+                    self.row_wire_bytes = self.row_wire_bytes.saturating_add(row_min_wire(&row));
+                }
+                self.row_list.push(row);
                 self.rows.insert(key, self.row_list.len() - 1);
                 self.row_list.len() - 1
             }
@@ -1906,7 +1998,7 @@ impl Collector {
                     self.truncated = true;
                     return false;
                 }
-                self.srow_list.push(SessionRow {
+                let row = SessionRow {
                     kind: kind.to_string(),
                     filekey: filekey.to_string(),
                     session: session.to_string(),
@@ -1918,7 +2010,19 @@ impl Collector {
                     cost: 0.0,
                     events: 0,
                     stamped,
-                });
+                };
+                if self.counts_toward_output(kind, filekey) {
+                    self.srow_wire_bytes = self.srow_wire_bytes.saturating_add(srow_min_wire(&row));
+                    if let Some(evidence) = self.sessions.get_mut(&row.session)
+                        && !evidence.counted_wire
+                    {
+                        evidence.counted_wire = true;
+                        self.session_wire_bytes = self
+                            .session_wire_bytes
+                            .saturating_add(evidence.wire_bytes(&row.session));
+                    }
+                }
+                self.srow_list.push(row);
                 self.srows.insert(key, self.srow_list.len() - 1);
                 self.srow_list.len() - 1
             }
@@ -1948,7 +2052,16 @@ impl Collector {
             .collect();
         self.rows.clear();
         self.srows.clear();
+        self.row_wire_bytes = 0;
+        self.srow_wire_bytes = 0;
+        self.session_wire_bytes = 0;
+        for evidence in self.sessions.values_mut() {
+            evidence.counted_wire = false;
+        }
         for row in rows {
+            if self.counts_toward_output(&row.kind, &row.filekey) {
+                self.row_wire_bytes = self.row_wire_bytes.saturating_add(row_min_wire(&row));
+            }
             let key = (
                 row.kind.clone(),
                 row.filekey.clone(),
@@ -1962,6 +2075,17 @@ impl Collector {
             self.rows.insert(key, self.row_list.len() - 1);
         }
         for row in srows {
+            if self.counts_toward_output(&row.kind, &row.filekey) {
+                self.srow_wire_bytes = self.srow_wire_bytes.saturating_add(srow_min_wire(&row));
+                if let Some(evidence) = self.sessions.get_mut(&row.session)
+                    && !evidence.counted_wire
+                {
+                    evidence.counted_wire = true;
+                    self.session_wire_bytes = self
+                        .session_wire_bytes
+                        .saturating_add(evidence.wire_bytes(&row.session));
+                }
+            }
             let key = (
                 row.kind.clone(),
                 row.filekey.clone(),
@@ -2048,8 +2172,12 @@ impl Collector {
             hash,
             cwd: None,
             t3: None,
+            counted_wire: false,
         });
-        if self.capture_cwd && entry.cwd.is_none() {
+        if self.capture_cwd && entry.cwd.is_none() && cwd.is_some() {
+            if entry.counted_wire {
+                self.session_wire_bytes = self.session_wire_bytes.saturating_add(93);
+            }
             entry.cwd = cwd;
         }
     }
