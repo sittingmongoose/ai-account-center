@@ -752,6 +752,12 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 unverified(&result)
             } else if rows(&after, provider).iter().any(|(p, _)| same(p, public)) {
                 finish(&result, public, provider, context.platform, now)
+            } else if private["_mode"] == "aac-own"
+                && rows(&after, provider).iter().any(|(p, _)| {
+                    p["locator"] == public["locator"] && p["identity"] == public["identity"]
+                })
+            {
+                finish(&result, public, provider, context.platform, now)
             } else if unread(&after, &public["selectors"], context.platform) {
                 unverified(&result)
             } else {
