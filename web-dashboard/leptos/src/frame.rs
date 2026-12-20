@@ -458,9 +458,11 @@ async fn sleep(ms: u32) {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
-async fn prepare(
-    wait_ms: u32,
-) -> (WorkerState, Option<web_sys::ServiceWorkerRegistration>, bool) {
+async fn prepare(wait_ms: u32) -> (
+    WorkerState,
+    Option<web_sys::ServiceWorkerRegistration>,
+    bool,
+) {
     let registration = registration().await;
     let state = state_of(registration.as_ref());
     let Some(r) = registration else {
@@ -512,8 +514,7 @@ async fn active_copy_serves(served: &str) -> bool {
         let Ok(cache) = cache.dyn_into::<web_sys::Cache>() else {
             continue;
         };
-        let Ok(response) =
-            wasm_bindgen_futures::JsFuture::from(cache.match_with_str("/")).await
+        let Ok(response) = wasm_bindgen_futures::JsFuture::from(cache.match_with_str("/")).await
         else {
             continue;
         };
