@@ -269,13 +269,15 @@ fn desktop_candidates_with(
     let roaming = if store_blocked {
         out.incomplete.extend(families.map(String::from));
         vec![]
-    } else { match proof::scope_opt(|| claude_store_dirs(&store)) {
-        Some(dirs) => dirs,
-        None => {
-            out.incomplete.extend(families.map(String::from));
-            vec![]
+    } else {
+        match proof::scope_opt(|| claude_store_dirs(&store)) {
+            Some(dirs) => dirs,
+            None => {
+                out.incomplete.extend(families.map(String::from));
+                vec![]
+            }
         }
-    } };
+    };
     for root in roaming {
         if std::fs::symlink_metadata(&root)
             .map(|m| m.file_type().is_symlink())
