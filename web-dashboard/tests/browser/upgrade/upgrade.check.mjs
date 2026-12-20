@@ -188,7 +188,7 @@ export const tests = {
       await navigator.serviceWorker.ready;
     });
     await stale.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
-    await stale.goto('/');
+    await stale.goto(new URL('/', stale.url()).href);
     await checkRenderedHome(t, 'the stale tab renders Home on the old build', { timeout: 20000 });
     await t.equal('the stale tab runs the old build', await runningBuild(stale), builds.older.buildId);
     await t.page.evaluate(async () => {
