@@ -904,6 +904,56 @@ fn junction_target_is_refused_with_python_parity() {
     );
 }
 
+fn check_gemini_delivery(mut reader: std::process::Command) {
+    let home = tempfile::tempdir().expect("isolated installer fixture");
+    let root = home.path().join(".gemini");
+    let direct = root.join("GEMINI.md");
+    let nested = root.join("config/GEMINI.md");
+    reader
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(home.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("AAC_USAGE_DIR");
+    let mut install = || {
+        let result = reader.output().expect("offline installer");
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).expect("installer status")
+    };
+    install();
+    assert!(!root.exists());
+    std::fs::create_dir(&root).expect("Gemini present");
+    std::fs::write(&direct, "Keep this line.\n").expect("user text");
+    let first = install();
+    let second = install();
+    for path in [&direct, &nested] {
+        assert_eq!(status_word_for(&first, path), "updated", "{first}");
+        assert_eq!(status_word_for(&second, path), "unchanged", "{second}");
+        let content = std::fs::read_to_string(path).expect("delivered rules");
+        assert_eq!(content.matches(RULES_BEGIN).count(), 1);
+        assert_eq!(content.matches(RULES_END).count(), 1);
+    }
+    let plain = std::fs::read_to_string(&direct).expect("direct rules");
+    let config = std::fs::read_to_string(&nested).expect("config rules");
+    assert_eq!(plain, format!("Keep this line.\n{config}"));
+}
+
+#[test]
+fn install_rules_native_updates_both_gemini_locations() {
+    check_gemini_delivery(std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage")));
+}
+
+#[test]
+fn install_rules_portable_updates_both_gemini_locations() {
+    let mut reader = std::process::Command::new("python3");
+    reader.arg("-I").arg(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage"),
+    );
+    check_gemini_delivery(reader);
+}
+
 #[cfg(unix)]
 #[test]
 fn install_rules_cli_reports_managed_for_agent_core_file() {
@@ -1252,7 +1302,11 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
         .expect("native reader runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{text}");
-    for target in [".omp/agent/AGENTS.md", ".gemini/config/GEMINI.md"] {
+    for target in [
+        ".omp/agent/AGENTS.md",
+        ".gemini/config/GEMINI.md",
+        ".gemini/GEMINI.md",
+    ] {
         let line = text
             .lines()
             .find(|line| line.contains(target))
@@ -1288,7 +1342,11 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
         .expect("python3 runs the portable reader");
     let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
     assert!(portable_output.status.success(), "{portable_out}");
-    for target in [".omp/agent/AGENTS.md", ".gemini/config/GEMINI.md"] {
+    for target in [
+        ".omp/agent/AGENTS.md",
+        ".gemini/config/GEMINI.md",
+        ".gemini/GEMINI.md",
+    ] {
         let line = portable_out
             .lines()
             .find(|line| line.contains(target))
