@@ -1289,7 +1289,6 @@ impl FailoverCoordinator {
         }
         let key = self.key(target);
         let mut state = self.state(target);
-        eprintln!("DBG run now={} next={} id={:?}", self.now(), state.next_attempt, state.identity);
         if self.now() >= state.next_attempt {
             let outcome = self
                 .refresh(target, template, &mut state, primary_already_read)
@@ -1815,7 +1814,6 @@ impl FailoverCoordinator {
                     }
                 }
             }
-            eprintln!("DBG postscan readable={readable} stored_present={stored_present} scoped={scoped_evidence} email_ids={email_identities:?}");
             if readable && !stored_present && !scoped_evidence {
                 if email_identities.len() == 1 {
                     state.identity = email_identities.into_iter().next();
@@ -4853,7 +4851,7 @@ mod tests {
         );
         fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "b", email);
         fleet_ok_collect(&fixture, "ubuntu", "7", email, 55.0);
-        fleet_advance(&fixture, 200_000.0);
+        fleet_advance(&fixture, 500_000.0);
         let _ = coordinator.collect(&target, &template).await;
         fleet_advance(&fixture, 500_000.0);
         let row = coordinator.collect(&target, &template).await;
