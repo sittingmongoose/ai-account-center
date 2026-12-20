@@ -149,7 +149,8 @@ impl Flow {
             Self::ClaudeOwn { name, .. } => {
                 let name = name.clone();
                 let root = agents.root().to_owned();
-                tokio::task::spawn_blocking(move || prepare_claude_own_dir(&root, &name))
+                let owned_name = name.clone();
+                tokio::task::spawn_blocking(move || prepare_claude_own_dir(&root, &owned_name))
                     .await
                     .map_err(|_| ErrorCode::WriteFailed)??;
                 let command = agents

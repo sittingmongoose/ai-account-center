@@ -673,7 +673,7 @@ mod tests {
         let codex = Flow::Codex {
             name: "work".into(),
             add: false,
-            cli: PathBuf::from("/fake/codex"),
+            cli: std::path::PathBuf::from("/fake/codex"),
         };
         assert_eq!(dispatch_failure(&codex, false), ErrorCode::WriteFailed);
     }
