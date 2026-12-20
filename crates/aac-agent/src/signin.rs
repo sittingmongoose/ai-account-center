@@ -1399,7 +1399,8 @@ pub(crate) fn find_claude_profile_dir(
 
 #[cfg(test)]
 mod own_login_tests {
-    use super::own_login_valid;
+    use super::{own_install, own_login_valid, own_remove, run};
+    use serde_json::json;
 
     #[test]
     fn own_login_install_guard_requires_the_bound_email_and_both_tokens() {
@@ -1424,5 +1425,75 @@ mod own_login_tests {
         )
         .expect("credentials");
         assert!(!own_login_valid(&root, "owner@example.test"));
+    }
+
+    fn write_own(dir: &std::path::Path, email: &str) {
+        std::fs::create_dir_all(dir).expect("dir");
+        std::fs::write(
+            dir.join(".claude.json"),
+            format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#),
+        )
+        .expect("metadata");
+        std::fs::write(
+            dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":9000000000000}}"#,
+        )
+        .expect("credentials");
+    }
+
+    #[test]
+    fn own_install_moves_only_the_bound_email_and_deletes_mismatch_staging() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join("claude-own-logins");
+        write_own(&store.join(".staging-gmail"), "wrong@example.test");
+        let refused = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+            "staging": ".staging-gmail", "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(refused["error"], "identity_mismatch", "{refused}");
+        assert!(!store.join(".staging-gmail").exists(), "mismatch staging deleted");
+        assert!(!store.join("gmail").exists(), "nothing installed on mismatch");
+        write_own(&store.join(".staging-gmail"), "owner@example.test");
+        let installed = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+            "staging": ".staging-gmail", "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(installed["email"], "owner@example.test", "{installed}");
+        assert!(store.join("gmail/.credentials.json").exists());
+        assert!(!store.join(".staging-gmail").exists());
+        let removed = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+        }));
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(!store.join("gmail").exists());
+    }
+
+    #[test]
+    fn own_logins_stay_out_of_profile_rows_and_appear_as_own_rows() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        write_own(&ccs.join("claude-own-logins/gmail"), "owner@example.test");
+        let out = run(&json!({
+            "home": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+            "nowMs": 1_700_000_000_000_i64,
+        }))
+        .expect("run");
+        let names: Vec<String> = out["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !names.iter().any(|name| name.contains("gmail")),
+            "own folder never joins the profile list: {names:?}"
+        );
+        let own = out["aacOwnLogins"].as_array().expect("own rows");
+        assert_eq!(own.len(), 1, "{own:?}");
+        assert_eq!(own[0]["email"], "owner@example.test");
+        assert_eq!(own[0]["state"], "signed_in");
     }
 }
