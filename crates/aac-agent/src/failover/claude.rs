@@ -143,11 +143,17 @@ fn named_default(root: &Path) -> bool {
 type DesktopDecrypt =
     fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
 
-fn claude_store_dirs(store: &Path) -> Option<Vec<PathBuf>> {
-    let iter = aac_files::read::entries(store, 8192).ok()?;
+fn claude_store_dirs(store: &Path) -> Vec<PathBuf> {
+    let Ok(iter) = aac_files::read::entries(store, 8192) else {
+        proof::reject("claude store listing refused");
+        return Vec::new();
+    };
     let mut result = Vec::new();
     for entry in iter {
-        let entry = entry.ok()?;
+        let Ok(entry) = entry else {
+            proof::reject("claude store listing refused");
+            return Vec::new();
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_claude = name == "Claude"
             || name
@@ -165,7 +171,7 @@ fn claude_store_dirs(store: &Path) -> Option<Vec<PathBuf>> {
         }
     }
     result.sort();
-    Some(result)
+    result
 }
 
 fn desktop_candidates_with(

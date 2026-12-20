@@ -208,7 +208,11 @@ impl Client {
                 .and_then(|h| h.to_str().ok()),
             aac_core::UtcMs::now().map(|t| t.get() as i64).unwrap_or(0),
         );
-        let bytes = self.body(response).await?;
+        let bytes = self.body(response).await.map_err(|e| RefreshError {
+            status: e.status,
+            retry_after: e.retry_after,
+            invalid_grant: false,
+        })?;
         let parsed: Option<Value> = serde_json::from_slice(&bytes).ok().filter(|v| v.is_object());
         if !(200..300).contains(&status) {
             let invalid_grant = parsed.as_ref().is_some_and(|v| {
