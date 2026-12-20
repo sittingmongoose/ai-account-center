@@ -1346,6 +1346,20 @@ impl FailoverCoordinator {
 }
 
 impl FailoverCoordinator {
+    async fn primary_hosts(&self, source: &PrimarySource) -> Vec<UsageHost> {
+        let mut hosts = vec![source.host.clone()];
+        if source.selector == "discover" && source.host.ssh_host.is_none() {
+            for host in self.deps.hosts().await {
+                if host.host == source.host.host
+                    && !hosts.iter().any(|seen| seen.key() == host.key())
+                {
+                    hosts.push(host);
+                }
+            }
+        }
+        hosts
+    }
+
     async fn refresh(
         &self,
         target: &UsageFailoverTarget,
@@ -1374,74 +1388,100 @@ impl FailoverCoordinator {
             }
         }
         let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
-        let mut missing_primary;
         let mut peer_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
-        let adopted_peer = if target.provider == "claude"
-            && primaries.is_empty()
-            && target.expected_identity.is_none()
-            && state.identity.is_none()
-            && target
-                .expected_email
-                .as_deref()
-                .is_some_and(|email| !email.is_empty())
-        {
-            let email = target.expected_email.as_deref().unwrap();
-            let hosts = self.scan_hosts(target).await;
-            let primary_keys: Vec<String> =
-                target.primary_sources.iter().map(|s| s.host.key()).collect();
-            let mut adopted: Option<UsageIdentity> = None;
-            let mut conflict = false;
-            let mut deferred: Vec<UsageHost> = Vec::new();
-            let note = |host: &UsageHost,
-                            list: &Option<Vec<UsageCandidate>>,
-                            adopted: &mut Option<UsageIdentity>,
-                            conflict: &mut bool| {
-                if let Some(candidates) = list {
-                    for candidate in candidates.iter().filter(|candidate| {
-                        candidate
-                            .email
-                            .as_deref()
-                            .is_some_and(|actual| email_matches(Some(email), Some(actual)))
-                            && !Self::uses_primary_selector(target, host, candidate)
-                    }) {
-                        match adopted {
-                            None => *adopted = Some(candidate.identity.clone()),
-                            Some(seen) if !same_identity(Some(seen), Some(&candidate.identity)) => {
-                                *conflict = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            };
-            for host in &hosts {
-                if primary_keys.contains(&host.key()) {
-                    deferred.push(host.clone());
-                    continue;
-                }
-                let list = self.inventory(target, host).await;
-                self.evict_unread_windows_claude(target, state, host, list.as_deref());
-                note(host, &list, &mut adopted, &mut conflict);
-                peer_lists.push((host.clone(), list));
-                if conflict {
+        let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
+        let mut missing_primary = false;
+        let mut ranked_sources: Vec<&PrimarySource> = target.primary_sources.iter().collect();
+        ranked_sources.sort_by_key(|source| usage_rank(&source.host.host));
+        for source in ranked_sources {
+            let source_hosts = self.primary_hosts(source).await;
+            let mut matched: Option<(UsageHost, UsageCandidate)> = None;
+            let mut saw_selected_mismatch = false;
+            let mut all_hosts_cleanly_empty = true;
+            for host in source_hosts {
+                let candidates = self.inventory(target, &host).await;
+                self.apply_inventory_sign_in(target, state, &host);
+                self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
+                let selected: Vec<UsageCandidate> = candidates
+                    .as_ref()
+                    .map(|c| {
+                        c.iter()
+                            .filter(|item| item.selectors.contains(&source.selector))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let eligible: Vec<UsageCandidate> = selected
+                    .iter()
+                    .filter(|item| candidate_matches_target(target, item))
+                    .cloned()
+                    .collect();
+                let candidate = eligible
+                    .iter()
+                    .find(|item| {
+                        email_matches(target.expected_email.as_deref(), item.email.as_deref())
+                    })
+                    .or_else(|| eligible.first())
+                    .cloned();
+                if let Some(candidate) = candidate {
+                    matched = Some((host, candidate));
                     break;
                 }
-            }
-            if !conflict && adopted.is_none() {
-                for host in &deferred {
-                    let list = self.inventory(target, host).await;
-                    self.evict_unread_windows_claude(target, state, host, list.as_deref());
-                    note(host, &list, &mut adopted, &mut conflict);
-                    peer_lists.push((host.clone(), list));
-                    if conflict {
-                        break;
-                    }
+                let unread = self
+                    .unread_selectors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&self.inventory_key(target, &host))
+                    .cloned()
+                    .unwrap_or_default();
+                let selected_unread =
+                    candidates.is_some() && selector_unread(&source.selector, &unread);
+                let host_cleanly_empty = candidates.is_some() && !selected_unread;
+                if !selected.is_empty() && host_cleanly_empty {
+                    saw_selected_mismatch = true;
+                }
+                if !host_cleanly_empty {
+                    all_hosts_cleanly_empty = false;
                 }
             }
-            if conflict { None } else { adopted }
-        } else {
-            None
-        };
+            let Some((host, candidate)) = matched else {
+                if saw_selected_mismatch && primaries.is_empty() {
+                    state.identity = target.expected_identity.clone();
+                    state.primary = None;
+                    state.saved = None;
+                    state.observed_plan = None;
+                    state.observed_plan_at = None;
+                    state.observed_plan_peer = None;
+                }
+                if all_hosts_cleanly_empty {
+                    missing_primary = true;
+                }
+                continue;
+            };
+            if state
+                .identity
+                .as_ref()
+                .is_none_or(|id| !same_identity(Some(id), Some(&candidate.identity)))
+            {
+                state.identity = Some(candidate.identity.clone());
+                state.saved = None;
+                state.observed_plan = None;
+                state.observed_plan_at = None;
+                state.observed_plan_peer = None;
+                state.primary = Some(candidate.clone());
+            } else if let Some(primary) = &state.primary
+                && primary.locator == candidate.locator
+                && primary.revision != candidate.revision
+                && target.provider == "claude"
+                && let Some(saved) = &mut state.saved
+            {
+                saved.reading = contract::strip_claude_extras(&saved.reading);
+            }
+            state.primary = Some(candidate.clone());
+            primaries.push((host, candidate));
+            break;
+        }
+        let mut peer_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
         if primaries.is_empty() && target.provider == "cursor" && target.expected_identity.is_none()
         {
             let mut primary_found = false;
@@ -1494,14 +1534,6 @@ impl FailoverCoordinator {
                 return Ok(());
             }
         }
-        } else if let Some(identity) = adopted_peer {
-            if !same_identity(state.identity.as_ref(), Some(&identity)) {
-                state.saved = None;
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
-            }
-            state.identity = Some(identity);
         }
         if state.identity.is_none() && target.primary_sources.is_empty() {
             return Ok(());
