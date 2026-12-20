@@ -257,6 +257,13 @@ fn desktop_candidates_with(
         }
     };
     for root in roaming {
+        if std::fs::symlink_metadata(&root)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            out.incomplete.extend(families.map(String::from));
+            continue;
+        }
         let name = root
             .file_name()
             .unwrap_or_default()
