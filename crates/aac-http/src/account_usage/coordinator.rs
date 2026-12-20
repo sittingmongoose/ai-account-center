@@ -4576,6 +4576,263 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_401_with_claude_http_evidence_falls_back_in_the_same_refresh() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_desktop_inventory(&fixture, email);
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"needs_sign_in",
+                "candidate":fleet_candidate("7", &["discover", "claude-profile:default"], "a", email),
+                "claudeHttp":[{"stage":"oauth_profile","status":401,"retryAfterSeconds":null}]}),
+        );
+        fleet_ok_collect(&fixture, "windows", "1", email, 49.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "401 falls back in same refresh: {row}");
+        assert_eq!(row["host"], "windows", "{row}");
+        assert_eq!(
+            fleet_calls(&fixture),
+            [
+                (Some("fleet-ubuntu".to_owned()), "7".repeat(64)),
+                (Some("fleet-windows".to_owned()), "1".repeat(64)),
+            ],
+            "{row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn identity_hold_blocks_reinventory_and_keeps_rate_limited_reason() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_cli_inventory(&fixture, "fleet-mac", "8", "a", email);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 40.0);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "{first}");
+        let throttled = json!({"version":1,"action":"collect","sample":null,"failureCode":"rate_limited",
+            "retryAfterSeconds":60,"claudeHttp":[{"stage":"oauth_usage","status":429,"retryAfterSeconds":60}]});
+        fleet_collect_reply(&fixture, "ubuntu", "7", throttled.clone());
+        fleet_collect_reply(&fixture, "mac", "8", throttled);
+        fleet_advance(&fixture, 200_000.0);
+        let _ = coordinator.collect(&target, &template).await;
+        fleet_advance(&fixture, 61_000.0);
+        let _ = coordinator.collect(&target, &template).await;
+        let held_until = coordinator.cooldown_until(&target);
+        let inv_before = fleet_inventory_calls(&fixture).len();
+        fleet_advance(&fixture, 1_000.0);
+        let held = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            fleet_inventory_calls(&fixture).len(),
+            inv_before,
+            "no fleet inventory while the identity hold blocks: {held}"
+        );
+        assert_eq!(held["cacheReason"], "rate_limited", "{held}");
+        let _ = held_until;
+    }
+
+    #[tokio::test]
+    async fn conflicting_mac_desktop_peer_blocks_identity_adoption() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        let mac_desktop = fleet_candidate(
+            "8",
+            &["claude-desktop-profile:default", "claude-profile:default"],
+            "b",
+            email,
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-mac",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[mac_desktop]})),
+        );
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 33.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "unavailable", "conflict adopts no identity: {row}");
+        assert!(fleet_calls(&fixture).is_empty(), "no collect without identity: {row}");
+        assert_eq!(coordinator.reading_identity(&target), None, "{row}");
+    }
+
+    #[tokio::test]
+    async fn mac_desktop_bootstraps_and_covers_signed_out_windows() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[],
+                "signInNeededSelectors":["claude-desktop-profile:default"]})),
+        );
+        let mac_desktop = fleet_candidate(
+            "8",
+            &["claude-desktop-profile:default", "claude-profile:default"],
+            "a",
+            email,
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-mac",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[mac_desktop]})),
+        );
+        fleet_ok_collect(&fixture, "mac", "8", email, 29.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "mac desktop bootstraps: {row}");
+        assert_eq!(row["host"], "mac", "{row}");
+        assert_eq!(row["claudeDesktopSignedOut"], json!(["windows"]), "{row}");
+    }
+
+    #[tokio::test]
+    async fn wrong_account_windows_desktop_never_hijacks_healthy_ubuntu() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let wrong = fleet_candidate(
+            "1",
+            &["claude-desktop-profile:default", "claude-profile:default"],
+            "b",
+            email,
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[wrong]})),
+        );
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 37.0);
+        fleet_collect_reply(
+            &fixture,
+            "windows",
+            "1",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"identity_mismatch"}),
+        );
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["host"], "ubuntu", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 37.0, "{row}");
+        assert_eq!(
+            fleet_inventory_calls(&fixture),
+            [Some("fleet-ubuntu".to_owned())],
+            "lazy scan: windows is never inventoried after ubuntu answers: {row}"
+        );
+        assert_eq!(
+            fleet_calls(&fixture),
+            [(Some("fleet-ubuntu".to_owned()), "7".repeat(64))],
+            "{row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_identity_is_replaced_by_unanimous_same_email_identity() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_desktop_inventory(&fixture, email);
+        fleet_ok_collect(&fixture, "windows", "1", email, 20.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["windows"][0]["usedPercent"], 20.0, "{row}");
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "b", email);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 55.0);
+        fleet_advance(&fixture, 200_000.0);
+        let _ = coordinator.collect(&target, &template).await;
+        fleet_advance(&fixture, 200_000.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "new identity same email is adopted: {row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 55.0, "{row}");
+        assert_eq!(row["host"], "ubuntu", "{row}");
+    }
+
+    #[tokio::test]
+    async fn unrelated_signin_selectors_do_not_block_fleet_wide_wipe() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_desktop_inventory(&fixture, email);
+        fleet_ok_collect(&fixture, "windows", "1", email, 20.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[],
+                "signInNeededSelectors":["claude-desktop-profile:gmail","claude-profile:gmail"]})),
+        );
+        fleet_advance(&fixture, 200_000.0);
+        let _ = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            coordinator.reading_identity(&target),
+            None,
+            "unrelated sign-in selectors are not evidence against the wipe"
+        );
+    }
+
+    #[tokio::test]
+    async fn rank_one_reading_has_no_fallback_label() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 33.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["source"], "Verified quota on Ubuntu", "{row}");
+    }
+
+    #[tokio::test]
+    async fn failed_own_login_refresh_is_recorded_even_when_fallback_reads() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_desktop_inventory(&fixture, email);
+        let own = fleet_candidate("9", &["aac-own-login:gmail"], "a", email);
+        fleet_inventory(
+            &fixture,
+            "fleet-ubuntu",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[own]})),
+        );
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "9",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"needs_sign_in",
+                "claudeHttp":[{"stage":"oauth_profile","status":401,"retryAfterSeconds":null}]}),
+        );
+        fleet_ok_collect(&fixture, "windows", "1", email, 44.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "ok", "fallback reads: {row}");
+        assert_eq!(row["host"], "windows", "{row}");
+        assert_eq!(
+            row["aacOwnSignInNeeded"],
+            json!(["aac-own-login:gmail"]),
+            "failed own refresh is recorded for that own login: {row}"
+        );
+    }
+
+    #[tokio::test]
     async fn closed_windows_desktop_app_is_not_called_when_ubuntu_claude_code_answers() {
         let (fixture, target, template, _dir) = fleet_setup();
         let email = "owner@example.test";

@@ -1349,6 +1349,161 @@ mod tests {
         assert!(out.get("sample").is_none_or(|s| s.is_null()), "{out}");
     }
 
+    #[test]
+    fn own_login_without_refresh_token_is_not_a_source() {
+        let dir = live_fixture();
+        let root = dir.path().join(".ccs/claude-own-logins/gmail");
+        write(
+            &root.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222",
+                "organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}),
+        );
+        write(
+            &root.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"own-token","expiresAt":9000000000000_i64}}),
+        );
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "ubuntu",
+            home: dir.path().to_owned(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory(&ctx));
+        let own: Vec<_> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| {
+                c["selectors"]
+                    .as_array()
+                    .is_some_and(|ss| ss.iter().any(|v| v.as_str() == Some("aac-own-login:gmail")))
+            })
+            .collect();
+        assert!(own.is_empty(), "a folder without both tokens is never a source: {out}");
+        assert!(
+            out["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c.get("_refresh").is_none()),
+            "the dead _refresh field is gone: {out}"
+        );
+    }
+
+    #[test]
+    fn token_endpoint_429_is_rate_limited_not_sign_in_needed() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let (origin, worker) = server_with(vec![(
+            "429 Too Many Requests",
+            "{\"error\":{\"type\":\"rate_limit_error\"}}".to_owned(),
+        )]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "rate_limited", "{out}");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+    }
+
+    #[test]
+    fn token_endpoint_unreachable_is_unavailable_not_sign_in_needed() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| {
+            *o.borrow_mut() = Some(format!("http://127.0.0.1:{port}"))
+        });
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        assert_eq!(out["failureCode"], "unavailable", "{out}");
+    }
+
+    #[test]
+    fn live_cli_login_near_expiry_makes_no_token_post() {
+        let dir = fixture();
+        let now = crate::claude_usage::now_ms();
+        write(
+            &dir.path().join(".claude/.credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"live-token","refreshToken":"live-refresh",
+                "expiresAt":now + 120_000,"subscriptionType":"pro"}}),
+        );
+        let creds = dir.path().join(".claude/.credentials.json");
+        let before = std::fs::read(&creds).unwrap();
+        let usage = json!({"five_hour":{"utilization":12,"resets_at":"2026-11-26T20:00:00Z"},
+            "cedar_ember":{"eligible":true,"grants":[]},
+            "juniper_tide":{"eligible":false,"available":false,"resets_per_week":0,"next_available_at":null}});
+        let profile = json!({"account":{"uuid":"11111111-1111-1111-1111-111111111111","email":"user@example.test","has_claude_max":true},
+            "organization":{"uuid":"33333333-3333-3333-3333-333333333333","rate_limit_tier":"default_claude_max_20x"}});
+        let prepaid = json!({"amount":2500,"currency":"USD","next_expires_at":null});
+        let (origin, worker) = server_with(vec![
+            ("200 OK", profile.to_string()),
+            ("200 OK", usage.to_string()),
+            ("200 OK", prepaid.to_string()),
+        ]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], Value::Null, "{out}");
+        assert!(
+            requests.iter().all(|r| r.starts_with("GET ")),
+            "refresh is never applied to a live-session login: {requests:?}"
+        );
+        assert_eq!(std::fs::read(&creds).unwrap(), before);
+    }
+
+    #[test]
+    fn mac_store_listing_ignores_unrelated_entries_and_finds_claude_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = home.join("Library/Application Support");
+        discovery_fixture_markers(&store.join("Claude-work"));
+        for i in 0..70 {
+            std::fs::create_dir_all(store.join(format!("SomeApp{i}"))).unwrap();
+        }
+        std::fs::create_dir_all(store.join("Caf\u{e9}")}
+            .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(store.join("SomeApp0"), store.join("OtherLink")).unwrap();
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "mac",
+            home: home.to_path_buf(),
+            ccs: home.join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory_with(&ctx, true, discovery_fixture_cache));
+        let selectors: Vec<String> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| c["selectors"].as_array().into_iter().flatten())
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            selectors.iter().any(|v| v == "claude-desktop-profile:work"),
+            "Claude-work found despite 70 unrelated dirs, a non-ASCII name and a symlink: {out}"
+        );
+    }
+
     fn server_with(
         responses: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
