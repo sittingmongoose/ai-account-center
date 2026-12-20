@@ -572,6 +572,15 @@ impl SettledWire {
         self.len() == 0
     }
 
+    fn sorted_keys(&self) -> Vec<&CompactHash> {
+        let mut keys: Vec<&CompactHash> = match self {
+            Self::Packed(entries) => entries.iter().map(|(key, _)| key).collect(),
+            Self::Full(entries) => entries.iter().map(|(key, _, _)| key).collect(),
+        };
+        keys.sort_unstable();
+        keys
+    }
+
     fn hex_keys(&self) -> HashSet<String> {
         match self {
             Self::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
@@ -599,6 +608,7 @@ struct KindFingerprintsWire {
     settled: SettledWire,
     quiet: Vec<String>,
     fresh: BTreeMap<String, Print>,
+    omit_confirmations: bool,
 }
 
 struct QuietConfirmed;
@@ -614,6 +624,12 @@ impl Serialize for QuietConfirmed {
 impl Serialize for KindFingerprintsWire {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
+        if self.omit_confirmations {
+            for (key, print) in &self.fresh {
+                map.serialize_entry(key, print)?;
+            }
+            return map.end();
+        }
         match &self.settled {
             SettledWire::Packed(entries) => {
                 for (key, slot) in entries {
@@ -819,6 +835,85 @@ struct KindAnswer {
     unconfirmed_files: Option<usize>,
     search_limit: Option<(usize, Option<usize>)>,
     unreadable: bool,
+    ledger: Option<LedgerWire>,
+}
+
+struct LedgerWire {
+    id: String,
+    digests: String,
+    held: String,
+    sent: Option<String>,
+    next: Option<usize>,
+    by_exception: bool,
+    unconfirmed: Vec<CompactHash>,
+}
+
+struct LedgerAck<'a>(&'a LedgerWire);
+
+impl Serialize for LedgerAck<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", &self.0.id)?;
+        map.serialize_entry("digests", &self.0.digests)?;
+        map.serialize_entry("held", &self.0.held)?;
+        if let Some(sent) = &self.0.sent {
+            map.serialize_entry("sent", sent)?;
+        }
+        if let Some(next) = self.0.next {
+            map.serialize_entry("next", &next)?;
+        }
+        map.end()
+    }
+}
+
+impl KindAnswer {
+    fn gone(&self, ledger: &LedgerWire) -> Vec<String> {
+        let quiet: HashSet<&str> = self.fingerprints.quiet.iter().map(String::as_str).collect();
+        ledger
+            .unconfirmed
+            .iter()
+            .map(CompactHash::to_hex_string)
+            .filter(|key| !self.fingerprints.fresh.contains_key(key) && !quiet.contains(key.as_str()))
+            .collect()
+    }
+
+    fn attach_ledger(
+        &mut self,
+        kind: &str,
+        ledger: crate::ledger::KindLedger,
+        prior_keys: Vec<CompactHash>,
+        slot: u64,
+        ran: bool,
+    ) -> crate::ledger::CheckedCommit {
+        let by_exception = ran && ledger.by_exception() && self.cursor_snapshot.is_none();
+        let unconfirmed = if by_exception {
+            let settled = self.fingerprints.settled.sorted_keys();
+            prior_keys
+                .into_iter()
+                .filter(|key| settled.binary_search(&key).is_err())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.fingerprints.omit_confirmations = by_exception;
+        self.ledger = Some(LedgerWire {
+            id: ledger.id.clone(),
+            digests: ledger.digests.to_wire(),
+            held: ledger.held.to_wire(),
+            sent: ledger.sent.map(|sent| sent.to_wire()),
+            next: ledger.next,
+            by_exception,
+            unconfirmed,
+        });
+        let changed = self
+            .fingerprints
+            .fresh
+            .iter()
+            .filter(|(key, _)| !self.prior_quiet.contains(*key))
+            .map(|(key, print)| (key.clone(), crate::ledger::entry_bucket(key, print.path_key.as_deref())))
+            .collect();
+        crate::ledger::CheckedCommit::new(kind, ledger, slot, ran && !self.partial, changed)
+    }
 }
 
 impl Serialize for KindAnswer {
@@ -848,6 +943,16 @@ impl Serialize for KindAnswer {
         }
         if self.partial {
             map.serialize_entry("partial", &true)?;
+        }
+        if let Some(ledger) = &self.ledger {
+            map.serialize_entry("settledLedger", &LedgerAck(ledger))?;
+            if ledger.by_exception && !self.partial {
+                map.serialize_entry("confirmedUnlisted", &true)?;
+                let gone = self.gone(ledger);
+                if !gone.is_empty() {
+                    map.serialize_entry("gone", &gone)?;
+                }
+            }
         }
         if self.message_recovery_deferred {
             map.serialize_entry("messageRecoveryDeferred", &true)?;
@@ -935,6 +1040,51 @@ impl Serialize for MessagesSlice<'_> {
     }
 }
 
+#[derive(Deserialize, Default)]
+struct Delivered<'a> {
+    #[serde(borrow, default)]
+    kinds: HashMap<std::borrow::Cow<'a, str>, DeliveredKind<'a>>,
+}
+
+#[derive(Deserialize)]
+struct DeliveredKind<'a> {
+    #[serde(borrow, default)]
+    fingerprints: HashMap<std::borrow::Cow<'a, str>, de::IgnoredAny>,
+    #[serde(default, rename = "messagePageOnly")]
+    message_page_only: bool,
+}
+
+#[derive(Deserialize)]
+struct AtomicWrapper<'a> {
+    #[serde(borrow, rename = "grokAtomic")]
+    grok_atomic: Option<std::borrow::Cow<'a, str>>,
+}
+
+impl<'a> Delivered<'a> {
+    fn of(bytes: &'a [u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
+
+    fn applied(bytes: &[u8]) -> Option<Vec<u8>> {
+        const KEY: &[u8] = b"\"grokAtomic\"";
+        if !bytes.windows(KEY.len()).any(|window| window == KEY) {
+            return None;
+        }
+        let wrapper: AtomicWrapper<'_> = serde_json::from_slice(bytes).ok()?;
+        unpack_grok_atomic(&wrapper.grok_atomic?)
+    }
+
+    fn carries(&self, kind: &str, key: &str) -> bool {
+        self.kinds
+            .get(kind)
+            .is_some_and(|data| data.fingerprints.contains_key(key))
+    }
+
+    fn carries_rows(&self, kind: &str) -> bool {
+        self.kinds.get(kind).is_some_and(|data| !data.message_page_only)
+    }
+}
+
 struct ScanAnswer {
     truncated: bool,
     discovery_truncated: bool,
@@ -951,6 +1101,8 @@ struct ScanAnswer {
     agy_ledger: Option<read::antigravity::AgyLedgerPlan>,
     devin_cut_plan: Option<read::devin::DevinCutPlan>,
     grok_moves: Vec<read::grok::OwnershipMove>,
+    ledger_commits: Vec<crate::ledger::CheckedCommit>,
+    tombstones: bool,
 }
 
 impl Serialize for ScanAnswer {
@@ -963,7 +1115,11 @@ impl Serialize for ScanAnswer {
         map.serialize_entry("rows", &RowsSlice(&self.rows))?;
         map.serialize_entry("srows", &SessionRowsSlice(&self.srows))?;
         map.serialize_entry("discovery", &self.discovery)?;
-        map.serialize_entry("reader", &version_json())?;
+        let mut reader = version_json();
+        if self.tombstones {
+            reader["tombstones"] = Value::Bool(true);
+        }
+        map.serialize_entry("reader", &reader)?;
         map.serialize_entry("sessions", &self.sessions)?;
         if self.unanswered_mounts > 0 {
             map.serialize_entry("unansweredMounts", &self.unanswered_mounts)?;
@@ -1317,6 +1473,7 @@ impl KindAnswer {
                 settled: SettledWire::Full(Vec::new()),
                 quiet: Vec::new(),
                 fresh: BTreeMap::new(),
+                omit_confirmations: false,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
@@ -1338,8 +1495,14 @@ impl KindAnswer {
             unconfirmed_files: None,
             search_limit: None,
             unreadable: false,
+            ledger: None,
         }
     }
+}
+
+struct FilePage {
+    ordered: Vec<String>,
+    keep: usize,
 }
 
 struct StashedQuiet {
@@ -1760,6 +1923,9 @@ impl ScanAnswer {
     fn has_droppable_prior_quiet(&self) -> bool {
         let active = self.active_file_keys();
         self.kinds.iter().any(|(kind, data)| {
+            if data.fingerprints.omit_confirmations {
+                return false;
+            }
             if !data.fingerprints.quiet.is_empty() {
                 return true;
             }
@@ -1783,7 +1949,8 @@ impl ScanAnswer {
         let prev_truncated = self.truncated;
         let mut stashed = Vec::new();
         for (idx, (kind, data)) in self.kinds.iter_mut().enumerate() {
-            if data.prior_quiet.is_empty() && data.fingerprints.quiet.is_empty() {
+            if data.fingerprints.omit_confirmations || data.prior_quiet.is_empty() && data.fingerprints.quiet.is_empty()
+            {
                 continue;
             }
             let active_files = active.get(kind);
@@ -1849,6 +2016,36 @@ impl ScanAnswer {
         }
     }
 
+    fn omit_quiet_by_exception(&mut self) {
+        if !self.kinds.iter().any(|(_, data)| data.fingerprints.omit_confirmations) {
+            return;
+        }
+        let active = self.active_file_keys();
+        for (kind, data) in &mut self.kinds {
+            if !data.fingerprints.omit_confirmations || data.prior_quiet.is_empty() {
+                continue;
+            }
+            let active_files = active.get(kind.as_str());
+            let replaced = data.replaced_files.as_deref().unwrap_or_default();
+            let quiet: Vec<String> = data
+                .fingerprints
+                .fresh
+                .iter()
+                .filter(|(file, print)| {
+                    data.prior_quiet.contains(*file)
+                        && print.progress.is_none()
+                        && !active_files.is_some_and(|files| files.contains(*file))
+                        && !replaced.contains(*file)
+                })
+                .map(|(file, _)| file.clone())
+                .collect();
+            for file in quiet {
+                data.fingerprints.fresh.remove(&file);
+                data.fingerprints.quiet.push(file);
+            }
+        }
+    }
+
     fn confirm_unchanged_compactly(&mut self) -> bool {
         let active = self.active_file_keys();
         let mut moved = false;
@@ -1893,6 +2090,9 @@ impl ScanAnswer {
     }
 
     fn omit_compact_confirmations(&mut self, kind_index: usize) -> bool {
+        if self.kinds[kind_index].1.fingerprints.omit_confirmations {
+            return false;
+        }
         let quiet = &mut self.kinds[kind_index].1.fingerprints.quiet;
         let omitted = !quiet.is_empty();
         quiet.clear();
@@ -1902,6 +2102,9 @@ impl ScanAnswer {
     fn uncapped(mut self) -> Self {
         for (_, data) in &mut self.kinds {
             data.saved_prior = None;
+        }
+        for commit in std::mem::take(&mut self.ledger_commits) {
+            commit.commit(|_, _| true);
         }
         self
     }
@@ -1966,6 +2169,8 @@ impl ScanAnswer {
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
+            tombstones: self.tombstones,
         };
         page.retain_referenced_sessions();
         Some(page)
@@ -2035,39 +2240,74 @@ impl ScanAnswer {
         self.grok_moves.clear();
     }
 
-    fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
-        let mut full = encode(&self);
-        if full.len() <= cap {
-            return full;
+    fn bounded_bytes(mut self, cap: usize, evidence: Option<crate::evidence::Plan>) -> Vec<u8> {
+        let commits = std::mem::take(&mut self.ledger_commits);
+        let bytes = self.page_bytes(cap);
+        self.commit_delivered(&bytes, commits, evidence);
+        bytes
+    }
+
+    fn commit_delivered(
+        &self,
+        bytes: &[u8],
+        commits: Vec<crate::ledger::CheckedCommit>,
+        evidence: Option<crate::evidence::Plan>,
+    ) {
+        if commits.is_empty() && evidence.is_none() {
+            return;
+        }
+        let atomic = Delivered::applied(bytes);
+        let delivered = Delivered::of(atomic.as_deref().unwrap_or(bytes));
+        for commit in commits {
+            commit.commit(|kind, key| delivered.carries(kind, key));
+        }
+        let Some(evidence) = evidence else {
+            return;
+        };
+        let omitted: HashMap<&str, HashSet<&str>> = self
+            .kinds
+            .iter()
+            .filter(|(_, data)| data.fingerprints.omit_confirmations && !data.fingerprints.quiet.is_empty())
+            .map(|(kind, data)| {
+                (
+                    kind.as_str(),
+                    data.fingerprints.quiet.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        evidence.commit(|kind, key| {
+            delivered.carries_rows(kind)
+                && (delivered.carries(kind, key) || omitted.get(kind).is_some_and(|keys| keys.contains(key)))
+        });
+    }
+
+    fn page_bytes(&mut self, cap: usize) -> Vec<u8> {
+        let encode = |answer: &Self| encoded(answer);
+        if json_size(self) <= cap {
+            return encode(self);
         }
         if !self.grok_moves.is_empty() {
-            if let Some(page) = self.bounded_grok(&full, cap) {
+            if let Some(page) = self.bounded_grok(&encode(self), cap) {
                 return page;
             }
             self.defer_grok_moves();
-            full = encode(&self);
-            if full.len() <= cap {
-                return full;
+            if json_size(self) <= cap {
+                return encode(self);
             }
         }
-        if self.confirm_unchanged_compactly() {
-            full = encode(&self);
-            if full.len() <= cap {
-                return full;
-            }
+        if self.confirm_unchanged_compactly() && json_size(self) <= cap {
+            return encode(self);
         }
         if self.kinds.len() == 1
             && self.kinds[0].0 == read::grok::KIND
             && self.rows.is_empty()
             && self.srows.is_empty()
             && self.messages.is_empty()
-            && let Some(packed) = pack_grok_atomic(&full, cap)
+            && let Some(packed) = pack_grok_atomic(&encode(self), cap)
         {
             return packed;
         }
         if self.messages_wanted && !self.messages.is_empty() {
-            drop(full);
             if self.kinds.len() == 1
                 && self.kinds[0].0 == read::grok::KIND
                 && self.rows.is_empty()
@@ -2075,7 +2315,7 @@ impl ScanAnswer {
             {
                 self.truncated = true;
                 self.withhold_discovery();
-                let messages = encode(&self);
+                let messages = encode(self);
                 if messages.len() <= cap {
                     return messages;
                 }
@@ -2093,7 +2333,7 @@ impl ScanAnswer {
             let reserve = b",\"messages\":[],\"messagesCut\":true".len();
             self.messages_wanted = false;
             self.messages_cut = true;
-            let mut base = encode(&self).len();
+            let mut base = json_size(self);
             let first_msg = json_size(&MessageWire(&self.messages[0]));
             let mut stashed_quiet: Option<StashedQuiet> = None;
             if base + reserve + first_msg > cap
@@ -2102,14 +2342,51 @@ impl ScanAnswer {
                 stashed_quiet = Some(stashed);
                 self.messages_wanted = true;
                 self.messages_cut = collector_messages_cut;
-                let trimmed = encode(&self);
+                let trimmed = encode(self);
                 if trimmed.len() <= cap {
                     return trimmed;
                 }
                 drop(trimmed);
                 self.messages_wanted = false;
                 self.messages_cut = true;
-                base = encode(&self).len();
+                base = json_size(self);
+            }
+            let mut narrowed = false;
+            let mut file_page: Option<FilePage> = None;
+            while base + reserve + json_size(&MessageWire(&self.messages[0])) > cap {
+                let Some(active_idx) = self.active_kind_index() else {
+                    break;
+                };
+                if self.kinds.len() > 1 && !narrowed {
+                    self.narrow_to_kind(active_idx);
+                    narrowed = true;
+                } else if let Some(page) = file_page.as_mut() {
+                    if page.keep <= 1 {
+                        break;
+                    }
+                    page.keep = (page.keep / 2).max(1);
+                    self.retain_files(active_idx, &page.ordered[..page.keep]);
+                } else {
+                    self.messages_wanted = true;
+                    file_page = self.page_files(active_idx, cap.saturating_sub(reserve));
+                    self.messages_wanted = false;
+                    if file_page.is_none() {
+                        break;
+                    }
+                }
+                stashed_quiet = None;
+                if self.messages.is_empty() {
+                    self.messages_wanted = true;
+                    return self.page_aggregate(cap);
+                }
+                self.messages_wanted = true;
+                let trimmed = encode(self);
+                if trimmed.len() <= cap {
+                    return trimmed;
+                }
+                drop(trimmed);
+                self.messages_wanted = false;
+                base = json_size(self);
             }
             let (mut saved_fresh, mut saved_partial) = self.snapshot_fresh();
             let initial_keep = |messages: &[Message], base_len: usize| -> usize {
@@ -2131,7 +2408,7 @@ impl ScanAnswer {
             loop {
                 self.apply_partial_cut(&saved_fresh, &saved_partial, keep);
                 self.messages_limit = Some(keep);
-                let bounded = encode(&self);
+                let bounded = encode(self);
                 if bounded.len() <= cap {
                     return bounded;
                 }
@@ -2143,14 +2420,14 @@ impl ScanAnswer {
                             self.messages_limit = None;
                             self.messages_wanted = true;
                             self.messages_cut = collector_messages_cut;
-                            let trimmed = encode(&self);
+                            let trimmed = encode(self);
                             if trimmed.len() <= cap {
                                 return trimmed;
                             }
                             drop(trimmed);
                             self.messages_wanted = false;
                             self.messages_cut = true;
-                            base = encode(&self).len();
+                            base = json_size(self);
                             (saved_fresh, saved_partial) = self.snapshot_fresh();
                             keep = initial_keep(&self.messages, base);
                             self.messages_wanted = true;
@@ -2191,7 +2468,7 @@ impl ScanAnswer {
             self.messages_limit = Some(0);
             self.messages_cut = false;
             self.apply_hours_only_fallback(&saved_fresh, &saved_partial);
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2206,7 +2483,7 @@ impl ScanAnswer {
         {
             return packed;
         }
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        let encode = |answer: &Self| encoded(answer);
         self.truncated = true;
         for (_, data) in &mut self.kinds {
             *data = KindAnswer::pending();
@@ -2238,8 +2515,8 @@ impl ScanAnswer {
         self.discovery = json!({"kinds": {}});
     }
 
-    fn bound_empty_aggregate(mut self, cap: usize, current: Vec<u8>) -> Vec<u8> {
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+    fn bound_empty_aggregate(&mut self, cap: usize, current: Vec<u8>) -> Vec<u8> {
+        let encode = |answer: &Self| encoded(answer);
         self.truncated = true;
         let active_idx = self
             .kinds
@@ -2258,13 +2535,13 @@ impl ScanAnswer {
                 if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
                     kinds_obj.retain(|k, _| k == &active_kind);
                 }
-                let page = encode(&self);
+                let page = encode(self);
                 if page.len() <= cap {
                     return page;
                 }
             }
             self.withhold_discovery();
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2276,7 +2553,7 @@ impl ScanAnswer {
             let total_settled = data.fingerprints.settled.len();
             if total_settled > 0 {
                 let full_settled = std::mem::replace(&mut data.fingerprints.settled, SettledWire::Full(Vec::new()));
-                let empty_page = encode(&self);
+                let empty_page = encode(self);
                 if empty_page.len() <= cap {
                     let mut lo = 0usize;
                     let mut hi = total_settled;
@@ -2288,7 +2565,7 @@ impl ScanAnswer {
                             SettledWire::Full(entries) => SettledWire::Full(entries[..mid].to_vec()),
                         };
                         self.kinds[active_idx].1.fingerprints.settled = candidate;
-                        let page = encode(&self);
+                        let page = encode(self);
                         if page.len() <= cap {
                             best = page;
                             lo = mid;
@@ -2301,13 +2578,13 @@ impl ScanAnswer {
                 self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             }
             self.kinds[active_idx].1.replaced_files = None;
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
         } else {
             self.withhold_discovery();
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2315,15 +2592,8 @@ impl ScanAnswer {
         self.capped_pending_page(cap, current)
     }
 
-    fn page_aggregate(mut self, cap: usize) -> Vec<u8> {
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
-        let current = encode(&self);
-        if current.len() <= cap {
-            return current;
-        }
-
-        let active_idx = self
-            .kinds
+    fn active_kind_index(&self) -> Option<usize> {
+        self.kinds
             .iter()
             .position(|(_, data)| {
                 data.fingerprints
@@ -2345,106 +2615,160 @@ impl ScanAnswer {
                 self.kinds
                     .iter()
                     .position(|(_, data)| !data.fingerprints.fresh.is_empty())
-            });
-        let Some(active_idx) = active_idx else {
+            })
+    }
+
+    fn narrow_to_kind(&mut self, active_idx: usize) {
+        let active_kind = self.kinds[active_idx].0.clone();
+        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
+        self.truncated = true;
+        for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
+            if idx != active_idx {
+                *data = KindAnswer::pending();
+            } else if fresh_replacements {
+                data.retain_fresh_replacements();
+            }
+        }
+        if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
+            kinds_obj.retain(|k, _| k == &active_kind);
+        }
+        self.rows.retain(|r| r.kind == active_kind);
+        self.srows.retain(|r| r.kind == active_kind);
+        self.messages.retain(|m| m.kind == active_kind);
+        self.retain_referenced_sessions();
+    }
+
+    fn page_files(&mut self, active_idx: usize, cap: usize) -> Option<FilePage> {
+        let (active_kind, data) = &self.kinds[active_idx];
+        if data.fingerprints.fresh.len() <= 1 {
+            return None;
+        }
+        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
+        let mut ordered: Vec<String> = data.fingerprints.fresh.keys().cloned().collect();
+        ordered.sort_by_key(|key| {
+            let resuming = data
+                .fingerprints
+                .fresh
+                .get(key)
+                .is_some_and(|p| p.progress.as_ref().is_some_and(|prog| prog.from.is_some()));
+            let unchanged = data.prior_unchanged.contains(key);
+            let withdrawal = !unchanged
+                && data
+                    .fingerprints
+                    .fresh
+                    .get(key)
+                    .is_some_and(crate::evidence::is_fresh_tombstone);
+            (!withdrawal, !resuming, unchanged, key.clone())
+        });
+        let mut per_file: HashMap<&str, usize> = HashMap::new();
+        for (key, print) in &data.fingerprints.fresh {
+            *per_file.entry(key.as_str()).or_default() += key.len() + 4 + json_size(print);
+        }
+        if fresh_replacements {
+            for key in data.replaced_files.iter().flatten() {
+                *per_file.entry(key.as_str()).or_default() += json_size(key) + 1;
+            }
+        }
+        for row in &self.rows {
+            *per_file.entry(row.filekey.as_str()).or_default() += json_size(&RowWire(row)) + 1;
+        }
+        for srow in &self.srows {
+            *per_file.entry(srow.filekey.as_str()).or_default() += json_size(&SessionRowWire(srow)) + 1;
+        }
+        if self.messages_wanted {
+            for message in self.messages.iter().filter(|m| &m.kind == active_kind) {
+                *per_file.entry(message.filekey.as_str()).or_default() += json_size(&MessageWire(message)) + 1;
+            }
+        }
+        let total_files: usize = per_file.values().sum();
+        let costs: Vec<usize> = ordered
+            .iter()
+            .map(|key| per_file.get(key.as_str()).copied().unwrap_or(0))
+            .collect();
+        drop(per_file);
+        let encoded_len = |answer: &Self| serde_json::to_vec(answer).map_or(usize::MAX, |bytes| bytes.len());
+        let mut full_len = encoded_len(self);
+        if full_len.saturating_sub(total_files).saturating_add(costs[0]) > cap && self.shed_confirmations(active_idx) {
+            full_len = encoded_len(self);
+        }
+        let mut used = full_len.saturating_sub(total_files);
+        let mut keep = 0usize;
+        for cost in costs {
+            if keep > 0 && used + cost > cap {
+                break;
+            }
+            used += cost;
+            keep += 1;
+        }
+        let keep = keep.max(1).min(ordered.len().saturating_sub(1));
+        self.truncated = true;
+        let data = &mut self.kinds[active_idx].1;
+        data.partial = true;
+        if self.kinds[active_idx].0 == "cursor" {
+            prune_cursor_replaced(&mut self.kinds[active_idx].1);
+        }
+        self.retain_files(active_idx, &ordered[..keep]);
+        Some(FilePage { ordered, keep })
+    }
+
+    fn shed_confirmations(&mut self, active_idx: usize) -> bool {
+        let data = &mut self.kinds[active_idx].1;
+        if data.cursor_snapshot.is_some() {
+            return false;
+        }
+        let shed = !data.fingerprints.settled.is_empty();
+        data.fingerprints.settled = SettledWire::Full(Vec::new());
+        let omitted = self.omit_compact_confirmations(active_idx);
+        shed || omitted
+    }
+
+    fn retain_files(&mut self, active_idx: usize, kept: &[String]) {
+        let kept: HashSet<&str> = kept.iter().map(String::as_str).collect();
+        let (active_kind, data) = &mut self.kinds[active_idx];
+        data.fingerprints.fresh.retain(|k, _| kept.contains(k.as_str()));
+        if matches!(active_kind.as_str(), "codex" | "claude") {
+            data.retain_fresh_replacements();
+        }
+        let active_kind = active_kind.as_str();
+        self.rows.retain(|r| kept.contains(r.filekey.as_str()));
+        self.srows.retain(|r| kept.contains(r.filekey.as_str()));
+        self.messages
+            .retain(|m| m.kind == active_kind && kept.contains(m.filekey.as_str()));
+        self.retain_referenced_sessions();
+    }
+
+    fn page_aggregate(&mut self, cap: usize) -> Vec<u8> {
+        let encode = |answer: &Self| encoded(answer);
+        let current = encode(self);
+        if current.len() <= cap {
+            return current;
+        }
+
+        let Some(active_idx) = self.active_kind_index() else {
             return self.bound_empty_aggregate(cap, current);
         };
         let active_kind = self.kinds[active_idx].0.clone();
         let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
 
         if self.kinds.len() > 1 {
-            self.truncated = true;
-            for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
-                if idx != active_idx {
-                    *data = KindAnswer::pending();
-                } else if fresh_replacements {
-                    data.retain_fresh_replacements();
-                }
-            }
-            if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
-                kinds_obj.retain(|k, _| k == &active_kind);
-            }
-            self.rows.retain(|r| r.kind == active_kind);
-            self.srows.retain(|r| r.kind == active_kind);
-            self.retain_referenced_sessions();
-            let page = encode(&self);
+            self.narrow_to_kind(active_idx);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
         }
 
         let mut cursor_pruned = false;
-        if self.kinds[active_idx].1.fingerprints.fresh.len() > 1 {
-            let mut ordered: Vec<String> = self.kinds[active_idx].1.fingerprints.fresh.keys().cloned().collect();
-            let fresh_ref = &self.kinds[active_idx].1.fingerprints.fresh;
-            let unchanged_ref = &self.kinds[active_idx].1.prior_unchanged;
-            ordered.sort_by_key(|key| {
-                let resuming = fresh_ref
-                    .get(key)
-                    .is_some_and(|p| p.progress.as_ref().is_some_and(|prog| prog.from.is_some()));
-                let unchanged = unchanged_ref.contains(key);
-                (!resuming, unchanged, key.clone())
-            });
-            let mut per_file: HashMap<&str, usize> = HashMap::new();
-            for (key, print) in fresh_ref {
-                *per_file.entry(key.as_str()).or_default() += key.len() + 4 + json_size(print);
-            }
-            if fresh_replacements {
-                for key in self.kinds[active_idx].1.replaced_files.iter().flatten() {
-                    *per_file.entry(key.as_str()).or_default() += json_size(key) + 1;
-                }
-            }
-            for row in &self.rows {
-                *per_file.entry(row.filekey.as_str()).or_default() += json_size(&RowWire(row)) + 1;
-            }
-            for srow in &self.srows {
-                *per_file.entry(srow.filekey.as_str()).or_default() += json_size(&SessionRowWire(srow)) + 1;
-            }
-            let total_files: usize = per_file.values().sum();
-            let full_len = encode(&self).len();
-            let base_est = full_len.saturating_sub(total_files);
-            let mut used = base_est;
-            let mut keep = 0usize;
-            for key in &ordered {
-                let cost = per_file.get(key.as_str()).copied().unwrap_or(0);
-                if keep > 0 && used + cost > cap {
-                    break;
-                }
-                used += cost;
-                keep += 1;
-            }
-            keep = keep.max(1).min(ordered.len().saturating_sub(1));
-            self.truncated = true;
-            let data = &mut self.kinds[active_idx].1;
-            data.partial = true;
-            if active_kind == "cursor" {
-                prune_cursor_replaced(data);
-                cursor_pruned = true;
-            }
-            let kept_set: HashSet<String> = ordered.iter().take(keep).cloned().collect();
-            data.fingerprints.fresh.retain(|k, _| kept_set.contains(k));
-            if fresh_replacements {
-                data.retain_fresh_replacements();
-            }
-            self.rows.retain(|r| kept_set.contains(&r.filekey));
-            self.srows.retain(|r| kept_set.contains(&r.filekey));
-            self.retain_referenced_sessions();
-            let mut page = encode(&self);
+        if let Some(FilePage { ordered, mut keep }) = self.page_files(active_idx, cap) {
+            cursor_pruned = active_kind == "cursor";
+            let mut page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             while keep > 1 && page.len() > cap {
                 keep = (keep / 2).max(1);
-                let kept_set: HashSet<String> = ordered.iter().take(keep).cloned().collect();
-                let data = &mut self.kinds[active_idx].1;
-                data.fingerprints.fresh.retain(|k, _| kept_set.contains(k));
-                if fresh_replacements {
-                    data.retain_fresh_replacements();
-                }
-                self.rows.retain(|r| kept_set.contains(&r.filekey));
-                self.srows.retain(|r| kept_set.contains(&r.filekey));
-                self.retain_referenced_sessions();
-                page = encode(&self);
+                self.retain_files(active_idx, &ordered[..keep]);
+                page = encode(self);
                 if page.len() <= cap {
                     return page;
                 }
@@ -2456,14 +2780,14 @@ impl ScanAnswer {
             data.retain_fresh_replacements();
             data.partial = true;
             self.truncated = true;
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.omit_compact_confirmations(active_idx);
             self.discovery = json!({"kinds": {}});
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
@@ -2480,17 +2804,17 @@ impl ScanAnswer {
                 prune_cursor_replaced(&mut self.kinds[active_idx].1);
             }
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             self.discovery = json!({"kinds": {}});
-            let page = encode(&self);
+            let page = encode(self);
             if page.len() <= cap {
                 return page;
             }
             if self.omit_compact_confirmations(active_idx) {
-                let page = encode(&self);
+                let page = encode(self);
                 if page.len() <= cap {
                     return page;
                 }
@@ -2571,19 +2895,19 @@ impl ScanAnswer {
             });
         }
 
-        let mut base = encode(&self).len();
+        let mut base = json_size(self);
         let mut stripped_meta = false;
         if base > cap {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
-            base = encode(&self).len();
+            base = json_size(self);
         }
         if base > cap {
             self.discovery = json!({"kinds": {}});
             stripped_meta = true;
-            base = encode(&self).len();
+            base = json_size(self);
         }
         if base > cap && self.omit_compact_confirmations(active_idx) {
-            base = encode(&self).len();
+            base = json_size(self);
         }
         if base > cap {
             return self.capped_pending_page(cap, current.clone());
@@ -2650,7 +2974,7 @@ impl ScanAnswer {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.discovery = json!({"kinds": {}});
             stripped_meta = true;
-            base = encode(&self).len();
+            base = json_size(self);
             if base <= cap {
                 let repacked = pack(base);
                 kept_rows = repacked.0;
@@ -2660,7 +2984,7 @@ impl ScanAnswer {
             }
         }
         if kept_rows.is_empty() && kept_srows.is_empty() && self.omit_compact_confirmations(active_idx) {
-            (kept_rows, kept_srows, kept_sessions, last_key) = pack(encode(&self).len());
+            (kept_rows, kept_srows, kept_sessions, last_key) = pack(json_size(self));
         }
 
         if kept_rows.is_empty() && kept_srows.is_empty() {
@@ -2707,12 +3031,12 @@ impl ScanAnswer {
             }
         };
 
-        apply_cursor(&mut self, last_key);
-        let mut page = encode(&self);
+        apply_cursor(self, last_key);
+        let mut page = encode(self);
         if page.len() > cap && !stripped_meta {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.discovery = json!({"kinds": {}});
-            page = encode(&self);
+            page = encode(self);
         }
         while page.len() > cap {
             if self.rows.len() + self.srows.len() <= 1 {
@@ -2740,8 +3064,8 @@ impl ScanAnswer {
                 .last()
                 .map(srow_aggregate_key)
                 .or_else(|| self.rows.last().map(row_aggregate_key));
-            apply_cursor(&mut self, updated_key);
-            page = encode(&self);
+            apply_cursor(self, updated_key);
+            page = encode(self);
         }
         page
     }
@@ -2816,19 +3140,28 @@ impl ScanAnswer {
         for (kind, _) in &self.kinds {
             kinds.insert(kind.clone(), json!({"state":"pending","fingerprints":{}}));
         }
-        kinds.insert(
-            message.kind.clone(),
-            json!({
-                "state":"ok", "partial":true, "messagePageOnly":true,
-                "fingerprints":prints,
-            }),
-        );
+        let mut page = json!({
+            "state":"ok", "partial":true, "messagePageOnly":true,
+            "fingerprints":prints,
+        });
+        if let Some(ledger) = &source.1.ledger {
+            page["settledLedger"] = serde_json::to_value(LedgerAck(ledger)).ok()?;
+        }
+        kinds.insert(message.kind.clone(), page);
         serde_json::to_vec(&json!({
             "version":VERSION, "reader":version_json(), "kinds":kinds,
             "truncated":true, "discoveryTruncated":false, "rows":[], "srows":[],
             "discovery":{}, "sessions":{}, "messagesCut":true, "messages":[MessageWire(message)],
         }))
         .ok()
+    }
+}
+
+fn encoded(value: &impl Serialize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(json_size(value));
+    match serde_json::to_writer(&mut bytes, value) {
+        Ok(()) => bytes,
+        Err(_) => b"{}".to_vec(),
     }
 }
 
@@ -2986,7 +3319,7 @@ fn finalize_kind_clocks(collector: &mut Collector, kind: &str) {
 fn finalize_kind(
     collector: &mut Collector,
     kind: &str,
-    state: &'static str,
+    mut state: &'static str,
     ran: bool,
     partial_from_run: bool,
     packed: bool,
@@ -3001,6 +3334,10 @@ fn finalize_kind(
         }
         finalize_kind_clocks(collector, kind);
     }
+    let revision = read::reader_revision(kind);
+    for print in collector.fresh.get_mut(kind).into_iter().flat_map(BTreeMap::values_mut) {
+        print.reader_revision = revision;
+    }
 
     let mut partial = partial_from_run;
     let read_failures = collector.read_failures.get(kind).filter(|f| !f.is_empty()).map(|f| {
@@ -3008,7 +3345,7 @@ fn finalize_kind(
         f.len()
     });
     let cursor_snapshot = (kind == "cursor" && ran).then_some(collector.cursor_snapshot).flatten();
-    let replaced_files = if cursor_snapshot == Some("whole") {
+    let mut replaced_files = if cursor_snapshot == Some("whole") {
         collector
             .prior_kind(kind)
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
@@ -3094,6 +3431,12 @@ fn finalize_kind(
         partial = true;
     }
     let unreadable = kind == "antigravity" && collector.agy_unreadable > 0;
+    let enumerated = ran
+        && !partial
+        && matches!(state, "ok" | "no_usage" | "not_installed")
+        && !collector.truncated
+        && !collector.row_cap
+        && !collector.expired();
 
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);
@@ -3122,6 +3465,29 @@ fn finalize_kind(
         None
     };
 
+    if ran && !crate::evidence::Evidence::tombstones(collector, kind, enumerated) {
+        partial = true;
+    }
+    if state == "not_installed"
+        && collector
+            .fresh
+            .get(kind)
+            .is_some_and(|prints| prints.values().any(crate::evidence::is_fresh_tombstone))
+    {
+        state = "ok";
+    }
+    if let Some(files) = replaced_files.as_mut() {
+        let fresh = collector.fresh.get(kind);
+        let listed = files.len();
+        files.retain(|key| {
+            !fresh
+                .and_then(|prints| prints.get(key))
+                .is_some_and(crate::evidence::is_fresh_tombstone)
+        });
+        if files.is_empty() && listed > 0 {
+            replaced_files = None;
+        }
+    }
     let settled_entries = collector.settled.remove(kind).unwrap_or_default();
     let settled = if packed {
         SettledWire::Packed(settled_entries.into_iter().collect())
@@ -3251,6 +3617,7 @@ fn finalize_kind(
             settled,
             quiet: Vec::new(),
             fresh,
+            omit_confirmations: false,
         },
         prior_msg_state,
         prior_unchanged,
@@ -3272,6 +3639,7 @@ fn finalize_kind(
         unconfirmed_files,
         search_limit,
         unreadable,
+        ledger: None,
     };
 
     collector.drop_kind(kind);
@@ -3279,16 +3647,37 @@ fn finalize_kind(
     (answer, discovery)
 }
 
-fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>) -> ScanAnswer {
+fn scan_inner(request: Request, home: &Path, env: &Env, index: Option<&Path>) -> ScanAnswer {
+    scan_with_evidence(request, home, env, index).0
+}
+
+fn scan_with_evidence(
+    mut request: Request,
+    home: &Path,
+    env: &Env,
+    index: Option<&Path>,
+) -> (ScanAnswer, Option<crate::evidence::Plan>) {
     if request.messages_before_ms.is_some() {
         request.prior = PriorState::default();
     } else if !request.fingerprints.is_empty() {
         request.prior.overlay_map(&request.fingerprints);
     }
     request.fingerprints.clear();
+    let mut ledgers = crate::ledger::prepare(index, &mut request.prior, &request.kinds);
+    let mut ledger_commits = Vec::with_capacity(ledgers.len());
     let packed_kinds: HashSet<String> = request.prior.settled_packed_kinds.clone();
-    let prior = std::mem::take(&mut request.prior);
+    let mut prior = std::mem::take(&mut request.prior);
+    let opened = match index.filter(|_| request.messages_before_ms.is_none()) {
+        Some(index) => crate::evidence::Evidence::open(index, home, &request.kinds, &mut prior, request.min_date_ms),
+        None => Err(crate::evidence::Closed::Unavailable),
+    };
+    let index_busy = matches!(opened, Err(crate::evidence::Closed::Busy));
+    let evidence = opened.ok();
     let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
+    collector.evidence = evidence;
+    for (kind, ledger) in &ledgers {
+        collector.use_ledger(kind, ledger.missing, ledger.checked.clone());
+    }
     collector.capture_cwd = request.cwd;
     collector.messages_wanted = request.messages;
     collector.messages_before_ms = request.messages_before_ms;
@@ -3296,6 +3685,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     if let Some(index) = index {
         collector.open_seals(&crate::seal::store_path(index));
         collector.decoded = Some(read::decoded::Cache::beside(index));
+        collector.agy_cache_dir = Some(index.with_file_name("antigravity-dbs-v1"));
     }
     collector.unanswered_mounts = crate::fsx::guard_mounts(Duration::from_secs(2));
     if let Some(cache) = &collector.decoded {
@@ -3310,6 +3700,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     let mut aggregate_resumes: HashMap<(String, String), (u64, AggregateKey)> = HashMap::new();
 
     for kind in &request.kinds {
+        if index_busy && crate::evidence::Evidence::waits_for_index(kind) {
+            continue;
+        }
         collector.fresh.entry(kind.clone()).or_default();
         let cut_before = collector.truncated;
         let experiment_list = if ["claude", "codex", "omp", "muse"].contains(&kind.as_str()) {
@@ -3381,10 +3774,13 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         };
         ran_kinds.insert(kind.clone());
         let expired = collector.expired();
+        let cut = expired || (collector.truncated && !cut_before) || collector.row_cap;
+        crate::evidence::Evidence::decide(&mut collector, kind, cut);
         let partial_from_run = collector.usage_partial.contains(kind)
             || (collector.truncated && !cut_before)
             || collector.row_cap
-            || expired;
+            || expired
+            || ledgers.get(kind).is_some_and(|ledger| !ledger.missing.is_empty());
         if expired {
             collector.truncated = true;
         }
@@ -3412,6 +3808,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
                 }
             }
         }
+        let prior_keys = ledger_prior_keys(&collector, ledgers.get(kind), kind);
         let (mut kind_answer, discovered) = finalize_kind(
             &mut collector,
             kind,
@@ -3424,6 +3821,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             env,
             &instances,
         );
+        aggregate_resumes.extend(collector.grave_resumes.drain());
         let mut cursor_resumed = false;
         for (filekey, print) in &mut kind_answer.fingerprints.fresh {
             if paged_by_reader(print) {
@@ -3448,6 +3846,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         if cursor_resumed {
             prune_cursor_replaced(&mut kind_answer);
         }
+        if let Some(ledger) = ledgers.remove(kind) {
+            ledger_commits.push(kind_answer.attach_ledger(kind, ledger, prior_keys, collector.settled_slot(), true));
+        }
         kind_answers.push((kind.clone(), kind_answer));
         if let Some(discovered) = discovered {
             discovery_kinds.insert(kind.clone(), discovered);
@@ -3461,7 +3862,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         if ran_kinds.contains(kind) {
             continue;
         }
-        let (kind_answer, _) = finalize_kind(
+        let (mut kind_answer, _) = finalize_kind(
             &mut collector,
             kind,
             "pending",
@@ -3473,6 +3874,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             env,
             &instances,
         );
+        if let Some(ledger) = ledgers.remove(kind) {
+            ledger_commits.push(kind_answer.attach_ledger(kind, ledger, Vec::new(), collector.settled_slot(), false));
+        }
         kind_answers.push((kind.clone(), kind_answer));
     }
 
@@ -3578,7 +3982,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         Vec::new()
     };
 
-    ScanAnswer {
+    let evidence = crate::evidence::Plan::of(&mut collector);
+    let mut answer = ScanAnswer {
         truncated: collector.truncated,
         discovery_truncated: collector.discovery_truncated,
         kinds: kind_answers,
@@ -3594,6 +3999,21 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         agy_ledger: collector.agy_ledger.take(),
         devin_cut_plan: collector.devin_cut_plan.take(),
         grok_moves: std::mem::take(&mut collector.grok_moves),
+        ledger_commits,
+        tombstones: evidence.is_some(),
+    };
+    answer.omit_quiet_by_exception();
+    (answer, evidence)
+}
+
+fn ledger_prior_keys(
+    collector: &Collector,
+    ledger: Option<&crate::ledger::KindLedger>,
+    kind: &str,
+) -> Vec<CompactHash> {
+    match (ledger, collector.prior_kind(kind)) {
+        (Some(ledger), Some(prior)) if ledger.by_exception() => prior.keys().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -3616,20 +4036,22 @@ fn persistent_index(home: &Path, env: &Env) -> PathBuf {
 }
 
 pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
-    let index = persistent_index(home, env);
-    let answer = scan_inner(request.clone(), home, env, Some(&index)).uncapped();
-    serde_json::to_value(&answer).unwrap_or(Value::Null)
+    serde_json::from_slice(&scan_persistent_owned_bytes(request.clone(), home, env)).unwrap_or(Value::Null)
 }
 
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
-    let answer = scan_inner(request, home, env, Some(&index)).uncapped();
-    serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec())
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    let answer = answer.uncapped();
+    let bytes = serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec());
+    answer.commit_delivered(&bytes, Vec::new(), evidence);
+    bytes
 }
 
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
     let index = persistent_index(home, env);
-    scan_inner(request, home, env, Some(&index)).bounded_bytes(cap)
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    answer.bounded_bytes(cap, evidence)
 }
 
 pub fn unfinished_logs(collector: &Collector, kind: &str) -> (Vec<Value>, usize) {
@@ -3732,7 +4154,7 @@ fn r70_devin_byte_pages_advance_at_a_shared_timestamp() {
         let overhead = serde_json::to_vec(&answer).unwrap().len();
         answer.discovery["fixturePad"] = json!("a".repeat(cap - overhead - 330));
         answer.messages_wanted = true;
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let sent = page["messages"].as_array().unwrap();
@@ -3782,7 +4204,7 @@ fn r71_devin_progresses_when_only_the_exact_checkpoint_fits() {
             None,
         );
         pad_for_one_devin_message(&mut answer, cap);
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let messages = page["messages"].as_array().unwrap();
@@ -3885,7 +4307,7 @@ fn r71_finalized_pending_devin_replies_progress_across_exact_frames() {
     for page_number in 0..4 {
         let mut answer = scan(&request);
         pad_for_one_devin_message(&mut answer, cap);
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let messages = page["messages"].as_array().unwrap();
@@ -3933,7 +4355,7 @@ fn r71_devin_sends_one_message_when_the_aggregate_frame_is_full() {
     };
     let mut answer = scan(&request);
     answer.discovery["fixturePad"] = json!("a".repeat(cap));
-    let bytes = answer.bounded_bytes(cap);
+    let bytes = answer.bounded_bytes(cap, None);
     assert!(bytes.len() <= cap);
     let page: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(page["kinds"]["devin"]["messagePageOnly"], true);
@@ -3975,6 +4397,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
             settled,
             quiet: Vec::new(),
             fresh: BTreeMap::new(),
+            omit_confirmations: false,
         },
         prior_msg_state: HashMap::new(),
         prior_unchanged: HashSet::new(),
@@ -3996,6 +4419,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         unconfirmed_files: None,
         search_limit: None,
         unreadable: false,
+        ledger: None,
     };
     let cap = 4096;
 
@@ -4024,8 +4448,10 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         agy_ledger: None,
         devin_cut_plan: None,
         grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
+        tombstones: false,
     };
-    let bytes = multi.bounded_bytes(cap);
+    let bytes = multi.bounded_bytes(cap, None);
     assert!(
         bytes.len() <= cap,
         "multi-kind empty-fresh answer was {} > {cap}",
@@ -4050,8 +4476,10 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         agy_ledger: None,
         devin_cut_plan: None,
         grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
+        tombstones: false,
     };
-    let bytes = single.bounded_bytes(cap);
+    let bytes = single.bounded_bytes(cap, None);
     assert!(
         bytes.len() <= cap,
         "single-kind empty-fresh answer was {} > {cap}",
@@ -4144,6 +4572,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                         settled: SettledWire::Full(Vec::new()),
                         quiet: Vec::new(),
                         fresh,
+                        omit_confirmations: false,
                     },
                     prior_msg_state: HashMap::new(),
                     prior_unchanged: HashSet::new(),
@@ -4165,6 +4594,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     unconfirmed_files: None,
                     search_limit: None,
                     unreadable: false,
+                    ledger: None,
                 },
             )],
             rows: if include_items { rows.clone() } else { Vec::new() },
@@ -4179,6 +4609,8 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
+            tombstones: false,
         }
     };
     let base_with_small_placeholder = serde_json::to_vec(&build(false, Some(srow_aggregate_key(&srow0))))
@@ -4187,7 +4619,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
     let row0_len = json_size(&RowWire(&row0));
     let cap = base_with_small_placeholder + row0_len + 10;
 
-    let bytes = build(true, None).bounded_bytes(cap);
+    let bytes = build(true, None).bounded_bytes(cap, None);
     assert!(bytes.len() <= cap, "answer exceeded cap: {} > {cap}", bytes.len());
     let parsed: Value = serde_json::from_slice(&bytes).unwrap();
     let kept = parsed["rows"].as_array().unwrap().len() + parsed["srows"].as_array().unwrap().len();
@@ -4284,7 +4716,7 @@ fn r74_bounded_bytes_encoded_growth_past_estimate_rewinds_all_dropped_messages()
     let mut delivered = HashSet::new();
     let mut settled = false;
     for _ in 0..20 {
-        let bytes = scan(&request).bounded_bytes(cap);
+        let bytes = scan(&request).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "page exceeded cap: {} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         for m in page["messages"].as_array().unwrap() {
@@ -4381,7 +4813,7 @@ mod r74_wincodex_bounded_bytes {
         let cap = 512 * 1024;
         let answer = scan(&request);
         assert!(serde_json::to_vec(&answer).unwrap().len() > cap);
-        let bytes = answer.bounded_bytes(cap);
+        let bytes = answer.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "bounded answer {} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_ne!(
@@ -4417,10 +4849,12 @@ fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usi
         agy_ledger: None,
         devin_cut_plan: None,
         grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
+        tombstones: false,
     };
     let full = serde_json::to_vec(&answer).unwrap().len();
     assert!(full > cap, "fixture {full} fits {cap}; nothing is truncated");
-    serde_json::from_slice(&answer.bounded_bytes(cap)).unwrap()
+    serde_json::from_slice(&answer.bounded_bytes(cap, None)).unwrap()
 }
 
 #[cfg(test)]
@@ -4622,6 +5056,7 @@ mod r75_paging_tests {
                 settled: SettledWire::Full(Vec::new()),
                 quiet: Vec::new(),
                 fresh,
+                omit_confirmations: false,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
@@ -4643,6 +5078,36 @@ mod r75_paging_tests {
             unconfirmed_files: None,
             search_limit: None,
             unreadable: false,
+            ledger: None,
+        }
+    }
+
+    #[test]
+    fn a_whole_cursor_snapshot_keeps_its_quiet_confirmations_under_a_held_ledger() {
+        let ask = serde_json::json!({
+            "id": "0".repeat(32),
+            "digests": crate::ledger::Digests::default().to_wire(),
+            "sent": crate::ledger::Buckets::default().to_wire(),
+        });
+        let quiet_key = "a".repeat(64);
+        for (snapshot, listed) in [(None, false), (Some("whole"), true)] {
+            let mut prior = PriorState::default();
+            prior.ledger.insert(
+                "cursor".into(),
+                crate::ledger::LedgerAsk::from_value(&ask).expect("ask"),
+            );
+            let mut ledgers = crate::ledger::prepare(None, &mut prior, &["cursor".to_string()]);
+            let mut answer = empty_kind(BTreeMap::new());
+            answer.fingerprints.quiet.push(quiet_key.clone());
+            answer.cursor_snapshot = snapshot;
+            let _ = answer.attach_ledger("cursor", ledgers.remove("cursor").expect("ledger"), Vec::new(), 0, true);
+            let wire = serde_json::to_value(&answer).expect("answer");
+            assert_eq!(
+                wire["fingerprints"].get(&quiet_key).is_some(),
+                listed,
+                "{snapshot:?}: {wire}"
+            );
+            assert_eq!(wire.get("confirmedUnlisted").is_none(), listed, "{snapshot:?}: {wire}");
         }
     }
 
@@ -4685,6 +5150,8 @@ mod r75_paging_tests {
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
+            tombstones: false,
         }
     }
 
@@ -4739,7 +5206,7 @@ mod r75_paging_tests {
                 serde_json::to_vec(&answer).unwrap().len() > room,
                 "{kind}: the quiet set overflows"
             );
-            let bytes = answer.bounded_bytes(room);
+            let bytes = answer.bounded_bytes(room, None);
             assert!(bytes.len() <= room, "{kind}: {} > {room}", bytes.len());
             let page: Value = serde_json::from_slice(&bytes).unwrap();
             if page["kinds"][kind]["messagePageOnly"] == true {
@@ -4763,12 +5230,190 @@ mod r75_paging_tests {
         );
     }
 
+    const R83_FILES: usize = 200;
+    const R83_TURNS: usize = 2;
+
+    fn r83_burst(kind: &str) -> ScanAnswer {
+        let mut fresh = BTreeMap::new();
+        let mut messages = Vec::new();
+        let mut rows = Vec::new();
+        for file in 0..R83_FILES {
+            let key = util::sha256_hex(format!("r83-{kind}-burst-{file}").as_bytes());
+            let mut print = Print::plain(4096, 1_794_747_600_000, "h".repeat(64), "t".repeat(64));
+            print.usage_clock = true;
+            print.msg_through = Some(R83_TURNS as u64 * 100);
+            print.msg_head = Some("h".repeat(64));
+            fresh.insert(key.clone(), print);
+            for turn in 0..R83_TURNS {
+                messages.push(sample_message(
+                    kind,
+                    &key,
+                    &format!("r83-{kind}-{file}-{turn}"),
+                    1_794_747_600_000 + turn as i64,
+                    Some(turn as u64 * 100),
+                ));
+            }
+            rows.push(Row {
+                kind: kind.to_owned(),
+                filekey: key,
+                model: "fixture-model".to_owned(),
+                provider: None,
+                hour: "2026-11-14 12:00".to_owned(),
+                session: Some(format!("aac-session-v1:r83-{file}")),
+                tokens: [20, 10, 0, 0],
+                cost: 0.0,
+                events: R83_TURNS as u64,
+                stamped: false,
+            });
+        }
+        let mut answer = make_answer(
+            vec![(kind.to_owned(), empty_kind(fresh))],
+            messages,
+            false,
+            json!({"kinds": {}}),
+        );
+        answer.rows = rows;
+        answer
+    }
+
+    fn r1_burst_beside_settled(settled: usize) -> ScanAnswer {
+        let mut answer = r83_burst("codex");
+        let data = &mut answer.kinds[0].1;
+        data.fingerprints.settled = SettledWire::Packed(
+            (0..settled)
+                .map(|index| {
+                    let key = CompactHash::from_text(&util::sha256_hex(format!("r1-settled-{index}").as_bytes()));
+                    (key, 7)
+                })
+                .collect(),
+        );
+        data.settled_packed = true;
+        answer
+    }
+
+    #[test]
+    fn a_burst_beside_many_settled_confirmations_pages_rows_and_messages() {
+        let full = serde_json::to_vec(&r1_burst_beside_settled(4_000)).unwrap().len();
+        let cap = full / 6;
+        let bytes = r1_burst_beside_settled(4_000).bounded_bytes(cap, None);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let codex = &page["kinds"]["codex"];
+        let prints = codex["fingerprints"].as_object().unwrap();
+        let rows = page["rows"].as_array().unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        println!(
+            "burst beside 4000 confirmations: full {full} cap {cap} page {} prints {} rows {} messages {}",
+            bytes.len(),
+            prints.len(),
+            rows.len(),
+            messages.len()
+        );
+        assert_ne!(codex["messagePageOnly"], true, "one message and no rows: {page}");
+        assert!(
+            rows.len() > 1 && messages.len() > 1,
+            "{} rows, {} messages",
+            rows.len(),
+            messages.len()
+        );
+        assert_eq!(codex["partial"], true);
+        for row in rows {
+            assert!(prints.contains_key(row["f"].as_str().unwrap()), "{row}");
+        }
+        for message in messages {
+            assert!(prints.contains_key(message["f"].as_str().unwrap()), "{message}");
+        }
+    }
+
+    #[test]
+    fn confirmations_are_shed_for_a_page_but_never_from_a_whole_cursor_snapshot() {
+        for (snapshot, shed) in [(None, true), (Some("whole"), false)] {
+            let mut answer = r1_burst_beside_settled(40);
+            answer.kinds[0].1.cursor_snapshot = snapshot;
+            answer.kinds[0].1.fingerprints.quiet.push("q".repeat(64));
+            assert_eq!(answer.shed_confirmations(0), shed, "{snapshot:?}");
+            let data = &answer.kinds[0].1;
+            assert_eq!(data.fingerprints.settled.is_empty(), shed, "{snapshot:?}");
+            assert_eq!(data.fingerprints.quiet.is_empty(), shed, "{snapshot:?}");
+        }
+    }
+
+    #[test]
+    fn r83_a_burst_past_the_frame_pages_rows_and_messages_together() {
+        for kind in ["codex", "omp"] {
+            let mut rows_only = r83_burst(kind);
+            rows_only.messages.clear();
+            let rows_only = serde_json::to_vec(&rows_only).unwrap().len();
+            let cap = rows_only / 4;
+            let bytes = r83_burst(kind).bounded_bytes(cap, None);
+            assert!(bytes.len() <= cap, "{kind}: {} > {cap}", bytes.len());
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_ne!(
+                page["kinds"][kind]["messagePageOnly"], true,
+                "{kind}: one message and no rows: {page}"
+            );
+            let prints = page["kinds"][kind]["fingerprints"].as_object().unwrap();
+            let rows = page["rows"].as_array().unwrap();
+            let messages = page["messages"].as_array().unwrap();
+            assert!(prints.len() > 1, "{kind}: {} prints", prints.len());
+            assert!(prints.len() < R83_FILES, "{kind}: the page holds every file");
+            assert_eq!(rows.len(), prints.len(), "{kind}: one row per kept file");
+            assert_eq!(page["kinds"][kind]["partial"], true, "{kind}");
+            assert_eq!(page["truncated"], true, "{kind}");
+            for row in rows {
+                assert!(prints.contains_key(row["f"].as_str().unwrap()), "{kind}: {row}");
+            }
+            for message in messages {
+                assert!(prints.contains_key(message["f"].as_str().unwrap()), "{kind}: {message}");
+            }
+            let mut delivered: HashMap<&str, usize> = HashMap::new();
+            for message in messages {
+                *delivered.entry(message["f"].as_str().unwrap()).or_default() += 1;
+            }
+            for (key, print) in prints {
+                let sent = delivered.get(key.as_str()).copied().unwrap_or(0);
+                let through = print["msgThrough"].as_u64();
+                if sent == R83_TURNS {
+                    assert_eq!(through, Some(R83_TURNS as u64 * 100), "{kind}: {key} {print}");
+                } else {
+                    assert_eq!(
+                        through,
+                        Some(sent as u64 * 100),
+                        "{kind}: {key} rewound to its last sent turn: {print}"
+                    );
+                }
+            }
+            assert!(
+                messages.len() >= prints.len(),
+                "{kind}: {} messages for {} files",
+                messages.len(),
+                prints.len()
+            );
+        }
+    }
+
+    #[test]
+    fn r83_a_burst_that_fits_the_frame_goes_out_whole() {
+        for kind in ["codex", "omp"] {
+            let whole = serde_json::to_vec(&r83_burst(kind)).unwrap();
+            let bytes = r83_burst(kind).bounded_bytes(whole.len(), None);
+            assert_eq!(bytes, whole, "{kind}");
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(page["rows"].as_array().unwrap().len(), R83_FILES, "{kind}");
+            assert_eq!(
+                page["messages"].as_array().unwrap().len(),
+                R83_FILES * R83_TURNS,
+                "{kind}"
+            );
+        }
+    }
+
     #[test]
     fn r82_a_quiet_set_that_fits_beside_the_messages_stays_for_every_kind() {
         for kind in [crate::read::grok::KIND, "omp", "codex"] {
             let (answer, active, quiet) = r82_quiet_set_beside_waiting_messages(kind);
             let whole = serde_json::to_vec(&answer).unwrap();
-            let bytes = answer.bounded_bytes(whole.len());
+            let bytes = answer.bounded_bytes(whole.len(), None);
             assert_eq!(bytes, whole, "{kind}");
             let page: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(page["messages"].as_array().map(Vec::len), Some(R82_MESSAGES), "{kind}");
@@ -4819,7 +5464,7 @@ mod r75_paging_tests {
         let msg_len = json_size(&MessageWire(&m1));
         let cap = base_len + b",\"messages\":[],\"messagesCut\":true".len() + msg_len + 16;
 
-        let bytes = measure.bounded_bytes(cap);
+        let bytes = measure.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["messagesCut"], true, "{page}");
@@ -4868,7 +5513,7 @@ mod r75_paging_tests {
         measure.messages_wanted = true;
         let cap = base_len + b",\"messages\":[],\"messagesCut\":true".len() + json_size(&MessageWire(&m1)) + 16;
 
-        let bytes = measure.bounded_bytes(cap);
+        let bytes = measure.bounded_bytes(cap, None);
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fp = &page["kinds"]["antigravity"]["fingerprints"][&storekey];
         assert_eq!(fp["msgThrough"].as_u64(), Some(t1), "{fp}");
@@ -4914,7 +5559,7 @@ mod r75_paging_tests {
         let base_len = serde_json::to_vec(&base_measure).unwrap().len();
         let cap = base_len - 10;
 
-        let cut_bytes = build(true).bounded_bytes(cap);
+        let cut_bytes = build(true).bounded_bytes(cap, None);
         assert!(cut_bytes.len() <= cap, "{} > {cap}", cut_bytes.len());
         let cut_page: Value = serde_json::from_slice(&cut_bytes).unwrap();
         assert_eq!(cut_page["messages"].as_array().unwrap().len(), 1, "{cut_page}");
@@ -4923,7 +5568,7 @@ mod r75_paging_tests {
             "collector messagesCut must survive quiet-print stripping (first branch): {cut_page}"
         );
 
-        let uncut_bytes = build(false).bounded_bytes(cap);
+        let uncut_bytes = build(false).bounded_bytes(cap, None);
         assert!(uncut_bytes.len() <= cap, "{} > {cap}", uncut_bytes.len());
         let uncut_page: Value = serde_json::from_slice(&uncut_bytes).unwrap();
         assert_eq!(uncut_page["messages"].as_array().unwrap().len(), 1, "{uncut_page}");
@@ -4998,7 +5643,7 @@ mod r75_paging_tests {
         let reserve = b",\"messages\":[],\"messagesCut\":true".len();
         let cap = base_len + reserve + first_msg;
 
-        let cut_bytes = build(true).bounded_bytes(cap);
+        let cut_bytes = build(true).bounded_bytes(cap, None);
         assert!(cut_bytes.len() <= cap, "{} > {cap}", cut_bytes.len());
         let cut_page: Value = serde_json::from_slice(&cut_bytes).unwrap();
         assert_eq!(cut_page["messages"].as_array().unwrap().len(), 2, "{cut_page}");
@@ -5007,7 +5652,7 @@ mod r75_paging_tests {
             "collector messagesCut must survive keep==1 quiet-print stripping: {cut_page}"
         );
 
-        let uncut_bytes = build(false).bounded_bytes(cap);
+        let uncut_bytes = build(false).bounded_bytes(cap, None);
         assert!(uncut_bytes.len() <= cap, "{} > {cap}", uncut_bytes.len());
         let uncut_page: Value = serde_json::from_slice(&uncut_bytes).unwrap();
         assert_eq!(uncut_page["messages"].as_array().unwrap().len(), 2, "{uncut_page}");
@@ -5105,6 +5750,7 @@ mod r76_scanner_tests {
                 settled: SettledWire::Full(Vec::new()),
                 quiet: Vec::new(),
                 fresh,
+                omit_confirmations: false,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
@@ -5126,6 +5772,7 @@ mod r76_scanner_tests {
             unconfirmed_files: None,
             search_limit: None,
             unreadable: false,
+            ledger: None,
         }
     }
 
@@ -5170,6 +5817,8 @@ mod r76_scanner_tests {
             agy_ledger: None,
             devin_cut_plan: None,
             grok_moves: Vec::new(),
+            ledger_commits: Vec::new(),
+            tombstones: false,
         }
     }
 
@@ -5194,7 +5843,7 @@ mod r76_scanner_tests {
         let mut rows = hour_rows(&first, 40);
         rows.extend(hour_rows(&second, 40));
         let cap = 4_096usize;
-        let bytes = answer(kind, rows).bounded_bytes(cap);
+        let bytes = answer(kind, rows).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fingerprints = page["kinds"]["cursor"]["fingerprints"]
@@ -5230,7 +5879,7 @@ mod r76_scanner_tests {
         let mut full = answer(kind, rows);
         full.kinds[0].0 = "claude".to_owned();
         let cap = 2_048;
-        let bytes = full.bounded_bytes(cap);
+        let bytes = full.bounded_bytes(cap, None);
         assert!(bytes.len() <= cap);
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let kind = &page["kinds"]["claude"];
@@ -5272,7 +5921,7 @@ mod r76_scanner_tests {
                 .collect(),
         );
         let cap = 4_096usize;
-        let bytes = answer(kind, hour_rows(&active, 40)).bounded_bytes(cap);
+        let bytes = answer(kind, hour_rows(&active, 40)).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         let fingerprints = &page["kinds"]["cursor"]["fingerprints"];
@@ -5296,7 +5945,7 @@ mod r76_scanner_tests {
         print.newest_usage_ms = Some(1_794_747_600_000);
         let kind = cursor_kind(BTreeMap::from([(only.clone(), print)]), vec![only]);
         let cap = 2_048usize;
-        let bytes = answer(kind, Vec::new()).bounded_bytes(cap);
+        let bytes = answer(kind, Vec::new()).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["truncated"], true, "{page}");
@@ -5681,7 +6330,7 @@ mod r76_scanner_tests {
             stamped: false,
         }];
         let cap = 2_048usize;
-        let bytes = answer(kind, rows).bounded_bytes(cap);
+        let bytes = answer(kind, rows).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["truncated"], true, "{page}");
@@ -5836,6 +6485,8 @@ mod r77_wincodex_tests {
                 agy_ledger: None,
                 devin_cut_plan: None,
                 grok_moves: Vec::new(),
+                ledger_commits: Vec::new(),
+                tombstones: false,
             }
         }
     }
@@ -5857,8 +6508,8 @@ mod r77_wincodex_tests {
             "the quiet inventory must overflow the reply cap: {}",
             uncapped.len()
         );
-        let first = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP);
-        let second = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP);
+        let first = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP, None);
+        let second = inventory.answer(true).bounded_bytes(AGENT_REPLY_CAP, None);
         assert!(first.len() <= AGENT_REPLY_CAP, "{} > {AGENT_REPLY_CAP}", first.len());
         let page: Value = serde_json::from_slice(&first).expect("page");
         let codex = &page["kinds"]["codex"];
@@ -5922,7 +6573,7 @@ mod r77_wincodex_tests {
 
         let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
         let cap = uncapped.len() - 1;
-        let bytes = inventory.answer(true).bounded_bytes(cap);
+        let bytes = inventory.answer(true).bounded_bytes(cap, None);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let whole: Value = serde_json::from_slice(&uncapped).expect("uncapped page");
@@ -5954,7 +6605,7 @@ mod r77_wincodex_tests {
     fn r77_wincodex_an_unpacked_request_keeps_the_full_print_wire() {
         let inventory = Inventory::quiet(300, 0);
         let uncapped = serde_json::to_vec(&inventory.answer(false)).expect("uncapped");
-        let bytes = inventory.answer(false).bounded_bytes(uncapped.len() - 1);
+        let bytes = inventory.answer(false).bounded_bytes(uncapped.len() - 1, None);
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let prints = page["kinds"]["codex"]["fingerprints"].as_object().expect("prints");
         assert!(!prints.is_empty());
@@ -5981,11 +6632,11 @@ mod r77_wincodex_tests {
         let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
 
         let before = crate::prior::saved_print_rebuilds();
-        let under = inventory.answer(true).bounded_bytes(uncapped.len());
+        let under = inventory.answer(true).bounded_bytes(uncapped.len(), None);
         let under_rebuilds = crate::prior::saved_print_rebuilds() - before;
 
         let before = crate::prior::saved_print_rebuilds();
-        let over = inventory.answer(true).bounded_bytes(uncapped.len() - 1);
+        let over = inventory.answer(true).bounded_bytes(uncapped.len() - 1, None);
         let over_rebuilds = crate::prior::saved_print_rebuilds() - before;
 
         assert_eq!(under, uncapped, "a reply under the cap is the uncapped reply");
@@ -6022,7 +6673,7 @@ mod r77_wincodex_tests {
         }
 
         let first = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
-        let over = inventory.answer(true).bounded_bytes(first.len() - 1);
+        let over = inventory.answer(true).bounded_bytes(first.len() - 1, None);
         let page: Value = serde_json::from_slice(&over).expect("page");
         assert_eq!(
             page["kinds"]["codex"]["fingerprints"][&key], marked,
@@ -6033,7 +6684,7 @@ mod r77_wincodex_tests {
         let saved = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
         let whole: Value = serde_json::from_slice(&saved).expect("whole");
         assert_eq!(whole["kinds"]["codex"]["fingerprints"][&key], marked);
-        let over = inventory.answer(true).bounded_bytes(saved.len() - 1);
+        let over = inventory.answer(true).bounded_bytes(saved.len() - 1, None);
         let page: Value = serde_json::from_slice(&over).expect("page");
         assert_eq!(
             page["kinds"]["codex"]["fingerprints"][&key],
@@ -6046,7 +6697,7 @@ mod r77_wincodex_tests {
     fn r77_wincodex_a_reply_under_the_cap_keeps_every_full_print() {
         let inventory = Inventory::quiet(50, 5);
         let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
-        let bytes = inventory.answer(true).bounded_bytes(uncapped.len());
+        let bytes = inventory.answer(true).bounded_bytes(uncapped.len(), None);
         assert_eq!(bytes, uncapped);
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let prints = page["kinds"]["codex"]["fingerprints"].as_object().expect("prints");

@@ -228,6 +228,13 @@ impl Print {
         self.0.get().starts_with('{')
     }
 
+    pub fn settled_confirmed() -> Print {
+        Print(
+            RawValue::from_string(r#"{"settledConfirmed":true}"#.to_owned())
+                .expect("a literal JSON object"),
+        )
+    }
+
     /// The JSON text.
     pub fn text(&self) -> &str {
         self.0.get()

@@ -1,5 +1,6 @@
 use crate::collector::{self, Collector, MAX_MESSAGES, MAX_ROWS, MAX_SROWS, Tokens};
 use crate::discover::{self, Env};
+use crate::evidence::{Clock, Record};
 use crate::fsx;
 use crate::prior::CompactHash;
 use crate::protocol::{AggregateCursor, AggregateKey};
@@ -1317,49 +1318,38 @@ fn send_messages(collector: &mut Collector, filekey: &str, members: &[Member], o
     through == prints.len()
 }
 
+fn record<'a>(filekey: &'a str, members: &'a [Member], item: &'a Out, ids: &'a [&'a str]) -> Record<'a> {
+    Record {
+        kind: KIND,
+        filekey,
+        ids,
+        at: item.at,
+        hour: &item.hour,
+        model: &item.part.model,
+        provider: None,
+        session: members[item.member].key.as_deref(),
+        tokens: item.part.tokens,
+        cost: item.part.cost,
+        clock: Clock::Verified,
+        stamped: item.part.stamped,
+        events: u64::from(used(item)),
+    }
+}
+
 fn send_rows(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out]) -> bool {
     let mut kept = true;
     for item in out {
-        let part = item.part;
-        let session_key = members[item.member].key.as_deref();
-        let events = u64::from(used(item));
-        kept &= collector.add_classed(
-            KIND,
-            filekey,
-            &part.model,
-            None,
-            &item.hour,
-            part.tokens,
-            part.cost,
-            events,
-            part.stamped,
-        );
-        kept &= if part.stamped {
-            collector.sadd_stamped(
-                KIND,
-                filekey,
-                session_key,
-                &part.model,
-                item.at,
-                part.tokens,
-                part.cost,
-                events,
-            )
-        } else {
-            collector.sadd_range(
-                KIND,
-                filekey,
-                session_key,
-                &part.model,
-                None,
-                (item.at, item.at),
-                part.tokens,
-                part.cost,
-                events,
-            )
-        };
+        let id = unit(item);
+        kept &= collector.usage(&record(filekey, members, item, &[id.as_str()]));
     }
     kept
+}
+
+fn note_records(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out]) {
+    for item in out {
+        let id = unit(item);
+        collector.note_record(&record(filekey, members, item, &[id.as_str()]));
+    }
 }
 
 fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members: &[Member], owned: &HashSet<&str>) {
@@ -1421,10 +1411,23 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         print.grok_recheck = unread || ahead;
         print.grok_messages_left = !settled;
     });
-    if !unchanged {
+    if unchanged {
+        note_records(collector, &filekey, members, &out);
+        if collector.evidence_backfill(KIND, &filekey) {
+            collector.read_exact(KIND, &filekey);
+        }
+    } else {
         let kept = if paged {
+            note_records(collector, &filekey, members, &out);
+            collector.read_exact(KIND, &filekey);
             send_page(collector, &filekey, page)
         } else {
+            collector.read_whole(KIND, &filekey);
+            collector.record_sessions(
+                KIND,
+                &filekey,
+                members.iter().filter_map(|member| member.key.clone()).collect(),
+            );
             send_rows(collector, &filekey, members, &out)
         };
         if !kept {

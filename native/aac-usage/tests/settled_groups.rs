@@ -51,6 +51,11 @@ fn capped_scan(home: &Path, kind: &str, previous: &Value, cap: usize) -> (Value,
     (serde_json::from_slice(&bytes).unwrap(), bytes.len())
 }
 
+fn index_records(home: &Path, kind: &str, delivered: &Value) {
+    let indexed = protocol::scan_persistent(&request_with(kind, Some(delivered), json!({})), home, &Env::default());
+    assert_eq!(indexed["kinds"][kind]["state"], "ok", "{indexed}");
+}
+
 fn scan(home: &Path, kind: &str, previous: Option<&Value>) -> Value {
     scan_with(home, kind, previous, json!({}))
 }
@@ -357,6 +362,7 @@ fn recent_omp_home() -> (tempfile::TempDir, Value) {
     }
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), RECENT_OMP_SESSIONS);
+    index_records(home.path(), "omp", &first);
     (home, first)
 }
 
@@ -418,6 +424,7 @@ fn unchanged_omp_home(mtime_ms: i64) -> (tempfile::TempDir, Value) {
     );
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), UNCHANGED_OMP_SESSIONS);
+    index_records(home.path(), "omp", &first);
     (home, first)
 }
 
@@ -428,7 +435,11 @@ fn settled_omp_sessions_confirm_compactly_when_an_unpacked_answer_overflows() {
         ("settled", OLD, UNCHANGED_OMP_SESSIONS),
     ] {
         let (home, first) = unchanged_omp_home(mtime);
-        let whole = scan(home.path(), "omp", Some(&first));
+        let whole = protocol::scan_persistent(
+            &request_with("omp", Some(&first), json!({})),
+            home.path(),
+            &Env::default(),
+        );
         let whole_bytes = serde_json::to_vec(&whole).unwrap().len();
 
         let (under, _) = capped_scan(home.path(), "omp", &first, whole_bytes);
@@ -460,4 +471,132 @@ fn settled_omp_sessions_confirm_compactly_when_an_unpacked_answer_overflows() {
             "{label}: {over}"
         );
     }
+}
+
+fn merged_prints(held: &Value, answer: &Value, kind: &str) -> Value {
+    let mut merged = held.clone();
+    merged["kinds"][kind]["fingerprints"] = held["kinds"][kind]["fingerprints"].clone();
+    let saved = merged["kinds"][kind]["fingerprints"].as_object_mut().unwrap();
+    for (key, print) in prints(answer, kind) {
+        if print["settledConfirmed"] == true {
+            if let Some(slot) = print.get("settledCheckedSlot")
+                && let Some(old) = saved.get_mut(key)
+            {
+                old["settledCheckedSlot"] = slot.clone();
+            }
+        } else {
+            saved.insert(key.clone(), print.clone());
+        }
+    }
+    merged
+}
+
+fn many_settled_rollouts(home: &Path, count: usize) {
+    for index in 0..count {
+        let session = format!("{index:08x}-1111-4111-8111-000000000083");
+        write_old(
+            &codex_path(home, &format!("rollout-2026-11-14T12-00-00-{session}.jsonl")),
+            &codex_lines(&session, &[10]),
+        );
+    }
+}
+
+fn packed_codex_scan(home: &Path, held: &Value) -> Value {
+    let prints = held["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+    let mut store = json!({"settledBefore": {"codex": CUTOFF}, "settledSlot": NOW / SLOT_MS});
+    if !prints.is_empty() {
+        store["settledPacked"] = json!({"codex": protocol::pack_settled(prints).unwrap()});
+    }
+    let input = json!({"kinds":["codex"],"minDateMs":0,"fingerprints":{"_store": store, "codex": {}},"cwd":false});
+    let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
+    protocol::scan(&request, home, &Env::default())
+}
+
+fn passes_until_complete(home: &Path, limit: usize) -> Vec<(usize, bool, bool, u64)> {
+    let mut held = json!({"kinds": {"codex": {"fingerprints": {}}}});
+    let mut passes = Vec::new();
+    for _ in 0..limit {
+        let answer = packed_codex_scan(home, &held);
+        held = merged_prints(&held, &answer, "codex");
+        let complete = answer["truncated"] != true && answer["kinds"]["codex"]["partial"] != true;
+        passes.push((
+            held["kinds"]["codex"]["fingerprints"].as_object().unwrap().len(),
+            answer["truncated"] == true,
+            answer["kinds"]["codex"]["partial"] == true,
+            input(&answer),
+        ));
+        if complete {
+            break;
+        }
+    }
+    passes
+}
+
+#[test]
+fn settled_codex_rollouts_past_the_file_cap_let_the_scan_complete() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES + 500;
+    many_settled_rollouts(home.path(), count);
+    let passes = passes_until_complete(home.path(), 4);
+    let last = passes.last().unwrap();
+    assert!(!last.1 && !last.2, "the source stays partial: {passes:?}");
+    assert_eq!(last.0, count, "{passes:?}");
+    let delivered: u64 = passes.iter().map(|pass| pass.3).sum();
+    assert_eq!(delivered, count as u64 * 10, "{passes:?}");
+}
+
+#[test]
+fn settled_codex_rollouts_under_the_file_cap_complete_in_one_pass() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES / 4;
+    many_settled_rollouts(home.path(), count);
+    let passes = passes_until_complete(home.path(), 2);
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    assert_eq!(passes[0].0, count);
+    assert_eq!(passes[0].3, count as u64 * 10);
+}
+
+fn other_root_rollouts(home: &Path) -> usize {
+    let roots = [
+        home.join(".codex-t3/work/sessions/2026/11/14"),
+        home.join(".ccs/codex-instances/alt/sessions/2026/11/14"),
+    ];
+    let mut written = 0;
+    for (root_index, root) in roots.iter().enumerate() {
+        for index in 0..3 {
+            let session = format!("{:08x}-2222-4222-8222-000000000083", root_index * 16 + index);
+            write_old(
+                &root.join(format!("rollout-2026-11-14T12-00-00-{session}.jsonl")),
+                &codex_lines(&session, &[10]),
+            );
+            written += 1;
+        }
+    }
+    written
+}
+
+#[test]
+fn settled_codex_rollouts_past_the_file_cap_complete_beside_t3_and_instance_roots() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES + 500;
+    many_settled_rollouts(home.path(), count);
+    let others = other_root_rollouts(home.path());
+    let passes = passes_until_complete(home.path(), 4);
+    let last = passes.last().unwrap();
+    assert!(!last.1 && !last.2, "the source stays partial: {passes:?}");
+    assert_eq!(last.0, count + others, "{passes:?}");
+    let delivered: u64 = passes.iter().map(|pass| pass.3).sum();
+    assert_eq!(delivered, (count + others) as u64 * 10, "{passes:?}");
+}
+
+#[test]
+fn settled_codex_rollouts_under_the_file_cap_complete_beside_t3_and_instance_roots_in_one_pass() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES / 4;
+    many_settled_rollouts(home.path(), count);
+    let others = other_root_rollouts(home.path());
+    let passes = passes_until_complete(home.path(), 2);
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    assert_eq!(passes[0].0, count + others);
+    assert_eq!(passes[0].3, (count + others) as u64 * 10);
 }

@@ -460,6 +460,7 @@ pub struct Print {
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
     pub session_rebound: bool,
+    pub recorded: bool,
     pub msg_ids: Option<Value>,
     pub msg_copies: Option<bool>,
     pub msg_future_after: Option<i64>,
@@ -467,6 +468,7 @@ pub struct Print {
     pub(crate) grok_turns: Option<std::sync::Arc<str>>,
     pub grok_recheck: bool,
     pub grok_messages_left: bool,
+    pub reader_revision: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -476,6 +478,10 @@ pub struct ReadProgress {
     pub state: Option<Value>,
     pub name: Option<String>,
     pub decoded: Option<u64>,
+}
+
+pub fn record_tuple(session: Option<&str>, epoch_ms: i64, model: &str, tokens: &crate::collector::Tokens) -> String {
+    format!("t:{}|{}|{}|{:?}", session.unwrap_or(""), epoch_ms, model, tokens)
 }
 
 pub fn display_name(path: &Path) -> String {
@@ -566,6 +572,7 @@ impl Print {
             append_state: None,
             optional_root: None,
             session_rebound: false,
+            recorded: false,
             msg_ids: None,
             msg_copies: None,
             msg_future_after: None,
@@ -573,6 +580,7 @@ impl Print {
             grok_turns: None,
             grok_recheck: false,
             grok_messages_left: false,
+            reader_revision: 0,
         }
     }
 
@@ -715,6 +723,9 @@ impl Print {
         if self.session_rebound {
             map.insert("sessionRebound".into(), Value::Bool(true));
         }
+        if self.recorded {
+            map.insert("recorded".into(), Value::Bool(true));
+        }
         if let Some(unread) = self.unread_usage {
             map.insert("unreadUsage".into(), Value::from(unread));
         }
@@ -737,6 +748,9 @@ impl Print {
             if let Some(decoded) = progress.decoded {
                 map.insert("decodedSize".into(), Value::from(decoded));
             }
+        }
+        if self.reader_revision > 0 {
+            map.insert("readerRevision".into(), Value::from(self.reader_revision));
         }
         Value::Object(map)
     }
@@ -893,6 +907,9 @@ impl serde::Serialize for Print {
         if self.session_rebound {
             map.serialize_entry("sessionRebound", &true)?;
         }
+        if self.recorded {
+            map.serialize_entry("recorded", &true)?;
+        }
         if let Some(unread) = self.unread_usage {
             map.serialize_entry("unreadUsage", &unread)?;
         }
@@ -915,6 +932,9 @@ impl serde::Serialize for Print {
             if let Some(decoded) = progress.decoded {
                 map.serialize_entry("decodedSize", &decoded)?;
             }
+        }
+        if self.reader_revision > 0 {
+            map.serialize_entry("readerRevision", &self.reader_revision)?;
         }
         map.end()
     }

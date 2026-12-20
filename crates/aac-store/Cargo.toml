@@ -11,6 +11,7 @@ license = "MIT"
 [features]
 # Fixture-only crash checkpoints; absent from shipped builds.
 parity-fixtures = []
+trim-oracle = []
 
 # Deliberately no `[lints] workspace = true` yet: this crate joined the workspace in R3 with
 # its standalone lint state (its own `store:check` gate). Aligning it with the workspace's
@@ -29,3 +30,6 @@ regex.workspace = true
 aac-api.workspace = true
 aac-core.workspace = true
 aac-num.workspace = true
+
+[dev-dependencies]
+aac-store = { path = ".", features = ["trim-oracle"] }

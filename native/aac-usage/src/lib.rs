@@ -1,8 +1,12 @@
 mod clock;
 pub mod collector;
 pub mod discover;
+mod evidence;
+pub use evidence::{TOMBSTONE_HEAD, kind_folder};
 pub mod fsx;
+pub mod ledger;
 pub mod prior;
+mod private_file;
 pub mod protocol;
 pub mod read;
 mod scan_index;

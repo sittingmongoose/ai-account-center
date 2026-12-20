@@ -20,6 +20,8 @@ mod experiment_roots;
 mod experiment_signatures;
 mod fixed_scanner;
 mod history;
+#[cfg(all(test, target_os = "linux"))]
+mod isolated_child;
 mod local_inventory;
 #[cfg(all(test, feature = "memory-twin"))]
 pub(crate) mod memory_twin;
@@ -30,9 +32,14 @@ mod r77_codexscan_tests;
 mod r77_wincodex_tests;
 #[cfg(test)]
 mod r82_quiet_tests;
+#[cfg(test)]
+mod record_evidence_tests;
 mod scan_answer;
+mod scan_ledger;
 mod scan_print;
 mod scan_state;
+#[cfg(test)]
+mod whole_file_evidence_tests;
 
 const TICK_MS: u64 = 15_000;
 const FIRST_PASS_MS: u64 = 20_000;
@@ -53,6 +60,7 @@ struct WriterState {
     scanning_since: Option<i64>,
     generation: u64,
     experiments: Option<Arc<experiment_roots::Snapshot>>,
+    live_revisions: history::LiveRevisions,
 }
 
 #[derive(Default)]
@@ -323,13 +331,10 @@ impl Shaped {
     fn keep(&mut self, ingestor: &Ingestor, built: Vec<(usize, Value)>) {
         for (index, built) in built {
             self.built.insert(index);
-            let (trimmed, mut remember) = ingestor.trim(std::slice::from_ref(&built));
-            drop(built);
-            match report::contract_reports(&trimmed) {
-                Ok(mut typed) => {
-                    if let (Some(typed), Some(remember)) = (typed.pop(), remember.pop()) {
-                        self.reports.insert(index, (typed, remember));
-                    }
+            match serde_json::from_value::<aac_store::contract::Report>(built) {
+                Ok(typed) => {
+                    self.reports
+                        .insert(index, ingestor.trim_scanner_report(typed));
                 }
                 Err(_) => self.refused = true,
             }
@@ -348,6 +353,7 @@ impl Shaped {
             claude,
             remote,
             grok,
+            revised: _,
         } = applied;
         let mut indexes = Self::computer_sources(states, start, frame.scanner_owned);
         indexes.retain(|index| !grok.contains_key(index));
@@ -690,9 +696,12 @@ fn scanned_kind(
         kind,
         host,
         now,
-        flags,
+        (flags.0, false, flags.1, flags.2),
         cache,
-        |cache, answer, complete| Ok(cache.apply(kind, answer, complete, cutoff)),
+        |cache, answer, complete| {
+            cache.expand_unlisted(kind, answer);
+            Ok(cache.apply(kind, answer, complete, cutoff))
+        },
     );
     applied.expect("an apply in memory does not fail")
 }
@@ -702,7 +711,7 @@ fn scanned_kind_with(
     kind: &str,
     host: &str,
     now: i64,
-    (packed, limited, discovering): (bool, bool, bool),
+    (packed, ledger, limited, discovering): (bool, bool, bool, bool),
     cache: &mut scan_state::Cache,
     apply: impl FnOnce(&mut scan_state::Cache, &mut Answer, bool) -> aac_store::error::Result<bool>,
 ) -> aac_store::error::Result<Value> {
@@ -718,9 +727,13 @@ fn scanned_kind_with(
     };
     let had_grok =
         kind == aac_usage::read::grok::KIND && cache.rows.iter().any(|row| &*row.kind == kind);
-    let state = settle(answer, has_readable_records(answer, cache, kind)).0;
+    let (state, cause) = settle(answer, has_readable_records(answer, cache, kind));
     let complete = matches!(state, "ok" | "no_usage");
-    let compatible = !packed || answer.read(kind)["settledPacked"] == true;
+    let clean_absent = !discovering
+        && (matches!(state, "not_installed" | "installed_no_logs")
+            || state == "no_reader" && cause == Some("no_local_usage_records"));
+    let compatible = (!packed || answer.read(kind)["settledPacked"] == true)
+        && (!ledger || answer.read(kind)["settledLedger"].is_object());
     let incomplete = answer_incomplete(answer, kind);
     let recovery_deferred = answer.read(kind)["messageRecoveryDeferred"] == true;
     let verified_grok_window = had_grok
@@ -738,7 +751,11 @@ fn scanned_kind_with(
                     .values()
                     .any(|print| scan_print::as_u64(print.fields().read_through).is_some())
             });
-    let applied = apply(cache, answer, complete && compatible && !incomplete)?;
+    let applied = apply(
+        cache,
+        answer,
+        (complete || clean_absent) && compatible && !incomplete,
+    )?;
     let (mut state, mut cause) = settle(answer, has_readable_records(answer, cache, kind));
     if (!applied || recovery_deferred) && complete {
         (state, cause) = (
@@ -774,6 +791,9 @@ fn scan_source_state(
     let unmeasured_files = discovery["unmeasuredFiles"]
         .as_u64()
         .filter(|count| (1..=MAX_FILE_COUNT).contains(count));
+    let files_found = discovery["counts"]["filesFound"]
+        .as_u64()
+        .filter(|count| *count <= MAX_FILE_COUNT);
     let unread_usage = (discovery["unreadUsage"] == true).then_some(true);
     let estimated_clock = (discovery["estimatedClock"] == true).then_some(true);
     let unreadable_records = answer.read(kind)["unreadableRecords"]
@@ -793,6 +813,7 @@ fn scan_source_state(
         || unreadable_records.is_some()
     {
         source["counts"] = json!(Counts {
+            files_found,
             freshness,
             unmeasured_files,
             unread_usage,
@@ -1053,6 +1074,7 @@ enum Call {
     Skipped,
     Answered {
         packed: HashSet<String>,
+        ledger: HashSet<String>,
         answer: Result<scan_answer::Held, aac_core::Cause>,
     },
 }
@@ -1061,6 +1083,7 @@ struct Applied<'h> {
     claude: Option<ClaudePart<'h>>,
     remote: Vec<Value>,
     grok: std::collections::BTreeMap<usize, report::ScannerReportRows>,
+    revised: Vec<String>,
 }
 
 fn message_batch<T>(messages: &mut impl Iterator<Item = T>, limit: usize) -> Option<Vec<T>> {
@@ -1264,9 +1287,10 @@ fn apply_calls<'h>(
                 claude: None,
                 remote: Vec::new(),
                 grok: std::collections::BTreeMap::new(),
+                revised: Vec::new(),
             };
             for (batch, call) in calls {
-                let (packed, answer) = match call {
+                let (packed, ledger, answer) = match call {
                     Call::Skipped => {
                         for kind in batch {
                             states.push(json!({
@@ -1276,7 +1300,11 @@ fn apply_calls<'h>(
                         }
                         continue;
                     }
-                    Call::Answered { packed, answer } => (packed, answer),
+                    Call::Answered {
+                        packed,
+                        ledger,
+                        answer,
+                    } => (packed, ledger, answer),
                 };
                 let refused = match &answer {
                     Ok(held) => held.refused.clone(),
@@ -1329,12 +1357,21 @@ fn apply_calls<'h>(
                                 kind,
                                 host,
                                 now,
-                                (packed.contains(kind), limited, discovering),
+                                (
+                                    packed.contains(kind),
+                                    ledger.contains(kind),
+                                    limited,
+                                    discovering,
+                                ),
                                 &mut cache,
                                 |cache, answer, complete| {
+                                    change.expand_unlisted(kind, answer)?;
                                     change.apply(kind, cache, answer, complete)
                                 },
                             )?;
+                            if change.revised() {
+                                applied.revised.push(kind.clone());
+                            }
                             let msgs: Vec<_> = answer
                                 .take_messages(kind)
                                 .into_iter()
@@ -1483,6 +1520,7 @@ async fn activity_pass(
     let mut mapped: Vec<Value> = Vec::new();
     let mut mapped_state = false;
     let mut mapped_complete = false;
+    let mut revised: Vec<(&str, Vec<String>)> = Vec::new();
     'computers: for computer in &computers {
         let host = computer.id.as_str();
         let mut checkpoint = match scan_state::Checkpoint::load(engine, host) {
@@ -1561,7 +1599,12 @@ async fn activity_pass(
                     continue 'computers;
                 }
             };
-            let Some(scan_state::ScanArgs { text, packed }) = args else {
+            let Some(scan_state::ScanArgs {
+                text,
+                packed,
+                ledger,
+            }) = args
+            else {
                 calls.push((batch.clone(), Call::Skipped));
                 continue;
             };
@@ -1575,7 +1618,14 @@ async fn activity_pass(
             }
             let call_id = format!("g14-activity-{generation}-{host}-{}", batch[0]);
             let answer = scan_live_host(agents, computer, text, &call_id).await;
-            calls.push((batch.clone(), Call::Answered { packed, answer }));
+            calls.push((
+                batch.clone(),
+                Call::Answered {
+                    packed,
+                    ledger,
+                    answer,
+                },
+            ));
         }
         let guard = state.lock().unwrap_or_else(|p| p.into_inner());
         if guard.generation != generation {
@@ -1601,7 +1651,7 @@ async fn activity_pass(
             &pricing,
             &mut states,
         );
-        let (applied, saved) = match changed {
+        let (mut applied, saved) = match changed {
             Ok(changed) => changed,
             Err(error) => {
                 tracing::warn!(
@@ -1637,11 +1687,15 @@ async fn activity_pass(
             }
         }
         drop(checkpoint);
+        revised.push((host, std::mem::take(&mut applied.revised)));
         claude.extend(shaped.keep_scanned(&frame, &guard.ingestor, &states, start_state, applied));
     }
     let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
     if generation != guard.generation {
         return;
+    }
+    for (host, tools) in revised {
+        history::note_live_revisions(&mut guard.live_revisions, host, &tools);
     }
     shape_claude(
         engine,
@@ -1855,17 +1909,20 @@ pub(crate) async fn analytics_jobs(
                 )
                 .await;
                 if !activity_stop.load(Ordering::Acquire) {
-                    let experiments = activity_state
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .experiments
-                        .clone();
+                    let (experiments, live) = {
+                        let state = activity_state.lock().unwrap_or_else(|p| p.into_inner());
+                        (
+                            state.experiments.clone(),
+                            history::live_sources(&state.states, &state.live_revisions),
+                        )
+                    };
                     history
                         .run(
                             &engine,
                             &agents,
                             &activity_root,
                             experiments.as_deref(),
+                            &live,
                             aac_store::engine::now_ms() as i64,
                         )
                         .await;
@@ -2755,6 +2812,7 @@ mod tests {
                 kinds.clone(),
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode answer"),
                     )),
@@ -2962,6 +3020,7 @@ mod tests {
                 vec!["codex".to_owned(), "grok".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(held),
                 },
             )],
@@ -3594,6 +3653,7 @@ mod tests {
                 batch.clone(),
                 Call::Answered {
                     packed: scan_args.packed,
+                    ledger: scan_args.ledger,
                     answer: Ok(scan_answer::Held::plain(bytes)),
                 },
             ));
@@ -4425,7 +4485,8 @@ mod tests {
     fn a_grok_build_fork_of_a_gone_parent_read_in_message_pages_lands_its_usage_once() {
         let now = aac_store::engine::now_ms() as i64 - 60_000;
         let at = (now - 2 * 3_600_000) / 3_600_000 * 3_600_000 + 60_000;
-        for cap in (1_150..=2_500).step_by(150) {
+        let recorded_mark = r#","recorded":true"#.len();
+        for cap in (1_150 + recorded_mark..=2_500 + recorded_mark).step_by(150) {
             let dir = tempfile::tempdir().expect("fixture home");
             let fork = grok_session(
                 dir.path(),
@@ -5350,7 +5411,7 @@ mod tests {
             let held = grok_settle(dir.path(), now, cap, 195, 195, &label);
             let expected = if deleted {
                 std::fs::remove_dir_all(&donor).expect("the donor is deleted");
-                135
+                195
             } else {
                 grok_session(
                     dir.path(),
@@ -6392,6 +6453,7 @@ mod tests {
                     vec!["codex".to_owned()],
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&answer).expect("encode answer"),
                         )),
@@ -7493,6 +7555,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                         batch.clone(),
                         Call::Answered {
                             packed: HashSet::new(),
+                            ledger: HashSet::new(),
                             answer,
                         },
                     )],
@@ -7661,6 +7724,7 @@ else:
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(answer),
                     },
                 )],
@@ -7838,6 +7902,7 @@ else:
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&ans).expect("encode answer"),
                         )),
@@ -7970,6 +8035,7 @@ else:
                 kinds,
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode"),
                     )),
@@ -8032,6 +8098,7 @@ else:
                 vec!["omp".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&omp_answer).expect("encode omp"),
                     )),
@@ -8095,6 +8162,7 @@ else:
                 vec!["muse".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&muse_answer).expect("encode muse"),
                     )),
@@ -8171,6 +8239,7 @@ else:
                 kinds,
                 Call::Answered {
                     packed: HashSet::new(),
+                    ledger: HashSet::new(),
                     answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode"),
                     )),
@@ -8663,6 +8732,7 @@ mod shaped_tests {
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
+                        ledger: HashSet::new(),
                         answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&answer).expect("encode answer"),
                         )),

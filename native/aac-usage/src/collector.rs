@@ -14,6 +14,28 @@ pub const MAX_MESSAGES: usize = 20_000;
 
 pub type Tokens = [u64; 4];
 
+#[derive(Default)]
+pub struct FileCap {
+    to_read: usize,
+    walked: usize,
+}
+
+impl FileCap {
+    pub fn over(collector: &Collector, kind: &str, paths: &[PathBuf]) -> Self {
+        let mut cap = Self::default();
+        for path in paths {
+            cap.admit(collector, kind, path);
+        }
+        cap
+    }
+
+    pub fn admit(&mut self, collector: &Collector, kind: &str, path: &Path) -> bool {
+        self.walked += 1;
+        self.to_read += usize::from(collector.settled_key(kind, path).is_none());
+        self.to_read <= MAX_FILES && self.walked <= crate::fsx::WALK_MAX_ENTRIES
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Row {
     pub kind: String,
@@ -111,6 +133,8 @@ pub struct Collector {
     pub skip: Option<HashSet<String>>,
     pub agy_unreadable: usize,
     pub agy_ledger: Option<crate::read::antigravity::AgyLedgerPlan>,
+    pub(crate) agy_cache_dir: Option<std::path::PathBuf>,
+    pub(crate) evidence: Option<crate::evidence::Evidence>,
     pub devin_cut_plan: Option<crate::read::devin::DevinCutPlan>,
     pub codex_compressed_unread: HashSet<String>,
     pub usage_partial: HashSet<String>,
@@ -134,10 +158,12 @@ pub struct Collector {
     pub unreadable_logs: Vec<(PathBuf, u64)>,
     pub no_session_logs: Vec<(PathBuf, u64)>,
     pub lines_left: Option<u64>,
+    pub(crate) grave_resumes: HashMap<(String, String), (u64, crate::protocol::AggregateKey)>,
     pub unreadable_records: HashMap<String, usize>,
     pub kind_wal_unread: HashSet<String>,
     pub run_stores: usize,
     pub cursor_incremental: bool,
+    pub cursor_tombstones: bool,
     pub cursor_snapshot: Option<&'static str>,
     pub root_failures: HashMap<(String, PathBuf), (&'static str, &'static str)>,
     pub unreadable_folders: HashMap<String, BTreeSet<String>>,
@@ -160,8 +186,15 @@ pub struct Collector {
     codex_plans: HashMap<String, CodexPlan>,
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
+    ledger: HashMap<String, LedgerView>,
     seals: crate::seal::Seals,
     pub(crate) decoded: Option<crate::read::decoded::Cache>,
+}
+
+struct LedgerView {
+    missing: crate::ledger::Buckets,
+    known: SettledPathIndex,
+    checked: Box<[u64; crate::ledger::BUCKETS]>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -312,11 +345,13 @@ impl Collector {
     pub(crate) fn with_message_prior(
         min_date_ms: i64,
         budget_seconds: f64,
-        prior: PriorState,
+        mut prior: PriorState,
         messages: bool,
     ) -> Collector {
+        prior.keep_current_readers();
         let store_incremental = prior.store_incremental;
         let cursor_incremental = prior.cursor_incremental;
+        let cursor_tombstones = prior.cursor_tombstones;
         let mut settled_paths: HashMap<String, SettledPathIndex> = HashMap::new();
         let recover_messages = messages && prior.settled_slot.is_none_or(|slot| slot >= FIRST_MESSAGE_HISTORY_SLOT);
         for (kind, cutoff) in &prior.settled_before {
@@ -361,6 +396,8 @@ impl Collector {
             skip: None,
             agy_unreadable: 0,
             agy_ledger: None,
+            agy_cache_dir: None,
+            evidence: None,
             devin_cut_plan: None,
             codex_compressed_unread: HashSet::new(),
             usage_partial: HashSet::new(),
@@ -385,10 +422,12 @@ impl Collector {
             unreadable_logs: Vec::new(),
             no_session_logs: Vec::new(),
             lines_left: None,
+            grave_resumes: HashMap::new(),
             unreadable_records: HashMap::new(),
             kind_wal_unread: HashSet::new(),
             run_stores: 0,
             cursor_incremental,
+            cursor_tombstones,
             cursor_snapshot: None,
             root_failures: HashMap::new(),
             unreadable_folders: HashMap::new(),
@@ -410,6 +449,7 @@ impl Collector {
             codex_plans: HashMap::new(),
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
+            ledger: HashMap::new(),
             seals: crate::seal::Seals::none(),
             decoded: None,
         }
@@ -508,6 +548,58 @@ impl Collector {
         });
     }
 
+    pub(crate) fn use_ledger(
+        &mut self,
+        kind: &str,
+        missing: crate::ledger::Buckets,
+        checked: Box<[u64; crate::ledger::BUCKETS]>,
+    ) {
+        let known = match self.prior.kinds.get(kind) {
+            Some(prints) if !missing.is_empty() => path_index(prints, |print| {
+                print
+                    .path_key_hash()
+                    .is_some_and(|path_key| missing.contains(crate::ledger::hash_bucket(&path_key)))
+            }),
+            _ => SettledPathIndex {
+                sha: CompactShaIndex::with_capacity(0),
+                other: HashMap::new(),
+            },
+        };
+        self.ledger.insert(
+            kind.to_owned(),
+            LedgerView {
+                missing,
+                known,
+                checked,
+            },
+        );
+    }
+
+    pub(crate) fn ledger_missing_buckets(&self, kind: &str) -> bool {
+        self.ledger.get(kind).is_some_and(|view| !view.missing.is_empty())
+    }
+
+    pub fn defers(&self, kind: &str, path: &Path) -> bool {
+        let Some(view) = self.ledger.get(kind).filter(|view| !view.missing.is_empty()) else {
+            return false;
+        };
+        let lookup = util::filekey(kind, path);
+        if !view.missing.contains(crate::ledger::entry_bucket(&lookup, None)) {
+            return false;
+        }
+        self.prior
+            .kinds
+            .get(kind)
+            .is_none_or(|prints| view.known.get_str(&lookup, prints).is_none())
+    }
+
+    fn ledger_checked(&self, kind: &str, key: &CompactHash, print: &PriorPrint) -> bool {
+        self.ledger.get(kind).is_some_and(|view| {
+            view.checked[crate::ledger::print_bucket(key, print)] == self.settled_slot
+                && print.pre_message_settled_slot().is_none()
+        })
+    }
+
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
         if self.settled_paths.is_empty() {
             return false;
@@ -523,7 +615,8 @@ impl Collector {
             return false;
         };
         let recovery = self.recover_messages && print.needs_message_recovery(self.min_date_ms);
-        let unchanged = (!recovery && print.settled_checked_slot() == Some(self.settled_slot))
+        let unchanged = (!recovery
+            && (print.settled_checked_slot() == Some(self.settled_slot) || self.ledger_checked(kind, &key, print)))
             || settled_metadata_matches(path, print);
         let scheduled = if recovery && unchanged {
             let count = self.message_recoveries.entry(kind.to_owned()).or_default();
@@ -537,7 +630,8 @@ impl Collector {
         } else {
             false
         };
-        if !unchanged || scheduled || self.needs_codex_prefix_replay(kind, path, print) {
+        let backfill = self.evidence_backfill_hash(kind, &key);
+        if !unchanged || scheduled || backfill || self.needs_codex_prefix_replay(kind, path, print) {
             if let Some(map) = self.settled_paths.get_mut(kind) {
                 map.remove_str(&lookup, prints);
             }
@@ -668,6 +762,10 @@ impl Collector {
 
     pub fn unseal_folder(&mut self, kind: &str, folder: &Path) {
         self.seals.forget(kind, folder);
+    }
+
+    pub fn settled_slot(&self) -> u64 {
+        self.settled_slot
     }
 
     pub fn settled_key(&self, kind: &str, path: &Path) -> Option<&CompactHash> {
@@ -967,8 +1065,10 @@ impl Collector {
             .entry(kind.to_string())
             .or_default()
             .insert(key.clone(), current);
+        let backfill = self.evidence_backfill(kind, &key);
         if same
             && clock_known
+            && !backfill
             && !unsent
             && !resuming
             && !needs_checkpoint
@@ -1458,6 +1558,127 @@ impl Collector {
         true
     }
 
+    pub(crate) fn usage(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
+        if !self.usage_rows(usage) {
+            return false;
+        }
+        self.note_record(usage);
+        true
+    }
+
+    pub(crate) fn note_record(&mut self, usage: &crate::evidence::Record<'_>) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.note(usage, self.min_date_ms);
+        }
+    }
+
+    pub(crate) fn keep_in_place(&mut self, filekey: &str) {
+        self.grok_replaced_files.remove(filekey);
+        for unit in &mut self.grok_moves {
+            if let Some(at) = unit.retired.iter().position(|key| key == filekey) {
+                unit.retired.remove(at);
+                unit.fresh.push(filekey.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn record_sessions(&mut self, kind: &str, filekey: &str, sessions: HashSet<String>) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.sessions(kind, filekey, sessions);
+        }
+    }
+
+    pub(crate) fn record_evidence_held(&self, kind: &str, filekey: &str) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.holds(self, kind, filekey))
+    }
+
+    pub(crate) fn saw_records(&mut self, kind: &str, filekey: &str, ids: &[&str]) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.saw(kind, filekey, ids);
+        }
+    }
+
+    pub(crate) fn rows_fit(&self, extra: usize) -> bool {
+        let limit = |plain: usize| {
+            if self.grok_atomic_rows {
+                crate::read::grok::MAX_ATOMIC_ROWS
+            } else {
+                plain
+            }
+        };
+        self.row_list.len().saturating_add(extra) <= limit(MAX_ROWS)
+            && self.srow_list.len().saturating_add(extra) <= limit(MAX_SROWS)
+    }
+
+    pub(crate) fn usage_rows(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
+        let events = usage.events;
+        self.add_classed(
+            usage.kind,
+            usage.filekey,
+            usage.model,
+            usage.provider,
+            usage.hour,
+            usage.tokens,
+            usage.cost,
+            events,
+            usage.stamped,
+        ) && self.sadd_range_clock(
+            usage.kind,
+            usage.filekey,
+            usage.session,
+            usage.model,
+            usage.provider,
+            (usage.at, usage.at),
+            usage.tokens,
+            usage.cost,
+            events,
+            usage.clock == crate::evidence::Clock::Verified,
+            usage.stamped,
+        )
+    }
+
+    pub(crate) fn read_whole(&mut self, kind: &str, filekey: &str) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.read_whole(kind, filekey);
+        }
+    }
+
+    pub(crate) fn read_exact(&mut self, kind: &str, filekey: &str) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.read_exact(kind, filekey);
+        }
+    }
+
+    pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.read_extend(kind, filekey);
+        }
+    }
+
+    fn evidence_backfill_hash(&self, kind: &str, key: &CompactHash) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.backfilling() && evidence.backfills(kind, &key.to_hex_string()))
+    }
+
+    pub(crate) fn evidence_backfill(&self, kind: &str, filekey: &str) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.backfills(kind, filekey))
+    }
+
+    pub(crate) fn withhold_kind(&mut self, kind: &str) {
+        if kind == "cursor" {
+            self.cursor_snapshot = None;
+        }
+        self.fresh.remove(kind);
+        self.usage_partial.insert(kind.to_string());
+        self.keep_confirmed_kind(kind);
+        self.verified_clocks.retain(|(held, _), _| held != kind);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn add_many(
         &mut self,
@@ -1690,6 +1911,9 @@ impl Collector {
     }
 
     pub fn drop_file_rows(&mut self, keys: &HashSet<String>) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.forget_files(keys);
+        }
         self.verified_clocks.retain(|(_, filekey), _| !keys.contains(filekey));
         self.estimated_files.retain(|(_, filekey)| !keys.contains(filekey));
         let rows: Vec<Row> = self.row_list.drain(..).filter(|r| !keys.contains(&r.filekey)).collect();

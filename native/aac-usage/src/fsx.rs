@@ -344,6 +344,10 @@ pub fn walk_files(
                 continue;
             }
             let path = directory.join(&name);
+            if accept(&name) && collector.defers(kind, &path) {
+                sealable = false;
+                continue;
+            }
             if accept(&name) && collector.skip_settled(kind, &counted_root, &path) {
                 if crate::collector::copy_grouped(kind) {
                     found.push(path);
@@ -934,6 +938,9 @@ pub fn walk_t3_files(
             if is_link(&path) && link_inside(&path, &start).is_some_and(|real| in_checkout(&real, &start)) {
                 continue;
             }
+            if accept(&name) && !same_or_inside(&path, exclude) && collector.defers(kind, &path) {
+                continue;
+            }
             if accept(&name) && !same_or_inside(&path, exclude) && collector.skip_settled(kind, &start, &path) {
                 if crate::collector::copy_grouped(kind)
                     && let Some(id) = collector.known_identity(kind, &path)
@@ -951,6 +958,9 @@ pub fn walk_t3_files(
                 continue;
             };
             if same_or_inside(&real, exclude) {
+                continue;
+            }
+            if real != path && accept(&name) && collector.defers(kind, &real) {
                 continue;
             }
             if real != path && accept(&name) && collector.skip_settled(kind, &start, &real) {

@@ -1,0 +1,1515 @@
+use crate::collector::{Collector, Tokens};
+use crate::prior::PriorState;
+use crate::private_file::{
+    DirLock, HeldLock, Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
+    write_temp,
+};
+use crate::read::fast_hash::key_hash;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const ENTRY_MAGIC: &[u8; 8] = b"AACRECE1";
+const REREAD_MAGIC: &[u8; 8] = b"AACRECR1";
+const SPILL_MAGIC: &[u8; 8] = b"AACRECF1";
+const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_REREAD_BYTES: u64 = 4 * 1024 * 1024;
+const ENTRY_SUFFIX: &str = ".rec";
+const KEPT_SUFFIX: &str = ".kep";
+const REREAD_NAME: &str = "reread.bin";
+const FRESH_SUFFIX: &str = ".fresh";
+pub const FOLDER: &str = "analytics-records-v1";
+const KINDS: [&str; 9] = [
+    "antigravity",
+    "claude",
+    "codex",
+    "cursor",
+    "devin",
+    "grok",
+    "muse",
+    "omp",
+    "vibe",
+];
+const SESSION_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
+const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok", "muse", "omp", "vibe"];
+pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
+const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
+
+pub fn kind_folder(kind: &str) -> String {
+    format!("{kind}.r{}", crate::read::reader_revision(kind))
+}
+
+pub(crate) fn is_tombstone(print: &crate::prior::PriorPrint) -> bool {
+    print.head_string().is_some_and(|head| head.starts_with(TOMBSTONE_HEAD))
+}
+
+pub(crate) fn is_fresh_tombstone(print: &crate::util::Print) -> bool {
+    print.head.starts_with(TOMBSTONE_HEAD)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Whole,
+    Extend,
+    Exact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clock {
+    Verified,
+    Estimated,
+}
+
+pub struct Record<'a> {
+    pub kind: &'a str,
+    pub filekey: &'a str,
+    pub ids: &'a [&'a str],
+    pub at: i64,
+    pub hour: &'a str,
+    pub model: &'a str,
+    pub provider: Option<&'a str>,
+    pub session: Option<&'a str>,
+    pub tokens: Tokens,
+    pub cost: f64,
+    pub clock: Clock,
+    pub stamped: bool,
+    pub events: u64,
+}
+
+#[derive(Clone)]
+enum Ids {
+    One(u64),
+    Many(Box<[u64]>),
+}
+
+impl From<Vec<u64>> for Ids {
+    fn from(ids: Vec<u64>) -> Ids {
+        match ids.as_slice() {
+            [id] => Ids::One(*id),
+            _ => Ids::Many(ids.into_boxed_slice()),
+        }
+    }
+}
+
+impl std::ops::Deref for Ids {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        match self {
+            Ids::One(id) => std::slice::from_ref(id),
+            Ids::Many(ids) => ids,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    ids: Ids,
+    at: i64,
+    model: u32,
+    provider: u32,
+    session: u32,
+    tokens: Tokens,
+    cost: f64,
+    clock: Clock,
+    stamped: bool,
+    eventless: bool,
+    kept: bool,
+}
+
+const NAMES_SCANNED: usize = 16;
+
+#[derive(Default)]
+struct Names {
+    list: Vec<Box<str>>,
+    index: Option<HashMap<Box<str>, u32>>,
+}
+
+impl Names {
+    fn find(&self, text: &str) -> Option<u32> {
+        match &self.index {
+            Some(index) => index.get(text).copied(),
+            None => self
+                .list
+                .iter()
+                .position(|name| &**name == text)
+                .map(|at| at as u32 + 1),
+        }
+    }
+
+    fn add(&mut self, text: &str) -> u32 {
+        self.list.push(text.into());
+        let id = self.list.len() as u32;
+        match self.index.as_mut() {
+            Some(index) => {
+                index.insert(text.into(), id);
+            }
+            None if self.list.len() > NAMES_SCANNED => {
+                self.index = Some(
+                    self.list
+                        .iter()
+                        .enumerate()
+                        .map(|(at, name)| (name.clone(), at as u32 + 1))
+                        .collect(),
+                );
+            }
+            None => {}
+        }
+        id
+    }
+
+    fn id(&mut self, text: Option<&str>) -> u32 {
+        let Some(text) = text else {
+            return 0;
+        };
+        self.find(text).unwrap_or_else(|| self.add(text))
+    }
+
+    fn text(&self, id: u32) -> Option<&str> {
+        id.checked_sub(1)
+            .and_then(|i| self.list.get(i as usize))
+            .map(|name| &**name)
+    }
+}
+
+#[derive(Default)]
+struct IdSet(Vec<u64>);
+
+impl IdSet {
+    fn of(mut ids: Vec<u64>) -> IdSet {
+        ids.sort_unstable();
+        ids.dedup();
+        ids.shrink_to_fit();
+        IdSet(ids)
+    }
+
+    fn contains(&self, id: &u64) -> bool {
+        self.0.binary_search(id).is_ok()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct Records {
+    names: Names,
+    recs: Vec<Rec>,
+    seen: Vec<u64>,
+    sessions: Option<HashSet<String>>,
+    spilled: bool,
+}
+
+impl Records {
+    fn note(&mut self, usage: &Record<'_>) {
+        let mut ids: Vec<u64> = usage.ids.iter().map(|id| key_hash(id)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let rec = Rec {
+            ids: Ids::from(ids),
+            at: usage.at,
+            model: self.names.id(Some(usage.model)),
+            provider: self.names.id(usage.provider),
+            session: self.names.id(usage.session),
+            tokens: usage.tokens,
+            cost: usage.cost,
+            clock: usage.clock,
+            stamped: usage.stamped,
+            eventless: usage.events == 0,
+            kept: false,
+        };
+        if self.recs.capacity() == 0 {
+            self.recs.reserve_exact(1);
+        }
+        self.recs.push(rec);
+    }
+
+    fn adopt(&mut self, from: &Names, rec: &Rec, kept: bool) -> Rec {
+        Rec {
+            model: self.names.id(from.text(rec.model)),
+            provider: self.names.id(from.text(rec.provider)),
+            session: self.names.id(from.text(rec.session)),
+            kept,
+            ..rec.clone()
+        }
+    }
+
+    fn saw(&mut self, ids: &[&str]) {
+        self.seen.extend(ids.iter().map(|id| key_hash(id)));
+    }
+
+    fn has_session(&self, session: Option<&str>) -> bool {
+        self.sessions
+            .as_ref()
+            .is_none_or(|sessions| session.is_none_or(|session| sessions.contains(session)))
+    }
+
+    fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.recs
+            .iter()
+            .flat_map(|rec| rec.ids.iter().copied())
+            .chain(self.seen.iter().copied())
+    }
+
+    fn spill_path(dir: &Path, filekey: &str) -> PathBuf {
+        dir.join(format!("{filekey}{FRESH_SUFFIX}{TEMP_SUFFIX}"))
+    }
+
+    fn spill(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) {
+        if self.recs.is_empty() || !self.restore(dir, home, kind, filekey) {
+            self.recs.shrink_to_fit();
+            self.seen.shrink_to_fit();
+            return;
+        }
+        let bytes = self.spill_bytes(home, kind, filekey);
+        let written =
+            private_dir(dir).is_some() && write_temp(dir, &format!("{filekey}{FRESH_SUFFIX}"), &bytes).is_ok();
+        drop(bytes);
+        if !written {
+            self.recs.shrink_to_fit();
+            self.seen.shrink_to_fit();
+            return;
+        }
+        *self = Records {
+            spilled: true,
+            ..Records::default()
+        };
+    }
+
+    fn spill_bytes(&self, home: &str, kind: &str, filekey: &str) -> Vec<u8> {
+        let entry = self.encode(home, kind, filekey, crate::read::reader_revision(kind));
+        let mut out = Writer(SPILL_MAGIC.to_vec());
+        out.u32(self.seen.len() as u32);
+        for id in &self.seen {
+            out.u64(*id);
+        }
+        match &self.sessions {
+            None => out.u8(0),
+            Some(sessions) => {
+                out.u8(1);
+                out.u32(sessions.len() as u32);
+                for session in sessions {
+                    out.str(session);
+                }
+            }
+        }
+        out.0.extend_from_slice(&entry);
+        drop(entry);
+        out.sealed()
+    }
+
+    fn unspill(dir: &Path, home: &str, kind: &str, filekey: &str) -> Option<Records> {
+        let bytes = read_capped(&Self::spill_path(dir, filekey), MAX_ENTRY_BYTES)?;
+        let end = unsealed(&bytes, SPILL_MAGIC)?;
+        let mut input = Reader {
+            data: &bytes[..end],
+            at: SPILL_MAGIC.len(),
+        };
+        let count = input.count(8)?;
+        let mut seen = Vec::with_capacity(count);
+        for _ in 0..count {
+            seen.push(input.u64()?);
+        }
+        let sessions = match input.u8()? {
+            0 => None,
+            1 => {
+                let count = input.count(4)?;
+                let mut sessions = HashSet::with_capacity(count);
+                for _ in 0..count {
+                    sessions.insert(input.str()?.to_string());
+                }
+                Some(sessions)
+            }
+            _ => return None,
+        };
+        let mut records = Records::decode(
+            &bytes[input.at..end],
+            home,
+            kind,
+            filekey,
+            crate::read::reader_revision(kind),
+        )?;
+        records.seen = seen;
+        records.sessions = sessions;
+        Some(records)
+    }
+
+    fn read_ids(&self, dir: &Path, home: &str, kind: &str, filekey: &str) -> Option<Vec<u64>> {
+        if !self.spilled {
+            return Some(self.ids().collect());
+        }
+        let stored = Self::unspill(dir, home, kind, filekey)?;
+        Some(stored.ids().chain(self.ids()).collect())
+    }
+
+    fn restore(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) -> bool {
+        if !self.spilled {
+            return true;
+        }
+        let stored = Self::unspill(dir, home, kind, filekey);
+        let _ = fs::remove_file(Self::spill_path(dir, filekey));
+        let Some(mut stored) = stored else {
+            return false;
+        };
+        for rec in std::mem::take(&mut self.recs) {
+            let later = stored.adopt(&self.names, &rec, rec.kept);
+            stored.recs.push(later);
+        }
+        stored.seen.append(&mut self.seen);
+        if self.sessions.is_some() {
+            stored.sessions = self.sessions.take();
+        }
+        *self = stored;
+        true
+    }
+
+    fn encode(&self, home: &str, kind: &str, filekey: &str, revision: u16) -> Vec<u8> {
+        let mut out = Writer(ENTRY_MAGIC.to_vec());
+        out.str(home);
+        out.str(kind);
+        out.str(filekey);
+        out.u32(u32::from(revision));
+        out.u32(self.names.list.len() as u32);
+        for name in &self.names.list {
+            out.str(name);
+        }
+        out.u32(self.recs.len() as u32);
+        for rec in &self.recs {
+            out.varint(rec.ids.len() as u64);
+            for id in rec.ids.iter() {
+                out.u64(*id);
+            }
+            out.u64(rec.at as u64);
+            out.varint(u64::from(rec.model));
+            out.varint(u64::from(rec.provider));
+            out.varint(u64::from(rec.session));
+            for token in rec.tokens {
+                out.varint(token);
+            }
+            out.f64(rec.cost);
+            out.u8(u8::from(rec.clock == Clock::Estimated)
+                | (u8::from(rec.kept) << 1)
+                | (u8::from(rec.stamped) << 2)
+                | (u8::from(rec.eventless) << 3));
+        }
+        out.sealed()
+    }
+
+    fn decode(bytes: &[u8], home: &str, kind: &str, filekey: &str, revision: u16) -> Option<Records> {
+        let end = unsealed(bytes, ENTRY_MAGIC)?;
+        let mut input = Reader {
+            data: &bytes[..end],
+            at: ENTRY_MAGIC.len(),
+        };
+        if input.str()? != home || input.str()? != kind || input.str()? != filekey {
+            return None;
+        }
+        if input.u32()? != u32::from(revision) {
+            return None;
+        }
+        let mut records = Records::default();
+        for _ in 0..input.count(4)? {
+            let name = input.str()?;
+            if records.names.find(name).is_some() {
+                return None;
+            }
+            records.names.add(name);
+        }
+        let known = |id: u64| -> Option<u32> {
+            let id = u32::try_from(id).ok()?;
+            (id as usize <= records.names.list.len()).then_some(id)
+        };
+        let count = input.count(22)?;
+        let mut recs = Vec::with_capacity(count);
+        for _ in 0..count {
+            let n = usize::try_from(input.varint()?).ok()?;
+            if n == 0 || n.checked_mul(8)? > end - input.at {
+                return None;
+            }
+            let mut ids = Vec::with_capacity(n);
+            for _ in 0..n {
+                ids.push(input.u64()?);
+            }
+            let at = input.u64()? as i64;
+            let model = known(input.varint()?)?;
+            let provider = known(input.varint()?)?;
+            let session = known(input.varint()?)?;
+            let tokens = [input.varint()?, input.varint()?, input.varint()?, input.varint()?];
+            let cost = input.f64()?;
+            let flags = input.u8()?;
+            if model == 0 || flags > 15 {
+                return None;
+            }
+            recs.push(Rec {
+                ids: Ids::from(ids),
+                at,
+                model,
+                provider,
+                session,
+                tokens,
+                cost,
+                clock: if flags & 1 == 1 {
+                    Clock::Estimated
+                } else {
+                    Clock::Verified
+                },
+                stamped: flags & 4 == 4,
+                eventless: flags & 8 == 8,
+                kept: flags & 2 == 2,
+            });
+        }
+        records.recs = recs;
+        (input.at == end).then_some(records)
+    }
+}
+
+enum Stash {
+    Memory(Vec<u8>),
+    Disk(PathBuf),
+}
+
+struct Staged {
+    kind: String,
+    filekey: String,
+    entry: Option<(Stash, bool)>,
+}
+
+pub enum Closed {
+    Busy,
+    Unavailable,
+}
+
+pub struct Evidence {
+    dir: PathBuf,
+    home: String,
+    _lock: HeldLock,
+    read: HashMap<String, BTreeMap<String, Records>>,
+    modes: HashMap<String, BTreeMap<String, Mode>>,
+    rereading: HashMap<(String, String), Option<bool>>,
+    staged: Vec<Staged>,
+    reread_next: BTreeSet<(String, String)>,
+    unheld: HashMap<String, HashSet<String>>,
+    kind_ids: HashMap<String, IdSet>,
+    backfill: HashMap<String, HashSet<String>>,
+    uncovered: HashSet<(String, String)>,
+}
+
+fn valid_filekey(filekey: &str) -> bool {
+    filekey.len() == 64 && filekey.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_kind(kind: &str) -> bool {
+    crate::protocol::KINDS.contains(&kind)
+}
+
+impl Evidence {
+    pub fn open(
+        index: &Path,
+        home: &Path,
+        kinds: &[String],
+        prior: &mut PriorState,
+        min_date_ms: i64,
+    ) -> Result<Evidence, Closed> {
+        if !kinds.iter().any(|kind| KINDS.contains(&kind.as_str())) {
+            return Err(Closed::Unavailable);
+        }
+        let dir = index.with_file_name(FOLDER);
+        let lock = match locked_dir(&dir) {
+            DirLock::Held(lock) => lock,
+            DirLock::Busy => return Err(Closed::Busy),
+            DirLock::Unavailable => return Err(Closed::Unavailable),
+        };
+        let home = crate::util::path_text(home);
+        for kind in KINDS {
+            remove_temp_files(&dir.join(kind_folder(kind)));
+        }
+        let mut rereading = HashMap::new();
+        let mut reread_next = BTreeSet::new();
+        for (kind, filekey) in Self::take_rereads(&dir, &home) {
+            if kinds.iter().any(|wanted| wanted == &kind) {
+                let prior_state = prior.kinds.get_mut(&kind).and_then(|prints| {
+                    let state = prints
+                        .get_str(&filekey)
+                        .filter(|print| {
+                            !is_tombstone(print) && print.newest_usage_ms().is_some_and(|newest| newest >= min_date_ms)
+                        })
+                        .map(|print| print.recorded());
+                    prints.forget(&filekey);
+                    state
+                });
+                rereading.insert((kind, filekey), prior_state);
+            } else {
+                reread_next.insert((kind, filekey));
+            }
+        }
+        let mut evidence = Evidence {
+            dir,
+            home,
+            _lock: lock,
+            read: HashMap::new(),
+            modes: HashMap::new(),
+            rereading,
+            staged: Vec::new(),
+            reread_next,
+            unheld: HashMap::new(),
+            kind_ids: HashMap::new(),
+            backfill: HashMap::new(),
+            uncovered: HashSet::new(),
+        };
+        evidence.backfill = evidence.plan_backfill(kinds, prior, min_date_ms);
+        Ok(evidence)
+    }
+
+    pub fn waits_for_index(kind: &str) -> bool {
+        KINDS.contains(&kind)
+    }
+
+    fn plan_backfill(
+        &self,
+        kinds: &[String],
+        prior: &PriorState,
+        min_date_ms: i64,
+    ) -> HashMap<String, HashSet<String>> {
+        let mut out = HashMap::new();
+        for kind in kinds.iter().filter(|kind| SESSION_KINDS.contains(&kind.as_str())) {
+            let Some(prints) = prior.kinds.get(kind) else {
+                continue;
+            };
+            let stored = self.stored_set(kind);
+            let mut wanted: Vec<(i64, u64, crate::prior::CompactHash)> = prints
+                .iter()
+                .filter(|(_, print)| !is_tombstone(print))
+                .filter_map(|(hash, print)| {
+                    let newest = print.newest_usage_ms().filter(|newest| *newest >= min_date_ms)?;
+                    (!stored.contains(&key_hash(&hash.to_hex_string())))
+                        .then(|| (newest, print.size().unwrap_or(0), hash))
+                })
+                .collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            wanted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+            let mut spent = 0u64;
+            let mut keys = HashSet::new();
+            for (_, size, hash) in wanted {
+                if spent > 0 && spent.saturating_add(size) > BACKFILL_BYTES {
+                    break;
+                }
+                spent = spent.saturating_add(size);
+                keys.insert(hash.to_hex_string());
+            }
+            out.insert(kind.clone(), keys);
+        }
+        out
+    }
+
+    pub(crate) fn backfills(&self, kind: &str, filekey: &str) -> bool {
+        self.backfill.get(kind).is_some_and(|keys| keys.contains(filekey))
+    }
+
+    pub(crate) fn backfilling(&self) -> bool {
+        !self.backfill.is_empty()
+    }
+
+    fn kind_dir(&self, kind: &str) -> PathBuf {
+        self.dir.join(kind_folder(kind))
+    }
+
+    fn take_rereads(dir: &Path, home: &str) -> HashSet<(String, String)> {
+        let path = dir.join(REREAD_NAME);
+        let decoded = read_capped(&path, MAX_REREAD_BYTES).and_then(|bytes| {
+            let end = unsealed(&bytes, REREAD_MAGIC)?;
+            let mut input = Reader {
+                data: &bytes[..end],
+                at: REREAD_MAGIC.len(),
+            };
+            if input.str()? != home {
+                return None;
+            }
+            let mut out = HashSet::new();
+            for _ in 0..input.count(8)? {
+                let kind = input.str()?.to_string();
+                let filekey = input.str()?.to_string();
+                if valid_kind(&kind) && valid_filekey(&filekey) {
+                    out.insert((kind, filekey));
+                }
+            }
+            (input.at == end).then_some(out)
+        });
+        let _ = fs::remove_file(&path);
+        decoded.unwrap_or_default()
+    }
+
+    fn entry_name(kind: &str, filekey: &str, kept: bool) -> Option<String> {
+        let suffix = if kept { KEPT_SUFFIX } else { ENTRY_SUFFIX };
+        (valid_kind(kind) && valid_filekey(filekey)).then(|| format!("{filekey}{suffix}"))
+    }
+
+    fn entry_path(&self, kind: &str, filekey: &str, kept: bool) -> Option<PathBuf> {
+        Self::entry_name(kind, filekey, kept).map(|name| self.kind_dir(kind).join(name))
+    }
+
+    fn stage(&mut self, kind: &str, filekey: &str, entry: Option<(Vec<u8>, bool)>) {
+        let folder = self.kind_dir(kind);
+        let entry = entry.map(|(bytes, kept)| {
+            let temp = Self::entry_name(kind, filekey, kept)
+                .filter(|_| private_dir(&folder).is_some())
+                .and_then(|name| write_temp(&folder, &name, &bytes).ok());
+            match temp {
+                Some(temp) => (Stash::Disk(temp), kept),
+                None => (Stash::Memory(bytes), kept),
+            }
+        });
+        self.staged.push(Staged {
+            kind: kind.to_string(),
+            filekey: filekey.to_string(),
+            entry,
+        });
+    }
+
+    fn load(&self, kind: &str, filekey: &str) -> Option<Records> {
+        let revision = crate::read::reader_revision(kind);
+        [false, true].into_iter().find_map(|kept| {
+            let bytes = read_capped(&self.entry_path(kind, filekey, kept)?, MAX_ENTRY_BYTES)?;
+            Records::decode(&bytes, &self.home, kind, filekey, revision)
+        })
+    }
+
+    pub(crate) fn note(&mut self, usage: &Record<'_>, min_date_ms: i64) {
+        if usage.ids.is_empty() || usage.at < min_date_ms {
+            return;
+        }
+        self.read
+            .entry(usage.kind.to_string())
+            .or_default()
+            .entry(usage.filekey.to_string())
+            .or_default()
+            .note(usage);
+    }
+
+    pub(crate) fn saw(&mut self, kind: &str, filekey: &str, ids: &[&str]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.read
+            .entry(kind.to_string())
+            .or_default()
+            .entry(filekey.to_string())
+            .or_default()
+            .saw(ids);
+    }
+
+    pub(crate) fn sessions(&mut self, kind: &str, filekey: &str, sessions: HashSet<String>) {
+        self.read
+            .entry(kind.to_string())
+            .or_default()
+            .entry(filekey.to_string())
+            .or_default()
+            .sessions = Some(sessions);
+    }
+
+    pub(crate) fn forget_files(&mut self, filekeys: &HashSet<String>) {
+        for (kind, files) in &mut self.read {
+            let dir = self.dir.join(kind_folder(kind));
+            files.retain(|filekey, records| {
+                let forget = filekeys.contains(filekey);
+                if forget && records.spilled {
+                    let _ = fs::remove_file(Records::spill_path(&dir, filekey));
+                }
+                !forget
+            });
+        }
+        for files in self.modes.values_mut() {
+            files.retain(|filekey, _| !filekeys.contains(filekey));
+        }
+    }
+
+    pub(crate) fn read_whole(&mut self, kind: &str, filekey: &str) {
+        self.modes
+            .entry(kind.to_string())
+            .or_default()
+            .insert(filekey.to_string(), Mode::Whole);
+        self.read_done(kind, filekey);
+    }
+
+    pub(crate) fn read_exact(&mut self, kind: &str, filekey: &str) {
+        self.modes
+            .entry(kind.to_string())
+            .or_default()
+            .insert(filekey.to_string(), Mode::Exact);
+        self.read_done(kind, filekey);
+    }
+
+    pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
+        self.modes
+            .entry(kind.to_string())
+            .or_default()
+            .entry(filekey.to_string())
+            .or_insert(Mode::Extend);
+        self.read_done(kind, filekey);
+    }
+
+    fn read_done(&mut self, kind: &str, filekey: &str) {
+        let dir = self.kind_dir(kind);
+        if let Some(records) = self.read.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
+            records.spill(&dir, &self.home, kind, filekey);
+        }
+    }
+
+    pub(crate) fn holds(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
+        self.held(collector, kind, filekey) && self.load(kind, filekey).is_some()
+    }
+
+    fn held(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
+        collector.prior_print(kind, filekey).is_some()
+            || !self.rereading.is_empty() && self.rereading.contains_key(&(kind.to_string(), filekey.to_string()))
+    }
+
+    fn each_stored(&self, kind: &str, mut visit: impl FnMut(&str, bool)) {
+        let Ok(names) = fs::read_dir(self.kind_dir(kind)) else {
+            return;
+        };
+        for entry in names.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let (key, kept) = match (name.strip_suffix(ENTRY_SUFFIX), name.strip_suffix(KEPT_SUFFIX)) {
+                (Some(key), _) => (key, false),
+                (_, Some(key)) => (key, true),
+                _ => continue,
+            };
+            if valid_filekey(key) {
+                visit(key, kept);
+            }
+        }
+    }
+
+    fn stored_set(&self, kind: &str) -> HashSet<u64> {
+        let mut stored = HashSet::new();
+        self.each_stored(kind, |key, _| {
+            stored.insert(key_hash(key));
+        });
+        stored
+    }
+
+    fn listed(collector: &Collector, kind: &str, filekey: &str) -> bool {
+        collector
+            .fresh
+            .get(kind)
+            .is_some_and(|prints| prints.contains_key(filekey))
+    }
+
+    pub fn decide(collector: &mut Collector, kind: &str, cut: bool) {
+        let Some(mut evidence) = collector.evidence.take() else {
+            return;
+        };
+        let mut read = evidence.read.remove(kind).unwrap_or_default();
+        let modes = evidence.modes.remove(kind).unwrap_or_default();
+        if KINDS.contains(&kind) {
+            let unheld = if cut {
+                HashSet::new()
+            } else {
+                evidence.unheld_files(collector, kind)
+            };
+            evidence.unheld.insert(kind.to_string(), unheld);
+            let dir = evidence.kind_dir(kind);
+            let mut ids = Vec::new();
+            let mut lost: Vec<String> = Vec::new();
+            for (filekey, records) in &read {
+                match records.read_ids(&dir, &evidence.home, kind, filekey) {
+                    Some(found) => ids.extend(found),
+                    None => lost.push(filekey.clone()),
+                }
+            }
+            let read_ids = IdSet::of(ids);
+            if !lost.is_empty() {
+                for filekey in lost {
+                    evidence.reread_next.insert((kind.to_string(), filekey));
+                }
+                collector.withhold_kind(kind);
+            } else {
+                evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
+            }
+            if cut || collector.usage_partial.contains(kind) {
+                let mut deferred = false;
+                for (k, filekey) in evidence.rereading.keys() {
+                    if k == kind && !Self::listed(collector, kind, filekey) {
+                        evidence.reread_next.insert((kind.to_string(), filekey.clone()));
+                        deferred = true;
+                    }
+                }
+                if deferred {
+                    collector.usage_partial.insert(kind.to_string());
+                }
+            }
+            if Self::buries(collector, kind) {
+                evidence.kind_ids.insert(kind.to_string(), read_ids);
+            }
+        }
+        collector.evidence = Some(evidence);
+    }
+
+    fn is_grave(collector: &Collector, kind: &str, filekey: &str) -> bool {
+        collector.prior_print(kind, filekey).is_some_and(is_tombstone)
+    }
+
+    fn settle(
+        &mut self,
+        collector: &mut Collector,
+        kind: &str,
+        read: &mut BTreeMap<String, Records>,
+        modes: BTreeMap<String, Mode>,
+        read_ids: &IdSet,
+        cut: bool,
+    ) {
+        let delivered: BTreeMap<String, Mode> = modes
+            .into_iter()
+            .filter(|(filekey, _)| {
+                collector
+                    .fresh
+                    .get(kind)
+                    .is_some_and(|prints| prints.contains_key(filekey))
+            })
+            .collect();
+        if read_ids.is_empty() && delivered.is_empty() {
+            return;
+        }
+        let undelivered = |evidence: &Evidence, collector: &Collector, filekey: &str| {
+            !delivered.contains_key(filekey) && evidence.held(collector, kind, filekey)
+        };
+        let mut kept_undelivered: Vec<String> = Vec::new();
+        self.each_stored(kind, |filekey, kept| {
+            if kept && undelivered(self, collector, filekey) && !Self::is_grave(collector, kind, filekey) {
+                kept_undelivered.push(filekey.to_string());
+            }
+        });
+        let mut holders: Vec<String> = Vec::new();
+        for filekey in &kept_undelivered {
+            match self.load(kind, filekey) {
+                Some(records) => {
+                    if records
+                        .recs
+                        .iter()
+                        .any(|rec| rec.kept && rec.ids.iter().any(|id| read_ids.contains(id)))
+                    {
+                        holders.push(filekey.clone());
+                    }
+                }
+                None => {
+                    self.reread_next.insert((kind.to_string(), filekey.clone()));
+                }
+            }
+        }
+        if !holders.is_empty() {
+            for holder in holders {
+                self.reread_next.insert((kind.to_string(), holder));
+            }
+            collector.withhold_kind(kind);
+            return;
+        }
+        let mut elsewhere: Option<HashSet<u64>> = None;
+        let min_date_ms = collector.min_date_ms;
+        let now_ms = collector.now_ms;
+        let dir = self.kind_dir(kind);
+        for (filekey, mode) in &delivered {
+            let mut fresh = read.remove(filekey).unwrap_or_default();
+            if !fresh.restore(&dir, &self.home, kind, filekey) {
+                self.reread_next.insert((kind.to_string(), filekey.clone()));
+                continue;
+            }
+            let old = self
+                .held(collector, kind, filekey)
+                .then(|| self.load(kind, filekey))
+                .flatten();
+            let partial_read = cut
+                && crate::collector::resumable(kind)
+                && collector
+                    .fresh
+                    .get(kind)
+                    .and_then(|prints| prints.get(filekey))
+                    .is_some_and(|print| print.progress.as_ref().is_some_and(|p| p.through.is_some()));
+            if *mode == Mode::Extend || partial_read {
+                match old {
+                    Some(old) => {
+                        let present: HashSet<u64> = fresh.ids().collect();
+                        for rec in &old.recs {
+                            if rec.at >= min_date_ms && !rec.ids.iter().any(|id| present.contains(id)) {
+                                let carried = fresh.adopt(&old.names, rec, rec.kept);
+                                fresh.recs.push(carried);
+                            }
+                        }
+                    }
+                    None if *mode != Mode::Extend => {}
+                    None => {
+                        self.uncovered.insert((kind.to_string(), filekey.clone()));
+                        self.stage(kind, filekey, None);
+                        continue;
+                    }
+                }
+            } else if *mode == Mode::Whole
+                && let Some(old) = old
+            {
+                let present: HashSet<u64> = fresh.ids().collect();
+                let whole_files = SESSION_KINDS.contains(&kind);
+                let mut held_for_reread = false;
+                for rec in &old.recs {
+                    let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
+                    let in_place = whole_files && !rec.kept && fresh.has_session(old.names.text(rec.session));
+                    let read_here = rec.ids.iter().any(|id| read_ids.contains(id));
+                    if rec.at < min_date_ms || found(&present) || read_here || in_place {
+                        continue;
+                    }
+                    let others = elsewhere.get_or_insert_with(|| {
+                        let mut ids = HashSet::new();
+                        self.each_stored(kind, |filekey, _| {
+                            if undelivered(self, collector, filekey)
+                                && let Some(records) = self.load(kind, filekey)
+                            {
+                                ids.extend(records.ids());
+                            }
+                        });
+                        ids
+                    });
+                    if found(others) {
+                        continue;
+                    }
+                    let Some(hour) = crate::util::hour_label(rec.at, now_ms) else {
+                        continue;
+                    };
+                    let usage = Record {
+                        kind,
+                        filekey,
+                        ids: &[],
+                        at: rec.at,
+                        hour: &hour,
+                        model: old.names.text(rec.model).unwrap_or_default(),
+                        provider: old.names.text(rec.provider),
+                        session: old.names.text(rec.session),
+                        tokens: rec.tokens,
+                        cost: rec.cost,
+                        clock: rec.clock,
+                        stamped: rec.stamped,
+                        events: u64::from(!rec.eventless),
+                    };
+                    if collector.usage_rows(&usage) {
+                        let kept = fresh.adopt(&old.names, rec, true);
+                        fresh.recs.push(kept);
+                        if cut {
+                            held_for_reread = true;
+                        }
+                    } else if cut {
+                        let carried = fresh.adopt(&old.names, rec, rec.kept);
+                        fresh.recs.push(carried);
+                        held_for_reread = true;
+                    }
+                }
+                if held_for_reread {
+                    self.reread_next.insert((kind.to_string(), filekey.clone()));
+                    collector.usage_partial.insert(kind.to_string());
+                }
+            }
+            let bytes = (!fresh.recs.is_empty())
+                .then(|| fresh.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
+            let kept = fresh.recs.iter().any(|rec| rec.kept);
+            drop(fresh);
+            self.stage(kind, filekey, bytes.map(|bytes| (bytes, kept)));
+        }
+    }
+
+    fn commit(mut self, delivered: impl Fn(&str, &str) -> bool, unheld: &HashMap<String, HashSet<String>>) {
+        for Staged { kind, filekey, entry } in std::mem::take(&mut self.staged) {
+            if !delivered(&kind, &filekey) {
+                continue;
+            }
+            let folder = self.kind_dir(&kind);
+            let current = match entry {
+                Some((stash, kept)) => {
+                    let written = Self::entry_name(&kind, &filekey, kept).is_some_and(|name| match stash {
+                        Stash::Disk(temp) => fs::rename(temp, folder.join(name)).is_ok(),
+                        Stash::Memory(bytes) => {
+                            private_dir(&folder).is_some() && write_replacing(&folder, &name, &bytes).is_ok()
+                        }
+                    });
+                    if !written {
+                        continue;
+                    }
+                    Some(kept)
+                }
+                None => None,
+            };
+            for kept in [false, true] {
+                if current != Some(kept)
+                    && let Some(path) = self.entry_path(&kind, &filekey, kept)
+                {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        remove_temp_files(&self.dir);
+        for kind in KINDS {
+            remove_temp_files(&self.kind_dir(kind));
+        }
+        self.remove_stale_folders();
+        for (kind, keys) in unheld {
+            for filekey in keys {
+                if delivered(kind, filekey) {
+                    continue;
+                }
+                for kept in [false, true] {
+                    if let Some(path) = self.entry_path(kind, filekey, kept) {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+            }
+        }
+        if !self.reread_next.is_empty() {
+            let mut out = Writer(REREAD_MAGIC.to_vec());
+            out.str(&self.home);
+            out.u32(self.reread_next.len() as u32);
+            for (kind, filekey) in &self.reread_next {
+                out.str(kind);
+                out.str(filekey);
+            }
+            let _ = write_replacing(&self.dir, REREAD_NAME, &out.sealed());
+        }
+    }
+
+    fn unheld_files(&self, collector: &Collector, kind: &str) -> HashSet<String> {
+        let mut unheld = HashSet::new();
+        if collector.ledger_missing_buckets(kind) {
+            return unheld;
+        }
+        self.each_stored(kind, |filekey, _| {
+            if !self.held(collector, kind, filekey) && !Self::listed(collector, kind, filekey) {
+                unheld.insert(filekey.to_string());
+            }
+        });
+        unheld
+    }
+
+    fn buries(collector: &Collector, kind: &str) -> bool {
+        TOMBSTONE_KINDS.contains(&kind) && (kind != "cursor" || collector.cursor_tombstones)
+    }
+
+    pub fn tombstones(collector: &mut Collector, kind: &str, complete: bool) -> bool {
+        if !Self::buries(collector, kind) {
+            return true;
+        }
+        let Some(mut evidence) = collector.evidence.take() else {
+            return true;
+        };
+        let whole = evidence.bury(collector, kind, complete);
+        collector.evidence = Some(evidence);
+        whole
+    }
+
+    fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> bool {
+        let read_ids = self.kind_ids.remove(kind).unwrap_or_default();
+        let min_date_ms = collector.min_date_ms;
+        let present = |collector: &Collector, key: &str, hash: &crate::prior::CompactHash| {
+            Self::listed(collector, kind, key)
+                || collector
+                    .settled
+                    .get(kind)
+                    .is_some_and(|entries| entries.contains_key(hash))
+        };
+        let in_window =
+            |print: &crate::prior::PriorPrint| print.newest_usage_ms().is_some_and(|newest| newest >= min_date_ms);
+        let mut graves: Vec<Grave> = Vec::new();
+        let mut gone: Vec<String> = Vec::new();
+        let mut withheld: HashSet<String> = HashSet::new();
+        for (hash, print) in collector.prior_kind(kind).into_iter().flat_map(|prior| prior.iter()) {
+            let key = hash.to_hex_string();
+            if present(collector, &key, &hash) {
+                continue;
+            }
+            if is_tombstone(print) {
+                let resume = print.read_through().and_then(|from| {
+                    serde_json::from_value::<crate::protocol::AggregateCursor>(print.read_state_json())
+                        .ok()
+                        .filter(|cursor| cursor.aggregate_page)
+                        .map(|cursor| (from, cursor.after))
+                });
+                if in_window(print) {
+                    withheld.insert(key.clone());
+                }
+                graves.push(Grave {
+                    key,
+                    head: print.head_string(),
+                    resume,
+                });
+            } else if in_window(print) {
+                if print.recorded() {
+                    withheld.insert(key.clone());
+                }
+                gone.push(key);
+            }
+        }
+        for ((k, key), prior_state) in &self.rereading {
+            if k == kind
+                && let Some(recorded) = *prior_state
+                && !present(collector, key, &crate::prior::CompactHash::from_text(key))
+            {
+                if recorded {
+                    withheld.insert(key.clone());
+                }
+                gone.push(key.clone());
+            }
+        }
+        if !complete {
+            gone.retain(|key| kind == crate::read::grok::KIND && collector.grok_replaced_files.contains(key));
+        }
+        let staged: HashSet<String> = self
+            .staged
+            .iter()
+            .filter(|staged| staged.kind == kind)
+            .map(|staged| staged.filekey.clone())
+            .collect();
+        let uncovered = !gone.is_empty() && {
+            let stored = self.stored_set(kind);
+            collector
+                .prior_kind(kind)
+                .into_iter()
+                .flat_map(|prior| prior.iter())
+                .any(|(hash, print)| {
+                    let key = hash.to_hex_string();
+                    let known = stored.contains(&key_hash(&key)) || staged.contains(&key);
+                    present(collector, &key, &hash)
+                        && in_window(print)
+                        && !is_tombstone(print)
+                        && (!known || self.uncovered.contains(&(kind.to_string(), key)))
+                })
+        };
+        let mut whole = true;
+        let mut released: Vec<String> = Vec::new();
+        for Grave { key, head, resume } in graves {
+            let Some(old) = self.load(kind, &key) else {
+                if withheld.contains(&key) {
+                    whole = false;
+                } else {
+                    released.push(key);
+                }
+                continue;
+            };
+            let kept: Vec<&Rec> = old
+                .recs
+                .iter()
+                .filter(|rec| rec.at >= min_date_ms && !rec.ids.iter().any(|id| read_ids.contains(id)))
+                .collect();
+            if kept.is_empty() && complete {
+                released.push(key);
+                continue;
+            }
+            if let Some(resume) = resume {
+                if head.as_deref() == Some(grave_head(&old, &kept).as_str()) {
+                    collector.grave_resumes.insert((kind.to_string(), key.clone()), resume);
+                }
+                whole &= self.raise(collector, kind, &key, &old, &kept, None);
+            } else {
+                whole &= self.raise(collector, kind, &key, &old, &kept, head.as_deref());
+            }
+        }
+        if complete && uncovered {
+            whole = false;
+        }
+        if !uncovered && !gone.is_empty() {
+            let gone_keys: HashSet<&str> = gone.iter().map(String::as_str).collect();
+            let mut elsewhere: HashSet<u64> = HashSet::new();
+            let mut damaged: Vec<String> = Vec::new();
+            self.each_stored(kind, |key, _| {
+                let other = !gone_keys.contains(key)
+                    && !staged.contains(key)
+                    && (self.held(collector, kind, key) || Self::listed(collector, kind, key));
+                if other {
+                    match self.load(kind, key) {
+                        Some(records) => elsewhere.extend(records.ids()),
+                        None => damaged.push(key.to_string()),
+                    }
+                }
+            });
+            if damaged.is_empty() {
+                for key in &gone {
+                    let Some(old) = self.load(kind, key) else {
+                        if withheld.contains(key) {
+                            whole = false;
+                        } else {
+                            released.push(key.clone());
+                        }
+                        continue;
+                    };
+                    let kept: Vec<&Rec> = old
+                        .recs
+                        .iter()
+                        .filter(|rec| {
+                            rec.at >= min_date_ms
+                                && !rec.ids.iter().any(|id| read_ids.contains(id) || elsewhere.contains(id))
+                        })
+                        .collect();
+                    if kept.is_empty() || !collector.rows_fit(kept.len()) {
+                        released.push(key.clone());
+                        continue;
+                    }
+                    elsewhere.extend(kept.iter().flat_map(|rec| rec.ids.iter().copied()));
+                    whole &= self.raise(collector, kind, key, &old, &kept, None);
+                }
+            } else {
+                for key in damaged {
+                    for kept in [false, true] {
+                        if let Some(path) = self.entry_path(kind, &key, kept) {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
+                }
+                whole = false;
+            }
+        }
+        if let Some(unheld) = self.unheld.get_mut(kind) {
+            unheld.extend(released);
+        }
+        self.mark_recorded(collector, kind);
+        whole
+    }
+
+    fn mark_recorded(&self, collector: &mut Collector, kind: &str) {
+        let stored = self.stored_set(kind);
+        let staged: HashMap<&str, bool> = self
+            .staged
+            .iter()
+            .filter(|staged| staged.kind == kind)
+            .map(|staged| (staged.filekey.as_str(), staged.entry.is_some()))
+            .collect();
+        let Some(fresh) = collector.fresh.get_mut(kind) else {
+            return;
+        };
+        for (key, print) in fresh.iter_mut() {
+            print.recorded = !is_fresh_tombstone(print)
+                && staged
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or_else(|| stored.contains(&key_hash(key)));
+        }
+    }
+
+    fn raise(
+        &mut self,
+        collector: &mut Collector,
+        kind: &str,
+        filekey: &str,
+        old: &Records,
+        kept: &[&Rec],
+        prior_head: Option<&str>,
+    ) -> bool {
+        let head = grave_head(old, kept);
+        let newest = kept.iter().map(|rec| rec.at).max();
+        if prior_head != Some(head.as_str()) {
+            let mut entry = Records::default();
+            let mut whole = true;
+            for rec in kept {
+                let Some(hour) = crate::util::hour_label(rec.at, collector.now_ms) else {
+                    continue;
+                };
+                let usage = Record {
+                    kind,
+                    filekey,
+                    ids: &[],
+                    at: rec.at,
+                    hour: &hour,
+                    model: old.names.text(rec.model).unwrap_or_default(),
+                    provider: old.names.text(rec.provider),
+                    session: old.names.text(rec.session),
+                    tokens: rec.tokens,
+                    cost: rec.cost,
+                    clock: rec.clock,
+                    stamped: rec.stamped,
+                    events: u64::from(!rec.eventless),
+                };
+                whole &= collector.usage_rows(&usage);
+                let carried = entry.adopt(&old.names, rec, true);
+                entry.recs.push(carried);
+            }
+            if !whole {
+                collector.drop_file_rows(&HashSet::from([filekey.to_string()]));
+                return false;
+            }
+            let bytes = (!entry.recs.is_empty())
+                .then(|| entry.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
+            self.stage(kind, filekey, bytes.map(|bytes| (bytes, true)));
+        }
+        collector.keep_in_place(filekey);
+        let mut print = crate::util::Print::plain(0, newest.unwrap_or(0), head.clone(), head);
+        print.newest_usage_ms = newest;
+        print.usage_clock = true;
+        print.reader_revision = crate::read::reader_revision(kind);
+        if kept.iter().any(|rec| rec.clock == Clock::Estimated) {
+            print.estimated_clock = Some(true);
+        }
+        collector
+            .fresh
+            .entry(kind.to_string())
+            .or_default()
+            .insert(filekey.to_string(), print);
+        true
+    }
+
+    fn remove_stale_folders(&self) {
+        let current: HashSet<String> = KINDS.iter().map(|kind| kind_folder(kind)).collect();
+        let Ok(names) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for name in names.flatten() {
+            let text = name.file_name().to_string_lossy().into_owned();
+            let ours = KINDS
+                .iter()
+                .any(|kind| text == *kind || text.strip_prefix(kind).is_some_and(|rest| rest.starts_with(".r")));
+            if ours && !current.contains(&text) && name.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = fs::remove_dir_all(name.path());
+            }
+        }
+    }
+}
+
+fn grave_digest(old: &Records, kept: &[&Rec]) -> String {
+    let mut lines: Vec<String> = kept
+        .iter()
+        .map(|rec| {
+            format!(
+                "{:?}|{}|{}|{}|{}|{:?}|{}|{}",
+                &rec.ids[..],
+                rec.at,
+                old.names.text(rec.model).unwrap_or_default(),
+                old.names.text(rec.provider).unwrap_or_default(),
+                old.names.text(rec.session).unwrap_or_default(),
+                rec.tokens,
+                rec.cost.to_bits(),
+                u8::from(rec.clock == Clock::Estimated)
+            )
+        })
+        .collect();
+    lines.sort();
+    crate::util::sha256_hex(lines.join("\n").as_bytes())[..32].to_string()
+}
+
+struct Grave {
+    key: String,
+    head: Option<String>,
+    resume: Option<(u64, crate::protocol::AggregateKey)>,
+}
+
+fn grave_head(old: &Records, kept: &[&Rec]) -> String {
+    format!("{TOMBSTONE_HEAD}{}", grave_digest(old, kept))
+}
+
+pub struct Plan {
+    evidence: Evidence,
+    unheld: HashMap<String, HashSet<String>>,
+}
+
+impl Plan {
+    pub fn of(collector: &mut Collector) -> Option<Plan> {
+        collector.evidence.take().map(|mut evidence| Plan {
+            unheld: std::mem::take(&mut evidence.unheld),
+            evidence,
+        })
+    }
+
+    pub fn commit(self, delivered: impl Fn(&str, &str) -> bool) {
+        self.evidence.commit(delivered, &self.unheld);
+    }
+}
+
+fn remove_temp_files(dir: &Path) {
+    let Ok(names) = fs::read_dir(dir) else {
+        return;
+    };
+    for name in names.flatten() {
+        if name.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
+            let _ = fs::remove_file(name.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grave_digest_lists_each_records_ids_as_before() {
+        let mut old = Records::default();
+        let model = old.names.add("m");
+        let one = Rec {
+            ids: Ids::from(vec![7]),
+            at: 1,
+            model,
+            provider: 0,
+            session: 0,
+            tokens: [1, 2, 3, 4],
+            cost: 0.5,
+            clock: Clock::Verified,
+            stamped: false,
+            eventless: false,
+            kept: false,
+        };
+        let two = Rec {
+            ids: Ids::from(vec![8, 9]),
+            ..one.clone()
+        };
+        let line = |ids: &str| format!("{ids}|1|m|||[1, 2, 3, 4]|{}|0", 0.5f64.to_bits());
+        let lines = format!("{}\n{}", line("[7]"), line("[8, 9]"));
+        let expected = crate::util::sha256_hex(lines.as_bytes())[..32].to_string();
+        assert_eq!(grave_digest(&old, &[&two, &one]), expected);
+    }
+
+    #[test]
+    fn a_spilled_file_gives_back_the_same_records_ids_and_sessions() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let usage = |ids: &'static [&'static str], session: &'static str, at: i64| Record {
+            kind: "omp",
+            filekey: "f",
+            ids,
+            at,
+            hour: "",
+            model: "m",
+            provider: Some("p"),
+            session: Some(session),
+            tokens: [1, 2, 3, 4],
+            cost: 0.25,
+            clock: Clock::Verified,
+            stamped: true,
+            events: 1,
+        };
+        let fill = |records: &mut Records| {
+            records.note(&usage(&["a", "b"], "s1", 10));
+            records.saw(&["c"]);
+            records.sessions = Some(HashSet::from(["s1".to_string(), "s2".to_string()]));
+        };
+        let mut kept = Records::default();
+        fill(&mut kept);
+        let mut spilled = Records::default();
+        fill(&mut spilled);
+        spilled.spill(dir.path(), "h", "omp", "f");
+        assert!(spilled.spilled && spilled.recs.is_empty() && spilled.seen.is_empty() && spilled.sessions.is_none());
+        spilled.note(&usage(&["d"], "s2", 20));
+        spilled.saw(&["e"]);
+        kept.note(&usage(&["d"], "s2", 20));
+        kept.saw(&["e"]);
+        let sorted = |mut ids: Vec<u64>| {
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(
+            sorted(spilled.read_ids(dir.path(), "h", "omp", "f").expect("spill readable")),
+            sorted(kept.ids().collect())
+        );
+        assert!(spilled.restore(dir.path(), "h", "omp", "f"));
+        assert!(!Records::spill_path(dir.path(), "f").exists());
+        assert_eq!(sorted(spilled.ids().collect()), sorted(kept.ids().collect()));
+        assert_eq!(spilled.sessions, kept.sessions);
+        assert_eq!(spilled.encode("h", "omp", "f", 1), kept.encode("h", "omp", "f", 1));
+        let mut lost = Records::default();
+        fill(&mut lost);
+        lost.spill(dir.path(), "h", "omp", "g");
+        fs::write(Records::spill_path(dir.path(), "g"), b"damaged").expect("damage the spill");
+        assert_eq!(lost.read_ids(dir.path(), "h", "omp", "g"), None);
+        assert!(!lost.restore(dir.path(), "h", "omp", "g"));
+    }
+}

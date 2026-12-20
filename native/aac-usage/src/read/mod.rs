@@ -13,7 +13,14 @@ pub mod sqlite;
 pub mod vibe;
 pub mod zcode;
 
-use crate::collector::{self, Collector, MAX_FILES, MAX_LINE_BYTES};
+pub fn reader_revision(kind: &str) -> u16 {
+    match kind {
+        "devin" => devin::READER_REVISION,
+        _ => 0,
+    }
+}
+
+use crate::collector::{self, Collector, MAX_LINE_BYTES};
 use crate::fsx;
 use crate::util::{self, path_text};
 use fast_hash::DualXxh64;
@@ -951,6 +958,11 @@ pub fn read_file_with(
     }
     if outcome == Outcome::Ok {
         save_append(collector, kind, path, filekey, line_box, saved_from);
+        if saved_from == 0 {
+            collector.read_whole(kind, filekey);
+        } else {
+            collector.read_extend(kind, filekey);
+        }
     }
     outcome
 }
@@ -960,7 +972,11 @@ fn append_checkpoint<'a>(
     kind: &str,
     key: &str,
 ) -> Option<(&'a crate::prior::PriorKindMap, &'a crate::prior::PriorPrint, u64)> {
-    if collector.capture.is_some() || collector.skip.is_some() || !collector.store_incremental {
+    if collector.capture.is_some()
+        || collector.skip.is_some()
+        || !collector.store_incremental
+        || collector.evidence_backfill(kind, key)
+    {
         return None;
     }
     let prior_map = collector.prior_kind(kind)?;
@@ -1806,6 +1822,7 @@ pub fn other_files(
         .iter()
         .filter_map(|p| collector.known_identity(kind, p))
         .collect();
+    let mut cap = collector::FileCap::over(collector, kind, default_paths);
     let mut found = Vec::new();
     for root in other_dirs {
         let start = found.len();
@@ -1813,8 +1830,9 @@ pub fn other_files(
             if !identities.insert(identity) {
                 continue;
             }
+            let admitted = cap.admit(collector, kind, &path);
             found.push(path);
-            if default_paths.len() + found.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 break;
             }
@@ -1864,6 +1882,7 @@ pub fn scan_kind_files(
     other_dirs: &[PathBuf],
 ) -> bool {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut cap = collector::FileCap::default();
     for directory in dirs {
         if !fsx::discovery_metadata(collector, kind, directory).is_some_and(|meta| meta.is_dir())
             || fsx::is_link(directory)
@@ -1873,8 +1892,9 @@ pub fn scan_kind_files(
         let start = paths.len();
         let mut capped = false;
         for path in fsx::walk_files(kind, directory, accept, collector, None) {
+            let admitted = cap.admit(collector, kind, &path);
             paths.push(path);
-            if paths.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 capped = true;
                 break;
@@ -2423,6 +2443,11 @@ fn scan_codex_work(
                             line_box.checkpoint_state(codex::is_plain("codex", path)),
                             path,
                         );
+                        if from == 0 {
+                            collector.read_whole("codex", &key);
+                        } else {
+                            collector.read_extend("codex", &key);
+                        }
                     }
                     return true;
                 }
@@ -2439,6 +2464,11 @@ fn scan_codex_work(
                     }
                     collector.confirm_file("codex", &key);
                     collector.finish_resumed("codex", &key, from);
+                    if from == 0 && append == 0 {
+                        collector.read_whole("codex", &key);
+                    } else {
+                        collector.read_extend("codex", &key);
+                    }
                     handled_as = CodexHandled::Read(path.clone());
                     break;
                 }

@@ -1,6 +1,7 @@
 use super::{Flush, LineBox, Outcome, Parse, newest_first, read_file_with};
 use crate::collector::{Collector, MAX_CLAUDE_KEYS, MAX_FILES, Tokens};
 use crate::discover::{self, Env, T3Instance};
+use crate::evidence::{Clock, Record};
 use crate::util::{self, path_text};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -136,12 +137,11 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
 fn identity(pending: &Pending) -> String {
     match &pending.key {
         Some(key) => format!("m:{}", key.split('\n').next().unwrap_or("")),
-        None => format!(
-            "t:{}|{}|{}|{:?}",
-            pending.session.as_deref().unwrap_or(""),
+        None => util::record_tuple(
+            pending.session.as_deref(),
             pending.epoch_ms,
-            pending.model,
-            pending.tokens
+            &pending.model,
+            &pending.tokens,
         ),
     }
 }
@@ -186,17 +186,22 @@ fn emit(collector: &mut Collector, kind: &str, filekey: &str, pending: Pending, 
 }
 
 fn count(collector: &mut Collector, kind: &str, filekey: &str, pending: &Pending, message_from: u64) {
-    collector.add(kind, filekey, &pending.model, None, &pending.hour, pending.tokens, 0.0);
-    collector.sadd(
+    let id = identity(pending);
+    collector.usage(&Record {
         kind,
         filekey,
-        pending.session.as_deref(),
-        &pending.model,
-        None,
-        pending.epoch_ms,
-        pending.tokens,
-        0.0,
-    );
+        ids: &[id.as_str()],
+        at: pending.epoch_ms,
+        hour: &pending.hour,
+        model: &pending.model,
+        provider: None,
+        session: pending.session.as_deref(),
+        tokens: pending.tokens,
+        cost: 0.0,
+        clock: Clock::Verified,
+        stamped: false,
+        events: 1,
+    });
     let past = pending.offset >= message_from;
     if past {
         let key = util::sha256_hex(format!("aac-msg-v1:{kind}:{}", pending.message_key).as_bytes())[..16].to_string();
@@ -556,6 +561,9 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
                 });
                 collector.sent_through("claude", &key, path, through);
                 collector.confirm_file("claude", &key);
+                if group.len() > 1 {
+                    collector.read_whole("claude", &key);
+                }
             }
         }
         collector.replaced_files.extend(members.iter().cloned());

@@ -1,4 +1,5 @@
 use super::scan_answer::Answer;
+use super::scan_ledger::{self, Ledger};
 use super::scan_print::{self, Fingerprints, Identities, Print, Prints};
 use crate::agent_transport::ArgsText;
 use aac_store::scan_row::{Interner, ScanRow, with_interner};
@@ -12,12 +13,46 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-const REQUEST_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ROWS: usize = 100_000;
+const SETTLED_BYTES: usize = 64 * 1024 * 1024;
+const CACHE_PRINTS: usize = 120_000;
+
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    rows: usize,
+    bytes: usize,
+    prints: usize,
+    settled_bytes: usize,
+}
+
+const LIMITS: Limits = Limits {
+    rows: CACHE_ROWS,
+    bytes: CACHE_BYTES,
+    prints: CACHE_PRINTS,
+    settled_bytes: SETTLED_BYTES,
+};
+
+impl Limits {
+    fn check(&self, rows: usize, srows: usize, prints: usize) -> Result<()> {
+        if rows > self.rows || srows > self.rows || prints > self.prints {
+            return Err(limit("Analytics scanner row limit"));
+        }
+        Ok(())
+    }
+
+    fn check_bytes(&self, bytes: usize, settled_bytes: usize) -> Result<()> {
+        if bytes > self.bytes || settled_bytes > self.settled_bytes {
+            return Err(limit("Analytics scanner state size limit"));
+        }
+        Ok(())
+    }
+}
 const BUCKETS: u32 = 64;
 const GROK_DIRECT_JSON_ROWS: usize = 4_096;
 pub(super) const REMOTE_ARCHIVE: &str = "legacy/cache/analytics-remote-v1/";
@@ -99,6 +134,12 @@ struct Header {
     states: Map<String, Value>,
     #[serde(rename = "migratedFrom")]
     migrated_from: Option<String>,
+    #[serde(
+        default,
+        rename = "settledBefore",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    settled_before: BTreeMap<String, u64>,
 }
 
 #[cfg(test)]
@@ -106,6 +147,8 @@ struct Header {
 struct Part {
     #[serde(default)]
     fingerprints: Prints,
+    #[serde(default, rename = "settledPacked")]
+    settled_packed: Option<String>,
     #[serde(default)]
     rows: Vec<ScanRow>,
     #[serde(default)]
@@ -115,6 +158,8 @@ struct Part {
 #[derive(Serialize)]
 struct PartRef<'a> {
     fingerprints: PrintRefs<'a>,
+    #[serde(rename = "settledPacked", skip_serializing_if = "Option::is_none")]
+    settled_packed: Option<&'a str>,
     rows: &'a [&'a ScanRow],
     srows: &'a [&'a ScanRow],
     #[serde(rename = "costBasisKept", skip_serializing_if = "std::ops::Not::not")]
@@ -493,6 +538,14 @@ pub(super) fn acknowledge_messages(
     saved
 }
 
+fn is_tombstone(print: &Print) -> bool {
+    print
+        .fields()
+        .head
+        .and_then(|head| serde_json::from_str::<&str>(head.get()).ok())
+        .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
+}
+
 fn bucket(file: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for byte in file.bytes() {
@@ -586,6 +639,7 @@ fn hex(bytes: &[u8; 32]) -> String {
 pub(super) struct ScanArgs {
     pub text: Arc<ArgsText>,
     pub packed: HashSet<String>,
+    pub ledger: HashSet<String>,
 }
 
 #[cfg(test)]
@@ -670,6 +724,73 @@ fn pack_settled(settled: &[(&Arc<str>, &Print)]) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(compressed))
 }
 
+fn unpack_settled(text: &str) -> Result<Prints> {
+    use base64::Engine as _;
+    use std::io::Read;
+    let compressed = base64::engine::general_purpose::STANDARD_NO_PAD.decode(text)?;
+    let limit = aac_usage::prior::MAX_SETTLED_BYTES;
+    let mut json = Vec::new();
+    zstd::stream::read::Decoder::new(compressed.as_slice())?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut json)?;
+    if json.len() > limit {
+        return Err(aac_store::error::Error::new(
+            "io",
+            "Analytics scanner state part holds too many settled prints",
+        ));
+    }
+    Ok(serde_json::from_slice(&json)?)
+}
+
+struct PartPrintRefs<'a> {
+    full: Vec<(&'a Arc<str>, &'a Print)>,
+    packed: Option<String>,
+    settled: usize,
+}
+
+impl<'a> PartPrintRefs<'a> {
+    fn split(mut prints: Vec<(&'a Arc<str>, &'a Print)>, settled_before: i64) -> Self {
+        prints.sort_by(|left, right| left.0.cmp(right.0));
+        let (settled, full): (Vec<_>, Vec<_>) = prints
+            .iter()
+            .copied()
+            .partition(|(_, print)| scan_print::settled(&print.fields(), settled_before));
+        if settled.is_empty() {
+            return PartPrintRefs {
+                full: prints,
+                packed: None,
+                settled: 0,
+            };
+        }
+        match pack_settled(&settled) {
+            Some(packed) => PartPrintRefs {
+                full,
+                settled: settled.len(),
+                packed: Some(packed),
+            },
+            None => PartPrintRefs {
+                full: prints,
+                packed: None,
+                settled: 0,
+            },
+        }
+    }
+
+    fn packed_len(&self) -> usize {
+        self.packed
+            .as_ref()
+            .map_or(0, |packed| json_len(packed.as_str()))
+    }
+}
+
+fn merge_settled(prints: &mut Prints, packed: Option<&str>) -> Result<()> {
+    if let Some(packed) = packed {
+        prints.extend(unpack_settled(packed)?.0);
+        prints.sort_unstable_keys();
+    }
+    Ok(())
+}
+
 pub(super) struct Requests {
     args: Map<String, Value>,
     settings: Value,
@@ -688,6 +809,7 @@ impl Requests {
             .is_some_and(|kinds| kinds.iter().any(|kind| kind == "cursor"))
         {
             settings["cursorIncremental"] = Value::Bool(true);
+            settings["cursorTombstones"] = Value::Bool(true);
         }
         let mut args = match args {
             Value::Object(args) => args,
@@ -721,6 +843,18 @@ impl Requests {
         }
     }
 
+    #[cfg(test)]
+    pub fn per_kind(mut self) -> Self {
+        self.whole = false;
+        self.batches = self
+            .batches
+            .concat()
+            .into_iter()
+            .map(|kind| vec![kind])
+            .collect();
+        self
+    }
+
     /// The requests from every tool's prints at once (the historical scans; the tests' oracle
     /// for [`Checkpoint::requests`]).
     pub fn new(
@@ -740,7 +874,12 @@ impl Requests {
 
     /// The arguments of the request for `batch` (one of [`Self::batches`]), or None when the
     /// tool's prints cannot be carried within the frame.
-    pub fn args(&self, batch: &[String], fingerprints: &Fingerprints) -> Option<ScanArgs> {
+    pub fn args(
+        &self,
+        batch: &[String],
+        fingerprints: &Fingerprints,
+        ledger: Option<&Ledger>,
+    ) -> Option<ScanArgs> {
         if self.whole {
             return frame_text(&Frame {
                 args: &self.args,
@@ -749,6 +888,7 @@ impl Requests {
             .map(|text| ScanArgs {
                 text,
                 packed: HashSet::new(),
+                ledger: HashSet::new(),
             });
         }
         let kind = batch.first()?;
@@ -757,65 +897,110 @@ impl Requests {
         if self.paused.contains(kind) {
             one.shift_remove("messages");
         }
-        let mut store = self.settings.clone();
-        let mut packed = HashSet::new();
-        let mut selected = Vec::new();
-        if let Some(prints) = fingerprints.get(kind) {
-            let cutoff = self.settled.get(kind).copied().unwrap_or(0) as i64;
-            let mut settled = Vec::new();
-            let mut files = Vec::new();
-            let mut raw_files_bytes = 0usize;
-            for (key, print) in prints.iter() {
-                let fields = print.fields();
-                if scan_print::settled(&fields, cutoff) {
-                    settled.push((key, print));
-                } else {
-                    let unfinished = scan_print::text(fields.read_through).is_none();
-                    let mtime = scan_print::as_i64(fields.mtime_ms);
-                    raw_files_bytes =
-                        raw_files_bytes.saturating_add(json_len(&**key) + print.text().len() + 2);
-                    files.push(((unfinished, std::cmp::Reverse(mtime)), key, print));
-                }
-            }
-            files.sort_by_key(|(order, _, _)| *order);
-            let mut overflow = raw_files_bytes > REQUEST_BYTES;
-            if !overflow {
-                if !settled.is_empty() {
-                    store["settledPacked"][kind] = json!(pack_settled(&settled)?);
-                    packed.insert(kind.clone());
-                }
-                let base = json_len(&Frame {
-                    args: &one,
-                    prints: PrintsArg::One(&store, kind, None),
-                });
-                let mut remaining = REQUEST_BYTES.saturating_sub(base + kind.len() + 12);
-                for (_, key, print) in &files {
-                    let bytes = json_len(&***key) + print.text().len() + 2;
-                    if bytes <= remaining {
-                        selected.push((*key, *print));
-                        remaining -= bytes;
-                    } else {
-                        overflow = true;
-                        break;
-                    }
-                }
-            }
-            if overflow {
-                let mut all = settled;
-                all.extend(files.into_iter().map(|(_, key, print)| (key, print)));
-                store["settledPacked"][kind] = json!(pack_settled(&all)?);
-                packed.insert(kind.clone());
-                selected.clear();
+        let Some(prints) = fingerprints.get(kind) else {
+            return self.kind_args(kind, &one, &[], &[], false, None);
+        };
+        let cutoff = self.settled.get(kind).copied().unwrap_or(0) as i64;
+        let mut settled = Vec::new();
+        let mut files = Vec::new();
+        let mut raw_files_bytes = 0usize;
+        for (key, print) in prints.iter() {
+            let fields = print.fields();
+            if scan_print::settled(&fields, cutoff) {
+                settled.push((key, print));
+            } else {
+                let unfinished = scan_print::text(fields.read_through).is_none();
+                let mtime = scan_print::as_i64(fields.mtime_ms);
+                raw_files_bytes =
+                    raw_files_bytes.saturating_add(json_len(&**key) + print.text().len() + 2);
+                files.push(((unfinished, std::cmp::Reverse(mtime)), key, print));
             }
         }
+        files.sort_by_key(|(order, _, _)| *order);
+        let files: Vec<(&Arc<str>, &Print)> = files
+            .into_iter()
+            .map(|(_, key, print)| (key, print))
+            .collect();
+        let overflow = raw_files_bytes > REQUEST_BYTES;
+        let Some(ledger) = ledger else {
+            return self.kind_args(kind, &one, &settled, &files, overflow, None);
+        };
+        let plan = scan_ledger::Plan::new(ledger, &settled, json_len);
+        plan.forms().into_iter().find_map(|form| {
+            let ask = plan.ask(form, pack_settled)?;
+            self.kind_args(kind, &one, &settled, &files, overflow, Some((form, ask)))
+        })
+    }
+
+    fn kind_args(
+        &self,
+        kind: &str,
+        one: &Map<String, Value>,
+        settled: &[(&Arc<str>, &Print)],
+        files: &[(&Arc<str>, &Print)],
+        mut overflow: bool,
+        ledger: Option<(scan_ledger::Form, Value)>,
+    ) -> Option<ScanArgs> {
+        let mut store = self.settings.clone();
+        let mut packed = HashSet::new();
+        let mut held = HashSet::new();
+        let mut selected = Vec::new();
+        let by_ledger = match ledger {
+            Some((form, ask)) => {
+                store["settledLedger"][kind] = ask;
+                let by_ledger = form != scan_ledger::Form::Full;
+                if by_ledger {
+                    packed.insert(kind.to_owned());
+                    held.insert(kind.to_owned());
+                }
+                by_ledger
+            }
+            None => false,
+        };
+        if !overflow {
+            if !by_ledger && !settled.is_empty() {
+                store["settledPacked"][kind] = json!(pack_settled(settled)?);
+                packed.insert(kind.to_owned());
+            }
+            let base = json_len(&Frame {
+                args: one,
+                prints: PrintsArg::One(&store, kind, None),
+            });
+            let mut remaining = REQUEST_BYTES.saturating_sub(base + kind.len() + 12);
+            for (key, print) in files {
+                let bytes = json_len(&***key) + print.text().len() + 2;
+                if bytes <= remaining {
+                    selected.push((*key, *print));
+                    remaining -= bytes;
+                } else {
+                    overflow = true;
+                    break;
+                }
+            }
+        }
+        if overflow {
+            let mut all = if by_ledger {
+                Vec::new()
+            } else {
+                settled.to_vec()
+            };
+            all.extend_from_slice(files);
+            store["settledPacked"][kind] = json!(pack_settled(&all)?);
+            packed.insert(kind.to_owned());
+            selected.clear();
+        }
         let frame = Frame {
-            args: &one,
+            args: one,
             prints: PrintsArg::One(&store, kind, Some(&selected)),
         };
         if json_len(&frame) > REQUEST_BYTES {
             return None;
         }
-        frame_text(&frame).map(|text| ScanArgs { text, packed })
+        frame_text(&frame).map(|text| ScanArgs {
+            text,
+            packed,
+            ledger: held,
+        })
     }
 }
 
@@ -830,7 +1015,7 @@ pub(super) fn requests(
     requests
         .batches
         .iter()
-        .map(|batch| (batch.clone(), requests.args(batch, fingerprints)))
+        .map(|batch| (batch.clone(), requests.args(batch, fingerprints, None)))
         .collect()
 }
 
@@ -839,6 +1024,8 @@ pub(super) struct Cache {
     pub fingerprints: Fingerprints,
     pub rows: Vec<ScanRow>,
     pub srows: Vec<ScanRow>,
+    #[cfg(test)]
+    pub settled_before: BTreeMap<String, u64>,
     states: Map<String, Value>,
     pub strings: Interner,
     saved: Saved,
@@ -882,21 +1069,24 @@ fn open(store: &Engine, host: &str) -> Result<Opened> {
 }
 
 #[derive(Deserialize)]
-struct PartPrints {
+struct PartPrints<'a> {
     #[serde(default)]
     fingerprints: Prints,
+    #[serde(default, borrow, rename = "settledPacked")]
+    settled_packed: Option<Cow<'a, str>>,
     #[serde(default, rename = "costBasisKept")]
     cost_basis_kept: bool,
 }
 
-impl PartPrints {
-    fn read(kind: &str, bytes: &[u8]) -> serde_json::Result<Prints> {
-        let part = serde_json::from_slice::<PartPrints>(bytes)?;
-        Ok(if kind == COST_BASIS_KIND && !part.cost_basis_kept {
-            Prints::default()
-        } else {
-            part.fingerprints
-        })
+impl PartPrints<'_> {
+    fn read(kind: &str, bytes: &[u8]) -> Result<Prints> {
+        let part = serde_json::from_slice::<PartPrints<'_>>(bytes)?;
+        if kind == COST_BASIS_KIND && !part.cost_basis_kept {
+            return Ok(Prints::default());
+        }
+        let mut prints = part.fingerprints;
+        merge_settled(&mut prints, part.settled_packed.as_deref())?;
+        Ok(prints)
     }
 }
 
@@ -985,6 +1175,8 @@ fn changed() -> aac_store::error::Error {
 
 pub(super) struct Checkpoint {
     kinds: Vec<String>,
+    limits: Limits,
+    settled_before: BTreeMap<String, u64>,
     states: Map<String, Value>,
     saved: Saved,
     whole: Option<Box<Cache>>,
@@ -994,6 +1186,15 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    #[cfg(test)]
+    pub fn forget_ledger_acks(&mut self) {
+        for state in self.states.values_mut() {
+            if let Some(state) = state.as_object_mut() {
+                state.shift_remove("settledLedger");
+            }
+        }
+    }
+
     pub fn load(store: &Engine, host: &str) -> Result<Self> {
         Ok(match open(store, host)? {
             Opened::Parts(header, sum) => {
@@ -1005,6 +1206,8 @@ impl Checkpoint {
                 }
                 Checkpoint {
                     kinds,
+                    limits: LIMITS,
+                    settled_before: header.settled_before,
                     states: header.states,
                     saved: Saved {
                         header: Some(sum),
@@ -1020,6 +1223,8 @@ impl Checkpoint {
             }
             Opened::Whole(mut cache) => Checkpoint {
                 kinds: cache.fingerprints.keys().cloned().collect(),
+                limits: LIMITS,
+                settled_before: BTreeMap::new(),
                 states: std::mem::take(&mut cache.states),
                 saved: std::mem::take(&mut cache.saved),
                 whole: Some(Box::new(cache)),
@@ -1100,6 +1305,10 @@ impl Checkpoint {
         settled: &HashMap<String, u64>,
         now: i64,
     ) -> Result<Requests> {
+        for (kind, cutoff) in settled {
+            let held = self.settled_before.entry(kind.clone()).or_default();
+            *held = (*held).max(*cutoff);
+        }
         let (args, settings) = Requests::frame(args, settled, now);
         let mut paused = HashSet::new();
         if args.get("messages") == Some(&Value::Bool(true)) {
@@ -1167,18 +1376,25 @@ impl Checkpoint {
         requests: &Requests,
         batch: &[String],
     ) -> Result<Option<ScanArgs>> {
+        let ledger = batch
+            .first()
+            .map(|kind| Ledger::of(&store.instance_id, self.states.get(kind)));
         if let Some(whole) = &self.whole {
-            return Ok(requests.args(batch, self.held.as_ref().unwrap_or(&whole.fingerprints)));
+            return Ok(requests.args(
+                batch,
+                self.held.as_ref().unwrap_or(&whole.fingerprints),
+                ledger.as_ref(),
+            ));
         }
         if requests.whole {
             let held = self.held.take().unwrap_or_default();
-            return Ok(requests.args(batch, &held));
+            return Ok(requests.args(batch, &held, None));
         }
         let mut one = Fingerprints::default();
         if let Some(kind) = batch.first() {
             one.insert(kind.clone(), self.prints(store, host, kind)?);
         }
-        Ok(requests.args(batch, &one))
+        Ok(requests.args(batch, &one, ledger.as_ref()))
     }
 
     /// Apply the pass's answers in one store transaction, one tool at a time ([`Change`]). `run`
@@ -1281,6 +1497,9 @@ pub(super) fn read_kept(
             for (file, print) in part.fingerprints {
                 identities.add_text(aac_store::scan_row::shared(&file), print, &mut names);
             }
+            if let Some(packed) = part.settled_packed.as_deref() {
+                identities.add(&unpack_settled(packed)?, &mut names);
+            }
             rows.extend(part.rows);
             srows.extend(part.srows);
             Ok(())
@@ -1301,12 +1520,16 @@ struct ToolParts {
     srows: usize,
     prints: usize,
     bytes: usize,
+    settled: usize,
+    settled_bytes: usize,
 }
 
 #[derive(Deserialize)]
 struct PartKept<'a> {
     #[serde(borrow, default)]
-    fingerprints: HashMap<std::borrow::Cow<'a, str>, &'a RawValue>,
+    fingerprints: HashMap<Cow<'a, str>, &'a RawValue>,
+    #[serde(default, borrow, rename = "settledPacked")]
+    settled_packed: Option<Cow<'a, str>>,
     #[serde(default)]
     rows: Vec<ScanRow>,
     #[serde(default)]
@@ -1411,6 +1634,11 @@ fn cursor_continues(old: &scan_print::Fields<'_>, fresh: &scan_print::Fields<'_>
 
 fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outcome {
     let fields = print.fields();
+    let snapshot = if is_tombstone(print) {
+        CursorSnapshot::Legacy
+    } else {
+        snapshot
+    };
     match snapshot {
         CursorSnapshot::Whole => {
             return Outcome::Accepted {
@@ -1485,6 +1713,7 @@ struct Plan {
     snapshot: CursorSnapshot,
     message_cursors: MessageCursors,
     dropped_prior: bool,
+    carried: HashSet<Arc<str>>,
 }
 
 fn keep_devin_message_state(saved: Print, old: &scan_print::Fields<'_>, cutoff: i64) -> Print {
@@ -1764,6 +1993,12 @@ impl Change<'_, '_, '_> {
         &mut self.checkpoint.strings
     }
 
+    pub fn revised(&self) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|plan| !plan.replace.is_empty())
+    }
+
     /// Whether `file`'s rows were accepted by the most recent [`Self::apply`] call.
     pub fn accepted_file(&self, file: &str) -> bool {
         self.plan
@@ -1928,7 +2163,7 @@ impl Change<'_, '_, '_> {
         }
         let key = part_key(self.host, kind, bucket);
         let (prints, _) = with_interner(Interner::default(), || {
-            self.part(&key, |bytes| Ok(PartPrints::read(kind, bytes)?))
+            self.part(&key, |bytes| PartPrints::read(kind, bytes))
         });
         prints
     }
@@ -2001,6 +2236,23 @@ impl Change<'_, '_, '_> {
         Ok(cache)
     }
 
+    pub fn expand_unlisted(&mut self, kind: &str, answer: &mut Answer) -> Result<()> {
+        let mut buckets: Vec<u32> = self.buckets(kind);
+        if let Some(loose) = &self.loose {
+            buckets.extend(loose.keys().copied());
+        }
+        buckets.sort_unstable();
+        buckets.dedup();
+        scan_ledger::expand_unlisted(answer, kind, |visit| {
+            for bucket in &buckets {
+                for (key, print) in self.prior(kind, *bucket, true)?.iter() {
+                    visit(key, print);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// [`Cache::apply`] of the read tool, its saved prints read one bucket at a time: the same
     /// rows, read state and answer, and the same prints once [`Change::put`] writes them.
     pub fn apply(
@@ -2010,6 +2262,7 @@ impl Change<'_, '_, '_> {
         answer: &mut Answer,
         mut complete: bool,
     ) -> Result<bool> {
+        let sends_tombstones = answer.reader["tombstones"] == true;
         let state = answer.read(kind);
         let truncated = answer.truncated.clone();
         if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
@@ -2050,20 +2303,39 @@ impl Change<'_, '_, '_> {
         if let Some(loose) = &self.loose {
             held.extend(loose.keys().copied());
         }
-        if snapshot == CursorSnapshot::Delta
-            && held.iter().any(|bucket| !by_bucket.contains_key(bucket))
-        {
-            return Ok(false);
+        if snapshot == CursorSnapshot::Delta {
+            for bucket in held.iter().filter(|bucket| !by_bucket.contains_key(bucket)) {
+                if self
+                    .prior(kind, *bucket, true)?
+                    .values()
+                    .any(|print| !is_tombstone(print))
+                {
+                    return Ok(false);
+                }
+            }
         }
-        let mut prior_count = 0;
+        let mut unpresented = false;
         let mut accepted: HashSet<Arc<str>> = HashSet::new();
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
         let mut whole: HashSet<Arc<str>> = HashSet::new();
         let mut kept: HashSet<Arc<str>> = HashSet::new();
+        let mut carried: HashSet<Arc<str>> = HashSet::new();
+        if !sends_tombstones {
+            for bucket in &held {
+                let fresh: HashSet<&Arc<str>> = by_bucket
+                    .get(bucket)
+                    .map(|entries| entries.iter().map(|(key, _)| key).collect())
+                    .unwrap_or_default();
+                for (key, print) in self.prior(kind, *bucket, true)?.0 {
+                    if is_tombstone(&print) && !fresh.contains(&key) {
+                        carried.insert(key);
+                    }
+                }
+            }
+        }
         let mut dropped_prior = false;
         for (bucket, entries) in &by_bucket {
             let prior = self.prior(kind, *bucket, held.contains(bucket))?;
-            prior_count += prior.len();
             for (key, print) in entries {
                 match outcome(print, prior.get(key), snapshot) {
                     Outcome::Settled { .. } => {
@@ -2094,12 +2366,18 @@ impl Change<'_, '_, '_> {
                     }
                 }
             }
-            if kind == "cursor" && prior.keys().any(|key| !kept.contains(key)) {
+            if kind == "cursor"
+                && prior
+                    .keys()
+                    .any(|key| !kept.contains(key) && !carried.contains(key))
+            {
                 dropped_prior = true;
             }
+            unpresented |= prior
+                .iter()
+                .any(|(key, print)| !kept.contains(key) && !is_tombstone(print));
         }
-        if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || prior_count != kept.len())
-        {
+        if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || unpresented) {
             return Ok(false);
         }
         let enumerated = snapshot != CursorSnapshot::Legacy
@@ -2115,13 +2393,22 @@ impl Change<'_, '_, '_> {
                 && state["walUnread"] != true;
         if kind == "cursor" && enumerated && !dropped_prior {
             for bucket in &held {
-                if !by_bucket.contains_key(bucket) && !self.prior(kind, *bucket, true)?.is_empty() {
+                if !by_bucket.contains_key(bucket)
+                    && self
+                        .prior(kind, *bucket, true)?
+                        .keys()
+                        .any(|key| !carried.contains(key))
+                {
                     dropped_prior = true;
                     break;
                 }
             }
         }
         let dropped_prior = enumerated && dropped_prior;
+        if !enumerated {
+            carried.clear();
+        }
+        kept.extend(carried.iter().cloned());
         let (rows, srows) = answer.take_rows(kind, |file| accepted.contains(file));
         let mut replace_rows = replace.clone();
         for row in rows.iter().chain(&srows) {
@@ -2158,6 +2445,7 @@ impl Change<'_, '_, '_> {
             snapshot,
             message_cursors: MessageCursors::Accept,
             dropped_prior,
+            carried,
         });
         Ok(complete)
     }
@@ -2202,7 +2490,15 @@ impl Change<'_, '_, '_> {
             srows: cache.srows.len(),
             prints: 0,
             bytes: 0,
+            settled: 0,
+            settled_bytes: 0,
         };
+        let settled_before = self
+            .checkpoint
+            .settled_before
+            .get(kind)
+            .copied()
+            .unwrap_or(0) as i64;
         for bucket in buckets {
             let mut prior = match self.loose.as_mut() {
                 Some(loose) => loose.remove(&bucket).unwrap_or_default(),
@@ -2255,11 +2551,12 @@ impl Change<'_, '_, '_> {
                             prints.insert(key, saved);
                         }
                     }
-                    if !plan.enumerated {
-                        for (key, old) in prior.0 {
-                            if !plan.replace.contains(&key) && !plan.rejected.contains(&key) {
-                                prints.entry(key).or_insert(old);
-                            }
+                    for (key, old) in prior.0 {
+                        if (!plan.enumerated || plan.carried.contains(&key))
+                            && !plan.replace.contains(&key)
+                            && !plan.rejected.contains(&key)
+                        {
+                            prints.entry(key).or_insert(old);
                         }
                     }
                     prints
@@ -2269,14 +2566,17 @@ impl Change<'_, '_, '_> {
             if prints.is_empty() && bucket_rows.is_empty() && bucket_srows.is_empty() {
                 continue;
             }
-            tool.prints += prints.len();
             if keep {
                 identities.add(&prints, &mut names);
             }
-            let mut sorted: Vec<(&Arc<str>, &Print)> = prints.iter().collect();
-            sorted.sort_by(|left, right| left.0.cmp(right.0));
+            let refs = PartPrintRefs::split(prints.iter().collect(), settled_before);
+            tool.prints += refs.full.len();
+            tool.settled += refs.settled;
+            let settled_bytes = refs.packed_len();
+            tool.settled_bytes += settled_bytes;
             let part = PartRef {
-                fingerprints: PrintRefs(sorted),
+                fingerprints: PrintRefs(refs.full),
+                settled_packed: refs.packed.as_deref(),
                 rows: &bucket_rows,
                 srows: &bucket_srows,
                 cost_basis_kept: kind == COST_BASIS_KIND,
@@ -2291,7 +2591,7 @@ impl Change<'_, '_, '_> {
                 let bytes = serde_json::to_vec(&part)?;
                 (bytes.len(), digest(&bytes), Some(bytes))
             };
-            tool.bytes += size;
+            tool.bytes += size - settled_bytes;
             if self.current.get(&key) != Some(&sum) {
                 if let Some(bytes) = bytes {
                     self.txn.insert(&key, &bytes)?;
@@ -2350,15 +2650,13 @@ impl Change<'_, '_, '_> {
             self.put(&kind, cache)?;
         }
         let total = |count: fn(&ToolParts) -> usize| self.tools.values().map(count).sum::<usize>();
-        if total(|tool| tool.rows) > CACHE_ROWS
-            || total(|tool| tool.srows) > CACHE_ROWS
-            || total(|tool| tool.prints) > CACHE_ROWS
-        {
-            return Err(limit("Analytics scanner row limit"));
-        }
-        if total(|tool| tool.bytes) > CACHE_BYTES {
-            return Err(limit("Analytics scanner state size limit"));
-        }
+        let limits = self.checkpoint.limits;
+        limits.check(
+            total(|tool| tool.rows),
+            total(|tool| tool.srows),
+            total(|tool| tool.prints + tool.settled),
+        )?;
+        limits.check_bytes(total(|tool| tool.bytes), total(|tool| tool.settled_bytes))?;
         let mut listed = Vec::new();
         let mut parts = HashMap::new();
         for (kind, tool) in &self.tools {
@@ -2383,6 +2681,7 @@ impl Change<'_, '_, '_> {
             parts: listed,
             states: self.checkpoint.states.clone(),
             migrated_from: self.checkpoint.saved.migrated_from.clone(),
+            settled_before: self.checkpoint.settled_before.clone(),
         })?;
         let header_sum = digest(&header);
         let mut wrote = None;
@@ -2408,6 +2707,11 @@ fn limit(what: &str) -> aac_store::error::Error {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub fn kind_state(&self, kind: &str) -> Value {
+        self.states.get(kind).cloned().unwrap_or_default()
+    }
+
     /// The computer's live checkpoint read whole (the flow before spike 8, kept as the tests'
     /// oracle): its parts, or a revision 1 document (migrated on the next save).
     #[cfg(test)]
@@ -2429,6 +2733,7 @@ impl Cache {
                     .collect(),
             ),
             states: header.states,
+            settled_before: header.settled_before,
             saved: Saved {
                 header: Some(sum),
                 migrated_from: header.migrated_from,
@@ -2453,8 +2758,9 @@ impl Cache {
                 serde_json::from_slice::<Part>(bytes)
             });
             strings = held;
-            let part = part?;
+            let mut part = part?;
             let kind = kinds.get(key).copied().unwrap_or_default();
+            merge_settled(&mut part.fingerprints, part.settled_packed.as_deref())?;
             cache
                 .fingerprints
                 .entry(kind.to_owned())
@@ -2508,13 +2814,7 @@ impl Cache {
     }
 
     fn check_rows(&self) -> Result<()> {
-        if self.rows.len() > CACHE_ROWS
-            || self.srows.len() > CACHE_ROWS
-            || self.fingerprints.count() > CACHE_ROWS
-        {
-            return Err(limit("Analytics scanner row limit"));
-        }
-        Ok(())
+        LIMITS.check(self.rows.len(), self.srows.len(), self.fingerprints.count())
     }
 
     /// The cache as one document (revision 1): the historical scans' checkpoint.
@@ -2536,9 +2836,7 @@ impl Cache {
             srows: &self.srows,
             states: &self.states,
         })?;
-        if bytes.len() > CACHE_BYTES {
-            return Err(limit("Analytics scanner state size limit"));
-        }
+        LIMITS.check_bytes(bytes.len(), 0)?;
         Ok(bytes)
     }
 
@@ -2548,7 +2846,7 @@ impl Cache {
     /// oracle for [`Change`].)
     #[cfg(test)]
     pub fn save(&mut self, store: &Engine, host: &str) -> Result<Written> {
-        self.check_rows()?;
+        LIMITS.check(self.rows.len(), self.srows.len(), 0)?;
         type Group<'a> = (
             Vec<(&'a Arc<str>, &'a Print)>,
             Vec<&'a ScanRow>,
@@ -2578,22 +2876,27 @@ impl Cache {
                 .2
                 .push(row);
         }
-        let mut total = 0;
+        let (mut total, mut full, mut settled, mut settled_total) = (0, 0, 0, 0);
         let mut writes = Vec::new();
         let mut parts = HashMap::new();
         let mut listed = Vec::new();
-        for ((kind, bucket), (mut prints, rows, srows)) in groups {
-            prints.sort_by(|left, right| left.0.cmp(right.0));
+        for ((kind, bucket), (prints, rows, srows)) in groups {
+            let cutoff = self.settled_before.get(kind).copied().unwrap_or(0) as i64;
+            let refs = PartPrintRefs::split(prints, cutoff);
+            full += refs.full.len();
+            settled += refs.settled;
+            let settled_bytes = refs.packed_len();
             let bytes = serde_json::to_vec(&PartRef {
-                fingerprints: PrintRefs(prints),
+                fingerprints: PrintRefs(refs.full),
+                settled_packed: refs.packed.as_deref(),
                 rows: &rows,
                 srows: &srows,
                 cost_basis_kept: kind == COST_BASIS_KIND,
             })?;
-            total += bytes.len();
-            if total > CACHE_BYTES {
-                return Err(limit("Analytics scanner state size limit"));
-            }
+            total += bytes.len() - settled_bytes;
+            settled_total += settled_bytes;
+            LIMITS.check(0, 0, full + settled)?;
+            LIMITS.check_bytes(total, settled_total)?;
             let key = part_key(host, kind, bucket);
             let sum = digest(&bytes);
             if self.saved.parts.get(&key) != Some(&sum) {
@@ -2615,6 +2918,7 @@ impl Cache {
             parts: listed.clone(),
             states: self.states.clone(),
             migrated_from: self.saved.migrated_from.clone(),
+            settled_before: self.settled_before.clone(),
         })?;
         let header_sum = digest(&header);
         if self.saved.header != Some(header_sum) {
@@ -2668,6 +2972,18 @@ impl Cache {
         self.order_rows();
     }
 
+    #[cfg(test)]
+    pub fn expand_unlisted(&self, kind: &str, answer: &mut Answer) {
+        let held = self.fingerprints.get(kind);
+        let Ok(()) =
+            scan_ledger::expand_unlisted::<std::convert::Infallible>(answer, kind, |visit| {
+                for (key, print) in held.into_iter().flat_map(|prints| prints.iter()) {
+                    visit(key, print);
+                }
+                Ok(())
+            });
+    }
+
     /// Apply one tool's read from the answer, moving its prints and accepted rows into the cache.
     pub fn apply(
         &mut self,
@@ -2676,6 +2992,7 @@ impl Cache {
         mut complete: bool,
         cutoff: i64,
     ) -> bool {
+        let sends_tombstones = answer.reader["tombstones"] == true;
         let state = answer.read(kind);
         let truncated = answer.truncated.clone();
         if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
@@ -2714,7 +3031,11 @@ impl Cache {
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
         let mut whole: HashSet<Arc<str>> = HashSet::new();
         let mut prints = Prints::default();
+        let mut presented: HashSet<Arc<str>> = HashSet::new();
         for (key, print) in fresh.0 {
+            if !sends_tombstones {
+                presented.insert(Arc::clone(&key));
+            }
             match outcome(&print, prior.get(&key), snapshot) {
                 Outcome::Settled { edit } => {
                     if let Some(saved) = prior.swap_remove(&key) {
@@ -2756,7 +3077,10 @@ impl Cache {
             }
         }
         if snapshot == CursorSnapshot::Delta
-            && (!rejected.is_empty() || prior.len() != prints.len())
+            && (!rejected.is_empty()
+                || prior
+                    .iter()
+                    .any(|(key, old)| !prints.contains_key(key) && !is_tombstone(old)))
         {
             self.fingerprints.insert(kind.to_owned(), prior);
             return false;
@@ -2772,11 +3096,10 @@ impl Cache {
                     .all(|field| state[field].as_u64().unwrap_or(0) == 0)
                 && state["searchLimit"].is_null()
                 && state["walUnread"] != true;
-        if !enumerated {
-            for (key, old) in prior.0 {
-                if !replace.contains(&key) && !rejected.contains(&key) {
-                    prints.entry(key).or_insert(old);
-                }
+        for (key, old) in prior.0 {
+            let carried = !sends_tombstones && !presented.contains(&key) && is_tombstone(&old);
+            if (!enumerated || carried) && !replace.contains(&key) && !rejected.contains(&key) {
+                prints.entry(key).or_insert(old);
             }
         }
         let (rows, srows) = answer.take_rows(kind, |file| accepted.contains(file));
@@ -2908,6 +3231,14 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
 #[cfg(test)]
 #[path = "scan_state_oracle.rs"]
 mod oracle;
+
+#[cfg(test)]
+#[path = "scan_state_cap_tests.rs"]
+mod cap_tests;
+
+#[cfg(test)]
+#[path = "scan_ledger_tests.rs"]
+mod ledger_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4089,6 +4420,242 @@ mod tests {
         );
     }
 
+    fn graves_of(read: &Value, kind: &str) -> Vec<String> {
+        read["kinds"][kind]["fingerprints"]
+            .as_object()
+            .expect("prints")
+            .iter()
+            .filter(|(_, print)| {
+                print["head"]
+                    .as_str()
+                    .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    fn without_files(mut read: Value, kind: &str, files: &[String]) -> Value {
+        let prints = read["kinds"][kind]["fingerprints"]
+            .as_object_mut()
+            .expect("prints");
+        for file in files {
+            prints.remove(file);
+        }
+        for list in ["rows", "srows"] {
+            read[list]
+                .as_array_mut()
+                .expect("rows")
+                .retain(|row| !files.iter().any(|file| row["f"] == *file));
+        }
+        read
+    }
+
+    fn rows_of(store: &Engine, file: &str) -> (usize, Option<Value>) {
+        let cache = Cache::load(store, "fixture").expect("load");
+        let held = content(&cache);
+        let rows = held["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter(|row| row["f"] == file)
+            .count();
+        (rows, held["fingerprints"]["omp"].get(file).cloned())
+    }
+
+    #[test]
+    fn only_an_agent_that_sends_tombstones_releases_one_in_either_apply_path() {
+        let (one, two) = (
+            tempfile::tempdir().expect("one"),
+            tempfile::tempdir().expect("two"),
+        );
+        let (whole, parts) = (fixture_store(one.path()), fixture_store(two.path()));
+        let mut graved = tool_read("omp", 40, 1);
+        for (_, print) in graved["kinds"]["omp"]["fingerprints"]
+            .as_object_mut()
+            .expect("prints")
+            .iter_mut()
+            .step_by(4)
+        {
+            print["head"] = json!(format!("{}fixture", aac_usage::TOMBSTONE_HEAD));
+        }
+        graved["reader"] = json!({"tombstones": true});
+        let graves = graves_of(&graved, "omp");
+        assert_eq!(graves.len(), 10);
+        for store in [&whole, &parts] {
+            let mut cache = Cache::default();
+            assert!(cache.apply_value("claude", &tool_read("claude", 5, 1), true, 0));
+            assert!(cache.apply_value("omp", &graved, true, 0));
+            cache.save(store, "fixture").expect("seed save");
+        }
+        let live = "omp:/fixture/001.jsonl".to_owned();
+        let mut absent = graves.clone();
+        absent.push(live.clone());
+        let mut old = without_files(graved.clone(), "omp", &absent);
+        old.as_object_mut().expect("answer").remove("reader");
+        both_ways(&whole, &parts, &[("omp", old.clone())], 0);
+        for store in [&whole, &parts] {
+            for grave in &graves {
+                let (rows, print) = rows_of(store, grave);
+                assert_eq!(rows, 2, "{grave}: an old agent's answer keeps its rows");
+                assert!(print.is_some(), "{grave}: and its print");
+            }
+            assert_eq!(
+                rows_of(store, &live),
+                (0, None),
+                "an absent live file drops"
+            );
+        }
+        both_ways(&whole, &parts, &[("omp", old)], 0);
+        let restored = graves[0].clone();
+        let mut back = without_files(tool_read("omp", 40, 2), "omp", &graves[1..]);
+        back.as_object_mut().expect("answer").remove("reader");
+        both_ways(&whole, &parts, &[("omp", back)], 0);
+        for store in [&whole, &parts] {
+            let (rows, print) = rows_of(store, &restored);
+            assert_eq!(
+                rows, 2,
+                "a restored file replaces its tombstone's rows once"
+            );
+            assert_eq!(print.expect("print")["head"], "h");
+            assert_eq!(rows_of(store, &graves[1]).0, 2);
+        }
+        let mut new = without_files(tool_read("omp", 40, 2), "omp", &graves[1..]);
+        new["reader"] = json!({"tombstones": true});
+        both_ways(&whole, &parts, &[("omp", new)], 0);
+        for store in [&whole, &parts] {
+            for grave in &graves[1..] {
+                assert_eq!(
+                    rows_of(store, grave),
+                    (0, None),
+                    "{grave}: a new agent releases it"
+                );
+            }
+            assert_eq!(rows_of(store, &restored).0, 2);
+        }
+    }
+
+    fn cursor_fixture_store(home: &std::path::Path, project: &str) -> std::path::PathBuf {
+        let db = home.join(format!(
+            ".cursor/projects/{project}/sdk-agent-store/store/index.db"
+        ));
+        std::fs::create_dir_all(db.parent().expect("parent")).expect("cursor dir");
+        rusqlite::Connection::open(&db)
+            .expect("cursor db")
+            .execute_batch(
+                "CREATE TABLE runs (run_id TEXT, agent_id TEXT, model TEXT, started_at TEXT,
+                  finished_at TEXT, usage_json TEXT);",
+            )
+            .expect("schema");
+        db
+    }
+
+    fn cursor_fixture_run(db: &std::path::Path, id: &str, at: i64, input: u64) {
+        let usage = json!({"inputTokens": input, "outputTokens": 20, "cacheReadTokens": 0,
+            "cacheWriteTokens": 0, "totalTokens": input + 20});
+        rusqlite::Connection::open(db)
+            .expect("cursor db")
+            .execute(
+                "INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)",
+                rusqlite::params![
+                    id,
+                    aac_num::ecma::to_iso_string(at).expect("iso"),
+                    usage.to_string()
+                ],
+            )
+            .expect("run");
+    }
+
+    fn cursor_fixture_answer(home: &std::path::Path, whole: &Engine, cutoff: i64) -> Value {
+        let cache = Cache::load(whole, "fixture").expect("whole load");
+        let prints = cache.fingerprints.to_value()["cursor"].clone();
+        let request = json!({"kinds": ["cursor"], "minDateMs": cutoff, "deadlineMs": 80_000,
+            "presence": false, "messages": false,
+            "fingerprints": {"_store": {"cursorIncremental": true, "cursorTombstones": true},
+                "cursor": prints}});
+        let request =
+            aac_usage::protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        let bytes = aac_usage::protocol::scan_persistent_owned_bytes(
+            request,
+            home,
+            &aac_usage::discover::Env::default(),
+        );
+        serde_json::from_slice(&bytes).expect("answer")
+    }
+
+    #[test]
+    fn a_cursor_tombstone_beside_delta_answers_applies_alike_in_either_path() {
+        let (one, two, home) = (
+            tempfile::tempdir().expect("one"),
+            tempfile::tempdir().expect("two"),
+            tempfile::tempdir().expect("home"),
+        );
+        let (whole, parts) = (fixture_store(one.path()), fixture_store(two.path()));
+        for store in [&whole, &parts] {
+            let mut cache = Cache::default();
+            assert!(cache.apply_value("claude", &tool_read("claude", 5, 1), true, 0));
+            cache.save(store, "fixture").expect("seed save");
+        }
+        let hour = 3_600_000;
+        let at = (aac_store::engine::now_ms() as i64 / hour - 5) * hour;
+        let cutoff = at - 2 * hour;
+        let a = cursor_fixture_store(home.path(), "a-project");
+        let b = cursor_fixture_store(home.path(), "b-project");
+        cursor_fixture_run(&a, "run-a", at, 100);
+        cursor_fixture_run(&b, "run-b", at + hour, 7);
+        let cursor_input = |store: &Engine| -> u64 {
+            content(&Cache::load(store, "fixture").expect("load"))["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .filter(|row| row["k"] == "cursor")
+                .map(|row| row["i"].as_u64().expect("input"))
+                .sum()
+        };
+        let mut snapshots = Vec::new();
+        let mut step = |label: &str, input: u64| {
+            let answer = cursor_fixture_answer(home.path(), &whole, cutoff);
+            snapshots.push(answer["kinds"]["cursor"]["cursorSnapshot"].clone());
+            both_ways(&whole, &parts, &[("cursor", answer.clone())], cutoff);
+            assert_eq!(cursor_input(&whole), input, "{label}: {snapshots:?}");
+            answer
+        };
+        step("first", 107);
+        std::fs::remove_dir_all(b.ancestors().nth(3).expect("project")).expect("delete");
+        let gone = step("deleted", 107);
+        assert!(
+            gone["kinds"]["cursor"]["fingerprints"]
+                .as_object()
+                .expect("prints")
+                .values()
+                .any(|print| print["head"]
+                    .as_str()
+                    .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))),
+            "{gone}"
+        );
+        step("quiet", 107);
+        step("quiet again", 107);
+        cursor_fixture_run(&a, "run-a-new", at + 2 * hour, 1000);
+        step("delta", 1107);
+        cursor_fixture_run(&a, "run-b", at + hour, 7);
+        let released = step("released in a delta", 1107);
+        let held = content(&Cache::load(&whole, "fixture").expect("load"));
+        assert!(
+            held["fingerprints"]["cursor"]
+                .as_object()
+                .expect("prints")
+                .values()
+                .all(|print| !print["head"]
+                    .as_str()
+                    .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))),
+            "the tombstone leaves once its run is found: {released}"
+        );
+        assert_eq!(
+            snapshots[4..],
+            [json!("delta"), json!("delta")],
+            "{snapshots:?}"
+        );
+    }
+
     #[test]
     fn spike8_a_document_checkpoint_migrates_one_tool_at_a_time() {
         let (one, two) = (
@@ -4136,7 +4703,7 @@ mod tests {
                     .args(&store, "fixture", &sized, &kinds)
                     .expect("args")
             ),
-            text(whole.args(&kinds, &cache.fingerprints))
+            text(whole.args(&kinds, &cache.fingerprints, None))
         );
         let (frame, settings) = Requests::frame(args, &settled, 600_000);
         let mut total = json_len(&Frame {
@@ -4162,7 +4729,11 @@ mod tests {
                         .args(&store, "fixture", &split, &batch)
                         .expect("args")
                 ),
-                text(split.args(&batch, &cache.fingerprints))
+                text(split.args(
+                    &batch,
+                    &cache.fingerprints,
+                    Some(&Ledger::of(&store.instance_id, cache.states.get(kind)))
+                ))
             );
         }
     }
@@ -6107,6 +6678,8 @@ mod tests {
         assert!(apply_codex(&store, &pass1));
         let saved1 = checkpoint_prints(&store, "fixture", "codex");
         assert_eq!(saved1.as_object().expect("saved1").len(), 40);
+        let indexed = aac_usage::protocol::scan_persistent(&build_req(&store), home.path(), &env);
+        assert_eq!(indexed["kinds"]["codex"]["state"], "ok", "{indexed}");
 
         {
             let mut file = std::fs::OpenOptions::new()
