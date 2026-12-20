@@ -670,8 +670,14 @@ mod tests {
         assert_eq!(result["installPending"], true);
         assert_eq!(result["job"]["provider"], "claude");
         let transcript = format!("{jobs:?}{result:?}");
-        assert!(!transcript.contains("SECRET-CODE-123"), "code stays out of the transcript");
-        assert!(!transcript.contains("synthetic-token"), "tokens stay out of the transcript");
+        assert!(
+            !transcript.contains("SECRET-CODE-123"),
+            "code stays out of the transcript"
+        );
+        assert!(
+            !transcript.contains("synthetic-token"),
+            "tokens stay out of the transcript"
+        );
         let _ = handle;
     }
 

@@ -443,7 +443,11 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
     match proof::scope_opt(|| children(&ccs.join("claude-own-logins"), true, 1024)) {
         Some(dirs) => {
             for root in dirs {
-                let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 claude_roots.push((root, vec![format!("aac-own-login:{name}")], true));
             }
         }
