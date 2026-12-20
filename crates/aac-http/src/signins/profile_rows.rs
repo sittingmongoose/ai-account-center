@@ -241,3 +241,42 @@ pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
     }
     Some(profiles.into_iter().map(Value::Object).collect())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::profiles;
+    use serde_json::json;
+
+    #[test]
+    fn own_login_rows_carry_name_state_and_stamps() {
+        let reply = json!({
+            "schemaVersion": 1,
+            "profiles": [],
+            "aacOwnLogins": [
+                {"name": "Z2lhbWw", "email": "owner@example.test", "state": "signed_in",
+                 "accessExpiresAt": "2026-12-20T00:00:00.000Z", "refreshExpiresAt": null, "loggedOutAt": null},
+                {"name": "cGFydHk", "email": "party@example.test", "state": "needs_sign_in",
+                 "accessExpiresAt": null, "refreshExpiresAt": null, "loggedOutAt": "2026-12-20T00:00:00.000Z"}
+            ]
+        });
+        let rows = profiles(&reply, "ubuntu").expect("rows");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let signed = rows
+            .iter()
+            .find(|row| row["name"] == "owner@example.test")
+            .expect("signed-in own row");
+        assert_eq!(signed["provider"], "claude");
+        assert_eq!(signed["machine"], "ubuntu");
+        assert_eq!(signed["aacOwn"], true);
+        assert_eq!(signed["state"], "ok");
+        assert_eq!(signed["accessExpiresAt"], "2026-12-20T00:00:00.000Z");
+        let lapsed = rows
+            .iter()
+            .find(|row| row["name"] == "party@example.test")
+            .expect("sign-in-needed own row");
+        assert_eq!(lapsed["aacOwn"], true);
+        assert_eq!(lapsed["state"], "logged_out");
+        assert_eq!(lapsed["loggedOutAt"], "2026-12-20T00:00:00.000Z");
+    }
+}
