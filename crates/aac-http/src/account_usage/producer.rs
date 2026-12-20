@@ -3,6 +3,7 @@ mod claude;
 mod codex_instances;
 mod codex_local;
 mod failover;
+pub(crate) use failover::claude_bound_email;
 mod history;
 pub mod recheck;
 mod selection;

@@ -210,8 +210,11 @@ impl Flow {
                 }
                 .ok_or(ErrorCode::ToolMissing)?;
                 let script = match &script {
-                    aac_claude_renew::hostcmd::Script::Sh(text) => text.clone(),
-                    aac_claude_renew::hostcmd::Script::Cmd(text) => text.clone(),
+                    aac_claude_renew::remote::Script::Sh(text)
+                    | aac_claude_renew::remote::Script::Cmd(text) => text.clone(),
+                    aac_claude_renew::remote::Script::Pwsh(_) => {
+                        return Err(ErrorCode::ToolMissing);
+                    }
                 };
                 let command = agents
                     .interactive_command(
@@ -503,9 +506,9 @@ async fn claude_own_terminal_command(
         )
     };
     let text = match &script {
-        Some(aac_claude_renew::hostcmd::Script::Sh(text))
-        | Some(aac_claude_renew::hostcmd::Script::Cmd(text)) => text.clone(),
-        None => return format!("claude auth login (folder claude-own-logins/{staging})"),
+        Some(aac_claude_renew::remote::Script::Sh(text))
+        | Some(aac_claude_renew::remote::Script::Cmd(text)) => text.clone(),
+        _ => return format!("claude auth login (folder claude-own-logins/{staging})"),
     };
     match host.ssh_host.as_deref() {
         Some(alias) if !local => {
@@ -586,7 +589,7 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
         if id.starts_with("claude:") {
             let (Some(host), Some(email)) = (
                 claude_own_host(native).await,
-                crate::account_usage::producer::failover::claude_bound_email(&root, &id),
+                crate::account_usage::producer::claude_bound_email(&root, &id),
             ) else {
                 return guide("open-app", json!(["mac", "windows"]));
             };
