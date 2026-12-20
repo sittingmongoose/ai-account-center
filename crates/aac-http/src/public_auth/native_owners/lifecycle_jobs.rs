@@ -655,7 +655,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[test]
     fn an_agent_without_the_claude_own_flow_fails_as_needs_update_without_hanging() {
         let own = Flow::ClaudeOwn {
             name: "gmail".into(),
