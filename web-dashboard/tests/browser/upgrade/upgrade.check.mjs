@@ -247,6 +247,9 @@ export const tests = {
           await current.put(copy.cssPath, new Response(copy.css, { headers: { 'Content-Type': 'text/css' } }));
         }
       }, { currentCache, decoyCache: 'aac-shell-0000000000aa' });
+      await second.evaluate(async () => {
+        await fetch('/sw.js');
+      });
       stale = await t.context.newPage();
       t.run.watch(stale);
       await stale.goto(new URL('/', second.url()).href);
