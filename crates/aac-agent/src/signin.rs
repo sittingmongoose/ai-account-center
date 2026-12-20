@@ -1136,7 +1136,9 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
             row["name"] = name.into();
         }
     }
-    Ok(json!({"schemaVersion":1,"generatedAt":iso(Some(now)),"profiles":rows,"aacOwnLogins":own_login_rows(&ccs, now)}))
+    Ok(
+        json!({"schemaVersion":1,"generatedAt":iso(Some(now)),"profiles":rows,"aacOwnLogins":own_login_rows(&ccs, now)}),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1210,7 +1212,6 @@ pub(crate) fn own_login_valid(dir: &Path, expected_email: &str) -> bool {
     !oauth["accessToken"].as_str().is_none_or(|v| v.is_empty())
         && !oauth["refreshToken"].as_str().is_none_or(|v| v.is_empty())
 }
-
 
 fn email_shape_ok(email: &str) -> bool {
     let mut parts = email.split('@');
@@ -1342,11 +1343,13 @@ pub(crate) fn own_install(args: &Value) -> Value {
         let actual = metadata["oauthAccount"]["emailAddress"]
             .as_str()
             .unwrap_or("");
-        return discard(json!({"error": if email_shape_ok(actual) && !actual.is_empty() {
-            "identity_mismatch"
-        } else {
-            "write_failed"
-        }}));
+        return discard(
+            json!({"error": if email_shape_ok(actual) && !actual.is_empty() {
+                "identity_mismatch"
+            } else {
+                "write_failed"
+            }}),
+        );
     }
     let metadata = read(&staging_dir.join(".claude.json")).unwrap_or(Value::Null);
     let email = metadata["oauthAccount"]["emailAddress"]
@@ -1452,8 +1455,14 @@ mod own_login_tests {
             "staging": ".staging-gmail", "expectedEmail": "owner@example.test",
         }));
         assert_eq!(refused["error"], "identity_mismatch", "{refused}");
-        assert!(!store.join(".staging-gmail").exists(), "mismatch staging deleted");
-        assert!(!store.join("gmail").exists(), "nothing installed on mismatch");
+        assert!(
+            !store.join(".staging-gmail").exists(),
+            "mismatch staging deleted"
+        );
+        assert!(
+            !store.join("gmail").exists(),
+            "nothing installed on mismatch"
+        );
         write_own(&store.join(".staging-gmail"), "owner@example.test");
         let installed = own_install(&json!({
             "ccsDir": ccs.to_string_lossy(), "name": "gmail",

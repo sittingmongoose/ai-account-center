@@ -161,7 +161,14 @@ impl Flow {
             } => {
                 let selector = host.selector();
                 let health = agents
-                    .call_value("health", selector.clone(), json!({}), 30_000, 30_000, 65_536)
+                    .call_value(
+                        "health",
+                        selector.clone(),
+                        json!({}),
+                        30_000,
+                        30_000,
+                        65_536,
+                    )
                     .await;
                 if let Some(code) = own_capability_error(health.as_ref()) {
                     return Err(code);
@@ -217,10 +224,7 @@ impl Flow {
                     }
                 };
                 let command = agents
-                    .interactive_command(
-                        &selector,
-                        &["/bin/sh".into(), "-c".into(), script.into()],
-                    )
+                    .interactive_command(&selector, &["/bin/sh".into(), "-c".into(), script.into()])
                     .await
                     .ok_or(ErrorCode::ToolMissing)?;
                 let file = command.file.to_str().ok_or(ErrorCode::ToolMissing)?;
@@ -343,10 +347,7 @@ impl Flow {
                 if agents.is_local(&selector).await
                     && let Some(obj) = args.as_object_mut()
                 {
-                    obj.insert(
-                        "ccsDir".into(),
-                        json!(agents.root().to_string_lossy()),
-                    );
+                    obj.insert("ccsDir".into(), json!(agents.root().to_string_lossy()));
                 }
                 let reply = agents
                     .call_value("claude-own-install", selector, args, 60_000, 60_000, 65_536)
@@ -595,7 +596,10 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
             };
             let name = own_login_name(&id);
             if !secure {
-                return terminal(&host.platform, &claude_own_terminal_command(native, &host, &name).await);
+                return terminal(
+                    &host.platform,
+                    &claude_own_terminal_command(native, &host, &name).await,
+                );
             }
             return start(
                 native,
@@ -1621,7 +1625,10 @@ mod own_name_tests {
 
     #[test]
     fn agent_capability_mapping_is_honest() {
-        assert_eq!(own_capability_error(None), Some(ErrorCode::AgentUnreachable));
+        assert_eq!(
+            own_capability_error(None),
+            Some(ErrorCode::AgentUnreachable)
+        );
         assert_eq!(
             own_capability_error(Some(&json!({"agent":{"features":[]}}))),
             Some(ErrorCode::AgentNeedsUpdate)
@@ -1634,8 +1641,17 @@ mod own_name_tests {
 
     #[test]
     fn own_login_names_are_unique_per_account() {
-        assert_ne!(own_login_name("claude:me.work"), own_login_name("claude:me-work"));
-        assert_ne!(own_login_name("claude:me/work"), own_login_name("claude:me-work"));
-        assert_eq!(own_login_name("claude:gmail"), own_login_name("claude:gmail"));
+        assert_ne!(
+            own_login_name("claude:me.work"),
+            own_login_name("claude:me-work")
+        );
+        assert_ne!(
+            own_login_name("claude:me/work"),
+            own_login_name("claude:me-work")
+        );
+        assert_eq!(
+            own_login_name("claude:gmail"),
+            own_login_name("claude:gmail")
+        );
     }
 }

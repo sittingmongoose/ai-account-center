@@ -211,8 +211,8 @@ mod tests {
                 "pty": false
             }
         });
-        let (_deadline, wire) =
-            agent_start(Path::new("/fixture/ccs"), &request.to_string()).expect("claude own start admitted");
+        let (_deadline, wire) = agent_start(Path::new("/fixture/ccs"), &request.to_string())
+            .expect("claude own start admitted");
         assert_eq!(wire["provider"], "claude");
         assert_eq!(wire["kind"], "supervised-cli");
     }
