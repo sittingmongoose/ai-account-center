@@ -2282,38 +2282,32 @@ impl ScanAnswer {
     }
 
     fn page_bytes(&mut self, cap: usize) -> Vec<u8> {
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
-        let mut full = encode(self);
-        if full.len() <= cap {
-            return full;
+        let encode = |answer: &Self| encoded(answer);
+        if json_size(self) <= cap {
+            return encode(self);
         }
         if !self.grok_moves.is_empty() {
-            if let Some(page) = self.bounded_grok(&full, cap) {
+            if let Some(page) = self.bounded_grok(&encode(self), cap) {
                 return page;
             }
             self.defer_grok_moves();
-            full = encode(self);
-            if full.len() <= cap {
-                return full;
+            if json_size(self) <= cap {
+                return encode(self);
             }
         }
-        if self.confirm_unchanged_compactly() {
-            full = encode(self);
-            if full.len() <= cap {
-                return full;
-            }
+        if self.confirm_unchanged_compactly() && json_size(self) <= cap {
+            return encode(self);
         }
         if self.kinds.len() == 1
             && self.kinds[0].0 == read::grok::KIND
             && self.rows.is_empty()
             && self.srows.is_empty()
             && self.messages.is_empty()
-            && let Some(packed) = pack_grok_atomic(&full, cap)
+            && let Some(packed) = pack_grok_atomic(&encode(self), cap)
         {
             return packed;
         }
         if self.messages_wanted && !self.messages.is_empty() {
-            drop(full);
             if self.kinds.len() == 1
                 && self.kinds[0].0 == read::grok::KIND
                 && self.rows.is_empty()
@@ -2339,7 +2333,7 @@ impl ScanAnswer {
             let reserve = b",\"messages\":[],\"messagesCut\":true".len();
             self.messages_wanted = false;
             self.messages_cut = true;
-            let mut base = encode(self).len();
+            let mut base = json_size(self);
             let first_msg = json_size(&MessageWire(&self.messages[0]));
             let mut stashed_quiet: Option<StashedQuiet> = None;
             if base + reserve + first_msg > cap
@@ -2355,7 +2349,7 @@ impl ScanAnswer {
                 drop(trimmed);
                 self.messages_wanted = false;
                 self.messages_cut = true;
-                base = encode(self).len();
+                base = json_size(self);
             }
             let mut narrowed = false;
             let mut file_page: Option<FilePage> = None;
@@ -2392,7 +2386,7 @@ impl ScanAnswer {
                 }
                 drop(trimmed);
                 self.messages_wanted = false;
-                base = encode(self).len();
+                base = json_size(self);
             }
             let (mut saved_fresh, mut saved_partial) = self.snapshot_fresh();
             let initial_keep = |messages: &[Message], base_len: usize| -> usize {
@@ -2433,7 +2427,7 @@ impl ScanAnswer {
                             drop(trimmed);
                             self.messages_wanted = false;
                             self.messages_cut = true;
-                            base = encode(self).len();
+                            base = json_size(self);
                             (saved_fresh, saved_partial) = self.snapshot_fresh();
                             keep = initial_keep(&self.messages, base);
                             self.messages_wanted = true;
@@ -2489,7 +2483,7 @@ impl ScanAnswer {
         {
             return packed;
         }
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        let encode = |answer: &Self| encoded(answer);
         self.truncated = true;
         for (_, data) in &mut self.kinds {
             *data = KindAnswer::pending();
@@ -2522,7 +2516,7 @@ impl ScanAnswer {
     }
 
     fn bound_empty_aggregate(&mut self, cap: usize, current: Vec<u8>) -> Vec<u8> {
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        let encode = |answer: &Self| encoded(answer);
         self.truncated = true;
         let active_idx = self
             .kinds
@@ -2744,7 +2738,7 @@ impl ScanAnswer {
     }
 
     fn page_aggregate(&mut self, cap: usize) -> Vec<u8> {
-        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        let encode = |answer: &Self| encoded(answer);
         let current = encode(self);
         if current.len() <= cap {
             return current;
@@ -2901,19 +2895,19 @@ impl ScanAnswer {
             });
         }
 
-        let mut base = encode(self).len();
+        let mut base = json_size(self);
         let mut stripped_meta = false;
         if base > cap {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
-            base = encode(self).len();
+            base = json_size(self);
         }
         if base > cap {
             self.discovery = json!({"kinds": {}});
             stripped_meta = true;
-            base = encode(self).len();
+            base = json_size(self);
         }
         if base > cap && self.omit_compact_confirmations(active_idx) {
-            base = encode(self).len();
+            base = json_size(self);
         }
         if base > cap {
             return self.capped_pending_page(cap, current.clone());
@@ -2980,7 +2974,7 @@ impl ScanAnswer {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.discovery = json!({"kinds": {}});
             stripped_meta = true;
-            base = encode(self).len();
+            base = json_size(self);
             if base <= cap {
                 let repacked = pack(base);
                 kept_rows = repacked.0;
@@ -2990,7 +2984,7 @@ impl ScanAnswer {
             }
         }
         if kept_rows.is_empty() && kept_srows.is_empty() && self.omit_compact_confirmations(active_idx) {
-            (kept_rows, kept_srows, kept_sessions, last_key) = pack(encode(self).len());
+            (kept_rows, kept_srows, kept_sessions, last_key) = pack(json_size(self));
         }
 
         if kept_rows.is_empty() && kept_srows.is_empty() {
@@ -3160,6 +3154,14 @@ impl ScanAnswer {
             "discovery":{}, "sessions":{}, "messagesCut":true, "messages":[MessageWire(message)],
         }))
         .ok()
+    }
+}
+
+fn encoded(value: &impl Serialize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(json_size(value));
+    match serde_json::to_writer(&mut bytes, value) {
+        Ok(()) => bytes,
+        Err(_) => b"{}".to_vec(),
     }
 }
 
