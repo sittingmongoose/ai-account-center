@@ -938,27 +938,43 @@ mod tests {
     #[test]
     fn a_slow_worker_announces_and_a_refused_worker_stays_silent() {
         assert_eq!(
-            build_action(WorkerState::Waiting, true, false, false),
+            build_action(WorkerState::Waiting, true, false, false, false),
             BuildAction::HandOver
         );
         assert_eq!(
-            build_action(WorkerState::Current, true, false, false),
+            build_action(WorkerState::Current, true, false, false, false),
             BuildAction::Silent
         );
         assert_eq!(
-            build_action(WorkerState::Installing, true, false, false),
+            build_action(WorkerState::Installing, true, false, false, false),
             BuildAction::Announce
         );
         assert_eq!(
-            build_action(WorkerState::Waiting, false, false, false),
+            build_action(WorkerState::Waiting, false, false, false, false),
             BuildAction::Announce
         );
         assert_eq!(
-            build_action(WorkerState::Waiting, true, true, false),
+            build_action(WorkerState::Waiting, true, true, false, false),
             BuildAction::Announce
         );
         assert_eq!(
-            build_action(WorkerState::Waiting, true, false, true),
+            build_action(WorkerState::Waiting, true, false, true, false),
+            BuildAction::Silent
+        );
+    }
+
+    #[test]
+    fn an_active_or_failed_current_worker_still_tells_the_user() {
+        assert_eq!(
+            build_action(WorkerState::Current, true, false, false, true),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Current, false, false, false, true),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Current, true, false, false, false),
             BuildAction::Silent
         );
     }
