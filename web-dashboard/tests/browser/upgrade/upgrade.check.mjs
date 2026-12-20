@@ -227,7 +227,7 @@ export const tests = {
       await t.app.leavePage(() => first.close(), first);
       await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
       await second.evaluate(async () => {
-        await navigator.serviceWorker.register('/sw.js');
+        await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
       });
       await second.waitForFunction(
         () => navigator.serviceWorker.getRegistration('/').then((r) => r?.active?.state === 'activated'),
