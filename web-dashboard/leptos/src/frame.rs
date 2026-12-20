@@ -458,7 +458,9 @@ async fn sleep(ms: u32) {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
-async fn prepare(wait_ms: u32) -> (
+async fn prepare(
+    wait_ms: u32,
+) -> (
     WorkerState,
     Option<web_sys::ServiceWorkerRegistration>,
     bool,
