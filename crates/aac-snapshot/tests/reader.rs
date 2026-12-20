@@ -944,6 +944,7 @@ fn install_rules_native_updates_both_gemini_locations() {
     check_gemini_delivery(std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage")));
 }
 
+#[cfg(unix)]
 #[test]
 fn install_rules_portable_updates_both_gemini_locations() {
     let mut reader = std::process::Command::new("python3");
@@ -1316,6 +1317,7 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
     }
     assert!(!elsewhere_omp.join("agent").exists(), "{text}");
     assert!(!elsewhere_gemini.join("config").exists(), "{text}");
+    assert!(!elsewhere_gemini.join("GEMINI.md").exists(), "{text}");
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/agent-usage/aac-usage");
     let portable_home = home.path().join("portable-home");
@@ -1360,6 +1362,10 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
     );
     assert!(
         !portable_elsewhere_gemini.join("config").exists(),
+        "{portable_out}"
+    );
+    assert!(
+        !portable_elsewhere_gemini.join("GEMINI.md").exists(),
         "{portable_out}"
     );
 }
