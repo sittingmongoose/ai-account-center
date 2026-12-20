@@ -574,7 +574,7 @@ impl FailoverCoordinator {
             "observedPlanPeer": state.observed_plan_peer.as_ref().map(|p| json!({"host": p.host, "identity": p.identity.value()})).unwrap_or(Value::Null),
         });
         if state.own_sign_in.is_empty() {
-            value.as_object_mut().map(|obj| obj.remove("ownSignIn"));
+            value.as_object_mut().map(|obj| obj.shift_remove("ownSignIn"));
         }
         let bytes = js_json::write(&value);
         if bytes.len() > 256 * 1024 {
