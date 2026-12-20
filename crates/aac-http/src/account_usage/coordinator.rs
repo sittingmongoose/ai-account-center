@@ -1707,6 +1707,9 @@ impl FailoverCoordinator {
                             })
                         })
                     });
+                    let primary_differs = state.primary.as_ref().is_some_and(|primary| {
+                        !same_identity(Some(&primary.identity), Some(&candidate.identity))
+                    });
                     let signed_out_primary = self
                         .sign_in_selectors
                         .lock()
@@ -1726,6 +1729,7 @@ impl FailoverCoordinator {
                             && (primary_seen_first
                                 || list_has_primary_other
                                 || signed_out_primary
+                                || primary_differs
                                 || primary_host_lacks_selector),
                     ));
                 }
