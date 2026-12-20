@@ -103,6 +103,22 @@ pub(crate) struct Client {
     per_request: Duration,
     origin: String,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefreshError {
+    pub status: Option<u16>,
+    pub retry_after: Option<i64>,
+    pub invalid_grant: bool,
+}
+impl RefreshError {
+    fn transport() -> Self {
+        Self {
+            status: None,
+            retry_after: None,
+            invalid_grant: false,
+        }
+    }
+}
+
 impl Client {
     pub(crate) fn new(total: Duration, per_request: Duration) -> Option<Self> {
         Some(Self {
@@ -159,7 +175,7 @@ impl Client {
         &self,
         refresh_token: &str,
         client_id: &str,
-    ) -> Result<Value, HttpError> {
+    ) -> Result<Value, RefreshError> {
         #[cfg(test)]
         let origin = TEST_ORIGIN
             .with(|o| o.borrow().clone())
@@ -167,7 +183,7 @@ impl Client {
         #[cfg(not(test))]
         let origin = TOKEN_ORIGIN;
         let Some(remaining) = self.remaining() else {
-            return Err(HttpError::transport());
+            return Err(RefreshError::transport());
         };
         let form = [
             ("grant_type", "refresh_token"),
@@ -183,7 +199,7 @@ impl Client {
             .form(&form)
             .send()
             .await
-            .map_err(|_| HttpError::transport())?;
+            .map_err(|_| RefreshError::transport())?;
         let status = response.status().as_u16();
         let retry = retry_after(
             response
@@ -192,20 +208,27 @@ impl Client {
                 .and_then(|h| h.to_str().ok()),
             aac_core::UtcMs::now().map(|t| t.get() as i64).unwrap_or(0),
         );
+        let bytes = self.body(response).await?;
+        let parsed: Option<Value> = serde_json::from_slice(&bytes).ok().filter(|v| v.is_object());
         if !(200..300).contains(&status) {
-            return Err(HttpError {
+            let invalid_grant = parsed.as_ref().is_some_and(|v| {
+                v["error"].as_str().is_some_and(|e| e.contains("invalid_grant"))
+                    || v["error"]["type"]
+                        .as_str()
+                        .is_some_and(|e| e.contains("invalid_grant"))
+            });
+            return Err(RefreshError {
                 status: Some(status),
                 retry_after: retry,
-                invalid: false,
+                invalid_grant,
             });
         }
-        let bytes = self.body(response).await?;
-        match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) if v.is_object() => Ok(v),
-            _ => Err(HttpError {
+        match parsed {
+            Some(v) => Ok(v),
+            None => Err(RefreshError {
                 status: Some(status),
                 retry_after: None,
-                invalid: true,
+                invalid_grant: false,
             }),
         }
     }

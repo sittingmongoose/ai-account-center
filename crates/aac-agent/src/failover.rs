@@ -517,6 +517,14 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
             let storage = root.join(".credentials.json");
             let credentials = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
             let oauth = &credentials["claudeAiOauth"];
+            if let Some(scopes) = oauth["scopes"].as_array()
+                && !scopes.iter().any(|scope| scope.as_str() == Some("user:profile"))
+            {
+                return Some(None);
+            }
+            if own && secret(&oauth["refreshToken"]).is_none() {
+                return Some(None);
+            }
             let access_token = secret(&oauth["accessToken"])?;
             let plan = desktop_text(&oauth["subscriptionType"], 64);
             let binding = json!([account_id, org_id]);
@@ -539,7 +547,6 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
                     .filter(|n| n.is_finite())
                     .and(oauth.get("expiresAt").cloned()),
                 "_mode": if own { "aac-own" } else { "cli" },
-                "_refresh": secret(&oauth["refreshToken"]).unwrap_or_default(),
                 "_own_storage": if own {
                     storage.to_string_lossy().into_owned()
                 } else {
