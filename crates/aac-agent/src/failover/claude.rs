@@ -143,6 +143,31 @@ fn named_default(root: &Path) -> bool {
 type DesktopDecrypt =
     fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
 
+fn claude_store_dirs(store: &Path) -> Option<Vec<PathBuf>> {
+    let iter = aac_files::read::entries(store, 8192).ok()?;
+    let mut result = Vec::new();
+    for entry in iter {
+        let entry = entry.ok()?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_claude = name == "Claude"
+            || name
+                .strip_prefix("Claude-")
+                .is_some_and(|id| matches(SAFE_NAME, id));
+        if !is_claude {
+            continue;
+        }
+        let path = entry.path();
+        if std::fs::symlink_metadata(&path)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            result.push(path);
+        }
+    }
+    result.sort();
+    Some(result)
+}
+
 fn desktop_candidates_with(
     home: &Path,
     ccs: &Path,
@@ -214,7 +239,7 @@ fn desktop_candidates_with(
     for root in default_roots {
         put(&mut roots, (root, defaults.clone(), None, "default".into()));
     }
-    let roaming = match proof::scope_opt(|| children_below(home, &store, true, 1024)) {
+    let roaming = match proof::scope_opt(|| claude_store_dirs(&store)) {
         Some(dirs) => dirs,
         None => {
             out.incomplete.extend(families.map(String::from));
@@ -390,6 +415,10 @@ fn desktop_root(
     decrypt: DesktopDecrypt,
     out: &mut Desktop,
 ) {
+    if std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()) {
+        out.incomplete.extend(selectors.iter().cloned());
+        return;
+    }
     if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
         return;
     }
@@ -625,39 +654,26 @@ async fn usage(
 }
 const OWN_REFRESH_SKEW_MS: f64 = 600_000.0;
 
-struct OwnLock(PathBuf);
-impl Drop for OwnLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-fn own_lock(storage: &Path) -> Option<OwnLock> {
-    let lock_path = PathBuf::from(format!("{}.lock", storage.to_string_lossy()));
-    for _ in 0..100 {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                let _ = write!(file, "{}", std::process::id());
-                return Some(OwnLock(lock_path));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&lock_path)
-                    .and_then(|m| m.modified())
-                    .map(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 30))
-                    .unwrap_or(false);
-                if stale {
-                    let _ = std::fs::remove_file(&lock_path);
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(_) => return None,
-        }
-    }
-    None
+fn own_credentials_store(account_dir: &Path) -> Result<aac_files::OwnedStore, Failure> {
+    let mut registry = aac_files::Registry::default();
+    registry
+        .register(aac_files::StoreSpec {
+            path: PathBuf::from(".credentials.json"),
+            class: aac_files::Class::Cache,
+            mode: 0o600,
+            max_size: desktop::MAX_BYTES,
+            owner: "aac-agent-claude-own".into(),
+            schema: "claude-own-credentials-v1".into(),
+            backup: aac_files::BackupClass::Sensitive,
+        })
+        .map_err(|_| Failure("unavailable", None))?;
+    registry
+        .claim(
+            account_dir,
+            Path::new(".credentials.json"),
+            "aac-agent-claude-own",
+        )
+        .map_err(|_| Failure("unavailable", None))
 }
 
 async fn refresh_own(
@@ -680,11 +696,14 @@ async fn refresh_own(
     {
         return Err(Failure("needs_sign_in", None));
     }
-    let _lock = own_lock(&storage).ok_or(Failure("needs_sign_in", None))?;
-    let raw = std::fs::read(&storage).map_err(|_| Failure("needs_sign_in", None))?;
-    if raw.len() > desktop::MAX_BYTES {
+    let account_dir = storage.parent().unwrap_or(Path::new(""));
+    if !account_dir.is_absolute() {
         return Err(Failure("needs_sign_in", None));
     }
+    let store = own_credentials_store(account_dir)?;
+    let raw = store
+        .read()
+        .map_err(|_| Failure("needs_sign_in", None))?;
     let mut credentials: Value =
         serde_json::from_slice(&raw).map_err(|_| Failure("needs_sign_in", None))?;
     let oauth = credentials["claudeAiOauth"].clone();
@@ -696,7 +715,7 @@ async fn refresh_own(
     }
     if stored_refresh.is_empty()
         || !crate::signin::own_login_valid(
-            storage.parent().unwrap_or(Path::new("")),
+            account_dir,
             candidate["email"].as_str().unwrap_or(""),
         )
     {
@@ -705,11 +724,19 @@ async fn refresh_own(
     let rotated = client
         .refresh_token(&stored_refresh, http::CLAUDE_CODE_CLIENT_ID)
         .await
-        .map_err(|_| Failure("needs_sign_in", None))?;
+        .map_err(|error| {
+            if error.invalid_grant || error.status == Some(401) {
+                Failure("needs_sign_in", None)
+            } else if error.status == Some(429) {
+                Failure("rate_limited", error.retry_after)
+            } else {
+                Failure("unavailable", None)
+            }
+        })?;
     let access = rotated["access_token"].as_str().unwrap_or("").to_owned();
     let expires_in = rotated["expires_in"].as_f64().filter(|v| *v > 0.0);
     if access.is_empty() || expires_in.is_none() {
-        return Err(Failure("needs_sign_in", None));
+        return Err(Failure("unavailable", None));
     }
     let expires_in = expires_in.unwrap();
     let refresh = rotated["refresh_token"]
@@ -724,22 +751,20 @@ async fn refresh_own(
     obj.insert("accessToken".into(), json!(access));
     obj.insert("refreshToken".into(), json!(refresh));
     obj.insert("expiresAt".into(), json!(number_value(new_expires)));
-    let bytes = serde_json::to_vec(&credentials).map_err(|_| Failure("needs_sign_in", None))?;
-    let tmp = PathBuf::from(format!(
-        "{}.tmp-{}",
-        storage.to_string_lossy(),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, &bytes).map_err(|_| Failure("needs_sign_in", None))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    if let Some(scope) = rotated["scope"].as_str() {
+        let scopes: Vec<Value> = scope
+            .split_whitespace()
+            .map(|part| json!(part))
+            .collect::<Vec<_>>();
+        if !scopes.is_empty() {
+            obj.insert("scopes".into(), Value::Array(scopes));
+        }
     }
-    std::fs::rename(&tmp, &storage).map_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-        Failure("needs_sign_in", None)
-    })?;
+    let bytes =
+        serde_json::to_vec(&credentials).map_err(|_| Failure("unavailable", None))?;
+    store
+        .write_private_cache(&bytes)
+        .map_err(|_| Failure("unavailable", None))?;
     Ok((access, Some(new_expires)))
 }
 
