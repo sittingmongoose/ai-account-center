@@ -248,7 +248,7 @@ export const tests = {
         }
       }, { currentCache, decoyCache: 'aac-shell-0000000000aa' });
       await second.evaluate(async () => {
-        await fetch('/sw.js');
+        await fetch('/sw.js', { cache: 'no-cache' });
       });
       stale = await t.context.newPage();
       t.run.watch(stale);
