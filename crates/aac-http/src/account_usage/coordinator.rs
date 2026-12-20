@@ -4869,7 +4869,7 @@ mod tests {
         let _ = coordinator.collect(&target, &template).await;
         fleet_advance(&fixture, 200_000.0);
         let row = coordinator.collect(&target, &template).await;
-        assert_eq!(row["status"], "ok", "new identity same email is adopted: {row}");
+        assert_eq!(row["status"], "ok", "new identity same email is adopted: {row} calls={:?} inv={:?}", fleet_calls(&fixture), fleet_inventory_calls(&fixture));
         assert_eq!(row["windows"][0]["usedPercent"], 55.0, "{row}");
         assert_eq!(row["host"], "ubuntu", "{row}");
     }
