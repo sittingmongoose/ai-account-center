@@ -363,7 +363,18 @@ impl Worker {
 
     fn store(&self, request: &Request, response: &Response) -> JsResult<Promise> {
         let value: &JsValue = response.as_ref();
-        if !(self.precache.is_empty() && !no_store(request) && cacheable(value)) {
+        let pathname = Url::new(&request.url())
+            .map(|url| url.pathname())
+            .unwrap_or_default();
+        if !(self.precache.is_empty()
+            && !no_store(request)
+            && cacheable(value)
+            && policy::storable_at_runtime(
+                &pathname,
+                response.redirected(),
+                content_type(value).as_deref(),
+            ))
+        {
             return Ok(Promise::resolve(&JsValue::UNDEFINED));
         }
         let copy = response.clone()?;
@@ -602,7 +613,7 @@ impl Worker {
                 let Ok(url) = Url::new(&request.url()) else {
                     continue;
                 };
-                if !policy::is_module_path(&url.pathname()) {
+                if !policy::is_runtime_asset_path(&url.pathname()) {
                     continue;
                 }
                 let response = wait(cache.match_with_request(request)).await?;
@@ -615,6 +626,7 @@ impl Worker {
     }
 
     async fn activate(self: &Shared) -> JsResult<JsValue> {
+        *self.selected.borrow_mut() = None;
         let _ = self.drop_pages_where_modules_belong().await;
         if self.copy_complete().await {
             let storage = caches()?;

@@ -25,6 +25,7 @@ pub struct FrameCtx {
     pub menu_open: RwSignal<bool>,
     pub new_build: RwSignal<String>,
     pub dismissed_build: RwSignal<String>,
+    pub dismissed_until: RwSignal<f64>,
     pub toasts: RwSignal<Vec<Toast>>,
     pub username: RwSignal<String>,
     next_toast: RwSignal<u64>,
@@ -103,6 +104,7 @@ impl FrameCtx {
             menu_open: RwSignal::new(false),
             new_build: RwSignal::new(String::new()),
             dismissed_build: RwSignal::new(String::new()),
+            dismissed_until: RwSignal::new(0.0),
             toasts: RwSignal::new(Vec::new()),
             username: RwSignal::new(String::new()),
             next_toast: RwSignal::new(0),
@@ -294,10 +296,13 @@ fn warm_offline_copies() {
     if workers.is_undefined() {
         return;
     }
+    let options = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&options, &"scope".into(), &"/".into());
+    let _ = js_sys::Reflect::set(&options, &"updateViaCache".into(), &"none".into());
     if let Ok(register) = js_sys::Reflect::get(&workers, &"register".into())
         && let Some(register) = register.dyn_ref::<js_sys::Function>()
         && let Some(promise) = register
-            .call1(&workers, &"/sw.js".into())
+            .call2(&workers, &"/sw.js".into(), &options.into())
             .ok()
             .and_then(|p| p.dyn_into::<js_sys::Promise>().ok())
     {
@@ -343,8 +348,35 @@ fn warm_runtime(served: &str) {
     }
 }
 
-pub(crate) fn should_offer(served: &str, dismissed: &str) -> bool {
-    served != dismissed
+pub(crate) fn should_offer(served: &str, dismissed: &str, dismissed_until: f64, now: f64) -> bool {
+    served != dismissed || now >= dismissed_until
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildAction {
+    HandOver,
+    Announce,
+    Silent,
+}
+
+pub(crate) fn build_action(
+    state: WorkerState,
+    resumed: bool,
+    typing: bool,
+    handing_over: bool,
+    update_failed: bool,
+) -> BuildAction {
+    if handing_over {
+        BuildAction::Silent
+    } else if update_failed {
+        BuildAction::Announce
+    } else if state.ready() && resumed && !typing {
+        BuildAction::HandOver
+    } else if state.ready() || state == WorkerState::Installing {
+        BuildAction::Announce
+    } else {
+        BuildAction::Silent
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,36 +458,100 @@ async fn sleep(ms: u32) {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
-async fn prepare(wait_ms: u32) -> (WorkerState, Option<web_sys::ServiceWorkerRegistration>) {
+async fn prepare(
+    wait_ms: u32,
+) -> (
+    WorkerState,
+    Option<web_sys::ServiceWorkerRegistration>,
+    bool,
+) {
     let registration = registration().await;
     let state = state_of(registration.as_ref());
     let Some(r) = registration else {
-        return (state, None);
+        return (state, None, false);
     };
     if state.ready() {
-        return (state, Some(r));
+        return (state, Some(r), false);
     }
-    if state == WorkerState::Current
-        && let Ok(promise) = r.update()
-    {
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+    let mut failed = false;
+    if state == WorkerState::Current {
+        match r.update() {
+            Ok(promise) => {
+                if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
+                    failed = true;
+                }
+            }
+            Err(_) => failed = true,
+        }
     }
     let mut waited = 0;
     loop {
         let state = state_of(Some(&r));
         if state.ready() || waited >= wait_ms {
-            return (state, Some(r));
+            return (state, Some(r), failed);
         }
         sleep(250).await;
         waited += 250;
     }
 }
 
-async fn hand_over() {
+async fn active_copy_serves(served: &str) -> bool {
+    let Ok(caches) = window().caches() else {
+        return false;
+    };
+    let Ok(names) = wasm_bindgen_futures::JsFuture::from(caches.keys()).await else {
+        return false;
+    };
+    let Ok(names) = names.dyn_into::<js_sys::Array>() else {
+        return false;
+    };
+    let needle = format!("/pkg/{served}/");
+    for name in names.iter() {
+        let Ok(name) = name.as_string().ok_or(()) else {
+            continue;
+        };
+        let Ok(cache) = wasm_bindgen_futures::JsFuture::from(caches.open(&name)).await else {
+            continue;
+        };
+        let Ok(cache) = cache.dyn_into::<web_sys::Cache>() else {
+            continue;
+        };
+        let Ok(response) = wasm_bindgen_futures::JsFuture::from(cache.match_with_str("/")).await
+        else {
+            continue;
+        };
+        if response.is_undefined() || response.is_null() {
+            continue;
+        }
+        let Ok(response) = response.dyn_into::<web_sys::Response>() else {
+            continue;
+        };
+        let Ok(promise) = response.text() else {
+            continue;
+        };
+        if let Ok(text) = wasm_bindgen_futures::JsFuture::from(promise).await
+            && let Some(text) = text.as_string()
+            && text.contains(&needle)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn hand_over_reloads(state: WorkerState, active_newer: bool) -> bool {
+    match state {
+        WorkerState::Waiting | WorkerState::Replaced | WorkerState::Unmanaged => true,
+        WorkerState::Current => active_newer,
+        WorkerState::Installing => false,
+    }
+}
+
+async fn hand_over(served: &str) {
     if HANDING_OVER.with(|h| h.replace(true)) {
         return;
     }
-    let (state, registration) = prepare(INSTALL_WAIT_MS).await;
+    let (state, registration, _) = prepare(INSTALL_WAIT_MS).await;
     let waiting = registration
         .as_ref()
         .and_then(|r| r.waiting())
@@ -471,8 +567,15 @@ async fn hand_over() {
                 waited += 100;
             }
         }
+        let _ = window().location().reload();
+    } else {
+        let active_newer = state == WorkerState::Current && active_copy_serves(served).await;
+        if hand_over_reloads(state, active_newer) {
+            let _ = window().location().reload();
+        } else {
+            HANDING_OVER.with(|h| h.set(false));
+        }
     }
-    let _ = window().location().reload();
 }
 
 fn watch_workers(on_change: std::rc::Rc<dyn Fn(bool)>) {
@@ -537,18 +640,26 @@ fn watch_build(ctx: FrameCtx) {
             match build_id(&html) {
                 Some(served) if served != running => {
                     let dismissed = ctx.dismissed_build.with_untracked(|d| d.clone());
-                    if !should_offer(&served, &dismissed) {
+                    let dismissed_until = ctx.dismissed_until.get_untracked();
+                    if !should_offer(&served, &dismissed, dismissed_until, js_sys::Date::now()) {
                         return;
                     }
-                    let (state, _) = prepare(INSTALL_WAIT_MS).await;
-                    if !state.ready() || HANDING_OVER.with(|h| h.get()) {
-                        return;
-                    }
-                    if resumed && !crate::ui::device::typing() {
-                        hand_over().await;
-                    } else {
-                        warm_runtime(&served);
-                        ctx.new_build.set(served);
+                    let (state, _, update_failed) = prepare(INSTALL_WAIT_MS).await;
+                    let failed = update_failed
+                        || (state == WorkerState::Current && active_copy_serves(&served).await);
+                    match build_action(
+                        state,
+                        resumed,
+                        crate::ui::device::typing(),
+                        HANDING_OVER.with(|h| h.get()),
+                        failed,
+                    ) {
+                        BuildAction::HandOver => hand_over(&served).await,
+                        BuildAction::Announce => {
+                            warm_runtime(&served);
+                            ctx.new_build.set(served);
+                        }
+                        BuildAction::Silent => {}
                     }
                 }
                 _ => {}
@@ -565,6 +676,13 @@ fn watch_build(ctx: FrameCtx) {
         let _ = document()
             .add_event_listener_with_callback("visibilitychange", on_show.as_ref().unchecked_ref());
         on_show.forget();
+    }
+    {
+        let check = check.clone();
+        let online = Closure::<dyn Fn()>::new(move || check(true));
+        let _ =
+            window().add_event_listener_with_callback("online", online.as_ref().unchecked_ref());
+        online.forget();
     }
     watch_workers(check.clone());
     let poll_check = check.clone();
@@ -672,9 +790,11 @@ pub fn Frame(initial: Page) -> impl IntoView {
         <Show when=move || !ctx.new_build.get().is_empty()>
             <div class="new-build" role="status">
                 <span>"New version"</span>
-                <button class="btn primary sm" on:click=move |_| leptos::task::spawn_local(hand_over())>"Reload"</button>
+                <button class="btn primary sm" on:click=move |_| { let served = ctx.new_build.get_untracked(); leptos::task::spawn_local(async move { hand_over(&served).await }) }>"Reload"</button>
                 <button class="icon-btn bare" aria-label="Later" on:click=move |_| {
                     ctx.dismissed_build.set(ctx.new_build.get_untracked());
+                    ctx.dismissed_until
+                        .set(js_sys::Date::now() + 3_600_000.0);
                     ctx.new_build.set(String::new());
                 }><Icon name="close"/></button>
             </div>
@@ -878,9 +998,10 @@ mod tests {
 
     #[test]
     fn later_remembers_the_dismissed_build() {
-        assert!(should_offer("newbuild01", ""));
-        assert!(!should_offer("newbuild01", "newbuild01"));
-        assert!(should_offer("newer00001", "newbuild01"));
+        assert!(should_offer("newbuild01", "", 0.0, 100.0));
+        assert!(!should_offer("newbuild01", "newbuild01", 200.0, 100.0));
+        assert!(should_offer("newbuild01", "newbuild01", 200.0, 200.0));
+        assert!(should_offer("newer00001", "newbuild01", 200.0, 100.0));
     }
 
     #[test]
@@ -905,6 +1026,61 @@ mod tests {
         assert!(WorkerState::Replaced.ready());
         assert!(!WorkerState::Installing.ready());
         assert!(!WorkerState::Current.ready());
+    }
+
+    #[test]
+    fn a_slow_worker_announces_and_a_refused_worker_stays_silent() {
+        assert_eq!(
+            build_action(WorkerState::Waiting, true, false, false, false),
+            BuildAction::HandOver
+        );
+        assert_eq!(
+            build_action(WorkerState::Current, true, false, false, false),
+            BuildAction::Silent
+        );
+        assert_eq!(
+            build_action(WorkerState::Installing, true, false, false, false),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Waiting, false, false, false, false),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Waiting, true, true, false, false),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Waiting, true, false, true, false),
+            BuildAction::Silent
+        );
+    }
+
+    #[test]
+    fn an_active_or_failed_current_worker_still_tells_the_user() {
+        assert_eq!(
+            build_action(WorkerState::Current, true, false, false, true),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Current, false, false, false, true),
+            BuildAction::Announce
+        );
+        assert_eq!(
+            build_action(WorkerState::Current, true, false, false, false),
+            BuildAction::Silent
+        );
+    }
+
+    #[test]
+    fn a_hand_over_reloads_whenever_the_controlling_copy_is_already_new() {
+        assert!(hand_over_reloads(WorkerState::Replaced, false));
+        assert!(hand_over_reloads(WorkerState::Current, true));
+        assert!(hand_over_reloads(WorkerState::Waiting, true));
+        assert!(hand_over_reloads(WorkerState::Unmanaged, false));
+        assert!(!hand_over_reloads(WorkerState::Current, false));
+        assert!(!hand_over_reloads(WorkerState::Installing, true));
+        assert!(!hand_over_reloads(WorkerState::Installing, false));
     }
 
     #[test]
