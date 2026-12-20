@@ -1681,13 +1681,19 @@ impl FailoverCoordinator {
                         })
                     });
                     let primary_differs = state.primary.as_ref().is_some_and(|primary| {
-                        !(primary.locator == candidate.locator
-                            && same_identity(Some(&primary.identity), Some(&candidate.identity)))
+                        !same_identity(Some(&primary.identity), Some(&candidate.identity))
+                    });
+                    let primary_host_lacks_selector = target.primary_sources.iter().any(|source| {
+                        source.host.key() == host.key()
+                            && !candidate.selectors.contains(&source.selector)
                     });
                     entries.push((
                         host.clone(),
                         candidate,
-                        higher_serves || list_has_primary_other || primary_differs,
+                        higher_serves
+                            || list_has_primary_other
+                            || primary_differs
+                            || primary_host_lacks_selector,
                     ));
                 }
             }
@@ -1881,6 +1887,45 @@ impl FailoverCoordinator {
                     state.observed_plan_at = None;
                     state.observed_plan_peer = None;
                 }
+            }
+        }
+        if let Some(saved) = state.saved.clone() {
+            let primary_keys: Vec<String> = target
+                .primary_sources
+                .iter()
+                .map(|source| source.host.key())
+                .collect();
+            let mut replacement: Option<UsageCandidate> = None;
+            let mut saved_present = false;
+            for (host, candidates) in &scanned_lists {
+                if !primary_keys.contains(&host.key()) {
+                    continue;
+                }
+                let Some(list) = candidates else { continue };
+                for candidate in list {
+                    let is_primary = target.primary_sources.iter().any(|source| {
+                        source.host.key() == host.key()
+                            && candidate.selectors.contains(&source.selector)
+                    });
+                    if !is_primary {
+                        continue;
+                    }
+                    if same_identity(Some(&saved.candidate.identity), Some(&candidate.identity)) {
+                        saved_present = true;
+                    } else if replacement.is_none() {
+                        replacement = Some(candidate.clone());
+                    }
+                }
+            }
+            if !saved_present
+                && let Some(replacement) = replacement
+            {
+                state.identity = Some(replacement.identity.clone());
+                state.primary = Some(replacement);
+                state.saved = None;
+                state.observed_plan = None;
+                state.observed_plan_at = None;
+                state.observed_plan_peer = None;
             }
         }
         state.next_attempt = state.next_attempt.max(self.now() + 30_000.0);
