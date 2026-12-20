@@ -1687,20 +1687,46 @@ impl FailoverCoordinator {
                                 })
                         })
                     });
-                    let primary_differs = state.primary.as_ref().is_some_and(|primary| {
-                        !same_identity(Some(&primary.identity), Some(&candidate.identity))
-                    });
                     let primary_host_lacks_selector = target.primary_sources.iter().any(|source| {
                         source.host.key() == host.key()
                             && !candidate.selectors.contains(&source.selector)
                     });
+                    let primary_seen_first = scanned_lists.iter().any(|(seen_host, seen_list)| {
+                        seen_list.as_ref().is_some_and(|list| {
+                            list.iter().any(|seen_candidate| {
+                                target.primary_sources.iter().any(|source| {
+                                    source.host.key() == seen_host.key()
+                                        && seen_candidate
+                                            .selectors
+                                            .contains(&source.selector)
+                                        && email_matches(
+                                            target.expected_email.as_deref(),
+                                            seen_candidate.email.as_deref(),
+                                        )
+                                })
+                            })
+                        })
+                    });
+                    let signed_out_primary = self
+                        .sign_in_selectors
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&self.inventory_key(target, &host))
+                        .is_some_and(|selectors| {
+                            target.primary_sources.iter().any(|source| {
+                                source.host.key() == host.key()
+                                    && selectors.contains(&source.selector)
+                            })
+                        });
+                    let serving_is_primary = Self::uses_primary_selector(target, &host, &candidate);
                     entries.push((
                         host.clone(),
                         candidate,
-                        usage_rank(&host.host) > min_rank
-                            || list_has_primary_other
-                            || primary_differs
-                            || primary_host_lacks_selector,
+                        !serving_is_primary
+                            && (primary_seen_first
+                                || list_has_primary_other
+                                || signed_out_primary
+                                || primary_host_lacks_selector),
                     ));
                 }
             }
