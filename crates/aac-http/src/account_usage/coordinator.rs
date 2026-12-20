@@ -4852,7 +4852,8 @@ mod tests {
         fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "b", email);
         fleet_ok_collect(&fixture, "ubuntu", "7", email, 55.0);
         fleet_advance(&fixture, 200_000.0);
-        let _ = coordinator.collect(&target, &template).await;
+        let mid = coordinator.collect(&target, &template).await;
+        eprintln!("STALE mid={mid} identity={:?} calls={:?} inv={:?}", coordinator.reading_identity(&target), fleet_calls(&fixture), fleet_inventory_calls(&fixture));
         fleet_advance(&fixture, 200_000.0);
         let row = coordinator.collect(&target, &template).await;
         assert_eq!(row["status"], "ok", "new identity same email is adopted: {row} calls={:?} inv={:?}", fleet_calls(&fixture), fleet_inventory_calls(&fixture));
