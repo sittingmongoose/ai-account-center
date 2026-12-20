@@ -144,9 +144,13 @@ type DesktopDecrypt =
     fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
 
 fn claude_store_dirs(store: &Path) -> Vec<PathBuf> {
-    let Ok(iter) = aac_files::read::entries(store, 8192) else {
-        proof::reject();
-        return Vec::new();
+    let iter = match aac_files::read::entries(store, 8192) {
+        Ok(iter) => iter,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => {
+            proof::reject();
+            return Vec::new();
+        }
     };
     let mut result = Vec::new();
     for entry in iter {
@@ -421,10 +425,6 @@ fn desktop_root(
     decrypt: DesktopDecrypt,
     out: &mut Desktop,
 ) {
-    if std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()) {
-        out.incomplete.extend(selectors.iter().cloned());
-        return;
-    }
     if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
         return;
     }
