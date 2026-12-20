@@ -758,8 +758,41 @@ mod tests {
                 json!([ubuntu, ubuntu]),
                 vec!["opencode-go:usage:aaaaaaaa", "opencode-go:usage:bbbbbbbb"],
             ),
+            (
+                "a key once bound to an entry that is gone",
+                json!([
+                    {"identity": identity("opencode-go-credential", "a"), "bound": true},
+                    {"identity": identity("opencode-go-credential", "b"), "bound": false}
+                ]),
+                json!([ubuntu, ubuntu]),
+                vec!["opencode-go:usage:aaaaaaaa", "opencode-go:usage:bbbbbbbb"],
+            ),
         ];
         for (why, found, hosts, want) in cases {
+            assert_eq!(remembered_rows(found, hosts).await, want, "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remembered_opencode_go_discovery_keeps_as_many_keys_as_one_computer_lists() {
+        let ubuntu = json!({"host": "ubuntu", "platform": "ubuntu", "sshHost": null});
+        let keys: Vec<String> = (0..100)
+            .map(|index| format!("{index:08x}{}", "f".repeat(56)))
+            .collect();
+        let found: Vec<Value> = keys
+            .iter()
+            .map(|key| json!({"identity": {"kind": "opencode-go-credential", "key": key}, "bound": false}))
+            .collect();
+        let rows = remembered_rows(json!(found), json!(vec![ubuntu; keys.len()])).await;
+        let want: Vec<String> = keys
+            .iter()
+            .map(|key| format!("opencode-go:usage:{}", &key[..8]))
+            .collect();
+        assert_eq!(rows, want);
+    }
+
+    async fn remembered_rows(found: Value, hosts: Value) -> Vec<String> {
+        {
             let dir = tempfile::tempdir().expect("fixture root");
             let root = fs::canonicalize(dir.path()).expect("canonical root");
             set_mode(&root, 0o700);
@@ -814,12 +847,13 @@ mod tests {
                     false,
                 )
                 .await;
-            let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
-            assert_eq!(ids, want, "{why}");
             assert!(
                 rows.iter().all(|row| row["platform"] == "ubuntu"),
-                "{why}: {rows:?}"
+                "{rows:?}"
             );
+            rows.iter()
+                .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                .collect()
         }
     }
 

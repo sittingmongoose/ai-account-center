@@ -12,10 +12,9 @@ use crate::desktop_usage::AGY_REQUIRED_BUDGET_SECONDS;
 pub use crate::failover_additional::InventoryResult;
 use crate::failover_additional::{
     desktop::{
-        Credential, ReadTracker, account, antigravity_service_label, credential_from_omp,
-        decode_strict_json_object, email as desktop_email, jwt_claims, normalize_antigravity,
-        now_unix_secs, parse_iso_utc, platform_label, reset_at, safe_text,
-        secret as desktop_secret, utc_now_iso_secs,
+        Credential, ReadTracker, account, credential_from_omp, decode_strict_json_object,
+        email as desktop_email, jwt_claims, now_unix_secs, parse_iso_utc, platform_label, reset_at,
+        safe_text, secret as desktop_secret, utc_now_iso_secs,
     },
     sqlite::{self, OmpRawRow},
 };
@@ -704,7 +703,7 @@ pub fn inventory_with(
             let disc =
                 tracker.attribute(&["discover".to_owned()], |t| discover_antigravity(home, t));
             out.extend(disc);
-            out.extend(tracker.attribute(&["t3".to_owned()], |t| t3::candidates(home, t)));
+            out.extend(tracker.attribute(&["t3".to_owned()], |t| t3::candidates(home, env, t)));
             out
         }
         ProviderId::OpencodeWallet => tracker.attribute(&["wallet".to_owned()], |t| {
@@ -728,6 +727,7 @@ pub async fn prepare(provider: &str, home: &Path, env: &SpecialEnv<'_>) {
 
 enum AgyCollectError {
     NeedsSignIn,
+    NoQuota,
     Unavailable,
 }
 
@@ -799,11 +799,11 @@ async fn collect_antigravity(
     use crate::agy_usage::AgyUsageOutcome as Outcome;
     match outcome {
         Outcome::Ok { summary } | Outcome::Empty { summary } => {
-            let windows = antigravity_service_label(normalize_antigravity(&summary), "cli");
-            sample["windows"] = json!(windows);
+            sample["windows"] = json!(crate::agy_usage::summary_windows(&summary));
             sample["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);
         }
         Outcome::NotSignedIn => return Err(AgyCollectError::NeedsSignIn),
+        Outcome::NoQuotaPlan => return Err(AgyCollectError::NoQuota),
         _ => return Err(AgyCollectError::Unavailable),
     }
     if sample
@@ -907,6 +907,9 @@ pub async fn collect_with(
                 Ok(v) => v,
                 Err(AgyCollectError::NeedsSignIn) => {
                     return json!({ "sample": null, "failureCode": "needs_sign_in" });
+                }
+                Err(AgyCollectError::NoQuota) => {
+                    return json!({ "sample": null, "failureCode": "inactive_subscription" });
                 }
                 Err(AgyCollectError::Unavailable) => {
                     return json!({ "sample": null, "failureCode": "provider_error" });

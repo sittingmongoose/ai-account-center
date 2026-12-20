@@ -103,7 +103,7 @@ fn newest(shown: impl IntoIterator<Item = Value>) -> Option<Value> {
 }
 
 impl Producer {
-    pub(super) async fn antigravity_rows(&self, shown: &[Value]) -> Vec<Value> {
+    pub(super) async fn antigravity_rows(&self, shown: &[Value], now: i64) -> Vec<Value> {
         use futures_util::{StreamExt, stream};
         if shown.is_empty() {
             return Vec::new();
@@ -114,50 +114,72 @@ impl Producer {
             .unwrap_or_default();
         let accounts = &accounts;
         stream::iter(shown.iter().cloned())
-            .map(|row| async move { self.antigravity_row(row, accounts).await })
+            .map(|row| async move { self.antigravity_row(row, accounts, now).await })
             .buffered(2)
             .collect()
             .await
     }
 
-    async fn antigravity_row(&self, row: Value, accounts: &BTreeMap<String, Account>) -> Value {
+    async fn antigravity_row(
+        &self,
+        row: Value,
+        accounts: &BTreeMap<String, Account>,
+        now: i64,
+    ) -> Value {
         let Some(account) = row["capabilities"]["antigravityProfileId"]
             .as_str()
             .and_then(|id| accounts.get(id))
+            .filter(|account| {
+                row["email"]
+                    .as_str()
+                    .is_some_and(|email| email.eq_ignore_ascii_case(&account.email))
+            })
         else {
             return row;
         };
         let key = identity_key(&self.root, "antigravity", &account.identity);
-        let shown = match reading::grade(Some(&row), None) {
-            Grade::Fresh | Grade::Refused => row,
-            _ => {
-                let id = row["id"].as_str().unwrap_or_default().to_owned();
-                let recovered = self
-                    .failover
-                    .recover(&target(&self.root, &id, account), &row)
-                    .await;
-                let saved =
-                    reading::saved(self.saved_observation(&key).await, &key, &account.identity)
-                        .map(|saved| cached_row(&row, &saved.reading));
-                newest([recovered].into_iter().chain(saved).chain([row.clone()])).unwrap_or(row)
+        match reading::grade(Some(&row), None) {
+            Grade::Fresh => {
+                let record = reading::saved_record(
+                    &key,
+                    &account.identity,
+                    &reading_of(&row),
+                    json!({"email": account.email}),
+                    None,
+                );
+                self.keep_observation(key, record).await;
+                row
             }
-        };
-        if reading::grade(Some(&shown), None) == Grade::Fresh {
-            let record = reading::saved_record(
-                &key,
-                &account.identity,
-                &reading_of(&shown),
-                json!({"email": account.email}),
-                None,
-            );
-            self.save_observation(key, record).await;
+            Grade::Refused => {
+                self.forget_observation(key, &account.identity, now, Value::is_null)
+                    .await;
+                row
+            }
+            _ => {
+                let recovered = if crate::antigravity_quota::rate_limited(&row) {
+                    None
+                } else {
+                    let id = row["id"].as_str().unwrap_or_default().to_owned();
+                    Some(
+                        self.failover
+                            .recover(&target(&self.root, &id, account), &row)
+                            .await,
+                    )
+                };
+                let saved = reading::saved(
+                    self.saved_observation(&key).await,
+                    &key,
+                    &account.identity,
+                    now,
+                )
+                .map(|saved| cached_row(&row, &saved.reading));
+                newest(recovered.into_iter().chain(saved).chain([row.clone()])).unwrap_or(row)
+            }
         }
-        shown
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use crate::account_usage::coordinator::{FailoverCoordinator, FailoverDeps, UsageHost};
     use crate::account_usage::producer::{CompanionInputs, Producer};
@@ -179,29 +201,30 @@ mod tests {
     fn now_ms() -> i64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .expect("test fixture")
             .as_millis() as i64
     }
 
     fn iso(ms: i64) -> String {
-        aac_num::ecma::to_iso_string(ms).unwrap()
+        aac_num::ecma::to_iso_string(ms).expect("test fixture")
     }
 
     #[cfg(unix)]
     fn private(path: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("test fixture");
     }
 
     #[cfg(not(unix))]
     fn private(_path: &Path, _mode: u32) {}
 
     fn fixture_root() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let dir = tempfile::tempdir().expect("test fixture");
+        let root = std::fs::canonicalize(dir.path()).expect("test fixture");
         private(&root, 0o700);
         let profiles = root.join("antigravity-profiles");
-        std::fs::create_dir(&profiles).unwrap();
+        std::fs::create_dir(&profiles).expect("test fixture");
         private(&profiles, 0o700);
         let identity = json!({
             "email": EMAIL, "subject": SUBJECT,
@@ -223,7 +246,7 @@ mod tests {
             })
             .to_string(),
         )
-        .unwrap();
+        .expect("test fixture");
         private(&file, 0o600);
         (dir, root)
     }
@@ -267,7 +290,7 @@ mod tests {
         }
 
         fn calls(&self) -> Vec<String> {
-            self.calls.lock().unwrap().clone()
+            self.calls.lock().expect("test fixture").clone()
         }
     }
 
@@ -284,7 +307,7 @@ mod tests {
                 let action = request["action"].as_str().unwrap_or_default();
                 self.calls
                     .lock()
-                    .unwrap()
+                    .expect("test fixture")
                     .push(format!("{}:{action}", host.host));
                 if !self.up.load(Ordering::Relaxed) {
                     return Err(());
@@ -335,7 +358,7 @@ mod tests {
                 ..CompanionInputs::default()
             })
             .await
-            .unwrap();
+            .expect("test fixture");
         let id = format!("antigravity:profile:{PROFILE}");
         samples[0].dashboard["accounts"]
             .as_array()
@@ -436,5 +459,85 @@ mod tests {
             "Live Antigravity usage is temporarily unavailable; showing the last saved sample."
         );
         assert_eq!(computer.calls(), ["1070ti:inventory"]);
+    }
+
+    #[tokio::test]
+    async fn a_row_for_another_account_is_never_read_elsewhere_or_saved() {
+        let (_dir, root) = fixture_root();
+        let computer = T3Computer::new(identity_key(EMAIL, SUBJECT), now_ms());
+        let at = iso(now_ms());
+        let mut other = quota_row("ok", Some(&at), 12.0);
+        other["email"] = json!("beta@example.test");
+        shown(&producer(&root, &computer), other.clone()).await;
+        other["status"] = json!("error");
+        other["windows"] = json!([]);
+        let row = shown(&producer(&root, &computer), other).await;
+        assert_eq!(row["status"], "error", "{row}");
+        assert!(computer.calls().is_empty(), "{:?}", computer.calls());
+
+        let mut cased = quota_row("error", None, 0.0);
+        cased["email"] = json!(EMAIL.to_uppercase());
+        let row = shown(&producer(&root, &computer), cased).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(computer.calls(), ["1070ti:inventory", "1070ti:collect"]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_from_the_vm_forgets_the_saved_reading() {
+        let (_dir, root) = fixture_root();
+        let computer = T3Computer::new(identity_key(EMAIL, SUBJECT), now_ms());
+        computer.up.store(false, Ordering::Relaxed);
+        let at = iso(now_ms() - 60_000);
+        shown(
+            &producer(&root, &computer),
+            quota_row("ok", Some(&at), 12.0),
+        )
+        .await;
+        for status in ["needs_sign_in", "no_quota"] {
+            let row = shown(&producer(&root, &computer), quota_row(status, None, 0.0)).await;
+            assert_eq!(row["status"], status, "{row}");
+            let row = shown(&producer(&root, &computer), quota_row("error", None, 0.0)).await;
+            assert_ne!(row["status"], "cached", "{status}: {row}");
+            assert_eq!(row["windows"], json!([]), "{status}: {row}");
+        }
+        let later = iso(now_ms());
+        shown(
+            &producer(&root, &computer),
+            quota_row("ok", Some(&later), 18.0),
+        )
+        .await;
+        let row = shown(&producer(&root, &computer), quota_row("error", None, 0.0)).await;
+        assert_eq!(
+            row["status"], "cached",
+            "a reading after the refusal is kept: {row}"
+        );
+        assert_eq!(row["windows"][0]["usedPercent"], 18.0, "{row}");
+    }
+
+    #[tokio::test]
+    async fn a_row_that_says_rate_limited_never_asks_another_computer() {
+        let at = iso(now_ms() - 60_000);
+        let mut cached = quota_row("cached", Some(&at), 12.0);
+        cached["cacheReason"] = json!("rate_limited");
+        cached["message"] = json!("Showing the last saved Antigravity usage reading.");
+        let mut uncached = quota_row("error", None, 0.0);
+        uncached["message"] =
+            json!("Antigravity rate limited this account; AAC waits before reading it again.");
+        for (why, row) in [
+            ("a held saved reading", cached),
+            ("a hold with no reading", uncached),
+        ] {
+            let (_dir, root) = fixture_root();
+            let computer = T3Computer::new(identity_key(EMAIL, SUBJECT), now_ms());
+            let row = shown(&producer(&root, &computer), row).await;
+            assert_ne!(row["status"], "ok", "{why}: {row}");
+            assert!(computer.calls().is_empty(), "{why}: {:?}", computer.calls());
+        }
+        let (_dir, root) = fixture_root();
+        let computer = T3Computer::new(identity_key(EMAIL, SUBJECT), now_ms());
+        let mut failed = quota_row("cached", Some(&at), 12.0);
+        failed["cacheReason"] = json!("read_failed");
+        let row = shown(&producer(&root, &computer), failed).await;
+        assert_eq!(row["status"], "ok", "a failed read is not a hold: {row}");
     }
 }

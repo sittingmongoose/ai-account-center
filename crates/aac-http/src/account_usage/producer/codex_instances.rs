@@ -86,10 +86,47 @@ impl Unavailable {
 pub(super) struct LastGood {
     reading: Value,
     shown: Value,
-    host: Option<(String, String)>,
+    host: (String, String),
 }
 
-fn identity(pin: &CodexPin) -> Value {
+pub(super) struct Computers {
+    pub(super) configured: Option<Vec<(String, String)>>,
+    pub(super) primary: (String, String),
+}
+
+impl Computers {
+    pub(super) fn new(configured: Option<Vec<(String, String)>>, primary: &str) -> Self {
+        let configured = configured.map(display_labels);
+        let label = configured
+            .iter()
+            .flatten()
+            .find(|(id, _)| id == primary)
+            .map_or_else(
+                || aac_status::computers::machine_label(primary).to_owned(),
+                |(_, label)| label.clone(),
+            );
+        Self {
+            configured,
+            primary: (primary.to_owned(), label),
+        }
+    }
+
+    fn label(&self, id: &str) -> Option<String> {
+        if id == self.primary.0 {
+            return Some(self.primary.1.clone());
+        }
+        match &self.configured {
+            Some(computers) => computers
+                .iter()
+                .find(|(known, _)| known == id)
+                .map(|(_, label)| label.clone()),
+            None => aac_status::computers::computer(id)
+                .map(|_| aac_status::computers::machine_label(id).to_owned()),
+        }
+    }
+}
+
+pub(super) fn identity(pin: &CodexPin) -> Value {
     json!({"kind":"codex-principal-v1","key":pin.identity})
 }
 
@@ -98,26 +135,39 @@ pub(super) fn last_good_record(
     pin: &CodexPin,
     login: &Value,
     reading: &Value,
-    host: Option<(&str, &str)>,
+    host: (&str, &str),
 ) -> Value {
     reading::saved_record(
         key,
         &identity(pin),
         reading,
         json!({"email":login["email"],"plan":login["plan"]}),
-        host,
+        Some(host),
     )
 }
 
-pub(super) fn last_good(record: Option<Value>, key: &str, pin: &CodexPin) -> Option<LastGood> {
-    let saved = reading::saved(record, key, &identity(pin))?;
+pub(super) fn last_good(
+    record: Option<Value>,
+    key: &str,
+    pin: &CodexPin,
+    now: i64,
+    computers: &Computers,
+) -> Option<LastGood> {
+    let saved = reading::saved(record, key, &identity(pin), now)?;
+    let host = match saved.host {
+        None => computers.primary.clone(),
+        Some((id, _)) => {
+            let label = computers.label(&id)?;
+            (id, label)
+        }
+    };
+    let email = rows::email(&saved.shown["email"])
+        .filter(|email| email.eq_ignore_ascii_case(&pin.email))
+        .unwrap_or_else(|| pin.email.clone());
     Some(LastGood {
-        shown: json!({
-            "email":rows::email(&saved.shown["email"]).unwrap_or_else(|| pin.email.clone()),
-            "plan":saved.shown["plan"]
-        }),
+        shown: json!({"email":email,"plan":saved.shown["plan"]}),
         reading: saved.reading,
-        host: saved.host,
+        host,
     })
 }
 
@@ -235,10 +285,7 @@ pub(super) fn last_good_row(
         None,
         display,
     );
-    row["source"] = json!(SOURCE);
-    if let Some((id, label)) = &cached.host {
-        from_computer(&mut row, id, label);
-    }
+    from_computer(&mut row, &cached.host.0, &cached.host.1);
     row
 }
 

@@ -687,11 +687,11 @@ where
     let Ok(staged) = StagedAgyHome::create(home, runtime_dir, token_bytes) else {
         return AgyUsageOutcome::StagingUnavailable;
     };
-    run_staged(&staged, binary, timeout_ms, stop, wait_model)
+    run_staged(&staged, binary, &USAGE_ARGS, timeout_ms, stop, wait_model)
 }
 
-/// Let `agy` renew a copy of a sign-in in a private staged home and return that copy as `agy`
-/// left it, so the caller can use a current access token without touching the original file.
+/// Let `agy` renew a copy of a sign-in in a private staged home by listing models, which reads no
+/// quota, and return that copy as `agy` left it; the original file is never touched.
 pub fn refreshed_token(
     binary: &Path,
     home: &Path,
@@ -706,6 +706,7 @@ pub fn refreshed_token(
     run_staged(
         &staged,
         binary,
+        &RENEW_ARGS,
         timeout_ms,
         stop_flag(),
         AgyWaitModel {
@@ -726,9 +727,13 @@ pub fn refreshed_token(
     .ok()
 }
 
+const USAGE_ARGS: [&str; 2] = ["usage", "--json"];
+const RENEW_ARGS: [&str; 1] = ["models"];
+
 fn run_staged<W, N>(
     staged: &StagedAgyHome,
     binary: &Path,
+    args: &[&str],
     timeout_ms: u64,
     stop: &AtomicBool,
     wait_model: AgyWaitModel<W, N>,
@@ -749,7 +754,7 @@ where
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| std::ffi::OsString::from("127.0.0.1 0 127.0.0.1 0"));
     let mut cmd = Command::new(binary);
-    cmd.args(["usage", "--json"])
+    cmd.args(args)
         .current_dir(staged.path())
         .env_clear()
         .env("HOME", staged.path())

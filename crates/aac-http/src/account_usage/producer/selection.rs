@@ -74,20 +74,42 @@ fn discovery_memory_key(target_key: &str) -> String {
     ])))
 }
 
-fn discovery_record(key: &str, found: &[(UsageIdentity, bool)], hosts: &[UsageHost]) -> Value {
-    json!({
-        "version":1,"key":key,"identity":null,"primary":null,
-        "saved":{
+fn discovery_record(
+    key: &str,
+    found: &[(UsageIdentity, bool)],
+    hosts: &[UsageHost],
+    at: i64,
+) -> Value {
+    let saved = if found.len() <= MAX_REMEMBERED {
+        json!({
+            "at":at,
             "found":found.iter().map(|(identity, bound)| json!({"identity":identity.value(),"bound":bound})).collect::<Vec<_>>(),
             "hosts":hosts.iter().map(UsageHost::value).collect::<Vec<_>>()
-        },
-        "nextAttempt":0
-    })
+        })
+    } else {
+        json!({"at":at})
+    };
+    json!({"version":1,"key":key,"identity":null,"primary":null,"saved":saved,"nextAttempt":0})
+}
+
+fn rebind(
+    found: Vec<(UsageIdentity, bool)>,
+    manual: &[Option<UsageIdentity>],
+) -> Vec<(UsageIdentity, bool)> {
+    let unread = manual.iter().any(Option::is_none);
+    found
+        .into_iter()
+        .map(|(identity, stored)| {
+            let bound = manual.iter().flatten().any(|known| *known == identity);
+            let kept = stored && unread;
+            (identity, bound || kept)
+        })
+        .collect()
 }
 
 type Remembered = (Vec<(UsageIdentity, bool)>, Vec<UsageHost>);
 
-const MAX_REMEMBERED: usize = 32;
+const MAX_REMEMBERED: usize = 128;
 
 fn discovered_kind(source: &Source) -> Option<&'static str> {
     match (&source.credential, source.provider.as_str()) {
@@ -301,6 +323,7 @@ impl Producer {
             let target = super::failover::additional_target(&self.root, source, legacy);
             let failover = self.failover();
             let memory = discovery_memory_key(&failover.key(&target));
+            let started = super::now_at_least(0);
             let (found, hosts) = match failover
                 .discovered_identities_with_hosts(
                     &target,
@@ -311,13 +334,27 @@ impl Producer {
             {
                 None => {
                     let configured = self.configured_usage_hosts(&target).await;
+                    let manual: Vec<Option<UsageIdentity>> = sources
+                        .iter()
+                        .filter(|other| {
+                            *other != source
+                                && other.provider == source.provider
+                                && !sources::is_discovered_key_record(other)
+                                && matches!(other.credential, Credential::AacKey { .. })
+                        })
+                        .map(|other| {
+                            failover.reading_identity(&super::failover::additional_target(
+                                &self.root, other, legacy,
+                            ))
+                        })
+                        .collect();
                     match remembered_discovery(
                         self.saved_observation(&memory).await,
                         &memory,
                         kind,
                         &configured,
                     ) {
-                        Some((found, hosts)) => (Some(found), hosts),
+                        Some((found, hosts)) => (Some(rebind(found, &manual)), hosts),
                         None => (None, Vec::new()),
                     }
                 }
@@ -339,8 +376,8 @@ impl Producer {
                     };
                     match settle_unread(discovered, known) {
                         Some(found) => {
-                            let record = discovery_record(&memory, &found, &hosts);
-                            self.save_observation(memory, record).await;
+                            let record = discovery_record(&memory, &found, &hosts, started);
+                            self.keep_observation(memory, record).await;
                             (Some(found), hosts)
                         }
                         None => continue,
@@ -578,7 +615,7 @@ impl Producer {
 mod tests {
     use super::{
         Discovered, Keyed, UsageIdentity, bound_selectors, one_row_per_identity, pinned_sources,
-        settle_unread,
+        rebind, settle_unread,
     };
     use crate::account_usage::sources::{Credential, Source};
     use serde_json::json;
@@ -609,6 +646,33 @@ mod tests {
         Credential::AacKey {
             key_id: id.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_remembered_key_is_bound_by_the_entries_configured_now() {
+        let found = vec![
+            (identity("a"), true),
+            (identity("b"), false),
+            (identity("c"), true),
+        ];
+        assert_eq!(
+            rebind(found.clone(), &[Some(identity("b"))]),
+            [
+                (identity("a"), false),
+                (identity("b"), true),
+                (identity("c"), false)
+            ],
+            "every configured entry was read, so only its key is bound"
+        );
+        assert_eq!(
+            rebind(found, &[Some(identity("b")), None]),
+            [
+                (identity("a"), true),
+                (identity("b"), true),
+                (identity("c"), true)
+            ],
+            "an entry not read yet may still own a key bound before"
+        );
     }
 
     #[test]

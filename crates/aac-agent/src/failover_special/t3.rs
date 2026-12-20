@@ -20,10 +20,14 @@ use std::{
 const HOMES: &str = ".t3/userdata/providers/antigravity";
 const TOKEN: &str = "antigravity-acp/antigravity-oauth-token";
 const PROOFS: &str = "antigravity-t3-identities.json";
+const PROOFS_LOCK: &str = "antigravity-t3-identities.lock";
 const MAX_LOGINS: usize = 32;
+const MAX_FOLDERS: usize = 1024;
 const MAX_PROOF_BYTES: usize = 65_536;
 const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
-const RENEW_MS: u64 = 10_000;
+const PROVE_BUDGET: Duration = Duration::from_secs(9);
+const RENEW_MS: u64 = 8_000;
+const CHECKS_AT_ONCE: usize = 4;
 const MIN_LIFETIME_MS: f64 = 60_000.0;
 
 /// Google's answer to "which account is this access token for".
@@ -72,6 +76,10 @@ struct Login {
     value: Value,
 }
 
+fn access_digest(access: &str) -> String {
+    sha256_hex(format!("antigravity-t3-access:{access}"))
+}
+
 impl Login {
     fn credential(&self) -> Option<Credential> {
         agy_native(&self.value).filter(|credential| !credential.refresh.is_empty())
@@ -88,12 +96,26 @@ impl Login {
             .and_then(desktop_email)
             .map(|email| email.to_lowercase())
     }
+
+    fn live_access(&self, now_ms: f64) -> Option<String> {
+        live_access(&self.raw, now_ms)
+    }
+
+    fn proof<'a>(&self, proofs: &'a BTreeMap<String, Proof>, now_ms: f64) -> Option<&'a Proof> {
+        let proof = proofs.get(&self.key()?)?;
+        let bound = match self.live_access(now_ms) {
+            Some(access) => proof.access == access_digest(&access),
+            None => true,
+        };
+        (bound && self.email()? == proof.email).then_some(proof)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Proof {
     email: String,
     subject: String,
+    access: String,
     verified_at: String,
 }
 
@@ -123,14 +145,18 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
         }
     }
     folders.sort();
-    if folders.len() > MAX_LOGINS {
+    if folders.len() > MAX_FOLDERS {
         tracker.record_failure();
-        folders.truncate(MAX_LOGINS);
+        folders.truncate(MAX_FOLDERS);
     }
     let mut found = Vec::new();
     for folder in folders {
         let relative = Path::new(HOMES).join(&folder).join(TOKEN);
         match strict_read(home, &relative, 16_384) {
+            Ok(_) if found.len() == MAX_LOGINS => {
+                tracker.record_failure();
+                break;
+            }
             Ok(raw) => match decode_strict_json_object(&raw) {
                 Some(value) => found.push(Login { folder, raw, value }),
                 None => tracker.record_failure(),
@@ -173,7 +199,7 @@ fn read_proofs(home: &Path) -> Result<BTreeMap<String, Proof>, ()> {
         return Ok(BTreeMap::new());
     };
     let rows = match (value.get("version"), value.get("proofs")) {
-        (Some(version), Some(Value::Object(rows))) if version == 1 => rows,
+        (Some(version), Some(Value::Object(rows))) if version == 2 => rows,
         _ => return Ok(BTreeMap::new()),
     };
     Ok(rows
@@ -187,12 +213,18 @@ fn read_proofs(home: &Path) -> Result<BTreeMap<String, Proof>, ()> {
                 .and_then(Value::as_str)
                 .filter(|subject| SUBJECT_RE.is_match(subject))?
                 .to_owned();
+            let access = row
+                .get("access")
+                .and_then(Value::as_str)
+                .filter(|access| HASH_RE.is_match(access))?
+                .to_owned();
             let verified_at = row.get("verifiedAt").and_then(Value::as_str)?.to_owned();
             Some((
                 key.clone(),
                 Proof {
                     email,
                     subject,
+                    access,
                     verified_at,
                 },
             ))
@@ -200,10 +232,7 @@ fn read_proofs(home: &Path) -> Result<BTreeMap<String, Proof>, ()> {
         .collect())
 }
 
-fn write_proofs(home: &Path, proofs: &BTreeMap<String, Proof>) {
-    let Ok(directory) = crate::agy_usage::private_cache_dir(home) else {
-        return;
-    };
+fn write_proofs(directory: &Path, proofs: &BTreeMap<String, Proof>) {
     let rows: Map<String, Value> = proofs
         .iter()
         .map(|(key, proof)| {
@@ -212,29 +241,61 @@ fn write_proofs(home: &Path, proofs: &BTreeMap<String, Proof>) {
                 json!({
                     "email": proof.email,
                     "subject": proof.subject,
+                    "access": proof.access,
                     "verifiedAt": proof.verified_at,
                 }),
             )
         })
         .collect();
-    let body = json!({"version": 1, "proofs": rows}).to_string();
-    let _ = aac_files::share::write_atomically(&directory, PROOFS, &body, 0o600);
+    let body = json!({"version": 2, "proofs": rows}).to_string();
+    let _ = aac_files::share::write_atomically(directory, PROOFS, &body, 0o600);
 }
 
-fn proven(answer: &Value, file_email: Option<&str>, verified_at: String) -> Option<Proof> {
+fn merge_proofs(home: &Path, verified: Vec<(String, Proof)>) {
+    let Ok(directory) = crate::agy_usage::private_cache_dir(home) else {
+        return;
+    };
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let Ok(lock) = options.open(directory.join(PROOFS_LOCK)) else {
+        return;
+    };
+    if fs2::FileExt::lock_exclusive(&lock).is_err() {
+        return;
+    }
+    let Ok(mut proofs) = read_proofs(home) else {
+        return;
+    };
+    let before = proofs.clone();
+    proofs.extend(verified);
+    let mut tracker = ReadTracker::default();
+    let current: Vec<String> = logins(home, &mut tracker)
+        .iter()
+        .filter_map(Login::key)
+        .collect();
+    if tracker.total_failures() == 0 {
+        proofs.retain(|key, _| current.contains(key));
+    }
+    if proofs != before {
+        write_proofs(&directory, &proofs);
+    }
+}
+
+fn proven(answer: &Value, file_email: &str, access: &str, verified_at: String) -> Option<Proof> {
     let subject = answer
         .get("sub")
         .and_then(Value::as_str)
         .filter(|subject| SUBJECT_RE.is_match(subject))?;
     let email = answer.get("email").and_then(desktop_email)?.to_lowercase();
-    if answer.get("email_verified") != Some(&Value::Bool(true))
-        || file_email.is_some_and(|named| named != email)
-    {
+    if answer.get("email_verified") != Some(&Value::Bool(true)) || file_email != email {
         return None;
     }
     Some(Proof {
         email,
         subject: subject.to_owned(),
+        access: access_digest(access),
         verified_at,
     })
 }
@@ -247,9 +308,13 @@ fn live_access(token: &[u8], now_ms: f64) -> Option<String> {
         .then_some(credential.access)
 }
 
-async fn current_access(home: &Path, login: &Login, env: &SpecialEnv<'_>) -> Option<String> {
-    let now_ms = now_unix_secs(env.now_secs) * 1000.0;
-    if let Some(access) = live_access(&login.raw, now_ms) {
+async fn current_access(
+    home: &Path,
+    login: &Login,
+    env: &SpecialEnv<'_>,
+    now_ms: f64,
+) -> Option<String> {
+    if let Some(access) = login.live_access(now_ms) {
         return Some(access);
     }
     let binary = crate::agy_usage::agy_binary(home, env.agy_binary.as_deref())?;
@@ -263,46 +328,55 @@ async fn current_access(home: &Path, login: &Login, env: &SpecialEnv<'_>) -> Opt
     live_access(&renewed, now_ms)
 }
 
+async fn check(
+    home: &Path,
+    env: &SpecialEnv<'_>,
+    transport: &dyn IdentityTransport,
+    login: &Login,
+    now_ms: f64,
+) -> Option<(String, Proof)> {
+    let (key, email) = (login.key()?, login.email()?);
+    let access = current_access(home, login, env, now_ms).await?;
+    let answer = transport.userinfo(&access).await?;
+    let proof = proven(&answer, &email, &access, utc_now_iso_secs(env.now_secs))?;
+    Some((key, proof))
+}
+
 pub(super) async fn prove(home: &Path, env: &SpecialEnv<'_>) {
+    use futures_util::StreamExt;
+    let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut tracker = ReadTracker::default();
     let found = logins(home, &mut tracker);
-    let Ok(mut proofs) = read_proofs(home) else {
+    let Ok(proofs) = read_proofs(home) else {
         return;
     };
-    let before = proofs.clone();
     let google = GoogleUserinfo;
     let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
-    for login in &found {
-        let Some(key) = login.key() else {
-            continue;
-        };
-        if proofs.contains_key(&key) {
-            continue;
-        }
-        let Some(access) = current_access(home, login, env).await else {
-            continue;
-        };
-        let Some(answer) = transport.userinfo(&access).await else {
-            continue;
-        };
-        if let Some(proof) = proven(
-            &answer,
-            login.email().as_deref(),
-            utc_now_iso_secs(env.now_secs),
-        ) {
-            proofs.insert(key, proof);
-        }
+    let pending = found
+        .iter()
+        .filter(|login| login.email().is_some() && login.proof(&proofs, now_ms).is_none());
+    let deadline = tokio::time::Instant::now() + PROVE_BUDGET;
+    let mut checks = futures_util::stream::iter(pending)
+        .map(|login| check(home, env, transport, login, now_ms))
+        .buffer_unordered(CHECKS_AT_ONCE);
+    let mut verified = Vec::new();
+    while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, checks.next()).await {
+        verified.extend(answer);
     }
-    if tracker.total_failures() == 0 {
-        let live: Vec<String> = found.iter().filter_map(Login::key).collect();
-        proofs.retain(|key, _| live.contains(key));
-    }
-    if proofs != before {
-        write_proofs(home, &proofs);
+    drop(checks);
+    let live: Vec<String> = found.iter().filter_map(Login::key).collect();
+    let stale = tracker.total_failures() == 0 && proofs.keys().any(|key| !live.contains(key));
+    if !verified.is_empty() || stale {
+        let home = home.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || merge_proofs(&home, verified)).await;
     }
 }
 
-pub(super) fn candidates(home: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
+pub(super) fn candidates(
+    home: &Path,
+    env: &SpecialEnv<'_>,
+    tracker: &mut ReadTracker,
+) -> Vec<Value> {
     let found = logins(home, tracker);
     if found.is_empty() {
         return Vec::new();
@@ -311,21 +385,18 @@ pub(super) fn candidates(home: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
         tracker.record_failure();
         return Vec::new();
     };
+    let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut out = Vec::new();
     for login in found {
-        let (Some(mut credential), Some(key)) = (login.credential(), login.key()) else {
-            continue;
-        };
-        let (Some(token), Some(proof)) = (agy_token(&login.value), proofs.get(&key)) else {
-            tracker.record_failure();
-            continue;
-        };
-        if login.email().is_some_and(|named| named != proof.email) {
-            tracker.record_failure();
-            continue;
-        }
-        let Some(identity) = agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
+        let (Some(mut credential), Some(proof)) =
+            (login.credential(), login.proof(&proofs, now_ms))
         else {
+            continue;
+        };
+        let (Some(token), Some(identity)) = (
+            agy_token(&login.value),
+            agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject))),
+        ) else {
             tracker.record_failure();
             continue;
         };
@@ -404,12 +475,29 @@ mod tests {
     }
 
     fn sign_in(home: &Path, access: &str, refresh: &str, expiry: &str) -> PathBuf {
-        let folder = home.join(HOMES).join(FOLDER).join("antigravity-acp");
+        sign_in_at(
+            home,
+            FOLDER,
+            Some("Person@Example.com"),
+            access,
+            refresh,
+            expiry,
+        )
+    }
+
+    fn sign_in_at(
+        home: &Path,
+        folder: &str,
+        email: Option<&str>,
+        access: &str,
+        refresh: &str,
+        expiry: &str,
+    ) -> PathBuf {
+        let folder = home.join(HOMES).join(folder).join("antigravity-acp");
         fs::create_dir_all(&folder).expect("T3 instance home");
         let file = folder.join("antigravity-oauth-token");
-        let body = json!({
+        let mut body = json!({
             "auth_method": "consumer",
-            "id_token_email": "Person@Example.com",
             "token": {
                 "access_token": access,
                 "refresh_token": refresh,
@@ -418,6 +506,9 @@ mod tests {
                 "expires_in": 3599
             }
         });
+        if let Some(email) = email {
+            body["id_token_email"] = json!(email);
+        }
         fs::write(&file, body.to_string()).expect("T3 sign-in");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private sign-in");
         file
@@ -454,7 +545,12 @@ mod tests {
             });
             format!("printf '%s' '{token}' > \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n")
         });
-        let script = format!("#!/bin/sh\n{renew}printf '%s' '{}'\n", usage_json());
+        let calls = directory.join("calls");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n{renew}printf '%s' '{}'\n",
+            calls.display(),
+            usage_json()
+        );
         let binary = directory.join("agy");
         aac_test_support::write_executable(&binary, script.as_bytes(), 0o700).expect("fake agy");
         binary
@@ -477,7 +573,7 @@ mod tests {
 
         let before = listed(&home, &env);
         assert!(before.candidates.is_empty());
-        assert_eq!(before.incomplete_selectors, ["t3"]);
+        assert!(before.incomplete_selectors.is_empty());
 
         prove(&home, &env).await;
         let after = listed(&home, &env);
@@ -499,24 +595,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_t3_sign_in_google_does_not_confirm_stays_unread() {
-        for (why, answer) in [
-            ("no answer", None),
+    async fn a_t3_sign_in_google_does_not_confirm_is_left_out() {
+        for (why, file_email, answer) in [
+            ("no answer", Some("person@example.com"), None),
             (
                 "unverified email",
+                Some("person@example.com"),
                 Some(person("1234", "person@example.com", false)),
             ),
             (
                 "another email",
+                Some("person@example.com"),
                 Some(person("1234", "someone@example.com", true)),
             ),
             (
                 "a malformed account id",
+                Some("person@example.com"),
                 Some(person("abc", "person@example.com", true)),
+            ),
+            (
+                "a file that names no account",
+                None,
+                Some(person("1234", "person@example.com", true)),
+            ),
+            (
+                "a file whose account is not an email",
+                Some("invalid"),
+                Some(person("1234", "person@example.com", true)),
             ),
         ] {
             let (_dir, home) = fixture_home();
-            sign_in(&home, "access-a", "refresh-a", LATER);
+            sign_in_at(&home, FOLDER, file_email, "access-a", "refresh-a", LATER);
             let google = Google::new(answer.into_iter().map(|a| ("access-a", a)).collect());
             let env = SpecialEnv {
                 now_secs: Some(NOW),
@@ -526,8 +635,265 @@ mod tests {
             prove(&home, &env).await;
             let inventory = listed(&home, &env);
             assert!(inventory.candidates.is_empty(), "{why}");
-            assert_eq!(inventory.incomplete_selectors, ["t3"], "{why}");
+            assert!(inventory.incomplete_selectors.is_empty(), "{why}");
         }
+        let (_dir, home) = fixture_home();
+        sign_in_at(
+            &home,
+            FOLDER,
+            Some("PERSON@example.com"),
+            "access-a",
+            "refresh-a",
+            LATER,
+        );
+        let google = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+        assert_eq!(
+            listed(&home, &env).candidates.len(),
+            1,
+            "case is not identity"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_t3_sign_in_whose_current_token_changed_is_confirmed_again() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        let google = Google::new(vec![
+            ("access-a", person("1234", "person@example.com", true)),
+            ("access-renewed", person("1234", "person@example.com", true)),
+            ("access-other", person("9999", "someone@example.com", true)),
+        ]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+        assert_eq!(listed(&home, &env).candidates.len(), 1);
+
+        sign_in(&home, "access-other", "refresh-a", LATER);
+        assert!(
+            listed(&home, &env).candidates.is_empty(),
+            "the earlier answer does not cover a different current token"
+        );
+        prove(&home, &env).await;
+        assert!(listed(&home, &env).candidates.is_empty());
+
+        sign_in(&home, "access-renewed", "refresh-a", LATER);
+        prove(&home, &env).await;
+        assert_eq!(
+            listed(&home, &env).candidates[0]["identity"],
+            person_identity()
+        );
+
+        sign_in(&home, "access-expired", "refresh-a", EARLIER);
+        assert_eq!(
+            listed(&home, &env).candidates.len(),
+            1,
+            "an expired token is renewed from the confirmed refresh token"
+        );
+        assert_eq!(
+            google.asked(),
+            ["access-a", "access-other", "access-renewed"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_t3_sign_in_beside_many_empty_instance_folders_is_still_read() {
+        let (_dir, home) = fixture_home();
+        for index in 0..40 {
+            fs::create_dir_all(home.join(HOMES).join(format!("{index:064x}")))
+                .expect("empty instance folder");
+        }
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        let google = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+        let inventory = listed(&home, &env);
+        assert_eq!(inventory.candidates.len(), 1);
+        assert!(inventory.incomplete_selectors.is_empty());
+
+        let (_dir, home) = fixture_home();
+        for index in 0..=MAX_LOGINS {
+            sign_in_at(
+                &home,
+                &format!("{index:064x}"),
+                Some("person@example.com"),
+                &format!("access-{index}"),
+                &format!("refresh-{index}"),
+                LATER,
+            );
+        }
+        let mut tracker = ReadTracker::default();
+        assert_eq!(logins(&home, &mut tracker).len(), MAX_LOGINS);
+        assert_eq!(tracker.total_failures(), 1, "more sign-ins than are read");
+    }
+
+    struct Concurrent<'a> {
+        home: &'a Path,
+        during: Box<dyn Fn(&Path) + Send + Sync + 'a>,
+        answers: Vec<(&'static str, Value)>,
+    }
+
+    impl IdentityTransport for Concurrent<'_> {
+        fn userinfo<'a>(
+            &'a self,
+            access_token: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+            (self.during)(self.home);
+            let answer = self
+                .answers
+                .iter()
+                .find(|(access, _)| *access == access_token)
+                .map(|(_, answer)| answer.clone());
+            Box::pin(async move { answer })
+        }
+    }
+
+    fn other_proof(key_of: &str, sub: &str, access: &str) -> (String, Proof) {
+        (
+            sha256_hex(format!("antigravity-t3:{key_of}")),
+            Proof {
+                email: "person@example.com".into(),
+                subject: sub.into(),
+                access: access_digest(access),
+                verified_at: "2026-12-01T00:00:00Z".into(),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn two_inventories_confirming_at_once_keep_both_answers() {
+        let (_dir, home) = fixture_home();
+        let second = "1".repeat(64);
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        sign_in_at(
+            &home,
+            &second,
+            Some("person@example.com"),
+            "access-b",
+            "refresh-b",
+            LATER,
+        );
+        let transport = Concurrent {
+            home: &home,
+            during: Box::new(|home| {
+                merge_proofs(home, vec![other_proof("refresh-a", "1234", "access-a")])
+            }),
+            answers: vec![("access-b", person("5678", "person@example.com", true))],
+        };
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&transport),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+        let proofs = read_proofs(&home).expect("answers");
+        assert_eq!(proofs.len(), 2, "{proofs:?}");
+
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        let replaced = home.join(HOMES).join(FOLDER);
+        let transport = Concurrent {
+            home: &home,
+            during: Box::new(move |home| {
+                let _ = fs::remove_dir_all(&replaced);
+                sign_in_at(
+                    home,
+                    &"2".repeat(64),
+                    Some("person@example.com"),
+                    "access-c",
+                    "refresh-c",
+                    LATER,
+                );
+                merge_proofs(home, vec![other_proof("refresh-c", "4321", "access-c")]);
+            }),
+            answers: vec![("access-a", person("1234", "person@example.com", true))],
+        };
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&transport),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+        let proofs = read_proofs(&home).expect("answers");
+        assert_eq!(
+            proofs.keys().cloned().collect::<Vec<_>>(),
+            [sha256_hex("antigravity-t3:refresh-c")],
+            "the replaced sign-in's answer goes and the new one stays"
+        );
+    }
+
+    struct Slow {
+        delays: Vec<(&'static str, Duration)>,
+    }
+
+    impl IdentityTransport for Slow {
+        fn userinfo<'a>(
+            &'a self,
+            access_token: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+            let delay = self
+                .delays
+                .iter()
+                .find(|(access, _)| *access == access_token)
+                .map(|(_, delay)| *delay);
+            Box::pin(async move {
+                tokio::time::sleep(delay?).await;
+                Some(person("1234", "person@example.com", true))
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn confirmations_run_together_and_stop_at_the_inventory_budget() {
+        let (_dir, home) = fixture_home();
+        let slow = Duration::from_millis(5_500);
+        let names = ["a", "b", "c", "d"];
+        for (index, name) in names.iter().enumerate() {
+            sign_in_at(
+                &home,
+                &format!("{index:064x}"),
+                Some("person@example.com"),
+                &format!("access-{name}"),
+                &format!("refresh-{name}"),
+                LATER,
+            );
+        }
+        let transport = Slow {
+            delays: vec![
+                ("access-a", slow),
+                ("access-b", slow),
+                ("access-c", slow),
+                ("access-d", Duration::from_secs(3_600)),
+            ],
+        };
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&transport),
+            ..SpecialEnv::default()
+        };
+        let started = tokio::time::Instant::now();
+        prove(&home, &env).await;
+        assert!(started.elapsed() <= PROVE_BUDGET, "{:?}", started.elapsed());
+        let proofs = read_proofs(&home).expect("answers");
+        assert_eq!(proofs.len(), 3, "finished answers are kept: {proofs:?}");
     }
 
     #[tokio::test]
@@ -579,6 +945,11 @@ mod tests {
         };
         prove(&home, &env).await;
         assert_eq!(google.asked(), ["renewed-access"]);
+        assert_eq!(
+            fs::read_to_string(tools.path().join("bin").join("calls")).expect("agy calls"),
+            "models\n",
+            "renewal lists models and reads no quota"
+        );
         assert_eq!(
             listed(&home, &env).candidates[0]["identity"],
             person_identity()

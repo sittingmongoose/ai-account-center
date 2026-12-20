@@ -25,6 +25,12 @@ const PASSING_FAILURES: &[&str] = &[
 
 const REFUSALS: &[&str] = &["needs_sign_in", "no_quota"];
 
+const FUTURE_SLACK_MS: i64 = 5 * 60_000;
+
+pub(super) fn moment(value: &Value) -> Option<i64> {
+    rows::stamp(value).and_then(|iso| aac_views::js::parse_date(&iso).ok().flatten())
+}
+
 pub(super) fn grade(sample: Option<&Value>, failure: Option<&str>) -> Grade {
     let status = sample.and_then(|reading| reading["status"].as_str());
     let measured = sample.is_some_and(|reading| {
@@ -72,7 +78,7 @@ pub(super) fn saved_record(
     })
 }
 
-pub(super) fn saved(record: Option<Value>, key: &str, identity: &Value) -> Option<Saved> {
+pub(super) fn saved(record: Option<Value>, key: &str, identity: &Value, now: i64) -> Option<Saved> {
     let record = record?;
     let saved = &record["saved"];
     let matches = record["version"] == 1
@@ -81,7 +87,8 @@ pub(super) fn saved(record: Option<Value>, key: &str, identity: &Value) -> Optio
         && identity["key"].is_string()
         && record["identity"]["kind"] == identity["kind"]
         && record["identity"]["key"] == identity["key"]
-        && grade(Some(&saved["reading"]), None) == Grade::Fresh;
+        && grade(Some(&saved["reading"]), None) == Grade::Fresh
+        && moment(&saved["reading"]["sampledAt"]).is_some_and(|at| at <= now + FUTURE_SLACK_MS);
     if !matches {
         return None;
     }

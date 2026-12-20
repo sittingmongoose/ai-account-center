@@ -1,0 +1,187 @@
+use super::{Producer, reading};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Observations {
+    entries: tokio::sync::Mutex<BTreeMap<String, Entry>>,
+}
+
+struct Entry {
+    record: Option<Value>,
+    written: bool,
+}
+
+fn order(record: &Value) -> Option<i64> {
+    let saved = &record["saved"];
+    reading::moment(&saved["reading"]["sampledAt"])
+        .or_else(|| saved["at"].as_i64())
+        .or_else(|| record["primaryFailure"]["refusedAt"].as_i64())
+}
+
+fn forgotten(key: &str, identity: &Value, refused_at: i64) -> Value {
+    json!({
+        "version":1,"key":key,
+        "identity":{"kind":identity["kind"],"key":identity["key"]},
+        "primary":null,"saved":null,"nextAttempt":0,
+        "primaryFailure":{"refusedAt":refused_at}
+    })
+}
+
+impl Producer {
+    async fn stored(&self, entries: &mut BTreeMap<String, Entry>, key: &str) -> Option<Value> {
+        if let Some(entry) = entries.get(key) {
+            return entry.record.clone();
+        }
+        let root = self.root.clone();
+        let file = format!("{key}.json");
+        let record = tokio::task::spawn_blocking(move || {
+            super::super::provider_caches::load(
+                &root,
+                crate::collection_cache::OBSERVATIONS,
+                Some(&file),
+                true,
+            )
+            .ok()
+            .flatten()
+        })
+        .await
+        .ok()
+        .flatten();
+        entries.insert(
+            key.to_owned(),
+            Entry {
+                record: record.clone(),
+                written: true,
+            },
+        );
+        record
+    }
+
+    async fn write_pending(&self, entries: &mut BTreeMap<String, Entry>) {
+        let pending: Vec<(String, Value)> = entries
+            .iter()
+            .filter(|(_, entry)| !entry.written)
+            .filter_map(|(key, entry)| Some((key.clone(), entry.record.clone()?)))
+            .collect();
+        for (key, record) in pending {
+            let owners = self.owners.clone();
+            let root = self.root.clone();
+            let name = key.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                crate::collection_cache::write(
+                    &owners,
+                    &root,
+                    crate::collection_cache::OBSERVATIONS,
+                    &name,
+                    &aac_views::js_json::write(&record),
+                )
+            })
+            .await
+            .is_ok_and(|result| result.is_ok());
+            if let Some(entry) = entries.get_mut(&key) {
+                entry.written = written;
+            }
+        }
+    }
+
+    pub(super) async fn saved_observation(&self, key: &str) -> Option<Value> {
+        let mut entries = self.observations.entries.lock().await;
+        self.stored(&mut entries, key).await
+    }
+
+    pub(super) async fn keep_observation(&self, key: String, record: Value) {
+        let mut entries = self.observations.entries.lock().await;
+        let current = self.stored(&mut entries, &key).await;
+        let newer = match (order(&record), current.as_ref().and_then(order)) {
+            (Some(new), Some(old)) => new > old,
+            (new, _) => new.is_some(),
+        };
+        if newer {
+            entries.insert(
+                key,
+                Entry {
+                    record: Some(record),
+                    written: false,
+                },
+            );
+        }
+        self.write_pending(&mut entries).await;
+    }
+
+    pub(super) async fn forget_observation(
+        &self,
+        key: String,
+        identity: &Value,
+        refused_at: i64,
+        from: impl Fn(&Value) -> bool,
+    ) {
+        let mut entries = self.observations.entries.lock().await;
+        let current = self.stored(&mut entries, &key).await;
+        let forget = current.as_ref().is_some_and(|record| {
+            record["saved"].is_object()
+                && from(&record["saved"]["host"])
+                && order(record).is_some_and(|at| at <= refused_at)
+        });
+        if forget {
+            let record = forgotten(&key, identity, refused_at);
+            entries.insert(
+                key,
+                Entry {
+                    record: Some(record),
+                    written: false,
+                },
+            );
+        }
+        self.write_pending(&mut entries).await;
+    }
+
+    pub(super) async fn retry_observations(&self) {
+        let mut entries = self.observations.entries.lock().await;
+        self.write_pending(&mut entries).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Producer;
+    use serde_json::{Value, json};
+
+    fn memory(key: &str, at: i64, found: Value) -> Value {
+        json!({
+            "version":1,"key":key,"identity":null,"primary":null,
+            "saved":{"at":at,"found":found,"hosts":[]},"nextAttempt":0
+        })
+    }
+
+    #[tokio::test]
+    async fn an_older_result_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let owners = super::super::tests::collection_owners();
+        let key = "c".repeat(64);
+        let producer = Producer::new(dir.path().to_path_buf(), owners.clone());
+        producer
+            .keep_observation(key.clone(), memory(&key, 200, json!(["newer"])))
+            .await;
+        producer
+            .keep_observation(key.clone(), memory(&key, 100, json!(["older"])))
+            .await;
+        let saved = |record: Option<Value>| record.expect("saved")["saved"]["found"].clone();
+        assert_eq!(
+            saved(producer.saved_observation(&key).await),
+            json!(["newer"])
+        );
+        let restarted = Producer::new(dir.path().to_path_buf(), owners.clone());
+        assert_eq!(
+            saved(restarted.saved_observation(&key).await),
+            json!(["newer"])
+        );
+        restarted
+            .keep_observation(key.clone(), memory(&key, 300, json!(["latest"])))
+            .await;
+        assert_eq!(
+            saved(restarted.saved_observation(&key).await),
+            json!(["latest"])
+        );
+    }
+}

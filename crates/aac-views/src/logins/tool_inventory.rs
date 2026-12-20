@@ -115,7 +115,7 @@ fn row(
     let provider_label = provider.label();
     let (kind, kind_label, tool, renewer) = provider_facts(provider_id);
     let (tool, renewer) = match login.location {
-        Location::T3Home => ("T3 Codex".into(), renewer),
+        Location::T3Home => (format!("T3 {provider_label}"), renewer),
         Location::Omp => (format!("OMP · {provider_label}"), "OMP itself"),
         Location::SavedCopy => (format!("AAC · {provider_label}"), "AAC"),
         Location::AntigravityCli => ("Antigravity CLI".into(), renewer),
