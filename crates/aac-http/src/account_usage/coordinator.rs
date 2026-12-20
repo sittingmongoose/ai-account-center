@@ -1679,7 +1679,11 @@ impl FailoverCoordinator {
                     .await
                 {
                     AttemptOutcome::Done => {
-                        if !Self::uses_primary_selector(target, entry_host, candidate) {
+                        if !Self::uses_primary_selector(target, entry_host, candidate)
+                            && candidate
+                                .selectors
+                                .iter()
+                                .any(|selector| selector.starts_with("claude-desktop-profile:")) {
                             for source in &target.primary_sources {
                                 if source.host.key() != entry_host.key()
                                     && !scanned_lists
@@ -1843,6 +1847,7 @@ impl FailoverCoordinator {
             }
         }
         state.next_attempt = state.next_attempt.max(self.now() + 30_000.0);
+        self.persist(target, state);
         Ok(())
     }
 
