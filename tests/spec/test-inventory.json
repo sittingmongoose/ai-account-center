@@ -3351,12 +3351,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "native/aac-usage/src/private_file.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "native/aac-usage/src/protocol.rs",
       "kind": "internal",
       "evidence": [],

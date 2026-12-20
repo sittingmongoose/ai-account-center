@@ -1,5 +1,6 @@
 use super::{Candidate, DbRead};
-use crate::private_file::{HeldLock, Reader, TEMP_SUFFIX, Writer, locked_dir, read_capped, unsealed, write_replacing};
+use crate::fsx::private_files::{HeldLock, TEMP_SUFFIX, locked_dir, read_capped, write_replacing};
+use crate::private_file::{Reader, Writer, unsealed};
 use crate::read::fast_hash::key_hash;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;

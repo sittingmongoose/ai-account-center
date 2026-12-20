@@ -1,3 +1,4 @@
+use crate::fsx::private_files::{private_dir, read_capped, read_capped_into, replace_synced, write_private_synced};
 use crate::prior::{CompactHash, PriorKindMap, PriorPrint, PriorState};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use serde::Deserialize;
@@ -5,8 +6,7 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const BUCKETS: usize = 256;
@@ -485,11 +485,8 @@ impl Store {
         let root = Self::root(index);
         let owner = root.join(id);
         let dir = owner.join(kind);
-        private_dirs(&dir).ok()?;
-        if fs::symlink_metadata(&dir).ok()?.file_type().is_symlink() {
-            return None;
-        }
-        let _ = private_write(&owner.join(USED_FILE), &now_ms().to_le_bytes());
+        private_dir(&dir)?;
+        let _ = write_private_synced(&owner.join(USED_FILE), &now_ms().to_le_bytes());
         prune(&root, id);
         Some(Store {
             dir,
@@ -518,17 +515,10 @@ impl Store {
 
     fn read_bucket(&mut self, bucket: usize, digest: u64) -> Option<&[u8]> {
         let path = self.bucket_path(bucket);
-        let meta = fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_BUCKET_BYTES {
-            return None;
-        }
         let Store { id, kind, codec, .. } = self;
         let mut file = std::mem::take(&mut codec.file);
-        file.clear();
-        let read = fs::File::open(&path)
-            .ok()
-            .and_then(|handle| handle.take(MAX_BUCKET_BYTES).read_to_end(&mut file).ok());
-        let trusted = read.and_then(|_| {
+        let read = read_capped_into(&path, MAX_BUCKET_BYTES, &mut file);
+        let trusted = read.and_then(|()| {
             let body = file.strip_prefix(MAGIC.as_slice())?;
             let (stored, body) = body.split_first_chunk::<8>()?;
             let (seal, frame) = body.split_first_chunk::<SEAL_BYTES>()?;
@@ -567,7 +557,7 @@ impl Store {
         codec.file.extend_from_slice(&digest.to_le_bytes());
         codec.file.extend_from_slice(&seal);
         codec.file.extend_from_slice(&codec.frame);
-        replace_file(&self.bucket_path(bucket), &self.codec.file)
+        replace_synced(&self.bucket_path(bucket), &self.codec.file)
     }
 
     pub fn remove(&self, bucket: usize) -> bool {
@@ -579,7 +569,8 @@ impl Store {
 
     pub fn checked(&self) -> Box<[u64; BUCKETS]> {
         let mut out = Box::new([0u64; BUCKETS]);
-        let Ok(bytes) = fs::read(self.dir.join("checked")) else {
+        let cap = (CHECKED_MAGIC.len() + BUCKETS * 8) as u64;
+        let Some(bytes) = read_capped(&self.dir.join("checked"), cap) else {
             return out;
         };
         let Some(body) = bytes.strip_prefix(CHECKED_MAGIC.as_slice()) else {
@@ -600,7 +591,7 @@ impl Store {
         for slot in checked {
             bytes.extend_from_slice(&slot.to_le_bytes());
         }
-        replace_file(&self.dir.join("checked"), &bytes)
+        replace_synced(&self.dir.join("checked"), &bytes)
     }
 }
 
@@ -624,8 +615,7 @@ fn prune(root: &Path, keep: &str) {
         })
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| {
-            let used = fs::read(entry.path().join(USED_FILE))
-                .ok()
+            let used = read_capped(&entry.path().join(USED_FILE), 64)
                 .and_then(|bytes| bytes.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes))
                 .unwrap_or(0);
             (used, entry.path())
@@ -638,37 +628,4 @@ fn prune(root: &Path, keep: &str) {
     for (_, path) in owners.into_iter().skip(KEPT_LEDGERS - 1) {
         let _ = fs::remove_dir_all(path);
     }
-}
-
-fn private_dirs(dir: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)
-}
-
-fn private_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_data()
-}
-
-fn replace_file(path: &Path, bytes: &[u8]) -> bool {
-    let temp = path.with_extension(format!("new-{}", std::process::id()));
-    if private_write(&temp, bytes).is_err() || fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(&temp);
-        return false;
-    }
-    true
 }

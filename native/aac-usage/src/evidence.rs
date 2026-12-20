@@ -1,9 +1,9 @@
 use crate::collector::{Collector, Tokens};
-use crate::prior::PriorState;
-use crate::private_file::{
-    DirLock, HeldLock, Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
-    write_temp,
+use crate::fsx::private_files::{
+    DirLock, HeldLock, TEMP_SUFFIX, locked_dir, private_dir, publish, read_capped, write_replacing, write_temp,
 };
+use crate::prior::PriorState;
+use crate::private_file::{Reader, Writer, unsealed};
 use crate::read::fast_hash::key_hash;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -1025,7 +1025,7 @@ impl Evidence {
             let current = match entry {
                 Some((stash, kept)) => {
                     let written = Self::entry_name(&kind, &filekey, kept).is_some_and(|name| match stash {
-                        Stash::Disk(temp) => fs::rename(temp, folder.join(name)).is_ok(),
+                        Stash::Disk(temp) => publish(&temp, &folder.join(name)).is_ok(),
                         Stash::Memory(bytes) => {
                             private_dir(&folder).is_some() && write_replacing(&folder, &name, &bytes).is_ok()
                         }
