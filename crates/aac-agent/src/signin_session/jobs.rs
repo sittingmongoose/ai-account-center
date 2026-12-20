@@ -622,6 +622,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fake_claude_cli_url_code_round_trip_keeps_secrets_out_of_the_transcript() {
+        let (spawner, fake) = fake_spawner();
+        let (clock, _) = clock_at(1_700_000_000_000);
+        let (handle, mut events) = start(
+            "job_0123456789abcdef".into(),
+            {
+                let mut s = spec(Kind::SupervisedCli);
+                s.provider = "claude".into();
+                s.mode = "signin-again".into();
+                s.account_id = Some("claude:gmail".into());
+                s.profile_name = Some("gmail".into());
+                s.allowed_origins = vec!["https://claude.ai".into()];
+                s.command = Command {
+                    file: "/fake/claude".into(),
+                    args: vec!["auth".into(), "login".into()],
+                    env: Default::default(),
+                    pty: false,
+                    antigravity_driver: None,
+                };
+                s
+            },
+            clock,
+            spawner,
+            None,
+        );
+        let mut fake = fake.lock().await;
+        fake.tx
+            .send(ProcessEvent::Data(
+                "Open this URL to sign in: https://claude.ai/oauth/authorize?state=xyz\n".into(),
+            ))
+            .unwrap();
+        let mut jobs = wait_state(&mut events, "awaiting_code").await;
+        handle.submit_code("SECRET-CODE-123");
+        let written = fake.input.recv().await.unwrap();
+        assert_eq!(written, "SECRET-CODE-123\n");
+        fake.tx
+            .send(ProcessEvent::Data("Login successful.\n".into()))
+            .unwrap();
+        fake.tx.send(ProcessEvent::Exit(Some(0), None)).unwrap();
+        drop(fake);
+        let (rest, result, _) = collect(events).await;
+        jobs.extend(rest);
+        let states: Vec<&str> = jobs.iter().map(|j| j["state"].as_str().unwrap()).collect();
+        assert!(states.contains(&"awaiting_code"), "{states:?}");
+        let result = result.unwrap();
+        assert_eq!(result["installPending"], true);
+        assert_eq!(result["job"]["provider"], "claude");
+        let transcript = format!("{jobs:?}{result:?}");
+        assert!(!transcript.contains("SECRET-CODE-123"), "code stays out of the transcript");
+        assert!(!transcript.contains("synthetic-token"), "tokens stay out of the transcript");
+        let _ = handle;
+    }
+
+    #[tokio::test]
     async fn cancel_kills_and_clears_verification() {
         let (spawner, fake) = fake_spawner();
         let (clock, _) = clock_at(1_700_000_000_000);
