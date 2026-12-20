@@ -249,13 +249,33 @@ fn desktop_candidates_with(
     for root in default_roots {
         put(&mut roots, (root, defaults.clone(), None, "default".into()));
     }
-    let roaming = match proof::scope_opt(|| claude_store_dirs(&store)) {
+    let store_blocked = {
+        let mut path = home.to_path_buf();
+        let mut blocked = false;
+        if let Ok(rel) = store.strip_prefix(home) {
+            for component in rel.components() {
+                path.push(component.as_os_str());
+                if std::fs::symlink_metadata(&path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+        }
+        blocked
+    };
+    let roaming = if store_blocked {
+        out.incomplete.extend(families.map(String::from));
+        vec![]
+    } else { match proof::scope_opt(|| claude_store_dirs(&store)) {
         Some(dirs) => dirs,
         None => {
             out.incomplete.extend(families.map(String::from));
             vec![]
         }
-    };
+    } };
     for root in roaming {
         if std::fs::symlink_metadata(&root)
             .map(|m| m.file_type().is_symlink())
