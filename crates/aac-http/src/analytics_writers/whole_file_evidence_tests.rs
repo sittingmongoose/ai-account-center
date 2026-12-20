@@ -1738,7 +1738,7 @@ fn a_partially_restored_file_delivered_before_a_cut_keeps_its_missing_turns() {
             .set_modified(b_time)
             .expect("mtime b");
 
-        let a_key = aac_usage::util::filekey("omp", &a);
+        let a_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&a));
         let scan3 = lab.scan_lines(true, cut_scan.then_some(3));
         let a_delivered = scan3["kinds"]["omp"]["fingerprints"]
             .as_object()
@@ -1825,7 +1825,7 @@ fn a_record_carried_in_a_cut_scan_and_moved_elsewhere_counts_once_after_reread()
             .expect("mtime");
     }
 
-    let a_key = aac_usage::util::filekey("omp", &a);
+    let a_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&a));
     let cut = lab.scan_lines(true, Some(3));
     assert!(lab.partial(&cut), "cut scan must be partial: {cut}");
     let a_cut_rows: u64 = cut["rows"]
@@ -1919,7 +1919,7 @@ fn an_output_cap_stop_after_whole_delivery_keeps_missing_records_and_unvisited_f
         let dir = lab.sessions("project");
         let a = (0..64usize)
             .map(|k| dir.join(format!("2026-12-17T10-00-{k:02}_a{k:02}.jsonl")))
-            .min_by_key(|p| aac_usage::util::filekey("omp", p))
+            .min_by_key(|p| aac_usage::util::filekey("omp", &aac_usage::util::realpath(p)))
             .expect("min a");
         lab.write(
             &a,
@@ -1989,8 +1989,11 @@ fn an_output_cap_stop_after_whole_delivery_keeps_missing_records_and_unvisited_f
                 .expect("mtime c");
         }
 
-        let a_key = aac_usage::util::filekey("omp", &a);
-        let last_key = aac_usage::util::filekey("omp", rest.last().expect("last"));
+        let a_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&a));
+        let last_key = aac_usage::util::filekey(
+            "omp",
+            &aac_usage::util::realpath(rest.last().expect("last")),
+        );
         let last_rec = lab
             .records_dir()
             .join(aac_usage::kind_folder("omp"))
