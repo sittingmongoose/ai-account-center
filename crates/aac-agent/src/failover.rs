@@ -499,7 +499,7 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
             out.incomplete.extend(selectors);
             continue;
         }
-        let read_root = proof::scope_opt(|| {
+        let read_root = proof::scope_opt(|| -> Option<Option<Value>> {
             let metadata_path = if root == home.join(".claude") {
                 home.join(".claude.json")
             } else {
