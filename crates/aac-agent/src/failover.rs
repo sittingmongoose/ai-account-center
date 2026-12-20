@@ -499,7 +499,7 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
             out.incomplete.extend(selectors);
             continue;
         }
-        let read_root = proof::scope_opt(|| -> Option<Option<Value>> {
+        let read_root = proof::scope_opt(|| {
             let metadata_path = if root == home.join(".claude") {
                 home.join(".claude.json")
             } else {
@@ -520,10 +520,10 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
             if let Some(scopes) = oauth["scopes"].as_array()
                 && !scopes.iter().any(|scope| scope.as_str() == Some("user:profile"))
             {
-                return Some(None);
+                return None;
             }
             if own && secret(&oauth["refreshToken"]).is_none() {
-                return Some(None);
+                return None;
             }
             let access_token = secret(&oauth["accessToken"])?;
             let plan = desktop_text(&oauth["subscriptionType"], 64);

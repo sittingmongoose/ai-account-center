@@ -145,13 +145,13 @@ type DesktopDecrypt =
 
 fn claude_store_dirs(store: &Path) -> Vec<PathBuf> {
     let Ok(iter) = aac_files::read::entries(store, 8192) else {
-        proof::reject("claude store listing refused");
+        proof::reject();
         return Vec::new();
     };
     let mut result = Vec::new();
     for entry in iter {
         let Ok(entry) = entry else {
-            proof::reject("claude store listing refused");
+            proof::reject();
             return Vec::new();
         };
         let name = entry.file_name().to_string_lossy().into_owned();
