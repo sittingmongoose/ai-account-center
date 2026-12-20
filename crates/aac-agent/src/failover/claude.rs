@@ -1480,7 +1480,6 @@ mod tests {
             std::fs::create_dir_all(store.join(format!("SomeApp{i}"))).unwrap();
         }
         std::fs::create_dir_all(store.join("Caf\u{e9}")).unwrap();
-            .unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(store.join("SomeApp0"), store.join("OtherLink")).unwrap();
         let ctx = Context {
