@@ -1063,7 +1063,8 @@ impl FailoverCoordinator {
         candidate: &UsageCandidate,
     ) -> bool {
         target.primary_sources.iter().any(|source| {
-            source.host.key() == host.key() && candidate.selectors.contains(&source.selector)
+            (source.host.key() == host.key() || source.host.host == host.host)
+                && candidate.selectors.contains(&source.selector)
         })
     }
 
@@ -1618,10 +1619,7 @@ impl FailoverCoordinator {
                             email_matches(
                                 target.expected_email.as_deref(),
                                 candidate.email.as_deref(),
-                            ) && state
-                                .identity
-                                .as_ref()
-                                .is_none_or(|id| same_identity(Some(id), Some(&candidate.identity)))
+                            )
                         })
                     })
             });
@@ -1956,6 +1954,7 @@ impl FailoverCoordinator {
             .and_then(Value::as_str)
             .map(str::to_owned);
         if primary_source {
+            state.primary = Some(candidate.clone());
             state.primary_failure = failure_code.clone();
         }
         if failure_code.as_deref() == Some("needs_sign_in") {
@@ -4876,7 +4875,7 @@ mod tests {
             Ok(json!({"version":1,"action":"inventory","candidates":[],
                 "signInNeededSelectors":["claude-desktop-profile:gmail","claude-profile:gmail"]})),
         );
-        fleet_advance(&fixture, 200_000.0);
+        fleet_advance(&fixture, 500_000.0);
         let _ = coordinator.collect(&target, &template).await;
         assert_eq!(
             coordinator.reading_identity(&target),
