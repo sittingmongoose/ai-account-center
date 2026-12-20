@@ -1934,7 +1934,7 @@ pub fn scan_kind_files(
         distinct.push(path.clone());
     }
     for path in newest_first(&distinct) {
-        if collector.expired() {
+        if collector.expired() || collector.output_full(kind) {
             collector.truncated = true;
             return true;
         }
@@ -2386,6 +2386,10 @@ fn scan_codex_work(
     pass: &mut CodexPass,
 ) -> bool {
     for (_, _, filekey, candidates) in work {
+        if collector.expired() || collector.output_full("codex") {
+            collector.truncated = true;
+            return true;
+        }
         let mut handled_as = CodexHandled::Failed;
         for (index, path) in candidates.iter().enumerate() {
             if collector.expired() {

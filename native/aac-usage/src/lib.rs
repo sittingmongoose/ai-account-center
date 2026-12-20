@@ -21,6 +21,11 @@ pub fn with_fixture_clock<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
+#[cfg(feature = "fixture-clock")]
+pub fn advance_fixture_clock(by: std::time::Duration) {
+    clock::advance(by);
+}
+
 pub fn home_dir(env: &discover::Env) -> Option<PathBuf> {
     if cfg!(windows) {
         if let Some(profile) = env.get("USERPROFILE").filter(|v| !v.is_empty()) {

@@ -384,7 +384,7 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
             .unwrap_or(MAX_FILES)
     });
     for group in groups {
-        if collector.expired() {
+        if collector.expired() || collector.output_full("claude") {
             collector.truncated = true;
             return true;
         }

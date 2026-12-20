@@ -77,6 +77,41 @@ pub struct SessionEvidence {
     pub hash: String,
     pub cwd: Option<String>,
     pub t3: Option<(String, String)>,
+    pub(crate) counted_wire: bool,
+}
+
+impl SessionEvidence {
+    fn wire_bytes(&self, key: &str) -> usize {
+        let base = if self.cwd.is_some() { 119 } else { 26 };
+        base + key.len() + self.hash.len()
+    }
+}
+
+fn row_min_wire(row: &Row) -> usize {
+    67 + row.kind.len()
+        + row.filekey.len()
+        + row.model.len()
+        + row.hour.len()
+        + row.provider.as_ref().map_or(0, |p| 7 + p.len())
+        + row.session.as_ref().map_or(0, |s| 7 + s.len())
+        + if row.stamped { 22 } else { 0 }
+}
+
+fn srow_min_wire(row: &SessionRow) -> usize {
+    79 + row.kind.len()
+        + row.filekey.len()
+        + row.session.len()
+        + row.model.len()
+        + row.provider.as_ref().map_or(0, |p| 7 + p.len())
+        + if row.stamped { 22 } else { 0 }
+}
+
+fn print_min_wire(key: &str, print: &Print) -> usize {
+    50 + key.len()
+        + print.head.len()
+        + print.tail.len()
+        + print.path_key.as_ref().map_or(0, |v| 13 + v.len())
+        + print.file_identity.as_ref().map_or(0, |v| 18 + v.len())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -155,9 +190,15 @@ pub struct Collector {
     pub messages_cut: bool,
     pub msg_cursor: HashMap<(String, String), u64>,
     pub resume: HashMap<(String, String), (u64, Value)>,
+    pub(crate) committed_resume: HashMap<(String, String), (u64, Value)>,
     pub unreadable_logs: Vec<(PathBuf, u64)>,
     pub no_session_logs: Vec<(PathBuf, u64)>,
     pub lines_left: Option<u64>,
+    pub(crate) output_cap: Option<usize>,
+    row_wire_bytes: usize,
+    srow_wire_bytes: usize,
+    fresh_print_wire_bytes: usize,
+    session_wire_bytes: usize,
     pub(crate) grave_resumes: HashMap<(String, String), (u64, crate::protocol::AggregateKey)>,
     pub unreadable_records: HashMap<String, usize>,
     pub kind_wal_unread: HashSet<String>,
@@ -419,9 +460,15 @@ impl Collector {
             messages_cut: false,
             msg_cursor: HashMap::new(),
             resume: HashMap::new(),
+            committed_resume: HashMap::new(),
             unreadable_logs: Vec::new(),
             no_session_logs: Vec::new(),
             lines_left: None,
+            output_cap: None,
+            row_wire_bytes: 0,
+            srow_wire_bytes: 0,
+            fresh_print_wire_bytes: 0,
+            session_wire_bytes: 0,
             grave_resumes: HashMap::new(),
             unreadable_records: HashMap::new(),
             kind_wal_unread: HashSet::new(),
@@ -457,6 +504,48 @@ impl Collector {
 
     pub fn expired(&self) -> bool {
         self.lines_left == Some(0) || crate::clock::now() >= self.deadline
+    }
+
+    pub fn output_full(&self, kind: &str) -> bool {
+        let Some(cap) = self.output_cap else {
+            return false;
+        };
+        if kind == crate::read::grok::KIND {
+            return false;
+        }
+        self.row_wire_bytes
+            .saturating_add(self.srow_wire_bytes)
+            .saturating_add(self.fresh_print_wire_bytes)
+            .saturating_add(self.session_wire_bytes)
+            > cap
+    }
+
+    fn counts_toward_output(&self, kind: &str, filekey: &str) -> bool {
+        !self
+            .prior_print(kind, filekey)
+            .is_some_and(PriorPrint::has_read_through_key)
+    }
+
+    fn fresh_print_weight(&self, kind: &str, key: &str, print: &Print) -> usize {
+        if self.messages_before_ms.is_none() && self.prior_print(kind, key).is_none() {
+            print_min_wire(key, print)
+        } else {
+            0
+        }
+    }
+
+    fn insert_fresh(&mut self, kind: &str, key: String, print: Print) {
+        let add = self.fresh_print_weight(kind, &key, &print);
+        let prev = self
+            .fresh
+            .entry(kind.to_string())
+            .or_default()
+            .insert(key.clone(), print);
+        if let Some(old) = prev {
+            let sub = self.fresh_print_weight(kind, &key, &old);
+            self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_sub(sub);
+        }
+        self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_add(add);
     }
 
     pub fn count_line(&mut self) {
@@ -630,7 +719,7 @@ impl Collector {
         } else {
             false
         };
-        let backfill = self.evidence_backfill_hash(kind, &key);
+        let backfill = self.evidence_backfill_hash(kind, &key, print);
         if !unchanged || scheduled || backfill || self.needs_codex_prefix_replay(kind, path, print) {
             if let Some(map) = self.settled_paths.get_mut(kind) {
                 map.remove_str(&lookup, prints);
@@ -980,18 +1069,21 @@ impl Collector {
         let clock_known = prior.is_some_and(PriorPrint::has_newest_usage_key);
         let recheck_omp_skipped =
             kind == "omp" && same && prior.is_some_and(|p| p.usage_skip_predates_classifier(kind));
-        let resume = if same && resumable(kind) && !reread_codex {
+        let committed_resume = if same && resumable(kind) && !reread_codex {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
                 let state = prior.read_state_json();
-                if state.get("aggregatePage") == Some(&Value::Bool(true)) {
-                    return None;
-                }
-                if self.messages_wanted && prior.msg_through().unwrap_or(0) < through {
-                    return None;
-                }
-                Some((through, state))
+                (state.get("aggregatePage") != Some(&Value::Bool(true))).then_some((through, state))
             })
+        } else {
+            None
+        };
+        let resume = if let Some((through, state)) = &committed_resume {
+            if self.messages_wanted && prior.and_then(PriorPrint::msg_through).unwrap_or(0) < *through {
+                None
+            } else {
+                Some((*through, state.clone()))
+            }
         } else if recheck_omp_skipped {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
@@ -1042,6 +1134,9 @@ impl Collector {
             } else if prior.msg_head().is_none() && same {
                 current.msg_through = Some(through);
             }
+        }
+        if let Some(point) = committed_resume {
+            self.committed_resume.insert((kind.to_string(), key.clone()), point);
         }
         if let Some(point) = resume {
             self.resume.insert((kind.to_string(), key.clone()), point);
@@ -1152,10 +1247,7 @@ impl Collector {
             name: Some(util::display_name(path)),
             decoded: decoded_size(path),
         });
-        self.fresh
-            .entry(kind.to_string())
-            .or_default()
-            .insert(key.to_string(), print);
+        self.insert_fresh(kind, key.to_string(), print);
     }
 
     pub fn finish_resumed(&mut self, kind: &str, key: &str, from: u64) {
@@ -1244,10 +1336,7 @@ impl Collector {
             name: Some(util::display_name(path)),
             decoded: None,
         });
-        self.fresh
-            .entry("omp".to_string())
-            .or_default()
-            .insert(key.to_string(), print);
+        self.insert_fresh("omp", key.to_string(), print);
     }
 
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
@@ -1306,10 +1395,7 @@ impl Collector {
         if pending.usage_skipped == Some(true) || pending.unread_usage == Some(true) {
             self.usage_partial.insert(kind.to_string());
         }
-        self.fresh
-            .entry(kind.to_string())
-            .or_default()
-            .insert(key.to_string(), pending);
+        self.insert_fresh(kind, key.to_string(), pending);
     }
 
     pub fn set_pending<F: FnOnce(&mut Print)>(&mut self, kind: &str, key: &str, change: F) {
@@ -1319,13 +1405,15 @@ impl Collector {
     }
 
     pub fn reopen_file(&mut self, kind: &str, key: &str) {
-        for prints in [self.fresh.get_mut(kind), self.pending.get_mut(kind)]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(old) = self.fresh.get_mut(kind).and_then(|prints| prints.remove(key)) {
+            let sub = self.fresh_print_weight(kind, key, &old);
+            self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_sub(sub);
+        }
+        if let Some(prints) = self.pending.get_mut(kind) {
             prints.remove(key);
         }
         self.resume.remove(&(kind.to_string(), key.to_string()));
+        self.committed_resume.remove(&(kind.to_string(), key.to_string()));
     }
 
     pub fn preserve_codex_prior_without_change_stamp(&mut self, key: &str) -> bool {
@@ -1360,22 +1448,34 @@ impl Collector {
         let Some(prints) = self.prior.kinds.get("codex").filter(|_| !observed.is_empty()) else {
             return Vec::new();
         };
-        let mut saved: HashMap<(String, (u64, u64)), Vec<String>> = HashMap::new();
+        let mut by_seen: HashMap<(CompactHash, (u64, u64)), Vec<usize>> = HashMap::new();
+        for (index, seen) in observed.iter().enumerate() {
+            by_seen
+                .entry((CompactHash::from_text(&seen.path_key), seen.identity))
+                .or_default()
+                .push(index);
+        }
+        let mut moved = vec![false; observed.len()];
+        let mut remaining = observed.len();
         for (hash, prior) in prints.iter() {
-            if let (Some(path_key), Some(identity)) = (prior.path_key_hash(), prior.file_identity_pair()) {
-                saved
-                    .entry((path_key.to_hex_string(), identity))
-                    .or_default()
-                    .push(hash.to_hex_string());
+            if remaining == 0 {
+                break;
+            }
+            if let (Some(path_key), Some(identity)) = (prior.path_key_hash(), prior.file_identity_pair())
+                && let Some(indices) = by_seen.get(&(path_key, identity))
+            {
+                for &index in indices {
+                    if !moved[index] && !hash.eq_str(&observed[index].session) {
+                        moved[index] = true;
+                        remaining -= 1;
+                    }
+                }
             }
         }
         observed
             .iter()
-            .filter(|seen| {
-                saved
-                    .get(&(seen.path_key.clone(), seen.identity))
-                    .is_some_and(|keys| keys.iter().any(|key| key != &seen.session))
-            })
+            .enumerate()
+            .filter_map(|(index, seen)| moved[index].then_some(seen))
             .collect()
     }
 
@@ -1386,12 +1486,16 @@ impl Collector {
         let fresh = self.fresh.get("codex");
         let settled = self.settled.get("codex");
         let window_start = self.min_date_ms.div_euclid(3_600_000) * 3_600_000;
-        let mut holders: HashMap<(String, (u64, u64)), Vec<String>> = HashMap::new();
+        let fresh_hashes: HashSet<CompactHash> = fresh
+            .into_iter()
+            .flat_map(|confirmed| confirmed.keys().map(|key| CompactHash::from_text(key)))
+            .collect();
+        let mut holders: HashMap<(CompactHash, (u64, u64)), Vec<CompactHash>> = HashMap::new();
         for seen in observed {
             holders
-                .entry((seen.path_key.clone(), seen.identity))
+                .entry((CompactHash::from_text(&seen.path_key), seen.identity))
                 .or_default()
-                .push(seen.session.clone());
+                .push(CompactHash::from_text(&seen.session));
         }
         for (key, print) in fresh.into_iter().flatten() {
             let identity = print.file_identity.as_deref().and_then(|text| {
@@ -1403,9 +1507,9 @@ impl Collector {
             });
             if let (Some(path_key), Some(identity)) = (&print.path_key, identity) {
                 holders
-                    .entry((path_key.clone(), identity))
+                    .entry((CompactHash::from_text(path_key), identity))
                     .or_default()
-                    .push(key.clone());
+                    .push(CompactHash::from_text(key));
             }
         }
         for (hash, _) in settled.into_iter().flatten() {
@@ -1413,26 +1517,20 @@ impl Collector {
                 continue;
             };
             if let (Some(path_key), Some(identity)) = (confirmed.path_key_hash(), confirmed.file_identity_pair()) {
-                holders
-                    .entry((path_key.to_hex_string(), identity))
-                    .or_default()
-                    .push(hash.to_hex_string());
+                holders.entry((path_key, identity)).or_default().push(hash.clone());
             }
         }
         let mut marked: Vec<(String, Print)> = Vec::new();
         for (hash, prior) in prints.iter() {
             if settled.is_some_and(|confirmed| confirmed.contains_key(&hash))
                 || !prior.newest_usage_ms().is_some_and(|at| at >= window_start)
+                || fresh_hashes.contains(&hash)
             {
                 continue;
             }
-            let key = hash.to_hex_string();
-            if fresh.is_some_and(|confirmed| confirmed.contains_key(&key)) {
-                continue;
-            }
             let rewritten_in_place = || {
-                let held = (prior.path_key_hash()?.to_hex_string(), prior.file_identity_pair()?);
-                Some(holders.get(&held)?.iter().any(|session| session != &key))
+                let held = (prior.path_key_hash()?, prior.file_identity_pair()?);
+                Some(holders.get(&held)?.iter().any(|session| session != &hash))
             };
             if !prior.session_rebound() && rewritten_in_place() != Some(true) {
                 continue;
@@ -1445,7 +1543,7 @@ impl Collector {
             print.progress = None;
             print.optional_root = None;
             print.session_rebound = true;
-            marked.push((key, print));
+            marked.push((hash.to_hex_string(), print));
         }
         if !marked.is_empty() {
             self.fresh.entry("codex".to_string()).or_default().extend(marked);
@@ -1533,7 +1631,7 @@ impl Collector {
                     self.row_cap = true;
                     return false;
                 }
-                self.row_list.push(Row {
+                let row = Row {
                     kind: kind.to_string(),
                     filekey: filekey.to_string(),
                     model: model.to_string(),
@@ -1544,7 +1642,11 @@ impl Collector {
                     cost: 0.0,
                     events: 0,
                     stamped,
-                });
+                };
+                if self.counts_toward_output(kind, filekey) {
+                    self.row_wire_bytes = self.row_wire_bytes.saturating_add(row_min_wire(&row));
+                }
+                self.row_list.push(row);
                 self.rows.insert(key, self.row_list.len() - 1);
                 self.row_list.len() - 1
             }
@@ -1657,23 +1759,33 @@ impl Collector {
         }
     }
 
-    fn evidence_backfill_hash(&self, kind: &str, key: &CompactHash) -> bool {
+    fn evidence_backfill_hash(&self, kind: &str, key: &CompactHash, print: &PriorPrint) -> bool {
         self.evidence
             .as_ref()
-            .is_some_and(|evidence| evidence.backfilling() && evidence.backfills(kind, &key.to_hex_string()))
+            .is_some_and(|evidence| evidence.backfilling() && evidence.backfills_hash(kind, key, print))
     }
 
     pub(crate) fn evidence_backfill(&self, kind: &str, filekey: &str) -> bool {
-        self.evidence
-            .as_ref()
-            .is_some_and(|evidence| evidence.backfills(kind, filekey))
+        let Some(evidence) = self.evidence.as_ref() else {
+            return false;
+        };
+        if !evidence.backfilling() {
+            return false;
+        }
+        self.prior_print(kind, filekey)
+            .is_some_and(|print| evidence.backfills(kind, filekey, print))
     }
 
     pub(crate) fn withhold_kind(&mut self, kind: &str) {
         if kind == "cursor" {
             self.cursor_snapshot = None;
         }
-        self.fresh.remove(kind);
+        if let Some(removed) = self.fresh.remove(kind) {
+            for (key, print) in removed {
+                let sub = self.fresh_print_weight(kind, &key, &print);
+                self.fresh_print_wire_bytes = self.fresh_print_wire_bytes.saturating_sub(sub);
+            }
+        }
         self.usage_partial.insert(kind.to_string());
         self.keep_confirmed_kind(kind);
         self.verified_clocks.retain(|(held, _), _| held != kind);
@@ -1708,7 +1820,7 @@ impl Collector {
                     self.row_cap = true;
                     return false;
                 }
-                self.row_list.push(Row {
+                let row = Row {
                     kind: kind.to_string(),
                     filekey: filekey.to_string(),
                     model: model.to_string(),
@@ -1719,7 +1831,11 @@ impl Collector {
                     cost: 0.0,
                     events: 0,
                     stamped: false,
-                });
+                };
+                if self.counts_toward_output(kind, filekey) {
+                    self.row_wire_bytes = self.row_wire_bytes.saturating_add(row_min_wire(&row));
+                }
+                self.row_list.push(row);
                 self.rows.insert(key, self.row_list.len() - 1);
                 self.row_list.len() - 1
             }
@@ -1882,7 +1998,7 @@ impl Collector {
                     self.truncated = true;
                     return false;
                 }
-                self.srow_list.push(SessionRow {
+                let row = SessionRow {
                     kind: kind.to_string(),
                     filekey: filekey.to_string(),
                     session: session.to_string(),
@@ -1894,7 +2010,19 @@ impl Collector {
                     cost: 0.0,
                     events: 0,
                     stamped,
-                });
+                };
+                if self.counts_toward_output(kind, filekey) {
+                    self.srow_wire_bytes = self.srow_wire_bytes.saturating_add(srow_min_wire(&row));
+                    if let Some(evidence) = self.sessions.get_mut(&row.session)
+                        && !evidence.counted_wire
+                    {
+                        evidence.counted_wire = true;
+                        self.session_wire_bytes = self
+                            .session_wire_bytes
+                            .saturating_add(evidence.wire_bytes(&row.session));
+                    }
+                }
+                self.srow_list.push(row);
                 self.srows.insert(key, self.srow_list.len() - 1);
                 self.srow_list.len() - 1
             }
@@ -1924,7 +2052,16 @@ impl Collector {
             .collect();
         self.rows.clear();
         self.srows.clear();
+        self.row_wire_bytes = 0;
+        self.srow_wire_bytes = 0;
+        self.session_wire_bytes = 0;
+        for evidence in self.sessions.values_mut() {
+            evidence.counted_wire = false;
+        }
         for row in rows {
+            if self.counts_toward_output(&row.kind, &row.filekey) {
+                self.row_wire_bytes = self.row_wire_bytes.saturating_add(row_min_wire(&row));
+            }
             let key = (
                 row.kind.clone(),
                 row.filekey.clone(),
@@ -1938,6 +2075,17 @@ impl Collector {
             self.rows.insert(key, self.row_list.len() - 1);
         }
         for row in srows {
+            if self.counts_toward_output(&row.kind, &row.filekey) {
+                self.srow_wire_bytes = self.srow_wire_bytes.saturating_add(srow_min_wire(&row));
+                if let Some(evidence) = self.sessions.get_mut(&row.session)
+                    && !evidence.counted_wire
+                {
+                    evidence.counted_wire = true;
+                    self.session_wire_bytes = self
+                        .session_wire_bytes
+                        .saturating_add(evidence.wire_bytes(&row.session));
+                }
+            }
             let key = (
                 row.kind.clone(),
                 row.filekey.clone(),
@@ -1993,6 +2141,7 @@ impl Collector {
         self.estimated_files.retain(|(k, _)| k != kind);
         self.unread_usage.retain(|(k, _)| k != kind);
         self.resume.retain(|(k, _), _| k != kind);
+        self.committed_resume.retain(|(k, _), _| k != kind);
         self.rows.clear();
         self.rows.shrink_to_fit();
         self.srows.clear();
@@ -2023,8 +2172,12 @@ impl Collector {
             hash,
             cwd: None,
             t3: None,
+            counted_wire: false,
         });
-        if self.capture_cwd && entry.cwd.is_none() {
+        if self.capture_cwd && entry.cwd.is_none() && cwd.is_some() {
+            if entry.counted_wire {
+                self.session_wire_bytes = self.session_wire_bytes.saturating_add(93);
+            }
             entry.cwd = cwd;
         }
     }

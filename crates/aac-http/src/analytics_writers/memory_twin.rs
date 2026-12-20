@@ -875,6 +875,7 @@ fn whole_pass(
                 return;
             }
             let mut cache = Cache::load(engine, host).expect("load");
+            cache.note_settled(&twin.settled_before);
             let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
             let requests = scan_state::Requests::new(
                 args,

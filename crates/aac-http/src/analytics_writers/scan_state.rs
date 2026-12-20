@@ -23,7 +23,7 @@ const CACHE_ROWS: usize = 100_000;
 const SETTLED_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_PRINTS: usize = 120_000;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Limits {
     rows: usize,
     bytes: usize,
@@ -724,7 +724,7 @@ fn pack_settled(settled: &[(&Arc<str>, &Print)]) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(compressed))
 }
 
-fn unpack_settled(text: &str) -> Result<Prints> {
+fn unpack_settled_bytes(text: &str) -> Result<Vec<u8>> {
     use base64::Engine as _;
     use std::io::Read;
     let compressed = base64::engine::general_purpose::STANDARD_NO_PAD.decode(text)?;
@@ -739,7 +739,80 @@ fn unpack_settled(text: &str) -> Result<Prints> {
             "Analytics scanner state part holds too many settled prints",
         ));
     }
-    Ok(serde_json::from_slice(&json)?)
+    Ok(json)
+}
+
+fn unpack_settled(text: &str) -> Result<Prints> {
+    Ok(serde_json::from_slice(&unpack_settled_bytes(text)?)?)
+}
+
+fn check_raw_objects(raw: &[u8], missing_rows: &mut HashSet<&str>) -> Result<bool> {
+    struct Check<'a, 'b> {
+        missing: &'a mut HashSet<&'b str>,
+    }
+    impl<'de> serde::de::Visitor<'de> for Check<'_, '_> {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of prints")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<bool, A::Error> {
+            let mut all_objects = true;
+            while let Some((key, val)) = map.next_entry::<Cow<'de, str>, &'de RawValue>()? {
+                if !val.get().starts_with('{') {
+                    all_objects = false;
+                } else {
+                    self.missing.remove(key.as_ref());
+                }
+            }
+            Ok(all_objects)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(raw);
+    let ok = serde::Deserializer::deserialize_map(
+        &mut de,
+        Check {
+            missing: missing_rows,
+        },
+    )?;
+    de.end()?;
+    Ok(ok)
+}
+
+fn has_newly_settled(raw: &[u8], cutoff: i64) -> bool {
+    if raw == b"{}" {
+        return false;
+    }
+    struct Check(i64);
+    impl<'de> serde::de::Visitor<'de> for Check {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of prints")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<bool, A::Error> {
+            let mut found = false;
+            while let Some((_, val)) = map.next_entry::<serde::de::IgnoredAny, &'de RawValue>()? {
+                if !found && val.get().starts_with('{') {
+                    let fields: scan_print::Fields<'_> =
+                        serde_json::from_str(val.get()).unwrap_or_default();
+                    if scan_print::settled(&fields, self.0) {
+                        found = true;
+                    }
+                }
+            }
+            Ok(found)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(raw);
+    match serde::Deserializer::deserialize_map(&mut de, Check(cutoff)) {
+        Ok(found) if de.end().is_ok() => found,
+        _ => true,
+    }
 }
 
 struct PartPrintRefs<'a> {
@@ -1088,6 +1161,34 @@ impl PartPrints<'_> {
         merge_settled(&mut prints, part.settled_packed.as_deref())?;
         Ok(prints)
     }
+
+    fn check_objects(kind: &str, bytes: &[u8], missing_rows: &mut HashSet<&str>) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct RawPart<'a> {
+            #[serde(default, borrow)]
+            fingerprints: Option<&'a RawValue>,
+            #[serde(default, borrow, rename = "settledPacked")]
+            settled_packed: Option<Cow<'a, str>>,
+            #[serde(default, rename = "costBasisKept")]
+            cost_basis_kept: bool,
+        }
+        let part = serde_json::from_slice::<RawPart<'_>>(bytes)?;
+        if kind == COST_BASIS_KIND && !part.cost_basis_kept {
+            return Ok(true);
+        }
+        if let Some(raw) = part.fingerprints
+            && !check_raw_objects(raw.get().as_bytes(), missing_rows)?
+        {
+            return Ok(false);
+        }
+        if let Some(packed) = part.settled_packed.as_deref() {
+            let json = unpack_settled_bytes(packed)?;
+            if !check_raw_objects(&json, missing_rows)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 fn needs_legacy_hours(print: &Print) -> bool {
@@ -1177,12 +1278,20 @@ pub(super) struct Checkpoint {
     kinds: Vec<String>,
     limits: Limits,
     settled_before: BTreeMap<String, u64>,
+    saved_settled_before: BTreeMap<String, u64>,
     states: Map<String, Value>,
     saved: Saved,
     whole: Option<Box<Cache>>,
     held: Option<Fingerprints>,
     seen: HashMap<String, [u8; 32]>,
     strings: Interner,
+}
+
+fn merge_settled_before(target: &mut BTreeMap<String, u64>, settled: &HashMap<String, u64>) {
+    for (kind, cutoff) in settled {
+        let held = target.entry(kind.clone()).or_default();
+        *held = (*held).max(*cutoff);
+    }
 }
 
 impl Checkpoint {
@@ -1207,7 +1316,8 @@ impl Checkpoint {
                 Checkpoint {
                     kinds,
                     limits: LIMITS,
-                    settled_before: header.settled_before,
+                    settled_before: header.settled_before.clone(),
+                    saved_settled_before: header.settled_before,
                     states: header.states,
                     saved: Saved {
                         header: Some(sum),
@@ -1225,6 +1335,7 @@ impl Checkpoint {
                 kinds: cache.fingerprints.keys().cloned().collect(),
                 limits: LIMITS,
                 settled_before: BTreeMap::new(),
+                saved_settled_before: BTreeMap::new(),
                 states: std::mem::take(&mut cache.states),
                 saved: std::mem::take(&mut cache.saved),
                 whole: Some(Box::new(cache)),
@@ -1305,10 +1416,7 @@ impl Checkpoint {
         settled: &HashMap<String, u64>,
         now: i64,
     ) -> Result<Requests> {
-        for (kind, cutoff) in settled {
-            let held = self.settled_before.entry(kind.clone()).or_default();
-            *held = (*held).max(*cutoff);
-        }
+        merge_settled_before(&mut self.settled_before, settled);
         let (args, settings) = Requests::frame(args, settled, now);
         let mut paused = HashSet::new();
         if args.get("messages") == Some(&Value::Bool(true)) {
@@ -1448,7 +1556,10 @@ impl Checkpoint {
         })?;
         let mut changed = result;
         match (&mut changed.saved, committed) {
-            (Some(Ok((_, Some(header)))), Ok(())) => mark_checked(store, host, *header),
+            (Some(Ok((_, Some(header)))), Ok(())) => {
+                self.saved_settled_before = self.settled_before.clone();
+                mark_checked(store, host, *header);
+            }
             (Some(saved), Err(error)) => {
                 *saved = Err(error);
                 changed.kept_parts = None;
@@ -1537,11 +1648,17 @@ struct PartKept<'a> {
 }
 
 #[derive(Deserialize)]
-struct PartRows {
+struct PartRows<'a> {
+    #[serde(default, borrow)]
+    fingerprints: Option<&'a RawValue>,
+    #[serde(default, borrow, rename = "settledPacked")]
+    settled_packed: Option<Cow<'a, str>>,
     #[serde(default)]
     rows: Vec<ScanRow>,
     #[serde(default)]
     srows: Vec<ScanRow>,
+    #[serde(default, rename = "costBasisKept")]
+    cost_basis_kept: bool,
 }
 
 enum Outcome {
@@ -1958,6 +2075,11 @@ pub(super) struct Change<'c, 'r, 't> {
     loaded: bool,
     loose: Option<BTreeMap<u32, Prints>>,
     plan: Option<Plan>,
+    rows_mutated: bool,
+    prints_repack_needed: bool,
+    unlisted_confirmed: Option<String>,
+    unchanged_tools: HashSet<String>,
+    parts_mutated: bool,
 }
 
 impl Change<'_, '_, '_> {
@@ -1969,6 +2091,7 @@ impl Change<'_, '_, '_> {
         keep: Option<&'c str>,
     ) -> Change<'c, 'r, 't> {
         let current = checkpoint.saved.parts.clone();
+        let parts_mutated = checkpoint.whole.is_some();
         Change {
             checkpoint,
             txn,
@@ -1985,6 +2108,11 @@ impl Change<'_, '_, '_> {
             loaded: false,
             loose: None,
             plan: None,
+            rows_mutated: false,
+            prints_repack_needed: false,
+            unlisted_confirmed: None,
+            unchanged_tools: HashSet::new(),
+            parts_mutated,
         }
     }
 
@@ -2175,6 +2303,9 @@ impl Change<'_, '_, '_> {
         let mut srows = Vec::new();
         self.loose = None;
         self.plan = None;
+        self.rows_mutated = false;
+        self.prints_repack_needed = false;
+        self.unlisted_confirmed = None;
         if !self.tools.contains_key(kind)
             && let Some(whole) = self.checkpoint.whole.as_mut()
         {
@@ -2198,18 +2329,41 @@ impl Change<'_, '_, '_> {
             rows = split(&mut whole.rows);
             srows = split(&mut whole.srows);
         } else {
+            let saved_cutoff = self.checkpoint.saved_settled_before.get(kind).copied();
+            let old_cutoff = saved_cutoff.unwrap_or(0);
+            let new_cutoff = self
+                .checkpoint
+                .settled_before
+                .get(kind)
+                .copied()
+                .unwrap_or(0);
+            if new_cutoff < old_cutoff {
+                self.prints_repack_needed = true;
+            }
             let mut strings = std::mem::take(&mut self.checkpoint.strings);
             let mut result = Ok(());
             for bucket in self.buckets(kind) {
                 let key = part_key(self.host, kind, bucket);
                 let (part, held) = with_interner(std::mem::take(&mut strings), || {
-                    self.part(&key, |bytes| Ok(serde_json::from_slice::<PartRows>(bytes)?))
+                    self.part(&key, |bytes| {
+                        let part = serde_json::from_slice::<PartRows<'_>>(bytes)?;
+                        let needs_repack = (kind == COST_BASIS_KIND && !part.cost_basis_kept)
+                            || (saved_cutoff.is_none() && part.settled_packed.is_some())
+                            || (new_cutoff > old_cutoff
+                                && part.fingerprints.is_some_and(|raw| {
+                                    has_newly_settled(raw.get().as_bytes(), new_cutoff as i64)
+                                }));
+                        Ok((part.rows, part.srows, needs_repack))
+                    })
                 });
                 strings = held;
                 match part {
-                    Ok(part) => {
-                        rows.extend(part.rows);
-                        srows.extend(part.srows);
+                    Ok((part_rows, part_srows, needs_repack)) => {
+                        if needs_repack {
+                            self.prints_repack_needed = true;
+                        }
+                        rows.extend(part_rows);
+                        srows.extend(part_srows);
                     }
                     Err(error) => {
                         result = Err(error);
@@ -2231,12 +2385,42 @@ impl Change<'_, '_, '_> {
         };
         self.loaded = self.windowed;
         if self.windowed {
+            let before = (cache.rows.len(), cache.srows.len());
             cache.window(self.cutoff);
+            if (cache.rows.len(), cache.srows.len()) != before {
+                self.rows_mutated = true;
+            }
         }
         Ok(cache)
     }
 
     pub fn expand_unlisted(&mut self, kind: &str, answer: &mut Answer) -> Result<()> {
+        if self.loose.is_none() && self.keep != Some(kind) && self.checkpoint.saved.header.is_some()
+        {
+            let no_fresh = answer
+                .kinds
+                .as_ref()
+                .and_then(|kinds| kinds.get(kind))
+                .is_some_and(|read| {
+                    read.meta.get("confirmedUnlisted") == Some(&Value::Bool(true))
+                        && read
+                            .meta
+                            .get("gone")
+                            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+                        && read
+                            .fingerprints
+                            .as_ref()
+                            .is_none_or(|prints| prints.is_empty())
+                        && read.replaced.is_empty()
+                });
+            if no_fresh && scan_ledger::take_unlisted(answer, kind).is_some() {
+                if let Some(read) = answer.kinds.as_mut().and_then(|kinds| kinds.get_mut(kind)) {
+                    read.fingerprints.get_or_insert_with(Prints::default);
+                }
+                self.unlisted_confirmed = Some(kind.to_owned());
+                return Ok(());
+            }
+        }
         let mut buckets: Vec<u32> = self.buckets(kind);
         if let Some(loose) = &self.loose {
             buckets.extend(loose.keys().copied());
@@ -2262,6 +2446,7 @@ impl Change<'_, '_, '_> {
         answer: &mut Answer,
         mut complete: bool,
     ) -> Result<bool> {
+        let unlisted_confirmed = self.unlisted_confirmed.take().as_deref() == Some(kind);
         let sends_tombstones = answer.reader["tombstones"] == true;
         let state = answer.read(kind);
         let truncated = answer.truncated.clone();
@@ -2302,6 +2487,82 @@ impl Change<'_, '_, '_> {
         let mut held: HashSet<u32> = self.buckets(kind).into_iter().collect();
         if let Some(loose) = &self.loose {
             held.extend(loose.keys().copied());
+        }
+        if unlisted_confirmed && !message_only && snapshot == CursorSnapshot::Legacy {
+            let mut sorted_held: Vec<u32> = held.iter().copied().collect();
+            sorted_held.sort_unstable();
+            let mut missing_rows: HashSet<&str> = cache
+                .rows
+                .iter()
+                .chain(&cache.srows)
+                .filter(|row| &*row.kind == kind)
+                .map(|row| &*row.file)
+                .collect();
+            let mut all_objects = true;
+            for &bucket in &sorted_held {
+                let key = part_key(self.host, kind, bucket);
+                if !self.part(&key, |bytes| {
+                    PartPrints::check_objects(kind, bytes, &mut missing_rows)
+                })? {
+                    all_objects = false;
+                    break;
+                }
+            }
+            if all_objects && missing_rows.is_empty() {
+                let _ = answer.take_rows(kind, |_| false);
+                let before = (cache.rows.len(), cache.srows.len());
+                let mut window = Window::new(self.cutoff);
+                cache.windowed = true;
+                cache.rows.retain(|row| window.keeps(row, false));
+                cache.srows.retain(|row| window.keeps(row, true));
+                if (cache.rows.len(), cache.srows.len()) != before {
+                    self.rows_mutated = true;
+                    fold(&mut cache.rows, false);
+                    fold(&mut cache.srows, true);
+                    cache.order_rows();
+                }
+                cache.strings.prune();
+                cache.states.insert(kind.to_owned(), metadata);
+                self.plan = Some(Plan {
+                    fresh: BTreeMap::new(),
+                    accepted: HashSet::new(),
+                    replace: HashSet::new(),
+                    rejected: HashSet::new(),
+                    enumerated: false,
+                    snapshot,
+                    message_cursors: MessageCursors::Accept,
+                    dropped_prior: false,
+                    carried: HashSet::new(),
+                });
+                return Ok(complete);
+            }
+            for &bucket in &sorted_held {
+                let prior = self.prior(kind, bucket, true)?;
+                let mut expanded = Vec::new();
+                for (key, print) in prior.iter() {
+                    if print.is_object() {
+                        expanded.push((Arc::clone(key), Print::settled_confirmed()));
+                    }
+                }
+                if !expanded.is_empty() {
+                    by_bucket.entry(bucket).or_default().extend(expanded);
+                }
+            }
+        } else if unlisted_confirmed {
+            let mut sorted_held: Vec<u32> = held.iter().copied().collect();
+            sorted_held.sort_unstable();
+            for &bucket in &sorted_held {
+                let prior = self.prior(kind, bucket, true)?;
+                let mut expanded = Vec::new();
+                for (key, print) in prior.iter() {
+                    if print.is_object() {
+                        expanded.push((Arc::clone(key), Print::settled_confirmed()));
+                    }
+                }
+                if !expanded.is_empty() {
+                    by_bucket.entry(bucket).or_default().extend(expanded);
+                }
+            }
         }
         if snapshot == CursorSnapshot::Delta {
             for bucket in held.iter().filter(|bucket| !by_bucket.contains_key(bucket)) {
@@ -2421,6 +2682,8 @@ impl Change<'_, '_, '_> {
                 || &*row.kind != kind
                 || !replace_rows.contains(&row.file) && (!enumerated || kept.contains(&row.file))
         };
+        let before_rows = (cache.rows.len(), cache.srows.len());
+        let added_rows = !rows.is_empty() || !srows.is_empty();
         let mut window = Window::new(self.cutoff);
         cache.windowed = true;
         cache
@@ -2429,11 +2692,15 @@ impl Change<'_, '_, '_> {
         cache
             .srows
             .retain(|row| retain(row) && window.keeps(row, true));
-        window.push(&mut cache.rows, rows, false);
-        window.push(&mut cache.srows, srows, true);
-        fold(&mut cache.rows, false);
-        fold(&mut cache.srows, true);
-        cache.order_rows();
+        let dropped_rows = (cache.rows.len(), cache.srows.len()) != before_rows;
+        if added_rows || dropped_rows {
+            self.rows_mutated = true;
+            window.push(&mut cache.rows, rows, false);
+            window.push(&mut cache.srows, srows, true);
+            fold(&mut cache.rows, false);
+            fold(&mut cache.srows, true);
+            cache.order_rows();
+        }
         cache.strings.prune();
         cache.states.insert(kind.to_owned(), metadata);
         self.plan = Some(Plan {
@@ -2468,6 +2735,56 @@ impl Change<'_, '_, '_> {
             Some(loose) => loose.keys().copied().collect(),
             None => self.buckets(kind),
         };
+        let keep = self.keep == Some(kind);
+        let prints_unchanged = self.loose.is_none()
+            && !keep
+            && !self.prints_repack_needed
+            && self.checkpoint.saved.header.is_some()
+            && match &plan {
+                None => true,
+                Some(plan) => {
+                    plan.fresh.is_empty()
+                        && !plan.enumerated
+                        && plan.replace.is_empty()
+                        && plan.rejected.is_empty()
+                }
+            };
+        if prints_unchanged
+            && !self.rows_mutated
+            && !held.is_empty()
+            && held.iter().all(|bucket| {
+                self.current
+                    .contains_key(&part_key(self.host, kind, *bucket))
+            })
+        {
+            let mut parts: Vec<(u32, [u8; 32])> = held
+                .iter()
+                .map(|&bucket| (bucket, self.current[&part_key(self.host, kind, bucket)]))
+                .collect();
+            parts.sort_by_key(|(bucket, _)| *bucket);
+            self.tools.insert(
+                kind.to_owned(),
+                ToolParts {
+                    parts,
+                    rows: cache.rows.len(),
+                    srows: cache.srows.len(),
+                    prints: 0,
+                    bytes: 0,
+                    settled: 0,
+                    settled_bytes: 0,
+                },
+            );
+            self.unchanged_tools.insert(kind.to_owned());
+            match self.done.iter_mut().find(|(done, _)| done == kind) {
+                Some(done) => done.1 |= windowed,
+                None => self.done.push((kind.to_owned(), windowed)),
+            }
+            drop(cache);
+            self.checkpoint.strings.prune();
+            return Ok(());
+        }
+        self.unchanged_tools.remove(kind);
+        self.parts_mutated = true;
         let mut rows: BTreeMap<u32, (Vec<&ScanRow>, Vec<&ScanRow>)> = BTreeMap::new();
         for row in &cache.rows {
             rows.entry(bucket(&row.file)).or_default().0.push(row);
@@ -2481,7 +2798,6 @@ impl Change<'_, '_, '_> {
             buckets.extend(plan.fresh.keys());
         }
         let held: HashSet<u32> = held.into_iter().collect();
-        let keep = self.keep == Some(kind);
         let mut identities = Identities::default();
         let mut names = HashMap::new();
         let mut tool = ToolParts {
@@ -2649,14 +2965,58 @@ impl Change<'_, '_, '_> {
             let cache = self.tool(&kind)?;
             self.put(&kind, cache)?;
         }
-        let total = |count: fn(&ToolParts) -> usize| self.tools.values().map(count).sum::<usize>();
-        let limits = self.checkpoint.limits;
-        limits.check(
-            total(|tool| tool.rows),
-            total(|tool| tool.srows),
-            total(|tool| tool.prints + tool.settled),
-        )?;
-        limits.check_bytes(total(|tool| tool.bytes), total(|tool| tool.settled_bytes))?;
+        if self.parts_mutated || self.checkpoint.limits != LIMITS {
+            let skipped: Vec<String> = std::mem::take(&mut self.unchanged_tools)
+                .into_iter()
+                .collect();
+            for kind in skipped {
+                let buckets: Vec<u32> = self
+                    .tools
+                    .get(&kind)
+                    .map(|tool| tool.parts.iter().map(|(bucket, _)| *bucket).collect())
+                    .unwrap_or_default();
+                let mut prints = 0usize;
+                let mut settled_bytes = 0usize;
+                let mut bytes = 0usize;
+                #[derive(Deserialize)]
+                struct PartLimits {
+                    #[serde(default, rename = "settledPacked")]
+                    settled_packed: Option<String>,
+                }
+                for bucket in buckets {
+                    let key = part_key(self.host, &kind, bucket);
+                    let (count, part_bytes, part_settled) =
+                        with_interner(Interner::default(), || {
+                            self.part(&key, |raw| {
+                                let count = PartPrints::read(&kind, raw)?.len();
+                                let packed_len = serde_json::from_slice::<PartLimits>(raw)?
+                                    .settled_packed
+                                    .as_deref()
+                                    .map_or(0, json_len);
+                                Ok((count, raw.len().saturating_sub(packed_len), packed_len))
+                            })
+                        })
+                        .0?;
+                    prints += count;
+                    bytes += part_bytes;
+                    settled_bytes += part_settled;
+                }
+                if let Some(tool) = self.tools.get_mut(&kind) {
+                    tool.prints = prints;
+                    tool.bytes = bytes;
+                    tool.settled_bytes = settled_bytes;
+                }
+            }
+            let total =
+                |count: fn(&ToolParts) -> usize| self.tools.values().map(count).sum::<usize>();
+            let limits = self.checkpoint.limits;
+            limits.check(
+                total(|tool| tool.rows),
+                total(|tool| tool.srows),
+                total(|tool| tool.prints + tool.settled),
+            )?;
+            limits.check_bytes(total(|tool| tool.bytes), total(|tool| tool.settled_bytes))?;
+        }
         let mut listed = Vec::new();
         let mut parts = HashMap::new();
         for (kind, tool) in &self.tools {
@@ -2707,6 +3067,11 @@ fn limit(what: &str) -> aac_store::error::Error {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub fn note_settled(&mut self, settled: &HashMap<String, u64>) {
+        merge_settled_before(&mut self.settled_before, settled);
+    }
+
     #[cfg(test)]
     pub fn kind_state(&self, kind: &str) -> Value {
         self.states.get(kind).cloned().unwrap_or_default()
@@ -4840,6 +5205,209 @@ mod tests {
             cache.fingerprints["devin"]["file"].to_value()["msgThrough"],
             50
         );
+    }
+
+    #[test]
+    fn r71_message_only_page_keeps_prior_resume_cursor_without_losing_or_double_counting_usage() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        let dir = home.path().join(".codex/sessions/2026/11/03");
+        std::fs::create_dir_all(&dir).expect("codex dir");
+        let path = dir.join("rollout-2026-11-03T03-38-31-fixture.jsonl");
+        let mut body = String::from(
+            "{\"timestamp\":\"2026-11-03T03:38:31Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-fixture\",\"cwd\":\"/tmp\"}}\n\
+             {\"timestamp\":\"2026-11-03T03:38:31Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.3-codex\"}}\n",
+        );
+        for turn in 1..=6u64 {
+            let line = json!({
+                "timestamp": format!("2026-11-03T03:00:{turn:02}Z"),
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}
+                }
+            });
+            body.push_str(&format!("{line}\n"));
+        }
+        std::fs::write(&path, body).expect("write rollout");
+
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                home.path().join("ccs").to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let kinds = ["codex".to_owned()];
+        let apply_page = |store: &Engine, page: &Value| -> bool {
+            let mut checkpoint = Checkpoint::load(store, "fixture").expect("load checkpoint");
+            let changed = checkpoint
+                .change(store, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("codex")?;
+                    let mut answer = Answer::from_value(page);
+                    let readable = super::super::has_readable_records(&answer, &cache, "codex");
+                    let complete = super::super::scan_state(&answer, "codex", readable).0 == "ok"
+                        && page["kinds"]["codex"].get("partial").is_none()
+                        && page["messagesCut"] != true;
+                    let applied = change.apply("codex", &mut cache, &mut answer, complete)?;
+                    change.put("codex", cache)?;
+                    Ok((applied && complete, true))
+                })
+                .expect("change");
+            changed.saved.expect("saved").expect("write checkpoint");
+            changed.out
+        };
+        let scan_from_store = |store: &Engine, lines: Option<u64>, cap: usize| -> Value {
+            let mut checkpoint = Checkpoint::load(store, "fixture").expect("load checkpoint");
+            let args = super::super::scan_request(&kinds, 0, json!({}), false, None, true);
+            let requests = checkpoint
+                .requests(store, "fixture", args, &kinds, &HashMap::new(), 0)
+                .expect("requests");
+            let batch = requests.batches[0].clone();
+            let scan_args = checkpoint
+                .args(store, "fixture", &requests, &batch)
+                .expect("read prints")
+                .expect("request fits");
+            let mut request = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
+                .expect("parse request");
+            request.line_budget = lines;
+            let bytes =
+                aac_usage::protocol::scan_persistent_bounded_bytes(request, home.path(), &env, cap);
+            assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+            serde_json::from_slice(&bytes).expect("page json")
+        };
+
+        let big_cap = 8 * 1024 * 1024 + 1024;
+        let delivered = scan_from_store(&store, None, big_cap);
+        assert!(apply_page(&store, &delivered));
+        let delivered_msgs: Vec<String> = delivered["messages"]
+            .as_array()
+            .expect("delivered messages")
+            .iter()
+            .map(|m| m["key"].as_str().expect("key").to_owned())
+            .collect();
+        assert_eq!(delivered_msgs.len(), 6);
+
+        let quiet_req = aac_usage::protocol::parse_request(
+            json!({
+                "kinds": ["codex"],
+                "minDateMs": 0,
+                "messages": false,
+                "cwd": false,
+                "fingerprints": {"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("quiet request");
+        let quiet = aac_usage::protocol::scan_owned_bytes(quiet_req, home.path(), &env);
+        let msg_bytes = serde_json::to_vec(&delivered["messages"][0])
+            .expect("msg bytes")
+            .len();
+        let cap = quiet.len() + msg_bytes + 400;
+
+        let mut cache = Cache::load(&store, "fixture").expect("load cache");
+        let key = cache.fingerprints["codex"]
+            .keys()
+            .next()
+            .expect("codex key")
+            .clone();
+        let mut legacy_print = cache.fingerprints["codex"][&key].to_value();
+        let obj = legacy_print.as_object_mut().expect("print obj");
+        obj.shift_remove("changeStamp");
+        obj.shift_remove("codexOversizedChecked");
+        obj.insert("usageSkipped".to_owned(), json!(true));
+        cache
+            .fingerprints
+            .get_mut("codex")
+            .expect("codex prints")
+            .insert(Arc::clone(&key), Print::from_value(&legacy_print));
+        cache.save(&store, "fixture").expect("save legacy print");
+
+        let first = scan_from_store(&store, Some(4), cap);
+        apply_page(&store, &first);
+        let mut sent: Vec<String> = first["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| m["key"].as_str().expect("key").to_owned())
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(75));
+
+        let mut saw_message_only = false;
+        let mut finished_pass = None;
+        for pass in 1..=12 {
+            let before = Cache::load(&store, "fixture").expect("before pass");
+            let before_print = before.fingerprints["codex"][&key].to_value();
+            let before_rows = before.rows.len();
+            let page = scan_from_store(&store, Some(4), cap);
+            let page_print = &page["kinds"]["codex"]["fingerprints"][&*key];
+            let message_only = page["kinds"]["codex"]["messagePageOnly"] == true;
+            if message_only {
+                saw_message_only = true;
+                assert_eq!(page["kinds"]["codex"]["partial"], true, "{page}");
+                assert!(page["rows"].as_array().expect("rows").is_empty(), "{page}");
+                assert!(
+                    page["srows"].as_array().expect("srows").is_empty(),
+                    "{page}"
+                );
+                assert!(page_print.get("readFrom").is_none(), "{page}");
+                assert_eq!(
+                    page_print.get("readThrough"),
+                    before_print.get("readThrough"),
+                    "pass {pass} dropped prior readThrough: {page}"
+                );
+                assert_eq!(
+                    page_print.get("readState"),
+                    before_print.get("readState"),
+                    "pass {pass} dropped prior readState: {page}"
+                );
+            }
+            sent.extend(
+                page["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| m["key"].as_str().expect("key").to_owned()),
+            );
+            let complete = apply_page(&store, &page);
+            let after = Cache::load(&store, "fixture").expect("after pass");
+            if message_only {
+                let after_print = after.fingerprints["codex"][&key].to_value();
+                assert_eq!(after.rows.len(), before_rows, "pass {pass} altered rows");
+                assert_eq!(
+                    after_print.get("readThrough"),
+                    before_print.get("readThrough"),
+                    "pass {pass} central dropped readThrough"
+                );
+                assert_eq!(
+                    after_print.get("readState"),
+                    before_print.get("readState"),
+                    "pass {pass} central dropped readState"
+                );
+            }
+            if complete && page_print.get("readThrough").is_none() {
+                finished_pass = Some(pass);
+                break;
+            }
+        }
+        assert!(
+            saw_message_only,
+            "expected at least one messagePageOnly pass"
+        );
+        assert!(
+            finished_pass.is_some(),
+            "cut legacy reread did not finish within 12 passes"
+        );
+        let unique: HashSet<&String> = sent.iter().collect();
+        assert_eq!(unique.len(), sent.len(), "duplicate messages: {sent:?}");
+        assert!(sent.iter().all(|k| delivered_msgs.contains(k)));
+        let final_cache = Cache::load(&store, "fixture").expect("final cache");
+        let total_input: u64 = final_cache.rows.iter().map(|r| r.tokens[0]).sum();
+        let total_output: u64 = final_cache.rows.iter().map(|r| r.tokens[1]).sum();
+        assert_eq!(total_input, 600, "usage lost or double counted");
+        assert_eq!(total_output, 6, "output tokens lost or double counted");
     }
 
     #[test]
@@ -7577,5 +8145,375 @@ mod tests {
             finished.get(&new_key).is_some(),
             "the restored rollout is saved under its own session: {finished}"
         );
+    }
+
+    #[test]
+    fn cache_note_settled_matches_checkpoint_packed_storage() {
+        let whole_dir = tempfile::tempdir().expect("whole dir");
+        let stream_dir = tempfile::tempdir().expect("stream dir");
+        let whole_store = fixture_store(whole_dir.path());
+        let stream_store = fixture_store(stream_dir.path());
+        let key = format!("{:064x}", 0x1234u64);
+        let answer = json!({
+            "kinds": {
+                "codex": {
+                    "state": "ok",
+                    "fingerprints": {
+                        key.clone(): {
+                            "newestUsageMs": 1_000,
+                            "size": 128,
+                            "mtimeMs": 1_000,
+                            "head": format!("{:064x}", 1u64),
+                            "tail": format!("{:064x}", 2u64),
+                            "pathKey": format!("{:064x}", 3u64),
+                        }
+                    }
+                }
+            },
+            "rows": [],
+            "srows": []
+        });
+        let settled = HashMap::from([("codex".to_owned(), 2_000u64)]);
+        let kinds = ["codex".to_owned()];
+
+        let mut cache = Cache::load(&whole_store, "fixture").expect("load whole");
+        cache.note_settled(&settled);
+        assert!(cache.apply_value("codex", &answer, true, 0));
+        cache.save(&whole_store, "fixture").expect("save whole");
+
+        let mut checkpoint = Checkpoint::load(&stream_store, "fixture").expect("load stream");
+        let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+        let _ = checkpoint
+            .requests(&stream_store, "fixture", args, &kinds, &settled, 3_000)
+            .expect("requests");
+        checkpoint
+            .change(&stream_store, "fixture", 0, None, |change| {
+                let mut tool = change.tool("codex")?;
+                change.apply("codex", &mut tool, &mut Answer::from_value(&answer), true)?;
+                change.put("codex", tool)?;
+                Ok(((), true))
+            })
+            .expect("apply stream")
+            .saved
+            .expect("saved")
+            .expect("write stream");
+
+        let read_all = |store: &Engine| -> Vec<(String, Vec<u8>)> {
+            let mut header = None;
+            analytics_cache::read_each(store, &[header_key("fixture")], |_, bytes| {
+                header = Some(bytes.to_vec());
+                Ok(())
+            })
+            .expect("read header");
+            let header = header.expect("header present");
+            let parsed: Header = serde_json::from_slice(&header).expect("parse header");
+            assert_eq!(
+                parsed.settled_before,
+                BTreeMap::from([("codex".to_owned(), 2_000u64)])
+            );
+            let mut keys = vec![header_key("fixture")];
+            for (kind, bucket) in &parsed.parts {
+                keys.push(part_key("fixture", kind, *bucket));
+            }
+            let mut out = Vec::new();
+            analytics_cache::read_each(store, &keys, |k, bytes| {
+                out.push((k.to_owned(), bytes.to_vec()));
+                Ok(())
+            })
+            .expect("read parts");
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+        assert_eq!(read_all(&whole_store), read_all(&stream_store));
+    }
+
+    #[test]
+    fn unchanged_noop_and_confirmed_unlisted_match_full_repack() {
+        let whole_dir = tempfile::tempdir().expect("whole dir");
+        let stream_dir = tempfile::tempdir().expect("stream dir");
+        let whole_store = fixture_store(whole_dir.path());
+        let stream_store = fixture_store(stream_dir.path());
+        let key_settled = format!("{:064x}", 0x1001u64);
+        let key_active = format!("{:064x}", 0x1002u64);
+        let seed_answer = json!({
+            "kinds": {
+                "omp": {
+                    "state": "ok",
+                    "fingerprints": {
+                        key_settled.clone(): {
+                            "newestUsageMs": 1_000,
+                            "size": 128,
+                            "mtimeMs": 1_000,
+                            "head": format!("{:064x}", 1u64),
+                            "tail": format!("{:064x}", 2u64),
+                            "pathKey": format!("{:064x}", 3u64),
+                        },
+                        key_active.clone(): {
+                            "newestUsageMs": 5_000,
+                            "size": 128,
+                            "mtimeMs": 5_000,
+                            "head": format!("{:064x}", 4u64),
+                            "tail": format!("{:064x}", 5u64),
+                            "pathKey": format!("{:064x}", 6u64),
+                        }
+                    }
+                }
+            },
+            "rows": [
+                {"k": "omp", "f": key_settled.clone(), "m": "m", "h": "2026-12-01 00:00", "i": 10, "n": 1, "c": 0},
+                {"k": "omp", "f": key_active.clone(), "m": "m", "h": "2026-12-01 00:00", "i": 20, "n": 1, "c": 0}
+            ],
+            "srows": []
+        });
+        let kinds = ["omp".to_owned()];
+
+        let read_all = |store: &Engine| -> Vec<(String, Vec<u8>)> {
+            let mut header = None;
+            analytics_cache::read_each(store, &[header_key("fixture")], |_, bytes| {
+                header = Some(bytes.to_vec());
+                Ok(())
+            })
+            .expect("read header");
+            let header = header.expect("header present");
+            let parsed: Header = serde_json::from_slice(&header).expect("parse header");
+            let mut keys = vec![header_key("fixture")];
+            for (kind, bucket) in &parsed.parts {
+                keys.push(part_key("fixture", kind, *bucket));
+            }
+            let mut out = Vec::new();
+            analytics_cache::read_each(store, &keys, |k, bytes| {
+                out.push((k.to_owned(), bytes.to_vec()));
+                Ok(())
+            })
+            .expect("read parts");
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+
+        let apply_both =
+            |answer: &Value, complete: bool, settled_cutoff: u64, now: i64| -> Written {
+                let settled = HashMap::from([("omp".to_owned(), settled_cutoff)]);
+
+                let mut cache = Cache::load(&whole_store, "fixture").expect("load whole");
+                cache.note_settled(&settled);
+                let mut whole_ans = Answer::from_value(answer);
+                cache.expand_unlisted("omp", &mut whole_ans);
+                cache.apply("omp", &mut whole_ans, complete, 0);
+                cache.save(&whole_store, "fixture").expect("save whole");
+
+                let mut checkpoint =
+                    Checkpoint::load(&stream_store, "fixture").expect("load stream");
+                let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+                let _ = checkpoint
+                    .requests(&stream_store, "fixture", args, &kinds, &settled, now)
+                    .expect("requests");
+                let written = checkpoint
+                    .change(&stream_store, "fixture", 0, None, |change| {
+                        let mut tool = change.tool("omp")?;
+                        let mut ans = Answer::from_value(answer);
+                        change.expand_unlisted("omp", &mut ans)?;
+                        change.apply("omp", &mut tool, &mut ans, complete)?;
+                        change.put("omp", tool)?;
+                        Ok(((), true))
+                    })
+                    .expect("apply stream")
+                    .saved
+                    .expect("saved")
+                    .expect("write stream")
+                    .0;
+                assert_eq!(read_all(&whole_store), read_all(&stream_store));
+                written
+            };
+
+        apply_both(&seed_answer, true, 2_000, 3_000);
+
+        let noop_partial = json!({
+            "kinds": {"omp": {"state": "ok", "partial": true, "fingerprints": {}}},
+            "rows": [],
+            "srows": []
+        });
+        let w_noop = apply_both(&noop_partial, false, 3_000, 4_000);
+        assert_eq!(w_noop.keys, 1);
+
+        let noop_unlisted = json!({
+            "kinds": {"omp": {"state": "ok", "confirmedUnlisted": true, "gone": [], "fingerprints": {}}},
+            "rows": [],
+            "srows": []
+        });
+        let w_unlisted = apply_both(&noop_unlisted, true, 4_000, 5_000);
+        assert_eq!(w_unlisted.keys, 1);
+
+        let w_repack = apply_both(&noop_unlisted, true, 6_000, 7_000);
+        assert!(w_repack.keys >= 2);
+    }
+
+    #[test]
+    fn mutating_one_kind_repacks_that_kind_and_enforces_limits_across_unchanged_kind() {
+        let whole_dir = tempfile::tempdir().expect("whole dir");
+        let stream_dir = tempfile::tempdir().expect("stream dir");
+        let whole_store = fixture_store(whole_dir.path());
+        let stream_store = fixture_store(stream_dir.path());
+        let make_print = |n: u64| {
+            json!({
+                "newestUsageMs": 1_000,
+                "size": 128,
+                "mtimeMs": 1_000,
+                "head": format!("{:064x}", n),
+                "tail": format!("{:064x}", n + 100),
+                "pathKey": format!("{:064x}", n + 200),
+            })
+        };
+        let omp_k1 = format!("{:064x}", 0x2001u64);
+        let omp_k2 = format!("{:064x}", 0x2002u64);
+        let codex_k1 = format!("{:064x}", 0x3001u64);
+        let codex_k2 = format!("{:064x}", 0x3002u64);
+        let seed_omp = json!({
+            "kinds": {"omp": {"state": "ok", "fingerprints": {
+                omp_k1.clone(): make_print(1),
+                omp_k2.clone(): make_print(2),
+            }}},
+            "rows": [
+                {"k": "omp", "f": omp_k1.clone(), "m": "m", "h": "2026-12-01 00:00", "i": 10, "n": 1, "c": 0},
+                {"k": "omp", "f": omp_k2.clone(), "m": "m", "h": "2026-12-01 00:00", "i": 10, "n": 1, "c": 0},
+            ],
+            "srows": []
+        });
+        let seed_codex = json!({
+            "kinds": {"codex": {"state": "ok", "fingerprints": {
+                codex_k1.clone(): make_print(3),
+            }}},
+            "rows": [
+                {"k": "codex", "f": codex_k1.clone(), "m": "m", "h": "2026-12-01 00:00", "i": 15, "n": 1, "c": 0},
+            ],
+            "srows": []
+        });
+        let settled = HashMap::from([("omp".to_owned(), 2_000u64), ("codex".to_owned(), 2_000u64)]);
+        let kinds = ["omp".to_owned(), "codex".to_owned()];
+
+        let mut cache = Cache::load(&whole_store, "fixture").expect("load whole");
+        cache.note_settled(&settled);
+        cache.apply_value("omp", &seed_omp, true, 0);
+        cache.apply_value("codex", &seed_codex, true, 0);
+        cache.save(&whole_store, "fixture").expect("save whole");
+
+        let mut cp = Checkpoint::load(&stream_store, "fixture").expect("load stream");
+        let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+        let _ = cp
+            .requests(&stream_store, "fixture", args, &kinds, &settled, 3_000)
+            .expect("requests");
+        cp.change(&stream_store, "fixture", 0, None, |change| {
+            for (kind, ans) in [("omp", &seed_omp), ("codex", &seed_codex)] {
+                let mut tool = change.tool(kind)?;
+                change.apply(kind, &mut tool, &mut Answer::from_value(ans), true)?;
+                change.put(kind, tool)?;
+            }
+            Ok(((), true))
+        })
+        .expect("seed stream")
+        .saved
+        .expect("saved")
+        .expect("write seed");
+
+        let mutate_codex = json!({
+            "kinds": {"codex": {"state": "ok", "fingerprints": {
+                codex_k1.clone(): make_print(3),
+                codex_k2.clone(): make_print(4),
+            }}},
+            "rows": [
+                {"k": "codex", "f": codex_k2.clone(), "m": "m", "h": "2026-12-01 00:00", "i": 25, "n": 1, "c": 0},
+            ],
+            "srows": []
+        });
+        let noop_omp = json!({
+            "kinds": {"omp": {"state": "ok", "confirmedUnlisted": true, "gone": [], "fingerprints": {}}},
+            "rows": [],
+            "srows": []
+        });
+
+        let mut limited = Checkpoint::load(&stream_store, "fixture").expect("load limited");
+        limited.limits.prints = 3;
+        let err = limited
+            .change(&stream_store, "fixture", 0, None, |change| {
+                let mut omp = change.tool("omp")?;
+                let mut omp_ans = Answer::from_value(&noop_omp);
+                change.expand_unlisted("omp", &mut omp_ans)?;
+                change.apply("omp", &mut omp, &mut omp_ans, true)?;
+                change.put("omp", omp)?;
+                let mut codex = change.tool("codex")?;
+                change.apply(
+                    "codex",
+                    &mut codex,
+                    &mut Answer::from_value(&mutate_codex),
+                    true,
+                )?;
+                change.put("codex", codex)?;
+                Ok(((), true))
+            })
+            .expect("change limited")
+            .saved
+            .expect("saved")
+            .expect_err("2 unchanged omp + 2 mutated codex prints must exceed prints limit 3");
+        assert_eq!(err.code, "source_limit");
+
+        let mut cache2 = Cache::load(&whole_store, "fixture").expect("load whole 2");
+        cache2.note_settled(&settled);
+        let mut whole_omp = Answer::from_value(&noop_omp);
+        cache2.expand_unlisted("omp", &mut whole_omp);
+        cache2.apply("omp", &mut whole_omp, true, 0);
+        cache2.apply_value("codex", &mutate_codex, true, 0);
+        cache2.save(&whole_store, "fixture").expect("save whole 2");
+
+        let mut cp2 = Checkpoint::load(&stream_store, "fixture").expect("load stream 2");
+        let args2 = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+        let _ = cp2
+            .requests(&stream_store, "fixture", args2, &kinds, &settled, 4_000)
+            .expect("requests 2");
+        let w = cp2
+            .change(&stream_store, "fixture", 0, None, |change| {
+                let mut omp = change.tool("omp")?;
+                let mut omp_ans = Answer::from_value(&noop_omp);
+                change.expand_unlisted("omp", &mut omp_ans)?;
+                change.apply("omp", &mut omp, &mut omp_ans, true)?;
+                change.put("omp", omp)?;
+                let mut codex = change.tool("codex")?;
+                change.apply(
+                    "codex",
+                    &mut codex,
+                    &mut Answer::from_value(&mutate_codex),
+                    true,
+                )?;
+                change.put("codex", codex)?;
+                Ok(((), true))
+            })
+            .expect("change stream 2")
+            .saved
+            .expect("saved 2")
+            .expect("write stream 2")
+            .0;
+        assert_eq!(w.keys, 2);
+
+        let read_all = |store: &Engine| -> Vec<(String, Vec<u8>)> {
+            let mut header = None;
+            analytics_cache::read_each(store, &[header_key("fixture")], |_, bytes| {
+                header = Some(bytes.to_vec());
+                Ok(())
+            })
+            .expect("read header");
+            let parsed: Header =
+                serde_json::from_slice(header.as_deref().expect("header")).expect("parse");
+            let mut keys = vec![header_key("fixture")];
+            for (kind, bucket) in &parsed.parts {
+                keys.push(part_key("fixture", kind, *bucket));
+            }
+            let mut out = Vec::new();
+            analytics_cache::read_each(store, &keys, |k, bytes| {
+                out.push((k.to_owned(), bytes.to_vec()));
+                Ok(())
+            })
+            .expect("read parts");
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+        assert_eq!(read_all(&whole_store), read_all(&stream_store));
     }
 }

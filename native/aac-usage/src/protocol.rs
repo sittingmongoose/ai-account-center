@@ -818,6 +818,7 @@ struct KindAnswer {
     prior_msg_state: HashMap<String, MsgState>,
     prior_unchanged: HashSet<String>,
     prior_quiet: HashSet<String>,
+    prior_resume: HashMap<String, ReadProgress>,
     saved_prior: Option<crate::prior::PriorKindMap>,
     settled_packed: bool,
     partial: bool,
@@ -1478,6 +1479,7 @@ impl KindAnswer {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_resume: HashMap::new(),
             saved_prior: None,
             settled_packed: false,
             partial: false,
@@ -2437,9 +2439,14 @@ impl ScanAnswer {
                     let grok_rows_waiting = self.messages[0].kind == read::grok::KIND
                         && (self.rows.iter().any(|row| row.kind == read::grok::KIND)
                             || self.srows.iter().any(|row| row.kind == read::grok::KIND));
-                    if !grok_rows_waiting && let Some(one) = self.message_only_page(&self.messages[0]) {
+                    if !grok_rows_waiting && let Some(one) = self.message_only_page(&self.messages[0], true) {
                         if one.len() <= cap {
                             return one;
+                        }
+                        if let Some(slim) = self.message_only_page(&self.messages[0], false)
+                            && slim.len() <= cap
+                        {
+                            return slim;
                         }
                         if self.messages[0].kind == read::grok::KIND
                             && let Some(packed) = pack_grok_atomic(&one, cap)
@@ -2686,10 +2693,9 @@ impl ScanAnswer {
             .map(|key| per_file.get(key.as_str()).copied().unwrap_or(0))
             .collect();
         drop(per_file);
-        let encoded_len = |answer: &Self| serde_json::to_vec(answer).map_or(usize::MAX, |bytes| bytes.len());
-        let mut full_len = encoded_len(self);
+        let mut full_len = json_size(self);
         if full_len.saturating_sub(total_files).saturating_add(costs[0]) > cap && self.shed_confirmations(active_idx) {
-            full_len = encoded_len(self);
+            full_len = json_size(self);
         }
         let mut used = full_len.saturating_sub(total_files);
         let mut keep = 0usize;
@@ -3109,11 +3115,11 @@ impl ScanAnswer {
         }
     }
 
-    fn message_only_page(&self, message: &Message) -> Option<Vec<u8>> {
+    fn message_only_page(&self, message: &Message, keep_resume: bool) -> Option<Vec<u8>> {
         let source = self.kinds.iter().find(|(kind, _)| kind == &message.kind)?;
         let fresh = &source.1.fingerprints.fresh;
         let first = fresh.get(&message.filekey)?;
-        let prepare_print = |print: &Print| {
+        let prepare_print = |file: &str, print: &Print| {
             let mut print = print.clone();
             if message.kind != read::grok::KIND {
                 print.usage_clock = false;
@@ -3123,7 +3129,12 @@ impl ScanAnswer {
                     progress.from = None;
                 }
             } else {
-                print.progress = None;
+                let resumed = keep_resume
+                    .then(|| source.1.prior_resume.get(file))
+                    .flatten()
+                    .filter(|prior| prior.through.is_some())
+                    .cloned();
+                print.progress = resumed;
                 print.append_state = None;
             }
             print
@@ -3131,10 +3142,10 @@ impl ScanAnswer {
         let prints = if message.kind == "cursor" {
             fresh
                 .iter()
-                .map(|(file, print)| (file, prepare_print(print)))
+                .map(|(file, print)| (file, prepare_print(file, print)))
                 .collect::<BTreeMap<_, _>>()
         } else {
-            BTreeMap::from([(&message.filekey, prepare_print(first))])
+            BTreeMap::from([(&message.filekey, prepare_print(&message.filekey, first))])
         };
         let mut kinds = Map::new();
         for (kind, _) in &self.kinds {
@@ -3570,10 +3581,27 @@ fn finalize_kind(
     let mut prior_msg_state = HashMap::new();
     let mut prior_unchanged = HashSet::new();
     let mut prior_quiet = HashSet::new();
+    let mut prior_resume = HashMap::new();
     let fresh = if collector.messages_before_ms.is_some() {
         collector.fresh.remove(kind);
         BTreeMap::new()
     } else {
+        if let Some(fresh_map) = collector.fresh.get(kind) {
+            for key in fresh_map.keys() {
+                if let Some((through, state)) = collector.committed_resume.get(&(kind.to_string(), key.clone())) {
+                    prior_resume.insert(
+                        key.clone(),
+                        ReadProgress {
+                            through: Some(*through),
+                            from: None,
+                            state: (!state.is_null()).then(|| state.clone()),
+                            name: None,
+                            decoded: None,
+                        },
+                    );
+                }
+            }
+        }
         if let Some(fresh_map) = collector.fresh.get(kind)
             && let Some(prior_map) = collector.prior_kind(kind)
         {
@@ -3622,6 +3650,7 @@ fn finalize_kind(
         prior_msg_state,
         prior_unchanged,
         prior_quiet,
+        prior_resume,
         saved_prior,
         settled_packed: packed,
         partial,
@@ -3648,7 +3677,7 @@ fn finalize_kind(
 }
 
 fn scan_inner(request: Request, home: &Path, env: &Env, index: Option<&Path>) -> ScanAnswer {
-    scan_with_evidence(request, home, env, index).0
+    scan_with_evidence(request, home, env, index, None).0
 }
 
 fn scan_with_evidence(
@@ -3656,6 +3685,7 @@ fn scan_with_evidence(
     home: &Path,
     env: &Env,
     index: Option<&Path>,
+    output_cap: Option<usize>,
 ) -> (ScanAnswer, Option<crate::evidence::Plan>) {
     if request.messages_before_ms.is_some() {
         request.prior = PriorState::default();
@@ -3682,6 +3712,7 @@ fn scan_with_evidence(
     collector.messages_wanted = request.messages;
     collector.messages_before_ms = request.messages_before_ms;
     collector.lines_left = request.line_budget;
+    collector.output_cap = output_cap;
     if let Some(index) = index {
         collector.open_seals(&crate::seal::store_path(index));
         collector.decoded = Some(read::decoded::Cache::beside(index));
@@ -3853,7 +3884,7 @@ fn scan_with_evidence(
         if let Some(discovered) = discovered {
             discovery_kinds.insert(kind.clone(), discovered);
         }
-        if expired {
+        if expired || collector.output_full(kind) {
             break;
         }
     }
@@ -4041,16 +4072,40 @@ pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
 
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
-    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index), None);
     let answer = answer.uncapped();
     let bytes = serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec());
     answer.commit_delivered(&bytes, Vec::new(), evidence);
     bytes
 }
 
+fn min_bounded_frame_bytes(kinds: &[String]) -> usize {
+    let answer = ScanAnswer {
+        truncated: true,
+        discovery_truncated: false,
+        kinds: kinds.iter().map(|kind| (kind.clone(), KindAnswer::pending())).collect(),
+        rows: Vec::new(),
+        srows: Vec::new(),
+        discovery: json!({"kinds": {}}),
+        sessions: Map::new(),
+        unanswered_mounts: 0,
+        messages_wanted: false,
+        messages: Vec::new(),
+        messages_limit: None,
+        messages_cut: false,
+        agy_ledger: None,
+        devin_cut_plan: None,
+        grok_moves: Vec::new(),
+        ledger_commits: Vec::new(),
+        tombstones: true,
+    };
+    json_size(&answer)
+}
+
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
     let index = persistent_index(home, env);
-    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index));
+    let output_cap = (cap >= min_bounded_frame_bytes(&request.kinds)).then_some(cap);
+    let (answer, evidence) = scan_with_evidence(request, home, env, Some(&index), output_cap);
     answer.bounded_bytes(cap, evidence)
 }
 
@@ -4402,6 +4457,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         prior_msg_state: HashMap::new(),
         prior_unchanged: HashSet::new(),
         prior_quiet: HashSet::new(),
+        prior_resume: HashMap::new(),
         saved_prior: None,
         settled_packed: packed,
         partial: false,
@@ -4577,6 +4633,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     prior_msg_state: HashMap::new(),
                     prior_unchanged: HashSet::new(),
                     prior_quiet: HashSet::new(),
+                    prior_resume: HashMap::new(),
                     saved_prior: None,
                     settled_packed: false,
                     partial: !include_items,
@@ -5061,6 +5118,7 @@ mod r75_paging_tests {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_resume: HashMap::new(),
             saved_prior: None,
             settled_packed: false,
             partial: false,
@@ -5755,6 +5813,7 @@ mod r76_scanner_tests {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_resume: HashMap::new(),
             saved_prior: None,
             settled_packed: false,
             partial: false,

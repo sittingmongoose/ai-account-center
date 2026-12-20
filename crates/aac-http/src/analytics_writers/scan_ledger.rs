@@ -163,7 +163,7 @@ impl<'p, 'a> Plan<'p, 'a> {
     }
 }
 
-fn take_unlisted(answer: &mut Answer, kind: &str) -> Option<HashSet<Arc<str>>> {
+pub(super) fn take_unlisted(answer: &mut Answer, kind: &str) -> Option<HashSet<Arc<str>>> {
     let read = answer.kinds.as_mut()?.get_mut(kind)?;
     let meta = read.meta.as_object_mut()?;
     let confirmed = meta.shift_remove("confirmedUnlisted") == Some(Value::Bool(true));
