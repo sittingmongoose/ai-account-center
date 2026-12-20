@@ -446,6 +446,17 @@ pub fn is_module_path(pathname: &str) -> bool {
     pathname.ends_with(".js") || pathname.ends_with(".mjs")
 }
 
+pub fn is_runtime_asset_path(pathname: &str) -> bool {
+    is_module_path(pathname) || pathname.ends_with(".wasm")
+}
+
+pub fn storable_at_runtime(pathname: &str, redirected: bool, content_type: Option<&str>) -> bool {
+    if redirected {
+        return false;
+    }
+    !(is_runtime_asset_path(pathname) && is_html(content_type))
+}
+
 /// Whether a status is a server error (a proxy's 502 while the dashboard restarts): never stored, and answered from
 /// the cache when the cache has the shell.
 pub fn is_server_error(status: u16) -> bool {
@@ -888,6 +899,22 @@ mod tests {
             false,
             Some("text/javascript")
         ));
+    }
+
+    #[test]
+    fn a_redirect_or_a_page_under_a_runtime_address_is_never_stored_at_runtime() {
+        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web.js", true, Some("text/javascript")));
+        assert!(!storable_at_runtime("/", true, Some("text/html")));
+        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web.js", false, Some("text/html")));
+        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web_bg.wasm", false, Some("text/html")));
+        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web_bg.wasm", false, Some("text/html; charset=utf-8")));
+        assert!(storable_at_runtime("/pkg/0123456789ab/aac_web.js", false, Some("text/javascript")));
+        assert!(storable_at_runtime("/pkg/0123456789ab/aac_web_bg.wasm", false, Some("application/wasm")));
+        assert!(storable_at_runtime("/", false, Some("text/html")));
+        assert!(storable_at_runtime("/app/home", false, Some("text/html")));
+        assert!(is_runtime_asset_path("/pkg/0123456789ab/aac_web_bg.wasm"));
+        assert!(is_runtime_asset_path("/x/y.mjs"));
+        assert!(!is_runtime_asset_path("/app/app.css"));
     }
 
     #[test]
