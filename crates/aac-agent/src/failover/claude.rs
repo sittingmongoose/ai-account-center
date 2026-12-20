@@ -167,9 +167,7 @@ fn claude_store_dirs(store: &Path) -> Vec<PathBuf> {
             continue;
         }
         let path = entry.path();
-        if std::fs::symlink_metadata(&path)
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
+        if std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false)
         {
             result.push(path);
         }
