@@ -1025,3 +1025,104 @@ fn records_shared_by_files_deleted_together_count_once_whichever_file_the_prior_
     }
     assert_eq!(holders.len(), 2, "each file held the shared turn in one order");
 }
+
+#[cfg(unix)]
+mod blocked_writes {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ReadOnly(PathBuf);
+
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Blocked {
+        Nothing,
+        SomeWrites,
+        Folder,
+    }
+
+    fn deletions_under(blocked: Blocked) -> ((u64, usize, bool), bool, u64) {
+        let mut lab = Lab::new("omp");
+        let at = hour_ago(3);
+        let sessions = lab.home.path().join(".omp/agent/sessions/p");
+        fs::create_dir_all(&sessions).unwrap();
+        let a = sessions.join("2026-12-17T10-00-00_a.jsonl");
+        let b = sessions.join("2026-12-17T10-00-00_b.jsonl");
+        let c = sessions.join("2026-12-17T10-00-00_c.jsonl");
+        fs::write(&a, omp_turn(at, "a-1", 10) + &omp_turn(at + 60_000, "a-2", 20)).unwrap();
+        fs::write(&b, omp_turn(at, "b-1", 5)).unwrap();
+        fs::write(&c, omp_turn(at, "c-1", 7)).unwrap();
+        lab.scan();
+        assert_eq!(lab.central.total("i"), 42);
+        fs::write(&a, omp_turn(at, "a-1", 10)).unwrap();
+        fs::remove_file(&c).unwrap();
+        let before: Vec<(PathBuf, Vec<u8>)> = lab
+            .entries()
+            .into_iter()
+            .map(|path| (path.clone(), fs::read(&path).unwrap()))
+            .collect();
+        let guard = match blocked {
+            Blocked::Nothing => None,
+            Blocked::SomeWrites => {
+                for (path, _) in &before {
+                    let key = path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .split('.')
+                        .next()
+                        .unwrap()
+                        .to_string();
+                    for suffix in [".rec.next", ".kep.next", ".fresh.next"] {
+                        fs::create_dir(lab.records().join(format!("{key}{suffix}"))).unwrap();
+                    }
+                }
+                None
+            }
+            Blocked::Folder => {
+                fs::set_permissions(lab.records(), fs::Permissions::from_mode(0o500)).unwrap();
+                Some(ReadOnly(lab.records()))
+            }
+        };
+        let answer = lab.scan();
+        drop(guard);
+        let reading = &answer["kinds"]["omp"];
+        let decided = (
+            lab.central.total("i"),
+            graves(&answer, "omp"),
+            reading["partial"] == true,
+        );
+        let kept_index = before
+            .iter()
+            .all(|(path, bytes)| fs::read(path).is_ok_and(|now| &now == bytes));
+        for entry in fs::read_dir(lab.records()).unwrap().flatten() {
+            if entry.file_type().unwrap().is_dir() {
+                fs::remove_dir(entry.path()).unwrap();
+            }
+        }
+        lab.scan();
+        (decided, kept_index, lab.central.total("i"))
+    }
+
+    #[test]
+    fn blocked_record_writes_give_the_same_decisions_and_keep_the_old_index() {
+        let writable = deletions_under(Blocked::Nothing);
+        assert_eq!(
+            (writable.0.1, writable.0.2, writable.1),
+            (1, false, false),
+            "writable: {writable:?}"
+        );
+        for blocked in [Blocked::SomeWrites, Blocked::Folder] {
+            assert_eq!(
+                deletions_under(blocked),
+                (writable.0, true, writable.2),
+                "{blocked:?}: (total, graves, partial) as writable, old index kept, total once the writes work again"
+            );
+        }
+    }
+}

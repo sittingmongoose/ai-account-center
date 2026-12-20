@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const TEMP_SUFFIX: &str = ".next";
 
@@ -118,12 +118,23 @@ pub(crate) fn private_options() -> OpenOptions {
     options
 }
 
-pub(crate) fn write_replacing(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_temp(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let temp = dir.join(format!("{name}{TEMP_SUFFIX}"));
-    let mut file = private_options().open(&temp)?;
-    file.set_len(0)?;
-    file.write_all(bytes)?;
-    drop(file);
+    let written = private_options().open(&temp).and_then(|mut file| {
+        file.set_len(0)?;
+        file.write_all(bytes)
+    });
+    match written {
+        Ok(()) => Ok(temp),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn write_replacing(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = write_temp(dir, name, bytes)?;
     fs::rename(temp, dir.join(name))
 }
 

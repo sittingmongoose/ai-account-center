@@ -2,6 +2,7 @@ use crate::collector::{Collector, Tokens};
 use crate::prior::PriorState;
 use crate::private_file::{
     DirLock, HeldLock, Reader, TEMP_SUFFIX, Writer, locked_dir, private_dir, read_capped, unsealed, write_replacing,
+    write_temp,
 };
 use crate::read::fast_hash::key_hash;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -15,6 +16,7 @@ const MAX_REREAD_BYTES: u64 = 4 * 1024 * 1024;
 const ENTRY_SUFFIX: &str = ".rec";
 const KEPT_SUFFIX: &str = ".kep";
 const REREAD_NAME: &str = "reread.bin";
+const FRESH_SUFFIX: &str = ".fresh";
 pub const FOLDER: &str = "analytics-records-v1";
 const KINDS: [&str; 9] = [
     "antigravity",
@@ -170,11 +172,33 @@ impl Names {
 }
 
 #[derive(Default)]
+struct IdSet(Vec<u64>);
+
+impl IdSet {
+    fn of(ids: impl Iterator<Item = u64>) -> IdSet {
+        let mut ids: Vec<u64> = ids.collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.shrink_to_fit();
+        IdSet(ids)
+    }
+
+    fn contains(&self, id: &u64) -> bool {
+        self.0.binary_search(id).is_ok()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Default)]
 struct Records {
     names: Names,
     recs: Vec<Rec>,
     seen: Vec<u64>,
     sessions: Option<HashSet<String>>,
+    spilled: bool,
 }
 
 impl Records {
@@ -226,6 +250,56 @@ impl Records {
             .iter()
             .flat_map(|rec| rec.ids.iter().copied())
             .chain(self.seen.iter().copied())
+    }
+
+    fn spill_path(dir: &Path, filekey: &str) -> PathBuf {
+        dir.join(format!("{filekey}{FRESH_SUFFIX}{TEMP_SUFFIX}"))
+    }
+
+    fn spill(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) {
+        if self.recs.is_empty() || !self.restore(dir, home, kind, filekey) {
+            self.recs.shrink_to_fit();
+            self.seen.shrink_to_fit();
+            return;
+        }
+        let bytes = self.encode(home, kind, filekey, crate::read::reader_revision(kind));
+        let written =
+            private_dir(dir).is_some() && write_temp(dir, &format!("{filekey}{FRESH_SUFFIX}"), &bytes).is_ok();
+        drop(bytes);
+        if !written {
+            self.recs.shrink_to_fit();
+            self.seen.shrink_to_fit();
+            return;
+        }
+        let ids: Vec<u64> = self.recs.iter().flat_map(|rec| rec.ids.iter().copied()).collect();
+        self.seen.extend(ids);
+        self.seen.sort_unstable();
+        self.seen.dedup();
+        self.seen.shrink_to_fit();
+        self.recs = Vec::new();
+        self.names = Names::default();
+        self.spilled = true;
+    }
+
+    fn restore(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) -> bool {
+        if !self.spilled {
+            return true;
+        }
+        let path = Self::spill_path(dir, filekey);
+        let stored = read_capped(&path, MAX_ENTRY_BYTES)
+            .and_then(|bytes| Records::decode(&bytes, home, kind, filekey, crate::read::reader_revision(kind)));
+        let _ = fs::remove_file(&path);
+        let Some(mut stored) = stored else {
+            return false;
+        };
+        for rec in std::mem::take(&mut self.recs) {
+            let later = stored.adopt(&self.names, &rec, rec.kept);
+            stored.recs.push(later);
+        }
+        self.names = stored.names;
+        self.recs = stored.recs;
+        self.spilled = false;
+        true
     }
 
     fn encode(&self, home: &str, kind: &str, filekey: &str, revision: u16) -> Vec<u8> {
@@ -328,10 +402,15 @@ impl Records {
     }
 }
 
+enum Stash {
+    Memory(Vec<u8>),
+    Disk(PathBuf),
+}
+
 struct Staged {
     kind: String,
     filekey: String,
-    entry: Option<(Vec<u8>, bool)>,
+    entry: Option<(Stash, bool)>,
 }
 
 pub enum Closed {
@@ -349,7 +428,7 @@ pub struct Evidence {
     staged: Vec<Staged>,
     reread_next: BTreeSet<(String, String)>,
     unheld: HashMap<String, HashSet<String>>,
-    kind_ids: HashMap<String, HashSet<u64>>,
+    kind_ids: HashMap<String, IdSet>,
     backfill: HashMap<String, HashSet<String>>,
     uncovered: HashSet<(String, String)>,
 }
@@ -380,6 +459,9 @@ impl Evidence {
             DirLock::Unavailable => return Err(Closed::Unavailable),
         };
         let home = crate::util::path_text(home);
+        for kind in KINDS {
+            remove_temp_files(&dir.join(kind_folder(kind)));
+        }
         let rereading = Self::take_rereads(&dir, &home);
         for (kind, filekey) in &rereading {
             if let Some(prints) = prior.kinds.get_mut(kind) {
@@ -484,9 +566,31 @@ impl Evidence {
         decoded.unwrap_or_default()
     }
 
-    fn entry_path(&self, kind: &str, filekey: &str, kept: bool) -> Option<PathBuf> {
+    fn entry_name(kind: &str, filekey: &str, kept: bool) -> Option<String> {
         let suffix = if kept { KEPT_SUFFIX } else { ENTRY_SUFFIX };
-        (valid_kind(kind) && valid_filekey(filekey)).then(|| self.kind_dir(kind).join(format!("{filekey}{suffix}")))
+        (valid_kind(kind) && valid_filekey(filekey)).then(|| format!("{filekey}{suffix}"))
+    }
+
+    fn entry_path(&self, kind: &str, filekey: &str, kept: bool) -> Option<PathBuf> {
+        Self::entry_name(kind, filekey, kept).map(|name| self.kind_dir(kind).join(name))
+    }
+
+    fn stage(&mut self, kind: &str, filekey: &str, entry: Option<(Vec<u8>, bool)>) {
+        let folder = self.kind_dir(kind);
+        let entry = entry.map(|(bytes, kept)| {
+            let temp = Self::entry_name(kind, filekey, kept)
+                .filter(|_| private_dir(&folder).is_some())
+                .and_then(|name| write_temp(&folder, &name, &bytes).ok());
+            match temp {
+                Some(temp) => (Stash::Disk(temp), kept),
+                None => (Stash::Memory(bytes), kept),
+            }
+        });
+        self.staged.push(Staged {
+            kind: kind.to_string(),
+            filekey: filekey.to_string(),
+            entry,
+        });
     }
 
     fn load(&self, kind: &str, filekey: &str) -> Option<Records> {
@@ -531,8 +635,15 @@ impl Evidence {
     }
 
     pub(crate) fn forget_files(&mut self, filekeys: &HashSet<String>) {
-        for files in self.read.values_mut() {
-            files.retain(|filekey, _| !filekeys.contains(filekey));
+        for (kind, files) in &mut self.read {
+            let dir = self.dir.join(kind_folder(kind));
+            files.retain(|filekey, records| {
+                let forget = filekeys.contains(filekey);
+                if forget && records.spilled {
+                    let _ = fs::remove_file(Records::spill_path(&dir, filekey));
+                }
+                !forget
+            });
         }
         for files in self.modes.values_mut() {
             files.retain(|filekey, _| !filekeys.contains(filekey));
@@ -565,9 +676,9 @@ impl Evidence {
     }
 
     fn read_done(&mut self, kind: &str, filekey: &str) {
+        let dir = self.dir.join(kind_folder(kind));
         if let Some(records) = self.read.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
-            records.recs.shrink_to_fit();
-            records.seen.shrink_to_fit();
+            records.spill(&dir, &self.home, kind, filekey);
         }
     }
 
@@ -626,7 +737,7 @@ impl Evidence {
                 evidence.unheld_files(collector, kind)
             };
             evidence.unheld.insert(kind.to_string(), unheld);
-            let read_ids: HashSet<u64> = read.values().flat_map(Records::ids).collect();
+            let read_ids = IdSet::of(read.values().flat_map(Records::ids));
             if !cut || SESSION_KINDS.contains(&kind) {
                 evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
             }
@@ -647,7 +758,7 @@ impl Evidence {
         kind: &str,
         read: &mut BTreeMap<String, Records>,
         modes: BTreeMap<String, Mode>,
-        read_ids: &HashSet<u64>,
+        read_ids: &IdSet,
         cut: bool,
     ) {
         let delivered: BTreeMap<String, Mode> = modes
@@ -700,8 +811,13 @@ impl Evidence {
         let mut elsewhere: Option<HashSet<u64>> = None;
         let min_date_ms = collector.min_date_ms;
         let now_ms = collector.now_ms;
+        let dir = self.kind_dir(kind);
         for (filekey, mode) in &delivered {
             let mut fresh = read.remove(filekey).unwrap_or_default();
+            if !fresh.restore(&dir, &self.home, kind, filekey) {
+                self.reread_next.insert((kind.to_string(), filekey.clone()));
+                continue;
+            }
             let old = self
                 .held(collector, kind, filekey)
                 .then(|| self.load(kind, filekey))
@@ -720,11 +836,7 @@ impl Evidence {
                     None if *mode != Mode::Extend => {}
                     None => {
                         self.uncovered.insert((kind.to_string(), filekey.clone()));
-                        self.staged.push(Staged {
-                            kind: kind.to_string(),
-                            filekey: filekey.clone(),
-                            entry: None,
-                        });
+                        self.stage(kind, filekey, None);
                         continue;
                     }
                 }
@@ -736,7 +848,8 @@ impl Evidence {
                 for rec in &old.recs {
                     let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
                     let in_place = whole_files && !rec.kept && fresh.has_session(old.names.text(rec.session));
-                    if rec.at < min_date_ms || found(&present) || found(read_ids) || in_place {
+                    let read_here = rec.ids.iter().any(|id| read_ids.contains(id));
+                    if rec.at < min_date_ms || found(&present) || read_here || in_place {
                         continue;
                     }
                     let others = elsewhere.get_or_insert_with(|| {
@@ -780,11 +893,8 @@ impl Evidence {
             let bytes = (!fresh.recs.is_empty())
                 .then(|| fresh.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
             let kept = fresh.recs.iter().any(|rec| rec.kept);
-            self.staged.push(Staged {
-                kind: kind.to_string(),
-                filekey: filekey.clone(),
-                entry: bytes.map(|bytes| (bytes, kept)),
-            });
+            drop(fresh);
+            self.stage(kind, filekey, bytes.map(|bytes| (bytes, kept)));
         }
     }
 
@@ -795,12 +905,13 @@ impl Evidence {
             }
             let folder = self.kind_dir(&kind);
             let current = match entry {
-                Some((bytes, kept)) => {
-                    let written = private_dir(&folder).is_some()
-                        && self
-                            .entry_path(&kind, &filekey, kept)
-                            .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
-                            .is_some_and(|name| write_replacing(&folder, &name, &bytes).is_ok());
+                Some((stash, kept)) => {
+                    let written = Self::entry_name(&kind, &filekey, kept).is_some_and(|name| match stash {
+                        Stash::Disk(temp) => fs::rename(temp, folder.join(name)).is_ok(),
+                        Stash::Memory(bytes) => {
+                            private_dir(&folder).is_some() && write_replacing(&folder, &name, &bytes).is_ok()
+                        }
+                    });
                     if !written {
                         continue;
                     }
@@ -817,9 +928,11 @@ impl Evidence {
             }
         }
         remove_temp_files(&self.dir);
+        for kind in KINDS {
+            remove_temp_files(&self.kind_dir(kind));
+        }
         self.remove_stale_folders();
         for (kind, keys) in unheld {
-            remove_temp_files(&self.kind_dir(kind));
             for filekey in keys {
                 if delivered(kind, filekey) {
                     continue;
@@ -1091,11 +1204,7 @@ impl Evidence {
             }
             let bytes = (!entry.recs.is_empty())
                 .then(|| entry.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
-            self.staged.push(Staged {
-                kind: kind.to_string(),
-                filekey: filekey.to_string(),
-                entry: bytes.map(|bytes| (bytes, true)),
-            });
+            self.stage(kind, filekey, bytes.map(|bytes| (bytes, true)));
         }
         collector.keep_in_place(filekey);
         let mut print = crate::util::Print::plain(0, newest.unwrap_or(0), head.clone(), head);
