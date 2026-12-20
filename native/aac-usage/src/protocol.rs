@@ -818,6 +818,7 @@ struct KindAnswer {
     prior_msg_state: HashMap<String, MsgState>,
     prior_unchanged: HashSet<String>,
     prior_quiet: HashSet<String>,
+    prior_resume: HashMap<String, ReadProgress>,
     saved_prior: Option<crate::prior::PriorKindMap>,
     settled_packed: bool,
     partial: bool,
@@ -1478,6 +1479,7 @@ impl KindAnswer {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_resume: HashMap::new(),
             saved_prior: None,
             settled_packed: false,
             partial: false,
@@ -2437,9 +2439,14 @@ impl ScanAnswer {
                     let grok_rows_waiting = self.messages[0].kind == read::grok::KIND
                         && (self.rows.iter().any(|row| row.kind == read::grok::KIND)
                             || self.srows.iter().any(|row| row.kind == read::grok::KIND));
-                    if !grok_rows_waiting && let Some(one) = self.message_only_page(&self.messages[0]) {
+                    if !grok_rows_waiting && let Some(one) = self.message_only_page(&self.messages[0], true) {
                         if one.len() <= cap {
                             return one;
+                        }
+                        if let Some(slim) = self.message_only_page(&self.messages[0], false)
+                            && slim.len() <= cap
+                        {
+                            return slim;
                         }
                         if self.messages[0].kind == read::grok::KIND
                             && let Some(packed) = pack_grok_atomic(&one, cap)
@@ -3109,11 +3116,11 @@ impl ScanAnswer {
         }
     }
 
-    fn message_only_page(&self, message: &Message) -> Option<Vec<u8>> {
+    fn message_only_page(&self, message: &Message, keep_resume: bool) -> Option<Vec<u8>> {
         let source = self.kinds.iter().find(|(kind, _)| kind == &message.kind)?;
         let fresh = &source.1.fingerprints.fresh;
         let first = fresh.get(&message.filekey)?;
-        let prepare_print = |print: &Print| {
+        let prepare_print = |file: &str, print: &Print| {
             let mut print = print.clone();
             if message.kind != read::grok::KIND {
                 print.usage_clock = false;
@@ -3123,7 +3130,12 @@ impl ScanAnswer {
                     progress.from = None;
                 }
             } else {
-                print.progress = None;
+                let resumed = keep_resume
+                    .then(|| source.1.prior_resume.get(file))
+                    .flatten()
+                    .filter(|prior| prior.through.is_some())
+                    .cloned();
+                print.progress = resumed;
                 print.append_state = None;
             }
             print
@@ -3131,10 +3143,10 @@ impl ScanAnswer {
         let prints = if message.kind == "cursor" {
             fresh
                 .iter()
-                .map(|(file, print)| (file, prepare_print(print)))
+                .map(|(file, print)| (file, prepare_print(file, print)))
                 .collect::<BTreeMap<_, _>>()
         } else {
-            BTreeMap::from([(&message.filekey, prepare_print(first))])
+            BTreeMap::from([(&message.filekey, prepare_print(&message.filekey, first))])
         };
         let mut kinds = Map::new();
         for (kind, _) in &self.kinds {
@@ -3570,10 +3582,27 @@ fn finalize_kind(
     let mut prior_msg_state = HashMap::new();
     let mut prior_unchanged = HashSet::new();
     let mut prior_quiet = HashSet::new();
+    let mut prior_resume = HashMap::new();
     let fresh = if collector.messages_before_ms.is_some() {
         collector.fresh.remove(kind);
         BTreeMap::new()
     } else {
+        if let Some(fresh_map) = collector.fresh.get(kind) {
+            for key in fresh_map.keys() {
+                if let Some((through, state)) = collector.committed_resume.get(&(kind.to_string(), key.clone())) {
+                    prior_resume.insert(
+                        key.clone(),
+                        ReadProgress {
+                            through: Some(*through),
+                            from: None,
+                            state: (!state.is_null()).then(|| state.clone()),
+                            name: None,
+                            decoded: None,
+                        },
+                    );
+                }
+            }
+        }
         if let Some(fresh_map) = collector.fresh.get(kind)
             && let Some(prior_map) = collector.prior_kind(kind)
         {
@@ -3622,6 +3651,7 @@ fn finalize_kind(
         prior_msg_state,
         prior_unchanged,
         prior_quiet,
+        prior_resume,
         saved_prior,
         settled_packed: packed,
         partial,
@@ -4402,6 +4432,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         prior_msg_state: HashMap::new(),
         prior_unchanged: HashSet::new(),
         prior_quiet: HashSet::new(),
+        prior_resume: HashMap::new(),
         saved_prior: None,
         settled_packed: packed,
         partial: false,
@@ -4577,6 +4608,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     prior_msg_state: HashMap::new(),
                     prior_unchanged: HashSet::new(),
                     prior_quiet: HashSet::new(),
+                    prior_resume: HashMap::new(),
                     saved_prior: None,
                     settled_packed: false,
                     partial: !include_items,
@@ -5061,6 +5093,7 @@ mod r75_paging_tests {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_resume: HashMap::new(),
             saved_prior: None,
             settled_packed: false,
             partial: false,
@@ -5755,6 +5788,7 @@ mod r76_scanner_tests {
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_resume: HashMap::new(),
             saved_prior: None,
             settled_packed: false,
             partial: false,

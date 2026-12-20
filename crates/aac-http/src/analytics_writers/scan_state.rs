@@ -4852,6 +4852,209 @@ mod tests {
     }
 
     #[test]
+    fn r71_message_only_page_keeps_prior_resume_cursor_without_losing_or_double_counting_usage() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        let dir = home.path().join(".codex/sessions/2026/11/03");
+        std::fs::create_dir_all(&dir).expect("codex dir");
+        let path = dir.join("rollout-2026-11-03T03-38-31-fixture.jsonl");
+        let mut body = String::from(
+            "{\"timestamp\":\"2026-11-03T03:38:31Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-fixture\",\"cwd\":\"/tmp\"}}\n\
+             {\"timestamp\":\"2026-11-03T03:38:31Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.3-codex\"}}\n",
+        );
+        for turn in 1..=6u64 {
+            let line = json!({
+                "timestamp": format!("2026-11-03T03:00:{turn:02}Z"),
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}
+                }
+            });
+            body.push_str(&format!("{line}\n"));
+        }
+        std::fs::write(&path, body).expect("write rollout");
+
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                home.path().join("ccs").to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let kinds = ["codex".to_owned()];
+        let apply_page = |store: &Engine, page: &Value| -> bool {
+            let mut checkpoint = Checkpoint::load(store, "fixture").expect("load checkpoint");
+            let changed = checkpoint
+                .change(store, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("codex")?;
+                    let mut answer = Answer::from_value(page);
+                    let readable = super::super::has_readable_records(&answer, &cache, "codex");
+                    let complete = super::super::scan_state(&answer, "codex", readable).0 == "ok"
+                        && page["kinds"]["codex"].get("partial").is_none()
+                        && page["messagesCut"] != true;
+                    let applied = change.apply("codex", &mut cache, &mut answer, complete)?;
+                    change.put("codex", cache)?;
+                    Ok((applied && complete, true))
+                })
+                .expect("change");
+            changed.saved.expect("saved").expect("write checkpoint");
+            changed.out
+        };
+        let scan_from_store = |store: &Engine, lines: Option<u64>, cap: usize| -> Value {
+            let mut checkpoint = Checkpoint::load(store, "fixture").expect("load checkpoint");
+            let args = super::super::scan_request(&kinds, 0, json!({}), false, None, true);
+            let requests = checkpoint
+                .requests(store, "fixture", args, &kinds, &HashMap::new(), 0)
+                .expect("requests");
+            let batch = requests.batches[0].clone();
+            let scan_args = checkpoint
+                .args(store, "fixture", &requests, &batch)
+                .expect("read prints")
+                .expect("request fits");
+            let mut request = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
+                .expect("parse request");
+            request.line_budget = lines;
+            let bytes =
+                aac_usage::protocol::scan_persistent_bounded_bytes(request, home.path(), &env, cap);
+            assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+            serde_json::from_slice(&bytes).expect("page json")
+        };
+
+        let big_cap = 8 * 1024 * 1024 + 1024;
+        let delivered = scan_from_store(&store, None, big_cap);
+        assert!(apply_page(&store, &delivered));
+        let delivered_msgs: Vec<String> = delivered["messages"]
+            .as_array()
+            .expect("delivered messages")
+            .iter()
+            .map(|m| m["key"].as_str().expect("key").to_owned())
+            .collect();
+        assert_eq!(delivered_msgs.len(), 6);
+
+        let quiet_req = aac_usage::protocol::parse_request(
+            json!({
+                "kinds": ["codex"],
+                "minDateMs": 0,
+                "messages": false,
+                "cwd": false,
+                "fingerprints": {"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("quiet request");
+        let quiet = aac_usage::protocol::scan_owned_bytes(quiet_req, home.path(), &env);
+        let msg_bytes = serde_json::to_vec(&delivered["messages"][0])
+            .expect("msg bytes")
+            .len();
+        let cap = quiet.len() + msg_bytes + 400;
+
+        let mut cache = Cache::load(&store, "fixture").expect("load cache");
+        let key = cache.fingerprints["codex"]
+            .keys()
+            .next()
+            .expect("codex key")
+            .clone();
+        let mut legacy_print = cache.fingerprints["codex"][&key].to_value();
+        let obj = legacy_print.as_object_mut().expect("print obj");
+        obj.shift_remove("changeStamp");
+        obj.shift_remove("codexOversizedChecked");
+        obj.insert("usageSkipped".to_owned(), json!(true));
+        cache
+            .fingerprints
+            .get_mut("codex")
+            .expect("codex prints")
+            .insert(Arc::clone(&key), Print::from_value(&legacy_print));
+        cache.save(&store, "fixture").expect("save legacy print");
+
+        let first = scan_from_store(&store, Some(4), cap);
+        apply_page(&store, &first);
+        let mut sent: Vec<String> = first["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| m["key"].as_str().expect("key").to_owned())
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(75));
+
+        let mut saw_message_only = false;
+        let mut finished_pass = None;
+        for pass in 1..=12 {
+            let before = Cache::load(&store, "fixture").expect("before pass");
+            let before_print = before.fingerprints["codex"][&key].to_value();
+            let before_rows = before.rows.len();
+            let page = scan_from_store(&store, Some(4), cap);
+            let page_print = &page["kinds"]["codex"]["fingerprints"][&*key];
+            let message_only = page["kinds"]["codex"]["messagePageOnly"] == true;
+            if message_only {
+                saw_message_only = true;
+                assert_eq!(page["kinds"]["codex"]["partial"], true, "{page}");
+                assert!(page["rows"].as_array().expect("rows").is_empty(), "{page}");
+                assert!(
+                    page["srows"].as_array().expect("srows").is_empty(),
+                    "{page}"
+                );
+                assert!(page_print.get("readFrom").is_none(), "{page}");
+                assert_eq!(
+                    page_print.get("readThrough"),
+                    before_print.get("readThrough"),
+                    "pass {pass} dropped prior readThrough: {page}"
+                );
+                assert_eq!(
+                    page_print.get("readState"),
+                    before_print.get("readState"),
+                    "pass {pass} dropped prior readState: {page}"
+                );
+            }
+            sent.extend(
+                page["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| m["key"].as_str().expect("key").to_owned()),
+            );
+            let complete = apply_page(&store, &page);
+            let after = Cache::load(&store, "fixture").expect("after pass");
+            if message_only {
+                let after_print = after.fingerprints["codex"][&key].to_value();
+                assert_eq!(after.rows.len(), before_rows, "pass {pass} altered rows");
+                assert_eq!(
+                    after_print.get("readThrough"),
+                    before_print.get("readThrough"),
+                    "pass {pass} central dropped readThrough"
+                );
+                assert_eq!(
+                    after_print.get("readState"),
+                    before_print.get("readState"),
+                    "pass {pass} central dropped readState"
+                );
+            }
+            if complete && page_print.get("readThrough").is_none() {
+                finished_pass = Some(pass);
+                break;
+            }
+        }
+        assert!(
+            saw_message_only,
+            "expected at least one messagePageOnly pass"
+        );
+        assert!(
+            finished_pass.is_some(),
+            "cut legacy reread did not finish within 12 passes"
+        );
+        let unique: HashSet<&String> = sent.iter().collect();
+        assert_eq!(unique.len(), sent.len(), "duplicate messages: {sent:?}");
+        assert!(sent.iter().all(|k| delivered_msgs.contains(k)));
+        let final_cache = Cache::load(&store, "fixture").expect("final cache");
+        let total_input: u64 = final_cache.rows.iter().map(|r| r.tokens[0]).sum();
+        let total_output: u64 = final_cache.rows.iter().map(|r| r.tokens[1]).sum();
+        assert_eq!(total_input, 600, "usage lost or double counted");
+        assert_eq!(total_output, 6, "output tokens lost or double counted");
+    }
+
+    #[test]
     fn r71_paged_aggregate_continuation_merges_rows_and_finishes_cleanly() {
         let home = tempfile::tempdir().expect("fixture home");
         let store = fixture_store(home.path());

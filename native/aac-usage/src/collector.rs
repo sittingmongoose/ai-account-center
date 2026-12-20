@@ -155,6 +155,7 @@ pub struct Collector {
     pub messages_cut: bool,
     pub msg_cursor: HashMap<(String, String), u64>,
     pub resume: HashMap<(String, String), (u64, Value)>,
+    pub(crate) committed_resume: HashMap<(String, String), (u64, Value)>,
     pub unreadable_logs: Vec<(PathBuf, u64)>,
     pub no_session_logs: Vec<(PathBuf, u64)>,
     pub lines_left: Option<u64>,
@@ -419,6 +420,7 @@ impl Collector {
             messages_cut: false,
             msg_cursor: HashMap::new(),
             resume: HashMap::new(),
+            committed_resume: HashMap::new(),
             unreadable_logs: Vec::new(),
             no_session_logs: Vec::new(),
             lines_left: None,
@@ -980,18 +982,21 @@ impl Collector {
         let clock_known = prior.is_some_and(PriorPrint::has_newest_usage_key);
         let recheck_omp_skipped =
             kind == "omp" && same && prior.is_some_and(|p| p.usage_skip_predates_classifier(kind));
-        let resume = if same && resumable(kind) && !reread_codex {
+        let committed_resume = if same && resumable(kind) && !reread_codex {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
                 let state = prior.read_state_json();
-                if state.get("aggregatePage") == Some(&Value::Bool(true)) {
-                    return None;
-                }
-                if self.messages_wanted && prior.msg_through().unwrap_or(0) < through {
-                    return None;
-                }
-                Some((through, state))
+                (state.get("aggregatePage") != Some(&Value::Bool(true))).then_some((through, state))
             })
+        } else {
+            None
+        };
+        let resume = if let Some((through, state)) = &committed_resume {
+            if self.messages_wanted && prior.and_then(PriorPrint::msg_through).unwrap_or(0) < *through {
+                None
+            } else {
+                Some((*through, state.clone()))
+            }
         } else if recheck_omp_skipped {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
@@ -1042,6 +1047,9 @@ impl Collector {
             } else if prior.msg_head().is_none() && same {
                 current.msg_through = Some(through);
             }
+        }
+        if let Some(point) = committed_resume {
+            self.committed_resume.insert((kind.to_string(), key.clone()), point);
         }
         if let Some(point) = resume {
             self.resume.insert((kind.to_string(), key.clone()), point);
@@ -1326,6 +1334,7 @@ impl Collector {
             prints.remove(key);
         }
         self.resume.remove(&(kind.to_string(), key.to_string()));
+        self.committed_resume.remove(&(kind.to_string(), key.to_string()));
     }
 
     pub fn preserve_codex_prior_without_change_stamp(&mut self, key: &str) -> bool {
@@ -1993,6 +2002,7 @@ impl Collector {
         self.estimated_files.retain(|(k, _)| k != kind);
         self.unread_usage.retain(|(k, _)| k != kind);
         self.resume.retain(|(k, _), _| k != kind);
+        self.committed_resume.retain(|(k, _), _| k != kind);
         self.rows.clear();
         self.rows.shrink_to_fit();
         self.srows.clear();
