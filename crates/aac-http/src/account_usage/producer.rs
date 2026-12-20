@@ -5,6 +5,7 @@ mod codex_instances;
 mod codex_local;
 mod failover;
 mod history;
+mod holds;
 mod observations;
 mod reading;
 pub mod recheck;
@@ -64,7 +65,7 @@ pub struct Producer {
     web_sessions: Arc<web_sessions::WebSessionState>,
     api_credits: super::api_credits::Loader,
     observations: Arc<observations::Observations>,
-    holds: Arc<std::sync::Mutex<HashMap<String, f64>>>,
+    holds: Arc<holds::Holds>,
     #[cfg(test)]
     mac_session_fixture: Option<signin_state::SessionFixture>,
     #[cfg(test)]
@@ -82,14 +83,14 @@ type RenewalSnapshot = (
     HashMap<String, aac_renewal::renewal::CodexProfileRenewalProfileStatus>,
 );
 
-struct CodexFallbackComputer {
+struct FallbackComputer {
     id: String,
     label: String,
     inventory: OnceCell<Option<Value>>,
 }
 
 struct CodexFound<'a> {
-    computer: Option<&'a CodexFallbackComputer>,
+    computer: Option<&'a FallbackComputer>,
     login: &'a Value,
     sample: Option<Value>,
     failure: Option<String>,
@@ -98,7 +99,7 @@ struct CodexFound<'a> {
 
 impl<'a> CodexFound<'a> {
     fn new(
-        computer: Option<&'a CodexFallbackComputer>,
+        computer: Option<&'a FallbackComputer>,
         login: &'a Value,
         (mut sample, failure): (Option<Value>, Option<String>),
     ) -> Self {
@@ -283,6 +284,7 @@ impl Producer {
             .map_err(|_| Decline::Internal)??;
         let now = UtcMs::now().map_err(|_| Decline::Date)?.get() as i64;
         self.retry_observations().await;
+        self.retry_holds(now as f64);
         let visibility_available = disk.visibility.is_some();
         let visibility = {
             let mut current = self.visibility.lock().await;
@@ -569,12 +571,13 @@ impl Producer {
             .await
     }
 
-    async fn codex_instance_inventory(
+    async fn instance_inventory(
         &self,
+        provider: &str,
         platform: &str,
         computer: Option<&str>,
     ) -> Option<Value> {
-        let mut args = json!({"version":1,"action":"inventory","provider":"codex"});
+        let mut args = json!({"version":1,"action":"inventory","provider":provider});
         if computer.is_none() {
             args["ccsDir"] = json!(self.root);
         }
@@ -585,7 +588,7 @@ impl Producer {
 
     async fn codex_fallback_read<'a>(
         &self,
-        computers: &'a [CodexFallbackComputer],
+        computers: &'a [FallbackComputer],
         pin: &CodexPin,
         now: i64,
     ) -> Result<CodexFound<'a>, codex_instances::Unavailable> {
@@ -594,24 +597,7 @@ impl Producer {
         let mut unreadable = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
-            let inventory = computer
-                .inventory
-                .get_or_init(|| async {
-                    let root = self.root.clone();
-                    let id = computer.id.clone();
-                    let route = tokio::task::spawn_blocking(move || {
-                        aac_status::computers::resolve_ssh_route(&root, &id)
-                    })
-                    .await
-                    .ok()?
-                    .ok()?;
-                    if route.os != "linux" {
-                        return None;
-                    }
-                    self.codex_instance_inventory("ubuntu", Some(&computer.id))
-                        .await
-                })
-                .await;
+            let inventory = self.fallback_inventory(computer, "codex").await;
             match codex_instances::own_login(inventory, pin) {
                 Ok(login) => {
                     let reply = self
@@ -656,29 +642,35 @@ impl Producer {
         )
     }
 
-    fn held_here(&self, key: &str, now: f64) -> bool {
-        self.holds
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(key)
-            .is_some_and(|until| *until > now)
+    async fn fallback_inventory<'a>(
+        &self,
+        computer: &'a FallbackComputer,
+        provider: &str,
+    ) -> &'a Option<Value> {
+        computer
+            .inventory
+            .get_or_init(|| async {
+                let root = self.root.clone();
+                let id = computer.id.clone();
+                let route = tokio::task::spawn_blocking(move || {
+                    aac_status::computers::resolve_ssh_route(&root, &id)
+                })
+                .await
+                .ok()?
+                .ok()?;
+                if route.os != "linux" {
+                    return None;
+                }
+                self.instance_inventory(provider, "ubuntu", Some(&computer.id))
+                    .await
+            })
+            .await
     }
 
-    fn hold_here(&self, key: &str, now: f64, until: f64) {
-        let mut holds = self
-            .holds
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        holds.retain(|_, held| *held > now);
-        let held = holds.entry(key.to_owned()).or_insert(until);
-        *held = held.max(until);
-    }
-
-    fn codex_held(&self, pin: &CodexPin, now: i64) -> bool {
+    fn held(&self, key: &str, now: i64) -> bool {
         let now = now_at_least(now) as f64;
-        let key = self.codex_identity_key(pin);
-        self.held_here(&key, now)
-            || super::failover::persisted(&self.root, &key, now)
+        self.held_here(key, now)
+            || super::failover::persisted(&self.root, key, now)
                 .is_ok_and(|held| held.is_some_and(|held| held.until > now))
     }
 
@@ -729,6 +721,7 @@ impl Producer {
         pin: &CodexPin,
         now: i64,
         computers: &codex_instances::Computers,
+        primary: (&str, &str),
     ) -> Option<codex_instances::LastGood> {
         let key = self.codex_identity_key(pin);
         codex_instances::last_good(
@@ -737,21 +730,21 @@ impl Producer {
             pin,
             now_at_least(now),
             computers,
+            primary,
         )
     }
 
-    fn codex_fallback_computers(
+    fn fallback_computers(
         computers: &codex_instances::Computers,
-        here: Option<&str>,
-        primary: &str,
-    ) -> Option<Vec<CodexFallbackComputer>> {
+        skip: &[&str],
+    ) -> Option<Vec<FallbackComputer>> {
         Some(
             computers
                 .configured
                 .as_ref()?
                 .iter()
-                .filter(|(id, _)| Some(id.as_str()) != here && id != primary)
-                .map(|(id, label)| CodexFallbackComputer {
+                .filter(|(id, _)| !skip.contains(&id.as_str()))
+                .map(|(id, label)| FallbackComputer {
                     id: id.clone(),
                     label: label.clone(),
                     inventory: OnceCell::new(),
@@ -828,14 +821,14 @@ impl Producer {
             }
         };
         let alias_ref = alias.as_deref();
-        let inventory = self.codex_instance_inventory(platform, alias_ref).await;
-        let computers = &codex_instances::Computers::new(
-            self.agents.linux_usage_computers().await,
+        let inventory = self.instance_inventory("codex", platform, alias_ref).await;
+        let computers = &codex_instances::Computers::new(self.agents.linux_usage_computers().await);
+        let primary = computers.named(
             alias_ref
                 .or(here)
                 .unwrap_or(aac_status::computers::t3_codex_computer_id()),
         );
-        let primary_host = (computers.primary.0.as_str(), computers.primary.1.as_str());
+        let primary_host = (primary.0.as_str(), primary.1.as_str());
         let fallback = &OnceCell::new();
         let active = codex_instances::active(
             &inventory,
@@ -895,11 +888,19 @@ impl Producer {
                     {
                         Ok(found)
                     }
-                    primary if self.codex_held(pin, now) => primary,
+                    primary if self.held(&self.codex_identity_key(pin), now) => {
+                        primary.map_err(|why| match why {
+                            Unavailable::NoLogin => Unavailable::Held,
+                            why => why,
+                        })
+                    }
                     primary => {
                         let searched = match fallback
                             .get_or_init(|| async {
-                                Self::codex_fallback_computers(computers, here, primary_host.0)
+                                Self::fallback_computers(
+                                    computers,
+                                    &[here.unwrap_or_default(), primary_host.0],
+                                )
                             })
                             .await
                         {
@@ -915,7 +916,9 @@ impl Producer {
                     Err(why) => why.may_show_last_good(),
                 };
                 if show_last_good
-                    && let Some(cached) = self.codex_last_good(pin, now, computers).await
+                    && let Some(cached) = self
+                        .codex_last_good(pin, now, computers, primary_host)
+                        .await
                 {
                     return codex_instances::last_good_row(
                         &name,
@@ -1066,13 +1069,9 @@ impl Producer {
                 .as_f64()
                 .unwrap_or(60.0)
                 .clamp(60.0, 86_400.0);
-            let hold = super::failover::Cooldown {
-                until: now as f64 + seconds * 1000.0,
-                claude_429_streak: None,
-            };
+            let until = now as f64 + seconds * 1000.0;
             for key in std::iter::once(key.as_str()).chain(anchor) {
-                self.hold_here(key, now as f64, hold.until);
-                save_hold(&self.owners, &self.root, key, now as f64, hold);
+                self.hold(key, now as f64, until);
             }
         }
         Some(reply)
@@ -1180,7 +1179,7 @@ impl Producer {
 
         let mut seen = std::collections::BTreeMap::new();
         let primary_inv = self
-            .codex_instance_inventory(platform, alias.as_deref())
+            .instance_inventory("codex", platform, alias.as_deref())
             .await;
         let primary_ok = codex_instances::collect_unpinned_from_inventory(
             &primary_inv,
@@ -1194,11 +1193,9 @@ impl Producer {
         if !primary_ok {
             return Err("inventory_failed");
         }
-        let computers = codex_instances::Computers::new(
-            self.agents.linux_usage_computers().await,
-            &primary_host,
-        );
-        if let Some(fallbacks) = Self::codex_fallback_computers(&computers, here, &primary_host) {
+        let computers = codex_instances::Computers::new(self.agents.linux_usage_computers().await);
+        let skip = [here.unwrap_or_default(), primary_host.as_str()];
+        if let Some(fallbacks) = Self::fallback_computers(&computers, &skip) {
             for computer in fallbacks {
                 let root = self.root.clone();
                 let cid = computer.id.clone();
@@ -1213,7 +1210,7 @@ impl Producer {
                     continue;
                 }
                 let inv = self
-                    .codex_instance_inventory("ubuntu", Some(&computer.id))
+                    .instance_inventory("codex", "ubuntu", Some(&computer.id))
                     .await;
                 let _ = codex_instances::collect_unpinned_from_inventory(
                     &inv,
@@ -1294,14 +1291,6 @@ fn confirmed(reply: &Value, candidate: &Value) -> bool {
         && ["identity", "revision", "locator"]
             .iter()
             .all(|field| final_candidate[*field] == candidate[*field])
-}
-
-fn save_hold(owners: &Owners, root: &Path, key: &str, now: f64, hold: super::failover::Cooldown) {
-    let mut record = json!({"now":now,"until":hold.until});
-    if let Some(streak) = hold.claude_429_streak {
-        record["claude429Streak"] = json!(streak);
-    }
-    let _ = super::failover::save(owners, root, key, &aac_views::js_json::write(&record));
 }
 
 fn inventory_complete(inventory: &Option<Value>, selector: &str) -> bool {
@@ -3028,7 +3017,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn step3_codex_holds_a_rate_limited_account_even_when_the_hold_cannot_be_saved() {
+    async fn step3_codex_saves_a_hold_it_could_not_save_at_first() {
         let limited = |host: &str, verb: &str, args: &Value| match (host, verb) {
             ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
             ("ubuntu", "failover-collect") => Ok(json!({
@@ -3044,19 +3033,79 @@ mod tests {
             (_, "failover-collect") => outage_collect(args, None, 30.0, "2026-11-29T13:00:00.000Z"),
             _ => panic!("unexpected call {host} {verb}"),
         };
-        let unwritable = tempfile::tempdir().expect("fixture root");
-        let owners = Owners::defaults(aac_files::registry::rows().expect("bundled private files"));
-        let mut producer = codex_fallback_producer_owned(unwritable.path(), owners.clone());
+        let dir = tempfile::tempdir().expect("fixture root");
+        let owners = collection_owners();
+        let key = identity_key(
+            dir.path(),
+            "codex",
+            &json!({"kind":"codex-principal-v1","key":"a".repeat(64)}),
+        );
+        let busy = owners
+            .claim(
+                aac_files::registry::rows().expect("bundled private files"),
+                super::super::failover::ROW,
+                dir.path(),
+                Some(&format!("cooldown-{key}.json")),
+            )
+            .expect("cooldown lease");
+        let mut producer = codex_fallback_producer_owned(dir.path(), owners.clone());
         outage_pass(&mut producer, &[("work", 'a')], limited).await;
         let (rows, calls) = outage_pass(&mut producer, &[("work", 'a')], down).await;
         assert_eq!(calls, [outage_call("ubuntu", "inventory")], "{rows:?}");
-
-        let mut restarted = codex_fallback_producer_owned(unwritable.path(), owners);
-        let (rows, _) = outage_pass(&mut restarted, &[("work", 'a')], down).await;
+        let now = UtcMs::now().expect("clock").get() as f64;
         assert_eq!(
-            rows[0]["status"], "ok",
-            "a new dashboard has no hold it could not save: {}",
-            rows[0]
+            super::super::failover::persisted(dir.path(), &key, now).expect("cooldown read"),
+            None,
+            "the cooldown file was busy, so nothing reached the disk yet"
+        );
+
+        drop(busy);
+        producer.retry_holds(now);
+        let mut restarted = codex_fallback_producer_owned(dir.path(), owners);
+        let (rows, calls) = outage_pass(&mut restarted, &[("work", 'a')], down).await;
+        assert_eq!(calls, [outage_call("ubuntu", "inventory")], "{rows:?}");
+        assert_ne!(rows[0]["status"], "ok", "{}", rows[0]);
+    }
+
+    #[tokio::test]
+    async fn step3_codex_keeps_a_fallback_only_reading_while_the_account_is_held() {
+        let at_nas1 = |reply: fn(&Value) -> Result<Value, &'static str>| {
+            move |host: &str, verb: &str, args: &Value| match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![]),
+                ("nas1", "failover-inventory") => outage_inventory(vec![outage_login('a', '3')]),
+                ("nas1", "failover-collect") => reply(args),
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        };
+        let fresh: fn(&Value) -> Result<Value, &'static str> =
+            |args| outage_collect(args, None, 42.0, "2026-11-29T13:00:00.000Z");
+        let limited: fn(&Value) -> Result<Value, &'static str> = |args| {
+            Ok(json!({
+                "version": 1, "action": "collect", "candidate": args["candidate"],
+                "failureCode": "rate_limited", "retryAfterSeconds": 600, "sample": null
+            }))
+        };
+        let dir = tempfile::tempdir().expect("fixture root");
+        let mut producer = codex_fallback_producer_owned(dir.path(), collection_owners());
+        let (rows, _) = outage_pass(&mut producer, &[("work", 'a')], at_nas1(fresh)).await;
+        assert_eq!(rows[0]["status"], "ok", "{}", rows[0]);
+        let (rows, _) = outage_pass(&mut producer, &[("work", 'a')], at_nas1(limited)).await;
+        assert_eq!(rows[0]["status"], "cached", "{}", rows[0]);
+        let (rows, calls) = outage_pass(&mut producer, &[("work", 'a')], at_nas1(limited)).await;
+        assert_eq!(calls, [outage_call("ubuntu", "inventory")]);
+        assert_eq!(rows[0]["status"], "cached", "{}", rows[0]);
+        assert_eq!(rows[0]["windows"][0]["usedPercent"], 42.0, "{}", rows[0]);
+        assert_eq!(rows[0]["source"], "Codex T3 login on Nas1");
+
+        let unseen = tempfile::tempdir().expect("fixture root");
+        let mut producer = codex_fallback_producer_owned(unseen.path(), collection_owners());
+        outage_pass(&mut producer, &[("work", 'a')], at_nas1(limited)).await;
+        let (rows, _) = outage_pass(&mut producer, &[("work", 'a')], at_nas1(limited)).await;
+        assert_eq!(rows[0]["status"], "unavailable", "{}", rows[0]);
+        assert_eq!(
+            rows[0]["message"],
+            "This Codex account is rate limited, so AAC waits before looking for it on other computers."
         );
     }
 

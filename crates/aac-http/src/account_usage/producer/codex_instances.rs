@@ -25,6 +25,7 @@ pub(super) enum Unavailable {
     PinOnly,
     NotListed,
     NoLogin,
+    Held,
     FallbackListUnreadable,
     FallbackComputersUnreadable(Vec<String>),
     NotListedThen(Box<Unavailable>),
@@ -46,6 +47,9 @@ impl Unavailable {
             Unavailable::NotListed => "The Codex logins on this computer could not be listed.",
             Unavailable::NoLogin => {
                 "No T3 Codex instance on this computer is signed in to this account."
+            }
+            Unavailable::Held => {
+                "This Codex account is rate limited, so AAC waits before looking for it on other computers."
             }
             Unavailable::FallbackListUnreadable => {
                 "The list of fallback computers for Codex could not be read."
@@ -77,6 +81,7 @@ impl Unavailable {
             self,
             Unavailable::NotListed
                 | Unavailable::NotListedThen(_)
+                | Unavailable::Held
                 | Unavailable::FallbackListUnreadable
                 | Unavailable::FallbackComputersUnreadable(_)
         )
@@ -91,30 +96,23 @@ pub(super) struct LastGood {
 
 pub(super) struct Computers {
     pub(super) configured: Option<Vec<(String, String)>>,
-    pub(super) primary: (String, String),
 }
 
 impl Computers {
-    pub(super) fn new(configured: Option<Vec<(String, String)>>, primary: &str) -> Self {
-        let configured = configured.map(display_labels);
-        let label = configured
-            .iter()
-            .flatten()
-            .find(|(id, _)| id == primary)
-            .map_or_else(
-                || aac_status::computers::machine_label(primary).to_owned(),
-                |(_, label)| label.clone(),
-            );
+    pub(super) fn new(configured: Option<Vec<(String, String)>>) -> Self {
         Self {
-            configured,
-            primary: (primary.to_owned(), label),
+            configured: configured.map(display_labels),
         }
     }
 
-    fn label(&self, id: &str) -> Option<String> {
-        if id == self.primary.0 {
-            return Some(self.primary.1.clone());
-        }
+    pub(super) fn named(&self, id: &str) -> (String, String) {
+        let label = self
+            .label(id)
+            .unwrap_or_else(|| aac_status::computers::machine_label(id).to_owned());
+        (id.to_owned(), label)
+    }
+
+    pub(super) fn label(&self, id: &str) -> Option<String> {
         match &self.configured {
             Some(computers) => computers
                 .iter()
@@ -152,10 +150,12 @@ pub(super) fn last_good(
     pin: &CodexPin,
     now: i64,
     computers: &Computers,
+    primary: (&str, &str),
 ) -> Option<LastGood> {
     let saved = reading::saved(record, key, &identity(pin), now)?;
     let host = match saved.host {
-        None => computers.primary.clone(),
+        None => (primary.0.to_owned(), primary.1.to_owned()),
+        Some((id, _)) if id == primary.0 => (id, primary.1.to_owned()),
         Some((id, _)) => {
             let label = computers.label(&id)?;
             (id, label)

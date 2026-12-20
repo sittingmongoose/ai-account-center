@@ -12,9 +12,10 @@ use crate::desktop_usage::AGY_REQUIRED_BUDGET_SECONDS;
 pub use crate::failover_additional::InventoryResult;
 use crate::failover_additional::{
     desktop::{
-        Credential, ReadTracker, account, credential_from_omp, decode_strict_json_object,
-        email as desktop_email, jwt_claims, now_unix_secs, parse_iso_utc, platform_label, reset_at,
-        safe_text, secret as desktop_secret, utc_now_iso_secs,
+        Credential, ReadTracker, account, antigravity_service_label, credential_from_omp,
+        decode_strict_json_object, email as desktop_email, jwt_claims, now_unix_secs,
+        parse_iso_utc, platform_label, reset_at, safe_text, secret as desktop_secret,
+        utc_now_iso_secs,
     },
     sqlite::{self, OmpRawRow},
 };
@@ -799,7 +800,10 @@ async fn collect_antigravity(
     use crate::agy_usage::AgyUsageOutcome as Outcome;
     match outcome {
         Outcome::Ok { summary } | Outcome::Empty { summary } => {
-            sample["windows"] = json!(crate::agy_usage::summary_windows(&summary));
+            sample["windows"] = json!(antigravity_service_label(
+                crate::agy_usage::summary_windows(&summary),
+                "cli"
+            ));
             sample["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);
         }
         Outcome::NotSignedIn => return Err(AgyCollectError::NeedsSignIn),

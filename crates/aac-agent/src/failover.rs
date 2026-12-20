@@ -913,9 +913,11 @@ mod table_tests {
                         .as_str()
                         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                         .map(|at| at.timestamp());
+                    let key = window["key"]
+                        .as_str()
+                        .map(|key| key.trim_start_matches("cli-"));
                     json!([
-                        window["key"],
-                        window["label"],
+                        key,
                         window["usedPercent"],
                         window["windowMinutes"],
                         window["kind"],
@@ -924,6 +926,16 @@ mod table_tests {
                 })
                 .collect()
         };
+        let keys: Vec<&str> = read["sample"]["windows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|window| window["key"].as_str())
+            .collect();
+        assert!(
+            !keys.is_empty() && keys.iter().all(|key| key.starts_with("cli-")),
+            "Home places T3 and CLI readings by their cli- names: {keys:?}"
+        );
         assert_eq!(
             essence(&read["sample"]["windows"]),
             essence(&json!(crate::agy_usage::summary_windows(&summary))),

@@ -98,12 +98,12 @@ impl Login {
     }
 
     fn live_access(&self, now_ms: f64) -> Option<String> {
-        live_access(&self.raw, now_ms)
+        access_lasting(&self.raw, now_ms, MIN_LIFETIME_MS)
     }
 
     fn proof<'a>(&self, proofs: &'a BTreeMap<String, Proof>, now_ms: f64) -> Option<&'a Proof> {
         let proof = proofs.get(&self.key()?)?;
-        let bound = match self.live_access(now_ms) {
+        let bound = match access_lasting(&self.raw, now_ms, 0.0) {
             Some(access) => proof.access == access_digest(&access),
             None => true,
         };
@@ -300,11 +300,11 @@ fn proven(answer: &Value, file_email: &str, access: &str, verified_at: String) -
     })
 }
 
-fn live_access(token: &[u8], now_ms: f64) -> Option<String> {
+fn access_lasting(token: &[u8], now_ms: f64, lifetime_ms: f64) -> Option<String> {
     let credential = agy_native(&decode_strict_json_object(token)?)?;
     credential
         .expires
-        .is_some_and(|expires| expires > now_ms + MIN_LIFETIME_MS)
+        .is_some_and(|expires| expires > now_ms + lifetime_ms)
         .then_some(credential.access)
 }
 
@@ -313,6 +313,7 @@ async fn current_access(
     login: &Login,
     env: &SpecialEnv<'_>,
     now_ms: f64,
+    deadline: tokio::time::Instant,
 ) -> Option<String> {
     if let Some(access) = login.live_access(now_ms) {
         return Some(access);
@@ -320,12 +321,19 @@ async fn current_access(
     let binary = crate::agy_usage::agy_binary(home, env.agy_binary.as_deref())?;
     let token = agy_token(&login.value)?;
     let home = home.to_path_buf();
+    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let renew_ms = u64::try_from(left.as_millis())
+        .unwrap_or(RENEW_MS)
+        .min(RENEW_MS);
+    if renew_ms == 0 {
+        return None;
+    }
     let renewed = tokio::task::spawn_blocking(move || {
-        crate::agy_usage::refreshed_token(&binary, &home, token.as_bytes(), RENEW_MS)
+        crate::agy_usage::refreshed_token(&binary, &home, token.as_bytes(), renew_ms)
     })
     .await
     .ok()??;
-    live_access(&renewed, now_ms)
+    access_lasting(&renewed, now_ms, MIN_LIFETIME_MS)
 }
 
 async fn check(
@@ -334,15 +342,20 @@ async fn check(
     transport: &dyn IdentityTransport,
     login: &Login,
     now_ms: f64,
+    deadline: tokio::time::Instant,
 ) -> Option<(String, Proof)> {
     let (key, email) = (login.key()?, login.email()?);
-    let access = current_access(home, login, env, now_ms).await?;
+    let access = current_access(home, login, env, now_ms, deadline).await?;
     let answer = transport.userinfo(&access).await?;
     let proof = proven(&answer, &email, &access, utc_now_iso_secs(env.now_secs))?;
     Some((key, proof))
 }
 
 pub(super) async fn prove(home: &Path, env: &SpecialEnv<'_>) {
+    prove_within(home, env, PROVE_BUDGET).await;
+}
+
+async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     use futures_util::StreamExt;
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut tracker = ReadTracker::default();
@@ -355,9 +368,9 @@ pub(super) async fn prove(home: &Path, env: &SpecialEnv<'_>) {
     let pending = found
         .iter()
         .filter(|login| login.email().is_some() && login.proof(&proofs, now_ms).is_none());
-    let deadline = tokio::time::Instant::now() + PROVE_BUDGET;
+    let deadline = tokio::time::Instant::now() + budget;
     let mut checks = futures_util::stream::iter(pending)
-        .map(|login| check(home, env, transport, login, now_ms))
+        .map(|login| check(home, env, transport, login, now_ms, deadline))
         .buffer_unordered(CHECKS_AT_ONCE);
     let mut verified = Vec::new();
     while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, checks.next()).await {
@@ -695,6 +708,21 @@ mod tests {
             person_identity()
         );
 
+        let soon = chrono::DateTime::from_timestamp(NOW as i64 + 30, 0)
+            .expect("fixture time")
+            .to_rfc3339();
+        sign_in(&home, "access-other", "refresh-a", &soon);
+        assert!(
+            listed(&home, &env).candidates.is_empty(),
+            "a different token in its last minute is not covered either"
+        );
+        sign_in(&home, "access-renewed", "refresh-a", &soon);
+        assert_eq!(
+            listed(&home, &env).candidates.len(),
+            1,
+            "the confirmed token stays listed in its last minute"
+        );
+
         sign_in(&home, "access-expired", "refresh-a", EARLIER);
         assert_eq!(
             listed(&home, &env).candidates.len(),
@@ -925,6 +953,67 @@ mod tests {
         );
         assert_eq!(google.asked(), ["access-a", "access-b"]);
         assert_eq!(read_proofs(&home).expect("answers").len(), 1);
+    }
+
+    #[test]
+    fn renewals_never_outlast_the_confirmation_budget() {
+        let budget = Duration::from_secs(1);
+        let run = |agy: PathBuf, logins: usize| {
+            let (_dir, home) = fixture_home();
+            for index in 0..logins {
+                sign_in_at(
+                    &home,
+                    &format!("{index:064x}"),
+                    Some("person@example.com"),
+                    &format!("expired-{index}"),
+                    "refresh-a",
+                    EARLIER,
+                );
+            }
+            let google = Google::new(vec![(
+                "renewed-access",
+                person("1234", "person@example.com", true),
+            )]);
+            let env = SpecialEnv {
+                now_secs: Some(NOW),
+                identity: Some(&google),
+                agy_binary: Some(agy),
+                ..SpecialEnv::default()
+            };
+            let started = std::time::Instant::now();
+            {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                runtime.block_on(prove_within(&home, &env, budget));
+            }
+            (
+                started.elapsed(),
+                read_proofs(&home).expect("answers").len(),
+            )
+        };
+        let tools = tempfile::tempdir().expect("tools");
+        let stalled = tools.path().join("stalled");
+        fs::create_dir_all(&stalled).expect("stalled agy directory");
+        fs::set_permissions(&stalled, fs::Permissions::from_mode(0o755))
+            .expect("stalled agy directory mode");
+        let slow = stalled.join("agy");
+        aac_test_support::write_executable(&slow, b"#!/bin/sh\nsleep 4\n", 0o700)
+            .expect("stalled agy");
+        let (elapsed, proofs) = run(slow, 5);
+        assert!(
+            elapsed < Duration::from_millis(2_500),
+            "stalled renewals ended with the budget: {elapsed:?}"
+        );
+        assert_eq!(proofs, 0);
+
+        let (elapsed, proofs) = run(
+            fake_agy(&tools.path().join("quick"), Some("renewed-access")),
+            1,
+        );
+        assert!(elapsed < Duration::from_millis(2_500), "{elapsed:?}");
+        assert_eq!(proofs, 1, "a renewal inside the budget is confirmed");
     }
 
     #[tokio::test]
