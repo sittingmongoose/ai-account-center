@@ -446,10 +446,13 @@ pub fn is_module_path(pathname: &str) -> bool {
     pathname.ends_with(".js") || pathname.ends_with(".mjs")
 }
 
+/// Whether a cached address is a runtime asset (a script or the wasm module), where an HTML page never belongs.
 pub fn is_runtime_asset_path(pathname: &str) -> bool {
     is_module_path(pathname) || pathname.ends_with(".wasm")
 }
 
+/// Whether a runtime fetch may be written to the cache: never a redirected answer, and never an HTML page under a
+/// runtime asset address.
 pub fn storable_at_runtime(pathname: &str, redirected: bool, content_type: Option<&str>) -> bool {
     if redirected {
         return false;
@@ -903,13 +906,37 @@ mod tests {
 
     #[test]
     fn a_redirect_or_a_page_under_a_runtime_address_is_never_stored_at_runtime() {
-        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web.js", true, Some("text/javascript")));
+        assert!(!storable_at_runtime(
+            "/pkg/0123456789ab/aac_web.js",
+            true,
+            Some("text/javascript")
+        ));
         assert!(!storable_at_runtime("/", true, Some("text/html")));
-        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web.js", false, Some("text/html")));
-        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web_bg.wasm", false, Some("text/html")));
-        assert!(!storable_at_runtime("/pkg/0123456789ab/aac_web_bg.wasm", false, Some("text/html; charset=utf-8")));
-        assert!(storable_at_runtime("/pkg/0123456789ab/aac_web.js", false, Some("text/javascript")));
-        assert!(storable_at_runtime("/pkg/0123456789ab/aac_web_bg.wasm", false, Some("application/wasm")));
+        assert!(!storable_at_runtime(
+            "/pkg/0123456789ab/aac_web.js",
+            false,
+            Some("text/html")
+        ));
+        assert!(!storable_at_runtime(
+            "/pkg/0123456789ab/aac_web_bg.wasm",
+            false,
+            Some("text/html")
+        ));
+        assert!(!storable_at_runtime(
+            "/pkg/0123456789ab/aac_web_bg.wasm",
+            false,
+            Some("text/html; charset=utf-8")
+        ));
+        assert!(storable_at_runtime(
+            "/pkg/0123456789ab/aac_web.js",
+            false,
+            Some("text/javascript")
+        ));
+        assert!(storable_at_runtime(
+            "/pkg/0123456789ab/aac_web_bg.wasm",
+            false,
+            Some("application/wasm")
+        ));
         assert!(storable_at_runtime("/", false, Some("text/html")));
         assert!(storable_at_runtime("/app/home", false, Some("text/html")));
         assert!(is_runtime_asset_path("/pkg/0123456789ab/aac_web_bg.wasm"));
