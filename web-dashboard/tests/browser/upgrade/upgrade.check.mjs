@@ -236,11 +236,16 @@ export const tests = {
       await second.evaluate(async () => {
         await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
       });
-      await second.waitForFunction(
-        () => navigator.serviceWorker.getRegistration('/').then((r) => r?.active?.state === 'activated'),
-        null,
-        { timeout: 45000 }
-      );
+      await second.evaluate(async ({ currentCache, olderCache }) => {
+        const deadline = Date.now() + 45000;
+        while (Date.now() < deadline) {
+          const names = await caches.keys();
+          const reg = await navigator.serviceWorker.getRegistration('/');
+          if (reg?.active && !reg.waiting && !reg.installing && names.includes(currentCache) && !names.includes(olderCache)) return;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        throw new Error('the new worker never became the only active copy');
+      }, { currentCache, olderCache });
       await second.evaluate(async ({ currentCache, decoyCache }) => {
         const copy = window.__staleCopy;
         const current = await caches.open(currentCache);
