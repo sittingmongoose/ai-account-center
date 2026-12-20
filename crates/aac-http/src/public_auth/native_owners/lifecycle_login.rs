@@ -34,6 +34,10 @@ pub(super) enum Flow {
         alias: String,
         home_id: Option<String>,
     },
+    ClaudeOwn {
+        name: String,
+        account_id: String,
+    },
     Antigravity {
         name: String,
         add: bool,
@@ -58,6 +62,9 @@ impl Flow {
                 source.id.clone(),
                 "mac",
             ),
+            Self::ClaudeOwn { name, account_id } => {
+                ("claude", "signin-again", Some(account_id.clone()), name.clone(), "ubuntu")
+            }
             Self::Antigravity { name, add, .. } => (
                 "antigravity",
                 if *add { "add" } else { "signin-again" },
@@ -71,7 +78,7 @@ impl Flow {
         Some(DashboardSignInJob {
             id,
             provider: provider.into(),
-            kind: if matches!(self, Self::Antigravity { .. }) {
+            kind: if matches!(self, Self::Antigravity { .. } | Self::ClaudeOwn { .. }) {
                 "supervised-cli"
             } else {
                 "device-code"
@@ -135,6 +142,46 @@ impl Flow {
                     .collect();
                 Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
             }
+            Self::ClaudeOwn { name, .. } => {
+                let name = name.clone();
+                let root = agents.root().to_owned();
+                tokio::task::spawn_blocking(move || prepare_claude_own_dir(&root, &name))
+                    .await
+                    .map_err(|_| ErrorCode::WriteFailed)??;
+                let command = agents
+                    .interactive_command(
+                        &Selector::usage("ubuntu", None),
+                        &["claude".into(), "auth".into(), "login".into()],
+                    )
+                    .await
+                    .ok_or(ErrorCode::ToolMissing)?;
+                let file = command.file.to_str().ok_or(ErrorCode::ToolMissing)?;
+                let argv = command
+                    .args
+                    .iter()
+                    .map(|arg| arg.to_str())
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(ErrorCode::WriteFailed)?;
+                let mut env: Map<_, _> = command
+                    .env
+                    .into_iter()
+                    .filter_map(|(key, value)| {
+                        Some((
+                            key.into_string().ok()?,
+                            Value::String(value.into_string().ok()?),
+                        ))
+                    })
+                    .collect();
+                let dir = claude_own_dir(&agents.root(), &name);
+                env.insert("CLAUDE_CONFIG_DIR".into(), json!(dir.to_string_lossy()));
+                env.insert(
+                    "CLAUDE_SECURESTORAGE_CONFIG_DIR".into(),
+                    json!(dir.to_string_lossy()),
+                );
+                env.insert("TERM".into(), json!("dumb"));
+                env.insert("NO_COLOR".into(), json!("1"));
+                Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
+            }
             Self::Antigravity { name, stage, .. } => {
                 let root = agents.root().to_owned();
                 let id = id.to_owned();
@@ -159,6 +206,7 @@ impl Flow {
                 "https://www.meta.ai",
             ],
             Self::Antigravity { .. } => &[antigravity::ORIGIN],
+            Self::ClaudeOwn { .. } => &["https://claude.ai", "https://claude.com"],
         }
     }
 
@@ -218,6 +266,15 @@ impl Flow {
                 }
                 Ok(json!({"accountId":source.id,"email":email,"plan":null}))
             }
+            Self::ClaudeOwn { name, account_id } => {
+                let name = name.clone();
+                let account_id = account_id.clone();
+                let root = agents.root().to_owned();
+                let email = tokio::task::spawn_blocking(move || validate_claude_own(&root, &name))
+                    .await
+                    .map_err(|_| ErrorCode::WriteFailed)??;
+                Ok(json!({"accountId":account_id,"email":email}))
+            }
             Self::Antigravity { name, add, stage } => {
                 let stage = stage.clone().ok_or(ErrorCode::WriteFailed)?;
                 let name = name.clone();
@@ -244,7 +301,7 @@ impl Flow {
             Self::Antigravity { stage, .. } => {
                 let _ = tokio::task::spawn_blocking(move || drop(stage)).await;
             }
-            Self::Muse { .. } => {}
+            Self::Muse { .. } | Self::ClaudeOwn { .. } => {}
         }
     }
 }
@@ -257,6 +314,85 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
         .strip_prefix("/api/accounts/")?
         .strip_suffix("/signin-again")?;
     (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+
+pub(super) fn own_login_name(account_id: &str) -> String {
+    let raw = account_id.strip_prefix("claude:").unwrap_or(account_id);
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned();
+    if cleaned.is_empty() {
+        aac_core::sha256_hex(account_id)
+    } else {
+        cleaned.chars().take(64).collect()
+    }
+}
+
+pub(super) fn claude_own_dir(root: &std::path::Path, name: &str) -> PathBuf {
+    root.join("claude-own-logins").join(name)
+}
+
+fn prepare_claude_own_dir(root: &std::path::Path, name: &str) -> Result<(), ErrorCode> {
+    let store = root.join("claude-own-logins");
+    let dir = store.join(name);
+    std::fs::create_dir_all(&dir).map_err(|_| ErrorCode::WriteFailed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn validate_claude_own(root: &std::path::Path, name: &str) -> Result<String, ErrorCode> {
+    let dir = claude_own_dir(root, name);
+    let metadata: Value = serde_json::from_slice(
+        &std::fs::read(dir.join(".claude.json")).map_err(|_| ErrorCode::WriteFailed)?,
+    )
+    .map_err(|_| ErrorCode::WriteFailed)?;
+    let email = metadata["oauthAccount"]["emailAddress"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if !signin_callbacks::muse_email_valid(&email) {
+        return Err(ErrorCode::IdentityMismatch);
+    }
+    let credentials: Value = serde_json::from_slice(
+        &std::fs::read(dir.join(".credentials.json")).map_err(|_| ErrorCode::WriteFailed)?,
+    )
+    .map_err(|_| ErrorCode::WriteFailed)?;
+    let oauth = &credentials["claudeAiOauth"];
+    if oauth["accessToken"].as_str().is_none_or(|v| v.is_empty())
+        || oauth["refreshToken"].as_str().is_none_or(|v| v.is_empty())
+    {
+        return Err(ErrorCode::WriteFailed);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in [".claude.json", ".credentials.json"] {
+            let _ = std::fs::set_permissions(
+                dir.join(file),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
+    }
+    Ok(email)
+}
+
+pub(super) fn delete_claude_own_login(root: &std::path::Path, name: &str) {
+    let dir = claude_own_dir(root, name);
+    if dir.is_dir() {
+        if let Err(error) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(name, %error, "The removed account's own Claude login could not be deleted");
+        }
+    }
 }
 
 pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request) -> Reply {
@@ -294,7 +430,24 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
             return error(404, "unknown_account", "That account was not found.");
         }
         if id.starts_with("claude:") {
-            return guide("open-app", json!(["mac", "windows"]));
+            let name = own_login_name(&id);
+            if !secure {
+                let dir = claude_own_dir(&root, &name);
+                let quoted = dir.to_string_lossy().replace('\'', "'\\''");
+                return terminal(
+                    "ubuntu",
+                    &format!(
+                        "CLAUDE_CONFIG_DIR='{quoted}' CLAUDE_SECURESTORAGE_CONFIG_DIR='{quoted}' claude auth login"
+                    ),
+                );
+            }
+            return start(
+                native,
+                Flow::ClaudeOwn {
+                    name,
+                    account_id: id,
+                },
+            );
         }
         if let Some(name) = id.strip_prefix("codex:") {
             let state_root = root.to_owned();

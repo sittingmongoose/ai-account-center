@@ -46,6 +46,7 @@ pub fn job_error_text(job: &Value) -> String {
         "write_failed" => "The new sign-in could not be saved safely. Nothing was changed.".into(),
         "live_login_not_updated" => "The new sign-in was saved to its profile, but the live login on that computer could not be updated. Sign in again.".into(),
         "server_restarted" => "The dashboard restarted during the sign-in. Start again.".into(),
+        "agent_needs_update" => "The sign-in agent on that computer needs an update before this sign-in can run. Nothing was changed.".into(),
         _ => {
             if text(job, "state") == "cancelled" {
                 "The sign-in was cancelled. Nothing was saved.".into()

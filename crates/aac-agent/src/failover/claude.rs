@@ -667,8 +667,11 @@ async fn refresh_own(
 ) -> Result<(String, Option<f64>), Failure> {
     let storage = PathBuf::from(candidate["_own_storage"].as_str().unwrap_or(""));
     if storage.as_os_str().is_empty()
+        || storage.file_name().map(|n| n.to_string_lossy().into_owned())
+            != Some(".credentials.json".to_owned())
         || storage
             .parent()
+            .and_then(|p| p.parent())
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             != Some("claude-own-logins".to_owned())
@@ -689,7 +692,12 @@ async fn refresh_own(
     if stored_expires.is_some_and(|e| e > now + OWN_REFRESH_SKEW_MS) && !stored_access.is_empty() {
         return Ok((stored_access, stored_expires));
     }
-    if stored_refresh.is_empty() {
+    if stored_refresh.is_empty()
+        || !crate::signin::own_login_valid(
+            storage.parent().unwrap_or(Path::new("")),
+            candidate["email"].as_str().unwrap_or(""),
+        )
+    {
         return Err(Failure("needs_sign_in", None));
     }
     let rotated = client
