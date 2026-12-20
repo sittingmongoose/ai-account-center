@@ -5,8 +5,10 @@ use std::path::Path;
 
 const HOUR: i64 = 3_600_000;
 
+#[cfg(unix)]
 struct Blocked(PathBuf);
 
+#[cfg(unix)]
 impl Blocked {
     fn new(dir: &Path) -> Blocked {
         use std::os::unix::fs::PermissionsExt as _;
@@ -15,6 +17,7 @@ impl Blocked {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Blocked {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt as _;
@@ -22,6 +25,7 @@ impl Drop for Blocked {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_blocked_folder_is_open_again_after_a_panic_inside_its_guard() {
     let home = tempfile::tempdir().expect("home");
@@ -639,6 +643,7 @@ fn a_different_session_at_a_reused_path_keeps_the_old_one() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_move_read_before_its_absence_is_confirmed_counts_once() {
     let lab = Lab::new();
@@ -689,6 +694,7 @@ fn a_kept_turn_that_shows_up_in_another_file_leaves_the_tombstone_in_the_same_an
     assert_eq!(lab.total(), 37, "counted once, in its new file");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_deleted_during_an_incomplete_scan_keeps_its_rows_until_a_complete_one() {
     let lab = Lab::new();
@@ -1305,6 +1311,7 @@ fn a_rewritten_codex_conversation_deleted_mid_reread_keeps_the_old_turns_and_the
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_tombstone_is_never_settled_and_keeps_its_rows() {
     for incomplete in [false, true] {
