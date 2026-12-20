@@ -678,6 +678,7 @@ mod tests {
         assert_eq!(dispatch_failure(&codex, false), ErrorCode::WriteFailed);
     }
 
+    #[test]
     fn lifecycle_signin_uses_the_agent_job_envelope_and_rejects_a_different_target() {
         let initial = Flow::Codex {
             name: "saved".into(),
