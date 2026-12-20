@@ -242,46 +242,19 @@ pub fn refresh_recorded(drafts: &mut Drafts, cards: &[Card]) {
 pub fn entries(drafts: &Drafts, cards: &[Card]) -> Vec<AnswerEntry> {
     cards
         .iter()
-        .filter(|c| {
-            c.can_answer() && matches!(standing(drafts, c), Standing::Ready | Standing::Changed)
-        })
+        .filter(|c| c.can_answer() && standing(drafts, c) == Standing::Ready)
         .map(|c| entry_from(c, &drafts[&c.id]))
         .collect()
 }
 
-fn drafted_version(c: &Card, d: &Draft) -> (u64, String) {
-    let current = c.version_key();
-    let stale = if !d.choice.is_empty() && d.version != current {
-        Some(&d.version)
-    } else if !d.note.trim().is_empty() && d.note_version != current {
-        Some(&d.note_version)
-    } else {
-        None
-    };
-    let Some(original) = stale else {
-        return (c.seq, c.card_sha256.clone());
-    };
-    let Some((head, sha)) = original.rsplit_once('#') else {
-        return (c.seq, c.card_sha256.clone());
-    };
-    let Some((_, seq)) = head.rsplit_once('#') else {
-        return (c.seq, c.card_sha256.clone());
-    };
-    match seq.parse() {
-        Ok(seq) => (seq, sha.to_string()),
-        Err(_) => (c.seq, c.card_sha256.clone()),
-    }
-}
-
 fn entry_from(c: &Card, d: &Draft) -> AnswerEntry {
     let kind = entry_kind(c, d);
-    let (card_seq, card_sha256) = drafted_version(c, d);
     let mut entry = AnswerEntry {
         entry_id: String::new(),
         kind: kind.to_string(),
         card_id: c.id.clone(),
-        card_seq,
-        card_sha256,
+        card_seq: c.seq,
+        card_sha256: c.card_sha256.clone(),
         choice: if kind == "answer" {
             d.choice.clone()
         } else {
@@ -456,30 +429,6 @@ mod tests {
         let loaded = parse(saved);
         assert_eq!(loaded["x"].note_version, loaded["x"].version);
         assert_eq!(standing(&loaded, &old), Standing::Ready);
-    }
-
-    #[test]
-    fn a_changed_choice_is_sent_with_its_drafted_version_so_the_server_can_refuse_it() {
-        let before = card("x", 1, None);
-        let after = card("x", 2, None);
-        let mut d = Drafts::new();
-        toggle(&mut d, &before, "A");
-        let ready = entries(&d, std::slice::from_ref(&before));
-        assert_eq!(ready.len(), 1);
-        assert_eq!(ready[0].card_seq, 1);
-        assert_eq!(ready[0].card_sha256, "h1");
-        let sent = entries(&d, std::slice::from_ref(&after));
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].card_seq, 1);
-        assert_eq!(sent[0].card_sha256, "h1");
-        assert_eq!(sent[0].choice, vec!["A".to_string()]);
-        let mut notes = Drafts::new();
-        set_note(&mut notes, &before, "why".into());
-        let noted = entries(&notes, std::slice::from_ref(&after));
-        assert_eq!(noted.len(), 1);
-        assert_eq!(noted[0].kind, "note");
-        assert_eq!(noted[0].card_seq, 1);
-        assert_eq!(noted[0].card_sha256, "h1");
     }
 
     #[test]
@@ -760,22 +709,17 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_question_sends_its_drafted_version_for_the_server_to_refuse() {
+    fn a_changed_question_holds_its_draft_back_until_looked_at() {
         let old = card("a", 1, Some("A"));
         let new = card("a", 2, Some("A"));
         let mut d = Drafts::new();
         toggle(&mut d, &old, "A");
         assert_eq!(standing(&d, &new), Standing::Changed);
-        let held = entries(&d, std::slice::from_ref(&new));
-        assert_eq!(held.len(), 1);
-        assert_eq!((held[0].card_seq, held[0].card_sha256.as_str()), (1, "h1"));
-        assert_eq!(held[0].choice, vec!["A".to_string()]);
+        assert!(entries(&d, std::slice::from_ref(&new)).is_empty());
+        assert_eq!(d["a"].choice, vec!["A".to_string()]);
         set_note(&mut d, &new, "why?".into());
         assert_eq!(standing(&d, &new), Standing::Changed);
-        let held = entries(&d, std::slice::from_ref(&new));
-        assert_eq!(held.len(), 1);
-        assert_eq!((held[0].card_seq, held[0].card_sha256.as_str()), (1, "h1"));
-        assert_eq!(held[0].note, "why?");
+        assert!(entries(&d, std::slice::from_ref(&new)).is_empty());
         toggle(&mut d, &new, "B");
         assert_eq!(d["a"].choice, vec!["B"]);
         assert_eq!(standing(&d, &new), Standing::Ready);
@@ -786,16 +730,13 @@ mod tests {
     }
 
     #[test]
-    fn a_note_written_on_an_older_version_sends_its_drafted_version() {
+    fn a_note_written_on_an_older_version_waits_until_edited() {
         let old = card("a", 1, None);
         let new = card("a", 2, None);
         let mut d = Drafts::new();
         set_note(&mut d, &old, "keep it small".into());
         assert_eq!(standing(&d, &new), Standing::Changed);
-        let held = entries(&d, std::slice::from_ref(&new));
-        assert_eq!(held.len(), 1);
-        assert_eq!(held[0].kind, "note");
-        assert_eq!((held[0].card_seq, held[0].card_sha256.as_str()), (1, "h1"));
+        assert!(entries(&d, std::slice::from_ref(&new)).is_empty());
         use_recommendations(&mut d, std::slice::from_ref(&new));
         assert_eq!(standing(&d, &new), Standing::Changed);
         set_note(&mut d, &new, "keep it small".into());
