@@ -137,25 +137,8 @@ pub(super) fn pending(root: &std::path::Path) -> Option<Vec<Value>> {
 mod tests {
     use super::*;
     use crate::collection_cache;
-    use aac_files::registry::{Owners, Role};
     use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn owners() -> Owners {
-        let rows = aac_files::registry::rows().unwrap();
-        let files = rows
-            .iter()
-            .map(|row| {
-                let owner = if row.moves_with.as_deref() == Some("collection") {
-                    Role::RustService
-                } else {
-                    row.owner
-                };
-                (row.id.clone(), owner.word().to_owned())
-            })
-            .collect();
-        Owners::from_boot(rows, &files).unwrap()
-    }
 
     fn stamp(now: i64) -> String {
         aac_num::ecma::to_iso_string(now).unwrap()
@@ -201,7 +184,8 @@ mod tests {
             "account-usage-accounts.json",
             json!({"version":2,"accounts":[]}),
         );
-        let mut producer = Producer::new(root.clone(), owners()).with_home(None);
+        let mut producer =
+            Producer::new(root.clone(), super::super::tests::collection_owners()).with_home(None);
         producer.mac_session_fixture = Some(|alias, launcher| {
             assert_eq!(alias, "fixture-mac");
             assert_eq!(

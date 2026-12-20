@@ -25,6 +25,8 @@ const IDENTITY_UNBOUND_MESSAGE: &str =
 const UNAVAILABLE_MESSAGE: &str = "Antigravity limits come from agy through the AAC agent.";
 const SIGN_IN_MESSAGE: &str = "This Antigravity profile needs to sign in again.";
 const CACHED_MESSAGE: &str = "Showing the last successful Antigravity usage reading.";
+const RATE_LIMITED_MESSAGE: &str =
+    "Antigravity rate limited this account; AAC waits before reading it again.";
 const LAST_SAVED_MESSAGE: &str =
     "Live Antigravity usage is temporarily unavailable; showing the last saved sample.";
 const OLDER_SAMPLE_MESSAGE: &str = "The latest read returned an older sample; showing the last successful Antigravity usage reading.";
@@ -509,6 +511,7 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
             "needs_sign_in" => json!(SIGN_IN_MESSAGE),
             "no_quota" => Value::Null,
             _ => match snapshot.status.as_str() {
+                "rate_limited" => json!(RATE_LIMITED_MESSAGE),
                 "unavailable" | "error" => snapshot
                     .message
                     .clone()
@@ -526,6 +529,10 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
         reported_backoff,
         invalidate_last_good,
     )
+}
+
+pub(crate) fn rate_limited(row: &Value) -> bool {
+    row["cacheReason"] == "rate_limited" || row["message"] == RATE_LIMITED_MESSAGE
 }
 
 fn settle_cache(
@@ -921,6 +928,37 @@ mod tests {
         assert_eq!(row["label"], "Work Gemini");
         assert_eq!(row["email"], email);
         assert_eq!(row["capabilities"]["antigravityProfileId"], json!(first));
+    }
+
+    #[test]
+    fn a_held_account_says_it_is_rate_limited() {
+        let cases: Value = serde_json::from_str(CASES).unwrap();
+        let (_temp, ccs) = materialize(&cases["registry"]);
+        let state = read_state(&ccs).unwrap();
+        let now = js_date("2026-10-01T17:00:00.000Z").unwrap();
+        let record = &state.profiles[0];
+        let id = format!("antigravity:profile:{}", record.id);
+        let read = Read {
+            ccs: &ccs,
+            state: &state,
+            live: None,
+            now,
+        };
+        let mut worker = |_: &str| -> Option<Value> { None };
+        let mut cooldowns = Cooldowns::default();
+        let shown = |cooldowns: &mut Cooldowns, worker: &mut dyn FnMut(&str) -> Option<Value>| {
+            QuotaService::default()
+                .get_accounts(&read, worker, cooldowns, false)
+                .into_iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+        };
+        let open = shown(&mut cooldowns, &mut worker);
+        assert!(!rate_limited(&open), "{open}");
+        cooldowns.hold(&ccs, &record.identity_key, now + 600_000, now);
+        let held = shown(&mut cooldowns, &mut worker);
+        assert_eq!(held["message"], RATE_LIMITED_MESSAGE, "{held}");
+        assert!(rate_limited(&held), "{held}");
     }
 
     #[test]

@@ -192,6 +192,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/failover_special/t3.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/files.rs",
       "kind": "internal",
       "evidence": [],
@@ -820,6 +826,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/account_usage/producer/antigravity.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/account_usage/producer/claude.rs",
       "kind": "internal",
       "evidence": [],
@@ -839,6 +851,12 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/producer/failover.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/account_usage/producer/observations.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
