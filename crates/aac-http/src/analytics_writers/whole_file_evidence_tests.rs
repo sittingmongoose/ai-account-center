@@ -1654,3 +1654,199 @@ fn a_kept_deletion_beside_a_file_without_usage_stays_unverified() {
         )
     );
 }
+
+#[test]
+fn deleting_the_sessions_folder_keeps_its_hours_with_the_source_complete() {
+    let lab = Lab::new();
+    let file = lab
+        .sessions("project")
+        .join("2026-12-17T10-00-00_gone.jsonl");
+    lab.write(&file, &lab.record(42, "turn-1", 0, 0));
+    lab.scan(true);
+    std::fs::remove_dir_all(lab.root.join(".omp/agent/sessions")).expect("remove sessions folder");
+    lab.scan(true);
+    lab.scan(true);
+    assert_eq!(
+        source_view(&lab),
+        (json!(true), json!("ok"), Value::Null, 42)
+    );
+    lab.window.set((lab.at.div_euclid(HOUR) + 1) * HOUR);
+    let aged = lab.scan(true);
+    assert_eq!(lab.graves(&aged), 0, "{aged}");
+    let held = scan_state::Cache::load(&lab.store, "ubuntu")
+        .expect("cache")
+        .fingerprints
+        .get("omp")
+        .map_or(0, |prints| prints.len());
+    assert_eq!(held, 0, "aged-out tombstone print must leave scan_state");
+    assert_eq!(
+        source_view(&lab),
+        (json!(false), json!("not_installed"), Value::Null, 0)
+    );
+}
+
+#[test]
+fn a_partially_restored_file_delivered_before_a_cut_keeps_its_missing_turns() {
+    for cut_scan in [true, false] {
+        let lab = Lab::new();
+        lab.messages.set(false);
+        let dir = lab.sessions("project");
+        let a = dir.join("2026-12-17T10-00-00_a.jsonl");
+        let b = dir.join("2026-12-17T11-00-00_b.jsonl");
+        lab.write(
+            &a,
+            &format!(
+                "{}{}",
+                lab.record(40, "t1", 0, 0),
+                lab.record(60, "t2", 0, 1)
+            ),
+        );
+        lab.write(&b, &lab.record(10, "tb0", 0, 0));
+        lab.scan(true);
+        assert_eq!(lab.total(), 110);
+
+        std::fs::remove_file(&a).expect("delete a");
+        let buried = lab.scan(true);
+        assert_eq!(lab.graves(&buried), 1, "{buried}");
+        assert_eq!(lab.total(), 110);
+
+        lab.write(&a, &lab.record(60, "t2", 0, 1));
+        let mut b_text = String::new();
+        for i in 0..20 {
+            b_text.push_str(&lab.record(10, &format!("tb{i}"), 0, 0));
+        }
+        lab.write(&b, &b_text);
+        let a_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        let b_time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&a)
+            .expect("open a")
+            .set_modified(a_time)
+            .expect("mtime a");
+        std::fs::File::options()
+            .write(true)
+            .open(&b)
+            .expect("open b")
+            .set_modified(b_time)
+            .expect("mtime b");
+
+        let a_key = aac_usage::util::filekey("omp", &a);
+        let scan3 = lab.scan_lines(true, cut_scan.then_some(3));
+        let a_delivered = scan3["kinds"]["omp"]["fingerprints"]
+            .as_object()
+            .is_some_and(|map| {
+                map.get(&a_key)
+                    .is_some_and(|p| p["size"].as_u64().unwrap_or(0) > 0)
+            });
+        assert!(
+            a_delivered,
+            "cut={cut_scan}: a must be delivered in scan 3: {scan3}"
+        );
+        if cut_scan {
+            assert!(lab.partial(&scan3), "cut scan must report partial: {scan3}");
+            let (complete, state, _, mid_total) = source_view(&lab);
+            assert_eq!(
+                complete,
+                json!(false),
+                "never complete while held for reread"
+            );
+            assert_ne!(state, json!("ok"), "never ok while held for reread");
+            assert_eq!(mid_total, 110, "missing turn stays counted during cut scan");
+        } else {
+            assert_eq!(
+                source_view(&lab),
+                (json!(true), json!("ok"), Value::Null, 300)
+            );
+        }
+
+        let scan4 = lab.scan(true);
+        assert_eq!(lab.graves(&scan4), 0, "cut={cut_scan}: {scan4}");
+        assert_eq!(
+            source_view(&lab),
+            (json!(true), json!("ok"), Value::Null, 300),
+            "cut={cut_scan}: missing turn must survive uncut scan"
+        );
+        lab.scan(true);
+        assert_eq!(
+            source_view(&lab),
+            (json!(true), json!("ok"), Value::Null, 300),
+            "cut={cut_scan}: unchanged follow-up stays at 300"
+        );
+    }
+}
+
+#[test]
+fn a_record_carried_in_a_cut_scan_and_moved_elsewhere_counts_once_after_reread() {
+    let lab = Lab::new();
+    lab.messages.set(false);
+    let dir = lab.sessions("project");
+    let a = dir.join("2026-12-17T10-00-00_a.jsonl");
+    let b = dir.join("2026-12-17T11-00-00_b.jsonl");
+    let c = dir.join("2026-12-17T12-00-00_c.jsonl");
+    lab.write(
+        &a,
+        &format!(
+            "{}{}",
+            lab.record(40, "t1", 0, 0),
+            lab.record(60, "t2", 0, 1)
+        ),
+    );
+    lab.write(&b, &lab.record(10, "tb0", 0, 0));
+    lab.scan(true);
+    assert_eq!(lab.total(), 110);
+
+    std::fs::remove_file(&a).expect("delete a");
+    let buried = lab.scan(true);
+    assert_eq!(lab.graves(&buried), 1, "{buried}");
+    assert_eq!(lab.total(), 110);
+
+    lab.write(&a, &lab.record(60, "t2", 0, 1));
+    let mut b_text = String::new();
+    for i in 0..20 {
+        b_text.push_str(&lab.record(10, &format!("tb{i}"), 0, 0));
+    }
+    lab.write(&b, &b_text);
+    lab.write(&c, &lab.record(40, "t1", 0, 0));
+    let now = std::time::SystemTime::now();
+    for (path, age) in [(&a, 10u64), (&b, 30u64), (&c, 60u64)] {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(now - std::time::Duration::from_secs(age))
+            .expect("mtime");
+    }
+
+    let a_key = aac_usage::util::filekey("omp", &a);
+    let cut = lab.scan_lines(true, Some(3));
+    assert!(lab.partial(&cut), "cut scan must be partial: {cut}");
+    let a_cut_rows: u64 = cut["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|row| row["k"] == "omp" && row["f"] == a_key)
+        .map(|row| row["i"].as_u64().expect("input"))
+        .sum();
+    assert_eq!(
+        a_cut_rows, 100,
+        "cut scan must carry missing turn t1 on a before c is read: {cut}"
+    );
+    let (complete, state, _, mid_total) = source_view(&lab);
+    assert_eq!(complete, json!(false));
+    assert_ne!(state, json!("ok"));
+    assert_eq!(mid_total, 110, "carried turn counts once during cut");
+
+    let reread = lab.scan(true);
+    assert_eq!(lab.graves(&reread), 0, "{reread}");
+    assert_eq!(
+        source_view(&lab),
+        (json!(true), json!("ok"), Value::Null, 300),
+        "carried then moved turn must count once after reread"
+    );
+    lab.scan(true);
+    assert_eq!(
+        source_view(&lab),
+        (json!(true), json!("ok"), Value::Null, 300)
+    );
+}

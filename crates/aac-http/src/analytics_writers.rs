@@ -727,8 +727,11 @@ fn scanned_kind_with(
     };
     let had_grok =
         kind == aac_usage::read::grok::KIND && cache.rows.iter().any(|row| &*row.kind == kind);
-    let state = settle(answer, has_readable_records(answer, cache, kind)).0;
+    let (state, cause) = settle(answer, has_readable_records(answer, cache, kind));
     let complete = matches!(state, "ok" | "no_usage");
+    let clean_absent = !discovering
+        && (matches!(state, "not_installed" | "installed_no_logs")
+            || state == "no_reader" && cause == Some("no_local_usage_records"));
     let compatible = (!packed || answer.read(kind)["settledPacked"] == true)
         && (!ledger || answer.read(kind)["settledLedger"].is_object());
     let incomplete = answer_incomplete(answer, kind);
@@ -748,7 +751,11 @@ fn scanned_kind_with(
                     .values()
                     .any(|print| scan_print::as_u64(print.fields().read_through).is_some())
             });
-    let applied = apply(cache, answer, complete && compatible && !incomplete)?;
+    let applied = apply(
+        cache,
+        answer,
+        (complete || clean_absent) && compatible && !incomplete,
+    )?;
     let (mut state, mut cause) = settle(answer, has_readable_records(answer, cache, kind));
     if (!applied || recovery_deferred) && complete {
         (state, cause) = (

@@ -58,6 +58,17 @@ impl Lab {
         agent: Agent,
         cap: Option<usize>,
     ) -> (String, bool, Value) {
+        let (state, _, _, truncated, last) = self.pass_report(kind, when, agent, cap);
+        (state, truncated, last)
+    }
+
+    fn pass_report(
+        &self,
+        kind: &str,
+        when: i64,
+        agent: Agent,
+        cap: Option<usize>,
+    ) -> (String, bool, usize, bool, Value) {
         let kinds = [kind.to_owned()];
         let cutoff = self.cutoff();
         let mut checkpoint =
@@ -136,13 +147,41 @@ impl Lab {
         shaped.keep_scanned(&frame, &Ingestor::default(), &states, 0, applied);
         let (typed, _) = shaped.finish().expect("shaped");
         let state = typed[0].state.clone();
+        let complete = typed[0].complete;
+        let cells = typed[0].cells.len();
         assert!(
             ingest_live_reports(&self.store, typed)
                 .expect("ingest")
                 .refused
                 .is_empty()
         );
-        (state, truncated, last)
+        (state, complete, cells, truncated, last)
+    }
+
+    fn source_view(&self, kind: &str) -> (Value, Value, Value, u64) {
+        let query = json!({"fromMs": self.cutoff(), "toMs": self.now + HOUR}).to_string();
+        let answer = aac_store::ops::call(&self.store, "activitySources", &query).expect("sources");
+        let source = answer["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["tool"] == kind)
+            .cloned()
+            .unwrap_or(Value::Null);
+        (
+            source["complete"].clone(),
+            source["state"].clone(),
+            source["cause"].clone(),
+            self.input_total(),
+        )
+    }
+
+    fn held_prints(&self, kind: &str) -> usize {
+        scan_state::Cache::load(&self.store, "ubuntu")
+            .expect("cache")
+            .fingerprints
+            .get(kind)
+            .map_or(0, |prints| prints.len())
     }
 
     fn cold_answer_bytes(&self, kind: &str) -> usize {
@@ -582,10 +621,7 @@ fn a_deleted_devin_database_keeps_its_usage_and_a_restored_one_counts_once() {
     let folder = lab.root.join(".local/share/devin/cli");
     std::fs::remove_dir_all(&folder).expect("delete the database");
     let (state, _, gone) = lab.pass_answer("devin", lab.now + 30_000, Agent::Indexed, None);
-    assert_eq!(
-        state, "not_installed",
-        "the database is gone, its history stays"
-    );
+    assert_eq!(state, "ok", "the database is gone, its history stays");
     assert_eq!(graves(&gone, "devin"), 1, "{gone}");
     assert_eq!(
         lab.input_total(),
@@ -613,10 +649,78 @@ fn deleting_the_last_cursor_store_keeps_its_usage() {
     cursor_runs(&a, &[("run-a".into(), lab.old_at, 30)]);
     assert_eq!(lab.pass("cursor", lab.now, Agent::Indexed, None).0, "ok");
     remove_store(&a);
-    let (state, _, gone) = lab.pass_answer("cursor", lab.now + 30_000, Agent::Indexed, None);
-    assert_eq!(state, "partial", "no store is left, its history stays");
+    let (state, complete, cells, _, gone) =
+        lab.pass_report("cursor", lab.now + 30_000, Agent::Indexed, None);
+    assert_eq!(state, "ok", "no store is left, its history stays");
+    assert!(complete, "last deleted cursor store stays complete");
+    assert!(cells > 0, "last deleted cursor store publishes kept cells");
     assert_eq!(graves(&gone, "cursor"), 1, "{gone}");
+    assert_eq!(
+        lab.source_view("cursor"),
+        (json!(true), json!("ok"), Value::Null, 30)
+    );
     assert_eq!(lab.input_total(), 30);
+}
+
+#[test]
+fn deleting_the_devin_database_publishes_its_kept_cells_whether_the_parent_stays_or_goes() {
+    for remove_parent in [false, true] {
+        let lab = Lab::new();
+        let devin = Devin::new(&lab);
+        devin.measured("old", lab.old_at, 125);
+        assert_eq!(devin.pass(lab.now, Agent::Indexed), "ok");
+        let Devin { conn, .. } = devin;
+        drop(conn);
+        if remove_parent {
+            std::fs::remove_dir_all(lab.root.join(".local/share/devin/cli")).expect("remove dir");
+        } else {
+            std::fs::remove_file(lab.root.join(".local/share/devin/cli/sessions.db"))
+                .expect("remove db");
+        }
+        let (state, complete, cells, _, gone) =
+            lab.pass_report("devin", lab.now + 30_000, Agent::Indexed, None);
+        assert_eq!(
+            graves(&gone, "devin"),
+            1,
+            "remove_parent={remove_parent}: {gone}"
+        );
+        assert_eq!(
+            (state.as_str(), complete, cells > 0),
+            ("ok", true, true),
+            "remove_parent={remove_parent}: report must stay ok/complete and publish kept cells"
+        );
+        lab.pass("devin", lab.now + 60_000, Agent::Indexed, None);
+        assert_eq!(
+            lab.source_view("devin"),
+            (json!(true), json!("ok"), Value::Null, 125),
+            "remove_parent={remove_parent}"
+        );
+    }
+}
+
+#[test]
+fn an_aged_out_devin_tombstone_leaves_scan_state_and_reports_not_installed() {
+    let lab = Lab::new();
+    let devin = Devin::new(&lab);
+    devin.measured("old", lab.old_at, 125);
+    assert_eq!(devin.pass(lab.now, Agent::Indexed), "ok");
+    let Devin { conn, .. } = devin;
+    drop(conn);
+    std::fs::remove_file(lab.root.join(".local/share/devin/cli/sessions.db")).expect("remove db");
+    let (_, _, gone) = lab.pass_answer("devin", lab.now + 30_000, Agent::Indexed, None);
+    assert_eq!(graves(&gone, "devin"), 1, "{gone}");
+    lab.window.set(Some(lab.old_at + HOUR));
+    let (_, _, aged) = lab.pass_answer("devin", lab.now + 60_000, Agent::Indexed, None);
+    assert_eq!(graves(&aged, "devin"), 0, "{aged}");
+    assert_eq!(
+        lab.held_prints("devin"),
+        0,
+        "aged-out Devin tombstone print must leave scan_state"
+    );
+    assert_eq!(
+        lab.source_view("devin"),
+        (json!(false), json!("not_installed"), Value::Null, 0)
+    );
 }
 
 fn quiet_until_delta(lab: &Lab, when: &mut i64) {

@@ -2008,7 +2008,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
             collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         }
-        collector.read_whole("antigravity", &storekey);
+        if doubt.is_none() {
+            collector.read_whole("antigravity", &storekey);
+        }
         collector.confirm_file("antigravity", &storekey);
         delivered(cache.as_mut());
     }

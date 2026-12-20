@@ -486,7 +486,7 @@ pub struct Evidence {
     _lock: HeldLock,
     read: HashMap<String, BTreeMap<String, Records>>,
     modes: HashMap<String, BTreeMap<String, Mode>>,
-    rereading: HashSet<(String, String)>,
+    rereading: HashMap<(String, String), Option<bool>>,
     staged: Vec<Staged>,
     reread_next: BTreeSet<(String, String)>,
     unheld: HashMap<String, HashSet<String>>,
@@ -524,10 +524,23 @@ impl Evidence {
         for kind in KINDS {
             remove_temp_files(&dir.join(kind_folder(kind)));
         }
-        let rereading = Self::take_rereads(&dir, &home);
-        for (kind, filekey) in &rereading {
-            if let Some(prints) = prior.kinds.get_mut(kind) {
-                prints.forget(filekey);
+        let mut rereading = HashMap::new();
+        let mut reread_next = BTreeSet::new();
+        for (kind, filekey) in Self::take_rereads(&dir, &home) {
+            if kinds.iter().any(|wanted| wanted == &kind) {
+                let prior_state = prior.kinds.get_mut(&kind).and_then(|prints| {
+                    let state = prints
+                        .get_str(&filekey)
+                        .filter(|print| {
+                            !is_tombstone(print) && print.newest_usage_ms().is_some_and(|newest| newest >= min_date_ms)
+                        })
+                        .map(|print| print.recorded());
+                    prints.forget(&filekey);
+                    state
+                });
+                rereading.insert((kind, filekey), prior_state);
+            } else {
+                reread_next.insert((kind, filekey));
             }
         }
         let mut evidence = Evidence {
@@ -538,7 +551,7 @@ impl Evidence {
             modes: HashMap::new(),
             rereading,
             staged: Vec::new(),
-            reread_next: BTreeSet::new(),
+            reread_next,
             unheld: HashMap::new(),
             kind_ids: HashMap::new(),
             backfill: HashMap::new(),
@@ -750,7 +763,7 @@ impl Evidence {
 
     fn held(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
         collector.prior_print(kind, filekey).is_some()
-            || !self.rereading.is_empty() && self.rereading.contains(&(kind.to_string(), filekey.to_string()))
+            || !self.rereading.is_empty() && self.rereading.contains_key(&(kind.to_string(), filekey.to_string()))
     }
 
     fn each_stored(&self, kind: &str, mut visit: impl FnMut(&str, bool)) {
@@ -814,8 +827,20 @@ impl Evidence {
                     evidence.reread_next.insert((kind.to_string(), filekey));
                 }
                 collector.withhold_kind(kind);
-            } else if !cut || SESSION_KINDS.contains(&kind) {
+            } else {
                 evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
+            }
+            if cut || collector.usage_partial.contains(kind) {
+                let mut deferred = false;
+                for (k, filekey) in evidence.rereading.keys() {
+                    if k == kind && !Self::listed(collector, kind, filekey) {
+                        evidence.reread_next.insert((kind.to_string(), filekey.clone()));
+                        deferred = true;
+                    }
+                }
+                if deferred {
+                    collector.usage_partial.insert(kind.to_string());
+                }
             }
             if Self::buries(collector, kind) {
                 evidence.kind_ids.insert(kind.to_string(), read_ids);
@@ -853,13 +878,11 @@ impl Evidence {
             !delivered.contains_key(filekey) && evidence.held(collector, kind, filekey)
         };
         let mut kept_undelivered: Vec<String> = Vec::new();
-        if !cut {
-            self.each_stored(kind, |filekey, kept| {
-                if kept && undelivered(self, collector, filekey) && !Self::is_grave(collector, kind, filekey) {
-                    kept_undelivered.push(filekey.to_string());
-                }
-            });
-        }
+        self.each_stored(kind, |filekey, kept| {
+            if kept && undelivered(self, collector, filekey) && !Self::is_grave(collector, kind, filekey) {
+                kept_undelivered.push(filekey.to_string());
+            }
+        });
         let mut holders: Vec<String> = Vec::new();
         for filekey in &kept_undelivered {
             match self.load(kind, filekey) {
@@ -898,7 +921,14 @@ impl Evidence {
                 .held(collector, kind, filekey)
                 .then(|| self.load(kind, filekey))
                 .flatten();
-            if cut || *mode == Mode::Extend {
+            let partial_read = cut
+                && crate::collector::resumable(kind)
+                && collector
+                    .fresh
+                    .get(kind)
+                    .and_then(|prints| prints.get(filekey))
+                    .is_some_and(|print| print.progress.as_ref().is_some_and(|p| p.through.is_some()));
+            if *mode == Mode::Extend || partial_read {
                 match old {
                     Some(old) => {
                         let present: HashSet<u64> = fresh.ids().collect();
@@ -921,6 +951,7 @@ impl Evidence {
             {
                 let present: HashSet<u64> = fresh.ids().collect();
                 let whole_files = SESSION_KINDS.contains(&kind);
+                let mut held_for_reread = false;
                 for rec in &old.recs {
                     let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
                     let in_place = whole_files && !rec.kept && fresh.has_session(old.names.text(rec.session));
@@ -963,7 +994,18 @@ impl Evidence {
                     if collector.usage_rows(&usage) {
                         let kept = fresh.adopt(&old.names, rec, true);
                         fresh.recs.push(kept);
+                        if cut {
+                            held_for_reread = true;
+                        }
+                    } else if cut {
+                        let carried = fresh.adopt(&old.names, rec, rec.kept);
+                        fresh.recs.push(carried);
+                        held_for_reread = true;
                     }
+                }
+                if held_for_reread {
+                    self.reread_next.insert((kind.to_string(), filekey.clone()));
+                    collector.usage_partial.insert(kind.to_string());
                 }
             }
             let bytes = (!fresh.recs.is_empty())
@@ -1101,6 +1143,17 @@ impl Evidence {
                     withheld.insert(key.clone());
                 }
                 gone.push(key);
+            }
+        }
+        for ((k, key), prior_state) in &self.rereading {
+            if k == kind
+                && let Some(recorded) = *prior_state
+                && !present(collector, key, &crate::prior::CompactHash::from_text(key))
+            {
+                if recorded {
+                    withheld.insert(key.clone());
+                }
+                gone.push(key.clone());
             }
         }
         if !complete {

@@ -919,3 +919,66 @@ fn the_snapshot_from_cache_answers_as_a_whole_read() {
         }
     }
 }
+
+#[test]
+fn an_in_db_step_deleted_during_a_limited_walk_keeps_its_usage() {
+    let now = now_ms();
+    let at = (now / HOUR - 3) * HOUR + 60_000;
+    let extra = json!({"minDateMs": at - DAY, "messages": false});
+    for limited in [true, false] {
+        let lab = Lab::new();
+        let db = lab.conversations().join("a-conv.db");
+        append(&db, Some(at), &[one("step-1", at, 100), one("step-2", at + HOUR, 200)]);
+        touched(&db, at + HOUR);
+        let s1 = lab.scan(None, extra.clone());
+        let mut total = input(&s1);
+        assert_eq!(total, 300, "limited={limited}: initial scan");
+
+        fs::remove_file(&db).unwrap();
+        append(&db, Some(at + HOUR), &[one("step-2", at + HOUR, 200)]);
+        touched(&db, at + 2 * HOUR);
+        let mut deep = lab.conversations().join("z-deep");
+        if limited {
+            for i in 0..34 {
+                deep = deep.join(format!("d{i}"));
+            }
+            fs::create_dir_all(&deep).unwrap();
+        }
+        let s2 = lab.scan(Some(&s1), extra.clone());
+        if !s2["rows"].as_array().unwrap().is_empty() {
+            total = input(&s2);
+        }
+        if limited {
+            assert_eq!(s2["truncated"], true, "limited walk must cut: {s2}");
+            assert_eq!(
+                read(&s2)["partial"],
+                true,
+                "limited walk with kept reread must stay partial: {s2}"
+            );
+            assert_eq!(total, 300, "deleted step stays counted during limited scan: {s2}");
+            fs::remove_dir_all(lab.conversations().join("z-deep")).unwrap();
+        } else {
+            assert_eq!(read(&s2)["partial"], Value::Null, "uncut neighbor: {s2}");
+            assert_eq!(total, 300, "uncut neighbor keeps deleted step: {s2}");
+        }
+
+        let s3 = lab.scan(Some(&s2), extra.clone());
+        if !s3["rows"].as_array().unwrap().is_empty() {
+            total = input(&s3);
+        }
+        assert_eq!(
+            read(&s3)["partial"],
+            Value::Null,
+            "limited={limited}: follow-up uncut scan must settle clean: {s3}"
+        );
+        assert_eq!(
+            total, 300,
+            "limited={limited}: deleted step must survive after limited walk"
+        );
+
+        let s4 = lab.scan(Some(&s3), extra.clone());
+        assert_eq!(read(&s4)["partial"], Value::Null);
+        assert!(s4["rows"].as_array().unwrap().is_empty());
+        assert_eq!(total, 300);
+    }
+}

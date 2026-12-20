@@ -3319,7 +3319,7 @@ fn finalize_kind_clocks(collector: &mut Collector, kind: &str) {
 fn finalize_kind(
     collector: &mut Collector,
     kind: &str,
-    state: &'static str,
+    mut state: &'static str,
     ran: bool,
     partial_from_run: bool,
     packed: bool,
@@ -3467,6 +3467,14 @@ fn finalize_kind(
 
     if ran && !crate::evidence::Evidence::tombstones(collector, kind, enumerated) {
         partial = true;
+    }
+    if state == "not_installed"
+        && collector
+            .fresh
+            .get(kind)
+            .is_some_and(|prints| prints.values().any(crate::evidence::is_fresh_tombstone))
+    {
+        state = "ok";
     }
     if let Some(files) = replaced_files.as_mut() {
         let fresh = collector.fresh.get(kind);
