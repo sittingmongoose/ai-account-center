@@ -213,7 +213,7 @@ impl Client {
             retry_after: e.retry_after,
             invalid_grant: false,
         })?;
-        let parsed: Option<Value> = serde_json::from_slice(&bytes).ok().filter(|v| v.is_object());
+        let parsed: Option<Value> = serde_json::from_slice::<Value>(&bytes).ok().filter(|v| v.is_object());
         if !(200..300).contains(&status) {
             let invalid_grant = parsed.as_ref().is_some_and(|v| {
                 v["error"].as_str().is_some_and(|e| e.contains("invalid_grant"))
