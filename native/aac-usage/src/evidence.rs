@@ -509,6 +509,7 @@ pub struct Evidence {
     backfill: HashMap<String, BackfillPlan>,
     uncovered: HashSet<(String, String)>,
     ensured_dirs: HashSet<String>,
+    wrote_temp: HashSet<String>,
     in_memory_records: usize,
     staged_mem_bytes: usize,
 }
@@ -722,8 +723,15 @@ impl Evidence {
             DirLock::Unavailable => return Err(Closed::Unavailable),
         };
         let home = crate::util::path_text(home);
+        let mut opened_stored: HashMap<String, HashSet<u64>> = HashMap::new();
         for kind in KINDS {
-            remove_temp_files(&dir.join(kind_folder(kind)));
+            let want_stored = SESSION_KINDS.contains(&kind)
+                && kinds.iter().any(|wanted| wanted == kind)
+                && prior.kinds.contains_key(kind);
+            let stored = clean_and_collect_stored(&dir.join(kind_folder(kind)), want_stored);
+            if want_stored {
+                opened_stored.insert(kind.to_string(), stored);
+            }
         }
         let mut rereading = HashMap::new();
         let mut reread_next = BTreeSet::new();
@@ -758,10 +766,11 @@ impl Evidence {
             backfill: HashMap::new(),
             uncovered: HashSet::new(),
             ensured_dirs: HashSet::new(),
+            wrote_temp: HashSet::new(),
             in_memory_records: 0,
             staged_mem_bytes: 0,
         };
-        evidence.backfill = evidence.plan_backfill(kinds, prior, min_date_ms);
+        evidence.backfill = evidence.plan_backfill(kinds, prior, min_date_ms, &mut opened_stored);
         Ok(evidence)
     }
 
@@ -769,13 +778,19 @@ impl Evidence {
         KINDS.contains(&kind)
     }
 
-    fn plan_backfill(&self, kinds: &[String], prior: &PriorState, min_date_ms: i64) -> HashMap<String, BackfillPlan> {
+    fn plan_backfill(
+        &self,
+        kinds: &[String],
+        prior: &PriorState,
+        min_date_ms: i64,
+        opened_stored: &mut HashMap<String, HashSet<u64>>,
+    ) -> HashMap<String, BackfillPlan> {
         let mut out = HashMap::new();
         for kind in kinds.iter().filter(|kind| SESSION_KINDS.contains(&kind.as_str())) {
             let Some(prints) = prior.kinds.get(kind) else {
                 continue;
             };
-            let stored = self.stored_set(kind);
+            let stored = opened_stored.remove(kind).unwrap_or_else(|| self.stored_set(kind));
             if let Some(plan) = BackfillPlan::build(prints, stored, min_date_ms, BACKFILL_BYTES) {
                 out.insert(kind.clone(), plan);
             }
@@ -860,6 +875,7 @@ impl Evidence {
             }
             let temp = Self::entry_name(kind, filekey, kept).and_then(|name| {
                 let folder = self.ensure_kind_dir(kind)?;
+                self.wrote_temp.insert(kind.to_string());
                 write_temp(&folder, &name, &bytes).ok()
             });
             match temp {
@@ -980,6 +996,7 @@ impl Evidence {
         }
         let dir_ready = self.ensure_kind_dir(kind).is_some();
         let dir = self.kind_dir(kind);
+        self.wrote_temp.insert(kind.to_string());
         if let Some(records) = self.read.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
             let before = records.mem_items();
             records.spill_with_dir(&dir, &self.home, kind, filekey, dir_ready);
@@ -1270,9 +1287,14 @@ impl Evidence {
                 Some((stash, kept)) => {
                     let written = Self::entry_name(&kind, &filekey, kept).is_some_and(|name| match stash {
                         Stash::Disk(temp) => publish(&temp, &self.kind_dir(&kind).join(name)).is_ok(),
-                        Stash::Memory(bytes) => self
-                            .ensure_kind_dir(&kind)
-                            .is_some_and(|folder| write_replacing(&folder, &name, &bytes).is_ok()),
+                        Stash::Memory(bytes) => self.ensure_kind_dir(&kind).is_some_and(|folder| {
+                            if write_replacing(&folder, &name, &bytes).is_ok() {
+                                true
+                            } else {
+                                self.wrote_temp.insert(kind.clone());
+                                false
+                            }
+                        }),
                     });
                     if !written {
                         continue;
@@ -1294,7 +1316,7 @@ impl Evidence {
             }
         }
         remove_temp_files(&self.dir);
-        for kind in KINDS {
+        for kind in &self.wrote_temp {
             remove_temp_files(&self.kind_dir(kind));
         }
         self.remove_stale_folders();
@@ -1354,7 +1376,7 @@ impl Evidence {
     fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> bool {
         self.backfill.remove(kind);
         let read_ids = self.kind_ids.remove(kind).unwrap_or_default();
-        let stored = self.stored_set(kind);
+        let mut stored: Option<HashSet<u64>> = None;
         let min_date_ms = collector.min_date_ms;
         let in_settled = |collector: &Collector, hash: &crate::prior::CompactHash| {
             collector
@@ -1395,7 +1417,10 @@ impl Evidence {
                     });
                 } else if in_window(print)
                     && (complete || grok_replaced(collector, key))
-                    && (print.recorded() || stored.contains(&key_hash(key)))
+                    && (print.recorded()
+                        || stored
+                            .get_or_insert_with(|| self.stored_set(kind))
+                            .contains(&key_hash(key)))
                 {
                     if print.recorded() {
                         withheld.insert(key.to_owned());
@@ -1410,7 +1435,10 @@ impl Evidence {
                 && !Self::listed(collector, kind, key)
                 && !in_settled(collector, &crate::prior::CompactHash::from_text(key))
                 && (complete || grok_replaced(collector, key))
-                && (recorded || stored.contains(&key_hash(key)))
+                && (recorded
+                    || stored
+                        .get_or_insert_with(|| self.stored_set(kind))
+                        .contains(&key_hash(key)))
             {
                 if recorded {
                     withheld.insert(key.clone());
@@ -1439,7 +1467,10 @@ impl Evidence {
                         if !is_present {
                             return false;
                         }
-                        let known = stored.contains(&key_hash(key)) || staged.contains(key);
+                        let known = staged.contains(key)
+                            || stored
+                                .get_or_insert_with(|| self.stored_set(kind))
+                                .contains(&key_hash(key));
                         !known || self.uncovered.contains(&(kind.to_string(), key.to_owned()))
                     })
                 })
@@ -1524,32 +1555,37 @@ impl Evidence {
                         }
                     }
                 }
+                stored = None;
                 whole = false;
             }
         }
         if let Some(unheld) = self.unheld.get_mut(kind) {
             unheld.extend(released);
         }
-        self.mark_recorded(collector, kind, &stored);
+        self.mark_recorded(collector, kind, &mut stored);
         whole
     }
 
-    fn mark_recorded(&self, collector: &mut Collector, kind: &str, stored: &HashSet<u64>) {
+    fn mark_recorded(&self, collector: &mut Collector, kind: &str, stored: &mut Option<HashSet<u64>>) {
+        let Some(fresh) = collector.fresh.get_mut(kind) else {
+            return;
+        };
+        if fresh.is_empty() {
+            return;
+        }
         let staged: HashMap<&str, bool> = self
             .staged
             .iter()
             .filter(|staged| staged.kind == kind)
             .map(|staged| (staged.filekey.as_str(), staged.entry.is_some()))
             .collect();
-        let Some(fresh) = collector.fresh.get_mut(kind) else {
-            return;
-        };
         for (key, print) in fresh.iter_mut() {
             print.recorded = !is_fresh_tombstone(print)
-                && staged
-                    .get(key.as_str())
-                    .copied()
-                    .unwrap_or_else(|| stored.contains(&key_hash(key)));
+                && staged.get(key.as_str()).copied().unwrap_or_else(|| {
+                    stored
+                        .get_or_insert_with(|| self.stored_set(kind))
+                        .contains(&key_hash(key))
+                });
         }
     }
 
@@ -1678,6 +1714,31 @@ impl Plan {
     pub fn commit(self, delivered: impl Fn(&str, &str) -> bool) {
         self.evidence.commit(delivered, &self.unheld);
     }
+}
+
+fn clean_and_collect_stored(dir: &Path, collect: bool) -> HashSet<u64> {
+    let mut stored = HashSet::new();
+    let Ok(names) = fs::read_dir(dir) else {
+        return stored;
+    };
+    for entry in names.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(TEMP_SUFFIX) {
+            let _ = fs::remove_file(entry.path());
+            continue;
+        }
+        if !collect {
+            continue;
+        }
+        let key = name
+            .strip_suffix(ENTRY_SUFFIX)
+            .or_else(|| name.strip_suffix(KEPT_SUFFIX));
+        if let Some(key) = key.filter(|key| valid_filekey(key)) {
+            stored.insert(key_hash(key));
+        }
+    }
+    stored
 }
 
 fn remove_temp_files(dir: &Path) {
@@ -1927,5 +1988,94 @@ mod tests {
         assert!(restored.restore(&dir_path, &home_text, "codex", &large_key));
         assert_eq!(restored.recs.len(), SPILL_RECORD_BUDGET + 1);
         assert!(!spill_path.exists());
+    }
+
+    #[test]
+    fn bury_stored_lookup_handles_late_absent_unrecorded_print_and_clean_neighbor() {
+        let dir = tempfile::tempdir().expect("evidence dir");
+        let index = dir.path().join("scan-index.json");
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+        let home_text = crate::util::path_text(&home);
+        let key_absent = format!("{:064x}", 0x11u64);
+        let key_present = format!("{:064x}", 0x22u64);
+        let at = 1_765_965_600_000i64;
+        let kind_dir = index.with_file_name(FOLDER).join(kind_folder("omp"));
+        fs::create_dir_all(&kind_dir).expect("kind dir");
+        let write_entry = |filekey: &str, id: &'static str, tokens: u64| {
+            let mut records = Records::default();
+            records.note(&Record {
+                kind: "omp",
+                filekey,
+                ids: &[id],
+                at,
+                hour: "2026-12-17 10:00",
+                model: "m",
+                provider: Some("p"),
+                session: Some("s"),
+                tokens: [tokens, 0, 0, 0],
+                cost: 0.0,
+                clock: Clock::Verified,
+                stamped: false,
+                events: 1,
+            });
+            let bytes = records.encode(&home_text, "omp", filekey, crate::read::reader_revision("omp"));
+            fs::write(kind_dir.join(format!("{filekey}{ENTRY_SUFFIX}")), bytes).expect("write rec");
+        };
+        write_entry(&key_absent, "rec-absent", 42);
+        write_entry(&key_present, "rec-present", 10);
+
+        let make_prior = |include_absent: bool| {
+            let mut omp = serde_json::Map::new();
+            omp.insert(
+                key_present.clone(),
+                serde_json::json!({"newestUsageMs": at, "size": 100, "mtimeMs": at, "head": "h", "tail": "t", "recorded": true}),
+            );
+            if include_absent {
+                omp.insert(
+                    key_absent.clone(),
+                    serde_json::json!({"newestUsageMs": at, "size": 100, "mtimeMs": at, "head": "h", "tail": "t"}),
+                );
+            }
+            PriorState::from_map(&serde_json::Map::from_iter([(
+                "omp".to_string(),
+                serde_json::Value::Object(omp),
+            )]))
+        };
+
+        let mut prior = make_prior(true);
+        let kinds = vec!["omp".to_string()];
+        let mut ev = Evidence::open(&index, &home, &kinds, &mut prior, at - 3_600_000)
+            .ok()
+            .expect("open");
+        let mut collector = Collector::with_message_prior(at - 3_600_000, 60.0, prior, false);
+        collector.now_ms = at + 60_000;
+        collector.fresh.entry("omp".to_string()).or_default().insert(
+            key_present.clone(),
+            crate::util::Print::plain(100, at, "h".to_string(), "t".to_string()),
+        );
+        assert!(ev.bury(&mut collector, "omp", true));
+        let grave = collector.fresh["omp"]
+            .get(&key_absent)
+            .expect("absent unrecorded print with stored entry must raise grave");
+        assert!(is_fresh_tombstone(grave));
+        assert!(collector.fresh["omp"][&key_present].recorded);
+        drop(ev);
+
+        let mut prior_clean = make_prior(false);
+        let kinds = vec!["omp".to_string()];
+        let mut ev_clean = Evidence::open(&index, &home, &kinds, &mut prior_clean, at - 3_600_000)
+            .ok()
+            .expect("open clean");
+        let mut collector_clean = Collector::with_message_prior(at - 3_600_000, 60.0, prior_clean, false);
+        collector_clean.now_ms = at + 60_000;
+        collector_clean.fresh.entry("omp".to_string()).or_default().insert(
+            key_present.clone(),
+            crate::util::Print::plain(100, at, "h".to_string(), "t".to_string()),
+        );
+        assert!(ev_clean.bury(&mut collector_clean, "omp", true));
+        assert_eq!(collector_clean.fresh["omp"].len(), 1);
+        assert!(!is_fresh_tombstone(&collector_clean.fresh["omp"][&key_present]));
+        assert!(collector_clean.fresh["omp"][&key_present].recorded);
     }
 }
