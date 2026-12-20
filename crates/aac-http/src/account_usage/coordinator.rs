@@ -1027,7 +1027,19 @@ impl FailoverCoordinator {
                 dedup.push(host);
             }
         }
-        dedup.sort_by_key(|host| (usage_rank(&host.host), host.ssh_host.is_some(), host.key()));
+        let primary_keys: Vec<String> = target
+            .primary_sources
+            .iter()
+            .map(|source| source.host.key())
+            .collect();
+        dedup.sort_by_key(|host| {
+            (
+                usage_rank(&host.host),
+                !primary_keys.contains(&host.key()),
+                host.ssh_host.is_some(),
+                host.key(),
+            )
+        });
         dedup
     }
 
@@ -1063,8 +1075,16 @@ impl FailoverCoordinator {
         candidate: &UsageCandidate,
     ) -> bool {
         target.primary_sources.iter().any(|source| {
-            (source.host.key() == host.key() || source.host.host == host.host)
-                && candidate.selectors.contains(&source.selector)
+            let host_matches = if candidate
+                .selectors
+                .iter()
+                .any(|selector| selector.starts_with("aac-key:"))
+            {
+                source.host.key() == host.key()
+            } else {
+                source.host.key() == host.key() || source.host.host == host.host
+            };
+            host_matches && candidate.selectors.contains(&source.selector)
         })
     }
 
@@ -1847,6 +1867,13 @@ impl FailoverCoordinator {
         primaries: &[(UsageHost, UsageCandidate)],
         cooled_sources: &[(UsageIdentity, Option<u8>)],
     ) -> AttemptOutcome {
+        if let Some(source) = target.primary_sources.iter().find(|source| {
+            source.selector.starts_with("aac-key:")
+                && candidate.selectors.contains(&source.selector)
+        }) && source.host.key() != host.key()
+        {
+            return AttemptOutcome::Next;
+        }
         if !self.matches_identity(target, state.identity.as_ref(), candidate, &host.host)
             || candidate
                 .email
