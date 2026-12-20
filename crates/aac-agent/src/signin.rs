@@ -1258,8 +1258,8 @@ fn own_login_rows(ccs: &Path, now: i64) -> Vec<Value> {
             "name": name,
             "email": email,
             "state": if state == "logged_out" { "needs_sign_in" } else { "signed_in" },
-            "accessExpiresAt": expires.and_then(|ms| iso(Some(ms))),
-            "refreshExpiresAt": epoch(&oauth["refreshTokenExpiresAt"]).and_then(|ms| iso(Some(ms))),
+            "accessExpiresAt": expires.map(|ms| iso(Some(ms))),
+            "refreshExpiresAt": epoch(&oauth["refreshTokenExpiresAt"]).map(|ms| iso(Some(ms))),
         }));
     }
     rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
