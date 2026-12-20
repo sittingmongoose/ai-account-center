@@ -178,8 +178,9 @@ impl Store {
                 .map_err(|_| "storage-unavailable")?;
         }
         sql(db.busy_timeout(std::time::Duration::from_secs(5)))?;
-        sql(db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
-            CREATE TABLE IF NOT EXISTS aliases(account TEXT PRIMARY KEY, lock_key TEXT NOT NULL);
+        sql(db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;"))?;
+        let tx = sql(db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
+        sql(tx.execute_batch("CREATE TABLE IF NOT EXISTS aliases(account TEXT PRIMARY KEY, lock_key TEXT NOT NULL, binding_revision INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS targets(key TEXT PRIMARY KEY, account TEXT NOT NULL, snapshot TEXT NOT NULL, grant_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS confirmations(token TEXT PRIMARY KEY, caller TEXT NOT NULL, account TEXT NOT NULL, target TEXT NOT NULL, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY, account TEXT NOT NULL, target TEXT NOT NULL, before_json TEXT NOT NULL, grant_json TEXT NOT NULL, outcome TEXT NOT NULL, pending INTEGER NOT NULL, created INTEGER NOT NULL, lock_key TEXT NOT NULL, provider_success INTEGER NOT NULL DEFAULT 0);
@@ -190,7 +191,6 @@ impl Store {
             CREATE TABLE IF NOT EXISTS budgets(account TEXT NOT NULL, at_ms INTEGER NOT NULL);
             CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;
             CREATE TRIGGER IF NOT EXISTS history_no_update BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;"))?;
-        let tx = sql(db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
         let has_binding_revision = {
             let mut stmt = sql(tx.prepare("PRAGMA table_info(aliases)"))?;
             let columns = sql(stmt.query_map([], |r| r.get::<_, String>(1)))?;
