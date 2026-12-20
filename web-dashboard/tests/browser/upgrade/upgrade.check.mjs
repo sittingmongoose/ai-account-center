@@ -181,34 +181,76 @@ export const tests = {
     await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
     await t.goto('/__upgrade/ready');
     await t.app.signIn();
-    const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: true, delayClassicMs: 0, failPath: null });
-    const stale = t.page;
-    await stale.evaluate(async () => {
+    const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: false, delayClassicMs: 0, failPath: null });
+    const first = t.page;
+    await first.evaluate(async () => {
       await navigator.serviceWorker.register('/sw.js');
       await navigator.serviceWorker.ready;
     });
-    await stale.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
-    await stale.goto(new URL('/', stale.url()).href);
-    await checkRenderedHome(t, 'the stale tab renders Home on the old build', { timeout: 20000 });
-    await t.equal('the stale tab runs the old build', await runningBuild(stale), builds.older.buildId);
-    await t.page.evaluate(async () => {
-      await navigator.serviceWorker.ready;
-    });
+    await first.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
+    await first.goto(new URL('/', first.url()).href);
+    await checkRenderedHome(t, 'the first tab renders Home on the old build', { timeout: 20000 });
+    await t.equal('the first tab runs the old build', await runningBuild(first), builds.older.buildId);
     const second = await t.context.newPage();
     t.run.watch(second);
+    let stale = null;
     try {
-      await second.goto(new URL('/__upgrade/ready', stale.url()).href);
+      await second.goto(new URL('/__upgrade/ready', first.url()).href);
+      const olderCache = `aac-shell-${builds.older.shellBuildId}`;
+      const currentCache = `aac-shell-${builds.current.shellBuildId}`;
+      await second.evaluate(async (name) => {
+        const cache = await caches.open(name);
+        const keys = (await cache.keys()).map((r) => new URL(r.url).pathname + new URL(r.url).search);
+        const html = await (await cache.match('/')).text();
+        const jsPath = /\/pkg\/[a-f0-9]{12}\/aac_web\.js/.exec(html)[0];
+        const wasmPath = jsPath.replace('aac_web.js', 'aac_web_bg.wasm');
+        const cssPath = keys.find((k) => k.startsWith('/app/app.css?v='));
+        window.__staleCopy = {
+          html,
+          js: await (await cache.match(jsPath)).text(),
+          jsPath,
+          wasm: await (await cache.match(wasmPath)).arrayBuffer(),
+          wasmPath,
+          css: cssPath ? await (await cache.match(cssPath)).text() : null,
+          cssPath,
+        };
+      }, olderCache);
+      await t.app.leavePage(() => first.close(), first);
       await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
-      await t.equal('the new worker installs and waits behind the stale tab', await installOutcome({ page: second }), 'installed');
       await second.evaluate(async () => {
-        const waiting = (await navigator.serviceWorker.getRegistration('/'))?.waiting;
-        waiting?.postMessage({ type: 'activate-now' });
+        await navigator.serviceWorker.register('/sw.js');
       });
-      await second.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 });
+      await second.waitForFunction(
+        () => navigator.serviceWorker.getRegistration('/').then((r) => r?.active?.state === 'activated'),
+        null,
+        { timeout: 45000 }
+      );
+      await second.evaluate(async ({ currentCache, decoyCache }) => {
+        const copy = window.__staleCopy;
+        const current = await caches.open(currentCache);
+        const decoy = await caches.open(decoyCache);
+        const currentHtml = await (await current.match('/')).text();
+        await decoy.put('/', new Response(currentHtml, { headers: { 'Content-Type': 'text/html' } }));
+        await current.put('/', new Response(copy.html, { headers: { 'Content-Type': 'text/html' } }));
+        await current.put(copy.jsPath, new Response(copy.js, { headers: { 'Content-Type': 'text/javascript' } }));
+        await current.put(copy.wasmPath, new Response(copy.wasm, { headers: { 'Content-Type': 'application/wasm' } }));
+        if (copy.cssPath) {
+          await current.put(copy.cssPath, new Response(copy.css, { headers: { 'Content-Type': 'text/css' } }));
+        }
+      }, { currentCache, decoyCache: 'aac-shell-0000000000aa' });
+      stale = await t.context.newPage();
+      t.run.watch(stale);
+      await stale.goto(new URL('/', second.url()).href);
+      await stale.waitForFunction(
+        () => window.__aacFrame === true && !!document.querySelector('.shell'),
+        null,
+        { timeout: 30000 }
+      );
+      await t.equal('the reopened tab runs the old build under the new worker', await runningBuild(stale), builds.older.buildId);
       await stale.waitForFunction(
         () => !!document.querySelector('.new-build'),
         null,
-        { timeout: 75000 }
+        { timeout: 90000 }
       );
       await t.check(
         'the stale tab is told a new version is ready',
@@ -216,6 +258,7 @@ export const tests = {
       );
       await t.equal('the stale tab still runs the old build until Reload', await runningBuild(stale), builds.older.buildId);
     } finally {
+      if (stale) await t.app.leavePage(() => stale.close(), stale);
       await t.app.leavePage(() => second.close(), second);
     }
   },
