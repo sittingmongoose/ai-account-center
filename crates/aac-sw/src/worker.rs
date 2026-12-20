@@ -367,7 +367,9 @@ impl Worker {
 
     fn store(&self, request: &Request, response: &Response) -> JsResult<Promise> {
         let value: &JsValue = response.as_ref();
-        let pathname = Url::new(&request.url()).map(|url| url.pathname()).unwrap_or_default();
+        let pathname = Url::new(&request.url())
+            .map(|url| url.pathname())
+            .unwrap_or_default();
         if !(self.precache.is_empty()
             && !no_store(request)
             && cacheable(value)
