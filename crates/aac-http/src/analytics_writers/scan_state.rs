@@ -1185,6 +1185,13 @@ pub(super) struct Checkpoint {
     strings: Interner,
 }
 
+fn merge_settled_before(target: &mut BTreeMap<String, u64>, settled: &HashMap<String, u64>) {
+    for (kind, cutoff) in settled {
+        let held = target.entry(kind.clone()).or_default();
+        *held = (*held).max(*cutoff);
+    }
+}
+
 impl Checkpoint {
     #[cfg(test)]
     pub fn forget_ledger_acks(&mut self) {
@@ -1305,10 +1312,7 @@ impl Checkpoint {
         settled: &HashMap<String, u64>,
         now: i64,
     ) -> Result<Requests> {
-        for (kind, cutoff) in settled {
-            let held = self.settled_before.entry(kind.clone()).or_default();
-            *held = (*held).max(*cutoff);
-        }
+        merge_settled_before(&mut self.settled_before, settled);
         let (args, settings) = Requests::frame(args, settled, now);
         let mut paused = HashSet::new();
         if args.get("messages") == Some(&Value::Bool(true)) {
@@ -2707,6 +2711,11 @@ fn limit(what: &str) -> aac_store::error::Error {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub fn note_settled(&mut self, settled: &HashMap<String, u64>) {
+        merge_settled_before(&mut self.settled_before, settled);
+    }
+
     #[cfg(test)]
     pub fn kind_state(&self, kind: &str) -> Value {
         self.states.get(kind).cloned().unwrap_or_default()
@@ -7577,5 +7586,85 @@ mod tests {
             finished.get(&new_key).is_some(),
             "the restored rollout is saved under its own session: {finished}"
         );
+    }
+
+    #[test]
+    fn cache_note_settled_matches_checkpoint_packed_storage() {
+        let whole_dir = tempfile::tempdir().expect("whole dir");
+        let stream_dir = tempfile::tempdir().expect("stream dir");
+        let whole_store = fixture_store(whole_dir.path());
+        let stream_store = fixture_store(stream_dir.path());
+        let key = format!("{:064x}", 0x1234u64);
+        let answer = json!({
+            "kinds": {
+                "codex": {
+                    "state": "ok",
+                    "fingerprints": {
+                        key.clone(): {
+                            "newestUsageMs": 1_000,
+                            "size": 128,
+                            "mtimeMs": 1_000,
+                            "head": format!("{:064x}", 1u64),
+                            "tail": format!("{:064x}", 2u64),
+                            "pathKey": format!("{:064x}", 3u64),
+                        }
+                    }
+                }
+            },
+            "rows": [],
+            "srows": []
+        });
+        let settled = HashMap::from([("codex".to_owned(), 2_000u64)]);
+        let kinds = ["codex".to_owned()];
+
+        let mut cache = Cache::load(&whole_store, "fixture").expect("load whole");
+        cache.note_settled(&settled);
+        assert!(cache.apply_value("codex", &answer, true, 0));
+        cache.save(&whole_store, "fixture").expect("save whole");
+
+        let mut checkpoint = Checkpoint::load(&stream_store, "fixture").expect("load stream");
+        let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+        let _ = checkpoint
+            .requests(&stream_store, "fixture", args, &kinds, &settled, 3_000)
+            .expect("requests");
+        checkpoint
+            .change(&stream_store, "fixture", 0, None, |change| {
+                let mut tool = change.tool("codex")?;
+                change.apply("codex", &mut tool, &mut Answer::from_value(&answer), true)?;
+                change.put("codex", tool)?;
+                Ok(((), true))
+            })
+            .expect("apply stream")
+            .saved
+            .expect("saved")
+            .expect("write stream");
+
+        let read_all = |store: &Engine| -> Vec<(String, Vec<u8>)> {
+            let mut header = None;
+            analytics_cache::read_each(store, &[header_key("fixture")], |_, bytes| {
+                header = Some(bytes.to_vec());
+                Ok(())
+            })
+            .expect("read header");
+            let header = header.expect("header present");
+            let parsed: Header = serde_json::from_slice(&header).expect("parse header");
+            assert_eq!(
+                parsed.settled_before,
+                BTreeMap::from([("codex".to_owned(), 2_000u64)])
+            );
+            let mut keys = vec![header_key("fixture")];
+            for (kind, bucket) in &parsed.parts {
+                keys.push(part_key("fixture", kind, *bucket));
+            }
+            let mut out = Vec::new();
+            analytics_cache::read_each(store, &keys, |k, bytes| {
+                out.push((k.to_owned(), bytes.to_vec()));
+                Ok(())
+            })
+            .expect("read parts");
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+        assert_eq!(read_all(&whole_store), read_all(&stream_store));
     }
 }
