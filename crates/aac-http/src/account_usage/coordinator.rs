@@ -1437,6 +1437,25 @@ impl FailoverCoordinator {
         };
         if primaries.is_empty() && target.provider == "cursor" && target.expected_identity.is_none()
         {
+            let mut primary_found = false;
+            for source in &target.primary_sources {
+                let list = self.inventory(target, &source.host).await;
+                self.apply_inventory_sign_in(target, state, &source.host);
+                if let Some(candidates) = &list
+                    && let Some(candidate) = candidates
+                        .iter()
+                        .find(|candidate| candidate.selectors.contains(&source.selector))
+                {
+                    state.primary = Some(candidate.clone());
+                    primaries.push((source.host.clone(), candidate.clone()));
+                    primary_found = true;
+                }
+                peer_lists.push((source.host.clone(), list));
+                if primary_found {
+                    break;
+                }
+            }
+            if !primary_found {
             let (chosen, conflict, configured_unreadable) =
                 self.cursor_session(target, state).await;
             let cached = state.identity.clone();
@@ -1467,6 +1486,7 @@ impl FailoverCoordinator {
             } else if cached.is_none() {
                 return Ok(());
             }
+        }
         } else if let Some(identity) = adopted_peer {
             if !same_identity(state.identity.as_ref(), Some(&identity)) {
                 state.saved = None;
@@ -1582,7 +1602,28 @@ impl FailoverCoordinator {
                     )
                     .await
                 {
-                    AttemptOutcome::Done => return Ok(()),
+                    AttemptOutcome::Done => {
+                        if !Self::uses_primary_selector(target, entry_host, candidate) {
+                            for source in &target.primary_sources {
+                                if source.host.key() != entry_host.key()
+                                    && !scanned_lists
+                                        .iter()
+                                        .any(|(seen, _)| seen.key() == source.host.key())
+                                {
+                                    let list = self.inventory(target, &source.host).await;
+                                    self.evict_unread_windows_claude(
+                                        target,
+                                        state,
+                                        &source.host,
+                                        list.as_deref(),
+                                    );
+                                    self.apply_inventory_sign_in(target, state, &source.host);
+                                }
+                            }
+                        }
+                        self.persist(target, state);
+                        return Ok(());
+                    }
                     AttemptOutcome::SourceCooled => {
                         let key =
                             source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
@@ -1723,13 +1764,18 @@ impl FailoverCoordinator {
                 .as_deref()
                 .filter(|email| !email.is_empty());
             let mut readable = true;
+            let primary_keys: Vec<String> =
+                target.primary_sources.iter().map(|source| source.host.key()).collect();
             let mut stored_present = false;
             let mut scoped_evidence = false;
             let mut email_identities: Vec<UsageIdentity> = Vec::new();
             for (host, candidates) in &scanned_lists {
                 let key = self.inventory_key(target, host);
+                let primary_host = primary_keys.contains(&host.key());
                 let Some(list) = candidates else {
-                    readable = false;
+                    if primary_host || primary_keys.is_empty() {
+                        readable = false;
+                    }
                     continue;
                 };
                 let gaps = self
@@ -1739,7 +1785,7 @@ impl FailoverCoordinator {
                     .get(&key)
                     .cloned()
                     .unwrap_or_default();
-                if !gaps.is_empty() {
+                if !gaps.is_empty() && (primary_host || primary_keys.is_empty()) {
                     readable = false;
                 }
                 let sign_ins = self
