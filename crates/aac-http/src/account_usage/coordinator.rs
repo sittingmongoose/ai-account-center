@@ -1624,13 +1624,15 @@ impl FailoverCoordinator {
             }
         }
         let mut scanned_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
+        let mut deferred_aac_key: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
         let mut scan_order = self.scan_hosts(target).await;
-        if state.identity.is_none()
-            || target
-                .primary_sources
-                .iter()
-                .any(|source| source.selector == "discover")
-        {
+        let deferred_case = target.provider == "claude"
+            && target.expected_identity.is_none()
+            && target
+                .expected_email
+                .as_deref()
+                .is_some_and(|email| !email.is_empty());
+        if !deferred_case {
             let primary_keys: Vec<String> = target
                 .primary_sources
                 .iter()
@@ -1698,6 +1700,15 @@ impl FailoverCoordinator {
                 }
             }
             entries.sort_by_key(|(_, candidate, _)| claude_kind_rank(candidate));
+            let (entries, aac_key_entries): (Vec<_>, Vec<_>) = entries
+                .into_iter()
+                .partition(|(_, candidate, _)| {
+                    !candidate
+                        .selectors
+                        .iter()
+                        .any(|selector| selector.starts_with("aac-key:"))
+                });
+            deferred_aac_key.extend(aac_key_entries);
             for (entry_host, candidate, fallback) in &entries {
                 if state.identity.is_none()
                     && Self::uses_primary_selector(target, entry_host, candidate)
@@ -1887,6 +1898,43 @@ impl FailoverCoordinator {
                     state.observed_plan_at = None;
                     state.observed_plan_peer = None;
                 }
+            }
+        }
+        for (entry_host, candidate, fallback) in &deferred_aac_key.clone() {
+            if state.identity.is_none()
+                && Self::uses_primary_selector(target, entry_host, candidate)
+                && email_matches(
+                    target.expected_email.as_deref(),
+                    candidate.email.as_deref(),
+                )
+            {
+                state.identity = Some(candidate.identity.clone());
+            }
+            match self
+                .attempt(
+                    target,
+                    state,
+                    entry_host,
+                    candidate,
+                    *fallback,
+                    &mut tried,
+                    &primaries,
+                    &cooled_sources,
+                )
+                .await
+            {
+                AttemptOutcome::Done => return Ok(()),
+                AttemptOutcome::SourceCooled => {
+                    let key = source_cooldown_key(
+                        &target.ccs_dir,
+                        &target.provider,
+                        entry_host,
+                        candidate,
+                    );
+                    let cooled = self.cooldown_state(&target.ccs_dir, &key);
+                    cooled_sources.push((candidate.identity.clone(), cooled.claude_429_streak));
+                }
+                AttemptOutcome::Next => {}
             }
         }
         if let Some(saved) = state.saved.clone() {
