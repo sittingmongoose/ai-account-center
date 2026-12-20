@@ -320,6 +320,7 @@ impl Registry {
                         version: artifact.version.clone(),
                         protocol: PROTOCOL_VERSION,
                         target: artifact.target.clone(),
+                        features: vec![],
                     },
                 )
                 .ok()?;
@@ -471,6 +472,8 @@ impl Call {
                 "launch",
                 "claude-host",
                 "signin-session",
+                "claude-own-install",
+                "claude-own-remove",
                 "login-inventory",
                 "login-put",
                 "login-remove",
@@ -952,7 +955,14 @@ impl Agents {
     pub(crate) fn call_value_allowed(verb: &str) -> bool {
         matches!(
             verb,
-            "claude-host" | "claude-history" | "signin-session" | "muse-login-identity" | "t3-pins"
+            "claude-host"
+            | "claude-history"
+            | "signin-session"
+            | "muse-login-identity"
+            | "t3-pins"
+            | "health"
+            | "claude-own-install"
+            | "claude-own-remove"
         )
     }
 
@@ -998,6 +1008,20 @@ impl Agents {
             }
             _ => None,
         }
+    }
+
+    pub(crate) async fn is_local(&self, selector: &Selector) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let Some(registered) = self.registered(deadline).await else {
+            return false;
+        };
+        let Ok(registry) = registered.as_ref() else {
+            return false;
+        };
+        let Some(index) = registry.selected(selector) else {
+            return false;
+        };
+        matches!(registry.entries[index].config.transport, TransportConfig::Local)
     }
 
     pub(crate) async fn interactive_command(

@@ -3,7 +3,6 @@ use super::{
     lifecycle_codex::{self as codex, RemoveError},
     lifecycle_keys::{KeyStore, key_binding, key_id},
     lifecycle_label::{claim_registry_async, save_registry},
-    lifecycle_login::{delete_claude_own_login, own_login_name},
 };
 use crate::{
     account_reads::public_account_id,
@@ -529,9 +528,6 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
     if source.provider == "opencode-go" && key.is_some() {
         forget_wallet_session(native, &source.id);
     }
-    if source.provider == "claude" {
-        delete_claude_own_login(root, &own_login_name(&source.id));
-    }
     Ok(())
 }
 
@@ -560,9 +556,7 @@ fn forget_wallet_session(native: &NativeOwners, account: &str) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{
-        NativeOwners, Refusal, delete_claude_own_login, own_login_name, remove, remove_effects,
-    };
+    use super::{NativeOwners, Refusal, remove, remove_effects};
     use crate::account_usage::sources::{self, Credential, Source};
     use crate::public_auth::{DashboardAccess, DashboardPrincipal, Method, Request};
     use aac_files::web_session::{self, PasteOptions, Surface};
@@ -790,26 +784,6 @@ mod tests {
             created_by: None,
             discovered_key: None,
         }
-    }
-
-    #[test]
-    fn removing_a_claude_account_deletes_only_its_own_login_dir() {
-        assert_eq!(own_login_name("claude:gmail"), "gmail");
-        assert_eq!(own_login_name("claude:me"), "me");
-        assert!(!own_login_name("claude:").is_empty());
-        let root = tempfile::tempdir().expect("root");
-        for name in ["gmail", "party"] {
-            let dir = root.path().join("claude-own-logins").join(name);
-            std::fs::create_dir_all(&dir).expect("own dir");
-            std::fs::write(dir.join(".credentials.json"), "{}").expect("credentials");
-        }
-        delete_claude_own_login(root.path(), &own_login_name("claude:gmail"));
-        assert!(!root.path().join("claude-own-logins/gmail").exists());
-        assert!(
-            root.path()
-                .join("claude-own-logins/party/.credentials.json")
-                .exists()
-        );
     }
 
     #[test]

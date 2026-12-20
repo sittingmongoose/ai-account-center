@@ -56,6 +56,7 @@ fn regression_h1_local_artifact_never_searches_path() {
             version: "0.1.0".into(),
             protocol: 1,
             target: "fixture-target".into(),
+            features: vec![],
         },
     );
     std::env::set_current_dir(saved).unwrap();
@@ -78,6 +79,7 @@ fn regression_h1_local_artifact_never_searches_path() {
             version: "0.1.0".into(),
             protocol: 1,
             target: "fixture-target".into(),
+            features: vec![],
         },
     )
     .unwrap();

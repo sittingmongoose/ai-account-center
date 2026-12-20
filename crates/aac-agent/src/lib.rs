@@ -129,6 +129,7 @@ pub fn handshake() -> Handshake {
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: PROTOCOL_VERSION,
         target: env!("AAC_AGENT_TARGET").into(),
+        features: vec!["claude-own-signin".into()],
     }
 }
 
@@ -580,6 +581,8 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             | "claude-history"
             | "failover-inventory"
             | "signin-expiry"
+            | "claude-own-install"
+            | "claude-own-remove"
             | "launch"
             | "muse-login-identity"
             | "login-inventory"
@@ -593,6 +596,8 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
         let verb = request.verb.clone();
         return blocking(move || match verb.as_str() {
             "key-store" => key_store::run(&args),
+            "claude-own-install" => Ok(signin::own_install(&args)),
+            "claude-own-remove" => Ok(signin::own_remove(&args)),
             "launch" => launch::run(&args),
             "t3-pins" => pins::run(&args),
             "failover-inventory" => failover::run(&args),

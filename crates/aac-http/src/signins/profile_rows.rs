@@ -184,6 +184,37 @@ pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
         .iter()
         .filter_map(|value| row(value, machine))
         .collect();
+    if let Some(own) = reply["aacOwnLogins"].as_array() {
+        for value in own {
+            let name = value["email"].as_str().filter(|email| !email.is_empty()).unwrap_or("");
+            let mut own_row = Map::new();
+            own_row.insert(
+                "name".into(),
+                json!(clean_name(&json!(if name.is_empty() {
+                    value["name"].clone()
+                } else {
+                    json!(name)
+                }))),
+            );
+            own_row.insert("provider".into(), json!("claude"));
+            own_row.insert("platform".into(), json!(machine));
+            own_row.insert("machine".into(), json!(machine));
+            for key in super::STAMPS {
+                own_row.insert(key.into(), json!(stamp(&value[key])));
+            }
+            own_row.insert(
+                "state".into(),
+                json!(if value["state"] == "needs_sign_in" {
+                    "logged_out"
+                } else {
+                    "ok"
+                }),
+            );
+            own_row.insert("fixCommand".into(), json!(""));
+            own_row.insert("aacOwn".into(), json!(true));
+            profiles.push(own_row);
+        }
+    }
     let reserved: HashSet<_> = profiles
         .iter()
         .filter_map(|r| r["name"].as_str())

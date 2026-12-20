@@ -524,8 +524,14 @@ impl Jobs {
         command: Value,
     ) -> (DashboardSignInJob, bool) {
         use futures_util::StreamExt;
+        let computer = match flow {
+            Flow::ClaudeOwn { host, .. } => {
+                json!({"platform":host.platform,"sshHost":host.ssh_host})
+            }
+            _ => json!({"platform":"ubuntu","sshHost":null}),
+        };
         let request = json!({
-            "computer":{"platform":"ubuntu","sshHost":null},
+            "computer":computer,
             "args":{"jobId":initial.id,"frontDoorPid":std::process::id(),"provider":initial.provider,
                 "kind":initial.kind,"mode":initial.mode,"accountId":initial.account_id,
                 "profileName":initial.profile_name,"platform":initial.platform,
@@ -538,7 +544,6 @@ impl Jobs {
             .await;
         let mut stream = reply.into_body().into_data_stream();
         let mut count = 0;
-        let mut saw_frame = false;
         while let Some(Ok(frame)) = stream.next().await {
             count += frame.len();
             if count > 1_048_576 {
@@ -550,7 +555,6 @@ impl Jobs {
             if frame["protocol"] != 1 || frame["id"] != initial.id {
                 break;
             }
-            saw_frame = true;
             match frame["type"].as_str() {
                 Some("progress") => {
                     if self.stopped(&initial.id) {
@@ -578,15 +582,7 @@ impl Jobs {
                 _ => break,
             }
         }
-        (failure(initial, dispatch_failure(flow, saw_frame)), false)
-    }
-}
-
-fn dispatch_failure(flow: &Flow, saw_frame: bool) -> ErrorCode {
-    if !saw_frame && matches!(flow, Flow::ClaudeOwn { .. }) {
-        ErrorCode::AgentNeedsUpdate
-    } else {
-        ErrorCode::WriteFailed
+        (failure(initial, ErrorCode::WriteFailed), false)
     }
 }
 
@@ -653,29 +649,6 @@ fn failure(mut job: DashboardSignInJob, code: ErrorCode) -> DashboardSignInJob {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-
-    #[test]
-    fn an_agent_without_the_claude_own_flow_fails_as_needs_update_without_hanging() {
-        let own = Flow::ClaudeOwn {
-            name: "gmail".into(),
-            account_id: "claude:gmail".into(),
-        };
-        assert_eq!(dispatch_failure(&own, false), ErrorCode::AgentNeedsUpdate);
-        assert!(
-            ErrorCode::AgentNeedsUpdate
-                .message()
-                .contains("needs an update"),
-            "{}",
-            ErrorCode::AgentNeedsUpdate.message()
-        );
-        assert_eq!(dispatch_failure(&own, true), ErrorCode::WriteFailed);
-        let codex = Flow::Codex {
-            name: "work".into(),
-            add: false,
-            cli: std::path::PathBuf::from("/fake/codex"),
-        };
-        assert_eq!(dispatch_failure(&codex, false), ErrorCode::WriteFailed);
-    }
 
     #[test]
     fn lifecycle_signin_uses_the_agent_job_envelope_and_rejects_a_different_target() {

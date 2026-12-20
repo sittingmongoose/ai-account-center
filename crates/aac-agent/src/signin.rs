@@ -603,7 +603,6 @@ fn roots(
         for (scope, base) in [
             (ccs, ccs.join("instances")),
             (home, home.join(".claude-t3")),
-            (ccs, ccs.join("claude-own-logins")),
         ] {
             if crate::files::linked_within(scope, &base) && dir_state(&base).0 {
                 crate::proof::reject();
@@ -1137,7 +1136,7 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
             row["name"] = name.into();
         }
     }
-    Ok(json!({"schemaVersion":1,"generatedAt":iso(Some(now)),"profiles":rows}))
+    Ok(json!({"schemaVersion":1,"generatedAt":iso(Some(now)),"profiles":rows,"aacOwnLogins":own_login_rows(&ccs, now)}))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1210,6 +1209,179 @@ pub(crate) fn own_login_valid(dir: &Path, expected_email: &str) -> bool {
     let oauth = &stored["claudeAiOauth"];
     !oauth["accessToken"].as_str().is_none_or(|v| v.is_empty())
         && !oauth["refreshToken"].as_str().is_none_or(|v| v.is_empty())
+}
+
+
+fn email_shape_ok(email: &str) -> bool {
+    let mut parts = email.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && email
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._%+-@".contains(&b))
+}
+
+fn own_login_rows(ccs: &Path, now: i64) -> Vec<Value> {
+    let store = ccs.join("claude-own-logins");
+    let Ok(iter) = aac_files::read::entries(&store, 256) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for entry in iter.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let metadata = read(&dir.join(".claude.json")).unwrap_or(Value::Null);
+        let email = metadata["oauthAccount"]["emailAddress"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let credentials = read(&dir.join(".credentials.json")).unwrap_or(Value::Null);
+        let oauth = &credentials["claudeAiOauth"];
+        let data = json!({
+            "has_access": oauth["accessToken"].as_str().is_some_and(|v| !v.is_empty()),
+            "has_refresh": oauth["refreshToken"].as_str().is_some_and(|v| !v.is_empty()),
+            "access": epoch(&oauth["expiresAt"]),
+            "refresh": epoch(&oauth["refreshTokenExpiresAt"]),
+        });
+        let (expires, state) = capability(&data, now);
+        rows.push(json!({
+            "name": name,
+            "email": email,
+            "state": if state == "logged_out" { "needs_sign_in" } else { "signed_in" },
+            "accessExpiresAt": expires.and_then(|ms| iso(Some(ms))),
+            "refreshExpiresAt": epoch(&oauth["refreshTokenExpiresAt"]).and_then(|ms| iso(Some(ms))),
+        }));
+    }
+    rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    rows
+}
+
+fn own_entry_name(value: &Value) -> Option<String> {
+    let name = value.as_str()?;
+    (!name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then(|| name.to_owned())
+}
+
+pub(crate) fn own_remove(args: &Value) -> Value {
+    let ccs = match args.get("ccsDir").and_then(Value::as_str) {
+        Some(s) if Path::new(s).is_absolute() => PathBuf::from(s),
+        Some(_) => return json!({"removed": false, "error": "write_failed"}),
+        None => ccs_default(),
+    };
+    let Some(name) = own_entry_name(&args["name"]) else {
+        return json!({"removed": false, "error": "write_failed"});
+    };
+    let dir = ccs.join("claude-own-logins").join(&name);
+    if !dir.exists() {
+        return json!({"removed": false, "missing": true});
+    }
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => json!({"removed": true}),
+        Err(_) => json!({"removed": false, "error": "write_failed"}),
+    }
+}
+
+fn ccs_default() -> PathBuf {
+    if let Some(home) = std::env::var_os("CCS_HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".ccs");
+    }
+    if let Some(dir) = std::env::var_os("CCS_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join(".ccs")
+}
+
+pub(crate) fn own_install(args: &Value) -> Value {
+    let ccs = match args.get("ccsDir").and_then(Value::as_str) {
+        Some(s) if Path::new(s).is_absolute() => PathBuf::from(s),
+        Some(_) => return json!({"error": "write_failed"}),
+        None => ccs_default(),
+    };
+    let (Some(name), Some(staging)) = (
+        own_entry_name(&args["name"]),
+        args["staging"]
+            .as_str()
+            .filter(|s| s.starts_with(".staging-"))
+            .map(str::to_owned),
+    ) else {
+        return json!({"error": "write_failed"});
+    };
+    let expected = args["expectedEmail"].as_str().unwrap_or("").trim();
+    let store = ccs.join("claude-own-logins");
+    let staging_dir = store.join(&staging);
+    let discard = |value: Value| {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        value
+    };
+    if !own_login_valid(&staging_dir, expected) {
+        let metadata = read(&staging_dir.join(".claude.json")).unwrap_or(Value::Null);
+        let actual = metadata["oauthAccount"]["emailAddress"]
+            .as_str()
+            .unwrap_or("");
+        return discard(json!({"error": if email_shape_ok(actual) && !actual.is_empty() {
+            "identity_mismatch"
+        } else {
+            "write_failed"
+        }}));
+    }
+    let metadata = read(&staging_dir.join(".claude.json")).unwrap_or(Value::Null);
+    let email = metadata["oauthAccount"]["emailAddress"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let final_dir = store.join(&name);
+    let retired = store.join(format!(".retired-{name}"));
+    let had_final = final_dir.exists();
+    if had_final && std::fs::rename(&final_dir, &retired).is_err() {
+        return discard(json!({"error": "write_failed"}));
+    }
+    if std::fs::rename(&staging_dir, &final_dir).is_err() {
+        if had_final {
+            let _ = std::fs::rename(&retired, &final_dir);
+        }
+        return json!({"error": "write_failed"});
+    }
+    if had_final {
+        let _ = std::fs::remove_dir_all(&retired);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&final_dir, std::fs::Permissions::from_mode(0o700));
+        for file in [".claude.json", ".credentials.json"] {
+            let _ = std::fs::set_permissions(
+                final_dir.join(file),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
+    }
+    json!({"email": email})
 }
 
 pub(crate) fn find_claude_profile_dir(
