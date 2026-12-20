@@ -512,11 +512,14 @@ async fn active_copy_serves(served: &str) -> bool {
         let Ok(cache) = cache.dyn_into::<web_sys::Cache>() else {
             continue;
         };
-        let Ok(Some(response)) =
+        let Ok(response) =
             wasm_bindgen_futures::JsFuture::from(cache.match_with_str("/")).await
         else {
             continue;
         };
+        if response.is_undefined() || response.is_null() {
+            continue;
+        }
         let Ok(response) = response.dyn_into::<web_sys::Response>() else {
             continue;
         };
