@@ -4714,7 +4714,7 @@ mod tests {
             "retryAfterSeconds":60,"claudeHttp":[{"stage":"oauth_usage","status":429,"retryAfterSeconds":60}]});
         fleet_collect_reply(&fixture, "ubuntu", "7", throttled.clone());
         fleet_collect_reply(&fixture, "mac", "8", throttled);
-        fleet_advance(&fixture, 200_000.0);
+        fleet_advance(&fixture, 500_000.0);
         let _ = coordinator.collect(&target, &template).await;
         fleet_advance(&fixture, 61_000.0);
         let _ = coordinator.collect(&target, &template).await;
@@ -4852,9 +4852,8 @@ mod tests {
         fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "b", email);
         fleet_ok_collect(&fixture, "ubuntu", "7", email, 55.0);
         fleet_advance(&fixture, 200_000.0);
-        let mid = coordinator.collect(&target, &template).await;
-        eprintln!("STALE mid={mid} identity={:?} calls={:?} inv={:?}", coordinator.reading_identity(&target), fleet_calls(&fixture), fleet_inventory_calls(&fixture));
-        fleet_advance(&fixture, 200_000.0);
+        let _ = coordinator.collect(&target, &template).await;
+        fleet_advance(&fixture, 500_000.0);
         let row = coordinator.collect(&target, &template).await;
         assert_eq!(row["status"], "ok", "new identity same email is adopted: {row} calls={:?} inv={:?}", fleet_calls(&fixture), fleet_inventory_calls(&fixture));
         assert_eq!(row["windows"][0]["usedPercent"], 55.0, "{row}");
