@@ -1325,20 +1325,6 @@ impl FailoverCoordinator {
 }
 
 impl FailoverCoordinator {
-    async fn primary_hosts(&self, source: &PrimarySource) -> Vec<UsageHost> {
-        let mut hosts = vec![source.host.clone()];
-        if source.selector == "discover" && source.host.ssh_host.is_none() {
-            for host in self.deps.hosts().await {
-                if host.host == source.host.host
-                    && !hosts.iter().any(|seen| seen.key() == host.key())
-                {
-                    hosts.push(host);
-                }
-            }
-        }
-        hosts
-    }
-
     async fn refresh(
         &self,
         target: &UsageFailoverTarget,
@@ -1367,7 +1353,7 @@ impl FailoverCoordinator {
             }
         }
         let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
-        let mut missing_primary = false;
+        let mut missing_primary;
         let mut peer_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
         let adopted_peer = if target.provider == "claude"
             && primaries.is_empty()
@@ -1385,7 +1371,7 @@ impl FailoverCoordinator {
             let mut adopted: Option<UsageIdentity> = None;
             let mut conflict = false;
             let mut deferred: Vec<UsageHost> = Vec::new();
-            let mut note = |host: &UsageHost,
+            let note = |host: &UsageHost,
                             list: &Option<Vec<UsageCandidate>>,
                             adopted: &mut Option<UsageIdentity>,
                             conflict: &mut bool| {
