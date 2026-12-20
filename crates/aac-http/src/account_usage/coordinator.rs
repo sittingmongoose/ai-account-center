@@ -557,7 +557,7 @@ impl FailoverCoordinator {
             }
             value
         });
-        let value = json!({
+        let mut value = json!({
             "version": 1,
             "key": key,
             "identity": state.identity.as_ref().map(|i| i.value()).unwrap_or(Value::Null),
@@ -573,6 +573,9 @@ impl FailoverCoordinator {
             "observedPlanAt": state.observed_plan_at.clone().map(Value::String).unwrap_or(Value::Null),
             "observedPlanPeer": state.observed_plan_peer.as_ref().map(|p| json!({"host": p.host, "identity": p.identity.value()})).unwrap_or(Value::Null),
         });
+        if state.own_sign_in.is_empty() {
+            value.as_object_mut().map(|obj| obj.remove("ownSignIn"));
+        }
         let bytes = js_json::write(&value);
         if bytes.len() > 256 * 1024 {
             return;
@@ -1622,7 +1625,12 @@ impl FailoverCoordinator {
         }
         let mut scanned_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
         let mut scan_order = self.scan_hosts(target).await;
-        if state.identity.is_none() {
+        if state.identity.is_none()
+            || target
+                .primary_sources
+                .iter()
+                .any(|source| source.selector == "discover")
+        {
             let primary_keys: Vec<String> = target
                 .primary_sources
                 .iter()
@@ -1664,7 +1672,23 @@ impl FailoverCoordinator {
                     seen.locator == candidate.locator
                         && same_identity(Some(&seen.identity), Some(&candidate.identity))
                 }) {
-                    entries.push((host.clone(), candidate, higher_serves));
+                    let list_has_primary_other = candidates.as_ref().is_some_and(|list| {
+                        list.iter().any(|other| {
+                            other.locator != candidate.locator
+                                && target.primary_sources.iter().any(|source| {
+                                    other.selectors.contains(&source.selector)
+                                })
+                        })
+                    });
+                    let primary_differs = state.primary.as_ref().is_some_and(|primary| {
+                        !(primary.locator == candidate.locator
+                            && same_identity(Some(&primary.identity), Some(&candidate.identity)))
+                    });
+                    entries.push((
+                        host.clone(),
+                        candidate,
+                        higher_serves || list_has_primary_other || primary_differs,
+                    ));
                 }
             }
             entries.sort_by_key(|(_, candidate, _)| claude_kind_rank(candidate));
