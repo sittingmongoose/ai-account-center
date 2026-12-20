@@ -507,7 +507,7 @@ fn Deck(
             <span class="plate-meta"><b>{move || open.with(|o| o.len()).to_string()}</b>" open · "<b>{move || ready().to_string()}</b>" answered, not sent yet"{move || {
                 let n = changed();
                 (n > 0).then(|| view! { <span>" · "<b>{n.to_string()}</b>" needs a new choice"</span> })
-            }}"</span>
+            }}</span>
             <Show when=can_use_rec>
                 <div class="plate-tools only-d"><button class="btn sm" on:click=use_rec>"Use my recommendations"</button></div>
             </Show>
