@@ -632,7 +632,7 @@ impl Collector {
         } else {
             false
         };
-        let backfill = self.evidence_backfill_hash(kind, &key);
+        let backfill = self.evidence_backfill_hash(kind, &key, print);
         if !unchanged || scheduled || backfill || self.needs_codex_prefix_replay(kind, path, print) {
             if let Some(map) = self.settled_paths.get_mut(kind) {
                 map.remove_str(&lookup, prints);
@@ -1369,22 +1369,34 @@ impl Collector {
         let Some(prints) = self.prior.kinds.get("codex").filter(|_| !observed.is_empty()) else {
             return Vec::new();
         };
-        let mut saved: HashMap<(String, (u64, u64)), Vec<String>> = HashMap::new();
+        let mut by_seen: HashMap<(CompactHash, (u64, u64)), Vec<usize>> = HashMap::new();
+        for (index, seen) in observed.iter().enumerate() {
+            by_seen
+                .entry((CompactHash::from_text(&seen.path_key), seen.identity))
+                .or_default()
+                .push(index);
+        }
+        let mut moved = vec![false; observed.len()];
+        let mut remaining = observed.len();
         for (hash, prior) in prints.iter() {
-            if let (Some(path_key), Some(identity)) = (prior.path_key_hash(), prior.file_identity_pair()) {
-                saved
-                    .entry((path_key.to_hex_string(), identity))
-                    .or_default()
-                    .push(hash.to_hex_string());
+            if remaining == 0 {
+                break;
+            }
+            if let (Some(path_key), Some(identity)) = (prior.path_key_hash(), prior.file_identity_pair())
+                && let Some(indices) = by_seen.get(&(path_key, identity))
+            {
+                for &index in indices {
+                    if !moved[index] && !hash.eq_str(&observed[index].session) {
+                        moved[index] = true;
+                        remaining -= 1;
+                    }
+                }
             }
         }
         observed
             .iter()
-            .filter(|seen| {
-                saved
-                    .get(&(seen.path_key.clone(), seen.identity))
-                    .is_some_and(|keys| keys.iter().any(|key| key != &seen.session))
-            })
+            .enumerate()
+            .filter_map(|(index, seen)| moved[index].then_some(seen))
             .collect()
     }
 
@@ -1395,12 +1407,16 @@ impl Collector {
         let fresh = self.fresh.get("codex");
         let settled = self.settled.get("codex");
         let window_start = self.min_date_ms.div_euclid(3_600_000) * 3_600_000;
-        let mut holders: HashMap<(String, (u64, u64)), Vec<String>> = HashMap::new();
+        let fresh_hashes: HashSet<CompactHash> = fresh
+            .into_iter()
+            .flat_map(|confirmed| confirmed.keys().map(|key| CompactHash::from_text(key)))
+            .collect();
+        let mut holders: HashMap<(CompactHash, (u64, u64)), Vec<CompactHash>> = HashMap::new();
         for seen in observed {
             holders
-                .entry((seen.path_key.clone(), seen.identity))
+                .entry((CompactHash::from_text(&seen.path_key), seen.identity))
                 .or_default()
-                .push(seen.session.clone());
+                .push(CompactHash::from_text(&seen.session));
         }
         for (key, print) in fresh.into_iter().flatten() {
             let identity = print.file_identity.as_deref().and_then(|text| {
@@ -1412,9 +1428,9 @@ impl Collector {
             });
             if let (Some(path_key), Some(identity)) = (&print.path_key, identity) {
                 holders
-                    .entry((path_key.clone(), identity))
+                    .entry((CompactHash::from_text(path_key), identity))
                     .or_default()
-                    .push(key.clone());
+                    .push(CompactHash::from_text(key));
             }
         }
         for (hash, _) in settled.into_iter().flatten() {
@@ -1422,26 +1438,20 @@ impl Collector {
                 continue;
             };
             if let (Some(path_key), Some(identity)) = (confirmed.path_key_hash(), confirmed.file_identity_pair()) {
-                holders
-                    .entry((path_key.to_hex_string(), identity))
-                    .or_default()
-                    .push(hash.to_hex_string());
+                holders.entry((path_key, identity)).or_default().push(hash.clone());
             }
         }
         let mut marked: Vec<(String, Print)> = Vec::new();
         for (hash, prior) in prints.iter() {
             if settled.is_some_and(|confirmed| confirmed.contains_key(&hash))
                 || !prior.newest_usage_ms().is_some_and(|at| at >= window_start)
+                || fresh_hashes.contains(&hash)
             {
                 continue;
             }
-            let key = hash.to_hex_string();
-            if fresh.is_some_and(|confirmed| confirmed.contains_key(&key)) {
-                continue;
-            }
             let rewritten_in_place = || {
-                let held = (prior.path_key_hash()?.to_hex_string(), prior.file_identity_pair()?);
-                Some(holders.get(&held)?.iter().any(|session| session != &key))
+                let held = (prior.path_key_hash()?, prior.file_identity_pair()?);
+                Some(holders.get(&held)?.iter().any(|session| session != &hash))
             };
             if !prior.session_rebound() && rewritten_in_place() != Some(true) {
                 continue;
@@ -1454,7 +1464,7 @@ impl Collector {
             print.progress = None;
             print.optional_root = None;
             print.session_rebound = true;
-            marked.push((key, print));
+            marked.push((hash.to_hex_string(), print));
         }
         if !marked.is_empty() {
             self.fresh.entry("codex".to_string()).or_default().extend(marked);
@@ -1666,16 +1676,21 @@ impl Collector {
         }
     }
 
-    fn evidence_backfill_hash(&self, kind: &str, key: &CompactHash) -> bool {
+    fn evidence_backfill_hash(&self, kind: &str, key: &CompactHash, print: &PriorPrint) -> bool {
         self.evidence
             .as_ref()
-            .is_some_and(|evidence| evidence.backfilling() && evidence.backfills(kind, &key.to_hex_string()))
+            .is_some_and(|evidence| evidence.backfilling() && evidence.backfills_hash(kind, key, print))
     }
 
     pub(crate) fn evidence_backfill(&self, kind: &str, filekey: &str) -> bool {
-        self.evidence
-            .as_ref()
-            .is_some_and(|evidence| evidence.backfills(kind, filekey))
+        let Some(evidence) = self.evidence.as_ref() else {
+            return false;
+        };
+        if !evidence.backfilling() {
+            return false;
+        }
+        self.prior_print(kind, filekey)
+            .is_some_and(|print| evidence.backfills(kind, filekey, print))
     }
 
     pub(crate) fn withhold_kind(&mut self, kind: &str) {

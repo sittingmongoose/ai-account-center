@@ -491,8 +491,191 @@ pub struct Evidence {
     reread_next: BTreeSet<(String, String)>,
     unheld: HashMap<String, HashSet<String>>,
     kind_ids: HashMap<String, IdSet>,
-    backfill: HashMap<String, HashSet<String>>,
+    backfill: HashMap<String, BackfillPlan>,
     uncovered: HashSet<(String, String)>,
+}
+
+fn with_hash_str<R>(hash: &crate::prior::CompactHash, f: impl FnOnce(&str) -> R) -> R {
+    match hash {
+        crate::prior::CompactHash::Sha256(bytes) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut buf = [0u8; 64];
+            for (i, &b) in bytes.iter().enumerate() {
+                buf[i * 2] = HEX[usize::from(b >> 4)];
+                buf[i * 2 + 1] = HEX[usize::from(b & 0x0f)];
+            }
+            let text = std::str::from_utf8(&buf).unwrap_or("");
+            f(text)
+        }
+        crate::prior::CompactHash::Other(text) => f(text.as_ref()),
+    }
+}
+
+fn prefix_bucket(text: &str, index: usize) -> usize {
+    text.as_bytes().get(index).map_or(0, |&b| usize::from(b) + 1)
+}
+
+enum BackfillBound {
+    All,
+    Through(i64, crate::prior::CompactHash),
+    Before(i64, usize, usize),
+}
+
+struct BackfillPlan {
+    stored: HashSet<u64>,
+    min_date_ms: i64,
+    bound: BackfillBound,
+}
+
+impl BackfillPlan {
+    fn build(prints: &crate::prior::PriorKindMap, stored: HashSet<u64>, min_date_ms: i64, budget: u64) -> Option<Self> {
+        let mut by_newest: BTreeMap<i64, u64> = BTreeMap::new();
+        let mut count = 0usize;
+        let mut total = 0u64;
+        for (hash, print) in prints.iter() {
+            if is_tombstone(print) {
+                continue;
+            }
+            let Some(newest) = print.newest_usage_ms().filter(|newest| *newest >= min_date_ms) else {
+                continue;
+            };
+            if with_hash_str(&hash, |key| stored.contains(&key_hash(key))) {
+                continue;
+            }
+            let size = print.size().unwrap_or(0);
+            count += 1;
+            total = total.saturating_add(size);
+            let slot = by_newest.entry(newest).or_default();
+            *slot = slot.saturating_add(size);
+        }
+        if count == 0 {
+            return None;
+        }
+        if total <= budget {
+            return Some(BackfillPlan {
+                stored,
+                min_date_ms,
+                bound: BackfillBound::All,
+            });
+        }
+        let mut spent = 0u64;
+        let mut boundary_newest = None;
+        for (&newest, &bucket_size) in by_newest.iter().rev() {
+            if spent.saturating_add(bucket_size) <= budget {
+                spent = spent.saturating_add(bucket_size);
+            } else {
+                boundary_newest = Some(newest);
+                break;
+            }
+        }
+        let Some(boundary_newest) = boundary_newest else {
+            return Some(BackfillPlan {
+                stored,
+                min_date_ms,
+                bound: BackfillBound::All,
+            });
+        };
+        let mut b0_sizes = [0u64; 257];
+        for (hash, print) in prints.iter() {
+            if is_tombstone(print) || print.newest_usage_ms() != Some(boundary_newest) {
+                continue;
+            }
+            let (in_stored, b0) = with_hash_str(&hash, |key| (stored.contains(&key_hash(key)), prefix_bucket(key, 0)));
+            if in_stored {
+                continue;
+            }
+            b0_sizes[b0] = b0_sizes[b0].saturating_add(print.size().unwrap_or(0));
+        }
+        let mut boundary_b0 = 256usize;
+        for (b0, &bucket_size) in b0_sizes.iter().enumerate() {
+            if spent.saturating_add(bucket_size) <= budget {
+                spent = spent.saturating_add(bucket_size);
+            } else {
+                boundary_b0 = b0;
+                break;
+            }
+        }
+        let mut b1_sizes = [0u64; 257];
+        for (hash, print) in prints.iter() {
+            if is_tombstone(print) || print.newest_usage_ms() != Some(boundary_newest) {
+                continue;
+            }
+            let (in_stored, b0, b1) = with_hash_str(&hash, |key| {
+                (
+                    stored.contains(&key_hash(key)),
+                    prefix_bucket(key, 0),
+                    prefix_bucket(key, 1),
+                )
+            });
+            if in_stored || b0 != boundary_b0 {
+                continue;
+            }
+            b1_sizes[b1] = b1_sizes[b1].saturating_add(print.size().unwrap_or(0));
+        }
+        let mut boundary_b1 = 256usize;
+        for (b1, &bucket_size) in b1_sizes.iter().enumerate() {
+            if spent.saturating_add(bucket_size) <= budget {
+                spent = spent.saturating_add(bucket_size);
+            } else {
+                boundary_b1 = b1;
+                break;
+            }
+        }
+        let mut items: Vec<(u64, crate::prior::CompactHash)> = prints
+            .iter()
+            .filter(|(_, print)| !is_tombstone(print) && print.newest_usage_ms() == Some(boundary_newest))
+            .filter_map(|(hash, print)| {
+                let keep = with_hash_str(&hash, |key| {
+                    !stored.contains(&key_hash(key))
+                        && prefix_bucket(key, 0) == boundary_b0
+                        && prefix_bucket(key, 1) == boundary_b1
+                });
+                keep.then(|| (print.size().unwrap_or(0), hash))
+            })
+            .collect();
+        items.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut last = None;
+        for (size, hash) in items {
+            if spent > 0 && spent.saturating_add(size) > budget {
+                break;
+            }
+            spent = spent.saturating_add(size);
+            last = Some(hash);
+        }
+        let bound = match last {
+            Some(hash) => BackfillBound::Through(boundary_newest, hash),
+            None => BackfillBound::Before(boundary_newest, boundary_b0, boundary_b1),
+        };
+        Some(BackfillPlan {
+            stored,
+            min_date_ms,
+            bound,
+        })
+    }
+
+    fn contains(&self, key: &str, print: &crate::prior::PriorPrint) -> bool {
+        if is_tombstone(print) {
+            return false;
+        }
+        let Some(newest) = print.newest_usage_ms().filter(|newest| *newest >= self.min_date_ms) else {
+            return false;
+        };
+        if self.stored.contains(&key_hash(key)) {
+            return false;
+        }
+        match &self.bound {
+            BackfillBound::All => true,
+            BackfillBound::Through(cutoff_newest, cutoff_hash) => {
+                newest > *cutoff_newest
+                    || (newest == *cutoff_newest && with_hash_str(cutoff_hash, |cutoff| key <= cutoff))
+            }
+            BackfillBound::Before(cutoff_newest, cutoff_b0, cutoff_b1) => {
+                newest > *cutoff_newest
+                    || (newest == *cutoff_newest
+                        && (prefix_bucket(key, 0), prefix_bucket(key, 1)) < (*cutoff_b0, *cutoff_b1))
+            }
+        }
+    }
 }
 
 fn valid_filekey(filekey: &str) -> bool {
@@ -565,47 +748,35 @@ impl Evidence {
         KINDS.contains(&kind)
     }
 
-    fn plan_backfill(
-        &self,
-        kinds: &[String],
-        prior: &PriorState,
-        min_date_ms: i64,
-    ) -> HashMap<String, HashSet<String>> {
+    fn plan_backfill(&self, kinds: &[String], prior: &PriorState, min_date_ms: i64) -> HashMap<String, BackfillPlan> {
         let mut out = HashMap::new();
         for kind in kinds.iter().filter(|kind| SESSION_KINDS.contains(&kind.as_str())) {
             let Some(prints) = prior.kinds.get(kind) else {
                 continue;
             };
             let stored = self.stored_set(kind);
-            let mut wanted: Vec<(i64, u64, crate::prior::CompactHash)> = prints
-                .iter()
-                .filter(|(_, print)| !is_tombstone(print))
-                .filter_map(|(hash, print)| {
-                    let newest = print.newest_usage_ms().filter(|newest| *newest >= min_date_ms)?;
-                    (!stored.contains(&key_hash(&hash.to_hex_string())))
-                        .then(|| (newest, print.size().unwrap_or(0), hash))
-                })
-                .collect();
-            if wanted.is_empty() {
-                continue;
+            if let Some(plan) = BackfillPlan::build(prints, stored, min_date_ms, BACKFILL_BYTES) {
+                out.insert(kind.clone(), plan);
             }
-            wanted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
-            let mut spent = 0u64;
-            let mut keys = HashSet::new();
-            for (_, size, hash) in wanted {
-                if spent > 0 && spent.saturating_add(size) > BACKFILL_BYTES {
-                    break;
-                }
-                spent = spent.saturating_add(size);
-                keys.insert(hash.to_hex_string());
-            }
-            out.insert(kind.clone(), keys);
         }
         out
     }
 
-    pub(crate) fn backfills(&self, kind: &str, filekey: &str) -> bool {
-        self.backfill.get(kind).is_some_and(|keys| keys.contains(filekey))
+    pub(crate) fn backfills(&self, kind: &str, filekey: &str, print: &crate::prior::PriorPrint) -> bool {
+        self.backfill
+            .get(kind)
+            .is_some_and(|plan| plan.contains(filekey, print))
+    }
+
+    pub(crate) fn backfills_hash(
+        &self,
+        kind: &str,
+        hash: &crate::prior::CompactHash,
+        print: &crate::prior::PriorPrint,
+    ) -> bool {
+        self.backfill
+            .get(kind)
+            .is_some_and(|plan| with_hash_str(hash, |key| plan.contains(key, print)))
     }
 
     pub(crate) fn backfilling(&self) -> bool {
@@ -1104,60 +1275,71 @@ impl Evidence {
     }
 
     fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> bool {
+        self.backfill.remove(kind);
         let read_ids = self.kind_ids.remove(kind).unwrap_or_default();
+        let stored = self.stored_set(kind);
         let min_date_ms = collector.min_date_ms;
-        let present = |collector: &Collector, key: &str, hash: &crate::prior::CompactHash| {
-            Self::listed(collector, kind, key)
-                || collector
-                    .settled
-                    .get(kind)
-                    .is_some_and(|entries| entries.contains_key(hash))
+        let in_settled = |collector: &Collector, hash: &crate::prior::CompactHash| {
+            collector
+                .settled
+                .get(kind)
+                .is_some_and(|entries| entries.contains_key(hash))
         };
         let in_window =
             |print: &crate::prior::PriorPrint| print.newest_usage_ms().is_some_and(|newest| newest >= min_date_ms);
+        let grok_replaced = |collector: &Collector, key: &str| {
+            kind == crate::read::grok::KIND && collector.grok_replaced_files.contains(key)
+        };
         let mut graves: Vec<Grave> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
         let mut withheld: HashSet<String> = HashSet::new();
         for (hash, print) in collector.prior_kind(kind).into_iter().flat_map(|prior| prior.iter()) {
-            let key = hash.to_hex_string();
-            if present(collector, &key, &hash) {
+            if in_settled(collector, &hash) {
                 continue;
             }
-            if is_tombstone(print) {
-                let resume = print.read_through().and_then(|from| {
-                    serde_json::from_value::<crate::protocol::AggregateCursor>(print.read_state_json())
-                        .ok()
-                        .filter(|cursor| cursor.aggregate_page)
-                        .map(|cursor| (from, cursor.after))
-                });
-                if in_window(print) {
-                    withheld.insert(key.clone());
+            with_hash_str(&hash, |key| {
+                if Self::listed(collector, kind, key) {
+                    return;
                 }
-                graves.push(Grave {
-                    key,
-                    head: print.head_string(),
-                    resume,
-                });
-            } else if in_window(print) {
-                if print.recorded() {
-                    withheld.insert(key.clone());
+                if is_tombstone(print) {
+                    let resume = print.read_through().and_then(|from| {
+                        serde_json::from_value::<crate::protocol::AggregateCursor>(print.read_state_json())
+                            .ok()
+                            .filter(|cursor| cursor.aggregate_page)
+                            .map(|cursor| (from, cursor.after))
+                    });
+                    if in_window(print) {
+                        withheld.insert(key.to_owned());
+                    }
+                    graves.push(Grave {
+                        key: key.to_owned(),
+                        head: print.head_string(),
+                        resume,
+                    });
+                } else if in_window(print)
+                    && (complete || grok_replaced(collector, key))
+                    && (print.recorded() || stored.contains(&key_hash(key)))
+                {
+                    if print.recorded() {
+                        withheld.insert(key.to_owned());
+                    }
+                    gone.push(key.to_owned());
                 }
-                gone.push(key);
-            }
+            });
         }
         for ((k, key), prior_state) in &self.rereading {
             if k == kind
                 && let Some(recorded) = *prior_state
-                && !present(collector, key, &crate::prior::CompactHash::from_text(key))
+                && !Self::listed(collector, kind, key)
+                && !in_settled(collector, &crate::prior::CompactHash::from_text(key))
+                && (complete || grok_replaced(collector, key))
+                && (recorded || stored.contains(&key_hash(key)))
             {
                 if recorded {
                     withheld.insert(key.clone());
                 }
                 gone.push(key.clone());
             }
-        }
-        if !complete {
-            gone.retain(|key| kind == crate::read::grok::KIND && collector.grok_replaced_files.contains(key));
         }
         let staged: HashSet<String> = self
             .staged
@@ -1166,18 +1348,23 @@ impl Evidence {
             .map(|staged| staged.filekey.clone())
             .collect();
         let uncovered = !gone.is_empty() && {
-            let stored = self.stored_set(kind);
             collector
                 .prior_kind(kind)
                 .into_iter()
                 .flat_map(|prior| prior.iter())
                 .any(|(hash, print)| {
-                    let key = hash.to_hex_string();
-                    let known = stored.contains(&key_hash(&key)) || staged.contains(&key);
-                    present(collector, &key, &hash)
-                        && in_window(print)
-                        && !is_tombstone(print)
-                        && (!known || self.uncovered.contains(&(kind.to_string(), key)))
+                    if !in_window(print) || is_tombstone(print) {
+                        return false;
+                    }
+                    let settled = in_settled(collector, &hash);
+                    with_hash_str(&hash, |key| {
+                        let is_present = settled || Self::listed(collector, kind, key);
+                        if !is_present {
+                            return false;
+                        }
+                        let known = stored.contains(&key_hash(key)) || staged.contains(key);
+                        !known || self.uncovered.contains(&(kind.to_string(), key.to_owned()))
+                    })
                 })
         };
         let mut whole = true;
@@ -1266,12 +1453,11 @@ impl Evidence {
         if let Some(unheld) = self.unheld.get_mut(kind) {
             unheld.extend(released);
         }
-        self.mark_recorded(collector, kind);
+        self.mark_recorded(collector, kind, &stored);
         whole
     }
 
-    fn mark_recorded(&self, collector: &mut Collector, kind: &str) {
-        let stored = self.stored_set(kind);
+    fn mark_recorded(&self, collector: &mut Collector, kind: &str, stored: &HashSet<u64>) {
         let staged: HashMap<&str, bool> = self
             .staged
             .iter()
@@ -1511,5 +1697,80 @@ mod tests {
         fs::write(Records::spill_path(dir.path(), "g"), b"damaged").expect("damage the spill");
         assert_eq!(lost.read_ids(dir.path(), "h", "omp", "g"), None);
         assert!(!lost.restore(dir.path(), "h", "omp", "g"));
+    }
+
+    #[test]
+    fn backfill_plan_matches_sorted_budget_selection_across_boundaries() {
+        let mut raw = serde_json::Map::new();
+        for i in 0..80u64 {
+            let key = format!("{:02x}{:02x}{:060x}", (i / 10) % 4, i % 10, i);
+            let newest = 1_000 + ((i % 3) as i64) * 100;
+            let size = match i % 5 {
+                0 => 0,
+                1 => 50,
+                _ => 100 + i,
+            };
+            raw.insert(
+                key,
+                serde_json::json!({
+                    "newestUsageMs": newest,
+                    "size": size,
+                    "mtimeMs": newest,
+                    "head": if i == 7 { format!("{TOMBSTONE_HEAD}abc") } else { "h".to_string() },
+                    "tail": "t",
+                }),
+            );
+        }
+        raw.insert(
+            "custom-key-alpha".to_string(),
+            serde_json::json!({"newestUsageMs": 1_200, "size": 75, "mtimeMs": 1_200, "head": "h", "tail": "t"}),
+        );
+        raw.insert(
+            "custom-key-zeta".to_string(),
+            serde_json::json!({"newestUsageMs": 1_200, "size": 75, "mtimeMs": 1_200, "head": "h", "tail": "t"}),
+        );
+        let prior = PriorState::from_map(&serde_json::Map::from_iter([(
+            "codex".to_string(),
+            serde_json::Value::Object(raw),
+        )]));
+        let prints = prior.kinds.get("codex").expect("codex prints");
+        let stored: HashSet<u64> = [
+            key_hash(&format!("{:02x}{:02x}{:060x}", 0u64, 2u64, 2u64)),
+            key_hash("custom-key-alpha"),
+        ]
+        .into_iter()
+        .collect();
+        for budget in [0u64, 1, 50, 75, 250, 1_500, 3_000, 100_000] {
+            let mut wanted: Vec<(i64, u64, crate::prior::CompactHash)> = prints
+                .iter()
+                .filter(|(_, print)| !is_tombstone(print))
+                .filter_map(|(hash, print)| {
+                    let newest = print.newest_usage_ms().filter(|newest| *newest >= 1_100)?;
+                    (!stored.contains(&key_hash(&hash.to_hex_string())))
+                        .then(|| (newest, print.size().unwrap_or(0), hash))
+                })
+                .collect();
+            wanted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+            let mut spent = 0u64;
+            let mut expected = HashSet::new();
+            for (_, size, hash) in wanted {
+                if spent > 0 && spent.saturating_add(size) > budget {
+                    break;
+                }
+                spent = spent.saturating_add(size);
+                expected.insert(hash.to_hex_string());
+            }
+            let plan = BackfillPlan::build(prints, stored.clone(), 1_100, budget);
+            let actual: HashSet<String> = prints
+                .iter()
+                .filter_map(|(hash, print)| {
+                    let key = hash.to_hex_string();
+                    plan.as_ref()
+                        .is_some_and(|plan| plan.contains(&key, print))
+                        .then_some(key)
+                })
+                .collect();
+            assert_eq!(actual, expected, "budget {budget}");
+        }
     }
 }

@@ -1857,3 +1857,54 @@ fn a_record_carried_in_a_cut_scan_and_moved_elsewhere_counts_once_after_reread()
         (json!(true), json!("ok"), Value::Null, 300)
     );
 }
+
+#[test]
+fn many_absent_unrecorded_unstored_prints_are_forgotten_alongside_real_tombstones() {
+    let lab = Lab::new();
+    lab.messages.set(false);
+    let dir = lab.sessions("project");
+    let kept = dir.join("2026-12-17T10-00-00_kept.jsonl");
+    let deleted = dir.join("2026-12-17T11-00-00_deleted.jsonl");
+    lab.write(&kept, &lab.record(100, "kept-1", 0, 0));
+    lab.write(&deleted, &lab.record(250, "gone-1", 0, 1));
+    lab.scan(true);
+    assert_eq!(lab.total(), 350);
+
+    let mut cache = scan_state::Cache::load(&lab.store, "ubuntu").expect("load cache");
+    let prints = cache.fingerprints.get_mut("omp").expect("omp prints");
+    for i in 0..500u64 {
+        let key: std::sync::Arc<str> = format!("{i:064x}").into();
+        let value = json!({
+            "newestUsageMs": lab.at,
+            "size": 4096 + i,
+            "mtimeMs": lab.at,
+            "head": format!("{:064x}", i + 10_000),
+            "tail": format!("{:064x}", i + 20_000),
+        });
+        prints.insert(key, scan_print::Print::from_value(&value));
+    }
+    cache.save(&lab.store, "ubuntu").expect("save absent prints");
+    assert_eq!(
+        scan_state::Cache::load(&lab.store, "ubuntu")
+            .expect("check saved")
+            .fingerprints["omp"]
+            .len(),
+        502
+    );
+
+    std::fs::remove_file(&deleted).expect("remove deleted omp file");
+    let answer = lab.scan(true);
+    assert_eq!(lab.graves(&answer), 1, "{answer}");
+    assert_eq!(
+        source_view(&lab),
+        (json!(true), json!("ok"), Value::Null, 350)
+    );
+    let held = scan_state::Cache::load(&lab.store, "ubuntu")
+        .expect("reload cache")
+        .fingerprints["omp"]
+        .len();
+    assert_eq!(
+        held, 2,
+        "absent unrecorded unstored prints must be forgotten while kept file and real tombstone remain"
+    );
+}
