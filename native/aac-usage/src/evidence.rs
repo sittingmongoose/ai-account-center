@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 const ENTRY_MAGIC: &[u8; 8] = b"AACRECE1";
 const REREAD_MAGIC: &[u8; 8] = b"AACRECR1";
+const SPILL_MAGIC: &[u8; 8] = b"AACRECF1";
 const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_REREAD_BYTES: u64 = 4 * 1024 * 1024;
 const ENTRY_SUFFIX: &str = ".rec";
@@ -175,8 +176,7 @@ impl Names {
 struct IdSet(Vec<u64>);
 
 impl IdSet {
-    fn of(ids: impl Iterator<Item = u64>) -> IdSet {
-        let mut ids: Vec<u64> = ids.collect();
+    fn of(mut ids: Vec<u64>) -> IdSet {
         ids.sort_unstable();
         ids.dedup();
         ids.shrink_to_fit();
@@ -262,7 +262,7 @@ impl Records {
             self.seen.shrink_to_fit();
             return;
         }
-        let bytes = self.encode(home, kind, filekey, crate::read::reader_revision(kind));
+        let bytes = self.spill_bytes(home, kind, filekey);
         let written =
             private_dir(dir).is_some() && write_temp(dir, &format!("{filekey}{FRESH_SUFFIX}"), &bytes).is_ok();
         drop(bytes);
@@ -271,24 +271,84 @@ impl Records {
             self.seen.shrink_to_fit();
             return;
         }
-        let ids: Vec<u64> = self.recs.iter().flat_map(|rec| rec.ids.iter().copied()).collect();
-        self.seen.extend(ids);
-        self.seen.sort_unstable();
-        self.seen.dedup();
-        self.seen.shrink_to_fit();
-        self.recs = Vec::new();
-        self.names = Names::default();
-        self.spilled = true;
+        *self = Records {
+            spilled: true,
+            ..Records::default()
+        };
+    }
+
+    fn spill_bytes(&self, home: &str, kind: &str, filekey: &str) -> Vec<u8> {
+        let entry = self.encode(home, kind, filekey, crate::read::reader_revision(kind));
+        let mut out = Writer(SPILL_MAGIC.to_vec());
+        out.u32(self.seen.len() as u32);
+        for id in &self.seen {
+            out.u64(*id);
+        }
+        match &self.sessions {
+            None => out.u8(0),
+            Some(sessions) => {
+                out.u8(1);
+                out.u32(sessions.len() as u32);
+                for session in sessions {
+                    out.str(session);
+                }
+            }
+        }
+        out.0.extend_from_slice(&entry);
+        drop(entry);
+        out.sealed()
+    }
+
+    fn unspill(dir: &Path, home: &str, kind: &str, filekey: &str) -> Option<Records> {
+        let bytes = read_capped(&Self::spill_path(dir, filekey), MAX_ENTRY_BYTES)?;
+        let end = unsealed(&bytes, SPILL_MAGIC)?;
+        let mut input = Reader {
+            data: &bytes[..end],
+            at: SPILL_MAGIC.len(),
+        };
+        let count = input.count(8)?;
+        let mut seen = Vec::with_capacity(count);
+        for _ in 0..count {
+            seen.push(input.u64()?);
+        }
+        let sessions = match input.u8()? {
+            0 => None,
+            1 => {
+                let count = input.count(4)?;
+                let mut sessions = HashSet::with_capacity(count);
+                for _ in 0..count {
+                    sessions.insert(input.str()?.to_string());
+                }
+                Some(sessions)
+            }
+            _ => return None,
+        };
+        let mut records = Records::decode(
+            &bytes[input.at..end],
+            home,
+            kind,
+            filekey,
+            crate::read::reader_revision(kind),
+        )?;
+        records.seen = seen;
+        records.sessions = sessions;
+        Some(records)
+    }
+
+    fn read_ids(&self, dir: &Path, home: &str, kind: &str, filekey: &str) -> Option<Vec<u64>> {
+        if !self.spilled {
+            return Some(self.ids().collect());
+        }
+        let stored = Self::unspill(dir, home, kind, filekey)?;
+        Some(stored.ids().chain(self.ids()).collect())
     }
 
     fn restore(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) -> bool {
         if !self.spilled {
             return true;
         }
-        let path = Self::spill_path(dir, filekey);
-        let stored = read_capped(&path, MAX_ENTRY_BYTES)
-            .and_then(|bytes| Records::decode(&bytes, home, kind, filekey, crate::read::reader_revision(kind)));
-        let _ = fs::remove_file(&path);
+        let stored = Self::unspill(dir, home, kind, filekey);
+        let _ = fs::remove_file(Self::spill_path(dir, filekey));
         let Some(mut stored) = stored else {
             return false;
         };
@@ -296,9 +356,11 @@ impl Records {
             let later = stored.adopt(&self.names, &rec, rec.kept);
             stored.recs.push(later);
         }
-        self.names = stored.names;
-        self.recs = stored.recs;
-        self.spilled = false;
+        stored.seen.append(&mut self.seen);
+        if self.sessions.is_some() {
+            stored.sessions = self.sessions.take();
+        }
+        *self = stored;
         true
     }
 
@@ -676,7 +738,7 @@ impl Evidence {
     }
 
     fn read_done(&mut self, kind: &str, filekey: &str) {
-        let dir = self.dir.join(kind_folder(kind));
+        let dir = self.kind_dir(kind);
         if let Some(records) = self.read.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
             records.spill(&dir, &self.home, kind, filekey);
         }
@@ -737,8 +799,22 @@ impl Evidence {
                 evidence.unheld_files(collector, kind)
             };
             evidence.unheld.insert(kind.to_string(), unheld);
-            let read_ids = IdSet::of(read.values().flat_map(Records::ids));
-            if !cut || SESSION_KINDS.contains(&kind) {
+            let dir = evidence.kind_dir(kind);
+            let mut ids = Vec::new();
+            let mut lost: Vec<String> = Vec::new();
+            for (filekey, records) in &read {
+                match records.read_ids(&dir, &evidence.home, kind, filekey) {
+                    Some(found) => ids.extend(found),
+                    None => lost.push(filekey.clone()),
+                }
+            }
+            let read_ids = IdSet::of(ids);
+            if !lost.is_empty() {
+                for filekey in lost {
+                    evidence.reread_next.insert((kind.to_string(), filekey));
+                }
+                collector.withhold_kind(kind);
+            } else if !cut || SESSION_KINDS.contains(&kind) {
                 evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
             }
             if Self::buries(collector, kind) {
@@ -1328,5 +1404,59 @@ mod tests {
         let lines = format!("{}\n{}", line("[7]"), line("[8, 9]"));
         let expected = crate::util::sha256_hex(lines.as_bytes())[..32].to_string();
         assert_eq!(grave_digest(&old, &[&two, &one]), expected);
+    }
+
+    #[test]
+    fn a_spilled_file_gives_back_the_same_records_ids_and_sessions() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let usage = |ids: &'static [&'static str], session: &'static str, at: i64| Record {
+            kind: "omp",
+            filekey: "f",
+            ids,
+            at,
+            hour: "",
+            model: "m",
+            provider: Some("p"),
+            session: Some(session),
+            tokens: [1, 2, 3, 4],
+            cost: 0.25,
+            clock: Clock::Verified,
+            stamped: true,
+            events: 1,
+        };
+        let fill = |records: &mut Records| {
+            records.note(&usage(&["a", "b"], "s1", 10));
+            records.saw(&["c"]);
+            records.sessions = Some(HashSet::from(["s1".to_string(), "s2".to_string()]));
+        };
+        let mut kept = Records::default();
+        fill(&mut kept);
+        let mut spilled = Records::default();
+        fill(&mut spilled);
+        spilled.spill(dir.path(), "h", "omp", "f");
+        assert!(spilled.spilled && spilled.recs.is_empty() && spilled.seen.is_empty() && spilled.sessions.is_none());
+        spilled.note(&usage(&["d"], "s2", 20));
+        spilled.saw(&["e"]);
+        kept.note(&usage(&["d"], "s2", 20));
+        kept.saw(&["e"]);
+        let sorted = |mut ids: Vec<u64>| {
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(
+            sorted(spilled.read_ids(dir.path(), "h", "omp", "f").expect("spill readable")),
+            sorted(kept.ids().collect())
+        );
+        assert!(spilled.restore(dir.path(), "h", "omp", "f"));
+        assert!(!Records::spill_path(dir.path(), "f").exists());
+        assert_eq!(sorted(spilled.ids().collect()), sorted(kept.ids().collect()));
+        assert_eq!(spilled.sessions, kept.sessions);
+        assert_eq!(spilled.encode("h", "omp", "f", 1), kept.encode("h", "omp", "f", 1));
+        let mut lost = Records::default();
+        fill(&mut lost);
+        lost.spill(dir.path(), "h", "omp", "g");
+        fs::write(Records::spill_path(dir.path(), "g"), b"damaged").expect("damage the spill");
+        assert_eq!(lost.read_ids(dir.path(), "h", "omp", "g"), None);
+        assert!(!lost.restore(dir.path(), "h", "omp", "g"));
     }
 }
