@@ -198,6 +198,15 @@ export const tests = {
       await second.goto(new URL('/__upgrade/ready', first.url()).href);
       const olderCache = `aac-shell-${builds.older.shellBuildId}`;
       const currentCache = `aac-shell-${builds.current.shellBuildId}`;
+      await first.evaluate(async (name) => {
+        const deadline = Date.now() + 30000;
+        while (Date.now() < deadline) {
+          const cache = await caches.open(name);
+          if (await cache.match('/')) return;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        throw new Error('older cache never held the shell');
+      }, olderCache);
       await second.evaluate(async (name) => {
         const cache = await caches.open(name);
         const keys = (await cache.keys()).map((r) => new URL(r.url).pathname + new URL(r.url).search);
