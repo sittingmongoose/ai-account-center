@@ -182,4 +182,7 @@ pub struct Handshake {
     pub protocol: u32,
     /// Rust target triple, checked against the artifact manifest.
     pub target: String,
+    /// Optional capabilities this build reports; absent in older agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }

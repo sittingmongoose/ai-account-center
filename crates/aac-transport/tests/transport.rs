@@ -92,6 +92,7 @@ impl Fixture {
             version: "0.1.0".into(),
             protocol: 1,
             target: "x86_64-unknown-linux-gnu".into(),
+            features: vec![],
         };
         let artifact = AgentArtifact::load(path, hash.clone(), identity.clone()).unwrap();
         (

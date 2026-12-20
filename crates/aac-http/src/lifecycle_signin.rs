@@ -98,6 +98,7 @@ pub fn agent_start(ccs: &Path, input: &str) -> Option<(u64, Value)> {
                 "add" | "signin-again"
             )
             | ("muse", "device-code", "mac", "signin-again")
+            | ("claude", "supervised-cli", _, "signin-again")
     );
     let account_matches = match (start.mode.as_str(), &start.account_id) {
         ("add", None) => true,

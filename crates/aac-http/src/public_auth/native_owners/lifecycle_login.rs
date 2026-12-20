@@ -37,6 +37,8 @@ pub(super) enum Flow {
     ClaudeOwn {
         name: String,
         account_id: String,
+        expected_email: String,
+        host: ClaudeOwnHost,
     },
     Antigravity {
         name: String,
@@ -62,12 +64,17 @@ impl Flow {
                 source.id.clone(),
                 "mac",
             ),
-            Self::ClaudeOwn { name, account_id } => (
+            Self::ClaudeOwn {
+                name,
+                account_id,
+                host,
+                ..
+            } => (
                 "claude",
                 "signin-again",
                 Some(account_id.clone()),
                 name.clone(),
-                "ubuntu",
+                host.platform.clone(),
             ),
             Self::Antigravity { name, add, .. } => (
                 "antigravity",
@@ -146,17 +153,70 @@ impl Flow {
                     .collect();
                 Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
             }
-            Self::ClaudeOwn { name, .. } => {
-                let name = name.clone();
-                let root = agents.root().to_owned();
-                let owned_name = name.clone();
-                tokio::task::spawn_blocking(move || prepare_claude_own_dir(&root, &owned_name))
+            Self::ClaudeOwn {
+                name,
+                expected_email: _,
+                host,
+                ..
+            } => {
+                let selector = host.selector();
+                let health = agents
+                    .call_value("health", selector.clone(), json!({}), 30_000, 30_000, 65_536)
+                    .await;
+                if let Some(code) = own_capability_error(health.as_ref()) {
+                    return Err(code);
+                }
+                let staging = format!(".staging-{name}");
+                let local = agents.is_local(&selector).await;
+                let renew_host = aac_claude_renew::config::Host {
+                    name: host.id.clone(),
+                    os: match host.platform.as_str() {
+                        "mac" => aac_claude_renew::config::Os::Mac,
+                        "windows" => aac_claude_renew::config::Os::Windows,
+                        _ => aac_claude_renew::config::Os::Linux,
+                    },
+                    ssh: host.ssh_host.clone(),
+                    claude: None,
+                };
+                let script = if local {
+                    let dir = claude_own_dir(&agents.root(), &staging);
+                    let root = agents.root().to_owned();
+                    let staging_owned = staging.clone();
+                    tokio::task::spawn_blocking(move || {
+                        prepare_claude_own_dir(&root, &staging_owned)
+                    })
                     .await
                     .map_err(|_| ErrorCode::WriteFailed)??;
+                    let found = agents
+                        .interactive_command(&selector, &["claude".into()])
+                        .await
+                        .ok_or(ErrorCode::ToolMissing)?;
+                    let claude_path = found
+                        .file
+                        .to_str()
+                        .ok_or(ErrorCode::ToolMissing)?
+                        .to_owned();
+                    aac_claude_renew::hostcmd::login(
+                        &renew_host,
+                        &claude_path,
+                        &dir.to_string_lossy(),
+                        false,
+                    )
+                } else {
+                    aac_claude_renew::hostcmd::login_at_home(
+                        &renew_host,
+                        &format!(".ccs/claude-own-logins/{staging}"),
+                    )
+                }
+                .ok_or(ErrorCode::ToolMissing)?;
+                let script = match &script {
+                    aac_claude_renew::hostcmd::Script::Sh(text) => text.clone(),
+                    aac_claude_renew::hostcmd::Script::Cmd(text) => text.clone(),
+                };
                 let command = agents
                     .interactive_command(
-                        &Selector::usage("ubuntu", None),
-                        &["claude".into(), "auth".into(), "login".into()],
+                        &selector,
+                        &["/bin/sh".into(), "-c".into(), script.into()],
                     )
                     .await
                     .ok_or(ErrorCode::ToolMissing)?;
@@ -177,12 +237,6 @@ impl Flow {
                         ))
                     })
                     .collect();
-                let dir = claude_own_dir(&agents.root(), &name);
-                env.insert("CLAUDE_CONFIG_DIR".into(), json!(dir.to_string_lossy()));
-                env.insert(
-                    "CLAUDE_SECURESTORAGE_CONFIG_DIR".into(),
-                    json!(dir.to_string_lossy()),
-                );
                 env.insert("TERM".into(), json!("dumb"));
                 env.insert("NO_COLOR".into(), json!("1"));
                 Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
@@ -271,14 +325,39 @@ impl Flow {
                 }
                 Ok(json!({"accountId":source.id,"email":email,"plan":null}))
             }
-            Self::ClaudeOwn { name, account_id } => {
-                let name = name.clone();
-                let account_id = account_id.clone();
-                let root = agents.root().to_owned();
-                let email = tokio::task::spawn_blocking(move || validate_claude_own(&root, &name))
-                    .await
-                    .map_err(|_| ErrorCode::WriteFailed)??;
-                Ok(json!({"accountId":account_id,"email":email}))
+            Self::ClaudeOwn {
+                name,
+                account_id,
+                expected_email,
+                host,
+            } => {
+                let selector = host.selector();
+                let mut args = json!({
+                    "name": name,
+                    "staging": format!(".staging-{name}"),
+                    "expectedEmail": expected_email,
+                });
+                if agents.is_local(&selector).await
+                    && let Some(obj) = args.as_object_mut()
+                {
+                    obj.insert(
+                        "ccsDir".into(),
+                        json!(agents.root().to_string_lossy()),
+                    );
+                }
+                let reply = agents
+                    .call_value("claude-own-install", selector, args, 60_000, 60_000, 65_536)
+                    .await;
+                match reply {
+                    Some(value) if value["email"].as_str().is_some() => {
+                        Ok(json!({"accountId":account_id,"email":value["email"]}))
+                    }
+                    Some(value) => Err(value["error"]
+                        .as_str()
+                        .and_then(ErrorCode::from_word)
+                        .unwrap_or(ErrorCode::WriteFailed)),
+                    None => Err(ErrorCode::AgentUnreachable),
+                }
             }
             Self::Antigravity { name, add, stage } => {
                 let stage = stage.clone().ok_or(ErrorCode::WriteFailed)?;
@@ -322,23 +401,12 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
 }
 
 pub(super) fn own_login_name(account_id: &str) -> String {
-    let raw = account_id.strip_prefix("claude:").unwrap_or(account_id);
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_owned();
-    if cleaned.is_empty() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let encoded = URL_SAFE_NO_PAD.encode(account_id.as_bytes());
+    if encoded.is_empty() {
         aac_core::sha256_hex(account_id)
     } else {
-        cleaned.chars().take(64).collect()
+        encoded
     }
 }
 
@@ -359,47 +427,125 @@ fn prepare_claude_own_dir(root: &std::path::Path, name: &str) -> Result<(), Erro
     Ok(())
 }
 
-fn validate_claude_own(root: &std::path::Path, name: &str) -> Result<String, ErrorCode> {
-    let dir = claude_own_dir(root, name);
-    let metadata: Value = serde_json::from_slice(
-        &std::fs::read(dir.join(".claude.json")).map_err(|_| ErrorCode::WriteFailed)?,
-    )
-    .map_err(|_| ErrorCode::WriteFailed)?;
-    let email = metadata["oauthAccount"]["emailAddress"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    if !signin_callbacks::muse_email_valid(&email) {
-        return Err(ErrorCode::IdentityMismatch);
+#[derive(Clone)]
+pub(super) struct ClaudeOwnHost {
+    pub(super) id: String,
+    pub(super) platform: String,
+    pub(super) ssh_host: Option<String>,
+}
+impl ClaudeOwnHost {
+    pub(super) fn selector(&self) -> Selector {
+        Selector::usage(&self.platform, self.ssh_host.as_deref())
     }
-    let credentials: Value = serde_json::from_slice(
-        &std::fs::read(dir.join(".credentials.json")).map_err(|_| ErrorCode::WriteFailed)?,
-    )
-    .map_err(|_| ErrorCode::WriteFailed)?;
-    let oauth = &credentials["claudeAiOauth"];
-    if oauth["accessToken"].as_str().is_none_or(|v| v.is_empty())
-        || oauth["refreshToken"].as_str().is_none_or(|v| v.is_empty())
-    {
-        return Err(ErrorCode::WriteFailed);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for file in [".claude.json", ".credentials.json"] {
-            let _ =
-                std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o600));
-        }
-    }
-    Ok(email)
 }
 
-pub(super) fn delete_claude_own_login(root: &std::path::Path, name: &str) {
-    let dir = claude_own_dir(root, name);
-    if dir.is_dir() {
-        if let Err(error) = std::fs::remove_dir_all(&dir) {
-            tracing::warn!(name, %error, "The removed account's own Claude login could not be deleted");
+pub(super) async fn claude_own_host(native: &NativeOwners) -> Option<ClaudeOwnHost> {
+    let hosts = native.agents.usage_hosts().await;
+    hosts
+        .into_iter()
+        .min_by(|a, b| {
+            crate::account_usage::coordinator::usage_rank(&a.id)
+                .cmp(&crate::account_usage::coordinator::usage_rank(&b.id))
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .map(|host| ClaudeOwnHost {
+            id: host.id,
+            platform: host.platform.to_owned(),
+            ssh_host: host.alias,
+        })
+}
+
+pub(super) fn own_capability_error(reply: Option<&Value>) -> Option<ErrorCode> {
+    match reply {
+        None => Some(ErrorCode::AgentUnreachable),
+        Some(value) => {
+            let supported = value["agent"]["features"]
+                .as_array()
+                .is_some_and(|features| {
+                    features
+                        .iter()
+                        .any(|feature| feature.as_str() == Some("claude-own-signin"))
+                });
+            if supported {
+                None
+            } else {
+                Some(ErrorCode::AgentNeedsUpdate)
+            }
         }
+    }
+}
+
+async fn claude_own_terminal_command(
+    native: &NativeOwners,
+    host: &ClaudeOwnHost,
+    name: &str,
+) -> String {
+    let staging = format!(".staging-{name}");
+    let selector = host.selector();
+    let local = native.agents.is_local(&selector).await;
+    let renew_host = aac_claude_renew::config::Host {
+        name: host.id.clone(),
+        os: match host.platform.as_str() {
+            "mac" => aac_claude_renew::config::Os::Mac,
+            "windows" => aac_claude_renew::config::Os::Windows,
+            _ => aac_claude_renew::config::Os::Linux,
+        },
+        ssh: host.ssh_host.clone(),
+        claude: None,
+    };
+    let script = if local {
+        let dir = claude_own_dir(&native.agents.root(), &staging);
+        aac_claude_renew::hostcmd::login(&renew_host, "claude", &dir.to_string_lossy(), false)
+    } else {
+        aac_claude_renew::hostcmd::login_at_home(
+            &renew_host,
+            &format!(".ccs/claude-own-logins/{staging}"),
+        )
+    };
+    let text = match &script {
+        Some(aac_claude_renew::hostcmd::Script::Sh(text))
+        | Some(aac_claude_renew::hostcmd::Script::Cmd(text)) => text.clone(),
+        None => return format!("claude auth login (folder claude-own-logins/{staging})"),
+    };
+    match host.ssh_host.as_deref() {
+        Some(alias) if !local => {
+            let quoted = text.replace('\'', "'\\''");
+            format!("{alias} '{quoted}'")
+        }
+        _ => text,
+    }
+}
+
+pub(super) async fn delete_claude_own_login(
+    native: &NativeOwners,
+    account_id: &str,
+) -> Option<String> {
+    let name = own_login_name(account_id);
+    let note = |host_id: &str| {
+        format!(
+            "The account was removed, but its AAC sign-in on {host_id} could not be deleted. It is not read again; delete claude-own-logins/{name} there when convenient."
+        )
+    };
+    let Some(host) = claude_own_host(native).await else {
+        return Some(note("that computer"));
+    };
+    let selector = host.selector();
+    let mut args = json!({"name": name});
+    if native.agents.is_local(&selector).await
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.insert(
+            "ccsDir".into(),
+            json!(native.agents.root().to_string_lossy()),
+        );
+    }
+    let reply = native
+        .agents
+        .call_value("claude-own-remove", selector, args, 60_000, 60_000, 65_536)
+        .await;
+    match reply {
+        Some(value) if value["removed"] == true || value["missing"] == true => None,
+        _ => Some(note(&host.id)),
     }
 }
 
@@ -438,22 +584,23 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
             return error(404, "unknown_account", "That account was not found.");
         }
         if id.starts_with("claude:") {
+            let (Some(host), Some(email)) = (
+                claude_own_host(native).await,
+                crate::account_usage::producer::failover::claude_bound_email(&root, &id),
+            ) else {
+                return guide("open-app", json!(["mac", "windows"]));
+            };
             let name = own_login_name(&id);
             if !secure {
-                let dir = claude_own_dir(&root, &name);
-                let quoted = dir.to_string_lossy().replace('\'', "'\\''");
-                return terminal(
-                    "ubuntu",
-                    &format!(
-                        "CLAUDE_CONFIG_DIR='{quoted}' CLAUDE_SECURESTORAGE_CONFIG_DIR='{quoted}' claude auth login"
-                    ),
-                );
+                return terminal(&host.platform, &claude_own_terminal_command(native, &host, &name).await);
             }
             return start(
                 native,
                 Flow::ClaudeOwn {
                     name,
                     account_id: id,
+                    expected_email: email,
+                    host,
                 },
             );
         }
@@ -1465,7 +1612,22 @@ mod step3_http_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod own_name_tests {
-    use super::own_login_name;
+    use super::{own_capability_error, own_login_name};
+    use aac_core::signin::ErrorCode;
+    use serde_json::json;
+
+    #[test]
+    fn agent_capability_mapping_is_honest() {
+        assert_eq!(own_capability_error(None), Some(ErrorCode::AgentUnreachable));
+        assert_eq!(
+            own_capability_error(Some(&json!({"agent":{"features":[]}}))),
+            Some(ErrorCode::AgentNeedsUpdate)
+        );
+        assert_eq!(
+            own_capability_error(Some(&json!({"agent":{"features":["claude-own-signin"]}}))),
+            None
+        );
+    }
 
     #[test]
     fn own_login_names_are_unique_per_account() {

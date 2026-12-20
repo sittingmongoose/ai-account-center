@@ -16,6 +16,7 @@ fn regression_h1_local_artifact_never_searches_path() {
             version: "0.1.0".into(),
             protocol: 1,
             target: "fixture-target".into(),
+            features: vec![],
         };
         let bytes = std::fs::read("fixture-agent").unwrap();
         let artifact =

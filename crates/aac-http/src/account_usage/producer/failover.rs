@@ -81,6 +81,18 @@ pub(super) fn coordinator(
     ))
 }
 
+pub(crate) fn claude_bound_email(root: &Path, account_id: &str) -> Option<String> {
+    let suffix = account_id.strip_prefix("claude:").unwrap_or(account_id);
+    let profiles = super::claude::pending(root)?;
+    let profile = profiles.iter().find(|profile| {
+        profile["id"].as_str() == Some(suffix)
+            || profile["id"].as_str() == Some(account_id)
+            || profile["email"].as_str() == Some(suffix)
+    })?;
+    let email = profile["email"].as_str()?.trim();
+    (!email.is_empty()).then(|| email.to_owned())
+}
+
 pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailoverTarget> {
     let email = profile["email"].as_str()?.to_owned();
     let id = profile["id"].as_str();

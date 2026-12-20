@@ -24,6 +24,8 @@ pub enum ErrorCode {
     ServerRestarted,
     /// The sign-in agent predates this flow.
     AgentNeedsUpdate,
+    /// The sign-in agent could not be reached.
+    AgentUnreachable,
 }
 
 impl ErrorCode {
@@ -40,6 +42,7 @@ impl ErrorCode {
             Self::LiveLoginNotUpdated,
             Self::ServerRestarted,
             Self::AgentNeedsUpdate,
+            Self::AgentUnreachable,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -58,6 +61,7 @@ impl ErrorCode {
             ErrorCode::LiveLoginNotUpdated => "live_login_not_updated",
             ErrorCode::ServerRestarted => "server_restarted",
             ErrorCode::AgentNeedsUpdate => "agent_needs_update",
+            ErrorCode::AgentUnreachable => "agent_unreachable",
         }
     }
 
@@ -89,6 +93,9 @@ impl ErrorCode {
             }
             ErrorCode::AgentNeedsUpdate => {
                 "The sign-in agent on that computer needs an update before this sign-in can run. Nothing was changed."
+            }
+            ErrorCode::AgentUnreachable => {
+                "That computer's sign-in agent could not be reached. Nothing was changed; check that the computer is on and try again."
             }
         }
     }

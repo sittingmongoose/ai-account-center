@@ -180,7 +180,12 @@ pub fn merge_renewal(
                 .map(|r| renewed(r, &host, now, scanned(r).as_ref()))
                 .collect::<Result<Vec<_>, _>>()?;
             if let Some(others) = machines.get(&host).and_then(Value::as_array) {
-                result.extend(others.iter().filter(|r| r["provider"] != "claude").cloned());
+                result.extend(
+                    others
+                        .iter()
+                        .filter(|r| r["provider"] != "claude" || r["aacOwn"] == true)
+                        .cloned(),
+                );
             }
             machines.insert(host, Value::Array(result));
         } else if let Some(rows) = machines.get_mut(&host).and_then(Value::as_array_mut) {

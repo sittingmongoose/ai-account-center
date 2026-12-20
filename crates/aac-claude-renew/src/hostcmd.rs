@@ -151,6 +151,30 @@ pub fn login(host: &Host, claude: &str, dir: &str, default: bool) -> Option<Scri
     }
 }
 
+fn safe_rel_dir(rel: &str) -> bool {
+    !rel.is_empty()
+        && rel.len() <= 300
+        && rel.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+/// The login script for a folder under the host user's home (`.ccs/...`): the folder is built
+/// from `$HOME` on the host, so the dashboard never needs the host's absolute home path.
+pub fn login_at_home(host: &Host, rel_dir: &str) -> Option<Script> {
+    if host.os != Os::Linux || !safe_rel_dir(rel_dir) {
+        return None;
+    }
+    Some(Script::Sh(format!(
+        "D=\"$HOME/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$HOME/.ccs\" \"$HOME/.ccs/claude-own-logins\" \"$D\" || exit 90\n{POSIX_FIND_CLAUDE}[ -n \"$C\" ] || exit 127\nexec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR=\"$D\" BROWSER=true \"$C\" auth login --claudeai 2>&1\n"
+    )))
+}
+
 /// Wraps a script so it runs inside the Mac's desktop session: a one-shot launchd job whose
 /// input and output are connected to this ssh session through two private FIFOs. Over plain ssh
 /// the Keychain is closed, so `claude` there sees no sign-in and could not save a new one.
