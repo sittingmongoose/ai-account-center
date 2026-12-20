@@ -1461,3 +1461,16 @@ mod step3_http_tests {
         jobs.stop().await;
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod own_name_tests {
+    use super::own_login_name;
+
+    #[test]
+    fn own_login_names_are_unique_per_account() {
+        assert_ne!(own_login_name("claude:me.work"), own_login_name("claude:me-work"));
+        assert_ne!(own_login_name("claude:me/work"), own_login_name("claude:me-work"));
+        assert_eq!(own_login_name("claude:gmail"), own_login_name("claude:gmail"));
+    }
+}
