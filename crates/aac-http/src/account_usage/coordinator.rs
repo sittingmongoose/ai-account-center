@@ -1014,35 +1014,6 @@ impl FailoverCoordinator {
         (None, false, configured_unreadable)
     }
 
-    async fn peer_lists(
-        &self,
-        target: &UsageFailoverTarget,
-        state: &mut State,
-    ) -> Vec<(UsageHost, Option<Vec<UsageCandidate>>)> {
-        let mut hosts: Vec<UsageHost> = target
-            .primary_sources
-            .iter()
-            .map(|s| s.host.clone())
-            .collect();
-        hosts.extend(self.deps.hosts().await);
-        let mut dedup: Vec<UsageHost> = Vec::new();
-        for host in hosts {
-            if !dedup.iter().any(|h| h.key() == host.key()) {
-                dedup.push(host);
-            }
-        }
-        let mut lists = Vec::new();
-        for host in dedup {
-            let candidates = self.inventory(target, &host).await;
-            self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
-            lists.push((host, candidates));
-        }
-        for (host, _) in &lists {
-            self.apply_inventory_sign_in(target, state, host);
-        }
-        lists
-    }
-
     async fn scan_hosts(&self, target: &UsageFailoverTarget) -> Vec<UsageHost> {
         let mut hosts: Vec<UsageHost> = target
             .primary_sources
@@ -1584,7 +1555,7 @@ impl FailoverCoordinator {
                 return Ok(());
             }
         }
-        let prelisted = peer_lists.unwrap_or_default();
+        let prelisted = &peer_lists;
         let mut tried: Vec<String> = Vec::new();
         if primary_already_read {
             for (host, candidate) in &primaries {

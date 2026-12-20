@@ -1205,6 +1205,15 @@ mod tests {
 
     fn own_login_fixture(dir: &Path, name: &str, expires_at: i64) {
         let root = dir.join(".ccs/claude-own-logins").join(name);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::create_dir_all(dir.join(".ccs/claude-own-logins"));
+            let _ = std::fs::set_permissions(
+                dir.join(".ccs/claude-own-logins"),
+                std::fs::Permissions::from_mode(0o700),
+            );
+        }
         write(
             &root.join(".claude.json"),
             json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222",
@@ -1215,6 +1224,15 @@ mod tests {
             json!({"claudeAiOauth":{"accessToken":"own-stale-token","refreshToken":"own-refresh-token",
                 "expiresAt":expires_at,"subscriptionType":"max"}}),
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(
+                root.join(".credentials.json"),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
     }
 
     #[test]
