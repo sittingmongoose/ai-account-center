@@ -74,7 +74,7 @@ impl Flow {
                 "signin-again",
                 Some(account_id.clone()),
                 name.clone(),
-                host.platform.clone(),
+                host.platform.as_str(),
             ),
             Self::Antigravity { name, add, .. } => (
                 "antigravity",
