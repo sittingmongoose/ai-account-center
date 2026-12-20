@@ -1602,28 +1602,7 @@ impl FailoverCoordinator {
                     )
                     .await
                 {
-                    AttemptOutcome::Done => {
-                        if !Self::uses_primary_selector(target, entry_host, candidate) {
-                            for source in &target.primary_sources {
-                                if source.host.key() != entry_host.key()
-                                    && !scanned_lists
-                                        .iter()
-                                        .any(|(seen, _)| seen.key() == source.host.key())
-                                {
-                                    let list = self.inventory(target, &source.host).await;
-                                    self.evict_unread_windows_claude(
-                                        target,
-                                        state,
-                                        &source.host,
-                                        list.as_deref(),
-                                    );
-                                    self.apply_inventory_sign_in(target, state, &source.host);
-                                }
-                            }
-                        }
-                        self.persist(target, state);
-                        return Ok(());
-                    }
+                    AttemptOutcome::Done => return Ok(()),
                     AttemptOutcome::SourceCooled => {
                         let key =
                             source_cooldown_key(&target.ccs_dir, &target.provider, host, candidate);
@@ -1699,7 +1678,27 @@ impl FailoverCoordinator {
                     )
                     .await
                 {
-                    AttemptOutcome::Done => return Ok(()),
+                    AttemptOutcome::Done => {
+                        if !Self::uses_primary_selector(target, entry_host, candidate) {
+                            for source in &target.primary_sources {
+                                if source.host.key() != entry_host.key()
+                                    && !scanned_lists
+                                        .iter()
+                                        .any(|(seen, _)| seen.key() == source.host.key())
+                                {
+                                    let list = self.inventory(target, &source.host).await;
+                                    self.evict_unread_windows_claude(
+                                        target,
+                                        state,
+                                        &source.host,
+                                        list.as_deref(),
+                                    );
+                                    self.apply_inventory_sign_in(target, state, &source.host);
+                                }
+                            }
+                        }
+                        return Ok(());
+                    }
                     AttemptOutcome::SourceCooled => {
                         let key = source_cooldown_key(
                             &target.ccs_dir,
