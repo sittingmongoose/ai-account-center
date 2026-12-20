@@ -750,12 +750,11 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
         Ok(after) => {
             if after["failed"] == true {
                 unverified(&result)
-            } else if rows(&after, provider).iter().any(|(p, _)| same(p, public)) {
-                finish(&result, public, provider, context.platform, now)
-            } else if private["_mode"] == "aac-own"
-                && rows(&after, provider).iter().any(|(p, _)| {
-                    p["locator"] == public["locator"] && p["identity"] == public["identity"]
-                })
+            } else if rows(&after, provider).iter().any(|(p, _)| same(p, public))
+                || (private["_mode"] == "aac-own"
+                    && rows(&after, provider).iter().any(|(p, _)| {
+                        p["locator"] == public["locator"] && p["identity"] == public["identity"]
+                    }))
             {
                 finish(&result, public, provider, context.platform, now)
             } else if unread(&after, &public["selectors"], context.platform) {

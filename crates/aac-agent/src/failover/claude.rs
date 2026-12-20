@@ -764,11 +764,12 @@ async fn refresh_own(
             }
         })?;
     let access = rotated["access_token"].as_str().unwrap_or("").to_owned();
-    let expires_in = rotated["expires_in"].as_f64().filter(|v| *v > 0.0);
-    if access.is_empty() || expires_in.is_none() {
+    let Some(expires_in) = rotated["expires_in"].as_f64().filter(|v| *v > 0.0) else {
+        return Err(Failure("unavailable", None));
+    };
+    if access.is_empty() {
         return Err(Failure("unavailable", None));
     }
-    let expires_in = expires_in.unwrap();
     let refresh = rotated["refresh_token"]
         .as_str()
         .filter(|v| !v.is_empty())
@@ -1506,6 +1507,43 @@ mod tests {
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
         assert_eq!(out["failureCode"], "unavailable", "{out}");
+    }
+
+    #[tokio::test]
+    async fn cli_mode_candidate_with_own_storage_makes_no_token_post() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let (origin, worker) = server_with(vec![(
+            "200 OK",
+            "{\"access_token\":\"rotated\",\"refresh_token\":\"rotated-refresh\",\"expires_in\":3600}".to_owned(),
+        )]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let storage = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let candidate = json!({
+            "_mode": "cli",
+            "_token": "stored-access",
+            "_expires": now,
+            "_own_storage": storage.to_string_lossy(),
+            "email": "owner@example.test"
+        });
+        let context = crate::failover::dispatch::Context {
+            provider: "claude".into(),
+            platform: "linux",
+            home: dir.path().to_path_buf(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = super::collect(&candidate, &context).await;
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "needs_sign_in", "{out}");
+        assert!(
+            requests.is_empty(),
+            "refresh is keyed on mode, never on storage: {requests:?}"
+        );
     }
 
     #[test]

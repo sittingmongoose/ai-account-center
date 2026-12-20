@@ -1393,7 +1393,6 @@ impl FailoverCoordinator {
             }
         }
         let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
-        let mut missing_primary;
         let mut peer_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
         let adopted_peer = if target.provider == "claude"
             && primaries.is_empty()
@@ -1404,7 +1403,7 @@ impl FailoverCoordinator {
                 .as_deref()
                 .is_some_and(|email| !email.is_empty())
         {
-            let email = target.expected_email.as_deref().unwrap();
+            let email = target.expected_email.as_deref().unwrap_or("");
             let hosts = self.scan_hosts(target).await;
             let primary_keys: Vec<String> = target
                 .primary_sources
@@ -1710,11 +1709,6 @@ impl FailoverCoordinator {
         let mut scanned_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
         let mut deferred_aac_key: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
         let mut scan_order = self.scan_hosts(target).await;
-        let min_rank = scan_order
-            .iter()
-            .map(|host| usage_rank(&host.host))
-            .min()
-            .unwrap_or(u64::MAX);
         let deferred_case = target.provider == "claude"
             && target.expected_identity.is_none()
             && target
@@ -1740,17 +1734,6 @@ impl FailoverCoordinator {
             };
             self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
             self.apply_inventory_sign_in(target, state, &host);
-            let higher_serves = scanned_lists.iter().any(|(seen_host, seen)| {
-                usage_rank(&seen_host.host) < usage_rank(&host.host)
-                    && seen.as_ref().is_some_and(|list| {
-                        list.iter().any(|candidate| {
-                            email_matches(
-                                target.expected_email.as_deref(),
-                                candidate.email.as_deref(),
-                            )
-                        })
-                    })
-            });
             scanned_lists.push((host.clone(), candidates.clone()));
             let mut entries: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
             for (primary_host, candidate) in &primaries {
@@ -1886,7 +1869,7 @@ impl FailoverCoordinator {
                 }
             }
         }
-        missing_primary = !target.primary_sources.is_empty()
+        let missing_primary = !target.primary_sources.is_empty()
             && target.primary_sources.iter().all(|source| {
                 scanned_lists.iter().any(|(host, candidates)| {
                     host.key() == source.host.key()
@@ -1926,7 +1909,7 @@ impl FailoverCoordinator {
             && target.expected_identity.is_none()
             && state.identity.is_some()
         {
-            let stored = state.identity.clone().unwrap();
+            let stored = state.identity.clone().expect("identity checked above");
             let email = target
                 .expected_email
                 .as_deref()
@@ -4481,12 +4464,15 @@ mod tests {
         assert_eq!(unavailable["windows"], json!([]));
     }
 
+    type FleetInventories = HashMap<(Option<String>, Option<String>), Result<Value, ()>>;
+    type FleetCollects = HashMap<(String, String), Result<Value, ()>>;
+
     struct FleetFixture {
         now: Mutex<f64>,
         hosts: Vec<UsageHost>,
-        inventories: Mutex<HashMap<(Option<String>, Option<String>), Result<Value, ()>>>,
+        inventories: Mutex<FleetInventories>,
         inventory_calls: Mutex<Vec<Option<String>>>,
-        collects: Mutex<HashMap<(String, String), Result<Value, ()>>>,
+        collects: Mutex<FleetCollects>,
         collect_calls: Mutex<Vec<(Option<String>, String)>>,
     }
 
@@ -4987,6 +4973,71 @@ mod tests {
         );
         assert_eq!(held["cacheReason"], "rate_limited", "{held}");
         let _ = held_until;
+    }
+
+    #[tokio::test]
+    async fn source_cooldown_keeps_rate_limited_reason_after_provider_until() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_inventory(
+            &fixture,
+            "fleet-mac",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 40.0);
+        assert_eq!(
+            coordinator.collect(&target, &template).await["status"],
+            "ok"
+        );
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"rate_limited",
+                "retryAfterSeconds":60,"claudeHttp":[{"stage":"oauth_usage","status":429,"retryAfterSeconds":60}]}),
+        );
+        fleet_advance(&fixture, 500_000.0);
+        let throttled_row = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            throttled_row["cacheReason"], "rate_limited",
+            "{throttled_row}"
+        );
+        fleet_advance(&fixture, 61_000.0);
+        let later = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            later["cacheReason"], "rate_limited",
+            "source cooldown must not be clobbered after provider_until: {later}"
+        );
+    }
+
+    #[tokio::test]
+    async fn orphan_own_folder_is_never_read() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let orphan = fleet_candidate("9", &["aac-own-login:orphan"], "a", "removed@example.test");
+        fleet_inventory(
+            &fixture,
+            "fleet-ubuntu",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[orphan]})),
+        );
+        fleet_ok_collect(&fixture, "ubuntu", "9", "removed@example.test", 10.0);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "unavailable", "{row}");
+        assert!(
+            fleet_calls(&fixture).is_empty(),
+            "an orphan own folder is never read: {:?}",
+            fleet_calls(&fixture)
+        );
     }
 
     #[tokio::test]

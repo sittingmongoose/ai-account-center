@@ -1492,7 +1492,7 @@ mod own_login_tests {
         .expect("run");
         let names: Vec<String> = out["profiles"]
             .as_array()
-            .unwrap()
+            .expect("profiles")
             .iter()
             .filter_map(|row| row["name"].as_str().map(str::to_owned))
             .collect();

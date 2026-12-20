@@ -186,7 +186,7 @@ impl Flow {
                     claude: None,
                 };
                 let script = if local {
-                    let dir = claude_own_dir(&agents.root(), &staging);
+                    let dir = claude_own_dir(agents.root(), &staging);
                     let root = agents.root().to_owned();
                     let staging_owned = staging.clone();
                     tokio::task::spawn_blocking(move || {
@@ -498,7 +498,7 @@ async fn claude_own_terminal_command(
         claude: None,
     };
     let script = if local {
-        let dir = claude_own_dir(&native.agents.root(), &staging);
+        let dir = claude_own_dir(native.agents.root(), &staging);
         aac_claude_renew::hostcmd::login(&renew_host, "claude", &dir.to_string_lossy(), false)
     } else {
         aac_claude_renew::hostcmd::login_at_home(
@@ -1230,6 +1230,26 @@ mod step3_http_tests {
             )),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn removal_when_the_own_agent_cannot_be_reached_says_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (native, jobs) = start_native(dir.path()).await;
+        let note = super::delete_claude_own_login(&native, "claude:gmail").await;
+        jobs.stop().await;
+        let name = super::own_login_name("claude:gmail");
+        let note = note.expect("removal keeps the account and explains the sign-in");
+        assert!(
+            note.starts_with("The account was removed, but its AAC sign-in on "),
+            "{note}"
+        );
+        assert!(
+            note.ends_with(&format!(
+                " could not be deleted. It is not read again; delete claude-own-logins/{name} there when convenient."
+            )),
+            "{note}"
+        );
     }
 
     fn write_step3(root: &Path, profiles: &[(&str, &str, &str)]) {

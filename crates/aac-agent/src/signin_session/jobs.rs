@@ -658,7 +658,9 @@ mod tests {
         let written = fake.input.recv().await.unwrap();
         assert_eq!(written, "SECRET-CODE-123\n");
         fake.tx
-            .send(ProcessEvent::Data("Login successful.\n".into()))
+            .send(ProcessEvent::Data(
+                "Login successful. synthetic-token issued\n".into(),
+            ))
             .unwrap();
         fake.tx.send(ProcessEvent::Exit(Some(0), None)).unwrap();
         drop(fake);
