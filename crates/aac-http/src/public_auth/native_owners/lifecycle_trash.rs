@@ -1047,8 +1047,7 @@ pub(super) async fn remove_claude(
             ));
         }
         let mut reply = owner.remove(&id, &fingerprint).await?;
-        if let Some(note) =
-            super::lifecycle_login::delete_claude_own_login(&native, &account).await
+        if let Some(note) = super::lifecycle_login::delete_claude_own_login(&native, &account).await
             && let Some(obj) = reply.as_object_mut()
         {
             obj.insert("aacOwnSignInDeleted".into(), json!(false));

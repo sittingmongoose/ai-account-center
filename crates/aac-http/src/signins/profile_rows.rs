@@ -186,7 +186,10 @@ pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
         .collect();
     if let Some(own) = reply["aacOwnLogins"].as_array() {
         for value in own {
-            let name = value["email"].as_str().filter(|email| !email.is_empty()).unwrap_or("");
+            let name = value["email"]
+                .as_str()
+                .filter(|email| !email.is_empty())
+                .unwrap_or("");
             let mut own_row = Map::new();
             own_row.insert(
                 "name".into(),

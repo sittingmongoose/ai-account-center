@@ -956,13 +956,13 @@ impl Agents {
         matches!(
             verb,
             "claude-host"
-            | "claude-history"
-            | "signin-session"
-            | "muse-login-identity"
-            | "t3-pins"
-            | "health"
-            | "claude-own-install"
-            | "claude-own-remove"
+                | "claude-history"
+                | "signin-session"
+                | "muse-login-identity"
+                | "t3-pins"
+                | "health"
+                | "claude-own-install"
+                | "claude-own-remove"
         )
     }
 
@@ -1021,7 +1021,10 @@ impl Agents {
         let Some(index) = registry.selected(selector) else {
             return false;
         };
-        matches!(registry.entries[index].config.transport, TransportConfig::Local)
+        matches!(
+            registry.entries[index].config.transport,
+            TransportConfig::Local
+        )
     }
 
     pub(crate) async fn interactive_command(

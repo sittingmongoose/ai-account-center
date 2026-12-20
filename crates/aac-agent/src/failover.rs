@@ -518,7 +518,9 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
             let credentials = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
             let oauth = &credentials["claudeAiOauth"];
             if let Some(scopes) = oauth["scopes"].as_array()
-                && !scopes.iter().any(|scope| scope.as_str() == Some("user:profile"))
+                && !scopes
+                    .iter()
+                    .any(|scope| scope.as_str() == Some("user:profile"))
             {
                 return None;
             }

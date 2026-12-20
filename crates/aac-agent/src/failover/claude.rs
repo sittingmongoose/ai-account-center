@@ -167,7 +167,9 @@ fn claude_store_dirs(store: &Path) -> Vec<PathBuf> {
             continue;
         }
         let path = entry.path();
-        if std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false)
+        if std::fs::metadata(&path)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
         {
             result.push(path);
         }
@@ -705,9 +707,7 @@ async fn refresh_own(
         return Err(Failure("needs_sign_in", None));
     }
     let store = own_credentials_store(account_dir)?;
-    let raw = store
-        .read()
-        .map_err(|_| Failure("needs_sign_in", None))?;
+    let raw = store.read().map_err(|_| Failure("needs_sign_in", None))?;
     let mut credentials: Value =
         serde_json::from_slice(&raw).map_err(|_| Failure("needs_sign_in", None))?;
     let oauth = credentials["claudeAiOauth"].clone();
@@ -718,10 +718,7 @@ async fn refresh_own(
         return Ok((stored_access, stored_expires));
     }
     if stored_refresh.is_empty()
-        || !crate::signin::own_login_valid(
-            account_dir,
-            candidate["email"].as_str().unwrap_or(""),
-        )
+        || !crate::signin::own_login_valid(account_dir, candidate["email"].as_str().unwrap_or(""))
     {
         return Err(Failure("needs_sign_in", None));
     }
@@ -764,8 +761,7 @@ async fn refresh_own(
             obj.insert("scopes".into(), Value::Array(scopes));
         }
     }
-    let bytes =
-        serde_json::to_vec(&credentials).map_err(|_| Failure("unavailable", None))?;
+    let bytes = serde_json::to_vec(&credentials).map_err(|_| Failure("unavailable", None))?;
     store
         .write_private_cache(&bytes)
         .map_err(|_| Failure("unavailable", None))?;
@@ -1427,7 +1423,10 @@ mod tests {
                     .is_some_and(|ss| ss.iter().any(|v| v.as_str() == Some("aac-own-login:gmail")))
             })
             .collect();
-        assert!(own.is_empty(), "a folder without both tokens is never a source: {out}");
+        assert!(
+            own.is_empty(),
+            "a folder without both tokens is never a source: {out}"
+        );
         assert!(
             out["candidates"]
                 .as_array()
@@ -1450,7 +1449,8 @@ mod tests {
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
         let home = dir.path().to_string_lossy().to_string();
         let inventory =
-            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inventory["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
@@ -1467,12 +1467,12 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        crate::claude_usage::http::TEST_ORIGIN.with(|o| {
-            *o.borrow_mut() = Some(format!("http://127.0.0.1:{port}"))
-        });
+        crate::claude_usage::http::TEST_ORIGIN
+            .with(|o| *o.borrow_mut() = Some(format!("http://127.0.0.1:{port}")));
         let home = dir.path().to_string_lossy().to_string();
         let inventory =
-            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inventory["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
@@ -1504,7 +1504,8 @@ mod tests {
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
         let home = dir.path().to_string_lossy().to_string();
         let inventory =
-            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inventory["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
