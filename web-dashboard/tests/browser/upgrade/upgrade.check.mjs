@@ -288,6 +288,49 @@ export const tests = {
     }
   },
 
+  async 'a Reload in a tab replaced by a newer worker lands on the new build'(t) {
+    await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
+    await t.goto('/__upgrade/ready');
+    await t.app.signIn();
+    const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: false, delayClassicMs: 0, failPath: null });
+    const first = t.page;
+    await first.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+    });
+    await first.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
+    await first.goto(new URL('/', first.url()).href);
+    await checkRenderedHome(t, 'the first tab renders Home on the old build', { timeout: 20000 });
+    await t.equal('the first tab runs the old build', await runningBuild(first), builds.older.buildId);
+    const second = await t.context.newPage();
+    t.run.watch(second);
+    try {
+      await second.goto(new URL('/__upgrade/ready', first.url()).href);
+      await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
+      await second.evaluate(async () => {
+        await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+      });
+      await t.equal('the new worker installs and waits', await installOutcome({ page: second }), 'installed');
+      await second.evaluate(async () => {
+        (await navigator.serviceWorker.getRegistration('/'))?.waiting?.postMessage({ type: 'activate-now' });
+      });
+      await first.waitForFunction(() => !!document.querySelector('.new-build'), null, { timeout: 30000 });
+      await t.check(
+        'the replaced tab is told a new version is ready',
+        await first.evaluate(() => document.querySelector('.new-build')?.textContent.includes('New version') ?? false)
+      );
+      await first.evaluate(() => document.querySelector('.new-build .btn.primary')?.click());
+      await first.waitForFunction(
+        (buildId) => /\/pkg\/([a-f0-9]{12})\//.exec(document.querySelector('link[rel="modulepreload"]')?.getAttribute('href') || '')?.[1] === buildId,
+        builds.current.buildId,
+        { timeout: 30000 }
+      );
+      await t.equal('after Reload the tab runs the new build', await runningBuild(first), builds.current.buildId);
+    } finally {
+      await t.app.leavePage(() => second.close(), second);
+    }
+  },
+
   async 'a failed download leaves the installed copy in charge (Sol M1)'(t) {
     await previousRelease(t);
     const origin = new URL(t.page.url()).origin;

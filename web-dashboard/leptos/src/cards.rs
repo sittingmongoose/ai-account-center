@@ -1083,7 +1083,7 @@ fn Sent(summary: SentSummary, back: impl Fn() + Copy + Send + Sync + 'static) ->
         <div class="sent">
             <p class= sent_class data-tone=sent_tone>{format!("{sent_lead}.{told}")}</p>
             {(!summary.changed.is_empty()).then(|| view! {
-                <p class="plate-note problem">{format!("Not sent, the question changed after you opened it: {}. Your choice is kept; look again.", summary.changed.join(", "))}</p>
+                <p class="plate-note problem">{format!("Not sent, the question changed after you opened it: {}. Your choice is kept; choose again.", summary.changed.join(", "))}</p>
             })}
             {(!summary.refused.is_empty()).then(|| view! {
                 <ul class="plate-note crit">{summary.refused.iter().map(|r| view! { <li>{r.clone()}</li> }).collect_view()}</ul>

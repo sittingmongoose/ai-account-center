@@ -536,7 +536,15 @@ async fn active_copy_serves(served: &str) -> bool {
     false
 }
 
-async fn hand_over() {
+pub(crate) fn hand_over_reloads(state: WorkerState, active_newer: bool) -> bool {
+    match state {
+        WorkerState::Waiting | WorkerState::Replaced | WorkerState::Unmanaged => true,
+        WorkerState::Current => active_newer,
+        WorkerState::Installing => false,
+    }
+}
+
+async fn hand_over(served: &str) {
     if HANDING_OVER.with(|h| h.replace(true)) {
         return;
     }
@@ -557,10 +565,13 @@ async fn hand_over() {
             }
         }
         let _ = window().location().reload();
-    } else if state == WorkerState::Unmanaged {
-        let _ = window().location().reload();
     } else {
-        HANDING_OVER.with(|h| h.set(false));
+        let active_newer = state == WorkerState::Current && active_copy_serves(served).await;
+        if hand_over_reloads(state, active_newer) {
+            let _ = window().location().reload();
+        } else {
+            HANDING_OVER.with(|h| h.set(false));
+        }
     }
 }
 
@@ -640,7 +651,7 @@ fn watch_build(ctx: FrameCtx) {
                         HANDING_OVER.with(|h| h.get()),
                         failed,
                     ) {
-                        BuildAction::HandOver => hand_over().await,
+                        BuildAction::HandOver => hand_over(&served).await,
                         BuildAction::Announce => {
                             warm_runtime(&served);
                             ctx.new_build.set(served);
@@ -776,7 +787,7 @@ pub fn Frame(initial: Page) -> impl IntoView {
         <Show when=move || !ctx.new_build.get().is_empty()>
             <div class="new-build" role="status">
                 <span>"New version"</span>
-                <button class="btn primary sm" on:click=move |_| leptos::task::spawn_local(hand_over())>"Reload"</button>
+                <button class="btn primary sm" on:click=move |_| { let served = ctx.new_build.get_untracked(); leptos::task::spawn_local(async move { hand_over(&served).await }) }>"Reload"</button>
                 <button class="icon-btn bare" aria-label="Later" on:click=move |_| {
                     ctx.dismissed_build.set(ctx.new_build.get_untracked());
                     ctx.dismissed_until
@@ -1056,6 +1067,17 @@ mod tests {
             build_action(WorkerState::Current, true, false, false, false),
             BuildAction::Silent
         );
+    }
+
+    #[test]
+    fn a_hand_over_reloads_whenever_the_controlling_copy_is_already_new() {
+        assert!(hand_over_reloads(WorkerState::Replaced, false));
+        assert!(hand_over_reloads(WorkerState::Current, true));
+        assert!(hand_over_reloads(WorkerState::Waiting, true));
+        assert!(hand_over_reloads(WorkerState::Unmanaged, false));
+        assert!(!hand_over_reloads(WorkerState::Current, false));
+        assert!(!hand_over_reloads(WorkerState::Installing, true));
+        assert!(!hand_over_reloads(WorkerState::Installing, false));
     }
 
     #[test]
