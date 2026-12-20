@@ -245,16 +245,12 @@ impl Worker {
         let selected = future_to_promise(async move {
             let chosen = async {
                 if worker.copy_complete().await {
-                    Ok::<_, JsValue>((worker.open(&worker.cache).await?.into(), true))
+                    Ok(worker.open(&worker.cache).await?.into())
                 } else {
-                    Ok((worker.retained_copy().await?, false))
+                    worker.retained_copy().await
                 }
             };
-            let (value, complete) = chosen.await.unwrap_or((JsValue::UNDEFINED, false));
-            if !complete {
-                *worker.selected.borrow_mut() = None;
-            }
-            Ok(value)
+            Ok(chosen.await.unwrap_or(JsValue::UNDEFINED))
         });
         *self.selected.borrow_mut() = Some(selected.clone());
         selected
@@ -630,6 +626,7 @@ impl Worker {
     }
 
     async fn activate(self: &Shared) -> JsResult<JsValue> {
+        *self.selected.borrow_mut() = None;
         let _ = self.drop_pages_where_modules_belong().await;
         if self.copy_complete().await {
             let storage = caches()?;

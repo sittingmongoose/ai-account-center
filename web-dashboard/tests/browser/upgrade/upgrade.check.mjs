@@ -241,6 +241,7 @@ export const tests = {
         while (Date.now() < deadline) {
           const names = await caches.keys();
           const reg = await navigator.serviceWorker.getRegistration('/');
+          reg?.waiting?.postMessage({ type: 'activate-now' });
           if (reg?.active && !reg.waiting && !reg.installing && names.includes(currentCache) && !names.includes(olderCache)) return;
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
