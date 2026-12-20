@@ -177,6 +177,49 @@ export const tests = {
     await t.shot('upgrade-offline-next-launch', 'The first launch after the update, offline: the frame from the new copy (offline sign-in card).');
   },
 
+  async 'a tab left on the old build is told when a newer worker already serves the app'(t) {
+    await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
+    await t.goto('/__upgrade/ready');
+    await t.app.signIn();
+    const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: true, delayClassicMs: 0, failPath: null });
+    const stale = t.page;
+    await stale.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+    });
+    await stale.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
+    await stale.goto('/');
+    await checkRenderedHome(t, 'the stale tab renders Home on the old build', { timeout: 20000 });
+    await t.equal('the stale tab runs the old build', await runningBuild(stale), builds.older.buildId);
+    await t.page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+    });
+    const second = await t.context.newPage();
+    t.run.watch(second);
+    try {
+      await second.goto(new URL('/__upgrade/ready', stale.url()).href);
+      await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
+      await t.equal('the new worker installs and waits behind the stale tab', await installOutcome({ page: second }), 'installed');
+      await second.evaluate(async () => {
+        const waiting = (await navigator.serviceWorker.getRegistration('/'))?.waiting;
+        waiting?.postMessage({ type: 'activate-now' });
+      });
+      await second.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 });
+      await stale.waitForFunction(
+        () => !!document.querySelector('.new-build'),
+        null,
+        { timeout: 75000 }
+      );
+      await t.check(
+        'the stale tab is told a new version is ready',
+        await stale.evaluate(() => document.querySelector('.new-build')?.textContent.includes('New version') ?? false)
+      );
+      await t.equal('the stale tab still runs the old build until Reload', await runningBuild(stale), builds.older.buildId);
+    } finally {
+      await t.app.leavePage(() => second.close(), second);
+    }
+  },
+
   async 'a failed download leaves the installed copy in charge (Sol M1)'(t) {
     await previousRelease(t);
     const origin = new URL(t.page.url()).origin;
