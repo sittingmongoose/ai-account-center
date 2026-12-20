@@ -52,6 +52,44 @@ pub(super) fn grade(sample: Option<&Value>, failure: Option<&str>) -> Grade {
     }
 }
 
+pub(super) fn screened(
+    sample: Option<Value>,
+    failure: Option<String>,
+    candidate: &Value,
+    now: i64,
+) -> (Option<Value>, Option<String>) {
+    let Some(mut sample) = sample else {
+        return (None, failure);
+    };
+    if !matches!(sample["status"].as_str(), Some("ok" | "cached")) {
+        return (Some(sample), failure);
+    }
+    let Some(parsed) = super::super::contract::parse_reading(&sample, now as f64) else {
+        return (
+            None,
+            failure.or_else(|| Some("invalid_response".to_owned())),
+        );
+    };
+    let expected = candidate["email"].as_str();
+    let other_account = parsed
+        .email
+        .as_deref()
+        .zip(expected)
+        .is_some_and(|(actual, expected)| !actual.eq_ignore_ascii_case(expected));
+    if other_account {
+        return (None, Some("account_mismatch".to_owned()));
+    }
+    sample["windows"] = Value::Array(parsed.windows);
+    sample["sampledAt"] = json!(parsed.sampled_at);
+    sample["fetchedAt"] = json!(parsed.fetched_at);
+    (Some(sample), failure)
+}
+
+pub(super) fn no_quota_through(record: Option<&Value>) -> Option<Option<i64>> {
+    let refusal = &record?["primaryFailure"]["noQuota"];
+    refusal.is_object().then(|| refusal["through"].as_i64())
+}
+
 pub(super) struct Saved {
     pub(super) reading: Value,
     pub(super) shown: Value,

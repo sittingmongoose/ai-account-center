@@ -28,7 +28,6 @@ const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const PROVE_BUDGET: Duration = Duration::from_secs(9);
 const RENEW_MS: u64 = 8_000;
 const CHECKS_AT_ONCE: usize = 4;
-const MIN_LIFETIME_MS: f64 = 60_000.0;
 
 /// Google's answer to "which account is this access token for".
 pub trait IdentityTransport: Send + Sync {
@@ -98,12 +97,12 @@ impl Login {
     }
 
     fn live_access(&self, now_ms: f64) -> Option<String> {
-        access_lasting(&self.raw, now_ms, MIN_LIFETIME_MS)
+        unexpired_access(&self.raw, now_ms)
     }
 
     fn proof<'a>(&self, proofs: &'a BTreeMap<String, Proof>, now_ms: f64) -> Option<&'a Proof> {
         let proof = proofs.get(&self.key()?)?;
-        let bound = match access_lasting(&self.raw, now_ms, 0.0) {
+        let bound = match self.live_access(now_ms) {
             Some(access) => proof.access == access_digest(&access),
             None => true,
         };
@@ -255,11 +254,7 @@ fn merge_proofs(home: &Path, verified: Vec<(String, Proof)>) {
     let Ok(directory) = crate::agy_usage::private_cache_dir(home) else {
         return;
     };
-    let mut options = fs::OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let Ok(lock) = options.open(directory.join(PROOFS_LOCK)) else {
+    let Ok(lock) = aac_files::kernel::open_lock(&directory.join(PROOFS_LOCK)) else {
         return;
     };
     if fs2::FileExt::lock_exclusive(&lock).is_err() {
@@ -300,11 +295,11 @@ fn proven(answer: &Value, file_email: &str, access: &str, verified_at: String) -
     })
 }
 
-fn access_lasting(token: &[u8], now_ms: f64, lifetime_ms: f64) -> Option<String> {
+fn unexpired_access(token: &[u8], now_ms: f64) -> Option<String> {
     let credential = agy_native(&decode_strict_json_object(token)?)?;
     credential
         .expires
-        .is_some_and(|expires| expires > now_ms + lifetime_ms)
+        .is_some_and(|expires| expires > now_ms)
         .then_some(credential.access)
 }
 
@@ -333,7 +328,7 @@ async fn current_access(
     })
     .await
     .ok()??;
-    access_lasting(&renewed, now_ms, MIN_LIFETIME_MS)
+    unexpired_access(&renewed, now_ms)
 }
 
 async fn check(
@@ -567,6 +562,81 @@ mod tests {
         let binary = directory.join("agy");
         aac_test_support::write_executable(&binary, script.as_bytes(), 0o700).expect("fake agy");
         binary
+    }
+
+    #[tokio::test]
+    async fn a_new_t3_sign_in_in_its_last_minute_is_confirmed_with_its_own_token() {
+        let tools = tempfile::tempdir().expect("tools");
+        let agy = fake_agy(&tools.path().join("agy"), Some("access-renewed"));
+        let google = Google::new(vec![
+            ("access-soon", person("1234", "person@example.com", true)),
+            ("access-renewed", person("1234", "person@example.com", true)),
+        ]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            agy_binary: Some(agy),
+            ..SpecialEnv::default()
+        };
+        let soon = chrono::DateTime::from_timestamp(NOW as i64 + 30, 0)
+            .expect("fixture time")
+            .to_rfc3339();
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-soon", "refresh-a", &soon);
+        prove(&home, &env).await;
+        assert_eq!(
+            listed(&home, &env).candidates.len(),
+            1,
+            "the token in the file is the one confirmed"
+        );
+        prove(&home, &env).await;
+        assert_eq!(google.asked(), ["access-soon"], "confirmed once");
+
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-expired", "refresh-a", EARLIER);
+        prove(&home, &env).await;
+        assert_eq!(
+            listed(&home, &env).candidates.len(),
+            1,
+            "an expired token is still renewed before Google is asked"
+        );
+        assert_eq!(google.asked(), ["access-soon", "access-renewed"]);
+    }
+
+    #[tokio::test]
+    async fn the_remembered_confirmation_is_private_and_holds_no_token() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        let google = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+
+        let saved = home.join(proofs_file());
+        let mode = fs::metadata(&saved)
+            .expect("saved confirmation")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "only the owner reads it");
+        let text = fs::read_to_string(&saved).expect("saved confirmation");
+        assert!(!text.contains("access-a"), "no access token: {text}");
+        assert!(!text.contains("refresh-a"), "no refresh token: {text}");
+        assert_eq!(listed(&home, &env).candidates.len(), 1);
+        let proofs = read_proofs(&home).expect("readable");
+        assert_eq!(proofs.len(), 1);
+        let proof = proofs.values().next().expect("one confirmation");
+        assert_eq!(proof.email, "person@example.com");
+        assert_eq!(proof.access, access_digest("access-a"));
+        assert_eq!(
+            proofs.keys().next().map(String::as_str),
+            Some(sha256_hex("antigravity-t3:refresh-a").as_str())
+        );
     }
 
     #[tokio::test]

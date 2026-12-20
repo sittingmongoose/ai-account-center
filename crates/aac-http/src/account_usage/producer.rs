@@ -284,7 +284,7 @@ impl Producer {
             .map_err(|_| Decline::Internal)??;
         let now = UtcMs::now().map_err(|_| Decline::Date)?.get() as i64;
         self.retry_observations().await;
-        self.retry_holds(now as f64);
+        self.retry_holds(now as f64).await;
         let visibility_available = disk.visibility.is_some();
         let visibility = {
             let mut current = self.visibility.lock().await;
@@ -667,11 +667,18 @@ impl Producer {
             .await
     }
 
-    fn held(&self, key: &str, now: i64) -> bool {
+    async fn held(&self, key: &str, now: i64) -> bool {
         let now = now_at_least(now) as f64;
-        self.held_here(key, now)
-            || super::failover::persisted(&self.root, key, now)
+        if self.held_here(key, now) {
+            return true;
+        }
+        let (root, key) = (self.root.clone(), key.to_owned());
+        tokio::task::spawn_blocking(move || {
+            super::failover::persisted(&root, &key, now)
                 .is_ok_and(|held| held.is_some_and(|held| held.until > now))
+        })
+        .await
+        .unwrap_or(false)
     }
 
     async fn save_codex_last_good(
@@ -888,12 +895,11 @@ impl Producer {
                     {
                         Ok(found)
                     }
-                    primary if self.held(&self.codex_identity_key(pin), now) => {
-                        primary.map_err(|why| match why {
+                    primary if self.held(&self.codex_identity_key(pin), now).await => primary
+                        .map_err(|why| match why {
                             Unavailable::NoLogin => Unavailable::Held,
                             why => why,
-                        })
-                    }
+                        }),
                     primary => {
                         let searched = match fallback
                             .get_or_init(|| async {
@@ -912,7 +918,10 @@ impl Producer {
                 };
                 let is_active = active == Some(name.as_str());
                 let show_last_good = match &found {
-                    Ok(found) => found.grade == Grade::Failed,
+                    Ok(found) => {
+                        found.grade == Grade::Failed
+                            || (found.grade == Grade::Refused && found.computer.is_some())
+                    }
                     Err(why) => why.may_show_last_good(),
                 };
                 if show_last_good
@@ -999,7 +1008,12 @@ impl Producer {
                     .cloned()
             })
             .flatten();
-        Some((sample, failure))
+        Some(reading::screened(
+            sample,
+            failure,
+            candidate,
+            now_at_least(now),
+        ))
     }
 
     async fn lock_identities(
@@ -1071,7 +1085,7 @@ impl Producer {
                 .clamp(60.0, 86_400.0);
             let until = now as f64 + seconds * 1000.0;
             for key in std::iter::once(key.as_str()).chain(anchor) {
-                self.hold(key, now as f64, until);
+                self.hold(key, now as f64, until).await;
             }
         }
         Some(reply)
@@ -2352,6 +2366,7 @@ mod tests {
                             "fetchedAt": "2026-11-29T14:00:00.000Z",
                             "windows": [{
                                 "key": "five_hour",
+                                "label": "5-hour usage",
                                 "usedPercent": 18.0,
                                 "remainingPercent": 82.0,
                                 "resetAt": "2026-11-29T19:00:00.000Z",
@@ -2441,6 +2456,7 @@ mod tests {
                 "fetchedAt": "2026-11-29T14:00:00.000Z",
                 "windows": [{
                     "key": "five_hour",
+                    "label": "5-hour usage",
                     "usedPercent": 18.0,
                     "remainingPercent": 82.0,
                     "resetAt": "2026-11-29T19:00:00.000Z",
@@ -3060,7 +3076,7 @@ mod tests {
         );
 
         drop(busy);
-        producer.retry_holds(now);
+        producer.retry_holds(now).await;
         let mut restarted = codex_fallback_producer_owned(dir.path(), owners);
         let (rows, calls) = outage_pass(&mut restarted, &[("work", 'a')], down).await;
         assert_eq!(calls, [outage_call("ubuntu", "inventory")], "{rows:?}");
@@ -3220,6 +3236,108 @@ mod tests {
         seed_codex_reading(dir.path()).await;
         outage_rows(dir.path(), &[("work", 'a')], refused_on("nas1")).await;
         assert_seeded_reading(&unreachable_everywhere(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn step3_codex_forgets_a_reading_stamped_ahead_once_its_login_is_refused() {
+        let ahead =
+            aac_num::ecma::to_iso_string(UtcMs::now().expect("clock").get() as i64 + 120_000)
+                .expect("fixture time");
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (rows, _) = outage_rows(
+            dir.path(),
+            &[("work", 'a')],
+            move |host, verb, args| match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => outage_collect(args, None, 30.0, &ahead),
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected call {host} {verb}"),
+            },
+        )
+        .await;
+        assert_eq!(rows[0]["status"], "ok", "{}", rows[0]);
+        let row = unreachable_everywhere(dir.path()).await;
+        assert_eq!(row["status"], "cached", "kept while reads fail: {row}");
+        let (rows, _) = outage_rows(dir.path(), &[("work", 'a')], |host, verb, args| {
+            match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, Some("needs_sign_in"), 0.0, "")
+                }
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        })
+        .await;
+        assert_eq!(rows[0]["status"], "needs_sign_in", "{}", rows[0]);
+        let row = unreachable_everywhere(dir.path()).await;
+        assert_eq!(
+            row["status"], "unavailable",
+            "the refusal covers a reading stamped ahead of it: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn step3_codex_keeps_a_working_computers_reading_when_another_computers_login_is_refused()
+    {
+        let search = |at_1070ti: fn(&Value) -> Result<Value, &'static str>| {
+            move |host: &str, verb: &str, args: &Value| match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![]),
+                ("nas1", "failover-inventory") => outage_inventory(vec![outage_login('a', '3')]),
+                ("nas1", "failover-collect") => {
+                    outage_collect(args, Some("needs_sign_in"), 0.0, "")
+                }
+                ("odroid", "failover-inventory") => outage_inventory(vec![]),
+                ("1070ti", "failover-inventory") => outage_inventory(vec![outage_login('a', '4')]),
+                ("1070ti", "failover-collect") => at_1070ti(args),
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        };
+        let fresh: fn(&Value) -> Result<Value, &'static str> =
+            |args| outage_collect(args, None, 45.0, "2026-11-29T13:00:00.000Z");
+        let unreachable: fn(&Value) -> Result<Value, &'static str> =
+            |_| Err("transport fixture unavailable");
+        let limited: fn(&Value) -> Result<Value, &'static str> = |args| {
+            Ok(json!({
+                "version": 1, "action": "collect", "candidate": args["candidate"],
+                "failureCode": "rate_limited", "retryAfterSeconds": 600, "sample": null
+            }))
+        };
+        for (why, then) in [("unreachable", unreachable), ("rate limited", limited)] {
+            let dir = tempfile::tempdir().expect("fixture root");
+            let mut producer = codex_fallback_producer_owned(dir.path(), collection_owners());
+            let (rows, _) = outage_pass(&mut producer, &[("work", 'a')], search(fresh)).await;
+            assert_eq!(rows[0]["status"], "ok", "{}", rows[0]);
+            assert_eq!(rows[0]["source"], "Codex T3 login on 1070ti");
+            for pass in ["first", "next"] {
+                let (rows, _) = outage_pass(&mut producer, &[("work", 'a')], search(then)).await;
+                assert_eq!(
+                    rows[0]["status"], "cached",
+                    "{why}, {pass} pass: {}",
+                    rows[0]
+                );
+                assert_eq!(rows[0]["windows"][0]["usedPercent"], 45.0);
+                assert_eq!(rows[0]["source"], "Codex T3 login on 1070ti");
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("fixture root");
+        let only_nas1 = |reply: fn(&Value) -> Result<Value, &'static str>| {
+            move |host: &str, verb: &str, args: &Value| match (host, verb) {
+                ("nas1", "failover-inventory") => outage_inventory(vec![outage_login('a', '3')]),
+                ("nas1", "failover-collect") => reply(args),
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        };
+        let refused: fn(&Value) -> Result<Value, &'static str> =
+            |args| outage_collect(args, Some("needs_sign_in"), 0.0, "");
+        outage_rows(dir.path(), &[("work", 'a')], only_nas1(fresh)).await;
+        let (rows, _) = outage_rows(dir.path(), &[("work", 'a')], only_nas1(refused)).await;
+        assert_eq!(
+            rows[0]["status"], "needs_sign_in",
+            "the refusing computer held the only reading: {}",
+            rows[0]
+        );
     }
 
     fn save_codex_record(root: &Path, record: impl FnOnce(&str) -> Value) {

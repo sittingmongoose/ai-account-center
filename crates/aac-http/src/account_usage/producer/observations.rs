@@ -14,9 +14,13 @@ struct Entry {
 
 fn order(record: &Value) -> Option<i64> {
     let saved = &record["saved"];
-    reading::moment(&saved["reading"]["sampledAt"])
-        .or_else(|| saved["at"].as_i64())
-        .or_else(|| record["primaryFailure"]["refusedAt"].as_i64())
+    let sampled = reading::moment(&saved["reading"]["sampledAt"]);
+    let kept = saved["at"].as_i64();
+    match (sampled, kept) {
+        (Some(sampled), Some(kept)) => Some(sampled.min(kept)),
+        (sampled, kept) => sampled.or(kept),
+    }
+    .or_else(|| record["primaryFailure"]["refusedAt"].as_i64())
 }
 
 fn forgotten(key: &str, identity: &Value, refused_at: i64) -> Value {
@@ -26,6 +30,14 @@ fn forgotten(key: &str, identity: &Value, refused_at: i64) -> Value {
         "primary":null,"saved":null,"nextAttempt":0,
         "primaryFailure":{"refusedAt":refused_at}
     })
+}
+
+fn sampled_through(record: Option<&Value>) -> Option<i64> {
+    let record = record?;
+    reading::moment(&record["saved"]["reading"]["sampledAt"])
+        .into_iter()
+        .chain(reading::no_quota_through(Some(record)).flatten())
+        .max()
 }
 
 impl Producer {
@@ -90,11 +102,14 @@ impl Producer {
         self.stored(&mut entries, key).await
     }
 
-    pub(super) async fn keep_observation(&self, key: String, record: Value) {
+    pub(super) async fn keep_observation(&self, key: String, mut record: Value) {
+        if record["saved"]["reading"].is_object() {
+            record["saved"]["at"] = json!(super::now_at_least(0));
+        }
         let mut entries = self.observations.entries.lock().await;
         let current = self.stored(&mut entries, &key).await;
         let newer = match (order(&record), current.as_ref().and_then(order)) {
-            (Some(new), Some(old)) => new > old,
+            (Some(new), Some(old)) => new >= old,
             (new, _) => new.is_some(),
         };
         if newer {
@@ -116,6 +131,7 @@ impl Producer {
         refused_at: i64,
         from: impl Fn(&Value) -> bool,
     ) {
+        let refused_at = super::now_at_least(refused_at);
         let mut entries = self.observations.entries.lock().await;
         let current = self.stored(&mut entries, &key).await;
         let forget = current.as_ref().is_some_and(|record| {
@@ -125,6 +141,38 @@ impl Producer {
         });
         if forget {
             let record = forgotten(&key, identity, refused_at);
+            entries.insert(
+                key,
+                Entry {
+                    record: Some(record),
+                    written: false,
+                },
+            );
+        }
+        self.write_pending(&mut entries).await;
+    }
+
+    pub(super) async fn refuse_account(
+        &self,
+        key: String,
+        identity: &Value,
+        refused_at: i64,
+        seen: Option<i64>,
+    ) {
+        let refused_at = super::now_at_least(refused_at);
+        let mut entries = self.observations.entries.lock().await;
+        let current = self.stored(&mut entries, &key).await;
+        if current
+            .as_ref()
+            .and_then(order)
+            .is_none_or(|at| at <= refused_at)
+        {
+            let through = seen
+                .into_iter()
+                .chain(sampled_through(current.as_ref()))
+                .max();
+            let mut record = forgotten(&key, identity, refused_at);
+            record["primaryFailure"]["noQuota"] = json!({"through": through});
             entries.insert(
                 key,
                 Entry {

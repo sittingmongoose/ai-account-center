@@ -1,8 +1,6 @@
 use super::Producer;
-use aac_files::registry::Owners;
 use serde_json::json;
 use std::collections::HashMap;
-use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Holds {
@@ -20,6 +18,26 @@ impl Holds {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn unsaved(&self, now: f64) -> Vec<(String, f64)> {
+        let mut entries = self.entries();
+        entries.retain(|_, hold| hold.until > now);
+        entries
+            .iter()
+            .filter(|(_, hold)| !hold.saved)
+            .map(|(key, hold)| (key.clone(), hold.until))
+            .collect()
+    }
+
+    fn mark_saved(&self, key: &str, until: f64) {
+        if let Some(hold) = self
+            .entries()
+            .get_mut(key)
+            .filter(|hold| hold.until == until)
+        {
+            hold.saved = true;
+        }
+    }
 }
 
 impl Producer {
@@ -30,31 +48,41 @@ impl Producer {
             .is_some_and(|hold| hold.until > now)
     }
 
-    pub(super) fn hold(&self, key: &str, now: f64, until: f64) {
-        let mut entries = self.holds.entries();
-        if !entries.get(key).is_some_and(|hold| hold.until >= until) {
-            entries.insert(
-                key.to_owned(),
-                Hold {
-                    until,
-                    saved: false,
-                },
-            );
+    pub(super) async fn hold(&self, key: &str, now: f64, until: f64) {
+        {
+            let mut entries = self.holds.entries();
+            if !entries.get(key).is_some_and(|hold| hold.until >= until) {
+                entries.insert(
+                    key.to_owned(),
+                    Hold {
+                        until,
+                        saved: false,
+                    },
+                );
+            }
         }
-        save_unsaved(&mut entries, &self.owners, &self.root, now);
+        self.retry_holds(now).await;
     }
 
-    pub(super) fn retry_holds(&self, now: f64) {
-        save_unsaved(&mut self.holds.entries(), &self.owners, &self.root, now);
-    }
-}
-
-fn save_unsaved(entries: &mut HashMap<String, Hold>, owners: &Owners, root: &Path, now: f64) {
-    entries.retain(|_, hold| hold.until > now);
-    for (key, hold) in entries.iter_mut().filter(|(_, hold)| !hold.saved) {
-        let record = json!({"now":now,"until":hold.until});
-        hold.saved =
-            super::super::failover::save(owners, root, key, &aac_views::js_json::write(&record))
-                .is_ok();
+    pub(super) async fn retry_holds(&self, now: f64) {
+        for (key, until) in self.holds.unsaved(now) {
+            let owners = self.owners.clone();
+            let root = self.root.clone();
+            let name = key.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                let record = json!({"now":now,"until":until});
+                super::super::failover::save(
+                    &owners,
+                    &root,
+                    &name,
+                    &aac_views::js_json::write(&record),
+                )
+            })
+            .await
+            .is_ok_and(|result| result.is_ok());
+            if saved {
+                self.holds.mark_saved(&key, until);
+            }
+        }
     }
 }

@@ -9,6 +9,8 @@ use std::path::Path;
 const KIND: &str = "antigravity-subject";
 const CACHED_MESSAGE: &str =
     "Live Antigravity usage is temporarily unavailable; showing the last saved sample.";
+const NO_QUOTA_MESSAGE: &str =
+    "The last answer said this Antigravity account has no quota, and no newer reading has arrived.";
 const KEPT: [&str; 7] = [
     "sampledAt",
     "fetchedAt",
@@ -88,6 +90,44 @@ fn cached_row(template: &Value, saved: &reading::Saved, computers: &Computers) -
     Some(row)
 }
 
+fn fallback_row(template: &Value, found: &Found) -> Option<Value> {
+    let sample = found.sample.as_ref()?;
+    let mut shown = copied(template, sample, &READ);
+    if shown["quotaMethod"] != aac_agent::agy_usage::METHOD_AGY_USAGE
+        && let Some(fields) = shown.as_object_mut()
+    {
+        fields.remove("quotaMethod");
+    }
+    if found.grade == Grade::Fresh {
+        shown["status"] = json!("ok");
+        shown["message"] = Value::Null;
+    } else {
+        shown["status"] = json!("cached");
+        shown["cacheReason"] = json!(if found.limited {
+            "rate_limited"
+        } else {
+            "read_failed"
+        });
+        shown["message"] = json!(CACHED_MESSAGE);
+    }
+    from_computer(&mut shown, (&found.computer.id, &found.computer.label));
+    Some(shown)
+}
+
+fn no_quota_row(template: &Value, computer: Option<&FallbackComputer>) -> Value {
+    let mut answer = copied(template, &Value::Null, &READ);
+    answer["status"] = json!("no_quota");
+    answer["windows"] = json!([]);
+    match computer {
+        Some(computer) => {
+            answer["message"] = Value::Null;
+            from_computer(&mut answer, (&computer.id, &computer.label));
+        }
+        None => answer["message"] = json!(NO_QUOTA_MESSAGE),
+    }
+    answer
+}
+
 fn newest(shown: impl IntoIterator<Item = Value>) -> Option<Value> {
     shown
         .into_iter()
@@ -123,6 +163,7 @@ struct Found<'a> {
     computer: &'a FallbackComputer,
     sample: Option<Value>,
     grade: Grade,
+    limited: bool,
 }
 
 enum Search<'a> {
@@ -170,14 +211,17 @@ impl Producer {
             .await
     }
 
-    fn antigravity_held(&self, row: &Value, account: &Account, key: &str, now: i64) -> bool {
-        crate::antigravity_quota::rate_limited(row)
-            || self.held(key, now)
-            || crate::antigravity_quota::Cooldowns::default().read(
-                &self.root,
-                &account.quota_key,
-                now,
-            ) > now
+    async fn antigravity_held(&self, row: &Value, account: &Account, key: &str, now: i64) -> bool {
+        if crate::antigravity_quota::rate_limited(row) || self.held(key, now).await {
+            return true;
+        }
+        let root = self.root.clone();
+        let quota_key = account.quota_key.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::antigravity_quota::Cooldowns::default().read(&root, &quota_key, now) > now
+        })
+        .await
+        .unwrap_or(true)
     }
 
     async fn antigravity_search<'a>(
@@ -211,6 +255,7 @@ impl Producer {
                 computer,
                 sample: sample.filter(|_| grade >= Grade::Stale),
                 grade,
+                limited,
             };
             if grade == Grade::Fresh {
                 return Some(Search::Reading(found));
@@ -255,18 +300,20 @@ impl Producer {
                 self.keep_observation(key, record).await;
                 return row;
             }
+            Grade::Refused if row["status"] == "no_quota" => {
+                let seen = reading::moment(&row["sampledAt"]);
+                self.refuse_account(key, &account.identity, now, seen).await;
+                return row;
+            }
             Grade::Refused => {
-                let whole_account = row["status"] == "no_quota";
-                self.forget_observation(key, &account.identity, now, |host| {
-                    whole_account || host.is_null()
-                })
-                .await;
+                self.forget_observation(key, &account.identity, now, Value::is_null)
+                    .await;
                 return row;
             }
             _ => {}
         }
         let search = match fallbacks {
-            Some(fallbacks) if !self.antigravity_held(&row, account, &key, now) => {
+            Some(fallbacks) if !self.antigravity_held(&row, account, &key, now).await => {
                 self.antigravity_search(account, &key, fallbacks, now).await
             }
             _ => None,
@@ -274,48 +321,41 @@ impl Producer {
         let mut recovered = None;
         match search {
             Some(Search::NoQuota(computer)) => {
-                self.forget_observation(key, &account.identity, now, |_| true)
-                    .await;
-                let mut answer = copied(&row, &Value::Null, &READ);
-                answer["status"] = json!("no_quota");
-                answer["windows"] = json!([]);
-                answer["message"] = Value::Null;
-                from_computer(&mut answer, (&computer.id, &computer.label));
-                return answer;
+                let seen = reading::moment(&row["sampledAt"]);
+                self.refuse_account(key, &account.identity, now, seen).await;
+                return no_quota_row(&row, Some(computer));
             }
             Some(Search::Reading(found)) => {
-                if let Some(sample) = &found.sample {
-                    let mut shown = copied(&row, sample, &READ);
-                    shown["status"] = sample["status"].clone();
-                    shown["message"] = if found.grade == Grade::Fresh {
-                        Value::Null
-                    } else {
-                        json!(CACHED_MESSAGE)
-                    };
-                    from_computer(&mut shown, (&found.computer.id, &found.computer.label));
-                    if found.grade == Grade::Fresh {
-                        let record = reading::saved_record(
-                            &key,
-                            &account.identity,
-                            &reading_of(&shown),
-                            json!({"email": account.email}),
-                            Some((&found.computer.id, &found.computer.label)),
-                        );
-                        self.keep_observation(key.clone(), record).await;
-                    }
-                    recovered = Some(shown);
+                recovered = fallback_row(&row, &found);
+                if let Some(shown) = recovered.as_ref().filter(|_| found.grade == Grade::Fresh) {
+                    let record = reading::saved_record(
+                        &key,
+                        &account.identity,
+                        &reading_of(shown),
+                        json!({"email": account.email}),
+                        Some((&found.computer.id, &found.computer.label)),
+                    );
+                    self.keep_observation(key.clone(), record).await;
                 }
             }
             None => {}
         }
-        let saved = reading::saved(
-            self.saved_observation(&key).await,
-            &key,
-            &account.identity,
-            now,
-        )
-        .and_then(|saved| cached_row(&row, &saved, computers));
-        newest(recovered.into_iter().chain(saved).chain([row.clone()])).unwrap_or(row)
+        let stored = self.saved_observation(&key).await;
+        let no_quota = reading::no_quota_through(stored.as_ref());
+        let saved = reading::saved(stored, &key, &account.identity, now)
+            .and_then(|saved| cached_row(&row, &saved, computers));
+        let after_refusal = |shown: &Value| match no_quota {
+            Some(Some(through)) => {
+                reading::moment(&shown["sampledAt"]).is_some_and(|at| at > through)
+            }
+            Some(None) | None => true,
+        };
+        let candidates = recovered.into_iter().chain(saved).chain([row.clone()]);
+        match newest(candidates.filter(after_refusal)) {
+            Some(shown) => shown,
+            None if no_quota.is_some() => no_quota_row(&row, None),
+            None => row,
+        }
     }
 }
 
@@ -792,5 +832,196 @@ mod tests {
             .await;
         assert_ne!(row["status"], "cached", "{row}");
         assert_eq!(row["windows"], json!([]), "{row}");
+    }
+
+    fn replying(
+        collect: impl Fn(&Value) -> Result<Value, &'static str> + Send + Sync + 'static,
+    ) -> Reply {
+        on_1070ti(identity_key(EMAIL, SUBJECT), collect)
+    }
+
+    fn sample_at(at: i64, used: f64) -> Value {
+        let at = iso(at);
+        json!({"status":"ok","email":EMAIL,"sampledAt":at,"fetchedAt":at,
+            "quotaMethod":"agy-usage",
+            "windows":[{"key":"cli-gemini-5h","label":"Gemini Models · 5-hour","usedPercent":used}]})
+    }
+
+    #[tokio::test]
+    async fn a_plan_without_quota_is_not_hidden_by_the_vms_older_cached_reading() {
+        let (_dir, root) = fixture_root();
+        let at = iso(now_ms() - 120_000);
+        Computers::new(&root, down())
+            .shown(quota_row("ok", Some(&at), 12.0))
+            .await;
+        let row = Computers::new(&root, failing("inactive_subscription"))
+            .shown(quota_row("cached", Some(&at), 12.0))
+            .await;
+        assert_eq!(row["status"], "no_quota", "{row}");
+        let row = Computers::new(&root, down())
+            .shown(quota_row("cached", Some(&at), 12.0))
+            .await;
+        assert_eq!(
+            row["status"], "no_quota",
+            "the VM's older cached reading does not cover the refusal: {row}"
+        );
+        assert_eq!(row["windows"], json!([]), "{row}");
+        assert_eq!(row["message"], super::NO_QUOTA_MESSAGE, "{row}");
+
+        let later = iso(now_ms() + 1_000);
+        let row = Computers::new(&root, down())
+            .shown(quota_row("ok", Some(&later), 18.0))
+            .await;
+        assert_eq!(row["status"], "ok", "{row}");
+        let row = Computers::new(&root, down())
+            .shown(quota_row("cached", Some(&later), 18.0))
+            .await;
+        assert_eq!(
+            row["status"], "cached",
+            "a reading after the plan changed: {row}"
+        );
+        assert_eq!(row["windows"][0]["usedPercent"], 18.0, "{row}");
+    }
+
+    #[tokio::test]
+    async fn a_reading_stamped_far_in_the_future_is_not_taken_from_another_computer() {
+        let (_dir, root) = fixture_root();
+        let row = Computers::new(
+            &root,
+            signed_in(identity_key(EMAIL, SUBJECT), now_ms() + 600_000, 91.0),
+        )
+        .shown(quota_row("error", None, 0.0))
+        .await;
+        assert_ne!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"], json!([]), "{row}");
+        let row = Computers::new(&root, down())
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        assert_ne!(
+            row["status"], "cached",
+            "nothing from the future was saved: {row}"
+        );
+
+        let (_dir, root) = fixture_root();
+        let row = Computers::new(
+            &root,
+            signed_in(identity_key(EMAIL, SUBJECT), now_ms() + 240_000, 91.0),
+        )
+        .shown(quota_row("error", None, 0.0))
+        .await;
+        assert_eq!(row["status"], "ok", "a clock a few minutes ahead: {row}");
+    }
+
+    #[tokio::test]
+    async fn a_computer_whose_clock_runs_ahead_never_outranks_later_answers() {
+        let (_dir, root) = fixture_root();
+        let ahead = now_ms() + 120_000;
+        Computers::new(&root, signed_in(identity_key(EMAIL, SUBJECT), ahead, 37.0))
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        let row = Computers::new(&root, down())
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 37.0, "{row}");
+        Computers::new(&root, failing("needs_sign_in"))
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        let row = Computers::new(&root, down())
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        assert_ne!(
+            row["status"], "cached",
+            "the refusal covers a reading stamped ahead of it: {row}"
+        );
+
+        let (_dir, root) = fixture_root();
+        Computers::new(&root, signed_in(identity_key(EMAIL, SUBJECT), ahead, 37.0))
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        let at = iso(now_ms() + 1_000);
+        Computers::new(&root, down())
+            .shown(quota_row("ok", Some(&at), 15.0))
+            .await;
+        let row = Computers::new(&root, down())
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        assert_eq!(
+            row["windows"][0]["usedPercent"], 15.0,
+            "the VM's later reading replaces one stamped ahead: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reading_that_came_with_a_failure_is_shown_as_cached() {
+        let (_dir, root) = fixture_root();
+        let computers = Computers::new(
+            &root,
+            replying(|args| {
+                Ok(json!({
+                    "version":1,"action":"collect","candidate":args["candidate"],
+                    "failureCode":"rate_limited","retryAfterSeconds":600,
+                    "sample":sample_at(now_ms() - 60_000, 33.0)
+                }))
+            }),
+        );
+        let row = computers.shown(quota_row("error", None, 0.0)).await;
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_eq!(row["cacheReason"], "rate_limited", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 33.0, "{row}");
+
+        let (_dir, root) = fixture_root();
+        let computers = Computers::new(
+            &root,
+            replying(|args| {
+                Ok(json!({
+                    "version":1,"action":"collect","candidate":args["candidate"],
+                    "failureCode":null,"sample":sample_at(now_ms(), 33.0)
+                }))
+            }),
+        );
+        let row = computers.shown(quota_row("error", None, 0.0)).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert!(row["message"].is_null(), "{row}");
+        assert!(row.get("cacheReason").is_none(), "{row}");
+    }
+
+    #[tokio::test]
+    async fn a_reading_from_another_computer_is_checked_like_any_other() {
+        let shown = |sample: Value| async move {
+            let (_dir, root) = fixture_root();
+            let computers = Computers::new(
+                &root,
+                replying(move |args| {
+                    Ok(json!({
+                        "version":1,"action":"collect","candidate":args["candidate"],
+                        "failureCode":null,"sample":sample
+                    }))
+                }),
+            );
+            computers.shown(quota_row("error", None, 0.0)).await
+        };
+        let mut other = sample_at(now_ms(), 33.0);
+        other["email"] = json!("someone-else@example.test");
+        let row = shown(other).await;
+        assert_ne!(row["status"], "ok", "another account's reading: {row}");
+        assert_eq!(row["windows"], json!([]), "{row}");
+
+        let mut odd = sample_at(now_ms(), 33.0);
+        odd["windows"].as_array_mut().expect("windows").push(
+            json!({"key":"cli-gemini-weekly","label":"Gemini Models · Weekly",
+                "usedPercent":40.0,"resetAt":"not-a-date"}),
+        );
+        odd["quotaMethod"] = json!("guessed");
+        let row = shown(odd).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert!(row["windows"][1]["resetAt"].is_null(), "{row}");
+        assert!(row.get("quotaMethod").is_none(), "{row}");
+
+        let mut upper = sample_at(now_ms(), 33.0);
+        upper["email"] = json!(EMAIL.to_uppercase());
+        let row = shown(upper).await;
+        assert_eq!(row["status"], "ok", "the same account in capitals: {row}");
+        assert_eq!(row["quotaMethod"], "agy-usage", "{row}");
     }
 }
