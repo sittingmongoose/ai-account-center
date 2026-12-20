@@ -214,9 +214,16 @@ export const tests = {
         const jsPath = /\/pkg\/[a-f0-9]{12}\/aac_web\.js/.exec(html)[0];
         const wasmPath = jsPath.replace('aac_web.js', 'aac_web_bg.wasm');
         const cssPath = keys.find((k) => k.startsWith('/app/app.css?v='));
+        let jsResponse = await cache.match(jsPath);
+        const jsDeadline = Date.now() + 30000;
+        while (!jsResponse && Date.now() < jsDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          jsResponse = await cache.match(jsPath);
+        }
+        if (!jsResponse) throw new Error('older cache never held the runtime script');
         window.__staleCopy = {
           html,
-          js: await (await cache.match(jsPath)).text(),
+          js: await jsResponse.text(),
           jsPath,
           wasm: await (await cache.match(wasmPath)).arrayBuffer(),
           wasmPath,
