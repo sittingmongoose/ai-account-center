@@ -1023,15 +1023,11 @@ impl FailoverCoordinator {
         hosts.extend(self.deps.hosts().await);
         let mut dedup: Vec<UsageHost> = Vec::new();
         for host in hosts {
-            let duplicate = dedup.iter().any(|h| {
-                h.key() == host.key()
-                    || (h.host == host.host && h.ssh_host.is_none() && host.ssh_host.is_some())
-            });
-            if !duplicate {
+            if !dedup.iter().any(|h| h.key() == host.key()) {
                 dedup.push(host);
             }
         }
-        dedup.sort_by_key(|host| (usage_rank(&host.host), host.key()));
+        dedup.sort_by_key(|host| (usage_rank(&host.host), host.ssh_host.is_some(), host.key()));
         dedup
     }
 
