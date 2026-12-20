@@ -1626,6 +1626,11 @@ impl FailoverCoordinator {
         let mut scanned_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
         let mut deferred_aac_key: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
         let mut scan_order = self.scan_hosts(target).await;
+        let min_rank = scan_order
+            .iter()
+            .map(|host| usage_rank(&host.host))
+            .min()
+            .unwrap_or(u64::MAX);
         let deferred_case = target.provider == "claude"
             && target.expected_identity.is_none()
             && target
@@ -1692,7 +1697,7 @@ impl FailoverCoordinator {
                     entries.push((
                         host.clone(),
                         candidate,
-                        higher_serves
+                        usage_rank(&host.host) > min_rank
                             || list_has_primary_other
                             || primary_differs
                             || primary_host_lacks_selector,
