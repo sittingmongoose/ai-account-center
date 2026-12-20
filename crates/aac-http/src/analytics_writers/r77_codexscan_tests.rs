@@ -2080,12 +2080,14 @@ impl Lab {
         let args = self.scan_args(now).expect("the request fits");
         let request =
             aac_usage::protocol::parse_request(args.text.get().as_bytes()).expect("agent request");
-        let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(
-            request,
-            self.home.path(),
-            &self.env(),
-            aac_protocol::MAX_SCAN_FRAME_BYTES,
-        );
+        let bytes = aac_usage::with_fixture_clock(|| {
+            aac_usage::protocol::scan_persistent_bounded_bytes(
+                request,
+                self.home.path(),
+                &self.env(),
+                aac_protocol::MAX_SCAN_FRAME_BYTES,
+            )
+        });
         (bytes.len(), self.merge(now, args.packed, bytes))
     }
 }
@@ -2168,6 +2170,71 @@ fn r83_a_codex_burst_that_fits_the_frame_completes_in_one_pass() {
     assert!(passes[0].4);
     assert_eq!(passes[0].3, u64::from(R83_FITS) * 10);
     assert_eq!(passes[0].2, R83_FITS as usize);
+}
+
+#[test]
+fn r83_a_codex_burst_cut_by_deadline_reports_partial_and_resumes() {
+    const COUNT: u32 = 120;
+    let mut lab = Lab::new();
+    let start = at("2026-12-04T00:00:00.000Z");
+    assert!(lab.pass(start).complete);
+    assert!(lab.pass(start + MINUTE).complete);
+    let held = lab.inputs();
+    let day = lab.rebound.parent().expect("rollout dir");
+    let base_time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(start as u64);
+    let mut paths = Vec::with_capacity(COUNT as usize);
+    for index in 0..COUNT {
+        let tag = 0x2100_0000 + index;
+        let path = day.join(format!(
+            "rollout-2026-12-01T12-00-00-{}.jsonl",
+            session_id(tag)
+        ));
+        std::fs::write(&path, rollout_body(tag, QUIET_HOUR, 10)).expect("deadline burst session");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open burst session")
+            .set_modified(base_time - std::time::Duration::from_secs(u64::from(COUNT - index)))
+            .expect("mtime");
+        paths.push(path);
+    }
+    let cut_at = paths[60].clone();
+    aac_usage::read::codex::seam::before_next_body_open(&cut_at, move || {
+        aac_usage::advance_fixture_clock(std::time::Duration::from_millis(
+            super::SCANNER_BUDGET_MS + 1_000,
+        ));
+    });
+
+    let (bytes1, pass1) = lab.r83_framed_pass(start + 2 * MINUTE);
+    assert!(bytes1 <= aac_protocol::MAX_SCAN_FRAME_BYTES);
+    assert_eq!(pass1.answer["truncated"], true, "{}", pass1.answer);
+    assert_eq!(
+        pass1.answer["kinds"]["codex"]["partial"], true,
+        "{}",
+        pass1.answer
+    );
+    assert!(!pass1.complete, "deadline cut pass must remain incomplete");
+    let rows1 = pass1.answer["rows"].as_array().map_or(0, Vec::len);
+    assert!(
+        rows1 > 0 && rows1 < COUNT as usize,
+        "deadline cut must deliver a strict subset: rows={rows1}"
+    );
+    assert_eq!(lab.inputs(), held, "earlier usage is kept on deadline cut");
+
+    let (bytes2, pass2) = lab.r83_framed_pass(start + 3 * MINUTE);
+    assert!(bytes2 <= aac_protocol::MAX_SCAN_FRAME_BYTES);
+    assert_eq!(pass2.answer["truncated"], false, "{}", pass2.answer);
+    assert!(
+        pass2.answer["kinds"]["codex"].get("partial").is_none(),
+        "{}",
+        pass2.answer
+    );
+    assert!(pass2.complete, "resume pass must complete cleanly");
+    assert_eq!(lab.inputs(), held, "earlier usage is kept after resume");
+    assert_eq!(lab.hour_input(QUIET_HOUR), u64::from(COUNT) * 10);
+    let total_messages = pass1.answer["messages"].as_array().map_or(0, Vec::len)
+        + pass2.answer["messages"].as_array().map_or(0, Vec::len);
+    assert_eq!(total_messages, COUNT as usize);
 }
 
 const R84_SETTLED_HOUR: &str = "2026-11-19T10:00:00.000Z";

@@ -34,6 +34,11 @@ const SESSION_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vib
 const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok", "muse", "omp", "vibe"];
 pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
 const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
+const SPILL_RECORD_BUDGET: usize = 16_384;
+const STAGE_MEM_BUDGET: usize = 2 * 1024 * 1024;
+const EXISTING_REC: u8 = 1;
+const EXISTING_KEPT: u8 = 2;
+const EXISTING_BOTH: u8 = EXISTING_REC | EXISTING_KEPT;
 
 pub fn kind_folder(kind: &str) -> String {
     format!("{kind}.r{}", crate::read::reader_revision(kind))
@@ -252,19 +257,28 @@ impl Records {
             .chain(self.seen.iter().copied())
     }
 
+    fn mem_items(&self) -> usize {
+        self.recs.len() + self.seen.len()
+    }
+
     fn spill_path(dir: &Path, filekey: &str) -> PathBuf {
         dir.join(format!("{filekey}{FRESH_SUFFIX}{TEMP_SUFFIX}"))
     }
 
+    #[cfg(test)]
     fn spill(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) {
+        let ready = private_dir(dir).is_some();
+        self.spill_with_dir(dir, home, kind, filekey, ready);
+    }
+
+    fn spill_with_dir(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str, dir_ready: bool) {
         if self.recs.is_empty() || !self.restore(dir, home, kind, filekey) {
             self.recs.shrink_to_fit();
             self.seen.shrink_to_fit();
             return;
         }
         let bytes = self.spill_bytes(home, kind, filekey);
-        let written =
-            private_dir(dir).is_some() && write_temp(dir, &format!("{filekey}{FRESH_SUFFIX}"), &bytes).is_ok();
+        let written = dir_ready && write_temp(dir, &format!("{filekey}{FRESH_SUFFIX}"), &bytes).is_ok();
         drop(bytes);
         if !written {
             self.recs.shrink_to_fit();
@@ -473,6 +487,7 @@ struct Staged {
     kind: String,
     filekey: String,
     entry: Option<(Stash, bool)>,
+    existing: u8,
 }
 
 pub enum Closed {
@@ -493,6 +508,9 @@ pub struct Evidence {
     kind_ids: HashMap<String, IdSet>,
     backfill: HashMap<String, BackfillPlan>,
     uncovered: HashSet<(String, String)>,
+    ensured_dirs: HashSet<String>,
+    in_memory_records: usize,
+    staged_mem_bytes: usize,
 }
 
 fn with_hash_str<R>(hash: &crate::prior::CompactHash, f: impl FnOnce(&str) -> R) -> R {
@@ -739,6 +757,9 @@ impl Evidence {
             kind_ids: HashMap::new(),
             backfill: HashMap::new(),
             uncovered: HashSet::new(),
+            ensured_dirs: HashSet::new(),
+            in_memory_records: 0,
+            staged_mem_bytes: 0,
         };
         evidence.backfill = evidence.plan_backfill(kinds, prior, min_date_ms);
         Ok(evidence)
@@ -821,12 +842,26 @@ impl Evidence {
         Self::entry_name(kind, filekey, kept).map(|name| self.kind_dir(kind).join(name))
     }
 
-    fn stage(&mut self, kind: &str, filekey: &str, entry: Option<(Vec<u8>, bool)>) {
+    fn ensure_kind_dir(&mut self, kind: &str) -> Option<PathBuf> {
         let folder = self.kind_dir(kind);
+        if self.ensured_dirs.contains(kind) {
+            return Some(folder);
+        }
+        private_dir(&folder)?;
+        self.ensured_dirs.insert(kind.to_string());
+        Some(folder)
+    }
+
+    fn stage(&mut self, kind: &str, filekey: &str, entry: Option<(Vec<u8>, bool)>, existing: u8) {
         let entry = entry.map(|(bytes, kept)| {
-            let temp = Self::entry_name(kind, filekey, kept)
-                .filter(|_| private_dir(&folder).is_some())
-                .and_then(|name| write_temp(&folder, &name, &bytes).ok());
+            if self.staged_mem_bytes.saturating_add(bytes.len()) <= STAGE_MEM_BUDGET {
+                self.staged_mem_bytes = self.staged_mem_bytes.saturating_add(bytes.len());
+                return (Stash::Memory(bytes), kept);
+            }
+            let temp = Self::entry_name(kind, filekey, kept).and_then(|name| {
+                let folder = self.ensure_kind_dir(kind)?;
+                write_temp(&folder, &name, &bytes).ok()
+            });
             match temp {
                 Some(temp) => (Stash::Disk(temp), kept),
                 None => (Stash::Memory(bytes), kept),
@@ -836,6 +871,7 @@ impl Evidence {
             kind: kind.to_string(),
             filekey: filekey.to_string(),
             entry,
+            existing,
         });
     }
 
@@ -857,6 +893,7 @@ impl Evidence {
             .entry(usage.filekey.to_string())
             .or_default()
             .note(usage);
+        self.in_memory_records = self.in_memory_records.saturating_add(1);
     }
 
     pub(crate) fn saw(&mut self, kind: &str, filekey: &str, ids: &[&str]) {
@@ -869,6 +906,7 @@ impl Evidence {
             .entry(filekey.to_string())
             .or_default()
             .saw(ids);
+        self.in_memory_records = self.in_memory_records.saturating_add(ids.len());
     }
 
     pub(crate) fn sessions(&mut self, kind: &str, filekey: &str, sessions: HashSet<String>) {
@@ -881,16 +919,21 @@ impl Evidence {
     }
 
     pub(crate) fn forget_files(&mut self, filekeys: &HashSet<String>) {
+        let mut forgotten_items = 0usize;
         for (kind, files) in &mut self.read {
             let dir = self.dir.join(kind_folder(kind));
             files.retain(|filekey, records| {
                 let forget = filekeys.contains(filekey);
-                if forget && records.spilled {
-                    let _ = fs::remove_file(Records::spill_path(&dir, filekey));
+                if forget {
+                    forgotten_items = forgotten_items.saturating_add(records.mem_items());
+                    if records.spilled {
+                        let _ = fs::remove_file(Records::spill_path(&dir, filekey));
+                    }
                 }
                 !forget
             });
         }
+        self.in_memory_records = self.in_memory_records.saturating_sub(forgotten_items);
         for files in self.modes.values_mut() {
             files.retain(|filekey, _| !filekeys.contains(filekey));
         }
@@ -922,9 +965,27 @@ impl Evidence {
     }
 
     fn read_done(&mut self, kind: &str, filekey: &str) {
+        let should_spill = self.in_memory_records > SPILL_RECORD_BUDGET
+            || self
+                .read
+                .get(kind)
+                .and_then(|files| files.get(filekey))
+                .is_some_and(|records| records.spilled);
+        if !should_spill {
+            if let Some(records) = self.read.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
+                records.recs.shrink_to_fit();
+                records.seen.shrink_to_fit();
+            }
+            return;
+        }
+        let dir_ready = self.ensure_kind_dir(kind).is_some();
         let dir = self.kind_dir(kind);
         if let Some(records) = self.read.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
-            records.spill(&dir, &self.home, kind, filekey);
+            let before = records.mem_items();
+            records.spill_with_dir(&dir, &self.home, kind, filekey, dir_ready);
+            if records.spilled {
+                self.in_memory_records = self.in_memory_records.saturating_sub(before);
+            }
         }
     }
 
@@ -975,6 +1036,8 @@ impl Evidence {
             return;
         };
         let mut read = evidence.read.remove(kind).unwrap_or_default();
+        let removed_items: usize = read.values().map(Records::mem_items).sum();
+        evidence.in_memory_records = evidence.in_memory_records.saturating_sub(removed_items);
         let modes = evidence.modes.remove(kind).unwrap_or_default();
         if KINDS.contains(&kind) {
             let unheld = if cut {
@@ -1049,7 +1112,9 @@ impl Evidence {
             !delivered.contains_key(filekey) && evidence.held(collector, kind, filekey)
         };
         let mut kept_undelivered: Vec<String> = Vec::new();
+        let mut existing_mask: HashMap<u64, u8> = HashMap::new();
         self.each_stored(kind, |filekey, kept| {
+            *existing_mask.entry(key_hash(filekey)).or_default() |= if kept { EXISTING_KEPT } else { EXISTING_REC };
             if kept && undelivered(self, collector, filekey) && !Self::is_grave(collector, kind, filekey) {
                 kept_undelivered.push(filekey.to_string());
             }
@@ -1088,8 +1153,8 @@ impl Evidence {
                 self.reread_next.insert((kind.to_string(), filekey.clone()));
                 continue;
             }
-            let old = self
-                .held(collector, kind, filekey)
+            let existing = existing_mask.get(&key_hash(filekey)).copied().unwrap_or(0);
+            let old = (existing != 0 && self.held(collector, kind, filekey))
                 .then(|| self.load(kind, filekey))
                 .flatten();
             let partial_read = cut
@@ -1113,7 +1178,7 @@ impl Evidence {
                     None if *mode != Mode::Extend => {}
                     None => {
                         self.uncovered.insert((kind.to_string(), filekey.clone()));
-                        self.stage(kind, filekey, None);
+                        self.stage(kind, filekey, None, existing);
                         continue;
                     }
                 }
@@ -1183,26 +1248,31 @@ impl Evidence {
                 .then(|| fresh.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
             let kept = fresh.recs.iter().any(|rec| rec.kept);
             drop(fresh);
-            self.stage(kind, filekey, bytes.map(|bytes| (bytes, kept)));
+            self.stage(kind, filekey, bytes.map(|bytes| (bytes, kept)), existing);
         }
     }
 
     fn commit(mut self, delivered: impl Fn(&str, &str) -> bool, unheld: &HashMap<String, HashSet<String>>) {
-        for Staged { kind, filekey, entry } in std::mem::take(&mut self.staged) {
+        for Staged {
+            kind,
+            filekey,
+            entry,
+            existing,
+        } in std::mem::take(&mut self.staged)
+        {
             if !delivered(&kind, &filekey) {
                 if self.rereading.contains_key(&(kind.clone(), filekey.clone())) {
                     self.reread_next.insert((kind, filekey));
                 }
                 continue;
             }
-            let folder = self.kind_dir(&kind);
             let current = match entry {
                 Some((stash, kept)) => {
                     let written = Self::entry_name(&kind, &filekey, kept).is_some_and(|name| match stash {
-                        Stash::Disk(temp) => publish(&temp, &folder.join(name)).is_ok(),
-                        Stash::Memory(bytes) => {
-                            private_dir(&folder).is_some() && write_replacing(&folder, &name, &bytes).is_ok()
-                        }
+                        Stash::Disk(temp) => publish(&temp, &self.kind_dir(&kind).join(name)).is_ok(),
+                        Stash::Memory(bytes) => self
+                            .ensure_kind_dir(&kind)
+                            .is_some_and(|folder| write_replacing(&folder, &name, &bytes).is_ok()),
                     });
                     if !written {
                         continue;
@@ -1211,11 +1281,15 @@ impl Evidence {
                 }
                 None => None,
             };
-            for kept in [false, true] {
-                if current != Some(kept)
-                    && let Some(path) = self.entry_path(&kind, &filekey, kept)
-                {
-                    let _ = fs::remove_file(path);
+            if existing != 0 {
+                for kept in [false, true] {
+                    let bit = if kept { EXISTING_KEPT } else { EXISTING_REC };
+                    if current != Some(kept)
+                        && existing & bit != 0
+                        && let Some(path) = self.entry_path(&kind, &filekey, kept)
+                    {
+                        let _ = fs::remove_file(path);
+                    }
                 }
             }
         }
@@ -1522,7 +1596,7 @@ impl Evidence {
             }
             let bytes = (!entry.recs.is_empty())
                 .then(|| entry.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
-            self.stage(kind, filekey, bytes.map(|bytes| (bytes, true)));
+            self.stage(kind, filekey, bytes.map(|bytes| (bytes, true)), EXISTING_BOTH);
         }
         collector.keep_in_place(filekey);
         let mut print = crate::util::Print::plain(0, newest.unwrap_or(0), head.clone(), head);
@@ -1775,5 +1849,83 @@ mod tests {
                 .collect();
             assert_eq!(actual, expected, "budget {budget}");
         }
+    }
+
+    #[test]
+    fn read_done_keeps_small_bursts_in_memory_and_spills_past_budget() {
+        let dir = tempfile::tempdir().expect("evidence dir");
+        let index = dir.path().join("scan-index.json");
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+        let mut prior = PriorState::default();
+        let kinds = vec!["codex".to_string()];
+        let mut evidence = Evidence::open(&index, &home, &kinds, &mut prior, 0)
+            .ok()
+            .expect("open evidence");
+        let small_key = format!("{:064x}", 1u64);
+        evidence.note(
+            &Record {
+                kind: "codex",
+                filekey: &small_key,
+                ids: &["r-small"],
+                at: 10,
+                hour: "2026-12-17 10:00",
+                model: "m",
+                provider: Some("p"),
+                session: Some("s-small"),
+                tokens: [1, 0, 0, 0],
+                cost: 0.0,
+                clock: Clock::Verified,
+                stamped: false,
+                events: 1,
+            },
+            0,
+        );
+        evidence.read_whole("codex", &small_key);
+        assert!(
+            !Records::spill_path(&evidence.kind_dir("codex"), &small_key).exists(),
+            "small burst below budget must not spill to disk"
+        );
+        assert!(
+            !evidence.read["codex"][&small_key].spilled,
+            "small burst stays in memory"
+        );
+
+        let large_key = format!("{:064x}", 2u64);
+        for i in 0..=SPILL_RECORD_BUDGET {
+            let id = format!("r-{i}");
+            let ids = [id.as_str()];
+            let rec = Record {
+                kind: "codex",
+                filekey: &large_key,
+                ids: &ids,
+                at: 20,
+                hour: "2026-12-17 10:00",
+                model: "m",
+                provider: Some("p"),
+                session: Some("s-large"),
+                tokens: [1, 0, 0, 0],
+                cost: 0.0,
+                clock: Clock::Verified,
+                stamped: false,
+                events: 1,
+            };
+            evidence.note(&rec, 0);
+        }
+        evidence.read_whole("codex", &large_key);
+        let spill_path = Records::spill_path(&evidence.kind_dir("codex"), &large_key);
+        assert!(spill_path.exists(), "crossing SPILL_RECORD_BUDGET must spill to disk");
+        assert!(evidence.read["codex"][&large_key].spilled);
+        assert!(evidence.in_memory_records <= SPILL_RECORD_BUDGET);
+        let dir_path = evidence.kind_dir("codex");
+        let home_text = evidence.home.clone();
+        let restored = evidence
+            .read
+            .get_mut("codex")
+            .and_then(|files| files.get_mut(&large_key))
+            .expect("large entry");
+        assert!(restored.restore(&dir_path, &home_text, "codex", &large_key));
+        assert_eq!(restored.recs.len(), SPILL_RECORD_BUDGET + 1);
+        assert!(!spill_path.exists());
     }
 }
