@@ -62,9 +62,13 @@ impl Flow {
                 source.id.clone(),
                 "mac",
             ),
-            Self::ClaudeOwn { name, account_id } => {
-                ("claude", "signin-again", Some(account_id.clone()), name.clone(), "ubuntu")
-            }
+            Self::ClaudeOwn { name, account_id } => (
+                "claude",
+                "signin-again",
+                Some(account_id.clone()),
+                name.clone(),
+                "ubuntu",
+            ),
             Self::Antigravity { name, add, .. } => (
                 "antigravity",
                 if *add { "add" } else { "signin-again" },
@@ -316,12 +320,17 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
-
 pub(super) fn own_login_name(account_id: &str) -> String {
     let raw = account_id.strip_prefix("claude:").unwrap_or(account_id);
     let cleaned: String = raw
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect::<String>()
         .trim_matches('-')
         .to_owned();
@@ -377,10 +386,8 @@ fn validate_claude_own(root: &std::path::Path, name: &str) -> Result<String, Err
     {
         use std::os::unix::fs::PermissionsExt;
         for file in [".claude.json", ".credentials.json"] {
-            let _ = std::fs::set_permissions(
-                dir.join(file),
-                std::fs::Permissions::from_mode(0o600),
-            );
+            let _ =
+                std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o600));
         }
     }
     Ok(email)

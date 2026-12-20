@@ -667,7 +667,9 @@ async fn refresh_own(
 ) -> Result<(String, Option<f64>), Failure> {
     let storage = PathBuf::from(candidate["_own_storage"].as_str().unwrap_or(""));
     if storage.as_os_str().is_empty()
-        || storage.file_name().map(|n| n.to_string_lossy().into_owned())
+        || storage
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
             != Some(".credentials.json".to_owned())
         || storage
             .parent()

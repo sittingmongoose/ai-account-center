@@ -326,7 +326,10 @@ async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
 fn recovered_job(value: &Value, id: &str) -> Option<DashboardSignInJob> {
     let mut job: DashboardSignInJob = serde_json::from_value(value.clone()).ok()?;
     if job.id != id
-        || !matches!(job.provider.as_str(), "codex" | "muse" | "antigravity" | "claude")
+        || !matches!(
+            job.provider.as_str(),
+            "codex" | "muse" | "antigravity" | "claude"
+        )
         || !matches!(job.kind.as_str(), "device-code" | "supervised-cli")
         || !matches!(job.mode.as_str(), "add" | "signin-again")
         || !matches!(job.platform.as_str(), "ubuntu" | "mac")
@@ -660,7 +663,9 @@ mod tests {
         };
         assert_eq!(dispatch_failure(&own, false), ErrorCode::AgentNeedsUpdate);
         assert!(
-            ErrorCode::AgentNeedsUpdate.message().contains("needs an update"),
+            ErrorCode::AgentNeedsUpdate
+                .message()
+                .contains("needs an update"),
             "{}",
             ErrorCode::AgentNeedsUpdate.message()
         );

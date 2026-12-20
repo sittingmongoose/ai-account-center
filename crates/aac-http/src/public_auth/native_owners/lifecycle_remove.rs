@@ -1,9 +1,9 @@
 use super::{
     NativeOwners, lifecycle_antigravity as antigravity,
-    lifecycle_login::{delete_claude_own_login, own_login_name},
     lifecycle_codex::{self as codex, RemoveError},
     lifecycle_keys::{KeyStore, key_binding, key_id},
     lifecycle_label::{claim_registry_async, save_registry},
+    lifecycle_login::{delete_claude_own_login, own_login_name},
 };
 use crate::{
     account_reads::public_account_id,
@@ -805,7 +805,11 @@ mod tests {
         }
         delete_claude_own_login(root.path(), &own_login_name("claude:gmail"));
         assert!(!root.path().join("claude-own-logins/gmail").exists());
-        assert!(root.path().join("claude-own-logins/party/.credentials.json").exists());
+        assert!(
+            root.path()
+                .join("claude-own-logins/party/.credentials.json")
+                .exists()
+        );
     }
 
     #[test]
