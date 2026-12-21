@@ -4,11 +4,8 @@ pub(crate) fn now() -> std::time::Instant {
     std::time::Instant::now()
 }
 
-#[cfg(test)]
-pub(crate) use virtual_clock::advance;
-
 #[cfg(any(test, feature = "fixture-clock"))]
-pub(crate) use virtual_clock::{VirtualClock, now};
+pub(crate) use virtual_clock::{VirtualClock, advance, now};
 
 #[cfg(any(test, feature = "fixture-clock"))]
 mod virtual_clock {
@@ -32,7 +29,6 @@ mod virtual_clock {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn advance(by: Duration) {
         VIRTUAL_NOW.with(|virtual_now| {
             let at = virtual_now

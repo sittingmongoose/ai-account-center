@@ -344,6 +344,10 @@ pub fn walk_files(
                 continue;
             }
             let path = directory.join(&name);
+            if accept(&name) && collector.defers(kind, &path) {
+                sealable = false;
+                continue;
+            }
             if accept(&name) && collector.skip_settled(kind, &counted_root, &path) {
                 if crate::collector::copy_grouped(kind) {
                     found.push(path);
@@ -635,6 +639,271 @@ fn windows_identity(path: &Path) -> Option<(u64, u64)> {
             info.dwVolumeSerialNumber as u64,
             ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
         ))
+    }
+}
+
+pub(crate) mod private_files {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{self, Read, Write};
+    use std::path::{Path, PathBuf};
+
+    pub(crate) const TEMP_SUFFIX: &str = ".next";
+
+    pub(crate) fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        read_capped_into(path, cap, &mut bytes)?;
+        Some(bytes)
+    }
+
+    pub(crate) fn read_capped_into(path: &Path, cap: u64, out: &mut Vec<u8>) -> Option<()> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > cap {
+            return None;
+        }
+        out.clear();
+        File::open(path).ok()?.take(cap + 1).read_to_end(out).ok()?;
+        (out.len() as u64 <= cap).then_some(())
+    }
+
+    fn private_options() -> OpenOptions {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        options
+    }
+
+    pub(crate) fn write_private_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(path)?;
+        file.write_all(bytes)?;
+        file.sync_data()
+    }
+
+    pub(crate) fn write_temp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+        let temp = dir.join(format!("{name}{TEMP_SUFFIX}"));
+        let written = private_options().open(&temp).and_then(|mut file| {
+            file.set_len(0)?;
+            file.write_all(bytes)
+        });
+        match written {
+            Ok(()) => Ok(temp),
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn publish(temp: &Path, dest: &Path) -> io::Result<()> {
+        fs::rename(temp, dest)
+    }
+
+    pub(crate) fn write_replacing(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let temp = write_temp(dir, name, bytes)?;
+        publish(&temp, &dir.join(name))
+    }
+
+    pub(crate) fn replace_synced(path: &Path, bytes: &[u8]) -> bool {
+        let temp = path.with_extension(format!("new-{}", std::process::id()));
+        if write_private_synced(&temp, bytes).is_err() || publish(&temp, path).is_err() {
+            let _ = fs::remove_file(&temp);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn private_dir(dir: &Path) -> Option<()> {
+        if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return None;
+        }
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(dir).ok()
+    }
+
+    pub(crate) struct HeldLock(File);
+
+    impl Drop for HeldLock {
+        fn drop(&mut self) {
+            let _ = self.0.unlock();
+        }
+    }
+
+    pub(crate) enum DirLock {
+        Held(HeldLock),
+        Busy,
+        Unavailable,
+    }
+
+    impl DirLock {
+        pub(crate) fn held(self) -> Option<HeldLock> {
+            match self {
+                DirLock::Held(lock) => Some(lock),
+                DirLock::Busy | DirLock::Unavailable => None,
+            }
+        }
+    }
+
+    pub(crate) fn lock_file(path: &Path) -> DirLock {
+        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return DirLock::Unavailable;
+        }
+        let Ok(lock) = private_options().open(path) else {
+            return DirLock::Unavailable;
+        };
+        match lock.try_lock() {
+            Ok(()) => DirLock::Held(HeldLock(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => DirLock::Busy,
+            Err(std::fs::TryLockError::Error(_)) => DirLock::Unavailable,
+        }
+    }
+
+    pub(crate) fn locked_dir(dir: &Path) -> DirLock {
+        if private_dir(dir).is_none() {
+            return DirLock::Unavailable;
+        }
+        lock_file(&dir.join("lock"))
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    mod tests {
+        use super::*;
+        use std::io::{BufRead, Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::path::Path;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        const WAIT_CAP: Duration = Duration::from_secs(30);
+
+        fn state(lock: &DirLock) -> &'static str {
+            match lock {
+                DirLock::Held(_) => "held",
+                DirLock::Busy => "busy",
+                DirLock::Unavailable => "unavailable",
+            }
+        }
+
+        fn within_cap<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+            let (sent, got) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sent.send(work());
+            });
+            got.recv_timeout(WAIT_CAP)
+                .unwrap_or_else(|_| panic!("{what} did not happen within {WAIT_CAP:?}"))
+        }
+
+        fn while_a_forked_child_holds_copies<T>(during: impl FnOnce() -> T) -> T {
+            let (mut forked, tell) = std::io::pipe().expect("fork pipe");
+            let (wait, mut release) = std::io::pipe().expect("release pipe");
+            let release_fd = release.as_raw_fd();
+            let mut command = std::process::Command::new("/bin/true");
+            unsafe {
+                command.pre_exec(move || {
+                    libc::close(release_fd);
+                    let _ = (&tell).write(b"f");
+                    let mut byte = [0u8; 1];
+                    let _ = (&wait).read(&mut byte);
+                    Ok(())
+                });
+            }
+            let (exited, child_status) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = exited.send(command.status().map(|status| status.success()));
+            });
+            within_cap("the forked child's report", move || {
+                let mut byte = [0u8; 1];
+                forked.read_exact(&mut byte).expect("the forked child reports");
+            });
+            let out = during();
+            release.write_all(b"g").expect("release the forked child");
+            let status = child_status
+                .recv_timeout(WAIT_CAP)
+                .unwrap_or_else(|_| panic!("the released child did not exit within {WAIT_CAP:?}"));
+            assert!(status.expect("the child ran"), "the released child exits cleanly");
+            out
+        }
+
+        fn free_right_after_drop(take: fn(&Path) -> DirLock, path: &Path) {
+            let held = take(path).held().expect("the first holder takes the lock");
+            let again = while_a_forked_child_holds_copies(|| {
+                drop(held);
+                take(path)
+            });
+            assert_eq!(state(&again), "held", "a forked child's copy kept the dropped lock");
+        }
+
+        #[test]
+        fn the_record_index_lock_is_free_after_drop_while_a_forked_child_holds_a_copy() {
+            let home = tempfile::tempdir().expect("home");
+            free_right_after_drop(locked_dir, &home.path().join("records"));
+        }
+
+        #[test]
+        fn the_scan_index_lock_is_free_after_drop_while_a_forked_child_holds_a_copy() {
+            let home = tempfile::tempdir().expect("home");
+            free_right_after_drop(lock_file, &home.path().join("index.lock"));
+        }
+
+        #[test]
+        fn a_lock_still_held_answers_busy_while_a_forked_child_holds_a_copy() {
+            let home = tempfile::tempdir().expect("home");
+            let dir = home.path().join("records");
+            let held = locked_dir(&dir).held().expect("the first holder takes the lock");
+            let again = while_a_forked_child_holds_copies(|| locked_dir(&dir));
+            assert_eq!(state(&again), "busy");
+            drop(held);
+            assert_eq!(state(&locked_dir(&dir)), "held");
+        }
+
+        #[test]
+        fn a_lock_held_by_another_process_answers_busy_until_that_process_ends() {
+            let home = tempfile::tempdir().expect("home");
+            let dir = home.path().join("records");
+            private_dir(&dir).expect("records folder");
+            let mut holder = std::process::Command::new("flock")
+                .arg(dir.join("lock"))
+                .args(["sh", "-c", "echo held; read -r _"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("the flock tool runs");
+            let stdout = holder.stdout.take().expect("holder output");
+            let line = within_cap("the other process's lock", move || {
+                let mut line = String::new();
+                std::io::BufReader::new(stdout)
+                    .read_line(&mut line)
+                    .expect("holder line");
+                line
+            });
+            assert_eq!(line.trim(), "held");
+            assert_eq!(state(&locked_dir(&dir)), "busy");
+            holder
+                .stdin
+                .take()
+                .expect("holder input")
+                .write_all(b"end\n")
+                .expect("release the other process");
+            let status = within_cap("the other process's exit", move || holder.wait());
+            assert!(status.expect("holder status").success());
+            assert_eq!(state(&locked_dir(&dir)), "held");
+        }
     }
 }
 
@@ -934,6 +1203,9 @@ pub fn walk_t3_files(
             if is_link(&path) && link_inside(&path, &start).is_some_and(|real| in_checkout(&real, &start)) {
                 continue;
             }
+            if accept(&name) && !same_or_inside(&path, exclude) && collector.defers(kind, &path) {
+                continue;
+            }
             if accept(&name) && !same_or_inside(&path, exclude) && collector.skip_settled(kind, &start, &path) {
                 if crate::collector::copy_grouped(kind)
                     && let Some(id) = collector.known_identity(kind, &path)
@@ -951,6 +1223,9 @@ pub fn walk_t3_files(
                 continue;
             };
             if same_or_inside(&real, exclude) {
+                continue;
+            }
+            if real != path && accept(&name) && collector.defers(kind, &real) {
                 continue;
             }
             if real != path && accept(&name) && collector.skip_settled(kind, &start, &real) {

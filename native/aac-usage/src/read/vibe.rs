@@ -1,6 +1,7 @@
 use super::{LineBox, Outcome, read_file_with};
 use crate::collector::Collector;
 use crate::discover::{self, Env};
+use crate::evidence::{Clock, Record};
 use crate::fsx;
 use crate::util;
 use serde_json::Value;
@@ -94,19 +95,27 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     let Some(hour) = util::hour_label(epoch_ms, collector.now_ms) else {
         return;
     };
-    collector.add(kind, filekey, &model, Some(PROVIDER), &hour, tokens, 0.0);
     let session = line_box.session.clone();
     let session_key = util::session_key(kind, session.as_deref());
-    collector.sadd(
+    let id = match command.get("action_id").and_then(Value::as_str) {
+        Some(action) => format!("{action}@{epoch_ms}"),
+        None => util::record_tuple(None, epoch_ms, &model, &tokens),
+    };
+    collector.usage(&Record {
         kind,
         filekey,
-        session_key.as_deref(),
-        &model,
-        Some(PROVIDER),
-        epoch_ms,
+        ids: &[id.as_str()],
+        at: epoch_ms,
+        hour: &hour,
+        model: &model,
+        provider: Some(PROVIDER),
+        session: session_key.as_deref(),
         tokens,
-        0.0,
-    );
+        cost: 0.0,
+        clock: Clock::Verified,
+        stamped: false,
+        events: 1,
+    });
     if let Some(raw) = session.as_deref() {
         collector.note_session(kind, raw, line_box.cwd.clone());
     }
@@ -191,7 +200,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let listed: Vec<PathBuf> = files.iter().map(|(path, _, _)| path.clone()).collect();
     collector.count_root("vibe", &util::realpath(&session_root), &listed);
     for (path, session, model) in files {
-        if collector.expired() {
+        if collector.expired() || collector.output_full("vibe") {
             collector.truncated = true;
             return "ok";
         }

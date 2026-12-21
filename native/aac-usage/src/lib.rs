@@ -1,12 +1,16 @@
 mod clock;
 pub mod collector;
 pub mod discover;
+mod evidence;
+pub use evidence::{TOMBSTONE_HEAD, kind_folder};
 pub mod fsx;
+pub mod ledger;
 pub mod prior;
 pub mod protocol;
 pub mod read;
 mod scan_index;
 pub mod seal;
+mod sealed_bin;
 pub mod util;
 
 use std::path::PathBuf;
@@ -15,6 +19,11 @@ use std::path::PathBuf;
 pub fn with_fixture_clock<T>(run: impl FnOnce() -> T) -> T {
     let _clock = clock::VirtualClock::install();
     run()
+}
+
+#[cfg(feature = "fixture-clock")]
+pub fn advance_fixture_clock(by: std::time::Duration) {
+    clock::advance(by);
 }
 
 pub fn home_dir(env: &discover::Env) -> Option<PathBuf> {

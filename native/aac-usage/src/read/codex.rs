@@ -2,6 +2,7 @@ use super::LineBox;
 use super::fast_hash::DualXxh64;
 use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
+use crate::evidence::{Clock, Record};
 use crate::fsx;
 use crate::prior::PriorPrint;
 use crate::util::{self, CodexMessagePrefix, path_text};
@@ -907,18 +908,22 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     if !collector.keep_record(Some(record_key.clone())) {
         return;
     }
-    collector.add(kind, filekey, &model, None, &hour, tokens, 0.0);
     let session_key = util::session_key(kind, Some(&session));
-    collector.sadd(
+    collector.usage(&Record {
         kind,
         filekey,
-        session_key.as_deref(),
-        &model,
-        None,
-        epoch_ms,
+        ids: &[record_key.as_str()],
+        at: epoch_ms,
+        hour: &hour,
+        model: &model,
+        provider: None,
+        session: session_key.as_deref(),
         tokens,
-        0.0,
-    );
+        cost: 0.0,
+        clock: Clock::Verified,
+        stamped: false,
+        events: 1,
+    });
     collector.note_session(kind, &session, line_box.cwd.clone());
     if line_box.offset >= line_box.message_from {
         let key = util::sha256_hex(format!("aac-msg-v1:{kind}:{record_key}").as_bytes())[..16].to_string();
