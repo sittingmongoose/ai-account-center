@@ -1874,7 +1874,7 @@ mod own_name_tests {
                     "launcherName": "Claude",
                     "profilePath": "C:\\Users\\x\\AppData\\Local\\Claude",
                     "isDefault": true,
-                    "sshHost": "jared-windows"
+                    "sshHost": "fixture-windows"
                 }
             }]
         });

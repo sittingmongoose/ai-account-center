@@ -898,6 +898,9 @@ mod claude_own_tests {
 
     #[test]
     fn claude_supervised_start_parses_on_the_agent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = dir.path().join("sh");
+        let ccs = dir.path().join("ccs");
         let args = json!({
             "action": "start",
             "jobId": "job_0123456789abcdef",
@@ -910,10 +913,15 @@ mod claude_own_tests {
             "platform": "ubuntu",
             "allowedOrigins": ["https://claude.ai", "https://claude.com"],
             "timeoutMs": 900000,
-            "command": {"file": "/bin/sh", "args": ["-c", "true"], "env": {}, "pty": false},
-            "ccs": "/fixture/ccs",
+            "command": {"file": tool, "args": ["-c", "true"], "env": {}, "pty": false},
+            "ccs": ccs,
         });
         let action = parse(&args).expect("claude supervised start admitted by the agent verb");
         assert!(matches!(action, super::Action::Start { .. }));
+
+        let mut on_windows = args;
+        on_windows["platform"] = json!("windows");
+        let refused = parse(&on_windows).err().expect("windows platform refused");
+        assert_eq!(refused.cause, aac_core::Cause::Refused);
     }
 }

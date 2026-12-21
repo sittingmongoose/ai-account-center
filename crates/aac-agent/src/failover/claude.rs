@@ -3243,9 +3243,14 @@ mod tests {
             std::fs::create_dir_all(&custom_ccs).unwrap();
             let exe = std::env::current_exe().unwrap();
             let out = std::process::Command::new(exe)
-                .args(["--exact", "failover::claude::tests::r3neon_l1_fault_inventory_respects_ccs_dir_like_own_install", "--nocapture"])
+                .args([
+                    "--exact",
+                    "failover::claude::tests::r3neon_l1_fault_inventory_respects_ccs_dir_like_own_install",
+                    "--nocapture",
+                ])
                 .env("AAC_L1_CHILD", "1")
                 .env("HOME", &home)
+                .env("USERPROFILE", &home)
                 .env("CCS_DIR", &custom_ccs)
                 .env_remove("CCS_HOME")
                 .output()
@@ -3303,6 +3308,7 @@ mod tests {
                 ])
                 .env("AAC_L1N_CHILD", "1")
                 .env("HOME", &home)
+                .env("USERPROFILE", &home)
                 .env_remove("CCS_DIR")
                 .env_remove("CCS_HOME")
                 .output()
@@ -3315,7 +3321,9 @@ mod tests {
             );
             return;
         }
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let home = PathBuf::from(
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap(),
+        );
         let now = crate::claude_usage::now_ms();
         let sdir = home.join(".ccs/claude-own-logins/.staging-gmail");
         write(

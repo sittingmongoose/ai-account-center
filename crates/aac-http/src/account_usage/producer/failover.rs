@@ -332,7 +332,7 @@ mod tests {
                     "launcherName": "Claude",
                     "profilePath": "C:\\Users\\x\\AppData\\Local\\Claude",
                     "isDefault": true,
-                    "sshHost": "jared-windows"
+                    "sshHost": "fixture-windows"
                 }
             }]
         });
@@ -361,8 +361,8 @@ mod tests {
                 "label": null,
                 "expectedEmail": "owner@example.test",
                 "createdAt": "2026-12-20T00:00:00Z",
-                "mac": {"launcherName": "Claude", "profilePath": "/Users/x/Claude", "sshHost": "jared-mac"},
-                "windows": {"launcherName": "Claude", "profilePath": "C:\\Users\\x\\Claude", "sshHost": "jared-windows"}
+                "mac": {"launcherName": "Claude", "profilePath": "/Users/x/Claude", "sshHost": "fixture-mac"},
+                "windows": {"launcherName": "Claude", "profilePath": "C:\\Users\\x\\Claude", "sshHost": "fixture-windows"}
             }]
         });
         std::fs::write(&pending_file, doc.to_string()).unwrap();
