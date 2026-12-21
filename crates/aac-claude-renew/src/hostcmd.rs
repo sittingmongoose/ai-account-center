@@ -29,6 +29,8 @@ for p in "$HOME/.local/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claud
 done
 "#;
 
+const POSIX_FIND_CLAUDE_INLINE: &str = r#"C=$(command -v claude 2>/dev/null); for p in "$HOME/.local/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude "$HOME/.claude/local/claude"; do if [ -z "$C" ] && [ -x "$p" ]; then C=$p; fi; done"#;
+
 /// The script that prints one line per profile: `AACROW<TAB>name<TAB>dir<TAB>default<TAB>json`,
 /// plus `AACCLAUDE<TAB>path` (or `AACNOCLAUDE`).
 pub fn scan(host: &Host, ignore: &[String]) -> Script {
@@ -172,9 +174,10 @@ fn linux_own_login_script(root_setup: &str, rel_dir: &str) -> Option<Script> {
         return None;
     }
     let parent = rel_dir.rsplit('/').nth(1).unwrap_or(rel_dir);
+    let exec_line = auth_login_line("\"$C\"", "CLAUDE_CONFIG_DIR=\"$D\"");
     Some(Script::Sh(format!(
-        "{root_setup}; D=\"$R/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$R\" \"$R/{parent}\" \"$D\" || exit 90\n{POSIX_FIND_CLAUDE}[ -n \"$C\" ] || exit 127\n{}",
-        auth_login_line("\"$C\"", "CLAUDE_CONFIG_DIR=\"$D\"")
+        "{root_setup}; D=\"$R/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$R\" \"$R/{parent}\" \"$D\" || exit 90; {POSIX_FIND_CLAUDE_INLINE}; [ -n \"$C\" ] || exit 127; {}",
+        exec_line.trim_end()
     )))
 }
 
@@ -651,6 +654,14 @@ mod tests {
         ) else {
             panic!("linux login_in_dir is sh");
         };
+        assert!(
+            script.bytes().all(|b| (0x20..=0x7e).contains(&b)),
+            "login_at_home script must be single-line printable ASCII: {script:?}"
+        );
+        assert!(
+            local_script.bytes().all(|b| (0x20..=0x7e).contains(&b)),
+            "login_in_dir script must be single-line printable ASCII: {local_script:?}"
+        );
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(&local_script)

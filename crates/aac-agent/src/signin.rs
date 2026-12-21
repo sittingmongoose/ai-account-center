@@ -1447,3 +1447,232 @@ pub(crate) fn own_install(args: &Value) -> Value {
     }
     json!({"email": email})
 }
+
+#[cfg(test)]
+mod own_login_tests {
+    use super::{own_install, own_login_rows, own_login_valid, own_remove, run};
+    use serde_json::json;
+
+    #[test]
+    fn own_login_install_guard_requires_the_bound_email_and_both_tokens() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("gmail");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::write(
+            root.join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"Owner@Example.test"}}"#,
+        )
+        .expect("metadata");
+        std::fs::write(
+            root.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}"#,
+        )
+        .expect("credentials");
+        assert!(own_login_valid(&root, "owner@example.test"));
+        assert!(!own_login_valid(&root, "someone-else@example.test"));
+        std::fs::write(
+            root.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a"}}"#,
+        )
+        .expect("credentials");
+        assert!(!own_login_valid(&root, "owner@example.test"));
+    }
+
+    fn write_own(dir: &std::path::Path, email: &str) {
+        std::fs::create_dir_all(dir).expect("dir");
+        std::fs::write(
+            dir.join(".claude.json"),
+            format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#),
+        )
+        .expect("metadata");
+        std::fs::write(
+            dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":9000000000000,"refreshTokenExpiresAt":9000000000000}}"#,
+        )
+        .expect("credentials");
+    }
+
+    #[test]
+    fn own_install_moves_only_the_bound_email_and_deletes_mismatch_staging() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join(".staging-gmail"), "wrong@example.test");
+        let refused = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+            "staging": ".staging-gmail", "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(refused["error"], "identity_mismatch", "{refused}");
+        assert!(
+            !store.join(".staging-gmail").exists(),
+            "mismatch staging deleted"
+        );
+        assert!(
+            !store.join("gmail").exists(),
+            "nothing installed on mismatch"
+        );
+        write_own(&store.join(".staging-gmail"), "owner@example.test");
+        let installed = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+            "staging": ".staging-gmail", "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(installed["email"], "owner@example.test", "{installed}");
+        assert!(store.join("gmail/.credentials.json").exists());
+        assert!(!store.join(".staging-gmail").exists());
+        let removed = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+        }));
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(!store.join("gmail").exists());
+    }
+
+    #[test]
+    fn own_install_rejects_a_staging_name_outside_the_strict_shape() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join(".staging-gmail"), "owner@example.test");
+        for staging in [
+            ".staging-../victim",
+            ".staging-a/b",
+            ".staging-",
+            ".staging-..",
+        ] {
+            let refused = own_install(&json!({
+                "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+                "staging": staging, "expectedEmail": "owner@example.test",
+            }));
+            assert_eq!(refused["error"], "write_failed", "{staging}: {refused}");
+            assert!(
+                store.join(".staging-gmail").exists(),
+                "nothing outside the validated staging was touched: {staging}"
+            );
+        }
+        let removed = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": ".staging-gmail",
+        }));
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(!store.join(".staging-gmail").exists());
+        let refused = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": ".staging-../victim",
+        }));
+        assert_eq!(refused["removed"], false, "{refused}");
+    }
+
+    #[test]
+    fn own_install_recovers_a_retired_login_left_by_a_crash() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join(".retired-gmail"), "owner@example.test");
+        write_own(&store.join(".staging-gmail"), "owner@example.test");
+        let installed = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+            "staging": ".staging-gmail", "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(installed["email"], "owner@example.test", "{installed}");
+        assert!(store.join("gmail/.credentials.json").exists());
+        assert!(
+            !store.join(".retired-gmail").exists(),
+            "no retired copy is left behind"
+        );
+    }
+
+    #[test]
+    fn own_install_accepts_the_same_long_name_the_reader_lists() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        let name = "a".repeat(66);
+        write_own(
+            &store.join(format!(".staging-{name}")),
+            "owner@example.test",
+        );
+        let installed = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": name,
+            "staging": format!(".staging-{name}"), "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(installed["email"], "owner@example.test", "{installed}");
+        assert!(store.join(&name).join(".credentials.json").exists());
+    }
+
+    #[test]
+    fn own_remove_deletes_the_whole_folder_including_files_aac_did_not_write() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join("gmail"), "owner@example.test");
+        let extra = store.join("gmail/.claude/backups");
+        std::fs::create_dir_all(&extra).expect("extra dir");
+        std::fs::write(extra.join(".claude.json.backup.123"), "fixture").expect("extra file");
+        let removed = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+        }));
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(
+            !store.join("gmail").exists(),
+            "every file the CLI left goes with the folder"
+        );
+    }
+
+    #[test]
+    fn own_login_rows_report_unknown_when_expiry_data_is_missing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join("gmail"), "owner@example.test");
+        std::fs::write(
+            store.join("gmail/.credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":9000000000000}}"#,
+        )
+        .expect("credentials without refresh expiry");
+        let lapsed = store.join("party");
+        std::fs::create_dir_all(&lapsed).expect("dir");
+        std::fs::write(
+            lapsed.join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"party@example.test"}}"#,
+        )
+        .expect("metadata");
+        std::fs::write(lapsed.join(".credentials.json"), r#"{"claudeAiOauth":{}}"#)
+            .expect("credentials");
+        let rows = own_login_rows(&ccs, 1_700_000_000_000);
+        let gmail = rows
+            .iter()
+            .find(|row| row["email"] == "owner@example.test")
+            .expect("gmail row");
+        assert_eq!(gmail["state"], "unknown", "{rows:?}");
+        let party = rows
+            .iter()
+            .find(|row| row["email"] == "party@example.test")
+            .expect("party row");
+        assert_eq!(party["state"], "needs_sign_in", "{rows:?}");
+    }
+
+    #[test]
+    fn own_logins_stay_out_of_profile_rows_and_appear_as_own_rows() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        write_own(&ccs.join("claude-own-logins/gmail"), "owner@example.test");
+        let out = run(&json!({
+            "home": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+            "nowMs": 1_700_000_000_000_i64,
+        }))
+        .expect("run");
+        let names: Vec<String> = out["profiles"]
+            .as_array()
+            .expect("profiles")
+            .iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !names.iter().any(|name| name.contains("gmail")),
+            "own folder never joins the profile list: {names:?}"
+        );
+        let own = out["aacOwnLogins"].as_array().expect("own rows");
+        assert_eq!(own.len(), 1, "{own:?}");
+        assert_eq!(own[0]["email"], "owner@example.test");
+        assert_eq!(own[0]["state"], "signed_in");
+    }
+}

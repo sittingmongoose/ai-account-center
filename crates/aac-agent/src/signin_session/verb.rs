@@ -890,3 +890,30 @@ pub async fn interactive(
         }
     }
 }
+
+#[cfg(test)]
+mod claude_own_tests {
+    use super::parse;
+    use serde_json::json;
+
+    #[test]
+    fn claude_supervised_start_parses_on_the_agent() {
+        let args = json!({
+            "action": "start",
+            "jobId": "job_0123456789abcdef",
+            "frontDoorPid": 42,
+            "provider": "claude",
+            "kind": "supervised-cli",
+            "mode": "signin-again",
+            "accountId": "claude:gmail",
+            "profileName": "gmail",
+            "platform": "ubuntu",
+            "allowedOrigins": ["https://claude.ai", "https://claude.com"],
+            "timeoutMs": 900000,
+            "command": {"file": "/bin/sh", "args": ["-c", "true"], "env": {}, "pty": false},
+            "ccs": "/fixture/ccs",
+        });
+        let action = parse(&args).expect("claude supervised start admitted by the agent verb");
+        assert!(matches!(action, super::Action::Start { .. }));
+    }
+}

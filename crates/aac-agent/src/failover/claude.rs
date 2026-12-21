@@ -2526,4 +2526,738 @@ mod tests {
             assert!(!out.to_string().contains("provider_secret_text"));
         }
     }
+
+    #[test]
+    fn expired_cli_login_is_never_rewritten_or_refreshed() {
+        let dir = fixture();
+        let home = dir.path().to_string_lossy().to_string();
+        let credentials = dir.path().join(".claude/.credentials.json");
+        let metadata = dir.path().join(".claude.json");
+        let before_credentials = std::fs::read(&credentials).expect("credentials");
+        let before_metadata = std::fs::read(&metadata).expect("metadata");
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .expect("inventory");
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted}))
+            .expect("collect");
+        assert_eq!(out["failureCode"], "needs_sign_in");
+        assert!(
+            out.get("claudeHttp").is_none(),
+            "an expired login is skipped without a refresh call"
+        );
+        assert_eq!(
+            std::fs::read(&credentials).expect("credentials"),
+            before_credentials,
+            "the credentials file is never rewritten"
+        );
+        assert_eq!(
+            std::fs::read(&metadata).expect("metadata"),
+            before_metadata,
+            "the login metadata is never rewritten"
+        );
+    }
+
+    fn own_login_fixture(dir: &Path, name: &str, expires_at: i64) {
+        let root = dir.join(".ccs/claude-own-logins").join(name);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::create_dir_all(dir.join(".ccs/claude-own-logins"));
+            let _ = std::fs::set_permissions(
+                dir.join(".ccs/claude-own-logins"),
+                std::fs::Permissions::from_mode(0o700),
+            );
+        }
+        write(
+            &root.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222",
+                "organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}),
+        );
+        write(
+            &root.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"own-stale-token","refreshToken":"own-refresh-token",
+                "expiresAt":expires_at,"subscriptionType":"max"}}),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(
+                root.join(".credentials.json"),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
+    }
+
+    #[test]
+    fn aac_own_login_is_the_first_candidate_and_no_own_dir_means_no_own_candidate() {
+        let dir = live_fixture();
+        let home = dir.path().to_string_lossy().to_string();
+        let out =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .expect("inventory");
+        let selectors: Vec<String> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| c["selectors"].as_array().into_iter().flatten())
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !selectors.iter().any(|v| v.starts_with("aac-own-login:")),
+            "neighbor: no own login, Part 1 behavior {out}"
+        );
+        own_login_fixture(dir.path(), "gmail", 9_000_000_000_000);
+        let out =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .expect("inventory");
+        let first = &out["candidates"][0];
+        assert_eq!(first["email"], "own@example.test", "{out}");
+        assert!(
+            first["selectors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("aac-own-login:gmail")),
+            "{out}"
+        );
+        assert!(!out.to_string().contains("own-stale-token"), "{out}");
+    }
+
+    #[test]
+    fn near_expiry_own_login_refresh_rotates_only_the_own_file() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let own_credentials = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let live_credentials = dir.path().join(".claude/.credentials.json");
+        let live_before = std::fs::read(&live_credentials).expect("live credentials");
+        let usage = json!({"five_hour":{"utilization":12,"resets_at":"2026-11-26T20:00:00Z"},
+            "cedar_ember":{"eligible":true,"grants":[]},
+            "juniper_tide":{"eligible":false,"available":false,"resets_per_week":0,"next_available_at":null}});
+        let profile = json!({"account":{"uuid":"22222222-2222-2222-2222-222222222222","email":"own@example.test","has_claude_max":true},
+            "organization":{"uuid":"44444444-4444-4444-4444-444444444444","rate_limit_tier":"default_claude_max_20x"}});
+        let rotated = json!({"access_token":"rotated-token","refresh_token":"rotated-refresh","expires_in":3600});
+        let prepaid = json!({"amount":2500,"currency":"USD","next_expires_at":null});
+        let (origin, worker) = server_with(vec![
+            ("200 OK", rotated.to_string()),
+            ("200 OK", profile.to_string()),
+            ("200 OK", usage.to_string()),
+            ("200 OK", prepaid.to_string()),
+        ]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], Value::Null, "{out}");
+        assert!(
+            requests[0].starts_with("POST /v1/oauth/token "),
+            "{requests:?}"
+        );
+        assert!(requests[0].contains("own-refresh-token"), "{requests:?}");
+        assert!(requests[1].contains("rotated-token"), "{requests:?}");
+        let stored: Value =
+            serde_json::from_slice(&std::fs::read(&own_credentials).expect("own credentials"))
+                .unwrap();
+        assert_eq!(
+            stored["claudeAiOauth"]["accessToken"], "rotated-token",
+            "{stored}"
+        );
+        assert_eq!(
+            stored["claudeAiOauth"]["refreshToken"], "rotated-refresh",
+            "{stored}"
+        );
+        assert!(
+            stored["claudeAiOauth"]["expiresAt"]
+                .as_i64()
+                .is_some_and(|e| e > now + 3_000_000),
+            "{stored}"
+        );
+        assert_eq!(
+            std::fs::read(&live_credentials).expect("live credentials"),
+            live_before,
+            "refresh never writes a live-session login file"
+        );
+        assert!(!out.to_string().contains("rotated-token"), "{out}");
+    }
+
+    #[test]
+    fn failed_own_refresh_needs_sign_in_and_writes_nothing() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let own_credentials = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let live_credentials = dir.path().join(".claude/.credentials.json");
+        let own_before = std::fs::read(&own_credentials).expect("own credentials");
+        let live_before = std::fs::read(&live_credentials).expect("live credentials");
+        let (origin, worker) = server_with(vec![("401 Unauthorized", "{}".to_owned())]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "needs_sign_in", "{out}");
+        assert_eq!(
+            requests.len(),
+            1,
+            "one refresh attempt, no further provider calls: {requests:?}"
+        );
+        assert_eq!(
+            std::fs::read(&own_credentials).expect("own credentials"),
+            own_before
+        );
+        assert_eq!(
+            std::fs::read(&live_credentials).expect("live credentials"),
+            live_before
+        );
+    }
+
+    #[test]
+    fn own_login_profile_mismatch_is_refused() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let usage = json!({"five_hour":{"utilization":12,"resets_at":"2026-11-26T20:00:00Z"}});
+        let profile = json!({"account":{"uuid":"22222222-2222-2222-2222-222222222222","email":"someone-else@example.test","has_claude_max":true},
+            "organization":{"uuid":"44444444-4444-4444-4444-444444444444","rate_limit_tier":"default_claude_max_20x"}});
+        let rotated = json!({"access_token":"rotated-token","refresh_token":"rotated-refresh","expires_in":3600});
+        let (origin, worker) = server_with(vec![
+            ("200 OK", rotated.to_string()),
+            ("200 OK", profile.to_string()),
+            ("200 OK", usage.to_string()),
+        ]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let _ = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "identity_mismatch", "{out}");
+        assert!(out.get("sample").is_none_or(|s| s.is_null()), "{out}");
+    }
+
+    #[test]
+    fn own_login_without_refresh_token_is_not_a_source() {
+        let dir = live_fixture();
+        let root = dir.path().join(".ccs/claude-own-logins/gmail");
+        write(
+            &root.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222",
+                "organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}),
+        );
+        write(
+            &root.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"own-token","expiresAt":9000000000000_i64}}),
+        );
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "ubuntu",
+            home: dir.path().to_owned(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory(&ctx));
+        let own: Vec<_> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| {
+                c["selectors"]
+                    .as_array()
+                    .is_some_and(|ss| ss.iter().any(|v| v.as_str() == Some("aac-own-login:gmail")))
+            })
+            .collect();
+        assert!(
+            own.is_empty(),
+            "a folder without both tokens is never a source: {out}"
+        );
+        assert!(
+            out["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c.get("_refresh").is_none()),
+            "the dead _refresh field is gone: {out}"
+        );
+    }
+
+    #[test]
+    fn a_long_named_own_login_is_listed_as_a_source() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        let name = "a".repeat(66);
+        own_login_fixture(dir.path(), &name, now + 3_600_000);
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "ubuntu",
+            home: dir.path().to_owned(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory(&ctx));
+        let wanted = format!("aac-own-login:{name}");
+        assert!(
+            out["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["selectors"]
+                    .as_array()
+                    .is_some_and(|ss| ss.iter().any(|v| v.as_str() == Some(wanted.as_str())))),
+            "a name over 64 characters is read, not just installed: {out}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_own_store_listing_reports_incomplete() {
+        let dir = live_fixture();
+        let store = dir.path().join(".ccs/claude-own-logins");
+        for index in 0..257 {
+            std::fs::create_dir_all(store.join(format!("acct{index}"))).expect("dir");
+        }
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "ubuntu",
+            home: dir.path().to_owned(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory(&ctx));
+        assert!(
+            out["incompleteSelectors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("aac-own-login:*")),
+            "an overflowing own listing is incomplete, never silently empty: {out}"
+        );
+    }
+
+    #[test]
+    fn token_endpoint_429_is_rate_limited_not_sign_in_needed() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let (origin, worker) = server_with(vec![(
+            "429 Too Many Requests",
+            "{\"error\":{\"type\":\"rate_limit_error\"}}".to_owned(),
+        )]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "rate_limited", "{out}");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+    }
+
+    #[test]
+    fn token_endpoint_unreachable_is_unavailable_not_sign_in_needed() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        crate::claude_usage::http::TEST_ORIGIN
+            .with(|o| *o.borrow_mut() = Some(format!("http://127.0.0.1:{port}")));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        assert_eq!(out["failureCode"], "unavailable", "{out}");
+    }
+
+    #[tokio::test]
+    async fn cli_mode_candidate_with_own_storage_makes_no_token_post() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let (origin, worker) = server_with(vec![(
+            "200 OK",
+            "{\"access_token\":\"rotated\",\"refresh_token\":\"rotated-refresh\",\"expires_in\":3600}".to_owned(),
+        )]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let storage = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let candidate = json!({
+            "_mode": "cli",
+            "_token": "stored-access",
+            "_expires": now,
+            "_own_storage": storage.to_string_lossy(),
+            "email": "own@example.test"
+        });
+        let context = crate::failover::dispatch::Context {
+            provider: "claude".into(),
+            platform: "linux",
+            home: dir.path().to_path_buf(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = super::collect(&candidate, &context).await;
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "needs_sign_in", "{out}");
+        assert!(
+            requests.is_empty(),
+            "refresh is keyed on mode, never on storage: {requests:?}"
+        );
+    }
+
+    #[test]
+    fn live_cli_login_near_expiry_makes_no_token_post() {
+        let dir = fixture();
+        let now = crate::claude_usage::now_ms();
+        write(
+            &dir.path().join(".claude/.credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"live-token","refreshToken":"live-refresh",
+                "expiresAt":now + 120_000,"subscriptionType":"pro"}}),
+        );
+        let creds = dir.path().join(".claude/.credentials.json");
+        let before = std::fs::read(&creds).unwrap();
+        let usage = json!({"five_hour":{"utilization":12,"resets_at":"2026-11-26T20:00:00Z"},
+            "cedar_ember":{"eligible":true,"grants":[]},
+            "juniper_tide":{"eligible":false,"available":false,"resets_per_week":0,"next_available_at":null}});
+        let profile = json!({"account":{"uuid":"11111111-1111-1111-1111-111111111111","email":"user@example.test","has_claude_max":true},
+            "organization":{"uuid":"33333333-3333-3333-3333-333333333333","rate_limit_tier":"default_claude_max_20x"}});
+        let prepaid = json!({"amount":2500,"currency":"USD","next_expires_at":null});
+        let (origin, worker) = server_with(vec![
+            ("200 OK", profile.to_string()),
+            ("200 OK", usage.to_string()),
+            ("200 OK", prepaid.to_string()),
+        ]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let requests = worker.join().unwrap();
+        assert_eq!(out["failureCode"], Value::Null, "{out}");
+        assert!(
+            requests.iter().all(|r| r.starts_with("GET ")),
+            "refresh is never applied to a live-session login: {requests:?}"
+        );
+        assert_eq!(std::fs::read(&creds).unwrap(), before);
+    }
+
+    #[test]
+    fn mac_store_listing_ignores_unrelated_entries_and_finds_claude_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = home.join("Library/Application Support");
+        discovery_fixture_markers(&store.join("Claude-work"));
+        for i in 0..70 {
+            std::fs::create_dir_all(store.join(format!("SomeApp{i}"))).unwrap();
+        }
+        std::fs::create_dir_all(store.join("Caf\u{e9}")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(store.join("SomeApp0"), store.join("OtherLink")).unwrap();
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "mac",
+            home: home.to_path_buf(),
+            ccs: home.join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory_with(&ctx, true, discovery_fixture_cache));
+        let selectors: Vec<String> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| c["selectors"].as_array().into_iter().flatten())
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            selectors.iter().any(|v| v == "claude-desktop-profile:work"),
+            "Claude-work found despite 70 unrelated dirs, a non-ASCII name and a symlink: {out}"
+        );
+    }
+
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_desktop_discovery_reads_application_support_roots_and_mac_launchers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude"));
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude-work"));
+        write(
+            &home.join(".ccs/claude-desktop-profiles.json"),
+            json!({"version":1,"profiles":[
+                {"id":"livia","email":"livia@example.test",
+                 "mac":{"launcherName":"Claude","isDefault":false,
+                        "profilePath":home.join("Library/Application Support/Claude-livia").to_string_lossy()}},
+                {"id":"winonly","email":"winonly@example.test",
+                 "windows":{"launcherName":"Claude","isDefault":true,
+                            "profilePath":"C:\\Users\\x\\AppData\\Roaming\\Claude"}}
+            ]}),
+        );
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude-livia"));
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "mac",
+            home: home.to_path_buf(),
+            ccs: home.join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory_with(&ctx, true, discovery_fixture_cache));
+        let mut selectors: Vec<&str> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| {
+                c["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+            })
+            .collect();
+        selectors.sort();
+        selectors.dedup();
+        for expected in [
+            "claude-desktop-profile:default",
+            "claude-desktop-profile:work",
+            "claude-desktop-profile:livia",
+        ] {
+            assert!(
+                selectors.contains(&expected),
+                "missing {expected} in {selectors:?}: {out}"
+            );
+        }
+        assert!(
+            !selectors.contains(&"claude-desktop-profile:winonly"),
+            "a windows-only launcher produces no mac desktop candidate: {out}"
+        );
+        let livia = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| {
+                c["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == "claude-desktop-profile:livia")
+            })
+            .unwrap_or_else(|| panic!("no livia candidate: {out}"));
+        assert_eq!(livia["email"], "livia@example.test", "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_desktop_discovery_marks_an_undecryptable_cache_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        discovery_fixture_markers(&home.join("Library/Application Support/Claude"));
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "mac",
+            home: home.to_path_buf(),
+            ccs: home.join(".ccs"),
+            claude_profile: None,
+        };
+        let failing: DesktopDecrypt =
+            |_: &Path| Err(crate::claude_usage::Unavailable::new("unavailable"));
+        let out = proof::scope(|| inventory_with(&ctx, true, failing));
+        assert_eq!(out["candidates"], json!([]), "{out}");
+        assert_eq!(
+            out["incompleteSelectors"],
+            json!([
+                "claude-desktop-profile:default",
+                "claude-profile:default",
+                "discover"
+            ]),
+            "{out}"
+        );
+    }
+
+    #[cfg(unix)]
+
+
+    #[test]
+    fn r3neon_h4c_fault_invalid_grant_refresh_updates_own_health_row() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let creds = dir.path().join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&creds).unwrap()).unwrap();
+        doc["claudeAiOauth"]["refreshTokenExpiresAt"] = json!(now + 86_400_000);
+        std::fs::write(&creds, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let before_bytes = std::fs::read(&creds).unwrap();
+        let (origin, worker) = server_with(vec![(
+            "400 Bad Request",
+            r#"{"error":"invalid_grant"}"#.to_owned(),
+        )]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inv["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let _ = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "needs_sign_in", "{out}");
+        assert_eq!(std::fs::read(&creds).unwrap(), before_bytes);
+        let health = crate::signin::run(&json!({"home": home, "nowMs": now})).unwrap();
+        let own = &health["aacOwnLogins"][0];
+        assert_eq!(
+            own["state"], "needs_sign_in",
+            "R3-H4c: after invalid_grant refresh, own health row stayed signed_in: {health}"
+        );
+    }
+
+    #[test]
+    fn r3neon_h4c_neighbor_503_refresh_keeps_own_health_row_not_signed_out() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        own_login_fixture(dir.path(), "gmail", now + 60_000);
+        let creds = dir.path().join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&creds).unwrap()).unwrap();
+        doc["claudeAiOauth"]["refreshTokenExpiresAt"] = json!(now + 86_400_000);
+        std::fs::write(&creds, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let (origin, worker) = server_with(vec![("503 Service Unavailable", "{}".to_owned())]);
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let home = dir.path().to_string_lossy().to_string();
+        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let wanted = inv["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        let _ = worker.join().unwrap();
+        assert_eq!(out["failureCode"], "unavailable", "{out}");
+        let health = crate::signin::run(&json!({"home": home, "nowMs": now})).unwrap();
+        assert_eq!(health["aacOwnLogins"][0]["state"], "signed_in", "{health}");
+    }
+
+    #[test]
+    fn r3neon_m3_fault_non_ascii_own_store_reports_incomplete_without_poisoning_inventory() {
+        let dir = live_fixture();
+        let store = dir.path().join(".ccs/claude-own-logins");
+        std::fs::create_dir_all(store.join("caf\u{e9}")).unwrap();
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "ubuntu",
+            home: dir.path().to_owned(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory(&ctx));
+        assert_ne!(out, proof::fallback(), "R3-M3: non-ASCII in own store poisoned whole inventory: {out}");
+        let incomplete = out["incompleteSelectors"].as_array().expect("incompleteSelectors present");
+        assert!(
+            incomplete.iter().any(|v| v.as_str() == Some("aac-own-login:*")),
+            "R3-M3: expected aac-own-login:* in incompleteSelectors: {out}"
+        );
+        assert!(
+            !out["candidates"].as_array().unwrap().is_empty(),
+            "R3-M3: live ~/.claude candidate must survive own store incomplete: {out}"
+        );
+    }
+
+    #[test]
+    fn r3neon_m3_neighbor_valid_long_own_folder_installs_and_reads() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        let name = "b".repeat(68);
+        let staging = format!(".staging-{name}");
+        let store = dir.path().join(".ccs/claude-own-logins");
+        let sdir = store.join(&staging);
+        write(&sdir.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"long@example.test"}}));
+        write(&sdir.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}));
+        let inst = crate::signin::own_install(&json!({"ccsDir": dir.path().join(".ccs"), "name": name, "staging": staging, "expectedEmail": "long@example.test"}));
+        assert_eq!(inst["email"], "long@example.test", "{inst}");
+        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir": dir.path()})).unwrap();
+        let wanted = format!("aac-own-login:{name}");
+        assert!(inv["candidates"].as_array().unwrap().iter().any(|c| c["selectors"].as_array().unwrap().iter().any(|s| s == &wanted)), "{inv}");
+    }
+
+    #[test]
+    fn r3neon_l1_fault_inventory_respects_ccs_dir_like_own_install() {
+        if std::env::var("AAC_L1_CHILD").is_err() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            let custom_ccs = dir.path().join("custom-ccs");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::create_dir_all(&custom_ccs).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let out = std::process::Command::new(exe)
+                .args(["--exact", "failover::claude::tests::r3neon_l1_fault_inventory_respects_ccs_dir_like_own_install", "--nocapture"])
+                .env("AAC_L1_CHILD", "1")
+                .env("HOME", &home)
+                .env("CCS_DIR", &custom_ccs)
+                .env_remove("CCS_HOME")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "R3-L1 child failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let custom_ccs = PathBuf::from(std::env::var_os("CCS_DIR").unwrap());
+        let now = crate::claude_usage::now_ms();
+        let sdir = custom_ccs.join("claude-own-logins/.staging-gmail");
+        write(&sdir.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}));
+        write(&sdir.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}));
+        let inst = crate::signin::own_install(&json!({"name": "gmail", "staging": ".staging-gmail", "expectedEmail": "own@example.test"}));
+        assert_eq!(inst["email"], "own@example.test", "{inst}");
+        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude"})).unwrap();
+        assert!(
+            inv["candidates"].as_array().unwrap().iter().any(|c| c["selectors"].as_array().unwrap().iter().any(|s| s == "aac-own-login:gmail")),
+            "R3-L1: failover-inventory ignored CCS_DIR while own_install used it! inv={inv}"
+        );
+    }
+
+    #[test]
+    fn r3neon_l1_neighbor_inventory_reads_default_home_ccs() {
+        if std::env::var("AAC_L1N_CHILD").is_err() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let out = std::process::Command::new(exe)
+                .args(["--exact", "failover::claude::tests::r3neon_l1_neighbor_inventory_reads_default_home_ccs", "--nocapture"])
+                .env("AAC_L1N_CHILD", "1")
+                .env("HOME", &home)
+                .env_remove("CCS_DIR")
+                .env_remove("CCS_HOME")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "R3-L1 neighbor child failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let now = crate::claude_usage::now_ms();
+        let sdir = home.join(".ccs/claude-own-logins/.staging-gmail");
+        write(&sdir.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}));
+        write(&sdir.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}));
+        let inst = crate::signin::own_install(&json!({"name": "gmail", "staging": ".staging-gmail", "expectedEmail": "own@example.test"}));
+        assert_eq!(inst["email"], "own@example.test", "{inst}");
+        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude"})).unwrap();
+        assert!(inv["candidates"].as_array().unwrap().iter().any(|c| c["selectors"].as_array().unwrap().iter().any(|s| s == "aac-own-login:gmail")), "{inv}");
+    }
 }

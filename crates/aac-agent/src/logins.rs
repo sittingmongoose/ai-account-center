@@ -1745,4 +1745,48 @@ mod tests {
         assert_eq!(unapplied["folder"], expected_folder);
         assert!(!profile.join("settings.json").exists());
     }
+
+    #[test]
+    fn own_logins_stay_out_of_login_inventory_and_apply() {
+        let home = home();
+        let own_dir = home.path().join(".ccs/claude-own-logins/gmail");
+        std::fs::create_dir_all(&own_dir).unwrap();
+        std::fs::write(
+            own_dir.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"own-access","refreshToken":"own-refresh","expiresAt":9000000000000u64}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            own_dir.join(".claude.json"),
+            json!({"oauthAccount":{"emailAddress":"owner@example.test","accountUuid":"11111111-1111-1111-1111-111111111111","organizationUuid":"22222222-2222-2222-2222-222222222222"}}).to_string(),
+        )
+        .unwrap();
+        let inventory = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        let names: Vec<String> = inventory["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !names.iter().any(|name| name == "gmail"),
+            "own folder never joins login-inventory: {names:?}"
+        );
+        assert!(
+            inventory["profileFolders"].get("gmail").is_none(),
+            "own folder has no profile folder key: {}",
+            inventory["profileFolders"]
+        );
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        let fp = credential::fingerprint(TOKEN);
+        let err = run("login-apply", &apply_args(&home, "gmail", &fp, "absent")).unwrap_err();
+        assert!(
+            !own_dir.join("settings.json").exists(),
+            "login-apply never writes into the own store: {err:?}"
+        );
+    }
 }

@@ -319,4 +319,58 @@ mod tests {
             r#"["cursor:acct:00000001","cursor","ubuntu",null,null]"#
         );
     }
+
+    #[test]
+    fn r3neon_h2a_fault_claude_bound_email_reads_desktop_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = json!({
+            "version": 1,
+            "profiles": [{
+                "id": "gmail",
+                "email": "owner@example.test",
+                "windows": {
+                    "launcherName": "Claude",
+                    "profilePath": "C:\\Users\\x\\AppData\\Local\\Claude",
+                    "isDefault": true,
+                    "sshHost": "jared-windows"
+                }
+            }]
+        });
+        std::fs::write(dir.path().join("claude-desktop-profiles.json"), doc.to_string()).unwrap();
+        assert_eq!(
+            claude_bound_email(dir.path(), "claude:gmail"),
+            Some("owner@example.test".to_owned()),
+            "R3-H2a: claude_bound_email must resolve accounts from claude-desktop-profiles.json"
+        );
+    }
+
+    #[test]
+    fn r3neon_h2b_fault_claude_bound_email_reads_pending_expected_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts_dir = dir.path().join("accounts");
+        std::fs::create_dir_all(&accounts_dir).unwrap();
+        let pending_file = accounts_dir.join("claude-pending.json");
+        let doc = json!({
+            "version": 1,
+            "profiles": [{
+                "id": "work",
+                "label": null,
+                "expectedEmail": "owner@example.test",
+                "createdAt": "2026-12-20T00:00:00Z",
+                "mac": {"launcherName": "Claude", "profilePath": "/Users/x/Claude", "sshHost": "jared-mac"},
+                "windows": {"launcherName": "Claude", "profilePath": "C:\\Users\\x\\Claude", "sshHost": "jared-windows"}
+            }]
+        });
+        std::fs::write(&pending_file, doc.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&pending_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            claude_bound_email(dir.path(), "claude:work"),
+            Some("owner@example.test".to_owned()),
+            "R3-H2b: claude_bound_email must read expectedEmail from claude-pending.json"
+        );
+    }
 }

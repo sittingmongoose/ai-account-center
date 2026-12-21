@@ -1159,6 +1159,21 @@ mod tests {
         let claude = json!({ "status": "ok", "provider": "claude", "signInNeeded": ["windows"] });
         let (word, _, _, _) = row_status("claude", &claude, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Sign-in needed on Windows");
+        let own_only = json!({
+            "status": "ok", "provider": "claude",
+            "aacOwnSignInNeeded": ["aac-own-login:Z2lhbWw"]
+        });
+        let (word, _, _, _) = row_status("claude", &own_only, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "AI Account Center sign-in needed");
+        let both = json!({
+            "status": "ok", "provider": "claude", "signInNeeded": ["mac"],
+            "aacOwnSignInNeeded": ["aac-own-login:Z2lhbWw"]
+        });
+        let (word, _, _, _) = row_status("claude", &both, None, &clock(1_763_121_600_000.0));
+        assert_eq!(
+            word,
+            "Sign-in needed on Mac \u{b7} AI Account Center sign-in needed"
+        );
     }
 
     #[test]
@@ -1331,5 +1346,102 @@ mod tests {
             &clock(1_763_121_600_000.0),
         );
         assert_eq!(some[0].label, "Add another Z.ai Coding Plan key");
+    }
+
+    #[test]
+    fn claude_rows_offer_own_sign_in_again_for_setup_and_highlight_when_needed() {
+        let data = json!({ "providers": [{ "id": "claude", "capabilities": { "remove": true, "signInAgain": true } }] });
+        let mut context = ctx();
+        context.profiles = vec![json!({
+            "id": "work",
+            "mac": { "canOpen": true, "isDefault": true, "profilePath": "/x/Claude" },
+            "windows": { "canOpen": true, "launchUri": "ccs-claude://launch/work" }
+        })];
+        context.registry = json!({ "accounts": [
+            { "id": "claude:work", "actions": { "remove": true, "signInAgain": true } },
+            { "id": "claude:unbound", "actions": { "remove": true, "signInAgain": false } }
+        ] });
+        let own_dead = json!({
+            "id": "claude:work", "provider": "claude", "email": "me@example.com",
+            "capabilities": { "claudeProfileId": "work" },
+            "aacOwnSignInNeeded": ["aac-own-login:Z2lhbWw"]
+        });
+        let actions = row_actions("claude", &own_dead, &data, &context, &clock(1_763_121_600_000.0));
+        let again = actions
+            .iter()
+            .find(|action| action.act == "signin-again")
+            .expect("own sign-in again action");
+        assert!(again.enabled, "{actions:?}");
+        assert_eq!(again.style, "accent-line", "{actions:?}");
+        assert!(again.tip.contains("own Claude sign-in needs you again"));
+
+        let healthy = json!({
+            "id": "claude:work", "provider": "claude", "email": "me@example.com",
+            "capabilities": { "claudeProfileId": "work" }
+        });
+        let actions = row_actions("claude", &healthy, &data, &context, &clock(1_763_121_600_000.0));
+        let setup = actions
+            .iter()
+            .find(|action| action.act == "signin-again")
+            .expect("initial setup sign-in again action");
+        assert!(setup.enabled, "{actions:?}");
+        assert_eq!(setup.style, "default", "{actions:?}");
+        assert!(setup.tip.contains("Set up or reconnect"));
+
+        let cannot_sign_in = json!({
+            "id": "claude:unbound", "provider": "claude",
+            "capabilities": { "claudeProfileId": "unbound" }
+        });
+        let actions = row_actions("claude", &cannot_sign_in, &data, &context, &clock(1_763_121_600_000.0));
+        assert!(
+            actions.iter().all(|action| action.act != "signin-again"),
+            "rows whose registry disallows signInAgain must not offer Sign in again: {actions:?}"
+        );
+
+        let no_email_row = json!({
+            "id": "claude:anonymous", "provider": "claude",
+            "capabilities": { "claudeProfileId": "anonymous" }
+        });
+        let actions = row_actions("claude", &no_email_row, &data, &context, &clock(1_763_121_600_000.0));
+        assert!(
+            actions.iter().all(|action| action.act != "signin-again"),
+            "unbound rows without email must not offer Sign in again: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn r3neon_h2_ui_fault_claude_row_without_own_needed_offers_signin_again_button() {
+        let data = json!({ "providers": [{ "id": "claude", "capabilities": { "remove": true, "signInAgain": true } }] });
+        let healthy = json!({
+            "id": "claude:work", "provider": "claude", "email": "me@example.com",
+            "capabilities": { "claudeProfileId": "work" }
+        });
+        let mut context = ctx();
+        context.registry = json!({ "accounts": [
+            { "id": "claude:work", "actions": { "remove": true, "signInAgain": true } }
+        ] });
+        let actions = row_actions("claude", &healthy, &data, &context, &clock(1_763_121_600_000.0));
+        assert!(
+            actions.iter().any(|a| a.act == "signin-again" && a.enabled),
+            "R3-H2 UI: Claude row without aacOwnSignInNeeded offers no Sign in again button for initial setup! actions={actions:?}"
+        );
+    }
+
+    #[test]
+    fn r3neon_h2_ui_neighbor_claude_row_with_own_needed_shows_status_and_button() {
+        let data = json!({ "providers": [{ "id": "claude", "capabilities": { "remove": true, "signInAgain": true } }] });
+        let account = json!({
+            "id": "claude:work", "provider": "claude", "email": "me@example.com",
+            "capabilities": { "claudeProfileId": "work" },
+            "aacOwnSignInNeeded": ["aac-own-login:Y2xhdWRlOndvcms"]
+        });
+        let mut context = ctx();
+        context.registry = json!({ "accounts": [
+            { "id": "claude:work", "actions": { "remove": true, "signInAgain": true } }
+        ] });
+        let actions = row_actions("claude", &account, &data, &context, &clock(1_763_121_600_000.0));
+        assert!(actions.iter().any(|a| a.act == "signin-again" && a.enabled), "{actions:?}");
+        let (word, _, _, _) = row_status("claude", &account, None, &clock(1_763_121_600_000.0));
+        assert!(word.contains("AI Account Center sign-in needed"), "{word}");
     }
 }

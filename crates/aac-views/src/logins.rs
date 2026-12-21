@@ -1955,4 +1955,94 @@ mod tests {
         assert_eq!(row.health, "needs_you");
         assert_eq!(row.health_text, "Only an older backup here");
     }
+
+    #[test]
+    fn r3neon_h4a_fault_logins_compose_keeps_aac_own_rows() {
+        let sign_in = [
+            json!({"name":"owner@example.test","provider":"claude","platform":"ubuntu","machine":"ubuntu","state":"ok","accessExpiresAt":iso(NOW + 3_600_000),"refreshExpiresAt":iso(NOW + 10 * DAY_MS),"loggedOutAt":null,"fixCommand":"","aacOwn":true}),
+            json!({"name":"party@example.test","provider":"claude","platform":"ubuntu","machine":"ubuntu","state":"logged_out","accessExpiresAt":null,"refreshExpiresAt":null,"loggedOutAt":iso(NOW - 1000),"fixCommand":"","aacOwn":true}),
+            json!({"name":"mystery@example.test","provider":"claude","platform":"ubuntu","machine":"ubuntu","state":"unknown","accessExpiresAt":null,"refreshExpiresAt":null,"loggedOutAt":null,"fixCommand":"","aacOwn":true}),
+        ];
+        let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
+        assert_eq!(
+            view.rows.len(),
+            3,
+            "R3-H4a / R2-M2: aac_views::logins::compose dropped AAC own rows! rendered={:?}",
+            view.rows
+        );
+        let signed = view
+            .rows
+            .iter()
+            .find(|r| r.account == "owner@example.test")
+            .expect("signed own row");
+        assert_eq!(signed.kind, "aac-own");
+        assert_eq!(signed.health, "ok");
+        let lapsed = view
+            .rows
+            .iter()
+            .find(|r| r.account == "party@example.test")
+            .expect("lapsed own row");
+        assert_eq!(lapsed.health, "needs_you");
+        assert_eq!(lapsed.health_text, "Sign in again needed");
+        let mystery = view
+            .rows
+            .iter()
+            .find(|r| r.account == "mystery@example.test")
+            .expect("unknown own row");
+        assert_eq!(mystery.health, "unknown");
+    }
+
+    #[test]
+    fn r3neon_h4b_fault_logins_compose_keeps_unknown_non_email_own_row() {
+        let sign_in = [
+            json!({"name":"Z21haWw","provider":"claude","platform":"ubuntu","machine":"ubuntu","state":"unknown","accessExpiresAt":null,"refreshExpiresAt":null,"loggedOutAt":null,"fixCommand":"","aacOwn":true}),
+        ];
+        let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
+        assert_eq!(
+            view.rows.len(),
+            1,
+            "R3-H4b / R2-M2: aac_views::logins::compose dropped unknown own row! rendered={:?}",
+            view.rows
+        );
+        assert_eq!(view.rows[0].health, "unknown");
+        assert_eq!(view.rows[0].health_text, "Expiry not known");
+    }
+
+    #[test]
+    fn r3neon_h4_neighbor_logins_compose_keeps_normal_claude_profile() {
+        let sign_in = [
+            json!({"name":"gmail","provider":"claude","platform":"ubuntu","machine":"ubuntu","state":"logged_out","accessExpiresAt":null,"refreshExpiresAt":null,"loggedOutAt":null,"fixCommand":""}),
+        ];
+        let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].health, "needs_you");
+        assert_eq!(view.rows[0].health_text, "Signed out");
+    }
+
+    #[test]
+    fn aac_own_sign_in_needed_on_account_flags_own_login_health_row() {
+        let accounts = [json!({
+            "id": "claude:gmail",
+            "provider": "claude",
+            "email": "owner@example.test",
+            "status": "ok",
+            "aacOwnSignInNeeded": ["aac-own-login:gmail"]
+        })];
+        let sign_in = [json!({
+            "name": "owner@example.test",
+            "provider": "claude",
+            "platform": "ubuntu",
+            "machine": "ubuntu",
+            "state": "ok",
+            "accessExpiresAt": iso(NOW + 3_600_000),
+            "refreshExpiresAt": iso(NOW + 10 * DAY_MS),
+            "loggedOutAt": null,
+            "fixCommand": "",
+            "aacOwn": true
+        })];
+        let view = compose(&accounts, None, &sign_in, &[], &empty_inventory(), NOW);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].health, "needs_you");
+        assert_eq!(view.rows[0].health_text, "Sign in again needed");
+    }
 }

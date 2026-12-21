@@ -226,4 +226,30 @@ mod tests {
             "https://accounts.google.com"
         );
     }
+
+    #[test]
+    fn claude_own_signin_start_is_admitted_by_the_front_door() {
+        let request = json!({
+            "jobId": "job_0123456789abcdef",
+            "frontDoorPid": 42,
+            "provider": "claude",
+            "kind": "supervised-cli",
+            "mode": "signin-again",
+            "accountId": "claude:gmail",
+            "profileName": "gmail",
+            "platform": "ubuntu",
+            "allowedOrigins": ["https://claude.ai", "https://claude.com"],
+            "timeoutMs": 900000,
+            "command": {
+                "file": "/usr/bin/ssh",
+                "args": ["ubuntu-vm", "claude auth login --claudeai"],
+                "env": {},
+                "pty": false
+            }
+        });
+        let (_deadline, wire) = agent_start(Path::new("/fixture/ccs"), &request.to_string())
+            .expect("claude own start admitted");
+        assert_eq!(wire["provider"], "claude");
+        assert_eq!(wire["kind"], "supervised-cli");
+    }
 }
