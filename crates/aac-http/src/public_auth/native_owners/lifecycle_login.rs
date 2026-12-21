@@ -1725,4 +1725,147 @@ mod own_name_tests {
             own_login_name("claude:gmail")
         );
     }
+    #[cfg(unix)]
+    async fn agent_call_e2e(verb: &str, args: serde_json::Value) -> serde_json::Value {
+        let payload =
+            json!({"protocol":1,"verb":verb,"id":"e2e","deadlineMs":60000,"args":args}).to_string()
+                + "\n";
+        let mut output = Vec::new();
+        let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+            .await
+            .expect("agent run");
+        assert_eq!(code, 0, "agent verb {verb}");
+        let text = String::from_utf8(output).expect("agent event utf8");
+        let event: serde_json::Value = serde_json::from_str(&text).expect("agent event");
+        event["value"].clone()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_own_signin_runs_on_the_data_chosen_host_end_to_end() {
+        if std::env::var("AAC_E2E_CHILD").is_err() {
+            let exe = std::env::current_exe().unwrap();
+            let out = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "public_auth::native_owners::lifecycle_login::own_name_tests::remote_own_signin_runs_on_the_data_chosen_host_end_to_end",
+                    "--nocapture",
+                ])
+                .env("AAC_E2E_CHILD", "1")
+                .env("AAC_DASHBOARD_COMPUTER", "none")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "off-host child failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        use crate::public_auth::{DashboardEvents, HubCache, native_owners::Groups};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Weak;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (tx, _rx) = tokio::sync::broadcast::channel(1);
+        let (native, _jobs) = super::NativeOwners::start(
+            root.clone(),
+            Groups::default(),
+            HubCache::default(),
+            DashboardEvents(tx),
+            Weak::new(),
+            std::sync::Arc::new(
+                crate::agent_transport::Agents::new(root.clone()).with_fixture_registry(),
+            ),
+        )
+        .unwrap();
+
+        let host = super::claude_own_host(&native)
+            .await
+            .expect("host chosen from data");
+        assert_eq!(host.id, "ubuntu", "the lowest usage rank serves the own sign-in");
+        assert_eq!(host.ssh_host.as_deref(), Some("ubuntu"), "chosen host is remote");
+
+        let name = own_login_name("claude:gmail");
+        let command = super::claude_own_terminal_command(&native, &host, &name).await;
+        assert!(command.starts_with("ssh ubuntu '"), "{command}");
+
+        let ubuntu_home = dir.path().join("ubuntu-home");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let write_exe = |path: &std::path::Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write_exe(&bin.join("ssh"), "#!/bin/sh\nshift\nexec /bin/sh -c \"$1\"\n");
+        write_exe(
+            &bin.join("claude"),
+            "#!/bin/sh\nmkdir -p \"$CLAUDE_CONFIG_DIR\" || exit 1\nprintf '%s' '{\"oauthAccount\":{\"emailAddress\":\"owner@example.test\",\"accountUuid\":\"22222222-2222-2222-2222-222222222222\",\"organizationUuid\":\"33333333-3333-3333-3333-333333333333\"}}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"fake-access\",\"refreshToken\":\"fake-refresh\",\"expiresAt\":9000000000000,\"refreshTokenExpiresAt\":9000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
+        );
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .env("PATH", &path)
+            .env("HOME", &ubuntu_home)
+            .env_remove("CCS_HOME")
+            .env_remove("CCS_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success(), "printed command runs: {command}");
+        let ccs = ubuntu_home.join(".ccs");
+        let staging = ccs
+            .join(aac_core::signin::OWN_LOGINS_DIR)
+            .join(format!(".staging-{name}"));
+        assert!(
+            staging.join(".credentials.json").exists(),
+            "the fake claude wrote the staging login on the chosen host"
+        );
+
+        let installed = agent_call_e2e(
+            "claude-own-install",
+            json!({
+                "name": name,
+                "staging": format!(".staging-{name}"),
+                "expectedEmail": "owner@example.test",
+                "ccsDir": ccs,
+            }),
+        )
+        .await;
+        assert_eq!(installed["email"], "owner@example.test", "{installed}");
+        let installed_dir = ccs.join(aac_core::signin::OWN_LOGINS_DIR).join(&name);
+        assert!(installed_dir.join(".credentials.json").exists());
+
+        let inventory = agent_call_e2e(
+            "failover-inventory",
+            json!({"version":1,"action":"inventory","provider":"claude","homeDir":ubuntu_home}),
+        )
+        .await;
+        let wanted = format!("aac-own-login:{name}");
+        assert!(
+            inventory["candidates"]
+                .as_array()
+                .expect("candidates")
+                .iter()
+                .any(|c| c["selectors"]
+                    .as_array()
+                    .is_some_and(|ss| ss.iter().any(|v| v.as_str() == Some(wanted.as_str())))),
+            "the installed own login is read back as a source: {inventory}"
+        );
+        assert!(
+            !inventory.to_string().contains("fake-access"),
+            "no token reaches the inventory reply"
+        );
+
+        let removed = agent_call_e2e(
+            "claude-own-remove",
+            json!({"name": name, "ccsDir": ccs}),
+        )
+        .await;
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(!installed_dir.exists(), "removal deletes the whole own folder");
+    }
+
 }
