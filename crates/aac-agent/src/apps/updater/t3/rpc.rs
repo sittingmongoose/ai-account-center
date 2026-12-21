@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-use super::{WINDOWS_NAME, exact_version, runtime_install, truthy};
+use super::{WINDOWS_NAME, exact_version, t3_runtime_in_use, truthy};
 use crate::apps::updater::{
     CommandSpec, Context, FailureCause, Platform, UpdateFailure, processes, shared,
 };
@@ -480,8 +480,10 @@ async fn discover_endpoint(
                 vec![shim.into_os_string()]
             });
         }
-        if let Some(executable) = runtime_install(&cx.host.home) {
-            candidates.push(vec![executable.into_os_string()]);
+        if let Some(runtime) = t3_runtime_in_use(&cx.host, &cx, proc).await
+            && runtime.version.is_some()
+        {
+            candidates.push(vec![runtime.path.into_os_string()]);
         }
         if let Some(version) = fields
             .get("serverVersion")
@@ -489,7 +491,12 @@ async fn discover_endpoint(
             .and_then(Value::as_str)
         {
             if exact_version(version).is_some() {
-                let pinned = base.join("runtime/versions").join(version).join("t3");
+                let pinned = cx
+                    .host
+                    .home
+                    .join(".t3/runtime/versions")
+                    .join(version)
+                    .join("t3");
                 if pinned.is_file() {
                     candidates.push(vec![pinned.into_os_string()]);
                 }

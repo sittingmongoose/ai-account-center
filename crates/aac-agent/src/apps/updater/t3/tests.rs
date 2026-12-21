@@ -399,17 +399,18 @@ async fn absent_installations_never_probe() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn runtime_detection_uses_launcher_fallback_binary_and_timeout() {
+async fn runtime_detection_uses_launcher_rejects_unselected_versions_and_propagates_timeout() {
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let old_bin = create_runtime(&home, OLD);
-    let new_bin = create_runtime(&home, NEW);
-    assert_eq!(runtime_install(&home), Some(new_bin.clone()));
+    let _new_bin = create_runtime(&home, NEW);
+    let sys_idle = Arc::new(MockSystem::new());
+    let cx_idle = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys_idle);
+    assert!(detect_t3(&cx_idle).await.is_none());
 
     let launcher = home.join(".local/bin/t3");
     std::fs::create_dir_all(launcher.parent().expect("bin")).expect("bin");
     std::os::unix::fs::symlink(&old_bin, &launcher).expect("symlink");
-    assert_eq!(runtime_install(&home), Some(launcher.clone()));
 
     let sys = Arc::new(MockSystem::new().on_run(|_| Err(UpdateFailure::new("timeout"))));
     let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
@@ -1704,7 +1705,8 @@ async fn mac_runtime_updates_when_desktop_is_already_current() {
     let cx = context_with_arch(root.path(), Platform::Mac, "aarch64", sys.clone());
     let bundle = cx.host.system(processes::T3_MAC_BUNDLE);
     write_plist(&bundle, MAC_ID, NEW);
-    let _rt = create_runtime(&cx.host.home, OLD);
+    let old_rt = create_runtime(&cx.host.home, OLD);
+    write_script_launcher(&cx.host.home, &old_rt);
     let install = Installed::new(
         "t3-code",
         Platform::Mac,
@@ -2928,4 +2930,756 @@ async fn update_t3_takes_self_update_when_offered_and_reports_updated_row() {
     assert_eq!(row["restartedProcesses"], 1);
     assert_eq!(row["forcedStops"], 0);
     assert_eq!(row["restartTargets"], json!([{"kind": "desktop"}]));
+}
+
+#[cfg(unix)]
+const STAGED_PREV: &str = "0.1.18-nightly.20261217.6386";
+#[cfg(unix)]
+const STAGED_OLD: &str = "0.1.18-nightly.20261220.6517";
+#[cfg(unix)]
+const STAGED_NEW: &str = "0.1.18-nightly.20261221.6587";
+
+fn write_script_launcher(home: &Path, target: &Path) -> PathBuf {
+    let launcher = home.join(".local/bin/t3");
+    std::fs::create_dir_all(launcher.parent().expect("bin")).expect("bin");
+    let escaped = target.to_string_lossy().replace('\'', "'\\''");
+    std::fs::write(&launcher, format!("#!/bin/sh\nexec '{escaped}' \"$@\"\n")).expect("launcher");
+    launcher
+}
+
+#[cfg(unix)]
+fn write_service_state_v4(home: &Path, active: &str, from: &str, target: &str, status: &str) {
+    common::write_private_json(
+        &home.join(".t3/runtime/service-state.json"),
+        &json!({
+            "protocol": 4,
+            "activeVersion": active,
+            "update": {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "fromVersion": from,
+                "targetVersion": target,
+                "status": status
+            }
+        }),
+    )
+    .expect("service-state");
+}
+
+#[cfg(unix)]
+fn write_service_unit(home: &Path, version: &str) {
+    let unit = home.join(".config/systemd/user/t3code.service");
+    std::fs::create_dir_all(unit.parent().expect("unit dir")).expect("unit dir");
+    let exec = home.join(".t3/runtime/versions").join(version).join("t3");
+    std::fs::write(
+        &unit,
+        format!(
+            "[Service]\nExecStart={} __service-launcher\n",
+            exec.display()
+        ),
+    )
+    .expect("unit");
+}
+
+#[cfg(unix)]
+struct VersionProbe {
+    main_pid: Option<String>,
+    launcher_version: Option<String>,
+}
+
+#[cfg(unix)]
+impl crate::apps::Probe for VersionProbe {
+    async fn run(&self, program: &Path, args: &[OsString], _: u64) -> crate::apps::ProbeResult {
+        let words: Vec<String> = args
+            .iter()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        if words.iter().any(|word| word == "--property=MainPID") {
+            return match &self.main_pid {
+                Some(pid) => crate::apps::ProbeResult::Output(format!("{pid}\n")),
+                None => crate::apps::ProbeResult::Failed,
+            };
+        }
+        if words.iter().any(|word| word == "--version") {
+            let text = program.to_string_lossy();
+            if text.contains(STAGED_NEW) {
+                return crate::apps::ProbeResult::Output(format!("{STAGED_NEW}\n"));
+            }
+            if text.contains(STAGED_OLD) {
+                return crate::apps::ProbeResult::Output(format!("{STAGED_OLD}\n"));
+            }
+            if text.contains(NEW) {
+                return crate::apps::ProbeResult::Output(format!("{NEW}\n"));
+            }
+            if text.contains(OLD) {
+                return crate::apps::ProbeResult::Output(format!("{OLD}\n"));
+            }
+            if text.ends_with("/.local/bin/t3")
+                && let Some(version) = &self.launcher_version
+            {
+                return crate::apps::ProbeResult::Output(format!("{version}\n"));
+            }
+        }
+        crate::apps::ProbeResult::Failed
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn staged_download_with_script_launcher_and_v4_state_triggers_update() {
+    let root = tempfile::tempdir().expect("root");
+    let home = root.path().join("home");
+    let old_bin = create_runtime(&home, STAGED_OLD);
+    let new_bin = create_runtime(&home, STAGED_NEW);
+    std::fs::write(
+        old_bin.parent().expect("old dir").join(".install-complete"),
+        format!("{STAGED_OLD}\n"),
+    )
+    .expect("old complete");
+    std::fs::write(
+        new_bin.parent().expect("new dir").join(".install-complete"),
+        format!("{STAGED_NEW}\n"),
+    )
+    .expect("new complete");
+    write_script_launcher(&home, &old_bin);
+    write_service_state_v4(&home, STAGED_OLD, STAGED_PREV, STAGED_OLD, "committed");
+    write_service_unit(&home, STAGED_OLD);
+
+    let old_s = old_bin.to_string_lossy().into_owned();
+    let proc = create_fake_proc(
+        root.path(),
+        &[
+            (
+                "4242",
+                Some(&old_bin),
+                &[&old_s, "__service-launcher"],
+                &["4343"],
+            ),
+            ("4343", Some(&old_bin), &[&old_s, "serve"], &[]),
+        ],
+    );
+    let sys = Arc::new(
+        MockSystem::new()
+            .on_fetch(|_| {
+                Ok(
+                    serde_json::to_vec(&json!([{"tag_name": format!("v{STAGED_NEW}")}]))
+                        .expect("json"),
+                )
+            })
+            .on_run(|spec| {
+                let words: Vec<String> = spec
+                    .argv
+                    .iter()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect();
+                if words.iter().any(|word| word == "--property=MainPID") {
+                    return Ok(CommandOutput {
+                        stdout: "4242\n".into(),
+                    });
+                }
+                if words
+                    .iter()
+                    .any(|word| word == "--property=NeedDaemonReload")
+                {
+                    return Ok(CommandOutput {
+                        stdout: "yes\n".into(),
+                    });
+                }
+                if words.iter().any(|word| word == "--version") {
+                    let version = if words[0].contains(STAGED_NEW) {
+                        STAGED_NEW
+                    } else {
+                        STAGED_OLD
+                    };
+                    return Ok(CommandOutput {
+                        stdout: format!("{version}\n"),
+                    });
+                }
+                Ok(CommandOutput::default())
+            }),
+    );
+    let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
+    let probe = VersionProbe {
+        main_pid: Some("4242".into()),
+        launcher_version: Some(STAGED_OLD.into()),
+    };
+    let dashboard = crate::apps::packages::t3_at(&cx.host, &probe, &proc).await;
+    let install = detect_t3_at(&cx, &proc).await.expect("detected");
+    let row = update_t3_with(
+        &cx,
+        &install,
+        &proc,
+        |_| async { false },
+        |_| async { Err(Fault::generic()) },
+        |_| async { false },
+    )
+    .await
+    .to_value();
+
+    assert_eq!(
+        (
+            dashboard.as_ref().and_then(|item| item.version.as_deref()),
+            install.version.as_deref(),
+            row["status"].as_str(),
+            row["previousVersion"].as_str(),
+            row["version"].as_str(),
+            row["updateAttempted"].as_bool(),
+            row["messageCode"].as_str(),
+        ),
+        (
+            Some(STAGED_OLD),
+            Some(STAGED_OLD),
+            Some("updated"),
+            Some(STAGED_OLD),
+            Some(STAGED_NEW),
+            Some(true),
+            Some("t3_restart_scheduled"),
+        )
+    );
+}
+
+#[cfg(unix)]
+fn staged_mock_system(
+    latest: &'static str,
+    main_pid: Option<&'static str>,
+    launcher_version: Option<&'static str>,
+) -> Arc<MockSystem> {
+    Arc::new(
+        MockSystem::new()
+            .on_fetch(move |_| {
+                Ok(serde_json::to_vec(&json!([{"tag_name": format!("v{latest}")}])).expect("json"))
+            })
+            .on_run(move |spec| {
+                let words: Vec<String> = spec
+                    .argv
+                    .iter()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect();
+                if words.iter().any(|word| word == "--property=MainPID") {
+                    return match main_pid {
+                        Some(pid) => Ok(CommandOutput {
+                            stdout: format!("{pid}\n"),
+                        }),
+                        None => Err(UpdateFailure::failed()),
+                    };
+                }
+                if words
+                    .iter()
+                    .any(|word| word == "--property=NeedDaemonReload")
+                {
+                    return Ok(CommandOutput {
+                        stdout: "yes\n".into(),
+                    });
+                }
+                if words.iter().any(|word| word == "--version") {
+                    let version = if words[0].contains(STAGED_NEW) {
+                        Some(STAGED_NEW)
+                    } else if words[0].contains(STAGED_OLD) {
+                        Some(STAGED_OLD)
+                    } else if words[0].contains(NEW) {
+                        Some(NEW)
+                    } else if words[0].contains(OLD) {
+                        Some(OLD)
+                    } else if words[0].ends_with("/.local/bin/t3") {
+                        launcher_version
+                    } else {
+                        None
+                    };
+                    return match version {
+                        Some(version) => Ok(CommandOutput {
+                            stdout: format!("{version}\n"),
+                        }),
+                        None => Err(UpdateFailure::failed()),
+                    };
+                }
+                Ok(CommandOutput::default())
+            }),
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_runtime_neighbors_agree_between_dashboard_and_updater() {
+    {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let _old_bin = create_runtime(&home, STAGED_OLD);
+        let new_bin = create_runtime(&home, STAGED_NEW);
+        write_script_launcher(&home, &new_bin);
+        write_service_state_v4(&home, STAGED_NEW, STAGED_OLD, STAGED_NEW, "committed");
+        write_service_unit(&home, STAGED_NEW);
+        let new_s = new_bin.to_string_lossy().into_owned();
+        let proc = create_fake_proc(
+            root.path(),
+            &[
+                (
+                    "4242",
+                    Some(&new_bin),
+                    &[&new_s, "__service-launcher"],
+                    &["4343"],
+                ),
+                ("4343", Some(&new_bin), &[&new_s, "serve"], &[]),
+            ],
+        );
+        let sys = staged_mock_system(STAGED_NEW, Some("4242"), Some(STAGED_NEW));
+        let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
+        let probe = VersionProbe {
+            main_pid: Some("4242".into()),
+            launcher_version: Some(STAGED_NEW.into()),
+        };
+        let dashboard = crate::apps::packages::t3_at(&cx.host, &probe, &proc)
+            .await
+            .expect("dashboard");
+        let install = detect_t3_at(&cx, &proc).await.expect("updater");
+        let row = update_t3_with(
+            &cx,
+            &install,
+            &proc,
+            |_| async { false },
+            |_| async { Err(Fault::generic()) },
+            |_| async { false },
+        )
+        .await
+        .to_value();
+        assert_eq!(dashboard.version.as_deref(), Some(STAGED_NEW));
+        assert_eq!(install.version.as_deref(), Some(STAGED_NEW));
+        assert_eq!(row["status"], "current");
+        assert_eq!(row["updateAttempted"], false);
+    }
+
+    {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let old_bin = create_runtime(&home, STAGED_OLD);
+        write_script_launcher(&home, &old_bin);
+        write_service_state_v4(&home, STAGED_OLD, STAGED_PREV, STAGED_OLD, "committed");
+        write_service_unit(&home, STAGED_OLD);
+        let proc = create_fake_proc(root.path(), &[]);
+        let sys = staged_mock_system(STAGED_NEW, None, Some(STAGED_OLD));
+        let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
+        let probe = VersionProbe {
+            main_pid: None,
+            launcher_version: Some(STAGED_OLD.into()),
+        };
+        let dashboard = crate::apps::packages::t3_at(&cx.host, &probe, &proc)
+            .await
+            .expect("dashboard");
+        let install = detect_t3_at(&cx, &proc).await.expect("updater");
+        let row = update_t3_with(
+            &cx,
+            &install,
+            &proc,
+            |_| async { false },
+            |_| async { Err(Fault::generic()) },
+            |_| async { false },
+        )
+        .await
+        .to_value();
+        assert_eq!(dashboard.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(install.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(row["status"], "updated");
+        assert_eq!(row["messageCode"], "t3_restart_scheduled");
+    }
+
+    {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let old_bin = create_runtime(&home, STAGED_OLD);
+        let _new_bin = create_runtime(&home, STAGED_NEW);
+        let launcher = home.join(".local/bin/t3");
+        std::fs::create_dir_all(launcher.parent().expect("bin")).expect("bin");
+        std::os::unix::fs::symlink(&old_bin, &launcher).expect("symlink");
+        let proc = create_fake_proc(root.path(), &[]);
+        let sys = staged_mock_system(STAGED_NEW, None, Some(STAGED_OLD));
+        let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
+        let probe = VersionProbe {
+            main_pid: None,
+            launcher_version: Some(STAGED_OLD.into()),
+        };
+        let dashboard = crate::apps::packages::t3_at(&cx.host, &probe, &proc)
+            .await
+            .expect("dashboard");
+        let install = detect_t3_at(&cx, &proc).await.expect("updater");
+        let row = update_t3_with(
+            &cx,
+            &install,
+            &proc,
+            |_| async { false },
+            |_| async { Err(Fault::generic()) },
+            |_| async { false },
+        )
+        .await
+        .to_value();
+        assert_eq!(dashboard.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(install.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(install.path, launcher);
+        assert_eq!(row["status"], "updated");
+        assert_eq!(row["messageCode"], "t3_restart_scheduled");
+    }
+
+    {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("o'connor home");
+        let old_bin = create_runtime(&home, STAGED_OLD);
+        let _new_bin = create_runtime(&home, STAGED_NEW);
+        write_script_launcher(&home, &old_bin);
+        let proc = create_fake_proc(root.path(), &[]);
+        let sys = staged_mock_system(STAGED_NEW, None, Some(STAGED_OLD));
+        let host = make_host(root.path(), home, Platform::Ubuntu, "x86_64");
+        let cx = Context::new(
+            Platform::Ubuntu,
+            host,
+            sys,
+            Arc::new(Shared::default()),
+            Instant::now() + Duration::from_secs(600),
+            root.path().join("stage"),
+            root.path().join("state"),
+            || false,
+            |_| {},
+        );
+        let probe = VersionProbe {
+            main_pid: None,
+            launcher_version: Some(STAGED_OLD.into()),
+        };
+        let dashboard = crate::apps::packages::t3_at(&cx.host, &probe, &proc)
+            .await
+            .expect("dashboard");
+        let install = detect_t3_at(&cx, &proc).await.expect("updater");
+        let row = update_t3_with(
+            &cx,
+            &install,
+            &proc,
+            |_| async { false },
+            |_| async { Err(Fault::generic()) },
+            |_| async { false },
+        )
+        .await
+        .to_value();
+        assert_eq!(dashboard.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(install.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(row["status"], "updated");
+        assert_eq!(row["messageCode"], "t3_restart_scheduled");
+    }
+
+    {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let old_bin = create_runtime(&home, STAGED_OLD);
+        let new_bin = create_runtime(&home, STAGED_NEW);
+        write_script_launcher(&home, &new_bin);
+        write_service_state_v4(&home, STAGED_OLD, STAGED_PREV, STAGED_OLD, "committed");
+        write_service_unit(&home, STAGED_OLD);
+        let proc = create_fake_proc(root.path(), &[]);
+        let sys = staged_mock_system(STAGED_NEW, None, Some(STAGED_NEW));
+        let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
+        let probe = VersionProbe {
+            main_pid: None,
+            launcher_version: Some(STAGED_NEW.into()),
+        };
+        let dashboard = crate::apps::packages::t3_at(&cx.host, &probe, &proc)
+            .await
+            .expect("dashboard");
+        let install = detect_t3_at(&cx, &proc).await.expect("updater");
+        assert_eq!(dashboard.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(install.version.as_deref(), Some(STAGED_OLD));
+        assert_eq!(install.path, old_bin);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unreadable_t3_state_or_launcher_reports_unknown_without_guessing() {
+    for case in [
+        "corrupt-state",
+        "missing-active",
+        "missing-binary",
+        "unit-without-state",
+        "broken-symlink",
+        "corrupt-script",
+    ] {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let new_bin = create_runtime(&home, STAGED_NEW);
+        let state = home.join(".t3/runtime/service-state.json");
+        match case {
+            "corrupt-state" => {
+                write_script_launcher(&home, &new_bin);
+                std::fs::write(&state, "not json").expect("corrupt");
+            }
+            "missing-active" => {
+                write_script_launcher(&home, &new_bin);
+                common::write_private_json(&state, &json!({"protocol": 4})).expect("no active");
+            }
+            "missing-binary" => {
+                write_script_launcher(&home, &new_bin);
+                write_service_state_v4(&home, STAGED_OLD, STAGED_PREV, STAGED_OLD, "committed");
+            }
+            "unit-without-state" => {
+                write_script_launcher(&home, &new_bin);
+                write_service_unit(&home, STAGED_NEW);
+            }
+            "broken-symlink" => {
+                let launcher = home.join(".local/bin/t3");
+                std::fs::create_dir_all(launcher.parent().expect("bin")).expect("bin");
+                std::os::unix::fs::symlink(
+                    home.join(".t3/runtime/versions")
+                        .join(STAGED_OLD)
+                        .join("t3"),
+                    &launcher,
+                )
+                .expect("broken");
+            }
+            "corrupt-script" => {
+                let launcher = home.join(".local/bin/t3");
+                std::fs::create_dir_all(launcher.parent().expect("bin")).expect("bin");
+                std::fs::write(&launcher, "#!/bin/sh\necho unknown\n").expect("bad script");
+            }
+            _ => unreachable!(),
+        }
+        let proc = create_fake_proc(root.path(), &[]);
+        let sys = staged_mock_system(STAGED_NEW, None, Some(STAGED_NEW));
+        let cx = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys);
+        let probe = VersionProbe {
+            main_pid: None,
+            launcher_version: Some(STAGED_NEW.into()),
+        };
+        let dashboard = crate::apps::packages::t3_at(&cx.host, &probe, &proc)
+            .await
+            .expect(case);
+        let install = detect_t3_at(&cx, &proc).await.expect(case);
+        let row = update_t3_with(
+            &cx,
+            &install,
+            &proc,
+            |_| async { false },
+            |_| async { Err(Fault::generic()) },
+            |_| async { false },
+        )
+        .await
+        .to_value();
+        assert_eq!(dashboard.version, None, "{case}");
+        assert_eq!(install.version, None, "{case}");
+        assert_eq!(row["status"], "failed", "{case}");
+        assert_eq!(row["messageCode"], "version_unknown", "{case}");
+        assert_eq!(row["updateAttempted"], false, "{case}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pending_restart_finishes_on_second_update_all_and_clears_once_running_new() {
+    let root = tempfile::tempdir().expect("root");
+    let home = root.path().join("home");
+    let old_bin = create_runtime(&home, STAGED_OLD);
+    let new_bin = create_runtime(&home, STAGED_NEW);
+    write_script_launcher(&home, &new_bin);
+    common::write_private_json(
+        &home.join(".t3/runtime/service-state.json"),
+        &json!({"protocol": 4, "activeVersion": STAGED_NEW}),
+    )
+    .expect("state");
+    std::fs::write(
+        home.join(".t3/runtime/.restart-pending"),
+        format!("{STAGED_NEW}\n"),
+    )
+    .expect("restart-pending");
+    write_service_unit(&home, STAGED_NEW);
+    common::write_private_json(
+        &root.path().join("state").join(PENDING_MARKER),
+        &json!({"version": STAGED_NEW}),
+    )
+    .expect("marker");
+
+    let old_s = old_bin.to_string_lossy().into_owned();
+    let proc_old = create_fake_proc(
+        root.path(),
+        &[
+            (
+                "4242",
+                Some(&old_bin),
+                &[&old_s, "__service-launcher"],
+                &["4343"],
+            ),
+            ("4343", Some(&old_bin), &[&old_s, "serve"], &[]),
+        ],
+    );
+    let sys_old = staged_mock_system(STAGED_NEW, Some("4242"), Some(STAGED_NEW));
+    let cx_old = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys_old);
+    let probe_old = VersionProbe {
+        main_pid: Some("4242".into()),
+        launcher_version: Some(STAGED_NEW.into()),
+    };
+    let dashboard_old = crate::apps::packages::t3_at(&cx_old.host, &probe_old, &proc_old)
+        .await
+        .expect("dashboard old");
+    let install_old = detect_t3_at(&cx_old, &proc_old).await.expect("detect old");
+    let row_old = update_t3_with(
+        &cx_old,
+        &install_old,
+        &proc_old,
+        |_| async { false },
+        |_| async { Err(Fault::generic()) },
+        |_| async { false },
+    )
+    .await
+    .to_value();
+    assert_eq!(dashboard_old.version.as_deref(), Some(STAGED_OLD));
+    assert_eq!(install_old.version.as_deref(), Some(STAGED_OLD));
+    assert_eq!(row_old["status"], "updated");
+    assert_eq!(row_old["messageCode"], "t3_restart_scheduled");
+    assert!(root.path().join("state").join(PENDING_MARKER).exists());
+
+    let proc_stopped = create_fake_proc(root.path(), &[]);
+    let sys_stopped = staged_mock_system(STAGED_NEW, None, Some(STAGED_NEW));
+    let cx_stopped = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys_stopped);
+    let probe_stopped = VersionProbe {
+        main_pid: None,
+        launcher_version: Some(STAGED_NEW.into()),
+    };
+    let dashboard_stopped =
+        crate::apps::packages::t3_at(&cx_stopped.host, &probe_stopped, &proc_stopped)
+            .await
+            .expect("dashboard stopped");
+    let install_stopped = detect_t3_at(&cx_stopped, &proc_stopped)
+        .await
+        .expect("detect stopped");
+    let row_stopped = update_t3_with(
+        &cx_stopped,
+        &install_stopped,
+        &proc_stopped,
+        |_| async { false },
+        |_| async { Err(Fault::generic()) },
+        |_| async { false },
+    )
+    .await
+    .to_value();
+    assert_eq!(dashboard_stopped.version.as_deref(), Some(STAGED_NEW));
+    assert_eq!(install_stopped.version.as_deref(), Some(STAGED_NEW));
+    assert_eq!(row_stopped["status"], "updated");
+    assert_eq!(row_stopped["messageCode"], "t3_restart_scheduled");
+    assert!(root.path().join("state").join(PENDING_MARKER).exists());
+
+    let new_s = new_bin.to_string_lossy().into_owned();
+    let proc_new = create_fake_proc(
+        root.path(),
+        &[
+            (
+                "4242",
+                Some(&new_bin),
+                &[&new_s, "__service-launcher"],
+                &["4343"],
+            ),
+            ("4343", Some(&new_bin), &[&new_s, "serve"], &[]),
+        ],
+    );
+    let sys_new = staged_mock_system(STAGED_NEW, Some("4242"), Some(STAGED_NEW));
+    let cx_new = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys_new);
+    let probe_new = VersionProbe {
+        main_pid: Some("4242".into()),
+        launcher_version: Some(STAGED_NEW.into()),
+    };
+    let dashboard_new = crate::apps::packages::t3_at(&cx_new.host, &probe_new, &proc_new)
+        .await
+        .expect("dashboard new");
+    let install_new = detect_t3_at(&cx_new, &proc_new).await.expect("detect new");
+    let row_new = update_t3_with(
+        &cx_new,
+        &install_new,
+        &proc_new,
+        |_| async { false },
+        |_| async { Err(Fault::generic()) },
+        |_| async { false },
+    )
+    .await
+    .to_value();
+    assert_eq!(dashboard_new.version.as_deref(), Some(STAGED_NEW));
+    assert_eq!(install_new.version.as_deref(), Some(STAGED_NEW));
+    assert_eq!(row_new["status"], "current");
+    assert!(!root.path().join("state").join(PENDING_MARKER).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mac_runtime_updates_staged_launcher_and_ignores_unlinked_versions_beside_desktop() {
+    let root = tempfile::tempdir().expect("root");
+    let sys = staged_mock_system(STAGED_NEW, None, Some(STAGED_OLD));
+    let cx = context_with_arch(root.path(), Platform::Mac, "aarch64", sys.clone());
+    let bundle = cx.host.system(processes::T3_MAC_BUNDLE);
+    write_plist(&bundle, MAC_ID, STAGED_NEW);
+    let old_rt = create_runtime(&cx.host.home, STAGED_OLD);
+    let _new_rt = create_runtime(&cx.host.home, STAGED_NEW);
+    let proc = root.path().join("proc");
+
+    let desktop_only = detect_t3_at(&cx, &proc).await.expect("mac desktop");
+    let row_unlinked = update_t3_with(
+        &cx,
+        &desktop_only,
+        &proc,
+        |_| async { false },
+        |_| async { Err(Fault::generic()) },
+        |_| async { true },
+    )
+    .await
+    .to_value();
+    assert_eq!(row_unlinked["status"], "current");
+
+    write_script_launcher(&cx.host.home, &old_rt);
+    let row_staged = update_t3_with(
+        &cx,
+        &desktop_only,
+        &proc,
+        |_| async { false },
+        |_| async { Err(Fault::generic()) },
+        |_| async { true },
+    )
+    .await
+    .to_value();
+    assert_eq!(row_staged["status"], "updated");
+    assert_eq!(row_staged["messageCode"], "t3_updated");
+    assert_eq!(row_staged["version"], STAGED_NEW);
+    assert!(sys.runs().iter().any(|run| run.contains(&"update".into())));
+
+    let root_standalone = tempfile::tempdir().expect("standalone");
+    let home = root_standalone.path().join("home");
+    let old_standalone = create_runtime(&home, STAGED_OLD);
+    let _new_standalone = create_runtime(&home, STAGED_NEW);
+    write_script_launcher(&home, &old_standalone);
+    let sys_standalone = staged_mock_system(STAGED_NEW, None, Some(STAGED_OLD));
+    let cx_standalone = context_with_arch(
+        root_standalone.path(),
+        Platform::Mac,
+        "aarch64",
+        sys_standalone,
+    );
+    let probe = VersionProbe {
+        main_pid: None,
+        launcher_version: Some(STAGED_OLD.into()),
+    };
+    let dashboard = crate::apps::packages::t3_at(&cx_standalone.host, &probe, &proc)
+        .await
+        .expect("mac standalone dashboard");
+    let install = detect_t3_at(&cx_standalone, &proc)
+        .await
+        .expect("mac standalone updater");
+    assert_eq!(dashboard.version.as_deref(), Some(STAGED_OLD));
+    assert_eq!(install.version.as_deref(), Some(STAGED_OLD));
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_runtimes_keeps_script_launcher_target_and_never_deletes_downloaded_newer_build() {
+    let root = tempfile::tempdir().expect("root");
+    let home = root.path().join("home");
+    let older = create_runtime(&home, &named(2600));
+    let script_target = create_runtime(&home, &named(2700));
+    let _rollback = create_runtime(&home, &named(2750));
+    let _active = create_runtime(&home, &named(2800));
+    let newer = create_runtime(&home, &named(2900));
+    write_service_state_v4(&home, &named(2800), &named(2750), &named(2800), "committed");
+    write_script_launcher(&home, &script_target);
+    let proc = create_fake_proc(root.path(), &[]);
+    let deleted = prune_runtimes(&home, &proc);
+    assert_eq!(deleted, vec![named(2600)]);
+    assert!(!older.parent().expect("older").exists());
+    assert!(script_target.is_file());
+    assert!(newer.is_file());
 }
