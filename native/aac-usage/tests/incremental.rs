@@ -712,12 +712,74 @@ fn legacy_settled_slot() -> u64 {
         / aac_usage::collector::SETTLED_CHECK_MS
 }
 
+fn unfinished_claude(answer: &Value) -> bool {
+    answer["kinds"]["claude"]["partial"] == true || answer["kinds"]["claude"]["state"] == "pending"
+}
+
+fn keep_as_the_central_does(store: &mut serde_json::Map<String, Value>, answered: &Value) {
+    for (key, print) in answered.as_object().into_iter().flatten() {
+        if print["settledConfirmed"] != true {
+            store.insert(key.clone(), print.clone());
+        } else if let Some(saved) = store.get_mut(key)
+            && let Some(slot) = print.get("settledCheckedSlot")
+        {
+            saved["settledCheckedSlot"] = slot.clone();
+        }
+    }
+}
+
 #[test]
 fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
+    twelve_thousand_settled_claude_files(None);
+}
+
+#[test]
+fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages_after_a_cut_first_answer() {
+    twelve_thousand_settled_claude_files(Some(262_144));
+}
+
+struct WholeRun {
+    pages: Vec<usize>,
+    last: Value,
+    messages: Vec<Value>,
+    store: serde_json::Map<String, Value>,
+}
+
+fn without_message_cursors(store: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    store
+        .iter()
+        .map(|(key, print)| {
+            let mut print = print.clone();
+            if let Some(fields) = print.as_object_mut() {
+                fields.remove("msgThrough");
+                fields.remove("msgHead");
+            }
+            (key.clone(), print)
+        })
+        .collect()
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    let mut folders = vec![(from.to_path_buf(), to.to_path_buf())];
+    while let Some((from, to)) = folders.pop() {
+        fs::create_dir_all(&to).expect("copy folder");
+        for item in fs::read_dir(&from).expect("read folder").flatten() {
+            let target = to.join(item.file_name());
+            if item.file_type().expect("item type").is_dir() {
+                folders.push((item.path(), target));
+            } else {
+                fs::copy(item.path(), target).expect("copy file");
+            }
+        }
+    }
+}
+
+fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
     use std::io::Write;
 
     const AGENT_BODY_CAP: usize = 8_389_552;
     const SETTLED_COUNT: usize = 12_000;
+    const MAX_ANSWERS: usize = 32;
     let now_ms = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
@@ -730,19 +792,14 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
     let old_time = UNIX_EPOCH + Duration::from_millis(old_ms as u64);
 
     let home = tempfile::tempdir().expect("temp home");
-    let ccs = tempfile::tempdir().expect("temp ccs");
     let projects = home.path().join(".claude/projects");
-    let mut settled_map = serde_json::Map::new();
-    let sample_head = aac_usage::util::sha256_hex(b"settled-head-fixture");
-    let sample_tail = aac_usage::util::sha256_hex(b"settled-tail-fixture");
-
     for dir_idx in 0..24usize {
         fs::create_dir_all(projects.join(format!("proj-{dir_idx:02}"))).expect("create project dir");
     }
     for i in 0..SETTLED_COUNT {
-        let dir_idx = i % 24;
-        let name = format!("sess-{i:05}.jsonl");
-        let path = projects.join(format!("proj-{dir_idx:02}")).join(&name);
+        let path = projects
+            .join(format!("proj-{:02}", i % 24))
+            .join(format!("sess-{i:05}.jsonl"));
         let line = json!({
             "type": "assistant",
             "timestamp": old_stamp,
@@ -760,42 +817,93 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
         let mut file = fs::File::create(&path).expect("create settled file");
         file.write_all(line.as_bytes()).expect("write settled line");
         file.set_modified(old_time).expect("set settled mtime");
-        let meta = file.metadata().expect("settled meta");
-        let key = aac_usage::util::filekey("claude", &path);
-        let file_id = aac_usage::fsx::metadata_identity(&path, &meta)
-            .map(|(dev, ino)| format!("{dev:x}:{ino:x}"))
-            .unwrap_or_else(|| format!("1:{i:x}"));
-        let mut print = json!({
-            "pathKey": key,
-            "size": meta.len(),
-            "mtimeMs": aac_usage::util::mtime_ms(&meta),
-            "head": sample_head,
-            "tail": sample_tail,
-            "fileIdentity": file_id,
-            "newestUsageMs": old_ms,
-            "usageClock": true,
-            "settledCheckedSlot": slot,
-            "claudeName": aac_usage::util::sha256_hex(name.as_bytes()),
-            "claudeMirror": false,
-            "claudeGroup": key,
-            "appendState": {
-                "head": sample_head,
-                "tail": sample_tail,
-                "parser": {"model": null, "provider": null, "previous": null, "sessionDigest": null}
+    }
+
+    let request = |messages: bool, store: &serde_json::Map<String, Value>| {
+        let (settled, recent): (serde_json::Map<String, Value>, serde_json::Map<String, Value>) = store
+            .iter()
+            .map(|(key, print)| (key.clone(), print.clone()))
+            .partition(|(_, print)| aac_usage::collector::settled_print(print, settled_before));
+        let mut req = json!({
+            "kinds": ["claude"],
+            "minDateMs": 0,
+            "cwd": false,
+            "fingerprints": {
+                "_store": {
+                    "settledBefore": {"claude": settled_before},
+                    "settledSlot": slot,
+                    "settledPacked": {"claude": protocol::pack_settled(&settled).expect("pack settled prints")}
+                },
+                "claude": Value::Object(recent)
             }
         });
-        if i % 2 == 0 {
-            print["msgThrough"] = json!(meta.len());
-            print["msgHead"] = json!(sample_head);
-        } else {
-            print["settledCheckedSlot"] = json!(legacy_settled_slot());
+        if messages {
+            req["messages"] = json!(true);
         }
-        settled_map.insert(key, print);
+        protocol::parse_request(req.to_string().as_bytes()).expect("parse 12k request")
+    };
+    let whole_run = |ccs: &Path, messages: bool, first_cap: Option<usize>, start: &serde_json::Map<String, Value>| {
+        let env = Env::from([
+            ("CCS_HOME".into(), ccs.to_string_lossy().into_owned()),
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let mut run = WholeRun {
+            pages: Vec::new(),
+            last: Value::Null,
+            messages: Vec::new(),
+            store: start.clone(),
+        };
+        let mut first_cap = first_cap;
+        for _ in 0..MAX_ANSWERS {
+            let cap = first_cap.take().unwrap_or(AGENT_BODY_CAP);
+            let bytes = protocol::scan_persistent_bounded_bytes(request(messages, &run.store), home.path(), &env, cap);
+            assert!(
+                bytes.len() <= cap,
+                "messages={messages} reply {} exceeded its cap {cap}",
+                bytes.len()
+            );
+            run.pages.push(bytes.len());
+            let answer: Value = serde_json::from_slice(&bytes).expect("parse bounded reply");
+            keep_as_the_central_does(&mut run.store, &answer["kinds"]["claude"]["fingerprints"]);
+            run.messages
+                .extend(answer["messages"].as_array().into_iter().flatten().cloned());
+            if !unfinished_claude(&answer) && answer["messagesCut"] != true {
+                run.last = answer;
+                return run;
+            }
+        }
+        panic!(
+            "the messages={messages} run did not become whole within {MAX_ANSWERS} answers: {:?}",
+            run.pages
+        );
+    };
+
+    let setup_ccs = tempfile::tempdir().expect("setup ccs");
+    let mut settled_map = whole_run(setup_ccs.path(), true, None, &serde_json::Map::new()).store;
+    assert_eq!(
+        settled_map.len(),
+        SETTLED_COUNT,
+        "the setup scan holds every settled file"
+    );
+    for (index, print) in settled_map.values_mut().enumerate() {
+        if index % 2 == 0 {
+            print["settledCheckedSlot"] = json!(slot);
+        } else if let Some(fields) = print.as_object_mut() {
+            fields.remove("msgThrough");
+            fields.remove("msgHead");
+            fields.insert("settledCheckedSlot".into(), json!(legacy_settled_slot()));
+        }
     }
+    assert!(
+        settled_map
+            .values()
+            .all(|print| aac_usage::collector::settled_print(print, settled_before)),
+        "every print the setup scan kept is settled"
+    );
 
     let active_dir = projects.join("active-today");
     fs::create_dir_all(&active_dir).expect("create active dir");
-    let active_path = active_dir.join("today-turn.jsonl");
     let active_line = json!({
         "type": "assistant",
         "timestamp": today_stamp,
@@ -810,58 +918,60 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
     })
     .to_string()
         + "\n";
-    fs::write(&active_path, active_line.as_bytes()).expect("write active file");
+    fs::write(active_dir.join("today-turn.jsonl"), active_line.as_bytes()).expect("write active file");
 
-    let packed = protocol::pack_settled(&settled_map).expect("pack 12k settled prints");
-    let env = Env::from([
-        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
-        ("HOME".into(), home.path().to_string_lossy().into_owned()),
-        ("PATH".into(), String::new()),
-    ]);
-    let build_req = |messages: bool| {
-        let mut req = json!({
-            "kinds": ["claude"],
-            "minDateMs": 0,
-            "cwd": false,
-            "fingerprints": {
-                "_store": {
-                    "settledBefore": {"claude": settled_before},
-                    "settledSlot": slot,
-                    "settledPacked": {"claude": packed}
-                },
-                "claude": {}
-            }
-        });
-        if messages {
-            req["messages"] = json!(true);
-        }
-        protocol::parse_request(req.to_string().as_bytes()).expect("parse 12k request")
+    let warmed = |name: &str| {
+        let ccs = tempfile::tempdir().expect(name);
+        copy_folder(setup_ccs.path(), ccs.path());
+        ccs
     };
+    let without_ccs = warmed("messages=false ccs");
+    let with_ccs = warmed("messages=true ccs");
+    let without_msgs = whole_run(without_ccs.path(), false, first_cap, &settled_map);
+    let with_msgs = whole_run(with_ccs.path(), true, first_cap, &settled_map);
 
-    let without_msgs = protocol::scan_persistent_bounded_bytes(build_req(false), home.path(), &env, AGENT_BODY_CAP);
-    let with_msgs = protocol::scan_persistent_bounded_bytes(build_req(true), home.path(), &env, AGENT_BODY_CAP);
+    let without_bytes: usize = without_msgs.pages.iter().sum();
+    let with_bytes: usize = with_msgs.pages.iter().sum();
+    assert!(
+        with_bytes <= without_bytes + 65_536,
+        "messages=true pages {:?} ({with_bytes} B) should stay close to messages=false pages {:?} ({without_bytes} B)",
+        with_msgs.pages,
+        without_msgs.pages
+    );
+    let without_store = without_message_cursors(&without_msgs.store);
+    let with_store = without_message_cursors(&with_msgs.store);
+    let differing: Vec<&String> = without_store
+        .keys()
+        .chain(with_store.keys())
+        .filter(|key| without_store.get(*key) != with_store.get(*key))
+        .collect();
+    let first_fields: Vec<(&String, Option<&Value>, Option<&Value>)> = differing
+        .first()
+        .and_then(|key| {
+            Some((
+                without_store.get(*key)?.as_object()?,
+                with_store.get(*key)?.as_object()?,
+            ))
+        })
+        .map(|(without, with)| {
+            without
+                .keys()
+                .chain(with.keys())
+                .filter(|field| without.get(*field) != with.get(*field))
+                .map(|field| (field, without.get(field), with.get(field)))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        differing.is_empty(),
+        "both runs end with the same store apart from msgThrough and msgHead, which only the messages=true run advances: {} of {} prints differ, first {:?} in {first_fields:?}",
+        differing.len(),
+        without_store.len(),
+        differing.first()
+    );
 
-    assert!(
-        without_msgs.len() <= AGENT_BODY_CAP,
-        "messages=false reply {} exceeded cap {AGENT_BODY_CAP}",
-        without_msgs.len()
-    );
-    assert!(
-        with_msgs.len() <= AGENT_BODY_CAP,
-        "messages=true reply {} exceeded agent cap {AGENT_BODY_CAP} (messages=false was {})",
-        with_msgs.len(),
-        without_msgs.len()
-    );
-    assert!(
-        with_msgs.len() <= without_msgs.len() + 65_536,
-        "messages=true reply ({}) should stay close to messages=false ({})",
-        with_msgs.len(),
-        without_msgs.len()
-    );
-
-    let parsed: Value = serde_json::from_slice(&with_msgs).expect("parse bounded reply");
-    assert_eq!(parsed["kinds"]["claude"]["settledPacked"], true);
-    let msgs = parsed["messages"].as_array().expect("messages array");
+    assert_eq!(with_msgs.last["kinds"]["claude"]["settledPacked"], true);
+    let msgs = &with_msgs.messages;
     assert_eq!(
         msgs.len(),
         1,
@@ -870,7 +980,7 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
     );
     assert_eq!(msgs[0]["i"], 123);
     assert_eq!(msgs[0]["o"], 45);
-    let fps = parsed["kinds"]["claude"]["fingerprints"]
+    let fps = with_msgs.last["kinds"]["claude"]["fingerprints"]
         .as_object()
         .expect("fingerprints");
     let confirmed = fps.values().filter(|print| print["settledConfirmed"] == true).count();
@@ -2865,7 +2975,11 @@ fn a_cut_legacy_reread_of_a_print_without_a_change_stamp_checks_its_messages_and
     fs::write(fixture(home.path()), distinct_rollout(6)).unwrap();
     let delivered = drive_codex(home.path(), None, |_| None, AGENT_FRAME_BYTES, 8);
     let mut stored = delivered.last;
-    assert!(print(&stored).get("changeStamp").is_none(), "{stored}");
+    let key = only_key(&stored);
+    stored["kinds"]["codex"]["fingerprints"][&key]
+        .as_object_mut()
+        .unwrap()
+        .remove("changeStamp");
     stamp_older_classifier(&mut stored);
     let cap = one_message_cap(home.path(), &stored, 1);
     let first = codex_page(home.path(), Some(&stored), Some(4), cap);

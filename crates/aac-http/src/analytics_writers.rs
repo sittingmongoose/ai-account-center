@@ -20,6 +20,8 @@ mod experiment_roots;
 mod experiment_signatures;
 mod fixed_scanner;
 mod history;
+#[cfg(all(test, target_os = "linux"))]
+mod isolated_child;
 mod local_inventory;
 #[cfg(all(test, feature = "memory-twin"))]
 pub(crate) mod memory_twin;
@@ -30,10 +32,14 @@ mod r77_codexscan_tests;
 mod r77_wincodex_tests;
 #[cfg(test)]
 mod r82_quiet_tests;
+#[cfg(test)]
+mod record_evidence_tests;
 mod scan_answer;
 mod scan_ledger;
 mod scan_print;
 mod scan_state;
+#[cfg(test)]
+mod whole_file_evidence_tests;
 
 const TICK_MS: u64 = 15_000;
 const FIRST_PASS_MS: u64 = 20_000;

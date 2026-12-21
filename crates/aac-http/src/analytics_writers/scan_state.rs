@@ -3599,6 +3599,14 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
 mod oracle;
 
 #[cfg(test)]
+#[path = "scan_state_cap_tests.rs"]
+mod cap_tests;
+
+#[cfg(test)]
+#[path = "scan_ledger_tests.rs"]
+mod ledger_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

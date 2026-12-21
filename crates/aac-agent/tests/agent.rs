@@ -650,14 +650,31 @@ fn production_verbs_refusal_timeout_reaps_a_stalled_worker() {
 #[cfg(feature = "parity-fixtures")]
 #[tokio::test]
 async fn scan_uses_the_shared_library_without_changing_its_reply_bytes() {
-    let home = tempfile::tempdir().unwrap();
+    let home_agent = tempfile::tempdir().unwrap();
+    let home_lib = tempfile::tempdir().unwrap();
+    let home_stateless = tempfile::tempdir().unwrap();
     let args = json!({"kinds":["codex","claude","cursor","devin"],"minDateMs":0,"presence":true,"cwd":false});
     let parsed = aac_usage::protocol::parse_request(&serde_json::to_vec(&args).unwrap()).unwrap();
     let env = aac_usage::discover::env_from(std::iter::empty::<(String, String)>());
-    let expected =
-        serde_json::to_string(&aac_usage::protocol::scan(&parsed, home.path(), &env)).unwrap();
+    let cap = aac_protocol::MAX_SCAN_FRAME_BYTES - 64;
+    let expected = String::from_utf8(aac_usage::protocol::scan_persistent_bounded_bytes(
+        parsed.clone(),
+        home_lib.path(),
+        &env,
+        cap,
+    ))
+    .unwrap();
+    let mut persistent: serde_json::Value = serde_json::from_str(&expected).unwrap();
+    assert_eq!(persistent["reader"]["tombstones"], json!(true));
+    let stateless = aac_usage::protocol::scan(&parsed, home_stateless.path(), &env);
+    assert!(stateless["reader"].get("tombstones").is_none());
+    persistent["reader"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tombstones");
+    assert_eq!(persistent, stateless);
     let mut fixture_args = args;
-    fixture_args["_scanFixture"] = json!({"home":home.path(),"env":{}});
+    fixture_args["_scanFixture"] = json!({"home":home_agent.path(),"env":{}});
     let input = json!({"protocol":1,"verb":"scan-usage","id":"scan-fixture","deadlineMs":5000,"args":fixture_args}).to_string() + "\n";
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_aac-agent"))
         .stdin(std::process::Stdio::piped())

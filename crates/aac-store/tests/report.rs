@@ -1,5 +1,5 @@
 use aac_store::activity::IngestResult;
-use aac_store::report::{self, Ingestor, ReportArgs, RowsReportArgs};
+use aac_store::report::{self, Ingestor, Remember, ReportArgs, RowsReportArgs};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -94,8 +94,34 @@ fn rows_reports_match_the_ts_builder() {
     }
 }
 
+type Trim = fn(&mut Ingestor, &[Value]) -> (Vec<Value>, Vec<Remember>);
+
+fn oracle_trim(ingestor: &mut Ingestor, reports: &[Value]) -> (Vec<Value>, Vec<Remember>) {
+    ingestor.trim(reports)
+}
+
+fn scanner_trim(ingestor: &mut Ingestor, reports: &[Value]) -> (Vec<Value>, Vec<Remember>) {
+    report::contract_reports(reports)
+        .expect("contract reports")
+        .into_iter()
+        .map(|report| {
+            let (trimmed, remember) = ingestor.trim_scanner_report(report);
+            (serde_json::to_value(trimmed).expect("trimmed report"), remember)
+        })
+        .unzip()
+}
+
 #[test]
 fn ingestor_trims_unchanged_days_and_sessions() {
+    trims_unchanged_days_and_sessions(oracle_trim);
+}
+
+#[test]
+fn scanner_trim_drops_unchanged_days_and_sessions() {
+    trims_unchanged_days_and_sessions(scanner_trim);
+}
+
+fn trims_unchanged_days_and_sessions(trim: Trim) {
     let doc = vectors();
     let case = &doc["passes"][0];
     let input = &case["input"];
@@ -116,8 +142,8 @@ fn ingestor_trims_unchanged_days_and_sessions() {
     let reports = report::build_activity_reports(&args);
     let mut ingestor = Ingestor::new();
 
-    let (first, remember) = ingestor.trim(&reports);
-    assert!(first.iter().all(|r| r.get("sameDays").is_none()));
+    let (first, remember) = trim(&mut ingestor, &reports);
+    assert!(first.iter().all(|r| r["sameDays"].as_array().is_none_or(Vec::is_empty)));
     let first_cells: usize = first
         .iter()
         .map(|r| r["cells"].as_array().map(Vec::len).unwrap_or(0))
@@ -125,14 +151,14 @@ fn ingestor_trims_unchanged_days_and_sessions() {
     assert!(first_cells > 0, "first pass sends cells");
     ingestor.accept(remember, &IngestResult::default());
 
-    let (second, remember) = ingestor.trim(&reports);
+    let (second, remember) = trim(&mut ingestor, &reports);
     for r in &second {
         assert_eq!(r["cells"].as_array().map(Vec::len), Some(0), "unchanged cells dropped");
         assert!(r["sameDays"].as_array().is_some_and(|d| !d.is_empty()));
     }
     ingestor.accept(remember, &IngestResult::default());
 
-    let (third, remember) = ingestor.trim(&reports);
+    let (third, remember) = trim(&mut ingestor, &reports);
     ingestor.accept(
         remember,
         &IngestResult {
@@ -140,7 +166,7 @@ fn ingestor_trims_unchanged_days_and_sessions() {
             ..IngestResult::default()
         },
     );
-    let (fourth, _) = ingestor.trim(&reports);
+    let (fourth, _) = trim(&mut ingestor, &reports);
     let fourth_cells: usize = fourth[0]["cells"].as_array().map(Vec::len).unwrap_or(0);
     assert!(fourth_cells > 0, "refused source resent");
     let _ = third;
@@ -148,14 +174,26 @@ fn ingestor_trims_unchanged_days_and_sessions() {
 
 #[test]
 fn ingestor_bounds_resends_for_skipped_days_until_the_watermark() {
+    bounds_resends_for_skipped_days_until_the_watermark(oracle_trim);
+}
+
+#[test]
+fn scanner_trim_bounds_resends_for_skipped_days_until_the_watermark() {
+    bounds_resends_for_skipped_days_until_the_watermark(scanner_trim);
+}
+
+fn bounds_resends_for_skipped_days_until_the_watermark(trim: Trim) {
     let hour = "2025-08-01T00:00:00.000Z";
     let hour_ms = 1_754_006_400_000u64;
     let hour_index = (hour_ms / 3_600_000) as u32;
     let watermark = hour_ms + 50 * 60_000;
     let report = |read_at: &str, tokens: u64| {
         serde_json::json!({
-            "computer": "ubuntu", "tool": "codex", "readAt": read_at, "complete": true,
-            "cells": [{"hour": hour, "inputTokens": tokens}], "sessions": [],
+            "schema": aac_store::contract::REPORT_SCHEMA, "computer": "ubuntu", "tool": "codex",
+            "readAt": read_at, "state": "ok", "complete": true,
+            "cells": [{"hour": hour, "route": "codex", "modelRaw": "gpt-test", "inputTokens": tokens,
+                "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0, "quality": []}],
+            "sessions": [],
         })
     };
     let skipped = || IngestResult {
@@ -165,26 +203,26 @@ fn ingestor_bounds_resends_for_skipped_days_until_the_watermark() {
     };
     let sent = |reports: &[Value]| reports[0]["cells"].as_array().map(Vec::len).unwrap_or(0);
     let mut ingestor = Ingestor::new();
-    let (first, remember) = ingestor.trim(&[report("2025-08-01T00:50:00.000Z", 1200)]);
+    let (first, remember) = trim(&mut ingestor, &[report("2025-08-01T00:50:00.000Z", 1200)]);
     assert_eq!(sent(&first), 1);
     ingestor.accept(remember, &IngestResult::default());
-    let (second, remember) = ingestor.trim(&[report("2025-08-01T00:10:00.000Z", 200)]);
+    let (second, remember) = trim(&mut ingestor, &[report("2025-08-01T00:10:00.000Z", 200)]);
     assert_eq!(sent(&second), 1);
     ingestor.accept(remember, &skipped());
-    let (third, remember) = ingestor.trim(&[report("2025-08-01T00:20:00.000Z", 200)]);
+    let (third, remember) = trim(&mut ingestor, &[report("2025-08-01T00:20:00.000Z", 200)]);
     assert_eq!(sent(&third), 0);
     assert_eq!(third[0]["sameDays"], serde_json::json!([hour_ms / 86_400_000]));
     ingestor.accept(remember, &IngestResult::default());
-    let (fourth, remember) = ingestor.trim(&[report("2025-08-01T00:30:00.000Z", 250)]);
+    let (fourth, remember) = trim(&mut ingestor, &[report("2025-08-01T00:30:00.000Z", 250)]);
     assert_eq!(sent(&fourth), 1);
     ingestor.accept(remember, &skipped());
-    let (fifth, remember) = ingestor.trim(&[report("2025-08-01T00:40:00.000Z", 250)]);
+    let (fifth, remember) = trim(&mut ingestor, &[report("2025-08-01T00:40:00.000Z", 250)]);
     assert_eq!(sent(&fifth), 0);
     ingestor.accept(remember, &IngestResult::default());
-    let (sixth, remember) = ingestor.trim(&[report("2025-08-01T01:00:00.000Z", 250)]);
+    let (sixth, remember) = trim(&mut ingestor, &[report("2025-08-01T01:00:00.000Z", 250)]);
     assert_eq!(sent(&sixth), 1);
     ingestor.accept(remember, &IngestResult::default());
-    let (seventh, _) = ingestor.trim(&[report("2025-08-01T01:10:00.000Z", 250)]);
+    let (seventh, _) = trim(&mut ingestor, &[report("2025-08-01T01:10:00.000Z", 250)]);
     assert_eq!(sent(&seventh), 0);
 }
 
