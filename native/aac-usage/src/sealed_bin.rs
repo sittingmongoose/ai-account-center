@@ -6,24 +6,19 @@ impl Writer {
     pub(crate) fn u8(&mut self, value: u8) {
         self.0.push(value);
     }
-
     pub(crate) fn u32(&mut self, value: u32) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
-
     pub(crate) fn u64(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
-
     pub(crate) fn f64(&mut self, value: f64) {
         self.0.extend_from_slice(&value.to_bits().to_le_bytes());
     }
-
     pub(crate) fn str(&mut self, value: &str) {
         self.u32(value.len() as u32);
         self.0.extend_from_slice(value.as_bytes());
     }
-
     pub(crate) fn varint(&mut self, mut value: u64) {
         while value >= 0x80 {
             self.0.push((value as u8) | 0x80);
@@ -31,7 +26,6 @@ impl Writer {
         }
         self.0.push(value as u8);
     }
-
     pub(crate) fn sealed(mut self) -> Vec<u8> {
         let sum = Sha256::digest(&self.0);
         self.0.extend_from_slice(&sum);
@@ -52,30 +46,24 @@ impl<'a> Reader<'a> {
         self.at = end;
         Some(slice)
     }
-
     pub(crate) fn u8(&mut self) -> Option<u8> {
         self.take(1).map(|b| b[0])
     }
-
     pub(crate) fn u32(&mut self) -> Option<u32> {
         self.take(4)
             .map(|b| u32::from_le_bytes(b.try_into().expect("four bytes")))
     }
-
     pub(crate) fn u64(&mut self) -> Option<u64> {
         self.take(8)
             .map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes")))
     }
-
     pub(crate) fn f64(&mut self) -> Option<f64> {
         self.u64().map(f64::from_bits)
     }
-
     pub(crate) fn str(&mut self) -> Option<&'a str> {
         let len = self.u32()? as usize;
         std::str::from_utf8(self.take(len)?).ok()
     }
-
     pub(crate) fn varint(&mut self) -> Option<u64> {
         let mut value = 0u64;
         for shift in (0..64).step_by(7) {
@@ -91,7 +79,6 @@ impl<'a> Reader<'a> {
         }
         None
     }
-
     pub(crate) fn count(&mut self, min_item: usize) -> Option<usize> {
         let n = self.u32()? as usize;
         (n.checked_mul(min_item)? <= self.data.len() - self.at).then_some(n)

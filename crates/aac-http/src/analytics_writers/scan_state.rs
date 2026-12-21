@@ -559,6 +559,46 @@ fn has_live_unpresented<'a>(
         .any(|(key, print)| !kept(key) && !is_tombstone(print))
 }
 
+fn is_unusable_read(kind: &str, state: &Value, truncated: &Value) -> bool {
+    CursorSnapshot::of(kind, state, truncated) != CursorSnapshot::Whole
+        && (matches!(
+            state["state"].as_str(),
+            Some("pending" | "error" | "unreadable")
+        ) || kind == "antigravity" && state["unreadable"] == true)
+}
+
+fn is_enumerated(
+    kind: &str,
+    state: &Value,
+    truncated: &Value,
+    snapshot: CursorSnapshot,
+    complete: bool,
+) -> bool {
+    snapshot != CursorSnapshot::Legacy
+        || complete
+        || kind == "cursor"
+            && *truncated == false
+            && state["state"] == "ok"
+            && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
+            && ["readFailures", "unreadableFolders"]
+                .iter()
+                .all(|field| state[field].as_u64().unwrap_or(0) == 0)
+            && state["searchLimit"].is_null()
+            && state["walUnread"] != true
+}
+
+fn with_settled_slot(saved: Print, print: &Print, edit: bool) -> Print {
+    if edit {
+        let slot = print
+            .fields()
+            .settled_checked_slot
+            .unwrap_or(RawValue::NULL);
+        saved.with("settledCheckedSlot", slot)
+    } else {
+        saved
+    }
+}
+
 fn bucket(file: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for byte in file.bytes() {
@@ -2558,12 +2598,7 @@ impl Change<'_, '_, '_> {
         let sends_tombstones = answer.reader["tombstones"] == true;
         let state = answer.read(kind);
         let truncated = answer.truncated.clone();
-        if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
-            && (matches!(
-                state["state"].as_str(),
-                Some("pending" | "error" | "unreadable")
-            ) || kind == "antigravity" && state["unreadable"] == true)
-        {
+        if is_unusable_read(kind, state, &truncated) {
             return Ok(false);
         }
         let Some(read) = answer.kinds.as_mut().and_then(|kinds| kinds.get_mut(kind)) else {
@@ -2694,17 +2729,7 @@ impl Change<'_, '_, '_> {
         if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || unpresented) {
             return Ok(false);
         }
-        let enumerated = snapshot != CursorSnapshot::Legacy
-            || complete
-            || kind == "cursor"
-                && truncated == false
-                && state["state"] == "ok"
-                && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
-                && ["readFailures", "unreadableFolders"]
-                    .iter()
-                    .all(|field| state[field].as_u64().unwrap_or(0) == 0)
-                && state["searchLimit"].is_null()
-                && state["walUnread"] != true;
+        let enumerated = is_enumerated(kind, state, &truncated, snapshot, complete);
         if kind == "cursor" && enumerated && !dropped_prior {
             for bucket in &held {
                 if !by_bucket.contains_key(bucket)
@@ -2784,9 +2809,10 @@ impl Change<'_, '_, '_> {
         if prints_unchanged
             && !self.active.rows_mutated
             && !held.is_empty()
-            && held
-                .iter()
-                .all(|bucket| self.current.contains_key(&part_key(self.host, kind, *bucket)))
+            && held.iter().all(|bucket| {
+                self.current
+                    .contains_key(&part_key(self.host, kind, *bucket))
+            })
         {
             let mut parts: Vec<(u32, [u8; 32])> = held
                 .iter()
@@ -2846,16 +2872,9 @@ impl Change<'_, '_, '_> {
                     let mut prints = Prints::default();
                     for (key, print) in plan.fresh.remove(&bucket).unwrap_or_default() {
                         let saved = match outcome(&print, prior.get(&key), plan.snapshot) {
-                            Outcome::Settled { edit: true } => {
-                                let slot = print
-                                    .fields()
-                                    .settled_checked_slot
-                                    .unwrap_or(RawValue::NULL);
-                                prior
-                                    .get(&key)
-                                    .map(|saved| saved.with("settledCheckedSlot", slot))
-                            }
-                            Outcome::Settled { edit: false } => prior.swap_remove(&key),
+                            Outcome::Settled { edit } => prior
+                                .swap_remove(&key)
+                                .map(|saved| with_settled_slot(saved, &print, edit)),
                             Outcome::Unsaved | Outcome::Rejected => None,
                             Outcome::Accepted { .. } => {
                                 let saved = plan.snapshot.save(print);
@@ -3363,12 +3382,7 @@ impl Cache {
         let sends_tombstones = answer.reader["tombstones"] == true;
         let state = answer.read(kind);
         let truncated = answer.truncated.clone();
-        if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
-            && (matches!(
-                state["state"].as_str(),
-                Some("pending" | "error" | "unreadable")
-            ) || kind == "antigravity" && state["unreadable"] == true)
-        {
+        if is_unusable_read(kind, state, &truncated) {
             return false;
         }
         let Some(read) = answer.kinds.as_mut().and_then(|kinds| kinds.get_mut(kind)) else {
@@ -3407,16 +3421,7 @@ impl Cache {
             match outcome(&print, prior.get(&key), snapshot) {
                 Outcome::Settled { edit } => {
                     if let Some(saved) = prior.swap_remove(&key) {
-                        let slot = print
-                            .fields()
-                            .settled_checked_slot
-                            .unwrap_or(RawValue::NULL);
-                        let saved = if edit {
-                            saved.with("settledCheckedSlot", slot)
-                        } else {
-                            saved
-                        };
-                        prints.insert(key, saved);
+                        prints.insert(key, with_settled_slot(saved, &print, edit));
                     }
                 }
                 Outcome::Unsaved => complete = false,
@@ -3451,17 +3456,7 @@ impl Cache {
             self.fingerprints.insert(kind.to_owned(), prior);
             return false;
         }
-        let enumerated = snapshot != CursorSnapshot::Legacy
-            || complete
-            || kind == "cursor"
-                && truncated == false
-                && state["state"] == "ok"
-                && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
-                && ["readFailures", "unreadableFolders"]
-                    .iter()
-                    .all(|field| state[field].as_u64().unwrap_or(0) == 0)
-                && state["searchLimit"].is_null()
-                && state["walUnread"] != true;
+        let enumerated = is_enumerated(kind, state, &truncated, snapshot, complete);
         for (key, old) in prior.0 {
             let carried = carries_tombstone(sends_tombstones, presented.contains(&key), &old);
             if (!enumerated || carried) && !replace.contains(&key) && !rejected.contains(&key) {

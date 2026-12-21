@@ -440,12 +440,10 @@ impl Records {
                 out.varint(token);
             }
             out.f64(rec.cost);
-            out.u8(
-                u8::from(rec.clock == Clock::Estimated)
-                    | (u8::from(rec.kept) << 1)
-                    | (u8::from(rec.stamped) << 2)
-                    | (u8::from(rec.eventless) << 3),
-            );
+            out.u8(u8::from(rec.clock == Clock::Estimated)
+                | (u8::from(rec.kept) << 1)
+                | (u8::from(rec.stamped) << 2)
+                | (u8::from(rec.eventless) << 3));
         }
         out.sealed()
     }
@@ -576,9 +574,9 @@ impl DirCache {
     }
 
     fn cleanup_temps(&self) {
-        remove_temp_files(&self.root);
+        clean_and_collect_stored(&self.root, false);
         for kind in &self.wrote_temp {
-            remove_temp_files(&self.kind_dir(kind));
+            clean_and_collect_stored(&self.kind_dir(kind), false);
         }
     }
 
@@ -947,8 +945,7 @@ impl BackfillPlan {
         match &self.bound {
             BackfillBound::All => true,
             BackfillBound::Through(cutoff_newest, cutoff_hash) => {
-                newest > *cutoff_newest
-                    || (newest == *cutoff_newest && cutoff_hash.with_str(|cutoff| key <= cutoff))
+                newest > *cutoff_newest || (newest == *cutoff_newest && cutoff_hash.with_str(|cutoff| key <= cutoff))
             }
             BackfillBound::Before(cutoff_newest, cutoff_b0, cutoff_b1) => {
                 newest > *cutoff_newest
@@ -1130,15 +1127,18 @@ impl Evidence {
     }
 
     pub(crate) fn read_whole(&mut self, kind: &str, filekey: &str) {
-        self.fresh.finish_read(&mut self.dirs, &self.home, kind, filekey, Mode::Whole);
+        self.fresh
+            .finish_read(&mut self.dirs, &self.home, kind, filekey, Mode::Whole);
     }
 
     pub(crate) fn read_exact(&mut self, kind: &str, filekey: &str) {
-        self.fresh.finish_read(&mut self.dirs, &self.home, kind, filekey, Mode::Exact);
+        self.fresh
+            .finish_read(&mut self.dirs, &self.home, kind, filekey, Mode::Exact);
     }
 
     pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
-        self.fresh.finish_read(&mut self.dirs, &self.home, kind, filekey, Mode::Extend);
+        self.fresh
+            .finish_read(&mut self.dirs, &self.home, kind, filekey, Mode::Extend);
     }
 
     pub(crate) fn holds(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
@@ -1347,8 +1347,9 @@ impl Evidence {
                             if rec.at < min_date_ms || found(&present) || read_here || in_place {
                                 continue;
                             }
-                            let others = elsewhere
-                                .get_or_insert_with(|| self.scan_other_ids(kind, |k| undelivered(self, collector, k)).0);
+                            let others = elsewhere.get_or_insert_with(|| {
+                                self.scan_other_ids(kind, |k| undelivered(self, collector, k)).0
+                            });
                             if found(others) {
                                 continue;
                             }
@@ -1379,8 +1380,13 @@ impl Evidence {
                 .then(|| fresh.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
             let kept = fresh.recs.iter().any(|rec| rec.kept);
             drop(fresh);
-            self.staged
-                .push(&mut self.dirs, kind, filekey, bytes.map(|bytes| (bytes, kept)), existing);
+            self.staged.push(
+                &mut self.dirs,
+                kind,
+                filekey,
+                bytes.map(|bytes| (bytes, kept)),
+                existing,
+            );
         }
     }
 
@@ -1488,18 +1494,9 @@ impl Evidence {
         let mut graves: Vec<Grave> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
         let mut withheld: HashSet<String> = HashSet::new();
-        let note_gone = |evidence: &Evidence,
-                         collector: &Collector,
-                         stored: &mut Option<HashSet<u64>>,
-                         gone: &mut Vec<String>,
-                         withheld: &mut HashSet<String>,
-                         key: &str,
-                         recorded: bool| {
+        let mut record_gone = |key: &str, recorded: bool, stored: &mut Option<HashSet<u64>>| {
             if (complete || grok_replaced(collector, key))
-                && (recorded
-                    || stored
-                        .get_or_insert_with(|| evidence.stored_set(kind))
-                        .contains(&key_hash(key)))
+                && (recorded || stored.get_or_insert_with(|| self.stored_set(kind)).contains(&key_hash(key)))
             {
                 if recorded {
                     withheld.insert(key.to_owned());
@@ -1531,15 +1528,7 @@ impl Evidence {
                         resume,
                     });
                 } else if in_window(print) {
-                    note_gone(
-                        self,
-                        collector,
-                        &mut stored,
-                        &mut gone,
-                        &mut withheld,
-                        key,
-                        print.recorded(),
-                    );
+                    record_gone(key, print.recorded(), &mut stored);
                 }
             });
         }
@@ -1549,7 +1538,7 @@ impl Evidence {
                 && !Self::listed(collector, kind, key)
                 && !in_settled(collector, &CompactHash::from_text(key))
             {
-                note_gone(self, collector, &mut stored, &mut gone, &mut withheld, key, recorded);
+                record_gone(key, recorded, &mut stored);
             }
         }
         let staged = self.staged.filekeys_for(kind);
@@ -1702,8 +1691,13 @@ impl Evidence {
             }
             let bytes = (!entry.recs.is_empty())
                 .then(|| entry.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
-            self.staged
-                .push(&mut self.dirs, kind, filekey, bytes.map(|bytes| (bytes, true)), EXISTING_BOTH);
+            self.staged.push(
+                &mut self.dirs,
+                kind,
+                filekey,
+                bytes.map(|bytes| (bytes, true)),
+                EXISTING_BOTH,
+            );
         }
         collector.keep_in_place(filekey);
         let mut print = crate::util::Print::plain(0, newest.unwrap_or(0), head.clone(), head);
@@ -1791,17 +1785,6 @@ fn clean_and_collect_stored(dir: &Path, collect: bool) -> HashSet<u64> {
         }
     }
     stored
-}
-
-fn remove_temp_files(dir: &Path) {
-    let Ok(names) = fs::read_dir(dir) else {
-        return;
-    };
-    for name in names.flatten() {
-        if name.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
-            let _ = fs::remove_file(name.path());
-        }
-    }
 }
 
 #[cfg(test)]

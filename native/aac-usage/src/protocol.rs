@@ -2322,10 +2322,7 @@ impl ScanAnswer {
     }
 
     fn fit_with_messages(&mut self, cap: usize) -> Option<Vec<u8>> {
-        if self.kinds.len() == 1
-            && self.kinds[0].0 == read::grok::KIND
-            && self.rows.is_empty()
-            && self.srows.is_empty()
+        if self.kinds.len() == 1 && self.kinds[0].0 == read::grok::KIND && self.rows.is_empty() && self.srows.is_empty()
         {
             self.truncated = true;
             self.withhold_discovery();
