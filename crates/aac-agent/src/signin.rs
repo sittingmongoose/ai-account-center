@@ -1556,6 +1556,25 @@ mod own_login_tests {
     }
 
     #[test]
+    fn own_remove_deletes_the_whole_folder_including_files_aac_did_not_write() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join("gmail"), "owner@example.test");
+        let extra = store.join("gmail/.claude/backups");
+        std::fs::create_dir_all(&extra).expect("extra dir");
+        std::fs::write(extra.join(".claude.json.backup.123"), "fixture").expect("extra file");
+        let removed = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+        }));
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(
+            !store.join("gmail").exists(),
+            "every file the CLI left goes with the folder"
+        );
+    }
+
+    #[test]
     fn own_login_rows_report_unknown_when_expiry_data_is_missing() {
         let dir = tempfile::tempdir().expect("dir");
         let ccs = dir.path().join(".ccs");
