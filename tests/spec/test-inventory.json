@@ -297,6 +297,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/signin.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/signin_session/jobs.rs",
       "kind": "safety",
       "evidence": [
@@ -323,6 +329,13 @@
       "evidence": [
         "safety",
         "helper"
+      ]
+    },
+    {
+      "file": "crates/aac-agent/src/signin_session/verb.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
       ]
     },
     {
@@ -1692,6 +1705,12 @@
     },
     {
       "file": "crates/aac-http/src/signins.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/signins/profile_rows.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
