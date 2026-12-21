@@ -2004,23 +2004,13 @@ impl FailoverCoordinator {
             if state.identity.is_none()
                 && !phase_a_ran
                 && !identity_conflict
-                && let Some(list) = &candidates
+                && candidates.is_some()
             {
-                let mut unanimous: Option<UsageIdentity> = None;
-                let mut conflict = false;
-                for candidate in list
-                    .iter()
-                    .filter(|candidate| Self::evidence_relevant(target, &host, candidate))
+                let evidence =
+                    self.identity_evidence(target, &[(host.clone(), candidates.clone())]);
+                if let IdentityDecision::Adopt(identity) =
+                    decide_identity(None, None, &evidence, &[], false, false)
                 {
-                    match &unanimous {
-                        None => unanimous = Some(candidate.identity.clone()),
-                        Some(seen) if !same_identity(Some(seen), Some(&candidate.identity)) => {
-                            conflict = true;
-                        }
-                        _ => {}
-                    }
-                }
-                if !conflict && let Some(identity) = unanimous {
                     state.identity = Some(identity);
                 }
             }
