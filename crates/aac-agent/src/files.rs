@@ -1,7 +1,50 @@
+use aac_core::{Cause, Failure};
 use aac_files::read::{self, Read, ReadPolicy};
-use std::{fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub(crate) use aac_files::path::{Hop, hop, linked_within, python::normpath as lexical, safe_name};
+
+pub(crate) fn env_ccs_roots() -> BTreeMap<String, String> {
+    ["CCS_DIR", "CCS_HOME"]
+        .iter()
+        .filter_map(|key| {
+            std::env::var_os(key).and_then(|value| {
+                value
+                    .to_str()
+                    .map(|value| ((*key).to_owned(), value.to_owned()))
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn resolve_ccs_root(
+    explicit_ccs: Option<&str>,
+    explicit_home: Option<&Path>,
+) -> Result<PathBuf, Failure> {
+    let home = match explicit_home {
+        Some(home) => home.to_path_buf(),
+        None => std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(PathBuf::from)
+            .ok_or_else(|| Failure::new(Cause::NotInstalled, "no home folder"))?,
+    };
+    if !home.is_absolute() {
+        return Err(Failure::new(Cause::Refused, "invalid home"));
+    }
+    let env = if explicit_home.is_some() {
+        BTreeMap::new()
+    } else {
+        env_ccs_roots()
+    };
+    let root = aac_files::login_rollback::selected_ccs_root(&home, &env, explicit_ccs)?;
+    if !root.is_absolute() {
+        return Err(Failure::new(Cause::Refused, "invalid home"));
+    }
+    Ok(root)
+}
 
 pub(crate) fn double_root(raw: &str) -> bool {
     let unproved = aac_files::path::python::double_root(raw);

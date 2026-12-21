@@ -77,6 +77,9 @@ fn mac_keychain(home: &Path) -> Vec<Value> {
         return vec![];
     };
     let oauth = &credentials["claudeAiOauth"];
+    if !has_profile_scope(oauth) {
+        return vec![];
+    }
     let Some(token) = secret(&oauth["accessToken"]) else {
         return vec![];
     };
@@ -143,13 +146,50 @@ fn named_default(root: &Path) -> bool {
 type DesktopDecrypt =
     fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
 
+fn claude_store_dirs(store: &Path) -> Vec<PathBuf> {
+    let iter = match aac_files::read::entries(store, 8192) {
+        Ok(iter) => iter,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => {
+            proof::reject();
+            return Vec::new();
+        }
+    };
+    let mut result = Vec::new();
+    for entry in iter {
+        let Ok(entry) = entry else {
+            proof::reject();
+            return Vec::new();
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_claude = name == "Claude"
+            || name
+                .strip_prefix("Claude-")
+                .is_some_and(|id| matches(SAFE_NAME, id));
+        if !is_claude {
+            continue;
+        }
+        let path = entry.path();
+        if std::fs::metadata(&path)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            result.push(path);
+        }
+    }
+    result.sort();
+    result
+}
+
 fn desktop_candidates_with(
     home: &Path,
     ccs: &Path,
     claude_profile: Option<&Value>,
     decrypt: DesktopDecrypt,
+    mac: bool,
 ) -> Desktop {
     let mut out = Desktop::default();
+    let launcher_key = if mac { "mac" } else { "windows" };
     let families = ["claude-profile:*", "claude-desktop-profile:*"];
     let manifest = match proof::scope_opt(|| {
         read(&ccs.join("claude-desktop-profiles.json"), CORE_CAP, true)
@@ -166,12 +206,13 @@ fn desktop_candidates_with(
         vec![]
     };
     if let Some(selected) = claude_profile {
-        let mut windows =
+        let mut launcher =
             json!({"isDefault": selected.get("isDefault").cloned().unwrap_or(json!(false))});
         if let Some(path) = selected.get("profilePath") {
-            windows["profilePath"] = path.clone();
+            launcher["profilePath"] = path.clone();
         }
-        let entry = json!({"id":selected["id"],"email":selected["email"],"windows":windows});
+        let mut entry = json!({"id":selected["id"],"email":selected["email"]});
+        entry[launcher_key] = launcher;
         profiles.retain(|p| p.get("id") != Some(&selected["id"]));
         profiles.insert(0, entry);
     }
@@ -195,22 +236,59 @@ fn desktop_candidates_with(
     ]
     .map(String::from)
     .to_vec();
-    for root in [
-        desktop::windows_profile_path("default", home, true),
-        home.join("AppData/Roaming/Claude"),
-    ] {
+    let store = if mac {
+        home.join("Library/Application Support")
+    } else {
+        home.join("AppData/Roaming")
+    };
+    let mut default_roots = vec![if mac {
+        desktop::mac_profile_path("default", home, true)
+    } else {
+        desktop::windows_profile_path("default", home, true)
+    }];
+    if !mac {
+        default_roots.push(home.join("AppData/Roaming/Claude"));
+    }
+    for root in default_roots {
         put(&mut roots, (root, defaults.clone(), None, "default".into()));
     }
-    let roaming = match proof::scope_opt(|| {
-        children_below(home, &home.join("AppData/Roaming"), true, 1024)
-    }) {
-        Some(dirs) => dirs,
-        None => {
-            out.incomplete.extend(families.map(String::from));
-            vec![]
+    let store_blocked = {
+        let mut path = home.to_path_buf();
+        let mut blocked = false;
+        if let Ok(rel) = store.strip_prefix(home) {
+            for component in rel.components() {
+                path.push(component.as_os_str());
+                if std::fs::symlink_metadata(&path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+        }
+        blocked
+    };
+    let roaming = if store_blocked {
+        out.incomplete.extend(families.map(String::from));
+        vec![]
+    } else {
+        match proof::scope_opt(|| claude_store_dirs(&store)) {
+            Some(dirs) => dirs,
+            None => {
+                out.incomplete.extend(families.map(String::from));
+                vec![]
+            }
         }
     };
     for root in roaming {
+        if std::fs::symlink_metadata(&root)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            out.incomplete.extend(families.map(String::from));
+            continue;
+        }
         let name = root
             .file_name()
             .unwrap_or_default()
@@ -236,7 +314,7 @@ fn desktop_candidates_with(
     for (profile_index, profile) in profiles.iter().take(MAX_SOURCES).enumerate() {
         let (Some(id), Some(launcher)) = (
             profile["id"].as_str().filter(|id| matches(SAFE_NAME, id)),
-            profile["windows"].as_object().filter(|o| !o.is_empty()),
+            profile[launcher_key].as_object().filter(|o| !o.is_empty()),
         ) else {
             continue;
         };
@@ -251,9 +329,14 @@ fn desktop_candidates_with(
         let is_default = launcher.get("isDefault") == Some(&json!(true));
         let supplied = launcher.get("profilePath");
         let mut root = match supplied {
+            None if mac => desktop::mac_profile_path(id, home, is_default),
             None => desktop::windows_profile_path(id, home, is_default),
             Some(Value::String(s)) if s.chars().count() <= 4096 && Path::new(s).is_absolute() => {
-                desktop::resolve_windows_profile_root(Path::new(s), home)
+                if mac {
+                    PathBuf::from(s)
+                } else {
+                    desktop::resolve_windows_profile_root(Path::new(s), home)
+                }
             }
             Some(_) => continue,
         };
@@ -266,7 +349,11 @@ fn desktop_candidates_with(
             match checked_profile_root(&root, None) {
                 Err(()) => out.incomplete.extend(bound.clone()),
                 Ok(Some(canonical)) => {
-                    let moved = desktop::resolve_windows_profile_root(&canonical, home);
+                    let moved = if mac {
+                        canonical.clone()
+                    } else {
+                        desktop::resolve_windows_profile_root(&canonical, home)
+                    };
                     root = if moved != canonical {
                         match checked_profile_root(&moved, None) {
                             Ok(Some(current)) => current,
@@ -433,7 +520,11 @@ fn desktop_root(
 }
 
 fn inventory(c: &Context) -> Value {
-    inventory_with(c, c.platform == "windows", desktop::decrypt_cache)
+    inventory_with(
+        c,
+        c.platform == "windows" || c.platform == "mac",
+        desktop::decrypt_cache,
+    )
 }
 
 fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -> Value {
@@ -441,7 +532,13 @@ fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -
         return proof::fallback();
     }
     let desktop = if include_desktop {
-        desktop_candidates_with(&c.home, &c.ccs, c.claude_profile.as_ref(), decrypt)
+        desktop_candidates_with(
+            &c.home,
+            &c.ccs,
+            c.claude_profile.as_ref(),
+            decrypt,
+            c.platform == "mac",
+        )
     } else {
         Desktop::default()
     };
@@ -593,6 +690,119 @@ async fn usage(
         Failure(code, retry)
     })
 }
+const OWN_REFRESH_SKEW_MS: f64 = 600_000.0;
+
+fn own_credentials_store(account_dir: &Path) -> Result<aac_files::OwnedStore, Failure> {
+    let mut registry = aac_files::Registry::default();
+    registry
+        .register(aac_files::StoreSpec {
+            path: PathBuf::from(".credentials.json"),
+            class: aac_files::Class::Cache,
+            mode: 0o600,
+            max_size: desktop::MAX_BYTES,
+            owner: "aac-agent-claude-own".into(),
+            schema: "claude-own-credentials-v1".into(),
+            backup: aac_files::BackupClass::Sensitive,
+        })
+        .map_err(|_| Failure("unavailable", None))?;
+    registry
+        .claim(
+            account_dir,
+            Path::new(".credentials.json"),
+            "aac-agent-claude-own",
+        )
+        .map_err(|_| Failure("unavailable", None))
+}
+
+async fn refresh_own(
+    candidate: &Value,
+    client: &Client,
+    now: f64,
+) -> Result<(String, Option<f64>), Failure> {
+    let storage = PathBuf::from(candidate["_own_storage"].as_str().unwrap_or(""));
+    let Some(account_dir) = storage.parent() else {
+        return Err(Failure("needs_sign_in", None));
+    };
+    let folder_ok = account_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(aac_core::signin::own_folder_name_ok);
+    if !account_dir.is_absolute()
+        || !folder_ok
+        || storage.file_name().and_then(|n| n.to_str()) != Some(".credentials.json")
+        || account_dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            != Some(aac_core::signin::OWN_LOGINS_DIR)
+    {
+        return Err(Failure("needs_sign_in", None));
+    }
+    let store = own_credentials_store(account_dir)?;
+    let raw = store.read().map_err(|_| Failure("needs_sign_in", None))?;
+    let mut credentials: Value =
+        serde_json::from_slice(&raw).map_err(|_| Failure("needs_sign_in", None))?;
+    let oauth = credentials["claudeAiOauth"].clone();
+    let stored_refresh = oauth["refreshToken"].as_str().unwrap_or("").to_owned();
+    let stored_access = oauth["accessToken"].as_str().unwrap_or("").to_owned();
+    let stored_expires = oauth["expiresAt"].as_f64();
+    if stored_expires.is_some_and(|e| e > now + OWN_REFRESH_SKEW_MS) && !stored_access.is_empty() {
+        return Ok((stored_access, stored_expires));
+    }
+    if stored_refresh.is_empty()
+        || !crate::signin::own_login_valid(account_dir, candidate["email"].as_str().unwrap_or(""))
+    {
+        return Err(Failure("needs_sign_in", None));
+    }
+    let rotated = client
+        .refresh_token(&stored_refresh, http::CLAUDE_CODE_CLIENT_ID)
+        .await
+        .map_err(|error| {
+            if error.invalid_grant || error.status == Some(401) {
+                crate::signin::write_own_refresh_needs_sign_in(account_dir, now as i64);
+                Failure("needs_sign_in", None)
+            } else if error.status == Some(429) {
+                Failure("rate_limited", error.retry_after)
+            } else {
+                Failure("unavailable", None)
+            }
+        })?;
+    let access = rotated["access_token"].as_str().unwrap_or("").to_owned();
+    let Some(expires_in) = rotated["expires_in"].as_f64().filter(|v| *v > 0.0) else {
+        return Err(Failure("unavailable", None));
+    };
+    if access.is_empty() {
+        return Err(Failure("unavailable", None));
+    }
+    let refresh = rotated["refresh_token"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&stored_refresh)
+        .to_owned();
+    let new_expires = now + expires_in * 1000.0;
+    let Some(obj) = credentials["claudeAiOauth"].as_object_mut() else {
+        return Err(Failure("needs_sign_in", None));
+    };
+    obj.insert("accessToken".into(), json!(access));
+    obj.insert("refreshToken".into(), json!(refresh));
+    obj.insert("expiresAt".into(), json!(number_value(new_expires)));
+    if let Some(scope) = rotated["scope"].as_str() {
+        let scopes: Vec<Value> = scope
+            .split_whitespace()
+            .map(|part| json!(part))
+            .collect::<Vec<_>>();
+        if !scopes.is_empty() {
+            obj.insert("scopes".into(), Value::Array(scopes));
+        }
+    }
+    let bytes = serde_json::to_vec(&credentials).map_err(|_| Failure("unavailable", None))?;
+    store
+        .write_private_cache(&bytes)
+        .map_err(|_| Failure("unavailable", None))?;
+    crate::signin::clear_own_refresh_state(account_dir);
+    Ok((access, Some(new_expires)))
+}
+
 async fn collect_inner(
     candidate: &Value,
     c: &Context,
@@ -610,16 +820,21 @@ async fn collect_inner(
         _ => Ok(()),
     };
     let now = crate::claude_usage::now_ms() as f64;
-    if candidate["_expires"]
-        .as_f64()
-        .is_some_and(|e| e <= now + 30000.0)
-    {
+    let client = Client::new(Duration::from_secs(12), Duration::from_secs(5))
+        .ok_or(Failure("unavailable", None))?;
+    let (token_owned, expires) = if candidate["_mode"] == "aac-own" {
+        refresh_own(candidate, &client, now).await?
+    } else {
+        (
+            candidate["_token"].as_str().unwrap_or("").to_owned(),
+            candidate["_expires"].as_f64(),
+        )
+    };
+    if expires.is_some_and(|e| e <= now + 30000.0) {
         return Err(Failure("needs_sign_in", None));
     }
     verify_root()?;
-    let token = candidate["_token"].as_str().unwrap_or("");
-    let client = Client::new(Duration::from_secs(12), Duration::from_secs(5))
-        .ok_or(Failure("unavailable", None))?;
+    let token = token_owned.as_str();
     let profile = get(&client, http::PROFILE, "oauth_profile", token, observed).await?;
     let (account, org) = (&profile["account"], &profile["organization"]);
     let account = if account.is_object() {
@@ -1417,7 +1632,8 @@ mod tests {
         discovery_fixture_markers(&home_under_link.join("AppData/Roaming/Claude-work"));
         discovery_fixture_markers(&home_under_link.join("custom-profile"));
 
-        let above = desktop_candidates_with(&home_under_link, &ccs, None, discovery_fixture_cache);
+        let above =
+            desktop_candidates_with(&home_under_link, &ccs, None, discovery_fixture_cache, false);
         assert_eq!(above.rows.len(), 4);
         assert!(above.incomplete.is_empty(), "{:?}", above.incomplete);
 
@@ -1431,6 +1647,7 @@ mod tests {
             &ccs,
             Some(&configured_profile),
             discovery_fixture_cache,
+            false,
         );
         assert!(configured.selected_rows.is_empty());
         assert_eq!(configured.rows.len(), 4);
@@ -1449,7 +1666,8 @@ mod tests {
         std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
         discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude"));
         discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude-work"));
-        let at_home = desktop_candidates_with(&linked_home, &ccs, None, discovery_fixture_cache);
+        let at_home =
+            desktop_candidates_with(&linked_home, &ccs, None, discovery_fixture_cache, false);
         assert_eq!(at_home.rows.len(), 8);
         assert!(at_home.incomplete.is_empty(), "{:?}", at_home.incomplete);
 
@@ -1463,8 +1681,13 @@ mod tests {
             home_below_store.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc"),
         )
         .unwrap();
-        let below_store =
-            desktop_candidates_with(&home_below_store, &ccs, None, discovery_fixture_cache);
+        let below_store = desktop_candidates_with(
+            &home_below_store,
+            &ccs,
+            None,
+            discovery_fixture_cache,
+            false,
+        );
         assert_eq!(below_store.rows.len(), 4);
         let mut store_incomplete = below_store.incomplete;
         store_incomplete.sort();
@@ -1484,7 +1707,8 @@ mod tests {
         std::fs::create_dir_all(home_below.join("AppData/Roaming")).unwrap();
         std::os::unix::fs::symlink(&outside, home_below.join("AppData/Roaming/Claude-linked"))
             .unwrap();
-        let below_leaf = desktop_candidates_with(&home_below, &ccs, None, discovery_fixture_cache);
+        let below_leaf =
+            desktop_candidates_with(&home_below, &ccs, None, discovery_fixture_cache, false);
         assert!(below_leaf.rows.is_empty());
         let mut leaf_incomplete = below_leaf.incomplete;
         leaf_incomplete.sort();
@@ -1499,8 +1723,13 @@ mod tests {
         discovery_fixture_markers(&outside_appdata.join("Roaming/Claude-work"));
         std::fs::create_dir_all(&home_appdata_link).unwrap();
         std::os::unix::fs::symlink(&outside_appdata, home_appdata_link.join("AppData")).unwrap();
-        let below_appdata =
-            desktop_candidates_with(&home_appdata_link, &ccs, None, discovery_fixture_cache);
+        let below_appdata = desktop_candidates_with(
+            &home_appdata_link,
+            &ccs,
+            None,
+            discovery_fixture_cache,
+            false,
+        );
         assert!(below_appdata.rows.is_empty());
         let mut appdata_incomplete = below_appdata.incomplete;
         appdata_incomplete.sort();

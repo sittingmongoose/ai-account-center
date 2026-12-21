@@ -633,13 +633,34 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
         };
         c
     };
-    let default = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+    let default_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
-    let Some(home) = scope(obj.get("homeDir"), default) else {
+    let explicit_home = matches!(obj.get("homeDir"), Some(v) if !v.is_null());
+    let Some(home) = scope(obj.get("homeDir"), default_home) else {
         return error();
     };
-    let Some(ccs) = scope(obj.get("ccsDir"), home.join(".ccs")) else {
+    let explicit_ccs = match obj.get("ccsDir") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s))
+            if !s.is_empty()
+                && s.chars().count() <= 4096
+                && !s.chars().any(|c| c < ' ' || c == '\x7f')
+                && std::path::Path::new(s).is_absolute() =>
+        {
+            Some(s.as_str())
+        }
+        _ => return error(),
+    };
+    let Ok(resolved_ccs) =
+        crate::files::resolve_ccs_root(explicit_ccs, explicit_home.then_some(home.as_path()))
+    else {
+        return error();
+    };
+    let Some(ccs) = scope(
+        Some(&json!(resolved_ccs.to_string_lossy())),
+        resolved_ccs.clone(),
+    ) else {
         return error();
     };
     let context = Context {
@@ -750,7 +771,12 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
         Ok(after) => {
             if after["failed"] == true {
                 unverified(&result)
-            } else if rows(&after, provider).iter().any(|(p, _)| same(p, public)) {
+            } else if rows(&after, provider).iter().any(|(p, _)| same(p, public))
+                || (private["_mode"] == "aac-own"
+                    && rows(&after, provider).iter().any(|(p, _)| {
+                        p["locator"] == public["locator"] && p["identity"] == public["identity"]
+                    }))
+            {
                 finish(&result, public, provider, context.platform, now)
             } else if unread(&after, &public["selectors"], context.platform) {
                 unverified(&result)

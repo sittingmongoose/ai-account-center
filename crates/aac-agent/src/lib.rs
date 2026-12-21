@@ -588,6 +588,8 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             | "login-copy"
             | "login-apply"
             | "login-unapply"
+            | "claude-own-install"
+            | "claude-own-remove"
     ) {
         let args = request.args.clone();
         let verb = request.verb.clone();
@@ -600,6 +602,8 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             "muse-login-identity" => muse_login::run(&args),
             "login-inventory" | "login-put" | "login-remove" | "login-copy" | "login-apply"
             | "login-unapply" => logins::run(&verb, &args),
+            "claude-own-install" => Ok(signin::own_install(&args)),
+            "claude-own-remove" => Ok(signin::own_remove(&args)),
             _ => history::run(&args),
         })
         .await;
@@ -632,7 +636,12 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
         return Err(Failure::new(Cause::Refused, "health takes no arguments"));
     }
     let identity = handshake();
-    Ok(serde_json::json!({ "status": "ok", "observedAt": UtcMs::now()?, "agent": identity }))
+    Ok(serde_json::json!({
+        "status": "ok",
+        "observedAt": UtcMs::now()?,
+        "agent": identity,
+        "features": ["claude-own-signin"],
+    }))
 }
 
 #[cfg(test)]

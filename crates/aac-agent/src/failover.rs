@@ -190,6 +190,57 @@ fn children_below(base: &Path, path: &Path, dirs_only: bool, cap: usize) -> Vec<
     }
     result
 }
+fn has_profile_scope(oauth: &Value) -> bool {
+    oauth["scopes"]
+        .as_array()
+        .is_none_or(|scopes| scopes.iter().any(|scope| scope.as_str() == Some("user:profile")))
+}
+fn own_children(path: &Path) -> Option<Vec<PathBuf>> {
+    let base = root_of(path);
+    let Some(info) = metadata_below(base, path) else {
+        return Some(Vec::new());
+    };
+    if !info.is_dir() {
+        proof::reject();
+        return None;
+    }
+    let Ok(iter) = aac_files::read::entries(path, 1024) else {
+        proof::reject();
+        return None;
+    };
+    let mut result = Vec::new();
+    for entry in iter {
+        let Ok(entry) = entry else {
+            proof::reject();
+            return None;
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            proof::reject();
+            return None;
+        };
+        if !proof::ascii(&name) {
+            return None;
+        }
+        if !aac_core::signin::own_folder_name_ok(&name) {
+            continue;
+        }
+        let candidate = entry.path();
+        let meta = metadata_below(base, &candidate)?;
+        if meta.file_type().is_symlink() {
+            proof::reject();
+            return None;
+        }
+        if meta.is_dir() {
+            result.push(candidate);
+        }
+    }
+    if result.len() > 256 {
+        proof::reject();
+        return None;
+    }
+    result.sort();
+    Some(result)
+}
 fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(obj) => {
@@ -439,16 +490,31 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
         incomplete: vec![],
         instance_listing_unread: false,
     };
-    let mut claude_roots: Vec<(PathBuf, Vec<String>)> = vec![(
+    let mut claude_roots: Vec<(PathBuf, Vec<String>, bool)> = vec![];
+    match proof::scope_opt(|| own_children(&ccs.join(aac_core::signin::OWN_LOGINS_DIR))) {
+        Some(Some(dirs)) => {
+            for root in dirs {
+                let name = root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                claude_roots.push((root, vec![format!("aac-own-login:{name}")], true));
+            }
+        }
+        _ => out.incomplete.push("aac-own-login:*".into()),
+    }
+    claude_roots.push((
         home.join(".claude"),
         vec!["discover".into(), "claude-profile:default".into()],
-    )];
+        false,
+    ));
     let instances = ccs.join("instances");
     match proof::scope_opt(|| children(&instances, true, 1024)) {
         Some(dirs) => {
             for root in dirs {
                 let name = root.file_name().unwrap_or_default().to_string_lossy();
-                claude_roots.push((root.clone(), vec![format!("claude-profile:{name}")]));
+                claude_roots.push((root.clone(), vec![format!("claude-profile:{name}")], false));
             }
         }
         None => {
@@ -464,22 +530,22 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
     }
     match proof::scope_opt(|| children(&home.join(".claude-t3"), true, 1024)) {
         Some(dirs) => {
-            claude_roots.extend(dirs.into_iter().map(|p| (p, vec!["t3".into()])));
+            claude_roots.extend(dirs.into_iter().map(|p| (p, vec!["t3".into()], false)));
         }
         None => out.incomplete.push("t3".into()),
     }
     match proof::scope_opt(|| t3_settings_roots(home, ccs, "claude")) {
         Some(t3) => {
-            claude_roots.extend(t3.into_iter().map(|p| (p, vec!["t3".into()])));
+            claude_roots.extend(t3.into_iter().map(|p| (p, vec!["t3".into()], false)));
         }
         None => out.incomplete.push("t3".into()),
     }
     if claude_roots.len() > 256 {
-        for (_, selectors) in claude_roots.drain(256..) {
+        for (_, selectors, _) in claude_roots.drain(256..) {
             out.incomplete.extend(selectors);
         }
     }
-    for (root, selectors) in claude_roots {
+    for (root, selectors, own) in claude_roots {
         if !root.starts_with(home) && !root.starts_with(ccs) {
             out.incomplete.extend(selectors);
             continue;
@@ -502,6 +568,12 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
             let storage = root.join(".credentials.json");
             let credentials = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
             let oauth = &credentials["claudeAiOauth"];
+            if !has_profile_scope(oauth) {
+                return None;
+            }
+            if own && secret(&oauth["refreshToken"]).is_none() {
+                return None;
+            }
             let access_token = secret(&oauth["accessToken"])?;
             let plan = desktop_text(&oauth["subscriptionType"], 64);
             let binding = json!([account_id, org_id]);
@@ -523,7 +595,12 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
                     .as_f64()
                     .filter(|n| n.is_finite())
                     .and(oauth.get("expiresAt").cloned()),
-                "_mode": "cli"
+                "_mode": if own { "aac-own" } else { "cli" },
+                "_own_storage": if own {
+                    storage.to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                }
             }))
         });
         match read_root {

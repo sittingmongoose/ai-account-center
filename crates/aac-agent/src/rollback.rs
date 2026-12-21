@@ -742,24 +742,11 @@ where
     (lines, verdict)
 }
 
-fn environment_roots() -> BTreeMap<String, String> {
-    ["CCS_DIR", "CCS_HOME"]
-        .iter()
-        .filter_map(|key| {
-            std::env::var_os(key).and_then(|value| {
-                value
-                    .to_str()
-                    .map(|value| ((*key).to_owned(), value.to_owned()))
-            })
-        })
-        .collect()
-}
-
 fn places(data_root: Option<&str>) -> Result<Places, String> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .ok_or("no home folder")?;
-    places_from(home, &environment_roots(), data_root)
+    places_from(home, &crate::files::env_ccs_roots(), data_root)
 }
 
 fn places_from(

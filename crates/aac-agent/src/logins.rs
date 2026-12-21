@@ -4,7 +4,6 @@ use aac_files::claude_profile_settings::{self, Applied, Inspect, Unapplied};
 use aac_files::credential::{self, CredentialFile, Kind, Record, Refusal, Summary, Written};
 use aac_files::tool_key_file::{self, Tool};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const REFUSED_ROTATING: &str = "rotating sign-ins are never delivered";
@@ -44,38 +43,16 @@ fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, Failure> {
         .ok_or_else(|| refused("invalid login request"))
 }
 
-fn environment_roots() -> BTreeMap<String, String> {
-    ["CCS_DIR", "CCS_HOME"]
-        .iter()
-        .filter_map(|key| {
-            std::env::var_os(key).and_then(|value| {
-                value
-                    .to_str()
-                    .map(|value| ((*key).to_owned(), value.to_owned()))
-            })
-        })
-        .collect()
-}
-
 fn roots(args: &Value) -> Result<(PathBuf, PathBuf), Failure> {
     if let Some(home) = args.get("home") {
         let home = PathBuf::from(home.as_str().ok_or_else(|| refused("invalid home"))?);
-        if !home.is_absolute() {
-            return Err(refused("invalid home"));
-        }
-        let ccs = home.join(".ccs");
-        return Ok((home, ccs));
+        let root = crate::files::resolve_ccs_root(None, Some(&home))?;
+        return Ok((home, root));
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .ok_or_else(|| refused("no home folder"))?;
-    if !home.is_absolute() {
-        return Err(refused("invalid home"));
-    }
-    let root = aac_files::login_rollback::selected_ccs_root(&home, &environment_roots(), None)?;
-    if !root.is_absolute() {
-        return Err(refused("invalid home"));
-    }
+    let root = crate::files::resolve_ccs_root(None, None)?;
     Ok((home, root))
 }
 
