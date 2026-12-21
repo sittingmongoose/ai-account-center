@@ -127,6 +127,84 @@ struct State {
     observed_plan: Option<String>,
     observed_plan_at: Option<String>,
     observed_plan_peer: Option<contract::MuseUsagePeer>,
+    mismatch_answered: bool,
+}
+
+pub(crate) struct HostIdentityEvidence {
+    pub readable: bool,
+    pub identities: Vec<UsageIdentity>,
+    pub signed_out_primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IdentityDecision {
+    Keep,
+    Adopt(UsageIdentity),
+    Wipe,
+    Conflict,
+}
+
+pub(crate) fn decide_identity(
+    current: Option<&UsageIdentity>,
+    expected: Option<&UsageIdentity>,
+    hosts: &[HostIdentityEvidence],
+    answered: &[UsageIdentity],
+    mismatch_answered: bool,
+    stored_present: bool,
+) -> IdentityDecision {
+    if let Some(expected) = expected {
+        return IdentityDecision::Adopt(expected.clone());
+    }
+    if mismatch_answered && current.is_some() {
+        return IdentityDecision::Wipe;
+    }
+    let mut observed: Vec<UsageIdentity> = Vec::new();
+    for identity in hosts
+        .iter()
+        .flat_map(|host| host.identities.iter())
+        .chain(answered.iter())
+    {
+        if !observed
+            .iter()
+            .any(|seen| same_identity(Some(seen), Some(identity)))
+        {
+            observed.push(identity.clone());
+        }
+    }
+    let Some(current) = current else {
+        return match observed.len() {
+            1 => IdentityDecision::Adopt(observed.into_iter().next().expect("one identity")),
+            0 => IdentityDecision::Keep,
+            _ => IdentityDecision::Conflict,
+        };
+    };
+    if observed
+        .iter()
+        .any(|seen| same_identity(Some(seen), Some(current)))
+    {
+        return if observed.len() > 1 {
+            IdentityDecision::Conflict
+        } else {
+            IdentityDecision::Keep
+        };
+    }
+    if stored_present {
+        return if observed.len() > 1 {
+            IdentityDecision::Conflict
+        } else {
+            IdentityDecision::Keep
+        };
+    }
+    let every_readable = !hosts.is_empty() && hosts.iter().all(|host| host.readable);
+    let signed_out_any = hosts.iter().any(|host| host.signed_out_primary);
+    if !every_readable || signed_out_any {
+        return IdentityDecision::Keep;
+    }
+    match observed.len() {
+        1 => IdentityDecision::Adopt(observed.into_iter().next().expect("one identity")),
+        0 => IdentityDecision::Wipe,
+        _ => IdentityDecision::Conflict,
+    }
 }
 
 /// What a discover entry's stores hold (`discovered_identities`).
@@ -150,6 +228,7 @@ pub struct FailoverCoordinator {
     inventories: Mutex<HashMap<String, CachedInventory>>,
     sign_in_selectors: Mutex<HashMap<String, Vec<String>>>,
     unread_selectors: Mutex<HashMap<String, Vec<String>>>,
+    latest_inventories: Mutex<HashMap<String, Vec<UsageCandidate>>>,
     slots: tokio::sync::Semaphore,
 }
 
@@ -307,6 +386,7 @@ impl FailoverCoordinator {
             inventories: Mutex::new(HashMap::new()),
             sign_in_selectors: Mutex::new(HashMap::new()),
             unread_selectors: Mutex::new(HashMap::new()),
+            latest_inventories: Mutex::new(HashMap::new()),
             slots: tokio::sync::Semaphore::new(COORDINATOR_SLOTS),
         }
     }
@@ -744,6 +824,160 @@ fn parse_zero(s: Option<&str>) -> f64 {
 }
 
 impl FailoverCoordinator {
+    fn stored_present(
+        &self,
+        target: &UsageFailoverTarget,
+        scanned: &[(UsageHost, Option<Vec<UsageCandidate>>)],
+        _state: &State,
+        stored: &UsageIdentity,
+    ) -> bool {
+        scanned.iter().any(|(host, candidates)| {
+            let Some(list) = candidates else {
+                return false;
+            };
+            list.iter().any(|candidate| {
+                same_identity(Some(&candidate.identity), Some(stored))
+                    && Self::uses_primary_selector(target, host, candidate)
+            })
+        })
+    }
+
+    fn serving_fallback(
+        &self,
+        target: &UsageFailoverTarget,
+        scanned: &[(UsageHost, Option<Vec<UsageCandidate>>)],
+        host: &UsageHost,
+        candidate: &UsageCandidate,
+    ) -> bool {
+        type SourceKey = (bool, u64, String, i64, Option<String>);
+        let hosts: Vec<UsageHost> = scanned.iter().map(|(seen, _)| seen.clone()).collect();
+        let memory = self
+            .latest_inventories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let sign_ins = self
+            .sign_in_selectors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut best: Option<SourceKey> = None;
+        for seen_host in &hosts {
+            let key = self.inventory_key(target, seen_host);
+            let Some(list) = memory.get(&key) else {
+                continue;
+            };
+            for seen in list {
+                let is_primary = Self::uses_primary_selector(target, seen_host, seen);
+                if same_identity(Some(&seen.identity), Some(&candidate.identity))
+                    || is_primary
+                    || seen.locator == candidate.locator
+                {
+                    let rank_key = (
+                        !is_primary,
+                        usage_rank(&seen_host.host),
+                        seen_host.key(),
+                        i64::from(claude_kind_rank(seen)),
+                        Some(seen.locator.clone()),
+                    );
+                    if best.as_ref().is_none_or(|current| rank_key < *current) {
+                        best = Some(rank_key);
+                    }
+                }
+            }
+            if !Self::uses_primary_selector(target, host, candidate)
+                && let Some(selectors) = sign_ins.get(&key)
+            {
+                let signed_out = target.primary_sources.iter().any(|source| {
+                    source.host.key() == seen_host.key() && selectors.contains(&source.selector)
+                });
+                if signed_out {
+                    let rank_key = (false, usage_rank(&seen_host.host), seen_host.key(), 0, None);
+                    if best.as_ref().is_none_or(|current| rank_key < *current) {
+                        best = Some(rank_key);
+                    }
+                }
+            }
+        }
+        let serving_is_primary = Self::uses_primary_selector(target, host, candidate);
+        let serving_key: SourceKey = (
+            !serving_is_primary,
+            usage_rank(&host.host),
+            host.key(),
+            i64::from(claude_kind_rank(candidate)),
+            Some(candidate.locator.clone()),
+        );
+        best.is_some_and(|rank_key| rank_key != serving_key)
+    }
+
+    fn evidence_relevant(
+        target: &UsageFailoverTarget,
+        host: &UsageHost,
+        candidate: &UsageCandidate,
+    ) -> bool {
+        email_matches(target.expected_email.as_deref(), candidate.email.as_deref())
+            && (target.expected_email.is_some()
+                || Self::uses_primary_selector(target, host, candidate)
+                || (candidate
+                    .selectors
+                    .iter()
+                    .any(|selector| selector.starts_with("aac-key:"))
+                    && target.primary_sources.iter().any(|source| {
+                        candidate
+                            .selectors
+                            .iter()
+                            .any(|selector| selector.eq_ignore_ascii_case(&source.selector))
+                    }))
+                || target.expected_identity.as_ref().is_some_and(|expected| {
+                    same_identity(Some(expected), Some(&candidate.identity))
+                }))
+    }
+
+    fn identity_evidence(
+        &self,
+        target: &UsageFailoverTarget,
+        lists: &[(UsageHost, Option<Vec<UsageCandidate>>)],
+    ) -> Vec<HostIdentityEvidence> {
+        lists
+            .iter()
+            .map(|(host, list)| {
+                let key = self.inventory_key(target, host);
+                let unread = self
+                    .unread_selectors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(&key);
+                let sign_ins = self
+                    .sign_in_selectors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_default();
+                let matching: Vec<UsageCandidate> = list
+                    .as_ref()
+                    .map(|candidates| {
+                        candidates
+                            .iter()
+                            .filter(|candidate| Self::evidence_relevant(target, host, candidate))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let signed_out_primary = sign_ins.iter().any(|selector| {
+                    target.primary_sources.iter().any(|source| {
+                        source.host.key() == host.key() && &source.selector == selector
+                    }) || matching
+                        .iter()
+                        .any(|candidate| candidate.selectors.contains(selector))
+                });
+                HostIdentityEvidence {
+                    readable: list.is_some() && !unread,
+                    identities: matching.iter().map(|c| c.identity.clone()).collect(),
+                    signed_out_primary,
+                }
+            })
+            .collect()
+    }
+
     fn inventory_key(&self, target: &UsageFailoverTarget, host: &UsageHost) -> String {
         json_text(&json!([
             target.ccs_dir.to_string_lossy(),
@@ -856,6 +1090,12 @@ impl FailoverCoordinator {
             if let Some((expires, candidates)) = cached.get(&key)
                 && *expires > self.now()
             {
+                if let Some(list) = candidates {
+                    self.latest_inventories
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key.clone(), list.clone());
+                }
                 return candidates.clone();
             }
         }
@@ -928,6 +1168,19 @@ impl FailoverCoordinator {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
+        }
+        if let Some(list) = &result {
+            let readable = !self
+                .unread_selectors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&key);
+            if readable {
+                self.latest_inventories
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.clone(), list.clone());
+            }
         }
         self.inventories
             .lock()
@@ -1351,20 +1604,6 @@ impl FailoverCoordinator {
 }
 
 impl FailoverCoordinator {
-    async fn primary_hosts(&self, source: &PrimarySource) -> Vec<UsageHost> {
-        let mut hosts = vec![source.host.clone()];
-        if source.selector == "discover" && source.host.ssh_host.is_none() {
-            for host in self.deps.hosts().await {
-                if host.host == source.host.host
-                    && !hosts.iter().any(|seen| seen.key() == host.key())
-                {
-                    hosts.push(host);
-                }
-            }
-        }
-        hosts
-    }
-
     async fn refresh(
         &self,
         target: &UsageFailoverTarget,
@@ -1394,6 +1633,10 @@ impl FailoverCoordinator {
         }
         let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
         let mut peer_lists: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
+        let stored_at_start = state.identity.clone();
+        state.mismatch_answered = false;
+        let mut identity_conflict = false;
+        let mut phase_a_ran = false;
         let adopted_peer = if target.provider == "claude"
             && primaries.is_empty()
             && target.expected_identity.is_none()
@@ -1403,6 +1646,7 @@ impl FailoverCoordinator {
                 .as_deref()
                 .is_some_and(|email| !email.is_empty())
         {
+            phase_a_ran = true;
             let email = target.expected_email.as_deref().unwrap_or("");
             let hosts = self.scan_hosts(target).await;
             let primary_keys: Vec<String> = target
@@ -1459,13 +1703,37 @@ impl FailoverCoordinator {
                     }
                 }
             }
-            if conflict { None } else { adopted }
+            let evidence = self.identity_evidence(target, &peer_lists);
+            let peer_evidence: Vec<HostIdentityEvidence> = {
+                let mut scoped = evidence;
+                for (host_evidence, (host, list)) in scoped.iter_mut().zip(peer_lists.iter()) {
+                    if let Some(candidates) = list {
+                        host_evidence.identities.retain(|identity| {
+                            candidates.iter().any(|candidate| {
+                                &candidate.identity == identity
+                                    && !Self::uses_primary_selector(target, host, candidate)
+                            })
+                        });
+                    }
+                }
+                scoped
+            };
+            match decide_identity(None, None, &peer_evidence, &[], false, false) {
+                IdentityDecision::Adopt(identity) => Some(identity),
+                IdentityDecision::Conflict => {
+                    conflict = true;
+                    identity_conflict = true;
+                    None
+                }
+                _ => None,
+            }
         } else {
             None
         };
         if primaries.is_empty() && target.provider == "cursor" && target.expected_identity.is_none()
         {
             let mut primary_found = false;
+            let mut primary_candidate: Option<(UsageHost, UsageCandidate)> = None;
             for source in &target.primary_sources {
                 let list = self.inventory(target, &source.host).await;
                 self.apply_inventory_sign_in(target, state, &source.host);
@@ -1474,8 +1742,7 @@ impl FailoverCoordinator {
                         .iter()
                         .find(|candidate| candidate.selectors.contains(&source.selector))
                 {
-                    state.primary = Some(candidate.clone());
-                    primaries.push((source.host.clone(), candidate.clone()));
+                    primary_candidate = Some((source.host.clone(), candidate.clone()));
                     primary_found = true;
                 }
                 peer_lists.push((source.host.clone(), list));
@@ -1483,27 +1750,50 @@ impl FailoverCoordinator {
                     break;
                 }
             }
-            if !primary_found {
-                let (chosen, conflict, configured_unreadable) =
-                    self.cursor_session(target, state).await;
-                let cached = state.identity.clone();
-                let different = chosen.is_some()
-                    && cached.is_some()
-                    && !same_identity(cached.as_ref(), chosen.as_ref().map(|c| &c.1.identity));
-                if let Some((host, candidate)) = chosen {
-                    if !(configured_unreadable && different) {
-                        if !same_identity(cached.as_ref(), Some(&candidate.identity)) {
-                            state.saved = None;
-                            state.observed_plan = None;
-                            state.observed_plan_at = None;
-                            state.observed_plan_peer = None;
-                        }
-                        state.identity = Some(candidate.identity.clone());
+            let (chosen, conflict, configured_unreadable) = match primary_candidate {
+                Some(found) => (Some(found), false, false),
+                None => self.cursor_session(target, state).await,
+            };
+            let cached = state.identity.clone();
+            let different = chosen.is_some()
+                && cached.is_some()
+                && !same_identity(cached.as_ref(), chosen.as_ref().map(|c| &c.1.identity));
+            let answered: Vec<UsageIdentity> = match &chosen {
+                Some((_, candidate)) if !(configured_unreadable && different) => {
+                    vec![candidate.identity.clone()]
+                }
+                _ => vec![],
+            };
+            let mismatch = chosen.is_none()
+                && (conflict || !configured_unreadable)
+                && cached.is_some()
+                && state.saved.is_some();
+            let evidence = self.identity_evidence(target, &peer_lists);
+            let stored_present = cached
+                .as_ref()
+                .is_some_and(|stored| self.stored_present(target, &peer_lists, state, stored));
+            match decide_identity(
+                cached.as_ref(),
+                None,
+                &evidence,
+                &answered,
+                mismatch,
+                stored_present,
+            ) {
+                IdentityDecision::Adopt(identity) => {
+                    if !same_identity(cached.as_ref(), Some(&identity)) {
+                        state.saved = None;
+                        state.observed_plan = None;
+                        state.observed_plan_at = None;
+                        state.observed_plan_peer = None;
+                    }
+                    state.identity = Some(identity);
+                    if let Some((host, candidate)) = chosen {
                         state.primary = Some(candidate.clone());
                         primaries.push((host, candidate));
                     }
-                } else if configured_unreadable && cached.is_some() {
-                } else if conflict || !configured_unreadable {
+                }
+                IdentityDecision::Wipe => {
                     state.identity = None;
                     state.primary = None;
                     state.saved = None;
@@ -1511,8 +1801,29 @@ impl FailoverCoordinator {
                     state.observed_plan_at = None;
                     state.observed_plan_peer = None;
                     return Ok(());
-                } else if cached.is_none() {
-                    return Ok(());
+                }
+                IdentityDecision::Conflict => {
+                    identity_conflict = true;
+                    if configured_unreadable && cached.is_some() {
+                        return Ok(());
+                    }
+                    if let Some((host, candidate)) = chosen
+                        && same_identity(cached.as_ref(), Some(&candidate.identity))
+                    {
+                        state.primary = Some(candidate.clone());
+                        primaries.push((host, candidate));
+                    }
+                }
+                IdentityDecision::Keep => {
+                    if chosen.is_none() && cached.is_none() {
+                        return Ok(());
+                    }
+                    if let Some((host, candidate)) = chosen
+                        && same_identity(cached.as_ref(), Some(&candidate.identity))
+                    {
+                        state.primary = Some(candidate.clone());
+                        primaries.push((host, candidate));
+                    }
                 }
             }
         } else if let Some(identity) = adopted_peer {
@@ -1523,70 +1834,6 @@ impl FailoverCoordinator {
                 state.observed_plan_peer = None;
             }
             state.identity = Some(identity);
-        }
-        let deferred_case = target.provider == "claude"
-            && target.expected_identity.is_none()
-            && target
-                .expected_email
-                .as_deref()
-                .is_some_and(|email| !email.is_empty());
-        if !deferred_case && primaries.is_empty() {
-            let mut ranked: Vec<&PrimarySource> = target.primary_sources.iter().collect();
-            ranked.sort_by_key(|source| usage_rank(&source.host.host));
-            for source in ranked {
-                let mut matched: Option<(UsageHost, UsageCandidate)> = None;
-                for host in self.primary_hosts(source).await {
-                    let candidates = self.inventory(target, &host).await;
-                    self.apply_inventory_sign_in(target, state, &host);
-                    self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
-                    let eligible: Vec<UsageCandidate> = candidates
-                        .as_ref()
-                        .map(|list| {
-                            list.iter()
-                                .filter(|item| item.selectors.contains(&source.selector))
-                                .filter(|item| candidate_matches_target(target, item))
-                                .cloned()
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let candidate = eligible
-                        .iter()
-                        .find(|item| {
-                            email_matches(target.expected_email.as_deref(), item.email.as_deref())
-                        })
-                        .or_else(|| eligible.first())
-                        .cloned();
-                    if let Some(candidate) = candidate {
-                        matched = Some((host, candidate));
-                        break;
-                    }
-                }
-                let Some((host, candidate)) = matched else {
-                    continue;
-                };
-                if state
-                    .identity
-                    .as_ref()
-                    .is_none_or(|id| !same_identity(Some(id), Some(&candidate.identity)))
-                {
-                    state.identity = Some(candidate.identity.clone());
-                    state.saved = None;
-                    state.observed_plan = None;
-                    state.observed_plan_at = None;
-                    state.observed_plan_peer = None;
-                    state.primary = Some(candidate.clone());
-                } else if let Some(primary) = &state.primary
-                    && primary.locator == candidate.locator
-                    && primary.revision != candidate.revision
-                    && target.provider == "claude"
-                    && let Some(saved) = &mut state.saved
-                {
-                    saved.reading = contract::strip_claude_extras(&saved.reading);
-                }
-                state.primary = Some(candidate.clone());
-                primaries.push((host, candidate));
-                break;
-            }
         }
         if state.identity.is_none() && target.primary_sources.is_empty() {
             return Ok(());
@@ -1723,7 +1970,11 @@ impl FailoverCoordinator {
                 .collect();
             scan_order.sort_by_key(|host| !primary_keys.contains(&host.key()));
         }
-        for host in scan_order {
+        let mut host_index = 0_usize;
+        'scan: for host_ref in &scan_order {
+            let host = host_ref.clone();
+            let this_index = host_index;
+            host_index += 1;
             let prelisted_list = prelisted
                 .iter()
                 .find(|(seen, _)| seen.key() == host.key())
@@ -1746,58 +1997,30 @@ impl FailoverCoordinator {
                     seen.locator == candidate.locator
                         && same_identity(Some(&seen.identity), Some(&candidate.identity))
                 }) {
-                    let list_has_primary_other = candidates.as_ref().is_some_and(|list| {
-                        list.iter().any(|other| {
-                            other.locator != candidate.locator
-                                && target
-                                    .primary_sources
-                                    .iter()
-                                    .any(|source| other.selectors.contains(&source.selector))
-                        })
-                    });
-                    let primary_host_lacks_selector = target.primary_sources.iter().any(|source| {
-                        source.host.key() == host.key()
-                            && !candidate.selectors.contains(&source.selector)
-                    });
-                    let primary_seen_first = scanned_lists.iter().any(|(seen_host, seen_list)| {
-                        seen_list.as_ref().is_some_and(|list| {
-                            list.iter().any(|seen_candidate| {
-                                target.primary_sources.iter().any(|source| {
-                                    source.host.key() == seen_host.key()
-                                        && seen_candidate.selectors.contains(&source.selector)
-                                        && email_matches(
-                                            target.expected_email.as_deref(),
-                                            seen_candidate.email.as_deref(),
-                                        )
-                                })
-                            })
-                        })
-                    });
-                    let primary_differs = state.primary.as_ref().is_some_and(|primary| {
-                        !same_identity(Some(&primary.identity), Some(&candidate.identity))
-                    });
-                    let signed_out_primary = self
-                        .sign_in_selectors
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&self.inventory_key(target, &host))
-                        .is_some_and(|selectors| {
-                            target.primary_sources.iter().any(|source| {
-                                source.host.key() == host.key()
-                                    && selectors.contains(&source.selector)
-                            })
-                        });
-                    let serving_is_primary = Self::uses_primary_selector(target, &host, &candidate);
-                    entries.push((
-                        host.clone(),
-                        candidate,
-                        !serving_is_primary
-                            && (primary_seen_first
-                                || list_has_primary_other
-                                || signed_out_primary
-                                || primary_differs
-                                || primary_host_lacks_selector),
-                    ));
+                    let fallback = self.serving_fallback(target, &scanned_lists, &host, &candidate);
+                    entries.push((host.clone(), candidate, fallback));
+                }
+            }
+            if state.identity.is_none()
+                && !phase_a_ran
+                && let Some(list) = &candidates
+            {
+                let mut unanimous: Option<UsageIdentity> = None;
+                let mut conflict = false;
+                for candidate in list
+                    .iter()
+                    .filter(|candidate| Self::evidence_relevant(target, &host, candidate))
+                {
+                    match &unanimous {
+                        None => unanimous = Some(candidate.identity.clone()),
+                        Some(seen) if !same_identity(Some(seen), Some(&candidate.identity)) => {
+                            conflict = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if !conflict && let Some(identity) = unanimous {
+                    state.identity = Some(identity);
                 }
             }
             entries.sort_by_key(|(_, candidate, _)| claude_kind_rank(candidate));
@@ -1810,12 +2033,6 @@ impl FailoverCoordinator {
                 });
             deferred_aac_key.extend(aac_key_entries);
             for (entry_host, candidate, fallback) in &entries {
-                if state.identity.is_none()
-                    && Self::uses_primary_selector(target, entry_host, candidate)
-                    && email_matches(target.expected_email.as_deref(), candidate.email.as_deref())
-                {
-                    state.identity = Some(candidate.identity.clone());
-                }
                 match self
                     .attempt(
                         target,
@@ -1853,6 +2070,28 @@ impl FailoverCoordinator {
                                 }
                             }
                         }
+                        if stored_at_start.is_some()
+                            && !Self::uses_primary_selector(target, entry_host, candidate)
+                        {
+                            for ahead in scan_order.iter().skip(this_index + 1) {
+                                if scanned_lists
+                                    .iter()
+                                    .any(|(seen, _)| seen.key() == ahead.key())
+                                {
+                                    continue;
+                                }
+                                let list = self.inventory(target, ahead).await;
+                                self.evict_unread_windows_claude(
+                                    target,
+                                    state,
+                                    ahead,
+                                    list.as_deref(),
+                                );
+                                self.apply_inventory_sign_in(target, state, ahead);
+                                scanned_lists.push((ahead.clone(), list));
+                            }
+                            break 'scan;
+                        }
                         return Ok(());
                     }
                     AttemptOutcome::SourceCooled => {
@@ -1869,141 +2108,91 @@ impl FailoverCoordinator {
                 }
             }
         }
-        let missing_primary = !target.primary_sources.is_empty()
-            && target.primary_sources.iter().all(|source| {
-                scanned_lists.iter().any(|(host, candidates)| {
-                    host.key() == source.host.key()
-                        && candidates.as_ref().is_some_and(|list| {
-                            !list.iter().any(|c| c.selectors.contains(&source.selector))
-                        })
-                })
-            });
-        if target.provider != "claude"
-            && missing_primary
-            && primaries.is_empty()
-            && target.expected_identity.is_none()
-            && state.identity.is_some()
         {
-            let unread = scanned_lists.iter().any(|(host, candidates)| {
-                candidates.is_none()
-                    || !self
-                        .unread_selectors
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&self.inventory_key(target, host))
-                        .is_none_or(|gaps| gaps.is_empty())
-            });
-            if !unread {
-                state.identity = None;
-                state.primary = None;
-                state.saved = None;
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
-                self.persist(target, state);
-                return Ok(());
-            }
-        }
-        if target.provider == "claude"
-            && primaries.is_empty()
-            && target.expected_identity.is_none()
-            && state.identity.is_some()
-        {
-            let stored = state.identity.clone().expect("identity checked above");
-            let email = target
-                .expected_email
-                .as_deref()
-                .filter(|email| !email.is_empty());
-            let mut readable = true;
-            let primary_keys: Vec<String> = target
-                .primary_sources
-                .iter()
-                .map(|source| source.host.key())
-                .collect();
-            let mut stored_present = false;
-            let mut scoped_evidence = false;
-            let mut email_identities: Vec<UsageIdentity> = Vec::new();
-            for (host, candidates) in &scanned_lists {
-                let key = self.inventory_key(target, host);
-                let primary_host = primary_keys.contains(&host.key());
-                let Some(list) = candidates else {
-                    if primary_host || primary_keys.is_empty() {
-                        readable = false;
+            let evidence = self.identity_evidence(target, &scanned_lists);
+            let stored_present = stored_at_start
+                .as_ref()
+                .is_some_and(|stored| self.stored_present(target, &scanned_lists, state, stored));
+            match decide_identity(
+                stored_at_start.as_ref(),
+                target.expected_identity.as_ref(),
+                &evidence,
+                &[],
+                state.mismatch_answered,
+                stored_present,
+            ) {
+                IdentityDecision::Adopt(identity) => {
+                    if !same_identity(state.identity.as_ref(), Some(&identity)) {
+                        state.saved = None;
+                        state.observed_plan = None;
+                        state.observed_plan_at = None;
+                        state.observed_plan_peer = None;
                     }
-                    continue;
-                };
-                let gaps = self
-                    .unread_selectors
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_default();
-                if !gaps.is_empty() && (primary_host || primary_keys.is_empty()) {
-                    readable = false;
-                }
-                let sign_ins = self
-                    .sign_in_selectors
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_default();
-                let email_selectors: Vec<&String> = list
-                    .iter()
-                    .filter(|candidate| {
-                        email.is_some_and(|email| {
-                            email_matches(Some(email), candidate.email.as_deref())
-                        })
-                    })
-                    .flat_map(|candidate| candidate.selectors.iter())
-                    .collect();
-                if sign_ins.iter().any(|selector| {
-                    target.primary_sources.iter().any(|source| {
-                        source.host.key() == host.key() && &source.selector == selector
-                    }) || email_selectors.contains(&selector)
-                }) {
-                    scoped_evidence = true;
-                }
-                for candidate in list {
-                    if same_identity(Some(&stored), Some(&candidate.identity)) {
-                        stored_present = true;
-                    }
-                    if email
-                        .is_some_and(|email| email_matches(Some(email), candidate.email.as_deref()))
-                        && !email_identities
-                            .iter()
-                            .any(|seen| same_identity(Some(seen), Some(&candidate.identity)))
-                    {
-                        email_identities.push(candidate.identity.clone());
+                    state.identity = Some(identity.clone());
+                    for (host, candidates) in &scanned_lists {
+                        let Some(list) = candidates else {
+                            continue;
+                        };
+                        for candidate in list {
+                            if !same_identity(Some(&candidate.identity), Some(&identity)) {
+                                continue;
+                            }
+                            let fallback =
+                                self.serving_fallback(target, &scanned_lists, host, candidate);
+                            match self
+                                .attempt(
+                                    target,
+                                    state,
+                                    host,
+                                    candidate,
+                                    fallback,
+                                    &mut tried,
+                                    &primaries,
+                                    &cooled_sources,
+                                )
+                                .await
+                            {
+                                AttemptOutcome::Done => return Ok(()),
+                                AttemptOutcome::SourceCooled => {
+                                    let key = source_cooldown_key(
+                                        &target.ccs_dir,
+                                        &target.provider,
+                                        host,
+                                        candidate,
+                                    );
+                                    let cooled = self.cooldown_state(&target.ccs_dir, &key);
+                                    cooled_sources.push((
+                                        candidate.identity.clone(),
+                                        cooled.claude_429_streak,
+                                    ));
+                                }
+                                AttemptOutcome::Next => {}
+                            }
+                        }
                     }
                 }
-            }
-            if readable && !stored_present && !scoped_evidence {
-                if email_identities.len() == 1 {
-                    state.identity = email_identities.into_iter().next();
-                    state.primary = None;
-                    state.saved = None;
-                    state.observed_plan = None;
-                    state.observed_plan_at = None;
-                    state.observed_plan_peer = None;
-                } else if email_identities.is_empty() {
+                IdentityDecision::Wipe => {
                     state.identity = None;
                     state.primary = None;
                     state.saved = None;
                     state.observed_plan = None;
                     state.observed_plan_at = None;
                     state.observed_plan_peer = None;
+                    if state.mismatch_answered {
+                        return Ok(());
+                    }
                 }
+                IdentityDecision::Conflict => {
+                    identity_conflict = true;
+                    if stored_at_start.is_none() && target.provider != "cursor" {
+                        state.identity = None;
+                        state.primary = None;
+                    }
+                }
+                IdentityDecision::Keep => {}
             }
         }
         for (entry_host, candidate, fallback) in &deferred_aac_key.clone() {
-            if state.identity.is_none()
-                && Self::uses_primary_selector(target, entry_host, candidate)
-                && email_matches(target.expected_email.as_deref(), candidate.email.as_deref())
-            {
-                state.identity = Some(candidate.identity.clone());
-            }
             match self
                 .attempt(
                     target,
@@ -2031,42 +2220,8 @@ impl FailoverCoordinator {
                 AttemptOutcome::Next => {}
             }
         }
-        if let Some(saved) = state.saved.clone() {
-            let primary_keys: Vec<String> = target
-                .primary_sources
-                .iter()
-                .map(|source| source.host.key())
-                .collect();
-            let mut replacement: Option<UsageCandidate> = None;
-            let mut saved_present = false;
-            for (host, candidates) in &scanned_lists {
-                if !primary_keys.contains(&host.key()) {
-                    continue;
-                }
-                let Some(list) = candidates else { continue };
-                for candidate in list {
-                    let is_primary = target.primary_sources.iter().any(|source| {
-                        source.host.key() == host.key()
-                            && candidate.selectors.contains(&source.selector)
-                    });
-                    if !is_primary {
-                        continue;
-                    }
-                    if same_identity(Some(&saved.candidate.identity), Some(&candidate.identity)) {
-                        saved_present = true;
-                    } else if replacement.is_none() {
-                        replacement = Some(candidate.clone());
-                    }
-                }
-            }
-            if !saved_present && let Some(replacement) = replacement {
-                state.identity = Some(replacement.identity.clone());
-                state.primary = Some(replacement);
-                state.saved = None;
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
-            }
+        if identity_conflict && state.primary_failure.is_none() {
+            state.primary_failure = Some("identity_mismatch".into());
         }
         state.next_attempt = state.next_attempt.max(self.now() + 30_000.0);
         self.persist(target, state);
@@ -2169,7 +2324,7 @@ impl FailoverCoordinator {
             }
             let held = self.hold_cooldown_inner(&target.ccs_dir, &rate_key, until, streak);
             self.set_cooldown(&target.ccs_dir, &rate_key, held, streak);
-            state.next_attempt = provider_until;
+            state.next_attempt = state.next_attempt.max(provider_until);
             if account_wide {
                 let identity_held =
                     self.hold_cooldown_inner(&target.ccs_dir, &identity_key, until, streak);
@@ -2249,16 +2404,12 @@ impl FailoverCoordinator {
                 .saved
                 .as_ref()
                 .is_some_and(|saved| usage_rank(&saved.host) < usage_rank(&host.host));
-            if verified_elsewhere {
-                return AttemptOutcome::Next;
+            if !verified_elsewhere
+                && same_identity(state.identity.as_ref(), Some(&candidate.identity))
+            {
+                state.mismatch_answered = true;
             }
-            state.identity = target.expected_identity.clone();
-            state.primary = None;
-            state.saved = None;
-            state.observed_plan = None;
-            state.observed_plan_at = None;
-            state.observed_plan_peer = None;
-            return AttemptOutcome::Done;
+            return AttemptOutcome::Next;
         }
         let resp_candidate = response.get("candidate").and_then(parse_candidate);
         let candidate_ok = resp_candidate.as_ref().is_some_and(|c| {
@@ -4361,7 +4512,7 @@ mod tests {
         fixture.sample("spare-windows", 52);
         let fallback = coordinator.collect(&target, &template).await;
         assert_eq!(
-            fallback["source"], "Verified quota on Windows",
+            fallback["source"], "Verified quota on Windows (fallback)",
             "{fallback}"
         );
         assert_eq!(fallback["windows"][0]["usedPercent"], 52.0);
@@ -4406,7 +4557,7 @@ mod tests {
         fixture.sample("spare-windows", 61);
         let fallback = coordinator.collect(&target, &template).await;
         assert_eq!(
-            fallback["source"], "Verified quota on Windows",
+            fallback["source"], "Verified quota on Windows (fallback)",
             "{fallback}"
         );
         assert_eq!(fallback["windows"][0]["usedPercent"], 61.0);
@@ -4695,6 +4846,161 @@ mod tests {
             Some("default"),
             Ok(json!({"version":1,"action":"inventory","candidates":[desktop]})),
         );
+    }
+
+    #[test]
+    fn decide_identity_decision_table() {
+        fn id(key: &str) -> UsageIdentity {
+            UsageIdentity {
+                kind: "claude-account-org-v1".into(),
+                key: key.into(),
+            }
+        }
+        fn host(readable: bool, keys: &[&str]) -> HostIdentityEvidence {
+            HostIdentityEvidence {
+                readable,
+                identities: keys.iter().map(|key| id(key)).collect(),
+                signed_out_primary: false,
+            }
+        }
+        let a = id("a");
+        let b = id("b");
+        let c = id("c");
+        let cases: Vec<(
+            Option<UsageIdentity>,
+            Option<UsageIdentity>,
+            Vec<HostIdentityEvidence>,
+            Vec<UsageIdentity>,
+            bool,
+            IdentityDecision,
+        )> = vec![
+            (
+                None,
+                None,
+                vec![host(true, &["a"]), host(true, &["a"])],
+                vec![],
+                false,
+                IdentityDecision::Adopt(a.clone()),
+            ),
+            (
+                None,
+                None,
+                vec![host(true, &["a"]), host(true, &["b"])],
+                vec![],
+                false,
+                IdentityDecision::Conflict,
+            ),
+            (
+                None,
+                None,
+                vec![host(true, &[])],
+                vec![],
+                false,
+                IdentityDecision::Keep,
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![host(true, &["a"]), host(true, &["b"])],
+                vec![],
+                false,
+                IdentityDecision::Conflict,
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![host(true, &["a"])],
+                vec![],
+                false,
+                IdentityDecision::Keep,
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![host(true, &["b"]), host(true, &["b"])],
+                vec![],
+                false,
+                IdentityDecision::Adopt(b.clone()),
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![host(true, &["b"]), host(false, &[])],
+                vec![],
+                false,
+                IdentityDecision::Keep,
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![host(true, &[]), host(true, &[])],
+                vec![],
+                false,
+                IdentityDecision::Wipe,
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![host(true, &["b"]), host(true, &["c"])],
+                vec![],
+                false,
+                IdentityDecision::Conflict,
+            ),
+            (
+                Some(a.clone()),
+                Some(b.clone()),
+                vec![host(true, &["a"])],
+                vec![],
+                false,
+                IdentityDecision::Adopt(b.clone()),
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![host(true, &["a"])],
+                vec![],
+                true,
+                IdentityDecision::Wipe,
+            ),
+            (
+                None,
+                None,
+                vec![host(true, &["a"])],
+                vec![b.clone()],
+                false,
+                IdentityDecision::Conflict,
+            ),
+            (
+                Some(a.clone()),
+                None,
+                vec![HostIdentityEvidence {
+                    readable: true,
+                    identities: vec![],
+                    signed_out_primary: true,
+                }],
+                vec![],
+                false,
+                IdentityDecision::Keep,
+            ),
+        ];
+        for (index, (current, expected, hosts, answered, mismatch, want)) in
+            cases.into_iter().enumerate()
+        {
+            let got = decide_identity(
+                current.as_ref(),
+                expected.as_ref(),
+                &hosts,
+                &answered,
+                mismatch,
+                current.is_some()
+                    && hosts.iter().any(|host| {
+                        host.identities
+                            .iter()
+                            .any(|seen| same_identity(Some(seen), current.as_ref()))
+                    }),
+            );
+            assert_eq!(got, want, "decision table row {index}");
+        }
     }
 
     fn fleet_setup() -> (
