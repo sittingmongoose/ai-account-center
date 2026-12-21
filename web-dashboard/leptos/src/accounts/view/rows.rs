@@ -464,7 +464,10 @@ pub fn row_actions(
             let protected = claude_default_profile(meta)
                 || remove_refusal == "account_protected"
                 || remove_refusal == "account_default";
-            let mut actions = vec![open("mac", "Mac", "apple"), open("windows", "Windows", "windows")];
+            let mut actions = vec![
+                open("mac", "Mac", "apple"),
+                open("windows", "Windows", "windows"),
+            ];
             let own_needed = aac_own_sign_in_needed(account);
             let gate = gates::gate(entry, GateKind::SignInAgain, provider);
             let row_sign_in = registry
@@ -1366,7 +1369,13 @@ mod tests {
             "capabilities": { "claudeProfileId": "work" },
             "aacOwnSignInNeeded": ["aac-own-login:Z2lhbWw"]
         });
-        let actions = row_actions("claude", &own_dead, &data, &context, &clock(1_763_121_600_000.0));
+        let actions = row_actions(
+            "claude",
+            &own_dead,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
         let again = actions
             .iter()
             .find(|action| action.act == "signin-again")
@@ -1379,7 +1388,13 @@ mod tests {
             "id": "claude:work", "provider": "claude", "email": "me@example.com",
             "capabilities": { "claudeProfileId": "work" }
         });
-        let actions = row_actions("claude", &healthy, &data, &context, &clock(1_763_121_600_000.0));
+        let actions = row_actions(
+            "claude",
+            &healthy,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
         let setup = actions
             .iter()
             .find(|action| action.act == "signin-again")
@@ -1392,7 +1407,13 @@ mod tests {
             "id": "claude:unbound", "provider": "claude",
             "capabilities": { "claudeProfileId": "unbound" }
         });
-        let actions = row_actions("claude", &cannot_sign_in, &data, &context, &clock(1_763_121_600_000.0));
+        let actions = row_actions(
+            "claude",
+            &cannot_sign_in,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
         assert!(
             actions.iter().all(|action| action.act != "signin-again"),
             "rows whose registry disallows signInAgain must not offer Sign in again: {actions:?}"
@@ -1402,7 +1423,13 @@ mod tests {
             "id": "claude:anonymous", "provider": "claude",
             "capabilities": { "claudeProfileId": "anonymous" }
         });
-        let actions = row_actions("claude", &no_email_row, &data, &context, &clock(1_763_121_600_000.0));
+        let actions = row_actions(
+            "claude",
+            &no_email_row,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
         assert!(
             actions.iter().all(|action| action.act != "signin-again"),
             "unbound rows without email must not offer Sign in again: {actions:?}"
@@ -1420,7 +1447,13 @@ mod tests {
         context.registry = json!({ "accounts": [
             { "id": "claude:work", "actions": { "remove": true, "signInAgain": true } }
         ] });
-        let actions = row_actions("claude", &healthy, &data, &context, &clock(1_763_121_600_000.0));
+        let actions = row_actions(
+            "claude",
+            &healthy,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
         assert!(
             actions.iter().any(|a| a.act == "signin-again" && a.enabled),
             "R3-H2 UI: Claude row without aacOwnSignInNeeded offers no Sign in again button for initial setup! actions={actions:?}"
@@ -1439,8 +1472,17 @@ mod tests {
         context.registry = json!({ "accounts": [
             { "id": "claude:work", "actions": { "remove": true, "signInAgain": true } }
         ] });
-        let actions = row_actions("claude", &account, &data, &context, &clock(1_763_121_600_000.0));
-        assert!(actions.iter().any(|a| a.act == "signin-again" && a.enabled), "{actions:?}");
+        let actions = row_actions(
+            "claude",
+            &account,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
+        assert!(
+            actions.iter().any(|a| a.act == "signin-again" && a.enabled),
+            "{actions:?}"
+        );
         let (word, _, _, _) = row_status("claude", &account, None, &clock(1_763_121_600_000.0));
         assert!(word.contains("AI Account Center sign-in needed"), "{word}");
     }
