@@ -490,11 +490,7 @@ pub fn row_actions(
                 actions.push(again);
             }
             actions.push(remove_control(
-                provider,
-                account,
-                registry,
-                entry,
-                protected,
+                provider, account, registry, entry, protected,
             ));
             actions
         }
