@@ -440,7 +440,7 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
         instance_listing_unread: false,
     };
     let mut claude_roots: Vec<(PathBuf, Vec<String>, bool)> = vec![];
-    if let Some(dirs) = proof::scope_opt(|| children(&ccs.join("claude-own-logins"), true, 1024)) {
+    if let Some(dirs) = proof::scope_opt(|| children(&ccs.join(aac_core::signin::OWN_LOGINS_DIR), true, 1024)) {
         for root in dirs {
             let name = root
                 .file_name()

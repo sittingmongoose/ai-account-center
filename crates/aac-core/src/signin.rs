@@ -1,6 +1,9 @@
 //! Shared sign-in job identifiers and public errors for the service and agent.
 use serde_json::{Value, json};
 
+/// The folder holding AAC-owned Claude logins under the private store root.
+pub const OWN_LOGINS_DIR: &str = "claude-own-logins";
+
 /// The job error codes (`SignInJobErrorCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {

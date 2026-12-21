@@ -727,7 +727,7 @@ async fn refresh_own(
             .and_then(|p| p.parent())
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            != Some("claude-own-logins".to_owned())
+            != Some(aac_core::signin::OWN_LOGINS_DIR.to_owned())
     {
         return Err(Failure("needs_sign_in", None));
     }

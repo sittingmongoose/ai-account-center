@@ -212,7 +212,7 @@ impl Flow {
                 } else {
                     aac_claude_renew::hostcmd::login_at_home(
                         &renew_host,
-                        &format!(".ccs/claude-own-logins/{staging}"),
+                        &format!("{}/{staging}", aac_core::signin::OWN_LOGINS_DIR),
                     )
                 }
                 .ok_or(ErrorCode::ToolMissing)?;
@@ -415,11 +415,11 @@ pub(super) fn own_login_name(account_id: &str) -> String {
 }
 
 pub(super) fn claude_own_dir(root: &std::path::Path, name: &str) -> PathBuf {
-    root.join("claude-own-logins").join(name)
+    root.join(aac_core::signin::OWN_LOGINS_DIR).join(name)
 }
 
 fn prepare_claude_own_dir(root: &std::path::Path, name: &str) -> Result<(), ErrorCode> {
-    let store = root.join("claude-own-logins");
+    let store = root.join(aac_core::signin::OWN_LOGINS_DIR);
     let dir = store.join(name);
     std::fs::create_dir_all(&dir).map_err(|_| ErrorCode::WriteFailed)?;
     #[cfg(unix)]
@@ -503,21 +503,23 @@ async fn claude_own_terminal_command(
     } else {
         aac_claude_renew::hostcmd::login_at_home(
             &renew_host,
-            &format!(".ccs/claude-own-logins/{staging}"),
+            &format!("{}/{staging}", aac_core::signin::OWN_LOGINS_DIR),
         )
     };
     let text = match &script {
         Some(aac_claude_renew::remote::Script::Sh(text))
         | Some(aac_claude_renew::remote::Script::Cmd(text)) => text.clone(),
-        _ => return format!("claude auth login (folder claude-own-logins/{staging})"),
+        _ => return format!("claude auth login (folder {}/{staging})", aac_core::signin::OWN_LOGINS_DIR),
     };
     match host.ssh_host.as_deref() {
-        Some(alias) if !local => {
-            let quoted = text.replace('\'', "'\\''");
-            format!("{alias} '{quoted}'")
-        }
+        Some(alias) if !local => ssh_terminal_command(alias, &text),
         _ => text,
     }
+}
+
+fn ssh_terminal_command(alias: &str, script: &str) -> String {
+    let quoted = script.replace('\'', "'\\''");
+    format!("ssh {alias} '{quoted}'")
 }
 
 pub(super) async fn delete_claude_own_login(
@@ -527,8 +529,7 @@ pub(super) async fn delete_claude_own_login(
     let name = own_login_name(account_id);
     let note = |host_id: &str| {
         format!(
-            "The account was removed, but its AAC sign-in on {host_id} could not be deleted. It is not read again; delete claude-own-logins/{name} there when convenient."
-        )
+            "The account was removed, but its AAC sign-in on {host_id} could not be deleted. It is not read again; delete {}/{name} there when convenient.", aac_core::signin::OWN_LOGINS_DIR)
     };
     let Some(host) = claude_own_host(native).await else {
         return Some(note("that computer"));
@@ -1246,8 +1247,8 @@ mod step3_http_tests {
         );
         assert!(
             note.ends_with(&format!(
-                " could not be deleted. It is not read again; delete claude-own-logins/{name} there when convenient."
-            )),
+                " could not be deleted. It is not read again; delete {}/{name} there when convenient.", aac_core::signin::OWN_LOGINS_DIR)
+            ),
             "{note}"
         );
     }
@@ -1657,6 +1658,36 @@ mod own_name_tests {
             own_capability_error(Some(&json!({"agent":{"features":["claude-own-signin"]}}))),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn printed_terminal_command_runs_through_ssh() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let record = dir.path().join("argv.txt");
+        let fake = bin.join("ssh");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", record.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let printed = super::ssh_terminal_command("ubuntu-vm", "echo 'hi there'");
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&printed)
+            .env("PATH", &path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "printed command runs: {printed}");
+        let argv = std::fs::read_to_string(&record).unwrap();
+        let lines: Vec<&str> = argv.lines().collect();
+        assert_eq!(lines.first(), Some(&"ubuntu-vm"), "{argv}");
+        assert_eq!(lines.get(1), Some(&"echo 'hi there'"), "{argv}");
     }
 
     #[test]

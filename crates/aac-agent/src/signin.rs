@@ -1227,7 +1227,7 @@ fn email_shape_ok(email: &str) -> bool {
 }
 
 fn own_login_rows(ccs: &Path, now: i64) -> Vec<Value> {
-    let store = ccs.join("claude-own-logins");
+    let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
     let Ok(iter) = aac_files::read::entries(&store, 256) else {
         return Vec::new();
     };
@@ -1289,7 +1289,7 @@ pub(crate) fn own_remove(args: &Value) -> Value {
     let Some(name) = own_entry_name(&args["name"]) else {
         return json!({"removed": false, "error": "write_failed"});
     };
-    let dir = ccs.join("claude-own-logins").join(&name);
+    let dir = ccs.join(aac_core::signin::OWN_LOGINS_DIR).join(&name);
     if !dir.exists() {
         return json!({"removed": false, "missing": true});
     }
@@ -1332,7 +1332,7 @@ pub(crate) fn own_install(args: &Value) -> Value {
         return json!({"error": "write_failed"});
     };
     let expected = args["expectedEmail"].as_str().unwrap_or("").trim();
-    let store = ccs.join("claude-own-logins");
+    let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
     let staging_dir = store.join(&staging);
     let discard = |value: Value| {
         let _ = std::fs::remove_dir_all(&staging_dir);
@@ -1448,7 +1448,7 @@ mod own_login_tests {
     fn own_install_moves_only_the_bound_email_and_deletes_mismatch_staging() {
         let dir = tempfile::tempdir().expect("dir");
         let ccs = dir.path().join(".ccs");
-        let store = ccs.join("claude-own-logins");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
         write_own(&store.join(".staging-gmail"), "wrong@example.test");
         let refused = own_install(&json!({
             "ccsDir": ccs.to_string_lossy(), "name": "gmail",

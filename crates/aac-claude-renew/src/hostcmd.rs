@@ -138,10 +138,7 @@ pub fn login(host: &Host, claude: &str, dir: &str, default: bool) -> Option<Scri
             } else {
                 format!("CLAUDE_CONFIG_DIR={}", sh_quote(dir))
             };
-            let inner = format!(
-                "exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY {env} BROWSER=true {} auth login --claudeai 2>&1\n",
-                sh_quote(claude)
-            );
+            let inner = auth_login_line(&sh_quote(claude), &env);
             Some(if host.os == Os::Mac {
                 desktop(&inner, 900)
             } else {
@@ -164,14 +161,23 @@ fn safe_rel_dir(rel: &str) -> bool {
         })
 }
 
-/// The login script for a folder under the host user's home (`.ccs/...`): the folder is built
-/// from `$HOME` on the host, so the dashboard never needs the host's absolute home path.
+fn auth_login_line(claude: &str, config_assignment: &str) -> String {
+    format!(
+        "exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY {config_assignment} BROWSER=true {claude} auth login --claudeai 2>&1\n"
+    )
+}
+
+/// The login script for a folder under the host's private-store root: the root is
+/// resolved on the host (`CCS_HOME`, else `CCS_DIR`, else `$HOME/.ccs`), so the
+/// dashboard never needs the host's absolute home path.
 pub fn login_at_home(host: &Host, rel_dir: &str) -> Option<Script> {
     if host.os != Os::Linux || !safe_rel_dir(rel_dir) {
         return None;
     }
+    let parent = rel_dir.rsplit('/').nth(1).unwrap_or(rel_dir);
     Some(Script::Sh(format!(
-        "D=\"$HOME/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$HOME/.ccs\" \"$HOME/.ccs/claude-own-logins\" \"$D\" || exit 90\n{POSIX_FIND_CLAUDE}[ -n \"$C\" ] || exit 127\nexec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR=\"$D\" BROWSER=true \"$C\" auth login --claudeai 2>&1\n"
+        "R=\"${{CCS_HOME:-${{CCS_DIR:-$HOME/.ccs}}}}\"; D=\"$R/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$R\" \"$R/{parent}\" \"$D\" || exit 90\n{POSIX_FIND_CLAUDE}[ -n \"$C\" ] || exit 127\n{}",
+        auth_login_line("\"$C\"", "CLAUDE_CONFIG_DIR=\"$D\"")
     )))
 }
 
@@ -432,6 +438,24 @@ mod tests {
         );
         assert_eq!(parse_iso_ms("2026-12-01 18:00:59Z"), None);
         assert_eq!(parse_iso_ms("2026-12-01T18:00:59+01:00"), None);
+    }
+
+    #[test]
+    fn login_at_home_resolves_the_ccs_root_like_the_agent() {
+        let script = login_at_home(
+            &host(Os::Linux),
+            &format!("{}/.staging-gmail", aac_core::signin::OWN_LOGINS_DIR),
+        )
+        .expect("linux script");
+        let Script::Sh(text) = script else {
+            panic!("posix script");
+        };
+        assert!(
+            text.contains("${CCS_HOME:-${CCS_DIR:-$HOME/.ccs}}"),
+            "{text}"
+        );
+        assert!(text.contains("auth login --claudeai"), "{text}");
+        assert_eq!(text.matches("auth login --claudeai").count(), 1, "{text}");
     }
 
     #[test]
