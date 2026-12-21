@@ -53,6 +53,7 @@ dependencies = [
 name = "aac-claude-renew"
 version = "0.1.0"
 dependencies = [
+ "aac-core",
  "aac-test-support",
  "base64 0.22.1",
  "regex",
