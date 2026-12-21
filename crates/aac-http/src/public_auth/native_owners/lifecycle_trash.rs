@@ -1046,7 +1046,13 @@ pub(super) async fn remove_claude(
                 "A sign-in for this account is running.",
             ));
         }
-        let reply = owner.remove(&id, &fingerprint).await?;
+        let mut reply = owner.remove(&id, &fingerprint).await?;
+        if let Some(note) = super::lifecycle_login::delete_claude_own_login(&native, &account).await
+            && let Some(obj) = reply.as_object_mut()
+        {
+            obj.insert("aacOwnSignInDeleted".into(), json!(false));
+            obj.insert("note".into(), json!(note));
+        }
         native.changed();
         Ok(reply)
     })

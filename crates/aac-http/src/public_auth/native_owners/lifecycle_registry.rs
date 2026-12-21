@@ -166,7 +166,11 @@ fn listing_with_home(
                     let pending = claude_pending.iter().find(|item| Some(item.id.as_str()) == name)?;
                     let protected = [&pending.mac,&pending.windows].into_iter().any(|host|
                         manifest::is_default_data_folder(host.profile_path.as_deref()));
-                    Some(json!({"isDefault":protected,"email":null}))
+                    Some(json!({
+                        "isDefault":protected,
+                        "email":null,
+                        "expectedEmail":pending.expected_email
+                    }))
                 });
                 let allowed = provider.is_some_and(|p| p["capabilities"]["remove"] == true);
                 return json!({"kind":"claude","row":row,"claudePlatforms":capabilities["claudePlatforms"],

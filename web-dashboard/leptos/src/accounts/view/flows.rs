@@ -46,6 +46,8 @@ pub fn job_error_text(job: &Value) -> String {
         "write_failed" => "The new sign-in could not be saved safely. Nothing was changed.".into(),
         "live_login_not_updated" => "The new sign-in was saved to its profile, but the live login on that computer could not be updated. Sign in again.".into(),
         "server_restarted" => "The dashboard restarted during the sign-in. Start again.".into(),
+        "agent_needs_update" => "The sign-in agent on that computer needs an update before this sign-in can run. Nothing was changed.".into(),
+        "agent_unreachable" => "That computer's sign-in agent could not be reached. Nothing was changed; check that the computer is on and try again.".into(),
         _ => {
             if text(job, "state") == "cancelled" {
                 "The sign-in was cancelled. Nothing was saved.".into()
@@ -382,7 +384,11 @@ pub fn flow_view(
             }
             let ver = job.and_then(|job| job.get("verification"));
             v.title = if job.map(|job| text(job, "kind")) == Some("supervised-cli") {
-                "Sign in with Google in a browser".into()
+                if provider == "claude" {
+                    "Sign in to Claude in a browser".into()
+                } else {
+                    "Sign in with Google in a browser".into()
+                }
             } else {
                 "Approve the sign-in in any browser".into()
             };
@@ -399,7 +405,11 @@ pub fn flow_view(
                     ver.map(|ver| text(ver, "expiresAt")).unwrap_or_default(),
                 );
                 v.body = if job.map(|job| text(job, "kind")) == Some("supervised-cli") {
-                    "Open the sign-in page the CLI prepared, choose the account, then paste the code Google shows.".into()
+                    if provider == "claude" {
+                        "Open the sign-in page the CLI prepared, choose the account, then paste the code Claude shows.".into()
+                    } else {
+                        "Open the sign-in page the CLI prepared, choose the account, then paste the code Google shows.".into()
+                    }
                 } else if again {
                     "Open the verification page and enter the code. The profile and its history stay as they are.".into()
                 } else {

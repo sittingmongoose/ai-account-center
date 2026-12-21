@@ -406,11 +406,71 @@ fn scan_incomplete(row: &Value) -> bool {
     claude && (discovery || unread)
 }
 
+fn aac_own_row(
+    row: &Value,
+    now: i64,
+    own_sign_in_emails: &std::collections::BTreeSet<String>,
+) -> Option<LoginRow> {
+    if row.get("provider")?.as_str()? != "claude" || row.get("aacOwn") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let host = scan_host(row)?;
+    let email = email_value(row.get("name"));
+    let key = email
+        .as_deref()
+        .map(str::to_owned)
+        .or_else(|| name(row.get("name")))?;
+    let ends = instant(row.get("loggedOutAt"))
+        .or_else(|| instant(row.get("refreshExpiresAt")))
+        .or_else(|| instant(row.get("accessExpiresAt")));
+    let account_flagged = email
+        .as_deref()
+        .is_some_and(|addr| own_sign_in_emails.contains(&addr.to_ascii_lowercase()));
+    let (health, health_text) = if account_flagged {
+        ("needs_you", "Sign in again needed")
+    } else {
+        match row.get("state")?.as_str()? {
+            "logged_out" | "needs_sign_in" => ("needs_you", "Sign in again needed"),
+            "unknown" => ("unknown", "Expiry not known"),
+            "ok" | "warn" | "critical" | "signed_in" => match &ends {
+                Some((_, at)) if *at <= now => ("ended", "Ended"),
+                Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
+                _ => ("ok", "Working"),
+            },
+            _ => return None,
+        }
+    };
+    Some(LoginRow {
+        id: format!("claude-own:{host}:{key}"),
+        provider: "claude".into(),
+        provider_label: "Claude".into(),
+        account: email.unwrap_or_else(|| key.clone()),
+        computer: computer_label(&host),
+        tool: "AI Account Center \u{b7} Claude".into(),
+        location: "AAC private store".into(),
+        kind: "aac-own".into(),
+        kind_label: "AAC sign-in".into(),
+        ends_text: ends
+            .as_ref()
+            .map_or_else(|| "Not known".into(), |(_, at)| relative(*at, now)),
+        ends_at: ends.map(|(iso, _)| iso),
+        renewer: "AI Account Center".into(),
+        health: health.into(),
+        health_text: health_text.into(),
+        last_renewal: String::new(),
+        ..LoginRow::default()
+    })
+}
+
 fn scan_row(
     row: &Value,
     now: i64,
     tokens: &BTreeMap<(String, String), StaticProfile>,
+    own_sign_in_emails: &std::collections::BTreeSet<String>,
 ) -> Option<LoginRow> {
+    if row.get("aacOwn") == Some(&Value::Bool(true)) {
+        return aac_own_row(row, now, own_sign_in_emails);
+    }
     if row.get("provider")?.as_str()? != "claude" || scan_incomplete(row) {
         return None;
     }
@@ -655,6 +715,19 @@ pub fn compose(
     }
     let mut scanned = 0usize;
     let mut incomplete: Vec<String> = Vec::new();
+    let own_sign_in_emails: std::collections::BTreeSet<String> = accounts
+        .iter()
+        .filter(|account| {
+            account.get("provider").and_then(Value::as_str) == Some("claude")
+                && match account.get("aacOwnSignInNeeded") {
+                    Some(Value::Array(list)) => !list.is_empty(),
+                    Some(Value::Bool(true)) => true,
+                    _ => false,
+                }
+        })
+        .filter_map(|account| email_value(account.get("email")))
+        .map(|email| email.to_ascii_lowercase())
+        .collect();
     for row in sign_in {
         if scan_incomplete(row) {
             if let Some(computer) = scan_host(row).map(|host| computer_label(&host))
@@ -664,7 +737,7 @@ pub fn compose(
             }
             continue;
         }
-        let Some(login) = scan_row(row, now, &tokens) else {
+        let Some(login) = scan_row(row, now, &tokens, &own_sign_in_emails) else {
             continue;
         };
         if rows.iter().any(|r: &LoginRow| r.id == login.id) {

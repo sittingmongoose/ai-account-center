@@ -227,11 +227,14 @@ fn row_view(fact: &Value, providers: &[Value]) -> Admit<Value> {
             };
             let protected =
                 profile.is_some_and(|p| truthy(p.get("isDefault")) && !truthy(p.get("email")));
+            let has_email = profile
+                .is_some_and(|p| truthy(p.get("email")) || truthy(p.get("expectedEmail")))
+                || truthy(row.get("email"));
             account_view(
                 row,
                 Value::Null,
                 actions(
-                    true,
+                    has_email,
                     false,
                     boolean(fact, "removeAllowed")? && profile.is_some(),
                     Value::Array(platforms),

@@ -1975,14 +1975,33 @@ impl FailoverCoordinator {
                     Self::clear_identity_state(state, target.expected_identity.is_none());
                     return Ok(());
                 }
+                if state.identity.is_some() {
+                    for host in &hosts {
+                        if fetch_cached(host, &prefetched).is_none() {
+                            let fetched = self.inventory(target, host).await;
+                            self.evict_unread_windows_claude(
+                                target,
+                                state,
+                                host,
+                                fetched.as_deref(),
+                            );
+                            self.apply_inventory_sign_in(target, state, host);
+                            prefetched.push((host.clone(), fetched));
+                        }
+                    }
+                }
                 let primary_evidence = self.identity_evidence(target, &primary_scanned);
+                let stored_present = state
+                    .identity
+                    .as_ref()
+                    .is_some_and(|stored| self.stored_present(target, &prefetched, stored));
                 match decide_identity(
                     state.identity.as_ref(),
                     target.expected_identity.as_ref(),
                     &primary_evidence,
                     &[],
                     false,
-                    false,
+                    stored_present,
                 ) {
                     IdentityDecision::Wipe => {
                         Self::clear_identity_state(state, target.expected_identity.is_none());

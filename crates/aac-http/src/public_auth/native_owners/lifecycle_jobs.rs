@@ -326,10 +326,13 @@ async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
 fn recovered_job(value: &Value, id: &str) -> Option<DashboardSignInJob> {
     let mut job: DashboardSignInJob = serde_json::from_value(value.clone()).ok()?;
     if job.id != id
-        || !matches!(job.provider.as_str(), "codex" | "muse" | "antigravity")
+        || !matches!(
+            job.provider.as_str(),
+            "codex" | "muse" | "antigravity" | "claude"
+        )
         || !matches!(job.kind.as_str(), "device-code" | "supervised-cli")
         || !matches!(job.mode.as_str(), "add" | "signin-again")
-        || !matches!(job.platform.as_str(), "ubuntu" | "mac")
+        || !matches!(job.platform.as_str(), "ubuntu" | "mac" | "windows")
         || !(finished(&job.state)
             || matches!(
                 job.state.as_str(),
@@ -505,7 +508,7 @@ impl Jobs {
             )
             .await;
         }
-        flow.cleanup(root, id).await;
+        flow.cleanup(native, root, id).await;
         let succeeded = job.state == "succeeded";
         self.publish(native, job);
         if succeeded {
@@ -521,8 +524,14 @@ impl Jobs {
         command: Value,
     ) -> (DashboardSignInJob, bool) {
         use futures_util::StreamExt;
+        let computer = match flow {
+            Flow::ClaudeOwn { host, .. } => {
+                json!({"platform":host.platform,"sshHost":host.ssh_host})
+            }
+            _ => json!({"platform":"ubuntu","sshHost":null}),
+        };
         let request = json!({
-            "computer":{"platform":"ubuntu","sshHost":null},
+            "computer":computer,
             "args":{"jobId":initial.id,"frontDoorPid":std::process::id(),"provider":initial.provider,
                 "kind":initial.kind,"mode":initial.mode,"accountId":initial.account_id,
                 "profileName":initial.profile_name,"platform":initial.platform,

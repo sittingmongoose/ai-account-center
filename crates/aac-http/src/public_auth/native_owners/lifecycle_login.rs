@@ -34,6 +34,12 @@ pub(super) enum Flow {
         alias: String,
         home_id: Option<String>,
     },
+    ClaudeOwn {
+        name: String,
+        account_id: String,
+        expected_email: String,
+        host: ClaudeOwnHost,
+    },
     Antigravity {
         name: String,
         add: bool,
@@ -58,6 +64,18 @@ impl Flow {
                 source.id.clone(),
                 "mac",
             ),
+            Self::ClaudeOwn {
+                name,
+                account_id,
+                host,
+                ..
+            } => (
+                "claude",
+                "signin-again",
+                Some(account_id.clone()),
+                name.clone(),
+                host.platform.as_str(),
+            ),
             Self::Antigravity { name, add, .. } => (
                 "antigravity",
                 if *add { "add" } else { "signin-again" },
@@ -71,7 +89,7 @@ impl Flow {
         Some(DashboardSignInJob {
             id,
             provider: provider.into(),
-            kind: if matches!(self, Self::Antigravity { .. }) {
+            kind: if matches!(self, Self::Antigravity { .. } | Self::ClaudeOwn { .. }) {
                 "supervised-cli"
             } else {
                 "device-code"
@@ -135,6 +153,79 @@ impl Flow {
                     .collect();
                 Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
             }
+            Self::ClaudeOwn { name, host, .. } => {
+                let selector = host.selector();
+                let health = agents
+                    .call_value(
+                        "health",
+                        selector.clone(),
+                        json!({}),
+                        30_000,
+                        30_000,
+                        65_536,
+                    )
+                    .await;
+                if let Some(code) = own_capability_error(health.as_ref()) {
+                    return Err(code);
+                }
+                let staging = format!(".staging-{name}");
+                let rel_dir = format!("{}/{staging}", aac_core::signin::OWN_LOGINS_DIR);
+                let local = agents.is_local(&selector).await;
+                let renew_host = host.renew_host();
+                if local {
+                    let script = aac_claude_renew::hostcmd::login_in_dir(
+                        &renew_host,
+                        &agents.root().to_string_lossy(),
+                        &rel_dir,
+                    )
+                    .ok_or(ErrorCode::ToolMissing)?;
+                    let aac_claude_renew::remote::Script::Sh(text) = script else {
+                        return Err(ErrorCode::ToolMissing);
+                    };
+                    return Ok(json!({
+                        "file": "/bin/sh",
+                        "args": ["-c", text],
+                        "env": {"TERM": "dumb", "NO_COLOR": "1"},
+                        "pty": false,
+                    }));
+                }
+                let script = aac_claude_renew::hostcmd::login_at_home(&renew_host, &rel_dir)
+                    .ok_or(ErrorCode::ToolMissing)?;
+                let text = match script {
+                    aac_claude_renew::remote::Script::Sh(text)
+                    | aac_claude_renew::remote::Script::Cmd(text) => text,
+                    aac_claude_renew::remote::Script::Pwsh(_) => {
+                        return Err(ErrorCode::ToolMissing);
+                    }
+                };
+                let command = agents
+                    .interactive_command(
+                        &selector,
+                        &["/bin/sh".into(), "-c".into(), text.into()],
+                    )
+                    .await
+                    .ok_or(ErrorCode::ToolMissing)?;
+                let file = command.file.to_str().ok_or(ErrorCode::ToolMissing)?;
+                let argv = command
+                    .args
+                    .iter()
+                    .map(|arg| arg.to_str())
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(ErrorCode::WriteFailed)?;
+                let mut env: Map<_, _> = command
+                    .env
+                    .into_iter()
+                    .filter_map(|(key, value)| {
+                        Some((
+                            key.into_string().ok()?,
+                            Value::String(value.into_string().ok()?),
+                        ))
+                    })
+                    .collect();
+                env.insert("TERM".into(), json!("dumb"));
+                env.insert("NO_COLOR".into(), json!("1"));
+                Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
+            }
             Self::Antigravity { name, stage, .. } => {
                 let root = agents.root().to_owned();
                 let id = id.to_owned();
@@ -159,6 +250,7 @@ impl Flow {
                 "https://www.meta.ai",
             ],
             Self::Antigravity { .. } => &[antigravity::ORIGIN],
+            Self::ClaudeOwn { .. } => &["https://claude.ai", "https://claude.com"],
         }
     }
 
@@ -218,6 +310,37 @@ impl Flow {
                 }
                 Ok(json!({"accountId":source.id,"email":email,"plan":null}))
             }
+            Self::ClaudeOwn {
+                name,
+                account_id,
+                expected_email,
+                host,
+            } => {
+                let selector = host.selector();
+                let mut args = json!({
+                    "name": name,
+                    "staging": format!(".staging-{name}"),
+                    "expectedEmail": expected_email,
+                });
+                if agents.is_local(&selector).await
+                    && let Some(obj) = args.as_object_mut()
+                {
+                    obj.insert("ccsDir".into(), json!(agents.root().to_string_lossy()));
+                }
+                let reply = agents
+                    .call_value("claude-own-install", selector, args, 60_000, 60_000, 65_536)
+                    .await;
+                match reply {
+                    Some(value) if value["email"].as_str().is_some() => {
+                        Ok(json!({"accountId":account_id,"email":value["email"]}))
+                    }
+                    Some(value) => Err(value["error"]
+                        .as_str()
+                        .and_then(ErrorCode::from_word)
+                        .unwrap_or(ErrorCode::WriteFailed)),
+                    None => Err(ErrorCode::AgentUnreachable),
+                }
+            }
             Self::Antigravity { name, add, stage } => {
                 let stage = stage.clone().ok_or(ErrorCode::WriteFailed)?;
                 let name = name.clone();
@@ -236,7 +359,7 @@ impl Flow {
         }
     }
 
-    pub(super) async fn cleanup(self, root: PathBuf, id: String) {
+    pub(super) async fn cleanup(self, native: &NativeOwners, root: PathBuf, id: String) {
         match self {
             Self::Codex { .. } => {
                 let _ = tokio::task::spawn_blocking(move || codex::cleanup(&root, &id)).await;
@@ -245,7 +368,168 @@ impl Flow {
                 let _ = tokio::task::spawn_blocking(move || drop(stage)).await;
             }
             Self::Muse { .. } => {}
+            Self::ClaudeOwn { name, host, .. } => {
+                let selector = host.selector();
+                let mut args = json!({ "name": format!(".staging-{name}") });
+                if native.agents.is_local(&selector).await
+                    && let Some(obj) = args.as_object_mut()
+                {
+                    obj.insert(
+                        "ccsDir".into(),
+                        json!(native.agents.root().to_string_lossy()),
+                    );
+                }
+                let _ = native
+                    .agents
+                    .call_value("claude-own-remove", selector, args, 60_000, 60_000, 65_536)
+                    .await;
+            }
         }
+    }
+}
+
+pub(super) fn own_login_name(account_id: &str) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let encoded = URL_SAFE_NO_PAD.encode(account_id.as_bytes());
+    if encoded.is_empty() {
+        aac_core::sha256_hex(account_id)
+    } else {
+        encoded
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ClaudeOwnHost {
+    pub(super) id: String,
+    pub(super) platform: String,
+    pub(super) ssh_host: Option<String>,
+    pub(super) ssh_alias: Option<String>,
+}
+
+impl ClaudeOwnHost {
+    pub(super) fn selector(&self) -> Selector {
+        Selector::usage(&self.platform, self.ssh_host.as_deref())
+    }
+
+    fn renew_host(&self) -> aac_claude_renew::config::Host {
+        aac_claude_renew::config::Host {
+            name: self.id.clone(),
+            os: match self.platform.as_str() {
+                "mac" => aac_claude_renew::config::Os::Mac,
+                "windows" => aac_claude_renew::config::Os::Windows,
+                _ => aac_claude_renew::config::Os::Linux,
+            },
+            ssh: self.ssh_alias.clone().or_else(|| self.ssh_host.clone()),
+            claude: None,
+        }
+    }
+}
+
+pub(super) async fn claude_own_host(native: &NativeOwners) -> Option<ClaudeOwnHost> {
+    let host = native
+        .agents
+        .usage_hosts()
+        .await
+        .into_iter()
+        .min_by(|a, b| {
+            crate::account_usage::coordinator::usage_rank(&a.id)
+                .cmp(&crate::account_usage::coordinator::usage_rank(&b.id))
+                .then_with(|| a.id.cmp(&b.id))
+        })?;
+    let selector = Selector::usage(host.platform, host.alias.as_deref());
+    let ssh_alias = native.agents.ssh_alias(&selector).await;
+    Some(ClaudeOwnHost {
+        id: host.id,
+        platform: host.platform.to_owned(),
+        ssh_host: host.alias,
+        ssh_alias,
+    })
+}
+
+pub(super) fn own_capability_error(reply: Option<&Value>) -> Option<ErrorCode> {
+    match reply {
+        None => Some(ErrorCode::AgentUnreachable),
+        Some(value) => {
+            let supported = value["features"].as_array().is_some_and(|features| {
+                features
+                    .iter()
+                    .any(|feature| feature.as_str() == Some("claude-own-signin"))
+            });
+            if supported {
+                None
+            } else {
+                Some(ErrorCode::AgentNeedsUpdate)
+            }
+        }
+    }
+}
+
+async fn claude_own_terminal_command(
+    native: &NativeOwners,
+    host: &ClaudeOwnHost,
+    name: &str,
+) -> String {
+    let staging = format!(".staging-{name}");
+    let rel_dir = format!("{}/{staging}", aac_core::signin::OWN_LOGINS_DIR);
+    let selector = host.selector();
+    let local = native.agents.is_local(&selector).await;
+    let renew_host = host.renew_host();
+    let script = if local {
+        aac_claude_renew::hostcmd::login_in_dir(
+            &renew_host,
+            &native.agents.root().to_string_lossy(),
+            &rel_dir,
+        )
+    } else {
+        aac_claude_renew::hostcmd::login_at_home(&renew_host, &rel_dir)
+    };
+    let text = match script {
+        Some(aac_claude_renew::remote::Script::Sh(text))
+        | Some(aac_claude_renew::remote::Script::Cmd(text)) => text,
+        _ => return format!("claude auth login (folder {rel_dir})"),
+    };
+    match host.ssh_alias.as_deref().or(host.ssh_host.as_deref()) {
+        Some(alias) if !local => ssh_terminal_command(alias, &text),
+        _ => text,
+    }
+}
+
+fn ssh_terminal_command(alias: &str, script: &str) -> String {
+    let quoted = script.replace('\'', "'\\''");
+    format!("ssh {alias} '{quoted}'")
+}
+
+pub(super) async fn delete_claude_own_login(
+    native: &NativeOwners,
+    account_id: &str,
+) -> Option<String> {
+    let name = own_login_name(account_id);
+    let note = |host_id: &str| {
+        format!(
+            "The account was removed, but its AAC sign-in on {host_id} could not be deleted. It is not read again; delete {}/{name} there when convenient.",
+            aac_core::signin::OWN_LOGINS_DIR
+        )
+    };
+    let Some(host) = claude_own_host(native).await else {
+        return Some(note("that computer"));
+    };
+    let selector = host.selector();
+    let mut args = json!({"name": name});
+    if native.agents.is_local(&selector).await
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.insert(
+            "ccsDir".into(),
+            json!(native.agents.root().to_string_lossy()),
+        );
+    }
+    let reply = native
+        .agents
+        .call_value("claude-own-remove", selector, args, 60_000, 60_000, 65_536)
+        .await;
+    match reply {
+        Some(value) if value["removed"] == true || value["missing"] == true => None,
+        _ => Some(note(&host.id)),
     }
 }
 
@@ -294,7 +578,28 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
             return error(404, "unknown_account", "That account was not found.");
         }
         if id.starts_with("claude:") {
-            return guide("open-app", json!(["mac", "windows"]));
+            let (Some(host), Some(email)) = (
+                claude_own_host(native).await,
+                producer::claude_bound_email(&root, &id),
+            ) else {
+                return guide("open-app", json!(["mac", "windows"]));
+            };
+            let name = own_login_name(&id);
+            if !secure {
+                return terminal(
+                    &host.platform,
+                    &claude_own_terminal_command(native, &host, &name).await,
+                );
+            }
+            return start(
+                native,
+                Flow::ClaudeOwn {
+                    name,
+                    account_id: id,
+                    expected_email: email,
+                    host,
+                },
+            );
         }
         if let Some(name) = id.strip_prefix("codex:") {
             let state_root = root.to_owned();

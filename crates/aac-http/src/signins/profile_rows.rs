@@ -184,6 +184,35 @@ pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
         .iter()
         .filter_map(|value| row(value, machine))
         .collect();
+    if let Some(own_rows) = reply.get("aacOwnLogins").and_then(Value::as_array) {
+        for entry in own_rows {
+            let Some(name_value) = entry
+                .get("email")
+                .filter(|value| value.as_str().is_some_and(|s| !s.is_empty()))
+                .or_else(|| entry.get("name"))
+            else {
+                continue;
+            };
+            let state = match entry.get("state").and_then(Value::as_str) {
+                Some("needs_sign_in") => "logged_out",
+                Some("unknown") => "unknown",
+                Some("signed_in") => "ok",
+                _ => continue,
+            };
+            let mut own_row = Map::new();
+            own_row.insert("name".into(), json!(clean_name(name_value)));
+            own_row.insert("provider".into(), json!("claude"));
+            own_row.insert("platform".into(), json!(machine));
+            own_row.insert("machine".into(), json!(machine));
+            for key in super::STAMPS {
+                own_row.insert(key.into(), json!(stamp(&entry[key])));
+            }
+            own_row.insert("state".into(), json!(state));
+            own_row.insert("fixCommand".into(), json!(""));
+            own_row.insert("aacOwn".into(), json!(true));
+            profiles.push(own_row);
+        }
+    }
     let reserved: HashSet<_> = profiles
         .iter()
         .filter_map(|r| r["name"].as_str())

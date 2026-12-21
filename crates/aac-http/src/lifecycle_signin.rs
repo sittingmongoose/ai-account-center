@@ -79,8 +79,9 @@ impl Command {
 }
 
 /// Build a Lane G start request after lifecycle admission and provider preparation.
-/// The command always starts on the dashboard host. Muse's prepared command
-/// reaches the configured Mac itself. Job metadata still says Mac.
+/// Codex and Antigravity start on the dashboard host; Muse's prepared command
+/// reaches the configured Mac itself. A Claude own sign-in starts on the computer
+/// central selects from usage data. Job metadata still says Mac for Muse.
 pub fn agent_start(ccs: &Path, input: &str) -> Option<(u64, Value)> {
     let start: Start = serde_json::from_str(input).ok()?;
     let provider_matches = matches!(
@@ -98,6 +99,7 @@ pub fn agent_start(ccs: &Path, input: &str) -> Option<(u64, Value)> {
                 "add" | "signin-again"
             )
             | ("muse", "device-code", "mac", "signin-again")
+            | ("claude", "supervised-cli", _, "signin-again")
     );
     let account_matches = match (start.mode.as_str(), &start.account_id) {
         ("add", None) => true,

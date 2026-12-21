@@ -14,6 +14,14 @@ pub fn host_label(account: &Value) -> String {
     crate::accounts::rows::host_label(account)
 }
 
+fn aac_own_sign_in_needed(account: &Value) -> bool {
+    match account.get("aacOwnSignInNeeded") {
+        Some(Value::Array(list)) => !list.is_empty(),
+        Some(Value::Bool(true)) => true,
+        _ => false,
+    }
+}
+
 pub fn row_status(
     provider: &str,
     account: &Value,
@@ -68,6 +76,7 @@ pub fn row_status(
     } else {
         String::new()
     };
+    let own_needed = text(account, "provider") == "claude" && aac_own_sign_in_needed(account);
     let expired_with_cache = status == "needs_sign_in"
         && text(account, "source").starts_with("Pasted ")
         && account
@@ -78,8 +87,12 @@ pub fn row_status(
             .get("windows")
             .and_then(Value::as_array)
             .is_some_and(|windows| !windows.is_empty());
-    let word = if !sign_in.is_empty() {
+    let word = if !sign_in.is_empty() && own_needed {
+        format!("Sign-in needed on {sign_in} \u{b7} AI Account Center sign-in needed")
+    } else if !sign_in.is_empty() {
         format!("Sign-in needed on {sign_in}")
+    } else if own_needed {
+        "AI Account Center sign-in needed".into()
     } else if expired_with_cache {
         "Needs sign-in \u{b7} cached".into()
     } else if !normal {
@@ -451,11 +464,46 @@ pub fn row_actions(
             let protected = claude_default_profile(meta)
                 || remove_refusal == "account_protected"
                 || remove_refusal == "account_default";
-            vec![
-                open("mac", "Mac", "apple"),
-                open("windows", "Windows", "windows"),
-                remove_control(provider, account, registry, entry, protected),
-            ]
+            let mut actions = vec![open("mac", "Mac", "apple"), open("windows", "Windows", "windows")];
+            let own_needed = aac_own_sign_in_needed(account);
+            let gate = gates::gate(entry, GateKind::SignInAgain, provider);
+            let row_sign_in = registry
+                .and_then(|reg| reg.get("actions"))
+                .and_then(|actions| actions.get("signInAgain"))
+                .and_then(Value::as_bool);
+            let row_can_sign_in = !id.is_empty()
+                && row_sign_in != Some(false)
+                && (!text(account, "email").is_empty() || row_sign_in == Some(true) || own_needed);
+            if own_needed || (gate.live && row_can_sign_in) {
+                let fields = Action {
+                    act: "signin-again".into(),
+                    value: id.into(),
+                    label: "Sign in again".into(),
+                    icon: "login".into(),
+                    probe: format!("signin-again:{id}"),
+                    ..gates::action()
+                };
+                let again = if !gate.live {
+                    gates::gated(fields, &gate, "")
+                } else {
+                    Action {
+                        enabled: registry.is_some() && row_can_sign_in,
+                        style: if own_needed { "accent-line" } else { "default" }.into(),
+                        tip: if own_needed {
+                            "AI Account Center\u{2019}s own Claude sign-in needs you again. Signing in reconnects it; your Claude Code and desktop logins are not touched."
+                        } else {
+                            "Set up or reconnect AI Account Center\u{2019}s own Claude sign-in on Ubuntu. Your Claude Code and desktop logins are not touched."
+                        }
+                        .into(),
+                        ..fields
+                    }
+                };
+                actions.push(again);
+            }
+            actions.push(remove_control(
+                provider, account, registry, entry, protected,
+            ));
+            actions
         }
         "device" => {
             let gate = gates::gate(entry, GateKind::SignInAgain, provider);
