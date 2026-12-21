@@ -1271,17 +1271,26 @@ fn own_login_rows(ccs: &Path, now: i64) -> Vec<Value> {
     rows
 }
 
-fn own_entry_name(value: &Value) -> Option<String> {
-    let name = value.as_str()?;
-    (!name.is_empty()
+pub(crate) fn own_folder_name_ok(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 200
         && !name.starts_with('.')
         && !name.contains('/')
         && !name.contains('\\')
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-    .then(|| name.to_owned())
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn own_entry_name(value: &Value) -> Option<String> {
+    let name = value.as_str()?;
+    own_folder_name_ok(name).then(|| name.to_owned())
+}
+
+fn staging_name_ok(staging: &str) -> bool {
+    staging
+        .strip_prefix(".staging-")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.len() <= 191 && own_folder_name_ok(suffix))
 }
 
 pub(crate) fn own_remove(args: &Value) -> Value {
@@ -1290,7 +1299,10 @@ pub(crate) fn own_remove(args: &Value) -> Value {
         Some(_) => return json!({"removed": false, "error": "write_failed"}),
         None => ccs_default(),
     };
-    let Some(name) = own_entry_name(&args["name"]) else {
+    let raw_name = args["name"].as_str().unwrap_or("");
+    let Some(name) = own_entry_name(&args["name"])
+        .or_else(|| staging_name_ok(raw_name).then(|| raw_name.to_owned()))
+    else {
         return json!({"removed": false, "error": "write_failed"});
     };
     let dir = ccs.join(aac_core::signin::OWN_LOGINS_DIR).join(&name);
@@ -1330,7 +1342,7 @@ pub(crate) fn own_install(args: &Value) -> Value {
         own_entry_name(&args["name"]),
         args["staging"]
             .as_str()
-            .filter(|s| s.starts_with(".staging-"))
+            .filter(|s| staging_name_ok(s))
             .map(str::to_owned),
     ) else {
         return json!({"error": "write_failed"});
@@ -1363,6 +1375,13 @@ pub(crate) fn own_install(args: &Value) -> Value {
         .to_owned();
     let final_dir = store.join(&name);
     let retired = store.join(format!(".retired-{name}"));
+    if retired.exists() {
+        if final_dir.exists() {
+            let _ = std::fs::remove_dir_all(&retired);
+        } else {
+            let _ = std::fs::rename(&retired, &final_dir);
+        }
+    }
     let had_final = final_dir.exists();
     if had_final && std::fs::rename(&final_dir, &retired).is_err() {
         return discard(json!({"error": "write_failed"}));
@@ -1371,7 +1390,7 @@ pub(crate) fn own_install(args: &Value) -> Value {
         if had_final {
             let _ = std::fs::rename(&retired, &final_dir);
         }
-        return json!({"error": "write_failed"});
+        return discard(json!({"error": "write_failed"}));
     }
     if had_final {
         let _ = std::fs::remove_dir_all(&retired);
@@ -1480,6 +1499,68 @@ mod own_login_tests {
         }));
         assert_eq!(removed["removed"], true, "{removed}");
         assert!(!store.join("gmail").exists());
+    }
+
+    #[test]
+    fn own_install_rejects_a_staging_name_outside_the_strict_shape() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join(".staging-gmail"), "owner@example.test");
+        for staging in [".staging-../victim", ".staging-a/b", ".staging-", ".staging-.."] {
+            let refused = own_install(&json!({
+                "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+                "staging": staging, "expectedEmail": "owner@example.test",
+            }));
+            assert_eq!(refused["error"], "write_failed", "{staging}: {refused}");
+            assert!(
+                store.join(".staging-gmail").exists(),
+                "nothing outside the validated staging was touched: {staging}"
+            );
+        }
+        let removed = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": ".staging-gmail",
+        }));
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(!store.join(".staging-gmail").exists());
+        let refused = own_remove(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": ".staging-../victim",
+        }));
+        assert_eq!(refused["removed"], false, "{refused}");
+    }
+
+    #[test]
+    fn own_install_recovers_a_retired_login_left_by_a_crash() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join(".retired-gmail"), "owner@example.test");
+        write_own(&store.join(".staging-gmail"), "owner@example.test");
+        let installed = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": "gmail",
+            "staging": ".staging-gmail", "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(installed["email"], "owner@example.test", "{installed}");
+        assert!(store.join("gmail/.credentials.json").exists());
+        assert!(
+            !store.join(".retired-gmail").exists(),
+            "no retired copy is left behind"
+        );
+    }
+
+    #[test]
+    fn own_install_accepts_the_same_long_name_the_reader_lists() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        let name = "a".repeat(66);
+        write_own(&store.join(format!(".staging-{name}")), "owner@example.test");
+        let installed = own_install(&json!({
+            "ccsDir": ccs.to_string_lossy(), "name": name,
+            "staging": format!(".staging-{name}"), "expectedEmail": "owner@example.test",
+        }));
+        assert_eq!(installed["email"], "owner@example.test", "{installed}");
+        assert!(store.join(&name).join(".credentials.json").exists());
     }
 
     #[test]

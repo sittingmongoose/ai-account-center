@@ -508,7 +508,7 @@ impl Jobs {
             )
             .await;
         }
-        flow.cleanup(root, id).await;
+        flow.cleanup(native, root, id).await;
         let succeeded = job.state == "succeeded";
         self.publish(native, job);
         if succeeded {

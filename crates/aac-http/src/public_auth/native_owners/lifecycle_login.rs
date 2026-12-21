@@ -381,7 +381,7 @@ impl Flow {
         }
     }
 
-    pub(super) async fn cleanup(self, root: PathBuf, id: String) {
+    pub(super) async fn cleanup(self, native: &NativeOwners, root: PathBuf, id: String) {
         match self {
             Self::Codex { .. } => {
                 let _ = tokio::task::spawn_blocking(move || codex::cleanup(&root, &id)).await;
@@ -389,7 +389,20 @@ impl Flow {
             Self::Antigravity { stage, .. } => {
                 let _ = tokio::task::spawn_blocking(move || drop(stage)).await;
             }
-            Self::Muse { .. } | Self::ClaudeOwn { .. } => {}
+            Self::Muse { .. } => {}
+            Self::ClaudeOwn { name, host, .. } => {
+                let selector = host.selector();
+                let mut args = json!({ "name": format!(".staging-{name}") });
+                if native.agents.is_local(&selector).await
+                    && let Some(obj) = args.as_object_mut()
+                {
+                    obj.insert("ccsDir".into(), json!(native.agents.root().to_string_lossy()));
+                }
+                let _ = native
+                    .agents
+                    .call_value("claude-own-remove", selector, args, 60_000, 60_000, 65_536)
+                    .await;
+            }
         }
     }
 }

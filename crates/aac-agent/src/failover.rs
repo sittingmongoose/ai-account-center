@@ -190,6 +190,39 @@ fn children_below(base: &Path, path: &Path, dirs_only: bool, cap: usize) -> Vec<
     }
     result
 }
+fn own_children(path: &Path) -> Option<Vec<PathBuf>> {
+    if !path.exists() {
+        return Some(Vec::new());
+    }
+    let base = root_of(path);
+    let info = metadata_below(base, path)?;
+    if !info.is_dir() {
+        proof::reject();
+        return None;
+    }
+    let iter = aac_files::read::entries(path, 1024).ok()?;
+    let mut result = Vec::new();
+    for entry in iter {
+        let entry = entry.ok()?;
+        let name = entry.file_name().to_str()?.to_owned();
+        if !proof::ascii(&name) {
+            return None;
+        }
+        if !crate::signin::own_folder_name_ok(&name) {
+            continue;
+        }
+        let candidate = entry.path();
+        if metadata_below(base, &candidate).is_some_and(|m| m.is_dir()) {
+            result.push(candidate);
+        }
+    }
+    if result.len() > 256 {
+        return None;
+    }
+    result.sort();
+    Some(result)
+}
+
 fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(obj) => {
@@ -440,17 +473,18 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
         instance_listing_unread: false,
     };
     let mut claude_roots: Vec<(PathBuf, Vec<String>, bool)> = vec![];
-    if let Some(dirs) =
-        proof::scope_opt(|| children(&ccs.join(aac_core::signin::OWN_LOGINS_DIR), true, 1024))
-    {
-        for root in dirs {
-            let name = root
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            claude_roots.push((root, vec![format!("aac-own-login:{name}")], true));
+    match own_children(&ccs.join(aac_core::signin::OWN_LOGINS_DIR)) {
+        Some(dirs) => {
+            for root in dirs {
+                let name = root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                claude_roots.push((root, vec![format!("aac-own-login:{name}")], true));
+            }
         }
+        None => out.incomplete.push("aac-own-login:*".into()),
     }
     claude_roots.push((
         home.join(".claude"),

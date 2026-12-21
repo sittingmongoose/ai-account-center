@@ -1468,6 +1468,58 @@ mod tests {
     }
 
     #[test]
+    fn a_long_named_own_login_is_listed_as_a_source() {
+        let dir = live_fixture();
+        let now = crate::claude_usage::now_ms();
+        let name = "a".repeat(66);
+        own_login_fixture(dir.path(), &name, now + 3_600_000);
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "ubuntu",
+            home: dir.path().to_owned(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory(&ctx));
+        let wanted = format!("aac-own-login:{name}");
+        assert!(
+            out["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["selectors"]
+                    .as_array()
+                    .is_some_and(|ss| ss.iter().any(|v| v.as_str() == Some(wanted.as_str())))),
+            "a name over 64 characters is read, not just installed: {out}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_own_store_listing_reports_incomplete() {
+        let dir = live_fixture();
+        let store = dir.path().join(".ccs/claude-own-logins");
+        for index in 0..257 {
+            std::fs::create_dir_all(store.join(format!("acct{index}"))).expect("dir");
+        }
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "ubuntu",
+            home: dir.path().to_owned(),
+            ccs: dir.path().join(".ccs"),
+            claude_profile: None,
+        };
+        let out = proof::scope(|| inventory(&ctx));
+        assert!(
+            out["incompleteSelectors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("aac-own-login:*")),
+            "an overflowing own listing is incomplete, never silently empty: {out}"
+        );
+    }
+
+    #[test]
     fn token_endpoint_429_is_rate_limited_not_sign_in_needed() {
         let dir = live_fixture();
         let now = crate::claude_usage::now_ms();
