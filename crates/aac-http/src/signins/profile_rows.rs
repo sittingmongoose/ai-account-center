@@ -209,6 +209,8 @@ pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
                 "state".into(),
                 json!(if value["state"] == "needs_sign_in" {
                     "logged_out"
+                } else if value["state"] == "unknown" {
+                    "unknown"
                 } else {
                     "ok"
                 }),
@@ -257,11 +259,13 @@ mod tests {
                 {"name": "Z2lhbWw", "email": "owner@example.test", "state": "signed_in",
                  "accessExpiresAt": "2026-12-20T00:00:00.000Z", "refreshExpiresAt": null, "loggedOutAt": null},
                 {"name": "cGFydHk", "email": "party@example.test", "state": "needs_sign_in",
-                 "accessExpiresAt": null, "refreshExpiresAt": null, "loggedOutAt": "2026-12-20T00:00:00.000Z"}
+                 "accessExpiresAt": null, "refreshExpiresAt": null, "loggedOutAt": "2026-12-20T00:00:00.000Z"},
+                {"name": "bXlzdGVyeQ", "email": "mystery@example.test", "state": "unknown",
+                 "accessExpiresAt": null, "refreshExpiresAt": null, "loggedOutAt": null}
             ]
         });
         let rows = profiles(&reply, "ubuntu").expect("rows");
-        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows.len(), 3, "{rows:?}");
         let signed = rows
             .iter()
             .find(|row| row["name"] == "owner@example.test")
@@ -278,5 +282,11 @@ mod tests {
         assert_eq!(lapsed["aacOwn"], true);
         assert_eq!(lapsed["state"], "logged_out");
         assert_eq!(lapsed["loggedOutAt"], "2026-12-20T00:00:00.000Z");
+        let mystery = rows
+            .iter()
+            .find(|row| row["name"] == "mystery@example.test")
+            .expect("unknown own row");
+        assert_eq!(mystery["aacOwn"], true);
+        assert_eq!(mystery["state"], "unknown");
     }
 }

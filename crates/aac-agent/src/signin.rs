@@ -1258,7 +1258,11 @@ fn own_login_rows(ccs: &Path, now: i64) -> Vec<Value> {
         rows.push(json!({
             "name": name,
             "email": email,
-            "state": if state == "logged_out" { "needs_sign_in" } else { "signed_in" },
+            "state": match state {
+                "logged_out" => "needs_sign_in",
+                "unavailable" => "unknown",
+                _ => "signed_in",
+            },
             "accessExpiresAt": expires.map(|ms| iso(Some(ms))),
             "refreshExpiresAt": epoch(&oauth["refreshTokenExpiresAt"]).map(|ms| iso(Some(ms))),
         }));
@@ -1402,7 +1406,7 @@ pub(crate) fn find_claude_profile_dir(
 
 #[cfg(test)]
 mod own_login_tests {
-    use super::{own_install, own_login_valid, own_remove, run};
+    use super::{own_install, own_login_rows, own_login_valid, own_remove, run};
     use serde_json::json;
 
     #[test]
@@ -1439,7 +1443,7 @@ mod own_login_tests {
         .expect("metadata");
         std::fs::write(
             dir.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":9000000000000}}"#,
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":9000000000000,"refreshTokenExpiresAt":9000000000000}}"#,
         )
         .expect("credentials");
     }
@@ -1476,6 +1480,39 @@ mod own_login_tests {
         }));
         assert_eq!(removed["removed"], true, "{removed}");
         assert!(!store.join("gmail").exists());
+    }
+
+    #[test]
+    fn own_login_rows_report_unknown_when_expiry_data_is_missing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ccs = dir.path().join(".ccs");
+        let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
+        write_own(&store.join("gmail"), "owner@example.test");
+        std::fs::write(
+            store.join("gmail/.credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":9000000000000}}"#,
+        )
+        .expect("credentials without refresh expiry");
+        let lapsed = store.join("party");
+        std::fs::create_dir_all(&lapsed).expect("dir");
+        std::fs::write(
+            lapsed.join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"party@example.test"}}"#,
+        )
+        .expect("metadata");
+        std::fs::write(lapsed.join(".credentials.json"), r#"{"claudeAiOauth":{}}"#)
+            .expect("credentials");
+        let rows = own_login_rows(&ccs, 1_700_000_000_000);
+        let gmail = rows
+            .iter()
+            .find(|row| row["email"] == "owner@example.test")
+            .expect("gmail row");
+        assert_eq!(gmail["state"], "unknown", "{rows:?}");
+        let party = rows
+            .iter()
+            .find(|row| row["email"] == "party@example.test")
+            .expect("party row");
+        assert_eq!(party["state"], "needs_sign_in", "{rows:?}");
     }
 
     #[test]

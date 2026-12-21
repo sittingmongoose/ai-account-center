@@ -78,8 +78,17 @@ pub fn row_status(
             .get("windows")
             .and_then(Value::as_array)
             .is_some_and(|windows| !windows.is_empty());
-    let word = if !sign_in.is_empty() {
+    let own_needed = text(account, "provider") == "claude"
+        && account
+            .get("aacOwnSignInNeeded")
+            .and_then(Value::as_array)
+            .is_some_and(|list| !list.is_empty());
+    let word = if !sign_in.is_empty() && own_needed {
+        format!("Sign-in needed on {sign_in} \u{b7} AI Account Center sign-in needed")
+    } else if !sign_in.is_empty() {
         format!("Sign-in needed on {sign_in}")
+    } else if own_needed {
+        "AI Account Center sign-in needed".into()
     } else if expired_with_cache {
         "Needs sign-in \u{b7} cached".into()
     } else if !normal {
@@ -451,11 +460,43 @@ pub fn row_actions(
             let protected = claude_default_profile(meta)
                 || remove_refusal == "account_protected"
                 || remove_refusal == "account_default";
-            vec![
+            let mut actions = vec![
                 open("mac", "Mac", "apple"),
                 open("windows", "Windows", "windows"),
-                remove_control(provider, account, registry, entry, protected),
-            ]
+            ];
+            if account
+                .get("aacOwnSignInNeeded")
+                .and_then(Value::as_array)
+                .is_some_and(|list| !list.is_empty())
+            {
+                let gate = gates::gate(entry, GateKind::SignInAgain, provider);
+                let fields = Action {
+                    act: "signin-again".into(),
+                    value: id.into(),
+                    label: "Sign in again".into(),
+                    icon: "login".into(),
+                    probe: format!("signin-again:{id}"),
+                    ..gates::action()
+                };
+                let again = if !gate.live {
+                    gates::gated(fields, &gate, "")
+                } else {
+                    Action {
+                        enabled: registry.is_some(),
+                        tip: "AI Account Center\u{2019}s own Claude sign-in needs you again. Signing in reconnects it; your Claude Code and desktop logins are not touched.".into(),
+                        ..fields
+                    }
+                };
+                actions.push(again);
+            }
+            actions.push(remove_control(
+                provider,
+                account,
+                registry,
+                entry,
+                protected,
+            ));
+            actions
         }
         "device" => {
             let gate = gates::gate(entry, GateKind::SignInAgain, provider);
@@ -1111,6 +1152,21 @@ mod tests {
         let claude = json!({ "status": "ok", "provider": "claude", "signInNeeded": ["windows"] });
         let (word, _, _, _) = row_status("claude", &claude, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Sign-in needed on Windows");
+        let own_only = json!({
+            "status": "ok", "provider": "claude",
+            "aacOwnSignInNeeded": ["aac-own-login:Z2lhbWw"]
+        });
+        let (word, _, _, _) = row_status("claude", &own_only, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "AI Account Center sign-in needed");
+        let both = json!({
+            "status": "ok", "provider": "claude", "signInNeeded": ["mac"],
+            "aacOwnSignInNeeded": ["aac-own-login:Z2lhbWw"]
+        });
+        let (word, _, _, _) = row_status("claude", &both, None, &clock(1_763_121_600_000.0));
+        assert_eq!(
+            word,
+            "Sign-in needed on Mac \u{b7} AI Account Center sign-in needed"
+        );
     }
 
     #[test]
@@ -1192,6 +1248,53 @@ mod tests {
         assert!(!actions[1].enabled);
         assert!(actions[1].coming);
         assert!(actions[1].tip.contains("Removing Codex accounts"));
+    }
+
+    #[test]
+    fn claude_rows_offer_own_sign_in_again_only_when_the_own_login_needs_it() {
+        let data = json!({ "providers": [{ "id": "claude", "capabilities": { "remove": true, "signInAgain": true } }] });
+        let mut context = ctx();
+        context.profiles = vec![json!({
+            "id": "work",
+            "mac": { "canOpen": true, "isDefault": true, "profilePath": "/x/Claude" },
+            "windows": { "canOpen": true, "launchUri": "ccs-claude://launch/work" }
+        })];
+        context.registry = json!({ "accounts": [
+            { "id": "claude:work", "actions": { "remove": true, "signInAgain": true } }
+        ] });
+        let own_dead = json!({
+            "id": "claude:work", "provider": "claude", "email": "me@example.com",
+            "capabilities": { "claudeProfileId": "work" },
+            "aacOwnSignInNeeded": ["aac-own-login:Z2lhbWw"]
+        });
+        let actions = row_actions(
+            "claude",
+            &own_dead,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
+        let again = actions
+            .iter()
+            .find(|action| action.act == "signin-again")
+            .expect("own sign-in again action");
+        assert!(again.enabled, "{actions:?}");
+        assert!(again.tip.contains("own Claude sign-in needs you again"));
+        let healthy = json!({
+            "id": "claude:work", "provider": "claude", "email": "me@example.com",
+            "capabilities": { "claudeProfileId": "work" }
+        });
+        let actions = row_actions(
+            "claude",
+            &healthy,
+            &data,
+            &context,
+            &clock(1_763_121_600_000.0),
+        );
+        assert!(
+            !actions.iter().any(|action| action.act == "signin-again"),
+            "no own prompt while the own login reads: {actions:?}"
+        );
     }
 
     #[test]
