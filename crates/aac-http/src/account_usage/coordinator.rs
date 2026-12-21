@@ -2003,6 +2003,7 @@ impl FailoverCoordinator {
             }
             if state.identity.is_none()
                 && !phase_a_ran
+                && !identity_conflict
                 && let Some(list) = &candidates
             {
                 let mut unanimous: Option<UsageIdentity> = None;
@@ -5456,6 +5457,142 @@ mod tests {
             [(Some("fleet-ubuntu".to_owned()), "7".repeat(64))],
             "{row}"
         );
+    }
+
+    #[tokio::test]
+    async fn r2wonder_transient_ubuntu_failure_keeps_cached_reading_with_wrong_account_windows() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let wrong = fleet_candidate(
+            "1",
+            &["claude-desktop-profile:default", "claude-profile:default"],
+            "b",
+            email,
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[wrong]})),
+        );
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 37.0);
+        fleet_collect_reply(
+            &fixture,
+            "windows",
+            "1",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"identity_mismatch"}),
+        );
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "phase1 ubuntu reads: {first}");
+        assert_eq!(first["windows"][0]["usedPercent"], 37.0, "{first}");
+
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","sample":{"status":"unavailable","email":email,"windows":[]},"failureCode":null,"claudeHttp":[{"stage":"oauth_usage","status":503}]}),
+        );
+        fleet_advance(&fixture, 900_000.0);
+        let second = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            second["status"], "cached",
+            "phase2 one transient 503 keeps the cached ubuntu reading: {second}"
+        );
+        assert_eq!(second["windows"][0]["usedPercent"], 37.0, "{second}");
+        assert_eq!(
+            fleet_calls(&fixture),
+            [
+                (Some("fleet-ubuntu".to_owned()), "7".repeat(64)),
+                (Some("fleet-ubuntu".to_owned()), "7".repeat(64)),
+            ],
+            "windows is never collected: {second}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r2wonder_transient_ubuntu_failure_falls_back_to_same_identity_windows() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_desktop_inventory(&fixture, email);
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 37.0);
+        fleet_ok_collect(&fixture, "windows", "1", email, 44.0);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "phase1 ubuntu reads: {first}");
+
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","sample":{"status":"unavailable","email":email,"windows":[]},"failureCode":null,"claudeHttp":[{"stage":"oauth_usage","status":503}]}),
+        );
+        fleet_advance(&fixture, 900_000.0);
+        let second = coordinator.collect(&target, &template).await;
+        assert_eq!(second["status"], "ok", "phase2 windows answers: {second}");
+        assert_eq!(second["windows"][0]["usedPercent"], 44.0, "{second}");
+        assert_eq!(second["host"], "windows", "{second}");
+    }
+
+    #[tokio::test]
+    async fn r2wonder_unread_ubuntu_peer_keeps_cached_reading_when_windows_empties() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_desktop_inventory(&fixture, email);
+        fleet_ok_collect(&fixture, "windows", "1", email, 20.0);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "phase1 windows reads: {first}");
+        assert_eq!(first["windows"][0]["usedPercent"], 20.0, "{first}");
+
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
+        fleet_inventory(&fixture, "fleet-ubuntu", None, Err(()));
+        fleet_advance(&fixture, 900_000.0);
+        let second = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            second["status"], "cached",
+            "an unread peer blocks the fleet wipe: {second}"
+        );
+        assert_eq!(second["windows"][0]["usedPercent"], 20.0, "{second}");
+    }
+
+    #[tokio::test]
+    async fn r2wonder_readable_empty_fleet_wipes_the_saved_reading() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_desktop_inventory(&fixture, email);
+        fleet_ok_collect(&fixture, "windows", "1", email, 20.0);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "phase1 windows reads: {first}");
+
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-ubuntu",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
+        fleet_advance(&fixture, 900_000.0);
+        let second = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            second["status"], "unavailable",
+            "a readable empty fleet wipes: {second}"
+        );
+        assert_eq!(second["windows"], json!([]), "{second}");
+        assert_eq!(coordinator.reading_identity(&target), None, "{second}");
     }
 
     #[tokio::test]
