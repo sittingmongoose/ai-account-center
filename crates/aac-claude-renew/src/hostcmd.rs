@@ -168,7 +168,7 @@ fn auth_login_line(claude: &str, config_assignment: &str) -> String {
 }
 
 /// The login script for a folder under the host's private-store root: the root is
-/// resolved on the host (`CCS_HOME`, else `CCS_DIR`, else `$HOME/.ccs`), so the
+/// resolved on the host (`CCS_DIR`, else `$CCS_HOME/.ccs`, else `$HOME/.ccs`), so the
 /// dashboard never needs the host's absolute home path.
 pub fn login_at_home(host: &Host, rel_dir: &str) -> Option<Script> {
     if host.os != Os::Linux || !safe_rel_dir(rel_dir) {
@@ -176,7 +176,7 @@ pub fn login_at_home(host: &Host, rel_dir: &str) -> Option<Script> {
     }
     let parent = rel_dir.rsplit('/').nth(1).unwrap_or(rel_dir);
     Some(Script::Sh(format!(
-        "R=\"${{CCS_HOME:-${{CCS_DIR:-$HOME/.ccs}}}}\"; D=\"$R/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$R\" \"$R/{parent}\" \"$D\" || exit 90\n{POSIX_FIND_CLAUDE}[ -n \"$C\" ] || exit 127\n{}",
+        "R=\"$HOME/.ccs\"; [ -n \"${{CCS_HOME:-}}\" ] && R=\"$CCS_HOME/.ccs\"; [ -n \"${{CCS_DIR:-}}\" ] && R=\"$CCS_DIR\"; D=\"$R/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$R\" \"$R/{parent}\" \"$D\" || exit 90\n{POSIX_FIND_CLAUDE}[ -n \"$C\" ] || exit 127\n{}",
         auth_login_line("\"$C\"", "CLAUDE_CONFIG_DIR=\"$D\"")
     )))
 }
@@ -450,9 +450,12 @@ mod tests {
         let Script::Sh(text) = script else {
             panic!("posix script");
         };
+        assert!(text.contains("R=\"$HOME/.ccs\""), "{text}");
+        assert!(text.contains("[ -n \"${CCS_HOME:-}\" ] && R=\"$CCS_HOME/.ccs\""), "{text}");
+        assert!(text.contains("[ -n \"${CCS_DIR:-}\" ] && R=\"$CCS_DIR\""), "{text}");
         assert!(
-            text.contains("${CCS_HOME:-${CCS_DIR:-$HOME/.ccs}}"),
-            "{text}"
+            text.find("$CCS_HOME/.ccs").expect("home root") < text.find("R=\"$CCS_DIR\"").expect("dir root"),
+            "CCS_HOME applies before CCS_DIR overrides it: {text}"
         );
         assert!(text.contains("auth login --claudeai"), "{text}");
         assert_eq!(text.matches("auth login --claudeai").count(), 1, "{text}");

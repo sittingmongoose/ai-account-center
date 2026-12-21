@@ -1005,15 +1005,7 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
         Some(Value::String(s)) if Path::new(s).is_absolute() => PathBuf::from(s),
         Some(_) => return Ok(crate::proof::fallback()),
         None if fixture => home.join(".ccs"),
-        None => std::env::var_os("CCS_DIR")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("CCS_HOME")
-                    .filter(|s| !s.is_empty())
-                    .map(|p| PathBuf::from(p).join(".ccs"))
-            })
-            .unwrap_or_else(|| home.join(".ccs")),
+        None => ccs_default(),
     };
     if !home.to_str().is_some_and(crate::files::canonical_home)
         || !ccs.to_str().is_some_and(crate::files::canonical_home)
@@ -1316,15 +1308,15 @@ pub(crate) fn own_remove(args: &Value) -> Value {
 }
 
 fn ccs_default() -> PathBuf {
-    if let Some(home) = std::env::var_os("CCS_HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home).join(".ccs");
-    }
     if let Some(dir) = std::env::var_os("CCS_DIR")
         && !dir.is_empty()
     {
         return PathBuf::from(dir);
+    }
+    if let Some(home) = std::env::var_os("CCS_HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".ccs");
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)

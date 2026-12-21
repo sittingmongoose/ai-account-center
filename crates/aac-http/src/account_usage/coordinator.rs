@@ -312,7 +312,7 @@ fn usage_rank_in(values: &Value, host: &str) -> u64 {
             entries
                 .keys()
                 .position(|key| key == host)
-                .map(|index| index as u64 + 1)
+                .map(|index| (1_u64 << 32) + index as u64)
         })
         .unwrap_or(u64::MAX)
 }
@@ -1638,7 +1638,6 @@ impl FailoverCoordinator {
         let mut identity_conflict = false;
         let mut phase_a_ran = false;
         let adopted_peer = if target.provider == "claude"
-            && primaries.is_empty()
             && target.expected_identity.is_none()
             && state.identity.is_none()
             && target
@@ -1730,8 +1729,7 @@ impl FailoverCoordinator {
         } else {
             None
         };
-        if primaries.is_empty() && target.provider == "cursor" && target.expected_identity.is_none()
-        {
+        if target.provider == "cursor" && target.expected_identity.is_none() {
             let mut primary_found = false;
             let mut primary_candidate: Option<(UsageHost, UsageCandidate)> = None;
             for source in &target.primary_sources {
@@ -1900,7 +1898,7 @@ impl FailoverCoordinator {
                         self.now() + 60_000.0,
                         None,
                     );
-                    state.next_attempt = until;
+                    state.next_attempt = state.next_attempt.max(until);
                     self.set_cooldown(&target.ccs_dir, &rate_key, until, None);
                 } else if let Some(cooldown_key) = &cooldown_key {
                     let until = self.hold_cooldown_inner(
@@ -1909,7 +1907,7 @@ impl FailoverCoordinator {
                         self.now() + 60_000.0,
                         None,
                     );
-                    state.next_attempt = until;
+                    state.next_attempt = state.next_attempt.max(until);
                     self.set_cooldown(&target.ccs_dir, cooldown_key, until, None);
                 }
                 return Ok(());
@@ -4365,10 +4363,14 @@ mod tests {
             "fourth": {}
         });
         assert_eq!(usage_rank_in(&values, "first"), 20);
-        assert_eq!(usage_rank_in(&values, "second"), 2);
+        assert_eq!(usage_rank_in(&values, "second"), (1_u64 << 32) + 1);
         assert_eq!(usage_rank_in(&values, "third"), 4);
-        assert_eq!(usage_rank_in(&values, "fourth"), 4);
+        assert_eq!(usage_rank_in(&values, "fourth"), (1_u64 << 32) + 3);
         assert_eq!(usage_rank_in(&values, "missing"), u64::MAX);
+        assert!(
+            usage_rank_in(&values, "second") > usage_rank_in(&values, "third"),
+            "a host without an explicit order never beats one with order 4"
+        );
     }
 
     struct WindowsClaudeFixture {
