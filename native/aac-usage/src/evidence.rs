@@ -1496,7 +1496,10 @@ impl Evidence {
         let mut withheld: HashSet<String> = HashSet::new();
         let mut record_gone = |key: &str, recorded: bool, stored: &mut Option<HashSet<u64>>| {
             if (complete || grok_replaced(collector, key))
-                && (recorded || stored.get_or_insert_with(|| self.stored_set(kind)).contains(&key_hash(key)))
+                && (recorded
+                    || stored
+                        .get_or_insert_with(|| self.stored_set(kind))
+                        .contains(&key_hash(key)))
             {
                 if recorded {
                     withheld.insert(key.to_owned());
