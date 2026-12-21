@@ -1415,40 +1415,17 @@ pub(crate) fn own_install(args: &Value) -> Value {
         .trim()
         .to_owned();
     let final_dir = store.join(&name);
-    let retired = store.join(format!(".retired-{name}"));
-    if retired.exists() {
-        if final_dir.exists() {
-            let _ = std::fs::remove_dir_all(&retired);
-        } else {
-            let _ = std::fs::rename(&retired, &final_dir);
-        }
-    }
-    let had_final = final_dir.exists();
-    if had_final && std::fs::rename(&final_dir, &retired).is_err() {
+    if aac_files::swap_staged_dir(
+        &store,
+        &staging,
+        &name,
+        &[".claude.json", ".credentials.json"],
+    )
+    .is_err()
+    {
         return discard(json!({"error": "write_failed"}));
-    }
-    if std::fs::rename(&staging_dir, &final_dir).is_err() {
-        if had_final {
-            let _ = std::fs::rename(&retired, &final_dir);
-        }
-        return discard(json!({"error": "write_failed"}));
-    }
-    if had_final {
-        let _ = std::fs::remove_dir_all(&retired);
     }
     clear_own_refresh_state(&final_dir);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700));
-        let _ = std::fs::set_permissions(&final_dir, std::fs::Permissions::from_mode(0o700));
-        for file in [".claude.json", ".credentials.json"] {
-            let _ = std::fs::set_permissions(
-                final_dir.join(file),
-                std::fs::Permissions::from_mode(0o600),
-            );
-        }
-    }
     json!({"email": email})
 }
 

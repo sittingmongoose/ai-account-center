@@ -1734,19 +1734,20 @@ impl FailoverCoordinator {
             } else {
                 None
             };
-        self.persist(target, state);
-        if let Some(held_identity) = target
+        let identity_key = target
             .expected_identity
             .as_ref()
             .or(state.identity.as_ref())
-        {
-            let identity_key =
-                identity_cooldown_key(&target.ccs_dir, &target.provider, held_identity);
-            if self.apply_cooldown(target, state, &identity_key) {
-                state.primary_failure = Some("rate_limited".into());
-                self.persist(target, state);
-                return Ok(());
-            }
+            .map(|held| identity_cooldown_key(&target.ccs_dir, &target.provider, held));
+        let identity_held = identity_key
+            .as_deref()
+            .is_some_and(|key| self.apply_cooldown(target, state, key));
+        if identity_held {
+            state.primary_failure = Some("rate_limited".into());
+        }
+        self.persist(target, state);
+        if identity_held {
+            return Ok(());
         }
         let hosts = self.scan_hosts(target).await;
         let stored_at_start = state.identity.clone();
@@ -5459,6 +5460,94 @@ mod tests {
         );
         assert_eq!(held["cacheReason"], "rate_limited", "{held}");
         let _ = held_until;
+    }
+
+    #[tokio::test]
+    async fn single_persist_under_identity_hold_writes_identical_state_across_restart() {
+        let (fixture, target, template, _dir) = fleet_setup();
+        let email = "owner@example.test";
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
+        fleet_cli_inventory(&fixture, "fleet-mac", "8", "a", email);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 40.0);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "{first}");
+
+        let throttled = json!({
+            "version": 1,
+            "action": "collect",
+            "sample": null,
+            "failureCode": "rate_limited",
+            "retryAfterSeconds": 60,
+            "claudeHttp": [{"stage": "oauth_usage", "status": 429, "retryAfterSeconds": 60}]
+        });
+        fleet_collect_reply(&fixture, "ubuntu", "7", throttled.clone());
+        fleet_collect_reply(&fixture, "mac", "8", throttled);
+        fleet_advance(&fixture, 500_000.0);
+        let _ = coordinator.collect(&target, &template).await;
+        fleet_advance(&fixture, 61_000.0);
+        let _ = coordinator.collect(&target, &template).await;
+
+        let identity = UsageIdentity {
+            kind: "claude-account-org-v1".into(),
+            key: "a".repeat(64),
+        };
+        let identity_key = identity_cooldown_key(&target.ccs_dir, &target.provider, &identity);
+        let now = fixture.now();
+        let long_until = now + 300_000.0;
+        let key = coordinator.key(&target);
+        let mut reset_state = coordinator.load(&target, &key);
+        reset_state.next_attempt = 0.0;
+        reset_state.fresh = Some(true);
+        reset_state.primary_failure = None;
+        coordinator.persist(&target, &mut reset_state);
+
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let _ = restarted.cooldowns.lock().expect("cooldown lock").insert(
+            identity_key.clone(),
+            Cooldown {
+                until: long_until,
+                claude_429_streak: Some(2),
+            },
+        );
+
+        fixture.inventory_calls.lock().expect("inv lock").clear();
+        let held = restarted.collect(&target, &template).await;
+        assert_eq!(held["status"], "cached", "{held}");
+        assert_eq!(held["cacheReason"], "rate_limited", "{held}");
+        assert!(
+            fleet_inventory_calls(&fixture).is_empty(),
+            "identity hold must return before scanning hosts"
+        );
+        let on_disk = contract::read_private_cache(&restarted.file(&target));
+        assert_eq!(on_disk["fresh"], json!(false), "{on_disk}");
+        assert_eq!(
+            on_disk["primaryFailure"],
+            json!("rate_limited"),
+            "{on_disk}"
+        );
+        assert!(
+            on_disk["nextAttempt"].as_f64().unwrap_or(0.0) >= long_until,
+            "persisted nextAttempt must reflect the cooldown floor: {on_disk}"
+        );
+        assert_eq!(
+            on_disk["identity"]["key"],
+            json!("a".repeat(64)),
+            "{on_disk}"
+        );
+        assert!(
+            on_disk["saved"].is_object(),
+            "saved reading stays intact: {on_disk}"
+        );
+
+        fleet_advance(&fixture, 301_000.0);
+        fleet_ok_collect(&fixture, "ubuntu", "7", email, 45.0);
+        let recovered = restarted.collect(&target, &template).await;
+        assert_eq!(recovered["status"], "ok", "{recovered}");
+        assert_eq!(recovered["windows"][0]["usedPercent"], 45.0, "{recovered}");
+        let after_disk = contract::read_private_cache(&restarted.file(&target));
+        assert_eq!(after_disk["fresh"], json!(true), "{after_disk}");
+        assert!(after_disk["primaryFailure"].is_null(), "{after_disk}");
     }
 
     #[tokio::test]
