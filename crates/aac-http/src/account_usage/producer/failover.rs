@@ -122,14 +122,12 @@ pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailove
             claude_profile: Some(scoped),
         });
     }
-    let claude_desktop_cadence = !primary_sources.is_empty();
     Some(UsageFailoverTarget {
         account_id: format!("claude:{}", id.unwrap_or(&email)),
         provider: "claude".into(),
         ccs_dir: root.to_path_buf(),
         binding,
         primary_sources,
-        claude_desktop_cadence,
         expected_email: Some(email),
         expected_identity: None,
     })
@@ -183,7 +181,6 @@ pub(super) fn additional_target(
             selector,
             claude_profile: None,
         }],
-        claude_desktop_cadence: false,
         expected_email: None,
         expected_identity: None,
     }
@@ -206,7 +203,7 @@ mod tests {
         let target = claude_target(std::path::Path::new("/fixture"), &profile).unwrap();
         assert_eq!(target.account_id, "claude:livia");
         assert_eq!(target.provider, "claude");
-        assert!(target.claude_desktop_cadence);
+        assert!(target.uses_claude_cadence());
         assert_eq!(target.expected_email.as_deref(), Some("Owner@Example.com"));
         assert_eq!(
             target.binding,
@@ -225,15 +222,36 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_only_profile_has_no_quota_source() {
+    fn a_mac_only_profile_has_no_desktop_quota_source() {
         let profile = json!({
             "email":"mac@example.com",
             "mac":{"launcherName":"Claude","profilePath":"/Users/x/Applications/Claude.app","canOpen":true}
         });
         let target = claude_target(std::path::Path::new("/fixture"), &profile).unwrap();
         assert!(target.primary_sources.is_empty());
-        assert!(!target.claude_desktop_cadence);
         assert_eq!(target.account_id, "claude:mac@example.com");
+    }
+
+    #[test]
+    fn every_claude_target_carries_the_throttle_cadence() {
+        for profile in [
+            json!({
+                "email":"mac@example.com",
+                "mac":{"launcherName":"Claude","profilePath":"/Users/x/Applications/Claude.app","canOpen":true}
+            }),
+            json!({"email":"plain@example.com"}),
+            json!({
+                "email":"owner@example.com","id":"livia",
+                "windows":{"launcherName":"Claude","profilePath":"C:\\Users\\x\\AppData\\Local\\Claude",
+                           "isDefault":true,"sshHost":"fixture-windows"}
+            }),
+        ] {
+            let target = claude_target(std::path::Path::new("/fixture"), &profile).unwrap();
+            assert!(
+                target.uses_claude_cadence(),
+                "every Claude target spaces its reads: {profile}"
+            );
+        }
     }
 
     #[test]
@@ -261,7 +279,7 @@ mod tests {
         assert_eq!(primary.host.platform, "ubuntu");
         assert!(primary.host.ssh_host.is_none());
         assert_eq!(primary.selector, "discover");
-        assert!(!target.claude_desktop_cadence);
+        assert!(!target.uses_claude_cadence());
         let legacy = additional_target(std::path::Path::new("/fixture"), &source, true);
         assert_eq!(
             legacy.binding,

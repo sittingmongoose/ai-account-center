@@ -133,13 +133,12 @@ fn target(value: &Value, ccs_dir: PathBuf) -> UsageFailoverTarget {
                 .collect()
         })
         .unwrap_or_default();
-    UsageFailoverTarget {
+    let target = UsageFailoverTarget {
         account_id: value["accountId"].as_str().unwrap_or("").to_owned(),
         provider: value["provider"].as_str().unwrap_or("").to_owned(),
         ccs_dir,
         binding: value["binding"].as_str().unwrap_or("").to_owned(),
         primary_sources,
-        claude_desktop_cadence: value["claudeDesktopCadence"] == json!(true),
         expected_email: value
             .get("expectedEmail")
             .and_then(Value::as_str)
@@ -148,11 +147,16 @@ fn target(value: &Value, ccs_dir: PathBuf) -> UsageFailoverTarget {
             .get("expectedIdentity")
             .filter(|v| !v.is_null())
             .map(identity),
-    }
+    };
+    assert_eq!(
+        target.uses_claude_cadence(),
+        value["claudeDesktopCadence"] == json!(true)
+    );
+    target
 }
 
 #[cfg(unix)]
-const G4_CORPUS_SHA256: &str = "8699e4e75b3a0ac7bb12667af523835f6e449984f2eaa46715b40e2a3bda5774";
+const G4_CORPUS_SHA256: &str = "2ab4779466f3e06f1c976ea10763a78271f4167cc1df36b4c33c15479b0a8d0f";
 
 #[cfg(unix)]
 fn load_corpus() -> Value {
