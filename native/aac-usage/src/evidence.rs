@@ -1494,18 +1494,12 @@ impl Evidence {
         let mut graves: Vec<Grave> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
         let mut withheld: HashSet<String> = HashSet::new();
-        let mut record_gone = |key: &str, recorded: bool, stored: &mut Option<HashSet<u64>>| {
-            if (complete || grok_replaced(collector, key))
+        let can_bury = |key: &str, recorded: bool, stored: &mut Option<HashSet<u64>>| {
+            (complete || grok_replaced(collector, key))
                 && (recorded
                     || stored
                         .get_or_insert_with(|| self.stored_set(kind))
                         .contains(&key_hash(key)))
-            {
-                if recorded {
-                    withheld.insert(key.to_owned());
-                }
-                gone.push(key.to_owned());
-            }
         };
         for (hash, print) in collector.prior_kind(kind).into_iter().flat_map(|prior| prior.iter()) {
             if in_settled(collector, &hash) {
@@ -1530,8 +1524,11 @@ impl Evidence {
                         head: print.head_string(),
                         resume,
                     });
-                } else if in_window(print) {
-                    record_gone(key, print.recorded(), &mut stored);
+                } else if in_window(print) && can_bury(key, print.recorded(), &mut stored) {
+                    if print.recorded() {
+                        withheld.insert(key.to_owned());
+                    }
+                    gone.push(key.to_owned());
                 }
             });
         }
@@ -1540,8 +1537,12 @@ impl Evidence {
                 && let Some(recorded) = *prior_state
                 && !Self::listed(collector, kind, key)
                 && !in_settled(collector, &CompactHash::from_text(key))
+                && can_bury(key, recorded, &mut stored)
             {
-                record_gone(key, recorded, &mut stored);
+                if recorded {
+                    withheld.insert(key.to_owned());
+                }
+                gone.push(key.to_owned());
             }
         }
         let staged = self.staged.filekeys_for(kind);
