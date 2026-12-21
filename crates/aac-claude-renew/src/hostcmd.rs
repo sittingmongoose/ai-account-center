@@ -138,10 +138,7 @@ pub fn login(host: &Host, claude: &str, dir: &str, default: bool) -> Option<Scri
             } else {
                 format!("CLAUDE_CONFIG_DIR={}", sh_quote(dir))
             };
-            let inner = format!(
-                "exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY {env} BROWSER=true {} auth login --claudeai 2>&1\n",
-                sh_quote(claude)
-            );
+            let inner = auth_login_line(&sh_quote(claude), &env);
             Some(if host.os == Os::Mac {
                 desktop(&inner, 900)
             } else {
@@ -149,6 +146,57 @@ pub fn login(host: &Host, claude: &str, dir: &str, default: bool) -> Option<Scri
             })
         }
     }
+}
+
+fn safe_rel_dir(rel: &str) -> bool {
+    !rel.is_empty()
+        && rel.len() <= 300
+        && rel.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+fn auth_login_line(claude: &str, config_assignment: &str) -> String {
+    format!(
+        "exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY {config_assignment} BROWSER=true {claude} auth login --claudeai 2>&1\n"
+    )
+}
+
+fn linux_own_login_script(root_setup: &str, rel_dir: &str) -> Option<Script> {
+    if !safe_rel_dir(rel_dir) {
+        return None;
+    }
+    let parent = rel_dir.rsplit('/').nth(1).unwrap_or(rel_dir);
+    Some(Script::Sh(format!(
+        "{root_setup}; D=\"$R/{rel_dir}\"; mkdir -p \"$D\" && chmod 700 \"$R\" \"$R/{parent}\" \"$D\" || exit 90\n{POSIX_FIND_CLAUDE}[ -n \"$C\" ] || exit 127\n{}",
+        auth_login_line("\"$C\"", "CLAUDE_CONFIG_DIR=\"$D\"")
+    )))
+}
+
+/// The login script for a folder under the host's private-store root: the root is
+/// resolved on the host (`CCS_DIR`, else `$CCS_HOME/.ccs`, else `$HOME/.ccs`), so the
+/// dashboard never needs the host's absolute home path.
+pub fn login_at_home(host: &Host, rel_dir: &str) -> Option<Script> {
+    if host.os != Os::Linux {
+        return None;
+    }
+    linux_own_login_script(
+        "R=\"$HOME/.ccs\"; [ -n \"${CCS_HOME:-}\" ] && R=\"$CCS_HOME/.ccs\"; [ -n \"${CCS_DIR:-}\" ] && R=\"$CCS_DIR\"",
+        rel_dir,
+    )
+}
+
+/// The login script for a folder under an explicit local private-store root.
+pub fn login_in_dir(host: &Host, ccs_root: &str, rel_dir: &str) -> Option<Script> {
+    if host.os != Os::Linux || !safe_dir(ccs_root) {
+        return None;
+    }
+    linux_own_login_script(&format!("R={}", sh_quote(ccs_root)), rel_dir)
 }
 
 /// Wraps a script so it runs inside the Mac's desktop session: a one-shot launchd job whose
@@ -531,6 +579,93 @@ mod tests {
         assert!(matches!(scan(&host(Os::Windows), &[]), Script::Pwsh(_)));
         assert!(
             matches!(scan(&host(Os::Mac), &[]), Script::Sh(ref m) if m.contains("launchctl bootstrap"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_at_home_resolves_the_ccs_root_like_the_agent() {
+        let Some(Script::Sh(script)) =
+            login_at_home(&host(Os::Linux), "claude-own-logins/.staging-gmail")
+        else {
+            panic!("linux login_at_home is sh");
+        };
+        assert!(script.contains("auth login --claudeai"));
+        assert!(script.contains("BROWSER=true"));
+        assert!(login_at_home(&host(Os::Linux), "../escape").is_none());
+        assert!(login_at_home(&host(Os::Windows), "claude-own-logins/.staging-gmail").is_none());
+        let dir = tempfile::tempdir().expect("temp");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let fake_claude = bin.join("claude");
+        std::fs::write(&fake_claude, "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\"\n")
+            .expect("write");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        let run = |home: &std::path::Path,
+                   ccs_home: Option<&std::path::Path>,
+                   ccs_dir: Option<&std::path::Path>| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c")
+                .arg(&script)
+                .env("HOME", home)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env_remove("CCS_HOME")
+                .env_remove("CCS_DIR");
+            if let Some(p) = ccs_home {
+                cmd.env("CCS_HOME", p);
+            }
+            if let Some(p) = ccs_dir {
+                cmd.env("CCS_DIR", p);
+            }
+            let out = cmd.output().expect("sh");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let home = dir.path().join("home");
+        let ccs_home = dir.path().join("ccs-home");
+        let ccs_dir = dir.path().join("ccs-dir");
+        std::fs::create_dir_all(&home).expect("home");
+        assert_eq!(
+            run(&home, None, None),
+            home.join(".ccs/claude-own-logins/.staging-gmail")
+                .to_string_lossy()
+        );
+        assert_eq!(
+            run(&home, Some(&ccs_home), None),
+            ccs_home
+                .join(".ccs/claude-own-logins/.staging-gmail")
+                .to_string_lossy()
+        );
+        assert_eq!(
+            run(&home, Some(&ccs_home), Some(&ccs_dir)),
+            ccs_dir
+                .join("claude-own-logins/.staging-gmail")
+                .to_string_lossy()
+        );
+        let Some(Script::Sh(local_script)) = login_in_dir(
+            &host(Os::Linux),
+            &ccs_dir.to_string_lossy(),
+            "claude-own-logins/.staging-local",
+        ) else {
+            panic!("linux login_in_dir is sh");
+        };
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&local_script)
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("CCS_HOME")
+            .env_remove("CCS_DIR")
+            .output()
+            .expect("local sh");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            ccs_dir
+                .join("claude-own-logins/.staging-local")
+                .to_string_lossy()
         );
     }
 }

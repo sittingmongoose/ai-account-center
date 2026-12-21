@@ -1,6 +1,30 @@
 //! Shared sign-in job identifiers and public errors for the service and agent.
 use serde_json::{Value, json};
 
+/// Folder under the private CCS root that stores AAC's own Claude logins.
+pub const OWN_LOGINS_DIR: &str = "claude-own-logins";
+
+/// Maximum byte length accepted for one AAC own-login folder name.
+pub const OWN_LOGIN_NAME_MAX: usize = 200;
+
+/// Whether a folder name under [`OWN_LOGINS_DIR`] is safe and within the shared length cap.
+pub fn own_folder_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= OWN_LOGIN_NAME_MAX
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Whether a staging folder name under [`OWN_LOGINS_DIR`] has the strict `.staging-<name>` shape.
+pub fn staging_name_ok(name: &str) -> bool {
+    name.len() <= OWN_LOGIN_NAME_MAX
+        && name
+            .strip_prefix(".staging-")
+            .is_some_and(own_folder_name_ok)
+}
+
 /// The job error codes (`SignInJobErrorCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -22,6 +46,10 @@ pub enum ErrorCode {
     LiveLoginNotUpdated,
     /// The server restarted.
     ServerRestarted,
+    /// The remote agent lacks a capability this sign-in requires.
+    AgentNeedsUpdate,
+    /// The remote agent could not be reached.
+    AgentUnreachable,
 }
 
 impl ErrorCode {
@@ -37,6 +65,8 @@ impl ErrorCode {
             Self::WriteFailed,
             Self::LiveLoginNotUpdated,
             Self::ServerRestarted,
+            Self::AgentNeedsUpdate,
+            Self::AgentUnreachable,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -54,6 +84,8 @@ impl ErrorCode {
             ErrorCode::WriteFailed => "write_failed",
             ErrorCode::LiveLoginNotUpdated => "live_login_not_updated",
             ErrorCode::ServerRestarted => "server_restarted",
+            ErrorCode::AgentNeedsUpdate => "agent_needs_update",
+            ErrorCode::AgentUnreachable => "agent_unreachable",
         }
     }
 
@@ -82,6 +114,12 @@ impl ErrorCode {
             }
             ErrorCode::ServerRestarted => {
                 "The server restarted, so this sign-in stopped. Start it again."
+            }
+            ErrorCode::AgentNeedsUpdate => {
+                "The sign-in agent on that computer needs an update before this sign-in can run. Nothing was changed."
+            }
+            ErrorCode::AgentUnreachable => {
+                "That computer's sign-in agent could not be reached. Nothing was changed; check that the computer is on and try again."
             }
         }
     }
