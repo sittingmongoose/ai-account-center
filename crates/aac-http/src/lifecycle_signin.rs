@@ -229,6 +229,11 @@ mod tests {
 
     #[test]
     fn claude_own_signin_start_is_admitted_by_the_front_door() {
+        let (root, ssh) = if cfg!(windows) {
+            (r"C:\fixture\ccs", r"C:\fixture\ssh.exe")
+        } else {
+            ("/fixture/ccs", "/usr/bin/ssh")
+        };
         let request = json!({
             "jobId": "job_0123456789abcdef",
             "frontDoorPid": 42,
@@ -241,14 +246,14 @@ mod tests {
             "allowedOrigins": ["https://claude.ai", "https://claude.com"],
             "timeoutMs": 900000,
             "command": {
-                "file": "/usr/bin/ssh",
+                "file": ssh,
                 "args": ["ubuntu-vm", "claude auth login --claudeai"],
                 "env": {},
                 "pty": false
             }
         });
-        let (_deadline, wire) = agent_start(Path::new("/fixture/ccs"), &request.to_string())
-            .expect("claude own start admitted");
+        let (_deadline, wire) =
+            agent_start(Path::new(root), &request.to_string()).expect("claude own start admitted");
         assert_eq!(wire["provider"], "claude");
         assert_eq!(wire["kind"], "supervised-cli");
     }
