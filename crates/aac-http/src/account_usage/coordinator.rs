@@ -1720,7 +1720,6 @@ impl FailoverCoordinator {
             match decide_identity(None, None, &peer_evidence, &[], false, false) {
                 IdentityDecision::Adopt(identity) => Some(identity),
                 IdentityDecision::Conflict => {
-                    conflict = true;
                     identity_conflict = true;
                     None
                 }
@@ -1968,11 +1967,8 @@ impl FailoverCoordinator {
                 .collect();
             scan_order.sort_by_key(|host| !primary_keys.contains(&host.key()));
         }
-        let mut host_index = 0_usize;
-        'scan: for host_ref in &scan_order {
+        'scan: for (this_index, host_ref) in scan_order.iter().enumerate() {
             let host = host_ref.clone();
-            let this_index = host_index;
-            host_index += 1;
             let prelisted_list = prelisted
                 .iter()
                 .find(|(seen, _)| seen.key() == host.key())
@@ -1983,6 +1979,16 @@ impl FailoverCoordinator {
             };
             self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
             self.apply_inventory_sign_in(target, state, &host);
+            if target.provider == "claude"
+                && let Some(list) = &candidates
+                && let Some(saved) = &mut state.saved
+                && list.iter().any(|candidate| {
+                    candidate.locator == saved.candidate.locator
+                        && candidate.revision != saved.candidate.revision
+                })
+            {
+                saved.reading = contract::strip_claude_extras(&saved.reading);
+            }
             scanned_lists.push((host.clone(), candidates.clone()));
             let mut entries: Vec<(UsageHost, UsageCandidate, bool)> = Vec::new();
             for (primary_host, candidate) in &primaries {
@@ -4858,15 +4864,15 @@ mod tests {
         }
         let a = id("a");
         let b = id("b");
-        let c = id("c");
-        let cases: Vec<(
+        type DecideCase = (
             Option<UsageIdentity>,
             Option<UsageIdentity>,
             Vec<HostIdentityEvidence>,
             Vec<UsageIdentity>,
             bool,
             IdentityDecision,
-        )> = vec![
+        );
+        let cases: Vec<DecideCase> = vec![
             (
                 None,
                 None,
