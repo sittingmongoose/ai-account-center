@@ -509,7 +509,12 @@ async fn claude_own_terminal_command(
     let text = match &script {
         Some(aac_claude_renew::remote::Script::Sh(text))
         | Some(aac_claude_renew::remote::Script::Cmd(text)) => text.clone(),
-        _ => return format!("claude auth login (folder {}/{staging})", aac_core::signin::OWN_LOGINS_DIR),
+        _ => {
+            return format!(
+                "claude auth login (folder {}/{staging})",
+                aac_core::signin::OWN_LOGINS_DIR
+            );
+        }
     };
     match host.ssh_host.as_deref() {
         Some(alias) if !local => ssh_terminal_command(alias, &text),
@@ -529,7 +534,9 @@ pub(super) async fn delete_claude_own_login(
     let name = own_login_name(account_id);
     let note = |host_id: &str| {
         format!(
-            "The account was removed, but its AAC sign-in on {host_id} could not be deleted. It is not read again; delete {}/{name} there when convenient.", aac_core::signin::OWN_LOGINS_DIR)
+            "The account was removed, but its AAC sign-in on {host_id} could not be deleted. It is not read again; delete {}/{name} there when convenient.",
+            aac_core::signin::OWN_LOGINS_DIR
+        )
     };
     let Some(host) = claude_own_host(native).await else {
         return Some(note("that computer"));
