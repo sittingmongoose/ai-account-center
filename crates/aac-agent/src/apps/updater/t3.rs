@@ -263,16 +263,6 @@ fn parse_launcher_script(launcher: &Path, versions: &Path) -> Option<(PathBuf, S
     version_under_runtimes(&target, versions)
 }
 
-fn launcher_mentions_runtime(launcher: &Path) -> bool {
-    let marker = ".t3/runtime/versions";
-    if let Ok(target) = std::fs::read_link(launcher)
-        && target.to_string_lossy().contains(marker)
-    {
-        return true;
-    }
-    crate::apps::read_text(launcher, 4096).is_some_and(|text| text.contains(marker))
-}
-
 fn has_runtime_versions(versions: &Path) -> bool {
     std::fs::read_dir(versions).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
@@ -290,31 +280,15 @@ fn launcher_runtime(home: &Path) -> Launcher {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Launcher::Absent,
         Err(_) => return Launcher::Unreadable,
     };
-    if meta.file_type().is_symlink() {
-        if let Some((_, version)) = version_under_runtimes(&launcher, &versions) {
-            return Launcher::Resolved {
-                path: launcher,
-                version,
-            };
-        }
-        return if has_runtime_versions(&versions) || launcher_mentions_runtime(&launcher) {
-            Launcher::Unreadable
-        } else {
-            Launcher::Absent
-        };
-    }
-    if meta.is_file() {
-        if let Some((target, version)) = parse_launcher_script(&launcher, &versions) {
-            return Launcher::Resolved {
-                path: target,
-                version,
-            };
-        }
-        return if has_runtime_versions(&versions) || launcher_mentions_runtime(&launcher) {
-            Launcher::Unreadable
-        } else {
-            Launcher::Absent
-        };
+    let resolved = if meta.file_type().is_symlink() {
+        version_under_runtimes(&launcher, &versions).map(|(_, version)| (launcher, version))
+    } else if meta.is_file() {
+        parse_launcher_script(&launcher, &versions)
+    } else {
+        None
+    };
+    if let Some((path, version)) = resolved {
+        return Launcher::Resolved { path, version };
     }
     if has_runtime_versions(&versions) {
         Launcher::Unreadable
