@@ -5540,7 +5540,7 @@ mod tests {
             "saved reading stays intact: {on_disk}"
         );
 
-        fleet_advance(&fixture, 301_000.0);
+        fleet_advance(&fixture, 600_000.0);
         fleet_ok_collect(&fixture, "ubuntu", "7", email, 45.0);
         let recovered = restarted.collect(&target, &template).await;
         assert_eq!(recovered["status"], "ok", "{recovered}");

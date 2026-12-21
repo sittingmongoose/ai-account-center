@@ -2014,14 +2014,34 @@ fn safe_dir_component(component: &str) -> bool {
         && !component.contains('\0')
 }
 
+fn is_real_dir(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if windows_reparse_point(meta) {
+        return false;
+    }
+    meta.is_dir() && !meta.file_type().is_symlink()
+}
+
 /// Atomically install a staged private subdirectory into `store/<name>`, recovering any
 /// crash-left `.retired-<name>` directory, rolling back on rename failure, and setting
-/// private owner-only permissions on Unix.
+/// private owner-only permissions on Unix. On Windows there are no POSIX `0700`/`0600`
+/// mode bits; NTFS directory ACL inheritance governs permissions while reparse points
+/// and junctions are refused before any rename.
 pub fn swap_staged_dir(
     store: &Path,
     staging: &str,
     name: &str,
     private_files: &[&str],
+) -> Result<(), Failure> {
+    swap_staged_dir_with(store, staging, name, private_files, &mut || {})
+}
+
+fn swap_staged_dir_with(
+    store: &Path,
+    staging: &str,
+    name: &str,
+    private_files: &[&str],
+    before_install: &mut dyn FnMut(),
 ) -> Result<(), Failure> {
     if !store.is_absolute()
         || !safe_dir_component(staging)
@@ -2034,30 +2054,43 @@ pub fn swap_staged_dir(
         ));
     }
     let store_meta = fs::symlink_metadata(store)?;
-    if !store_meta.is_dir() || store_meta.file_type().is_symlink() {
+    if !is_real_dir(&store_meta) {
         return Err(Failure::new(Cause::Refused, "invalid store directory"));
     }
     let staging_dir = store.join(staging);
     let stage_meta = fs::symlink_metadata(&staging_dir)?;
-    if !stage_meta.is_dir() || stage_meta.file_type().is_symlink() {
+    if !is_real_dir(&stage_meta) {
         return Err(Failure::new(Cause::Refused, "invalid staged directory"));
     }
     let final_dir = store.join(name);
     let retired = store.join(format!(".retired-{name}"));
-    if retired.exists() {
+    if let Ok(meta) = fs::symlink_metadata(&retired) {
+        if !is_real_dir(&meta) {
+            return Err(Failure::new(Cause::Refused, "invalid retired directory"));
+        }
         if final_dir.exists() {
             let _ = fs::remove_dir_all(&retired);
         } else {
             let _ = fs::rename(&retired, &final_dir);
         }
     }
-    let had_final = final_dir.exists();
+    let had_final = match fs::symlink_metadata(&final_dir) {
+        Ok(meta) => {
+            if !is_real_dir(&meta) {
+                return Err(Failure::new(Cause::Refused, "invalid target directory"));
+            }
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
     if had_final && fs::rename(&final_dir, &retired).is_err() {
         return Err(Failure::new(
             Cause::NotWritable,
             "staged directory swap failed",
         ));
     }
+    before_install();
     if fs::rename(&staging_dir, &final_dir).is_err() {
         if had_final {
             let _ = fs::rename(&retired, &final_dir);
@@ -2666,6 +2699,34 @@ mod tests {
             b"v1"
         );
         assert!(!store.join(".staging-a").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&store)
+                    .expect("store meta")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(store.join("acct"))
+                    .expect("acct meta")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(store.join("acct/.claude.json"))
+                    .expect("file meta")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
 
         fs::create_dir_all(store.join(".retired-acct")).expect("retired");
         fs::write(store.join(".retired-acct/.claude.json"), b"stale").expect("write stale");
@@ -2678,8 +2739,62 @@ mod tests {
         );
         assert!(!store.join(".retired-acct").exists());
 
+        fs::create_dir_all(store.join(".staging-c")).expect("stage c");
+        fs::write(store.join(".staging-c/.claude.json"), b"v3").expect("write v3");
+        let stage_c = store.join(".staging-c");
+        let rollback =
+            swap_staged_dir_with(&store, ".staging-c", "acct", &[".claude.json"], &mut || {
+                fs::remove_dir_all(&stage_c).expect("remove stage before second rename");
+            })
+            .expect_err("missing stage after retire must fail and roll back");
+        assert_eq!(rollback.cause, Cause::NotWritable);
+        assert_eq!(
+            fs::read(store.join("acct/.claude.json")).expect("rolled back v2"),
+            b"v2"
+        );
+        assert!(!store.join(".retired-acct").exists());
+
+        fs::rename(store.join("acct"), store.join(".retired-acct")).expect("simulate crash");
+        assert!(!store.join("acct").exists());
+        fs::create_dir_all(store.join(".staging-d")).expect("stage d");
+        fs::write(store.join(".staging-d/.claude.json"), b"v4").expect("write v4");
+        let stage_d = store.join(".staging-d");
+        let crashed_rollback =
+            swap_staged_dir_with(&store, ".staging-d", "acct", &[".claude.json"], &mut || {
+                fs::remove_dir_all(&stage_d).expect("drop stage d");
+            })
+            .expect_err("crash recovery plus second-rename failure must restore recovered login");
+        assert_eq!(crashed_rollback.cause, Cause::NotWritable);
+        assert_eq!(
+            fs::read(store.join("acct/.claude.json")).expect("crash-recovered v2"),
+            b"v2"
+        );
+        assert!(!store.join(".retired-acct").exists());
+
         assert!(swap_staged_dir(&store, "../escape", "acct", &[]).is_err());
         assert!(swap_staged_dir(&store, ".staging-b", "a/b", &[]).is_err());
+        assert!(swap_staged_dir(&store, "acct", "acct", &[]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn swap_staged_dir_refuses_a_junction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = fs::canonicalize(dir.path()).expect("canonicalize");
+        let store_junction = junction_to(&base, "own");
+        fs::create_dir_all(base.join("own-target/.staging-a")).expect("stage");
+        let err = swap_staged_dir(&store_junction, ".staging-a", "acct", &[])
+            .expect_err("junction store must be refused");
+        assert_eq!(err.cause, Cause::Refused);
+        assert!(!base.join("own-target/acct").exists());
+
+        let store = base.join("real-own");
+        fs::create_dir_all(&store).expect("real store");
+        let _stage_junction = junction_to(&store, ".staging-link");
+        let err = swap_staged_dir(&store, ".staging-link", "acct", &[])
+            .expect_err("junction staging must be refused");
+        assert_eq!(err.cause, Cause::Refused);
+        assert!(!store.join("acct").exists());
     }
 
     #[cfg(windows)]
