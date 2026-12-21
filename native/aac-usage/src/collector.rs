@@ -970,12 +970,13 @@ impl Collector {
     }
 
     pub fn count_root(&mut self, kind: &str, directory: &Path, paths: &[PathBuf]) {
-        let paths: Vec<&PathBuf> = paths
-            .iter()
-            .filter(|path| self.settled_key(kind, path).is_none())
-            .collect();
+        let mut count = 0usize;
         let mut newest = 0i64;
-        for path in &paths {
+        for path in paths {
+            if self.settled_key(kind, path).is_some() {
+                continue;
+            }
+            count += 1;
             if let Ok(meta) = std::fs::metadata(path) {
                 newest = newest.max(util::mtime_ms(&meta));
             }
@@ -987,7 +988,7 @@ impl Collector {
             .root_counts
             .entry((kind.to_string(), directory.to_path_buf()))
             .or_insert((0, 0));
-        entry.0 += paths.len();
+        entry.0 += count;
         entry.1 = entry.1.max(newest);
     }
 

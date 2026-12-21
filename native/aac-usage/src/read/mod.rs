@@ -1837,8 +1837,7 @@ pub fn other_files(
                 break;
             }
         }
-        let added: Vec<PathBuf> = found[start..].to_vec();
-        collector.count_root(kind, &util::realpath(root), &added);
+        collector.count_root(kind, &util::realpath(root), &found[start..]);
     }
     let mut by_key: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for path in default_paths {
@@ -1900,21 +1899,21 @@ pub fn scan_kind_files(
                 break;
             }
         }
-        let added: Vec<PathBuf> = paths[start..].to_vec();
-        collector.count_root(kind, &util::realpath(directory), &added);
+        collector.count_root(kind, &util::realpath(directory), &paths[start..]);
         if collector.expired() || capped {
             break;
         }
     }
     let mut refs: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     if !other_dirs.is_empty() {
-        for (path, copies) in other_files(collector, kind, dirs, &paths.clone(), other_dirs, accept) {
+        let extra = other_files(collector, kind, dirs, &paths, other_dirs, accept);
+        for (path, copies) in extra {
             paths.push(path.clone());
             refs.insert(path, copies);
         }
     }
     if kind == "claude" {
-        return claude::scan_groups(collector, &paths, parse, flush);
+        return claude::scan_groups(collector, paths, parse, flush);
     }
     if kind == "codex" {
         return scan_codex_groups(collector, &paths, parse, flush);

@@ -2,8 +2,10 @@ use super::{Flush, LineBox, Outcome, Parse, newest_first, read_file_with};
 use crate::collector::{Collector, MAX_CLAUDE_KEYS, MAX_FILES, Tokens};
 use crate::discover::{self, Env, T3Instance};
 use crate::evidence::{Clock, Record};
+use crate::prior::CompactHash;
 use crate::util::{self, path_text};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -24,13 +26,22 @@ pub struct Pending {
 
 pub fn is_mirror(path: &Path) -> bool {
     let normal = util::normpath(path);
-    let parts: Vec<String> = normal.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    parts[..parts.len().saturating_sub(1)].iter().any(|part| {
+    let mut iter = normal.iter();
+    let Some(mut prev) = iter.next() else {
+        return false;
+    };
+    for next in iter {
+        let part = prev.to_string_lossy();
         let bytes = part.as_bytes();
-        bytes.len() == 40
+        if bytes.len() == 40
             && bytes[..4].eq_ignore_ascii_case(b"ssh-")
             && bytes[4..].iter().all(|b| b.is_ascii_hexdigit() || *b == b'-')
-    })
+        {
+            return true;
+        }
+        prev = next;
+    }
+    false
 }
 
 pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
@@ -266,22 +277,166 @@ fn read_full(file: &mut File, buffer: &mut [u8]) -> std::io::Result<usize> {
     Ok(total)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CompactStamp {
+    size: u64,
+    head: [u8; 32],
+    tail: [u8; 32],
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum GroupKey {
     Name(bool, String),
-    Prior(bool, String),
-    Bytes(bool, u64, String, String),
+    Prior(bool, CompactHash),
+    Bytes(bool, CompactStamp),
 }
 
-pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush_fn: Option<Flush>) -> bool {
-    let mut unique: Vec<PathBuf> = Vec::new();
-    let mut seen = HashSet::new();
-    for path in paths {
-        if seen.insert(path.clone()) {
-            unique.push(path.clone());
+fn file_name_cow(path: &Path) -> Cow<'_, str> {
+    path.file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or(Cow::Borrowed(""))
+}
+
+fn file_prior_group<'a>(collector: &'a Collector, path: &Path) -> Option<&'a CompactHash> {
+    let prior = collector.prior_kind("claude")?;
+    let key = CompactHash::Sha256(util::filekey_digest("claude", path));
+    prior.get_hash(&key)?.claude_group()
+}
+
+fn candidate_closure(
+    collector: &Collector,
+    paths: &[PathBuf],
+    unsettled: &[usize],
+    stamps: &HashMap<usize, CompactStamp>,
+) -> Vec<bool> {
+    let mut in_closure = vec![false; paths.len()];
+    let mut seed_names: [HashSet<String>; 2] = [HashSet::new(), HashSet::new()];
+    let mut seed_priors: [HashSet<CompactHash>; 2] = [HashSet::new(), HashSet::new()];
+    let mut seed_bytes: [HashSet<CompactStamp>; 2] = [HashSet::new(), HashSet::new()];
+    for &index in unsettled {
+        in_closure[index] = true;
+        let path = &paths[index];
+        let m = usize::from(is_mirror(path));
+        seed_names[m].insert(file_name_cow(path).into_owned());
+        if let Some(group) = file_prior_group(collector, path) {
+            seed_priors[m].insert(group.clone());
+        }
+        if let Some(&stamp) = stamps.get(&index) {
+            seed_bytes[m].insert(stamp);
         }
     }
-    let paths = unique;
+    loop {
+        let mut added = false;
+        for (index, path) in paths.iter().enumerate() {
+            if in_closure[index] {
+                continue;
+            }
+            let m = usize::from(is_mirror(path));
+            if seed_names[m].is_empty() && seed_priors[m].is_empty() && seed_bytes[m].is_empty() {
+                continue;
+            }
+            let name = file_name_cow(path);
+            let stamp = stamps.get(&index).copied();
+            let mut hit = seed_names[m].contains(name.as_ref());
+            if !hit && let Some(s) = stamp {
+                hit = seed_bytes[m].contains(&s);
+            }
+            let mut prior: Option<Option<&CompactHash>> = None;
+            if !hit && !seed_priors[m].is_empty() {
+                let g = file_prior_group(collector, path);
+                hit = g.is_some_and(|g| seed_priors[m].contains(g));
+                prior = Some(g);
+            }
+            if hit {
+                in_closure[index] = true;
+                seed_names[m].insert(name.into_owned());
+                let g = prior.unwrap_or_else(|| file_prior_group(collector, path));
+                if let Some(g) = g {
+                    seed_priors[m].insert(g.clone());
+                }
+                if let Some(s) = stamp {
+                    seed_bytes[m].insert(s);
+                }
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    in_closure
+}
+
+pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Parse, flush_fn: Option<Flush>) -> bool {
+    let mut keep = Vec::with_capacity(paths.len());
+    {
+        let mut seen: HashSet<&Path> = HashSet::with_capacity(paths.len());
+        for path in &paths {
+            keep.push(seen.insert(path.as_path()));
+        }
+    }
+    let mut keep = keep.into_iter();
+    paths.retain(|_| keep.next().unwrap_or(false));
+    let mut unsettled: Vec<usize> = Vec::new();
+    let mut stamps: HashMap<usize, CompactStamp> = HashMap::new();
+    let mut unsettled_sizes: HashSet<u64> = HashSet::new();
+    for (index, path) in paths.iter().enumerate() {
+        if collector.expired() {
+            collector.truncated = true;
+            return true;
+        }
+        if collector.settled_key("claude", path).is_none() {
+            unsettled.push(index);
+            if let Some((size, _, head, tail)) = util::fingerprint_raw(path) {
+                unsettled_sizes.insert(size);
+                stamps.insert(index, CompactStamp { size, head, tail });
+            }
+        }
+    }
+    if unsettled.is_empty() {
+        if collector.expired() {
+            collector.truncated = true;
+            return true;
+        }
+        return false;
+    }
+    if unsettled.len() < paths.len() && !unsettled_sizes.is_empty() {
+        for (index, path) in paths.iter().enumerate() {
+            if collector.expired() {
+                collector.truncated = true;
+                return true;
+            }
+            if collector
+                .settled_print_of("claude", path)
+                .and_then(crate::prior::PriorPrint::size)
+                .is_some_and(|size| unsettled_sizes.contains(&size))
+                && let Some((size, _, head, tail)) = util::fingerprint_raw(path)
+            {
+                stamps.insert(index, CompactStamp { size, head, tail });
+            }
+        }
+    } else if collector.expired() {
+        collector.truncated = true;
+        return true;
+    }
+    drop(unsettled_sizes);
+    if unsettled.len() < paths.len() {
+        let in_closure = candidate_closure(collector, &paths, &unsettled, &stamps);
+        let mut compacted_paths = Vec::new();
+        let mut compacted_stamps = HashMap::new();
+        for (old_index, path) in paths.into_iter().enumerate() {
+            if in_closure[old_index] {
+                let new_index = compacted_paths.len();
+                compacted_paths.push(path);
+                if let Some(stamp) = stamps.remove(&old_index) {
+                    compacted_stamps.insert(new_index, stamp);
+                }
+            }
+        }
+        paths = compacted_paths;
+        stamps = compacted_stamps;
+    }
+    drop(unsettled);
     let mut parents: Vec<usize> = (0..paths.len()).collect();
     fn root(parents: &mut [usize], mut index: usize) -> usize {
         while parents[index] != index {
@@ -290,61 +445,16 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         }
         index
     }
-    let mut prior_groups: HashMap<String, BTreeSet<String>> = HashMap::new();
-    let mut prior_group_of: HashMap<crate::prior::CompactHash, String> = HashMap::new();
-    if let Some(prior) = collector.prior_kind("claude") {
-        for (key, stamp) in prior.iter() {
-            if let Some(group) = stamp.claude_group() {
-                let group_str = group.to_hex_string();
-                prior_groups
-                    .entry(group_str.clone())
-                    .or_default()
-                    .insert(key.to_hex_string());
-                prior_group_of.insert(key, group_str);
-            }
-        }
-    }
-    let mut stamps: Vec<Option<util::Print>> = Vec::with_capacity(paths.len());
-    for path in &paths {
-        if collector.expired() {
-            collector.truncated = true;
-            return true;
-        }
-        stamps.push(if collector.settled_key("claude", path).is_some() {
-            None
-        } else {
-            util::fingerprint(path)
-        });
-    }
-    let unsettled_sizes: HashSet<u64> = stamps.iter().flatten().map(|stamp| stamp.size).collect();
-    for (index, path) in paths.iter().enumerate() {
-        if collector.expired() {
-            collector.truncated = true;
-            return true;
-        }
-        if collector
-            .settled_print_of("claude", path)
-            .and_then(crate::prior::PriorPrint::size)
-            .is_some_and(|size| unsettled_sizes.contains(&size))
-        {
-            stamps[index] = util::fingerprint(path);
-        }
-    }
     let mut aliases: HashMap<GroupKey, usize> = HashMap::new();
     for (index, path) in paths.iter().enumerate() {
         let mirror = is_mirror(path);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = file_name_cow(path).into_owned();
         let mut keys = vec![GroupKey::Name(mirror, name)];
-        if let Some(previous) =
-            prior_group_of.get(&crate::prior::CompactHash::from_text(&util::filekey("claude", path)))
-        {
+        if let Some(previous) = file_prior_group(collector, path) {
             keys.push(GroupKey::Prior(mirror, previous.clone()));
         }
-        if let Some(stamp) = stamps[index].take() {
-            keys.push(GroupKey::Bytes(mirror, stamp.size, stamp.head, stamp.tail));
+        if let Some(stamp) = stamps.remove(&index) {
+            keys.push(GroupKey::Bytes(mirror, stamp));
         }
         for key in keys {
             let other = *aliases.entry(key).or_insert(index);
@@ -352,16 +462,20 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
             parents[a] = b;
         }
     }
+    drop(aliases);
+    drop(stamps);
     let mut groups: Vec<(usize, Vec<PathBuf>)> = Vec::new();
     let mut by_root: HashMap<usize, usize> = HashMap::new();
-    for (index, path) in paths.iter().enumerate() {
+    for (index, path) in paths.into_iter().enumerate() {
         let r = root(&mut parents, index);
         let slot = *by_root.entry(r).or_insert_with(|| {
             groups.push((r, Vec::new()));
             groups.len() - 1
         });
-        groups[slot].1.push(path.clone());
+        groups[slot].1.push(path);
     }
+    drop(parents);
+    drop(by_root);
     let mut groups: Vec<Vec<PathBuf>> = groups
         .into_iter()
         .map(|(_, g)| g)
@@ -370,19 +484,40 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
     for path in groups.iter().flatten() {
         collector.unsettle("claude", path);
     }
-    let reading: Vec<PathBuf> = groups.iter().flatten().cloned().collect();
-    let order: HashMap<PathBuf, usize> = newest_first(&reading)
-        .into_iter()
-        .enumerate()
-        .map(|(i, p)| (p, i))
-        .collect();
-    groups.sort_by_key(|group| {
-        group
-            .iter()
-            .map(|p| order.get(p).copied().unwrap_or(MAX_FILES))
-            .min()
-            .unwrap_or(MAX_FILES)
-    });
+    {
+        let reading: Vec<PathBuf> = groups.iter().flatten().cloned().collect();
+        let order: HashMap<PathBuf, usize> = newest_first(&reading)
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (p, i))
+            .collect();
+        groups.sort_by_key(|group| {
+            group
+                .iter()
+                .map(|p| order.get(p).copied().unwrap_or(MAX_FILES))
+                .min()
+                .unwrap_or(MAX_FILES)
+        });
+    }
+    let mut needed_groups: HashSet<CompactHash> = HashSet::new();
+    for path in groups.iter().flatten() {
+        if let Some(group) = file_prior_group(collector, path) {
+            needed_groups.insert(group.clone());
+        }
+    }
+    let mut prior_groups: HashMap<CompactHash, Vec<CompactHash>> = HashMap::new();
+    if !needed_groups.is_empty()
+        && let Some(prior) = collector.prior_kind("claude")
+    {
+        for (key, stamp) in prior.iter() {
+            if let Some(group) = stamp.claude_group()
+                && needed_groups.contains(group)
+            {
+                prior_groups.entry(group.clone()).or_default().push(key);
+            }
+        }
+    }
+    drop(needed_groups);
     for group in groups {
         if collector.expired() || collector.output_full("claude") {
             collector.truncated = true;
@@ -394,12 +529,17 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         };
         let deps = format!("{}:{}", group_print, util::filekey("claude", &group[0]));
         let members: BTreeSet<String> = group.iter().map(|p| util::filekey("claude", p)).collect();
-        let previous: BTreeSet<String> = members
+        let previous: BTreeSet<CompactHash> = group
             .iter()
-            .filter_map(|key| prior_group_of.get(&crate::prior::CompactHash::from_text(key)))
-            .cloned()
+            .filter_map(|p| file_prior_group(collector, p).cloned())
             .collect();
-        let identity = members.iter().chain(previous.iter()).min().cloned().unwrap_or_default();
+        let previous_hex: BTreeSet<String> = previous.iter().map(CompactHash::to_hex_string).collect();
+        let identity = members
+            .iter()
+            .chain(previous_hex.iter())
+            .min()
+            .cloned()
+            .unwrap_or_default();
         let mut changed = false;
         let mut usable = Vec::new();
         for path in &group {
@@ -569,7 +709,9 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         collector.replaced_files.extend(members.iter().cloned());
         for old in previous {
             if let Some(keys) = prior_groups.get(&old) {
-                collector.replaced_files.extend(keys.iter().cloned());
+                collector
+                    .replaced_files
+                    .extend(keys.iter().map(CompactHash::to_hex_string));
             }
         }
     }

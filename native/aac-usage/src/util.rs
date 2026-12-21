@@ -756,21 +756,26 @@ impl Print {
     }
 }
 
-pub fn fingerprint(path: &Path) -> Option<Print> {
+pub(crate) fn fingerprint_raw(path: &Path) -> Option<(u64, i64, [u8; 32], [u8; 32])> {
     let mut handle = crate::fsx::open_regular(path).ok()?;
     let meta = handle.metadata().ok()?;
-    let mut buffer = vec![0u8; 256];
+    let mut buffer = [0u8; 256];
     let read = read_up_to(&mut handle, &mut buffer).ok()?;
-    let head = sha256_hex(&buffer[..read]);
+    let head: [u8; 32] = Sha256::digest(&buffer[..read]).into();
     let size = meta.len();
-    let tail = if size > 256 {
+    let tail: [u8; 32] = if size > 256 {
         handle.seek(SeekFrom::Start(size.saturating_sub(256))).ok()?;
         let read = read_up_to(&mut handle, &mut buffer).ok()?;
-        sha256_hex(&buffer[..read])
+        Sha256::digest(&buffer[..read]).into()
     } else {
-        head.clone()
+        head
     };
-    Some(Print::plain(size, mtime_ms(&meta), head, tail))
+    Some((size, mtime_ms(&meta), head, tail))
+}
+
+pub fn fingerprint(path: &Path) -> Option<Print> {
+    let (size, mtime, head, tail) = fingerprint_raw(path)?;
+    Some(Print::plain(size, mtime, digest_hex(&head), digest_hex(&tail)))
 }
 
 fn read_up_to(handle: &mut fs::File, buffer: &mut [u8]) -> std::io::Result<usize> {

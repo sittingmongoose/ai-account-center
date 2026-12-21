@@ -600,3 +600,58 @@ fn settled_codex_rollouts_under_the_file_cap_complete_beside_t3_and_instance_roo
     assert_eq!(passes[0].0, count + others);
     assert_eq!(passes[0].3, (count + others) as u64 * 10);
 }
+
+#[test]
+fn claude_candidate_closure_unsets_transitive_members_without_touching_unrelated_or_mirror_settled() {
+    let home = tempfile::tempdir().unwrap();
+    let projects = home.path().join(".claude/projects");
+    let a = projects.join("-home-u-a/alpha.jsonl");
+    let b = projects.join("-home-u-b/beta.jsonl");
+    let c = projects.join("-home-u-c/gamma.jsonl");
+    let d = projects.join("-home-u-d/delta.jsonl");
+    let mirror = projects.join("ssh-0123456789abcdef0123456789abcdef0123/alpha.jsonl");
+    write_old(&a, &[claude_line("m1"), claude_line("m2")]);
+    write_old(&b, &[claude_line("m1"), claude_line("m2")]);
+    write_old(&c, &[claude_line("m9")]);
+    write_old(&d, &[claude_line("m4")]);
+    write_old(&mirror, &[claude_line("m8")]);
+
+    let first = scan(home.path(), "claude", None);
+    assert_eq!(input(&first), 500);
+    let settled = scan(home.path(), "claude", Some(&first));
+    assert_eq!(input(&settled), 0);
+    for path in [&a, &b, &c, &d, &mirror] {
+        let key = aac_usage::util::filekey("claude", path);
+        assert_eq!(
+            prints(&settled, "claude")[&key]["settledCheckedSlot"],
+            NOW / SLOT_MS,
+            "{path:?} did not settle"
+        );
+    }
+
+    let u_name = projects.join("-home-u-new1/alpha.jsonl");
+    let u_bytes = projects.join("-home-u-new2/epsilon.jsonl");
+    write_old(&u_name, &[claude_line("m1")]);
+    write_old(&u_bytes, &[claude_line("m4")]);
+
+    let after = scan(home.path(), "claude", Some(&settled));
+    assert_eq!(input(&after), 300);
+    let fresh = prints(&after, "claude");
+    let key_a = aac_usage::util::filekey("claude", &a);
+    let key_b = aac_usage::util::filekey("claude", &b);
+    let key_c = aac_usage::util::filekey("claude", &c);
+    let key_d = aac_usage::util::filekey("claude", &d);
+    let key_m = aac_usage::util::filekey("claude", &mirror);
+    let key_un = aac_usage::util::filekey("claude", &u_name);
+    let key_ub = aac_usage::util::filekey("claude", &u_bytes);
+
+    for key in [&key_a, &key_b, &key_un, &key_d, &key_ub] {
+        assert!(fresh[key]["settledCheckedSlot"].is_null(), "{key} stayed settled");
+    }
+    assert_eq!(fresh[&key_a]["claudeGroup"], fresh[&key_b]["claudeGroup"]);
+    assert_eq!(fresh[&key_a]["claudeGroup"], fresh[&key_un]["claudeGroup"]);
+    assert_eq!(fresh[&key_d]["claudeGroup"], fresh[&key_ub]["claudeGroup"]);
+    assert_ne!(fresh[&key_a]["claudeGroup"], fresh[&key_d]["claudeGroup"]);
+    assert_eq!(fresh[&key_c]["settledCheckedSlot"], NOW / SLOT_MS);
+    assert_eq!(fresh[&key_m]["settledCheckedSlot"], NOW / SLOT_MS);
+}
