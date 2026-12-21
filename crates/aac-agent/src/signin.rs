@@ -1280,9 +1280,9 @@ fn own_entry_name(value: &Value) -> Option<String> {
 }
 
 fn staging_name_ok(staging: &str) -> bool {
-    staging
-        .strip_prefix(".staging-")
-        .is_some_and(|suffix| !suffix.is_empty() && suffix.len() <= 191 && own_folder_name_ok(suffix))
+    staging.strip_prefix(".staging-").is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.len() <= 191 && own_folder_name_ok(suffix)
+    })
 }
 
 pub(crate) fn own_remove(args: &Value) -> Value {
@@ -1499,7 +1499,12 @@ mod own_login_tests {
         let ccs = dir.path().join(".ccs");
         let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
         write_own(&store.join(".staging-gmail"), "owner@example.test");
-        for staging in [".staging-../victim", ".staging-a/b", ".staging-", ".staging-.."] {
+        for staging in [
+            ".staging-../victim",
+            ".staging-a/b",
+            ".staging-",
+            ".staging-..",
+        ] {
             let refused = own_install(&json!({
                 "ccsDir": ccs.to_string_lossy(), "name": "gmail",
                 "staging": staging, "expectedEmail": "owner@example.test",
@@ -1546,7 +1551,10 @@ mod own_login_tests {
         let ccs = dir.path().join(".ccs");
         let store = ccs.join(aac_core::signin::OWN_LOGINS_DIR);
         let name = "a".repeat(66);
-        write_own(&store.join(format!(".staging-{name}")), "owner@example.test");
+        write_own(
+            &store.join(format!(".staging-{name}")),
+            "owner@example.test",
+        );
         let installed = own_install(&json!({
             "ccsDir": ccs.to_string_lossy(), "name": name,
             "staging": format!(".staging-{name}"), "expectedEmail": "owner@example.test",

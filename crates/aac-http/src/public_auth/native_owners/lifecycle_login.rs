@@ -396,7 +396,10 @@ impl Flow {
                 if native.agents.is_local(&selector).await
                     && let Some(obj) = args.as_object_mut()
                 {
-                    obj.insert("ccsDir".into(), json!(native.agents.root().to_string_lossy()));
+                    obj.insert(
+                        "ccsDir".into(),
+                        json!(native.agents.root().to_string_lossy()),
+                    );
                 }
                 let _ = native
                     .agents
@@ -1727,9 +1730,9 @@ mod own_name_tests {
     }
     #[cfg(unix)]
     async fn agent_call_e2e(verb: &str, args: serde_json::Value) -> serde_json::Value {
-        let payload =
-            json!({"protocol":1,"verb":verb,"id":"e2e","deadlineMs":60000,"args":args}).to_string()
-                + "\n";
+        let payload = json!({"protocol":1,"verb":verb,"id":"e2e","deadlineMs":60000,"args":args})
+            .to_string()
+            + "\n";
         let mut output = Vec::new();
         let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
             .await
@@ -1785,8 +1788,15 @@ mod own_name_tests {
         let host = super::claude_own_host(&native)
             .await
             .expect("host chosen from data");
-        assert_eq!(host.id, "ubuntu", "the lowest usage rank serves the own sign-in");
-        assert_eq!(host.ssh_host.as_deref(), Some("ubuntu"), "chosen host is remote");
+        assert_eq!(
+            host.id, "ubuntu",
+            "the lowest usage rank serves the own sign-in"
+        );
+        assert_eq!(
+            host.ssh_host.as_deref(),
+            Some("ubuntu"),
+            "chosen host is remote"
+        );
 
         let name = own_login_name("claude:gmail");
         let command = super::claude_own_terminal_command(&native, &host, &name).await;
@@ -1799,7 +1809,10 @@ mod own_name_tests {
             std::fs::write(path, text).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        write_exe(&bin.join("ssh"), "#!/bin/sh\nshift\nexec /bin/sh -c \"$1\"\n");
+        write_exe(
+            &bin.join("ssh"),
+            "#!/bin/sh\nshift\nexec /bin/sh -c \"$1\"\n",
+        );
         write_exe(
             &bin.join("claude"),
             "#!/bin/sh\nmkdir -p \"$CLAUDE_CONFIG_DIR\" || exit 1\nprintf '%s' '{\"oauthAccount\":{\"emailAddress\":\"owner@example.test\",\"accountUuid\":\"22222222-2222-2222-2222-222222222222\",\"organizationUuid\":\"33333333-3333-3333-3333-333333333333\"}}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"fake-access\",\"refreshToken\":\"fake-refresh\",\"expiresAt\":9000000000000,\"refreshTokenExpiresAt\":9000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
@@ -1859,13 +1872,12 @@ mod own_name_tests {
             "no token reaches the inventory reply"
         );
 
-        let removed = agent_call_e2e(
-            "claude-own-remove",
-            json!({"name": name, "ccsDir": ccs}),
-        )
-        .await;
+        let removed =
+            agent_call_e2e("claude-own-remove", json!({"name": name, "ccsDir": ccs})).await;
         assert_eq!(removed["removed"], true, "{removed}");
-        assert!(!installed_dir.exists(), "removal deletes the whole own folder");
+        assert!(
+            !installed_dir.exists(),
+            "removal deletes the whole own folder"
+        );
     }
-
 }

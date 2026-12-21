@@ -451,10 +451,17 @@ mod tests {
             panic!("posix script");
         };
         assert!(text.contains("R=\"$HOME/.ccs\""), "{text}");
-        assert!(text.contains("[ -n \"${CCS_HOME:-}\" ] && R=\"$CCS_HOME/.ccs\""), "{text}");
-        assert!(text.contains("[ -n \"${CCS_DIR:-}\" ] && R=\"$CCS_DIR\""), "{text}");
         assert!(
-            text.find("$CCS_HOME/.ccs").expect("home root") < text.find("R=\"$CCS_DIR\"").expect("dir root"),
+            text.contains("[ -n \"${CCS_HOME:-}\" ] && R=\"$CCS_HOME/.ccs\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("[ -n \"${CCS_DIR:-}\" ] && R=\"$CCS_DIR\""),
+            "{text}"
+        );
+        assert!(
+            text.find("$CCS_HOME/.ccs").expect("home root")
+                < text.find("R=\"$CCS_DIR\"").expect("dir root"),
             "CCS_HOME applies before CCS_DIR overrides it: {text}"
         );
         assert!(text.contains("auth login --claudeai"), "{text}");
