@@ -3001,7 +3001,6 @@ mod tests {
         );
     }
 
-
     #[cfg(unix)]
     #[test]
     fn mac_desktop_discovery_reads_application_support_roots_and_mac_launchers() {
@@ -3101,14 +3100,14 @@ mod tests {
     }
 
     #[cfg(unix)]
-
-
     #[test]
     fn r3neon_h4c_fault_invalid_grant_refresh_updates_own_health_row() {
         let dir = live_fixture();
         let now = crate::claude_usage::now_ms();
         own_login_fixture(dir.path(), "gmail", now + 60_000);
-        let creds = dir.path().join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let creds = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
         let mut doc: Value = serde_json::from_slice(&std::fs::read(&creds).unwrap()).unwrap();
         doc["claudeAiOauth"]["refreshTokenExpiresAt"] = json!(now + 86_400_000);
         std::fs::write(&creds, serde_json::to_vec(&doc).unwrap()).unwrap();
@@ -3119,7 +3118,9 @@ mod tests {
         )]);
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
         let home = dir.path().to_string_lossy().to_string();
-        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let inv =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inv["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
@@ -3139,14 +3140,18 @@ mod tests {
         let dir = live_fixture();
         let now = crate::claude_usage::now_ms();
         own_login_fixture(dir.path(), "gmail", now + 60_000);
-        let creds = dir.path().join(".ccs/claude-own-logins/gmail/.credentials.json");
+        let creds = dir
+            .path()
+            .join(".ccs/claude-own-logins/gmail/.credentials.json");
         let mut doc: Value = serde_json::from_slice(&std::fs::read(&creds).unwrap()).unwrap();
         doc["claudeAiOauth"]["refreshTokenExpiresAt"] = json!(now + 86_400_000);
         std::fs::write(&creds, serde_json::to_vec(&doc).unwrap()).unwrap();
         let (origin, worker) = server_with(vec![("503 Service Unavailable", "{}".to_owned())]);
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
         let home = dir.path().to_string_lossy().to_string();
-        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home})).unwrap();
+        let inv =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
         let wanted = inv["candidates"][0].clone();
         let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
         crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
@@ -3169,10 +3174,18 @@ mod tests {
             claude_profile: None,
         };
         let out = proof::scope(|| inventory(&ctx));
-        assert_ne!(out, proof::fallback(), "R3-M3: non-ASCII in own store poisoned whole inventory: {out}");
-        let incomplete = out["incompleteSelectors"].as_array().expect("incompleteSelectors present");
+        assert_ne!(
+            out,
+            proof::fallback(),
+            "R3-M3: non-ASCII in own store poisoned whole inventory: {out}"
+        );
+        let incomplete = out["incompleteSelectors"]
+            .as_array()
+            .expect("incompleteSelectors present");
         assert!(
-            incomplete.iter().any(|v| v.as_str() == Some("aac-own-login:*")),
+            incomplete
+                .iter()
+                .any(|v| v.as_str() == Some("aac-own-login:*")),
             "R3-M3: expected aac-own-login:* in incompleteSelectors: {out}"
         );
         assert!(
@@ -3189,13 +3202,35 @@ mod tests {
         let staging = format!(".staging-{name}");
         let store = dir.path().join(".ccs/claude-own-logins");
         let sdir = store.join(&staging);
-        write(&sdir.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"long@example.test"}}));
-        write(&sdir.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}));
-        let inst = crate::signin::own_install(&json!({"ccsDir": dir.path().join(".ccs"), "name": name, "staging": staging, "expectedEmail": "long@example.test"}));
+        write(
+            &sdir.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"long@example.test"}}),
+        );
+        write(
+            &sdir.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}),
+        );
+        let inst = crate::signin::own_install(
+            &json!({"ccsDir": dir.path().join(".ccs"), "name": name, "staging": staging, "expectedEmail": "long@example.test"}),
+        );
         assert_eq!(inst["email"], "long@example.test", "{inst}");
-        let inv = run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir": dir.path()})).unwrap();
+        let inv = run(
+            &json!({"version":1,"action":"inventory","provider":"claude","homeDir": dir.path()}),
+        )
+        .unwrap();
         let wanted = format!("aac-own-login:{name}");
-        assert!(inv["candidates"].as_array().unwrap().iter().any(|c| c["selectors"].as_array().unwrap().iter().any(|s| s == &wanted)), "{inv}");
+        assert!(
+            inv["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == &wanted)),
+            "{inv}"
+        );
     }
 
     #[test]
@@ -3215,19 +3250,40 @@ mod tests {
                 .env_remove("CCS_HOME")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "R3-L1 child failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "R3-L1 child failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
             return;
         }
         let custom_ccs = PathBuf::from(std::env::var_os("CCS_DIR").unwrap());
         let now = crate::claude_usage::now_ms();
         let sdir = custom_ccs.join("claude-own-logins/.staging-gmail");
-        write(&sdir.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}));
-        write(&sdir.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}));
-        let inst = crate::signin::own_install(&json!({"name": "gmail", "staging": ".staging-gmail", "expectedEmail": "own@example.test"}));
+        write(
+            &sdir.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}),
+        );
+        write(
+            &sdir.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}),
+        );
+        let inst = crate::signin::own_install(
+            &json!({"name": "gmail", "staging": ".staging-gmail", "expectedEmail": "own@example.test"}),
+        );
         assert_eq!(inst["email"], "own@example.test", "{inst}");
         let inv = run(&json!({"version":1,"action":"inventory","provider":"claude"})).unwrap();
         assert!(
-            inv["candidates"].as_array().unwrap().iter().any(|c| c["selectors"].as_array().unwrap().iter().any(|s| s == "aac-own-login:gmail")),
+            inv["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == "aac-own-login:gmail")),
             "R3-L1: failover-inventory ignored CCS_DIR while own_install used it! inv={inv}"
         );
     }
@@ -3240,24 +3296,52 @@ mod tests {
             std::fs::create_dir_all(&home).unwrap();
             let exe = std::env::current_exe().unwrap();
             let out = std::process::Command::new(exe)
-                .args(["--exact", "failover::claude::tests::r3neon_l1_neighbor_inventory_reads_default_home_ccs", "--nocapture"])
+                .args([
+                    "--exact",
+                    "failover::claude::tests::r3neon_l1_neighbor_inventory_reads_default_home_ccs",
+                    "--nocapture",
+                ])
                 .env("AAC_L1N_CHILD", "1")
                 .env("HOME", &home)
                 .env_remove("CCS_DIR")
                 .env_remove("CCS_HOME")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "R3-L1 neighbor child failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "R3-L1 neighbor child failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
             return;
         }
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let now = crate::claude_usage::now_ms();
         let sdir = home.join(".ccs/claude-own-logins/.staging-gmail");
-        write(&sdir.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}));
-        write(&sdir.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}));
-        let inst = crate::signin::own_install(&json!({"name": "gmail", "staging": ".staging-gmail", "expectedEmail": "own@example.test"}));
+        write(
+            &sdir.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"22222222-2222-2222-2222-222222222222","organizationUuid":"44444444-4444-4444-4444-444444444444","emailAddress":"own@example.test"}}),
+        );
+        write(
+            &sdir.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":now+3_600_000,"scopes":["user:profile"]}}),
+        );
+        let inst = crate::signin::own_install(
+            &json!({"name": "gmail", "staging": ".staging-gmail", "expectedEmail": "own@example.test"}),
+        );
         assert_eq!(inst["email"], "own@example.test", "{inst}");
         let inv = run(&json!({"version":1,"action":"inventory","provider":"claude"})).unwrap();
-        assert!(inv["candidates"].as_array().unwrap().iter().any(|c| c["selectors"].as_array().unwrap().iter().any(|s| s == "aac-own-login:gmail")), "{inv}");
+        assert!(
+            inv["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == "aac-own-login:gmail")),
+            "{inv}"
+        );
     }
 }

@@ -601,8 +601,11 @@ mod tests {
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let fake_claude = bin.join("claude");
-        std::fs::write(&fake_claude, "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\"\n")
-            .expect("write");
+        std::fs::write(
+            &fake_claude,
+            "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\"\n",
+        )
+        .expect("write");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o700))
             .expect("chmod");

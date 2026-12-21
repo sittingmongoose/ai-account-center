@@ -3378,10 +3378,9 @@ async fn r3neon_h1a_fault_registry_expected_handshake_matches_real_new_agent() {
     let artifact = AgentArtifact::load(binary, hash, expected).expect("manifest loads");
     let client = AgentClient::existing(computer(), artifact);
     let options = CallOptions::new(Duration::from_secs(5), 65536);
-    client
-        .ensure(&options)
-        .await
-        .expect("R3-H1a: central Registry::load_clients handshake must accept real new aac-agent binary");
+    client.ensure(&options).await.expect(
+        "R3-H1a: central Registry::load_clients handshake must accept real new aac-agent binary",
+    );
     let request = aac_protocol::Request {
         protocol: aac_protocol::PROTOCOL_VERSION,
         verb: "health".into(),
@@ -3402,29 +3401,31 @@ async fn r3neon_h1a_fault_registry_expected_handshake_matches_real_new_agent() {
     );
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Handshake462 {
+    name: String,
+    version: String,
+    protocol: u32,
+    target: String,
+}
+
 #[cfg(unix)]
 #[test]
 fn r3neon_h1b_fault_462_handshake_struct_accepts_real_new_agent() {
-    #[derive(Debug, serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    #[allow(dead_code)]
-    struct Handshake462 {
-        name: String,
-        version: String,
-        protocol: u32,
-        target: String,
-    }
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_aac-agent"))
         .arg("--version")
         .output()
         .expect("run aac-agent --version");
     assert!(output.status.success());
     let raw = String::from_utf8_lossy(&output.stdout).to_string();
-    let parsed: Result<Handshake462, _> = serde_json::from_slice(&output.stdout);
-    assert!(
-        parsed.is_ok(),
-        "R3-H1b: 462fcf5f19 Handshake (deny_unknown_fields) rejected real new aac-agent --version! raw={raw:?} err={parsed:?}"
-    );
+    let parsed: Handshake462 = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!("R3-H1b: 462fcf5f19 Handshake (deny_unknown_fields) rejected real new aac-agent --version! raw={raw:?} err={err:?}")
+    });
+    assert_eq!(parsed.name, "aac-agent");
+    assert!(!parsed.version.is_empty());
+    assert_eq!(parsed.protocol, aac_protocol::PROTOCOL_VERSION);
+    assert!(!parsed.target.is_empty());
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_aac-agent"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -3443,7 +3444,8 @@ fn r3neon_h1b_fault_462_handshake_struct_accepts_real_new_agent() {
     let out = child.wait_with_output().expect("wait aac-agent");
     assert!(out.status.success());
     let line = String::from_utf8(out.stdout).expect("utf8");
-    let event: aac_protocol::Event = serde_json::from_str(line.trim()).expect("462 Event parser accepts health with features");
+    let event: aac_protocol::Event =
+        serde_json::from_str(line.trim()).expect("462 Event parser accepts health with features");
     match event {
         aac_protocol::Event::Result { value, .. } => {
             assert_eq!(value["status"], "ok");
@@ -3455,18 +3457,12 @@ fn r3neon_h1b_fault_462_handshake_struct_accepts_real_new_agent() {
 
 #[test]
 fn r3neon_h1_neighbor_handshake_without_features_parses_in_462_and_new() {
-    #[derive(Debug, serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    #[allow(dead_code)]
-    struct Handshake462 {
-        name: String,
-        version: String,
-        protocol: u32,
-        target: String,
-    }
     let raw = r#"{"name":"aac-agent","version":"0.1.0","protocol":1,"target":"x86_64-unknown-linux-gnu"}"#;
     let parsed462: Handshake462 = serde_json::from_str(raw).expect("462 parse");
     let parsed_new: aac_protocol::Handshake = serde_json::from_str(raw).expect("new parse");
     assert_eq!(parsed462.name, parsed_new.name);
+    assert_eq!(parsed462.version, parsed_new.version);
+    assert_eq!(parsed462.protocol, parsed_new.protocol);
+    assert_eq!(parsed462.target, parsed_new.target);
     assert_eq!(parsed_new.protocol, 1);
 }

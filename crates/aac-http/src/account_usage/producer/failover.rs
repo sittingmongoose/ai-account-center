@@ -336,7 +336,11 @@ mod tests {
                 }
             }]
         });
-        std::fs::write(dir.path().join("claude-desktop-profiles.json"), doc.to_string()).unwrap();
+        std::fs::write(
+            dir.path().join("claude-desktop-profiles.json"),
+            doc.to_string(),
+        )
+        .unwrap();
         assert_eq!(
             claude_bound_email(dir.path(), "claude:gmail"),
             Some("owner@example.test".to_owned()),
@@ -365,7 +369,8 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&pending_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(&pending_file, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
         }
         assert_eq!(
             claude_bound_email(dir.path(), "claude:work"),

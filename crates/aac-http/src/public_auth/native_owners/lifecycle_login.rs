@@ -199,10 +199,7 @@ impl Flow {
                     }
                 };
                 let command = agents
-                    .interactive_command(
-                        &selector,
-                        &["/bin/sh".into(), "-c".into(), text.into()],
-                    )
+                    .interactive_command(&selector, &["/bin/sh".into(), "-c".into(), text.into()])
                     .await
                     .ok_or(ErrorCode::ToolMissing)?;
                 let file = command.file.to_str().ok_or(ErrorCode::ToolMissing)?;
@@ -1648,7 +1645,9 @@ mod own_name_tests {
             Some(ErrorCode::AgentNeedsUpdate)
         );
         assert_eq!(
-            own_capability_error(Some(&json!({"status": "ok", "features": ["claude-own-signin"]}))),
+            own_capability_error(Some(
+                &json!({"status": "ok", "features": ["claude-own-signin"]})
+            )),
             None
         );
     }
@@ -1862,7 +1861,9 @@ mod own_name_tests {
     #[tokio::test]
     async fn r3neon_h2c_fault_http_signin_again_starts_own_flow_not_open_app_guide() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(dir.path()).expect("canonicalize").join("ccs");
+        let root = std::fs::canonicalize(dir.path())
+            .expect("canonicalize")
+            .join("ccs");
         std::fs::create_dir_all(&root).expect("ccs dir");
         let doc = json!({
             "version": 1,
@@ -1877,8 +1878,11 @@ mod own_name_tests {
                 }
             }]
         });
-        std::fs::write(root.join("claude-desktop-profiles.json"), doc.to_string()).expect("write profiles");
-        use crate::public_auth::{DashboardAccess, DashboardEvents, HubCache, Method, native_owners::Groups};
+        std::fs::write(root.join("claude-desktop-profiles.json"), doc.to_string())
+            .expect("write profiles");
+        use crate::public_auth::{
+            DashboardAccess, DashboardEvents, HubCache, Method, native_owners::Groups,
+        };
         use std::sync::Weak;
         let (tx, _rx) = tokio::sync::broadcast::channel(1);
         let (native, _jobs) = super::NativeOwners::start(
@@ -1887,8 +1891,11 @@ mod own_name_tests {
             HubCache::default(),
             DashboardEvents(tx),
             Weak::new(),
-            std::sync::Arc::new(crate::agent_transport::Agents::new(root.clone()).with_fixture_registry()),
-        ).expect("start native");
+            std::sync::Arc::new(
+                crate::agent_transport::Agents::new(root.clone()).with_fixture_registry(),
+            ),
+        )
+        .expect("start native");
         let mut req = axum::http::Request::builder()
             .method(Method::POST)
             .uri("/api/accounts/claude:gmail/signin-again")
@@ -1917,7 +1924,9 @@ mod own_name_tests {
         req.extensions_mut().insert(access);
         let reply = super::handle(&native, "claude:gmail", req).await;
         let status = reply.status().as_u16();
-        let bytes = axum::body::to_bytes(reply.into_body(), 65536).await.expect("read body");
+        let bytes = axum::body::to_bytes(reply.into_body(), 65536)
+            .await
+            .expect("read body");
         let body: serde_json::Value = serde_json::from_slice(&bytes).expect("parse body");
         assert_eq!(
             status, 403,
@@ -1930,9 +1939,13 @@ mod own_name_tests {
     #[tokio::test]
     async fn r3neon_h2_neighbor_unknown_claude_account_returns_404() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(dir.path()).expect("canonicalize").join("ccs");
+        let root = std::fs::canonicalize(dir.path())
+            .expect("canonicalize")
+            .join("ccs");
         std::fs::create_dir_all(&root).expect("ccs dir");
-        use crate::public_auth::{DashboardAccess, DashboardEvents, HubCache, Method, native_owners::Groups};
+        use crate::public_auth::{
+            DashboardAccess, DashboardEvents, HubCache, Method, native_owners::Groups,
+        };
         use std::sync::Weak;
         let (tx, _rx) = tokio::sync::broadcast::channel(1);
         let (native, _jobs) = super::NativeOwners::start(
@@ -1941,8 +1954,11 @@ mod own_name_tests {
             HubCache::default(),
             DashboardEvents(tx),
             Weak::new(),
-            std::sync::Arc::new(crate::agent_transport::Agents::new(root.clone()).with_fixture_registry()),
-        ).expect("start native");
+            std::sync::Arc::new(
+                crate::agent_transport::Agents::new(root.clone()).with_fixture_registry(),
+            ),
+        )
+        .expect("start native");
         let mut req = axum::http::Request::builder()
             .method(Method::POST)
             .uri("/api/accounts/claude:nonexistent/signin-again")
@@ -1984,7 +2000,12 @@ mod own_name_tests {
                 .env("AAC_DASHBOARD_COMPUTER", "none")
                 .output()
                 .expect("spawn child");
-            assert!(out.status.success(), "R3-M2 child failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "R3-M2 child failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
             return;
         }
         use crate::public_auth::{DashboardEvents, HubCache, native_owners::Groups};
@@ -1998,8 +2019,11 @@ mod own_name_tests {
             HubCache::default(),
             DashboardEvents(tx),
             Weak::new(),
-            std::sync::Arc::new(crate::agent_transport::Agents::new(root.clone()).with_fixture_registry()),
-        ).expect("start native");
+            std::sync::Arc::new(
+                crate::agent_transport::Agents::new(root.clone()).with_fixture_registry(),
+            ),
+        )
+        .expect("start native");
         let host = super::claude_own_host(&native).await.expect("host");
         let name = own_login_name("claude:gmail");
         let command = super::claude_own_terminal_command(&native, &host, &name).await;
@@ -2018,7 +2042,11 @@ mod own_name_tests {
         std::fs::create_dir(&bin).expect("bin dir");
         let record = dir.path().join("argv.txt");
         let fake = bin.join("ssh");
-        std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", record.display())).expect("write fake ssh");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", record.display()),
+        )
+        .expect("write fake ssh");
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let printed = super::ssh_terminal_command("ubuntu-vm", "echo 'ok'");
         let status = std::process::Command::new("sh")
@@ -2028,7 +2056,11 @@ mod own_name_tests {
             .status()
             .expect("run printed");
         assert!(status.success());
-        let lines: Vec<String> = std::fs::read_to_string(&record).expect("read argv").lines().map(str::to_owned).collect();
+        let lines: Vec<String> = std::fs::read_to_string(&record)
+            .expect("read argv")
+            .lines()
+            .map(str::to_owned)
+            .collect();
         assert_eq!(lines, vec!["ubuntu-vm", "echo 'ok'"]);
     }
 
@@ -2107,8 +2139,12 @@ mod own_name_tests {
             return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(dir.path()).expect("canonicalize").join("ccs");
-        let pkg = std::fs::canonicalize(dir.path()).expect("canonicalize").join("pkg");
+        let root = std::fs::canonicalize(dir.path())
+            .expect("canonicalize")
+            .join("ccs");
+        let pkg = std::fs::canonicalize(dir.path())
+            .expect("canonicalize")
+            .join("pkg");
         std::fs::create_dir_all(&root).expect("ccs dir");
         write_fake_agent_package(&pkg, true);
         let agents = std::sync::Arc::new(
@@ -2182,8 +2218,12 @@ mod own_name_tests {
             return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(dir.path()).expect("canonicalize").join("ccs");
-        let pkg = std::fs::canonicalize(dir.path()).expect("canonicalize").join("pkg");
+        let root = std::fs::canonicalize(dir.path())
+            .expect("canonicalize")
+            .join("ccs");
+        let pkg = std::fs::canonicalize(dir.path())
+            .expect("canonicalize")
+            .join("pkg");
         std::fs::create_dir_all(&root).expect("ccs dir");
         write_fake_agent_package(&pkg, false);
         let agents = std::sync::Arc::new(
@@ -2329,8 +2369,9 @@ mod own_name_tests {
             "SSH command must target ubuntu-vm alias: {command}"
         );
         assert!(
-            args.iter()
-                .any(|a| a.as_str().is_some_and(|s| s.contains("auth login --claudeai"))),
+            args.iter().any(|a| a
+                .as_str()
+                .is_some_and(|s| s.contains("auth login --claudeai"))),
             "SSH command must run claude auth login --claudeai: {command}"
         );
         let recorded = std::fs::read_to_string(&trace).expect("ssh trace");

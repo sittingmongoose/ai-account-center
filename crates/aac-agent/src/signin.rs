@@ -1263,9 +1263,11 @@ pub(crate) fn own_login_valid(dir: &Path, expected_email: &str) -> bool {
     }
     let stored = read(&dir.join(".credentials.json")).unwrap_or(Value::Null);
     let oauth = &stored["claudeAiOauth"];
-    let scopes_ok = oauth["scopes"]
-        .as_array()
-        .is_none_or(|scopes| scopes.iter().any(|scope| scope.as_str() == Some("user:profile")));
+    let scopes_ok = oauth["scopes"].as_array().is_none_or(|scopes| {
+        scopes
+            .iter()
+            .any(|scope| scope.as_str() == Some("user:profile"))
+    });
     scopes_ok
         && !oauth["accessToken"].as_str().is_none_or(str::is_empty)
         && !oauth["refreshToken"].as_str().is_none_or(str::is_empty)
@@ -1398,11 +1400,13 @@ pub(crate) fn own_install(args: &Value) -> Value {
         let actual = metadata["oauthAccount"]["emailAddress"]
             .as_str()
             .unwrap_or("");
-        return discard(json!({"error": if email_shape_ok(actual) && !actual.is_empty() {
-            "identity_mismatch"
-        } else {
-            "write_failed"
-        }}));
+        return discard(
+            json!({"error": if email_shape_ok(actual) && !actual.is_empty() {
+                "identity_mismatch"
+            } else {
+                "write_failed"
+            }}),
+        );
     }
     let metadata = read(&staging_dir.join(".claude.json")).unwrap_or(Value::Null);
     let email = metadata["oauthAccount"]["emailAddress"]

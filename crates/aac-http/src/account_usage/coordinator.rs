@@ -1171,12 +1171,13 @@ impl FailoverCoordinator {
             .primary_sources
             .iter()
             .any(|source| Self::is_primary_host_for(source, host));
-        let primary_leads = target
-            .expected_email
-            .as_deref()
-            .is_none_or(str::is_empty);
+        let primary_leads = target.expected_email.as_deref().is_none_or(str::is_empty);
         (
-            if primary_leads { !is_primary_host } else { false },
+            if primary_leads {
+                !is_primary_host
+            } else {
+                false
+            },
             usage_rank(&host.host),
             !is_primary_host,
             host.ssh_host.is_some(),
@@ -1196,7 +1197,15 @@ impl FailoverCoordinator {
             u8::from(!Self::uses_primary_selector_on(target, host, candidate))
         };
         if target.provider == "claude" {
-            (p0, p1, p2, u8::from(p3), false, p4, format!("{kind}:{}", candidate.locator))
+            (
+                p0,
+                p1,
+                p2,
+                u8::from(p3),
+                false,
+                p4,
+                format!("{kind}:{}", candidate.locator),
+            )
         } else {
             (p0, p1, p2, kind, p3, p4, candidate.locator.clone())
         }
@@ -1226,7 +1235,8 @@ impl FailoverCoordinator {
         candidate: &UsageCandidate,
     ) -> bool {
         target.primary_sources.iter().any(|source| {
-            Self::is_primary_host_for(source, host) && candidate.selectors.contains(&source.selector)
+            Self::is_primary_host_for(source, host)
+                && candidate.selectors.contains(&source.selector)
         })
     }
 
@@ -1267,19 +1277,20 @@ impl FailoverCoordinator {
                     if other.locator == candidate.locator && seen_host.key() == host.key() {
                         continue;
                     }
-                    let same_account = same_identity(Some(&candidate.identity), Some(&other.identity))
-                        || (target.provider == "muse"
-                            && (self.matches_identity(
-                                target,
-                                Some(&other.identity),
-                                candidate,
-                                &host.host,
-                            ) || self.matches_identity(
-                                target,
-                                state.identity.as_ref(),
-                                other,
-                                &seen_host.host,
-                            )));
+                    let same_account =
+                        same_identity(Some(&candidate.identity), Some(&other.identity))
+                            || (target.provider == "muse"
+                                && (self.matches_identity(
+                                    target,
+                                    Some(&other.identity),
+                                    candidate,
+                                    &host.host,
+                                ) || self.matches_identity(
+                                    target,
+                                    state.identity.as_ref(),
+                                    other,
+                                    &seen_host.host,
+                                )));
                     if !same_account {
                         continue;
                     }
@@ -1724,7 +1735,11 @@ impl FailoverCoordinator {
                 None
             };
         self.persist(target, state);
-        if let Some(held_identity) = target.expected_identity.as_ref().or(state.identity.as_ref()) {
+        if let Some(held_identity) = target
+            .expected_identity
+            .as_ref()
+            .or(state.identity.as_ref())
+        {
             let identity_key =
                 identity_cooldown_key(&target.ccs_dir, &target.provider, held_identity);
             if self.apply_cooldown(target, state, &identity_key) {
@@ -1738,7 +1753,7 @@ impl FailoverCoordinator {
         let mut prefetched: Vec<(UsageHost, Option<Vec<UsageCandidate>>)> = Vec::new();
         let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
         let fetch_cached = |host: &UsageHost,
-                                prefetched: &[(UsageHost, Option<Vec<UsageCandidate>>)]|
+                            prefetched: &[(UsageHost, Option<Vec<UsageCandidate>>)]|
          -> Option<Option<Vec<UsageCandidate>>> {
             prefetched
                 .iter()
@@ -1751,8 +1766,14 @@ impl FailoverCoordinator {
                 .as_deref()
                 .is_some_and(|email| !email.is_empty());
         if let Some(expected) = target.expected_identity.as_ref()
-            && let IdentityDecision::Adopt(id) =
-                decide_identity(state.identity.as_ref(), Some(expected), &[], &[], false, false)
+            && let IdentityDecision::Adopt(id) = decide_identity(
+                state.identity.as_ref(),
+                Some(expected),
+                &[],
+                &[],
+                false,
+                false,
+            )
         {
             state.identity = Some(id);
         }
@@ -1763,7 +1784,8 @@ impl FailoverCoordinator {
                 self.apply_inventory_sign_in(target, state, &source.host);
                 if let Some(ref candidates) = list
                     && let Some(candidate) = candidates.iter().find(|c| {
-                        c.selectors.contains(&source.selector) && candidate_matches_target(target, c)
+                        c.selectors.contains(&source.selector)
+                            && candidate_matches_target(target, c)
                     })
                 {
                     primary_hit = Some((source.host.clone(), candidate.clone()));
@@ -2238,9 +2260,11 @@ impl FailoverCoordinator {
                         {
                             saved.reading = contract::strip_claude_extras(&saved.reading);
                         }
-                        if state.identity.as_ref().is_none_or(|id| {
-                            same_identity(Some(id), Some(&candidate.identity))
-                        }) {
+                        if state
+                            .identity
+                            .as_ref()
+                            .is_none_or(|id| same_identity(Some(id), Some(&candidate.identity)))
+                        {
                             state.primary = Some(candidate.clone());
                             if !primaries.iter().any(|(h, c)| {
                                 h.key() == host.key() && c.locator == candidate.locator
@@ -2708,12 +2732,8 @@ impl FailoverCoordinator {
             }
             if cooldown.claude_429_streak.is_some_and(|n| n > 0) {
                 let requested = if streak > 0 { state.next_attempt } else { now };
-                let until = self.hold_cooldown_inner(
-                    &target.ccs_dir,
-                    &source_key,
-                    requested,
-                    Some(streak),
-                );
+                let until =
+                    self.hold_cooldown_inner(&target.ccs_dir, &source_key, requested, Some(streak));
                 self.set_cooldown(&target.ccs_dir, &source_key, until, Some(streak));
             }
             if state.fresh == Some(true) {
@@ -6156,7 +6176,6 @@ mod tests {
         assert_eq!(row["windows"][0]["usedPercent"], 48.0, "{row}");
     }
 
-
     #[tokio::test]
     async fn r3neon_h3a_fault_non_email_peer_reading_survives_cleanly_empty_primary() {
         let dir = tempfile::tempdir().expect("ccs");
@@ -6181,16 +6200,41 @@ mod tests {
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
         let mac_cand = json!({"locator":"1".repeat(64),"revision":"2".repeat(64),"selectors":["discover"],"identity":{"kind":"muse-user-v1","key":"a".repeat(64)}});
         let ub_cand = json!({"locator":"7".repeat(64),"revision":"2".repeat(64),"selectors":["discover"],"identity":{"kind":"muse-user-v1","key":"a".repeat(64)}});
-        fleet_inventory(&fixture, "fleet-mac", None, Ok(json!({"version":1,"action":"inventory","candidates":[mac_cand]})));
-        fleet_inventory(&fixture, "fleet-ubuntu", None, Ok(json!({"version":1,"action":"inventory","candidates":[ub_cand]})));
+        fleet_inventory(
+            &fixture,
+            "fleet-mac",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[mac_cand]})),
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-ubuntu",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[ub_cand]})),
+        );
         let at1 = fleet_now_iso(&fixture);
-        fleet_collect_reply(&fixture, "mac", "1", json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at1,"fetchedAt":at1,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":20.0}]}}));
+        fleet_collect_reply(
+            &fixture,
+            "mac",
+            "1",
+            json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at1,"fetchedAt":at1,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":20.0}]}}),
+        );
         let r1 = coordinator.collect(&target, &template).await;
         assert_eq!(r1["status"], "ok", "{r1}");
         fleet_advance(&fixture, 120_000.0);
-        fleet_inventory(&fixture, "fleet-mac", None, Ok(json!({"version":1,"action":"inventory","candidates":[]})));
+        fleet_inventory(
+            &fixture,
+            "fleet-mac",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+        );
         let at2 = fleet_now_iso(&fixture);
-        fleet_collect_reply(&fixture, "ubuntu", "7", json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at2,"fetchedAt":at2,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":33.0}]}}));
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at2,"fetchedAt":at2,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":33.0}]}}),
+        );
         let r2 = coordinator.collect(&target, &template).await;
         assert_eq!(
             r2["status"], "ok",
@@ -6223,15 +6267,35 @@ mod tests {
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
         let mac_cand = json!({"locator":"1".repeat(64),"revision":"2".repeat(64),"selectors":["discover"],"identity":{"kind":"muse-user-v1","key":"a".repeat(64)}});
         let ub_cand = json!({"locator":"7".repeat(64),"revision":"2".repeat(64),"selectors":["discover"],"identity":{"kind":"muse-user-v1","key":"a".repeat(64)}});
-        fleet_inventory(&fixture, "fleet-mac", None, Ok(json!({"version":1,"action":"inventory","candidates":[mac_cand]})));
-        fleet_inventory(&fixture, "fleet-ubuntu", None, Ok(json!({"version":1,"action":"inventory","candidates":[ub_cand]})));
+        fleet_inventory(
+            &fixture,
+            "fleet-mac",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[mac_cand]})),
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-ubuntu",
+            None,
+            Ok(json!({"version":1,"action":"inventory","candidates":[ub_cand]})),
+        );
         let at1 = fleet_now_iso(&fixture);
-        fleet_collect_reply(&fixture, "mac", "1", json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at1,"fetchedAt":at1,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":20.0}]}}));
+        fleet_collect_reply(
+            &fixture,
+            "mac",
+            "1",
+            json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at1,"fetchedAt":at1,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":20.0}]}}),
+        );
         let _ = coordinator.collect(&target, &template).await;
         fleet_advance(&fixture, 120_000.0);
         fleet_inventory(&fixture, "fleet-mac", None, Err(()));
         let at2 = fleet_now_iso(&fixture);
-        fleet_collect_reply(&fixture, "ubuntu", "7", json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at2,"fetchedAt":at2,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":33.0}]}}));
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","failureCode":null,"sample":{"status":"ok","sampledAt":at2,"fetchedAt":at2,"windows":[{"key":"five_hour","label":"5-hour","usedPercent":33.0}]}}),
+        );
         let r2 = coordinator.collect(&target, &template).await;
         assert_eq!(r2["status"], "ok", "{r2}");
         assert_eq!(r2["windows"][0]["usedPercent"], 33.0, "{r2}");
@@ -6243,8 +6307,18 @@ mod tests {
         let email = "owner@example.test";
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
         fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
-        let wrong_win = fleet_candidate("1", &["claude-desktop-profile:default", "claude-profile:default"], "b", email);
-        fleet_inventory(&fixture, "fleet-windows", Some("default"), Ok(json!({"version":1,"action":"inventory","candidates":[wrong_win]})));
+        let wrong_win = fleet_candidate(
+            "1",
+            &["claude-desktop-profile:default", "claude-profile:default"],
+            "b",
+            email,
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[wrong_win]})),
+        );
         fleet_ok_collect(&fixture, "ubuntu", "7", email, 31.0);
         let r1 = coordinator.collect(&target, &template).await;
         assert_eq!(r1["status"], "ok", "{r1}");
@@ -6271,7 +6345,10 @@ mod tests {
         let r1 = coordinator.collect(&target, &template).await;
         assert_eq!(r1["status"], "ok", "{r1}");
         let invs = fleet_inventory_calls(&fixture);
-        assert!(!invs.contains(&Some("fleet-windows".to_owned())), "{invs:?}");
+        assert!(
+            !invs.contains(&Some("fleet-windows".to_owned())),
+            "{invs:?}"
+        );
     }
 
     #[tokio::test]
@@ -6281,7 +6358,12 @@ mod tests {
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
         fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "a", email);
         fleet_desktop_inventory(&fixture, email);
-        fleet_collect_reply(&fixture, "ubuntu", "7", json!({"version":1,"action":"collect","sample":null,"failureCode":"unavailable","claudeHttp":[{"stage":"oauth_usage","status":503}]}));
+        fleet_collect_reply(
+            &fixture,
+            "ubuntu",
+            "7",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"unavailable","claudeHttp":[{"stage":"oauth_usage","status":503}]}),
+        );
         fleet_ok_collect(&fixture, "windows", "1", email, 44.0);
         let row = coordinator.collect(&target, &template).await;
         assert_eq!(row["status"], "ok", "{row}");
@@ -6303,8 +6385,18 @@ mod tests {
         fleet_advance(&fixture, 900_000.0);
         fleet_cli_inventory(&fixture, "fleet-ubuntu", "7", "b", email);
         fleet_ok_collect(&fixture, "ubuntu", "7", email, 51.0);
-        let win_b = fleet_candidate("1", &["claude-desktop-profile:default", "claude-profile:default"], "b", email);
-        fleet_inventory(&fixture, "fleet-windows", Some("default"), Ok(json!({"version":1,"action":"inventory","candidates":[win_b]})));
+        let win_b = fleet_candidate(
+            "1",
+            &["claude-desktop-profile:default", "claude-profile:default"],
+            "b",
+            email,
+        );
+        fleet_inventory(
+            &fixture,
+            "fleet-windows",
+            Some("default"),
+            Ok(json!({"version":1,"action":"inventory","candidates":[win_b]})),
+        );
         let r2 = coordinator.collect(&target, &template).await;
         assert_eq!(r2["status"], "ok", "{r2}");
         assert_eq!(r2["host"], "ubuntu", "{r2}");

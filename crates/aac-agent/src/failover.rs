@@ -191,9 +191,11 @@ fn children_below(base: &Path, path: &Path, dirs_only: bool, cap: usize) -> Vec<
     result
 }
 fn has_profile_scope(oauth: &Value) -> bool {
-    oauth["scopes"]
-        .as_array()
-        .is_none_or(|scopes| scopes.iter().any(|scope| scope.as_str() == Some("user:profile")))
+    oauth["scopes"].as_array().is_none_or(|scopes| {
+        scopes
+            .iter()
+            .any(|scope| scope.as_str() == Some("user:profile"))
+    })
 }
 fn own_children(path: &Path) -> Option<Vec<PathBuf>> {
     let base = root_of(path);
