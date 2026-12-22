@@ -72,7 +72,7 @@ const smoky={held:`
   uniform vec4 smoke;
   uniform vec3 viewer,stem,rising;`,thinned:`
     vec3 from=viewer-stem,to=p-stem;
-    float up=dot(to,rising),high=dot(from,rising);
+    float up=dot(to,zenith),high=dot(from,zenith);
     from-=rising*high;
     to-=rising*up;
     vec3 way=to-from;

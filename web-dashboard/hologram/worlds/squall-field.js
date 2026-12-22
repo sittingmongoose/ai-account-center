@@ -162,6 +162,13 @@ export function funnelWidthAt(y) {
   return growth + 21.5 * smoothstep(h, .36, .91) ** 2 - 1.38 * (1 - smoothstep(h, .34, .63));
 }
 
+export const funnelTop = { wide: 48, close: 32, fades: 33 };
+
+export function funnelFadeAt(y, closeup) {
+  const { wide, close, fades } = funnelTop, from = wide + (close - wide) * closeup;
+  return 1 - THREE.MathUtils.smoothstep(y, from, from + fades);
+}
+
 export function decodeProfileAxis(profile, y) {
   const { data, width } = profile.image;
   const u = Math.max(0, Math.min(1, y / funnelProfileBounds.height)) * (width - 1);

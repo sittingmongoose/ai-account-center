@@ -7,7 +7,7 @@ import { farmBench, groundHeight } from './farm-relief.js';
 import { axles, tractor, tractorBody, tractorWheel } from './farm-tractor.js';
 import { seenAt, stagedRoute, visitor } from './frame-flight.js';
 import { scenery } from './scenery.js';
-import { funnelAxisAt, funnelPath, funnelWidthAt } from './squall-field.js';
+import { funnelAxisAt, funnelFadeAt, funnelPath, funnelWidthAt } from './squall-field.js';
 import { stormFlash } from './wheat.js';
 
 const {PI,atan2,cos,max,sin}=Math;
@@ -130,28 +130,26 @@ function emptied(farm) {
 const smokeReach=.72,smokeDepth=5.6,smokeEdge=1.8,storey=4;
 
 function smokeInFront({phase,root}) {
-  const own=new THREE.Matrix4();
-  return ({matrix,position,material:{uniforms:{smoke,viewer,stem,rising}}},seconds)=>{
-    const lean=phase.stormBank,eye=root.worldToLocal(viewer.value.setFromMatrixPosition(phase.passes[0].camera.matrixWorld)),east=eye.x-position.x,south=eye.z-position.z;
-    const storeyAt=y=>clamp(y/(1+lean.y),0,funnelPath.height-storey);
-    const axis=(y,out)=>{
-      const [x,z]=funnelAxisAt(y,seconds);
-      return out.set(x+lean.x*y,y*(1+lean.y),z+lean.z*y);
-    };
-    let height=storeyAt(position.y);
+  const own=new THREE.Matrix4(),way=new THREE.Vector3(),along=new THREE.Vector3(),behind=new THREE.Vector3();
+  return ({matrix,position,scale,material:{uniforms:{smoke,viewer,stem,rising}}},seconds)=>{
+    way.subVectors(root.worldToLocal(viewer.value.setFromMatrixPosition(phase.passes[0].camera.matrixWorld)),position);
+    let passes=position.y,height;
     for (let i=0;i<4;i++) {
-      axis(height,stem.value);
-      const passing=clamp(((stem.value.x-position.x)*east+(stem.value.z-position.z)*south)/(east*east+south*south),0,1);
-      height=storeyAt(lerp(position.y,eye.y,passing));
+      height=clamp(passes,0,funnelPath.height-storey);
+      const [x,z]=funnelAxisAt(height,seconds),[beyondX,beyondZ]=funnelAxisAt(height+storey,seconds);
+      stem.value.set(x,height,z);
+      rising.value.set((beyondX-x)/storey,1,(beyondZ-z)/storey);
+      behind.subVectors(position,stem.value);
+      behind.addScaledVector(rising.value,-behind.y);
+      along.copy(way).addScaledVector(rising.value,-way.y);
+      passes=position.y+clamp(-behind.dot(along)/along.lengthSq(),0,1)*way.y;
     }
-    axis(height,stem.value);
-    const length=axis(height+storey,rising.value).distanceTo(stem.value),around=smokeReach*funnelWidthAt(height);
+    const width=funnelWidthAt(height),slant=rising.value.length();
+    smoke.value.set(smokeReach*width/scale.x,smokeReach*(funnelWidthAt(height+storey)-width)/storey,smokeDepth*funnelFadeAt(passes,phase.closeup ?? 0)*way.length()/along.length(),smokeEdge);
     own.copy(matrix).invert();
-    eye.applyMatrix4(own);
+    viewer.value.applyMatrix4(own);
     stem.value.applyMatrix4(own);
-    rising.value.applyMatrix4(own).sub(stem.value);
-    smoke.value.set(around*rising.value.length()/length,(smokeReach*funnelWidthAt(height+storey)-around)/length,smokeDepth,smokeEdge);
-    rising.value.normalize();
+    rising.value.transformDirection(own).multiplyScalar(slant);
   };
 }
 

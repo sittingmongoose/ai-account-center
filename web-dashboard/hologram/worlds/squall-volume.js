@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { funnelPath, funnelProfileBounds, glslFloat } from './squall-field.js';
+import { funnelPath, funnelProfileBounds, funnelTop, glslFloat } from './squall-field.js';
 import { farmBench, farmBenchSolid } from './farm-relief.js';
 import { farmOccluderBoxes } from './farm-buildings.js';
 
@@ -211,11 +211,11 @@ ${chartClearance}
     vec3 stem = lobe(ray,waist,invStem);
     vec3 cap = lobe(ray,crown,invCap);
     if (max(dust.z,max(stem.z,cap.z))<=0.) discard;
-    float thinsFrom = mix(48.,32.,closeup);
+    float thinsFrom = mix(${glslFloat(funnelTop.wide)},${glslFloat(funnelTop.close)},closeup);
     vec2 bounds=vec2(-v2*invV,1e6);
     if (abs(ray.y)>.00001) {
       float invRy = 1./ray.y;
-      vec2 slab = vec2(-domain.y,thinsFrom+33.-domain.y)*invRy;
+      vec2 slab = vec2(-domain.y,thinsFrom+${glslFloat(funnelTop.fades)}-domain.y)*invRy;
       bounds.x = max(bounds.x,min(slab.x,slab.y));
       bounds.y = max(slab.x,slab.y);
     }
@@ -273,7 +273,7 @@ ${chartClearance}
       float py = domain.y+ray.y*t;
       float sand = column.x;
       float plume = max(column.y,column.z);
-      mediump float topFade = 1.-ramp((py-thinsFrom)*(1./33.));
+      mediump float topFade = 1.-ramp((py-thinsFrom)*(1./${glslFloat(funnelTop.fades)}));
       mediump float plumeFade = ramp(plume*(1./.14));
       mediump float activePlume = plumeFade*topFade;
       if (activePlume<.0002 && sand<=0.) continue;
