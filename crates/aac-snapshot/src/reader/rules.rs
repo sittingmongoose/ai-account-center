@@ -331,7 +331,6 @@ pub(super) fn install(folder: Option<&Path>) -> Result<String, String> {
         (".claude", "CLAUDE.md", true),
         (".codex", "AGENTS.md", true),
         (".omp", "agent/AGENTS.md", true),
-        (".gemini", "config/GEMINI.md", true),
         (".gemini", "GEMINI.md", true),
         (".claude-t3", "CLAUDE.md", true),
         (".codex-t3", "AGENTS.override.md", false),

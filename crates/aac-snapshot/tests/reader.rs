@@ -907,8 +907,8 @@ fn junction_target_is_refused_with_python_parity() {
 fn check_gemini_delivery(mut reader: std::process::Command) {
     let home = tempfile::tempdir().expect("isolated installer fixture");
     let root = home.path().join(".gemini");
-    let direct = root.join("GEMINI.md");
-    let nested = root.join("config/GEMINI.md");
+    let rules = root.join("GEMINI.md");
+    let config = root.join("config");
     reader
         .arg("install-rules")
         .arg("--dir")
@@ -923,30 +923,44 @@ fn check_gemini_delivery(mut reader: std::process::Command) {
     };
     install();
     assert!(!root.exists());
-    std::fs::create_dir(&root).expect("Gemini present");
-    std::fs::write(&direct, "Keep this line.\n").expect("user text");
+    std::fs::create_dir_all(&config).expect("Gemini present");
+    std::fs::write(&rules, "Keep this line.\n").expect("user text");
     let first = install();
+    assert_eq!(status_word_for(&first, &rules), "updated", "{first}");
+    assert_eq!(first.matches("GEMINI.md").count(), 1, "{first}");
+    assert_eq!(
+        std::fs::read_dir(&config).expect("Gemini config").count(),
+        0,
+        "{first}"
+    );
+    let content = std::fs::read_to_string(&rules).expect("delivered rules");
+    assert!(content.starts_with("Keep this line.\n"), "{content}");
+    assert_eq!(content.matches(RULES_BEGIN).count(), 1);
+    assert_eq!(content.matches(RULES_END).count(), 1);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../GEMINI.md", config.join("GEMINI.md")).expect("linked rules");
     let second = install();
-    for path in [&direct, &nested] {
-        assert_eq!(status_word_for(&first, path), "updated", "{first}");
-        assert_eq!(status_word_for(&second, path), "unchanged", "{second}");
-        let content = std::fs::read_to_string(path).expect("delivered rules");
-        assert_eq!(content.matches(RULES_BEGIN).count(), 1);
-        assert_eq!(content.matches(RULES_END).count(), 1);
-    }
-    let plain = std::fs::read_to_string(&direct).expect("direct rules");
-    let config = std::fs::read_to_string(&nested).expect("config rules");
-    assert_eq!(plain, format!("Keep this line.\n{config}"));
+    assert_eq!(status_word_for(&second, &rules), "unchanged", "{second}");
+    assert_eq!(second.matches("GEMINI.md").count(), 1, "{second}");
+    assert_eq!(
+        std::fs::read_to_string(&rules).expect("delivered rules"),
+        content
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_link(config.join("GEMINI.md")).expect("link kept"),
+        std::path::Path::new("../GEMINI.md")
+    );
 }
 
 #[test]
-fn install_rules_native_updates_both_gemini_locations() {
+fn install_rules_native_writes_one_gemini_file() {
     check_gemini_delivery(std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage")));
 }
 
 #[cfg(unix)]
 #[test]
-fn install_rules_portable_updates_both_gemini_locations() {
+fn install_rules_portable_writes_one_gemini_file() {
     let mut reader = std::process::Command::new("python3");
     reader.arg("-I").arg(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -979,6 +993,7 @@ fn check_zcode_home_stays_untouched(mut reader: std::process::Command) {
         "{status}"
     );
     assert!(!status.contains(".zcode"), "{status}");
+    assert!(!gemini.join("config").exists(), "{status}");
     assert_eq!(
         status_word_for(&status, &gemini.join("GEMINI.md")),
         "updated",
@@ -1350,11 +1365,7 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
         .expect("native reader runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{text}");
-    for target in [
-        ".omp/agent/AGENTS.md",
-        ".gemini/config/GEMINI.md",
-        ".gemini/GEMINI.md",
-    ] {
+    for target in [".omp/agent/AGENTS.md", ".gemini/GEMINI.md"] {
         let line = text
             .lines()
             .find(|line| line.contains(target))
@@ -1391,11 +1402,7 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
         .expect("python3 runs the portable reader");
     let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
     assert!(portable_output.status.success(), "{portable_out}");
-    for target in [
-        ".omp/agent/AGENTS.md",
-        ".gemini/config/GEMINI.md",
-        ".gemini/GEMINI.md",
-    ] {
+    for target in [".omp/agent/AGENTS.md", ".gemini/GEMINI.md"] {
         let line = portable_out
             .lines()
             .find(|line| line.contains(target))
