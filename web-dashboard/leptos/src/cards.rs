@@ -375,6 +375,16 @@ fn Deck(
             })
         })
     };
+    let changed = move || {
+        open.with(|cards| {
+            drafts.with(|d| {
+                cards
+                    .iter()
+                    .filter(|c| c.can_answer() && drafts::standing(d, c) == Standing::Changed)
+                    .count()
+            })
+        })
+    };
     let current = Memo::new(move |_| shown.with(|cards| cards.get(at.get()).cloned()));
     let body_id = Memo::new(move |_| current.with(|c| c.as_ref().map(|c| c.id.clone())));
     let next = move || {
@@ -434,7 +444,8 @@ fn Deck(
         let detail = match draft {
             Standing::Ready if card.kind == "action" => "marked done".to_owned(),
             Standing::Ready => "answered, not sent".to_owned(),
-            Standing::Changed | Standing::NeedsWords => "look again".to_owned(),
+            Standing::Changed => "choose again".to_owned(),
+            Standing::NeedsWords => "look again".to_owned(),
             Standing::Empty if card.quiet_notice.is_some() => String::new(),
             Standing::Empty => fmt::age_words_since(&card.asked_at, live.now_ms.get()),
         };
@@ -493,7 +504,10 @@ fn Deck(
     view! {
         <div class="plate-head">
             <h2>"Questions for you"</h2>
-            <span class="plate-meta"><b>{move || open.with(|o| o.len()).to_string()}</b>" open · "<b>{move || ready().to_string()}</b>" answered, not sent yet"</span>
+            <span class="plate-meta"><b>{move || open.with(|o| o.len()).to_string()}</b>" open · "<b>{move || ready().to_string()}</b>" answered, not sent yet"{move || {
+                let n = changed();
+                (n > 0).then(|| view! { <span>" · "<b>{n.to_string()}</b>" needs a new choice"</span> })
+            }}</span>
             <Show when=can_use_rec>
                 <div class="plate-tools only-d"><button class="btn sm" on:click=use_rec>"Use my recommendations"</button></div>
             </Show>
@@ -827,9 +841,9 @@ fn CardBody(
                 })}
                 <Show when=move || standing() == Standing::Changed>
                     <p class="q-problem">{move || match drafts.with(|d| drafts::stale_parts(d, &card.get_value())) {
-                        (true, true) => "This question changed after you answered. Nothing is sent until you tap an option again and edit your words.",
-                        (true, false) => "This question changed after you chose. Nothing is sent until you tap an option again.",
-                        _ => "This question changed after you wrote your response. Nothing is sent until you edit it.",
+                        (true, true) => "This question changed after you chose; choose again and check your words. Nothing is sent until you do.",
+                        (true, false) => "This question changed after you chose; choose again. Nothing is sent until you do.",
+                        _ => "This question changed after you wrote your response; write it again. Nothing is sent until you do.",
                     }}</p>
                 </Show>
                 {(!c.notes.is_empty() || !c.replies.is_empty()).then(|| view! {
@@ -973,7 +987,7 @@ fn Review(
                         match drafts::standing(d, &c) {
                             _ if c.kind == "sample" => ("Format sample · no answer wanted".to_string(), ""),
                             _ if !c.can_answer() => ("Can't be answered right now · nothing is sent".to_string(), "warn"),
-                            Standing::Changed => ("Changed since you chose · look again".to_string(), "warn"),
+                            Standing::Changed => ("Changed since you chose · choose again".to_string(), "warn"),
                             Standing::NeedsWords => ("Objection without a reason · add one to send it".to_string(), "warn"),
                             Standing::Empty if c.kind == "objection" => ("No objection · nothing is sent".to_string(), ""),
                             Standing::Empty if c.kind == "action" => ("Not done yet · stays open".to_string(), ""),
@@ -1052,11 +1066,24 @@ fn Sent(summary: SentSummary, back: impl Fn() + Copy + Send + Sync + 'static) ->
             summary.askers[n - 1]
         ),
     };
+    let (sent_class, sent_tone, sent_lead) = if summary.recorded > 0 {
+        (
+            "ok",
+            "good",
+            format!("Sent {} at {}", summary.recorded, summary.at),
+        )
+    } else {
+        (
+            "plate-note problem",
+            "warn",
+            format!("Nothing was sent at {}", summary.at),
+        )
+    };
     view! {
         <div class="sent">
-            <p class="ok" data-tone="good">{format!("Sent {} at {}.{told}", summary.recorded, summary.at)}</p>
+            <p class= sent_class data-tone=sent_tone>{format!("{sent_lead}.{told}")}</p>
             {(!summary.changed.is_empty()).then(|| view! {
-                <p class="plate-note problem">{format!("Not sent, the question changed after you opened it: {}. Your choice is kept; look again.", summary.changed.join(", "))}</p>
+                <p class="plate-note problem">{format!("Not sent, the question changed after you opened it: {}. Your choice is kept; choose again.", summary.changed.join(", "))}</p>
             })}
             {(!summary.refused.is_empty()).then(|| view! {
                 <ul class="plate-note crit">{summary.refused.iter().map(|r| view! { <li>{r.clone()}</li> }).collect_view()}</ul>

@@ -152,6 +152,10 @@
                 await modules.prepare(address);
                 retained.add(address);
               }
+              const preload = document.querySelector('link[rel="modulepreload"]');
+              if (preload) preload.href = pkg + '/aac_web.js';
+              const wasmPreload = document.querySelector('link[rel="preload"][as="fetch"]');
+              if (wasmPreload) wasmPreload.href = pkg + '/aac_web_bg.wasm';
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;

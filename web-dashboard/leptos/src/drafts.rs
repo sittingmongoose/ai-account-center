@@ -432,6 +432,29 @@ mod tests {
     }
 
     #[test]
+    fn changed_unversioned_and_wordless_objection_drafts_are_never_sent() {
+        let before = card("x", 1, None);
+        let after = card("x", 2, None);
+        let mut d = Drafts::new();
+        toggle(&mut d, &before, "A");
+        assert_eq!(entries(&d, std::slice::from_ref(&before)).len(), 1);
+        assert!(entries(&d, std::slice::from_ref(&after)).is_empty());
+        let saved = r##"{"x":{"choice":["A"],"note":"","via":"deck","version":""}}"##;
+        let loaded = parse(saved);
+        assert_eq!(standing(&loaded, &after), Standing::Changed);
+        assert!(entries(&loaded, std::slice::from_ref(&after)).is_empty());
+        let mut old = card("o", 1, None);
+        old.kind = "objection".into();
+        let mut new = card("o", 2, None);
+        new.kind = "objection".into();
+        let mut objection = Drafts::new();
+        toggle(&mut objection, &old, "object");
+        assert_eq!(standing(&objection, &old), Standing::NeedsWords);
+        assert!(entries(&objection, std::slice::from_ref(&old)).is_empty());
+        assert!(entries(&objection, std::slice::from_ref(&new)).is_empty());
+    }
+
+    #[test]
     fn a_draft_keeps_its_entry_id_until_recorded_and_a_new_draft_gets_a_new_one() {
         let a = card("a", 1, None);
         let n = card("n", 1, None);
@@ -693,6 +716,7 @@ mod tests {
         toggle(&mut d, &old, "A");
         assert_eq!(standing(&d, &new), Standing::Changed);
         assert!(entries(&d, std::slice::from_ref(&new)).is_empty());
+        assert_eq!(d["a"].choice, vec!["A".to_string()]);
         set_note(&mut d, &new, "why?".into());
         assert_eq!(standing(&d, &new), Standing::Changed);
         assert!(entries(&d, std::slice::from_ref(&new)).is_empty());

@@ -213,6 +213,7 @@ impl StaticUi {
         let relative = icon(path)
             .map(str::to_owned)
             .or_else(|| decoded.as_deref().and_then(safe_relative));
+        let stale_pkg = relative.as_deref().is_some_and(versioned);
         if let Some(relative) = relative {
             if denied(&relative) {
                 return headless(plain(404, "Not found."), head);
@@ -222,6 +223,9 @@ impl StaticUi {
                 reply.extensions_mut().insert(AssetResponse);
                 return reply;
             }
+        }
+        if stale_pkg {
+            return headless(plain(404, "Not found."), head);
         }
         if page(path) {
             return match self.file(FRAME, headers, head) {
