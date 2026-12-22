@@ -337,6 +337,7 @@ export function volcanic(kit) {
     bay.getObjectByName(name).userData.crosses=true;
   for (const name of ['Volcano sea stacks','Cove limestone and sand']) bay.getObjectByName(name).userData.wades=true;
   for (const name of ['Volcano shore break','Volcanic lightning','Ionized air']) bay.getObjectByName(name).renderOrder=layers.held;
+  for (const name of ['Eruption column','Eastern steam','Western steam','Volcanic lightning','Ionized air']) bay.getObjectByName(name).userData.billows=true;
   phase.ground=0;
   const ground=solidGround(bay,[mount,ridges]);
   coveCorals(island,light);
@@ -396,14 +397,15 @@ export function volcanic(kit) {
       mount.scale.set(.952-.159*relief,(1.27-(1.27-height)*relief)*rise,.185+front);
       const far=c.heightMm*c.hinge;
       if(far>0) {
-        const ceiling=far-Math.min(6,far*.106);
+        const released=c.reference==='margin';
+        const ceiling=released ? far+4 : far-Math.min(6,far*.106);
         const vent=26+mount.position.z+42*shear;
         const up=z+ceiling*s,back=y-ceiling*b;
         const space=ceiling*(y*s+z*b)/unit+back*vent-up*height*42;
         const high=(up*height-back*shear)*.754*48+back*reach*23;
-        const size=THREE.MathUtils.clamp(space/high,.67,1);
+        const size=THREE.MathUtils.clamp(space/high,.67,released ? 1.5 : 1);
         cloud.scale.multiplyScalar(1+(size-1)*relief);
-        cloud.material.uniforms.ceiling.value=1-2*(far-ceiling)/far+1.3*(1-relief);
+        if (!released) cloud.material.uniforms.ceiling.value=1-2*(far-ceiling)/far+1.3*(1-relief);
       }
     }
     mount.updateMatrix();

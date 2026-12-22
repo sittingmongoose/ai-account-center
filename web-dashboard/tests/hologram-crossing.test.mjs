@@ -21,7 +21,8 @@ const worlds={
   heat:{over:['Lighthouse','Weathered headland','Sea grass','Keeper trail','Basalt seawall','Hour vents','Puffin ledges','Sounding rocks','Island cutters','Gulls around the frame'],
     inside:['Atlantic swell','Reef'],air:['Reef spray','Spindrift','Fresnel beam']},
   ring:{over:['Volcano sea stacks','Volcano coconut grove','Cove limestone and sand','Cove rainforest','Sunset tide pools','Caldera'],
-    inside:['Stratovolcano and lava deltas','Cove surface','Cove shallows','Volcano shore break','Eruption column','Volcanic lightning','Ionized air'],
+    inside:['Stratovolcano and lava deltas','Cove surface','Cove shallows','Volcano shore break'],
+    billows:['Eruption column','Eastern steam','Western steam','Volcanic lightning','Ionized air'],
     wades:['Volcano sea stacks','Cove limestone and sand','Sunset tide pools','Caldera'],air:['Airborne cinders','Spinning lava clots']},
   deck:{over:['Festival bridge garden','Evening promenade','Braided hemp','Ribbed silk','Momiji on the wind'],
     inside:['Rain polished flagstones','Machiya and shoji','Higashiyama terraces','Chochin haloes','Splashes across Gion','Raindrop splashes'],air:['Rain across Gion','Large raindrops']},
@@ -101,7 +102,7 @@ function coversWhatStandsBehind(cloud,nodes,passing) {
   for (const node of scenery) assert.ok(after(node,cloud)<0,`${node.name || node.parent.name} is drawn over the ${cloud.name}`);
 }
 
-for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[]}] of Object.entries(worlds)) {
+for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[],billows=[]}] of Object.entries(worlds)) {
   const covered=covers.length>0;
   test('In '+kind+' the same solids come over the border and the same ground ends at the opening, wide, close and all through the zoom',t=>{
     const {scene,stage,passes,rig}=foldedWorld(t,exhibit(kind));
@@ -128,6 +129,14 @@ for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[]}] of Ob
       for (const name of inside) {
         const held=nodes.filter(node=>node.name===name && node.parent.name!==name);
         assert.ok(held.length>0 && held.every(node=>!node.userData.crosses && after(node,gate)<0),name);
+      }
+      for (const name of billows) {
+        const smoke=nodes.filter(node=>node.name===name);
+        assert.ok(smoke.length>0,name);
+        for (const node of smoke) {
+          assert.ok(node.material.transparent && node.material.depthTest && !node.material.depthWrite && after(node,gate)>0,name+' rises out of the opening');
+          for (const front of [wall,dusk,airspace,...raised.map(owner=>wades.includes(owner.name) ? copyOf(owner) : owner)]) assert.ok(after(node,front)<0,name+' stays behind '+front.name);
+        }
       }
       for (const name of lying) {
         const dust=nodes.filter(node=>node.name===name);
@@ -220,7 +229,7 @@ for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[]}] of Ob
       glass.update(scene,passes(),margin,{width:626,height:890,bufferWidth:1878,bufferHeight:2670},rig(),0,0);
       return drawn(rig().root).map(node=>[node.name,...state(node).slice(1)]);
     };
-    const folded=fold(), orders=new Map(drawn(rig().root).map(node=>[node,node.renderOrder]));
+    const orders=new Map(drawn(rig().root).map(node=>[node,node.renderOrder])), folded=fold();
     const hiding=({material,renderOrder})=>material.depthWrite && !(material.transparent && renderOrder>=layers.opening);
     const standing=drawn(rig().root).filter(node=>hiding(node) && ![...over,...runs].includes(node.name));
     assert.equal(softening.material.uniforms.softness.value,.36);
