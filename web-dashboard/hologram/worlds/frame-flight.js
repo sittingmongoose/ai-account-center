@@ -104,32 +104,45 @@ const lap = ({ at: [side, height], swing, sweep, lead, depth }) => ({ closed: tr
 } });
 
 const wide = 2.2, slant = 1.6, spare = .3, swift = .5;
-export const together = .25;
-const settling = 10;
+const together = .25, settling = 10;
+
+export function sincePicture(phase) {
+  let clock, watched;
+  return seconds => {
+    const ran = seconds - clock, passed = ran === 0 ? phase.watched - watched : ran;
+    clock = seconds;
+    watched = phase.watched;
+    return { passed, going: passed >= 0 && passed < together };
+  };
+}
+
+const unseen = 1e-4;
 
 export function fade(trail, seconds, speed = settling) {
   const { left, rate } = trail, pull = rate + speed * left, share = exp(-speed * seconds);
   trail.left = (left + pull * seconds) * share;
   trail.rate = (rate - speed * pull * seconds) * share;
+  if (max(abs(trail.left), abs(trail.rate)) < unseen) trail.left = trail.rate = 0;
 }
+
+export const lingers = ({ left, rate }) => left !== 0 || rate !== 0;
 
 export function inTheWay({ phase }, node, ...bodies) {
   const ball = (at, radius) => ({ at, radius, spot: new Vector3(), reach: 0 });
   const shapes = bodies.map(body => body.map(([x, y, z, radius]) => ball(new Vector3(x, y, z), radius))), parts = shapes.flat();
   const centre = new Box3().setFromPoints(parts.map(({ at }) => at)).getCenter(new Vector3());
   const around = ball(centre, max(...parts.map(({ at, radius }) => at.distanceTo(centre) + wide * radius)));
-  const mover = { node, bodies: shapes, parts, around, balls: [around, ...parts] };
+  const mover = { node, bodies: shapes, around, balls: [around, ...parts] };
   (phase.movers ??= []).push(mover);
   return mover;
 }
 
 function roundMovers({ phase }) {
-  const run = new Vector3(), way = new Vector3();
-  let forth, near, behind;
+  const run = new Vector3(), way = new Vector3(), hidden = [];
+  let forth, left;
   function meet(ahead, aside, full, clear) {
     if (aside >= wide * full) return;
-    near = true;
-    behind &&= clear + ahead <= 0;
+    left = min(left, -clear - ahead);
     forth = max(forth, (1 - MathUtils.smoothstep(aside, full, wide * full)) * (clear - ahead));
   }
   function meetEnd({ spot, reach }, point, toward, span) {
@@ -151,26 +164,32 @@ function roundMovers({ phase }) {
         ball.reach = ball.radius * node.scale.x;
       }
     },
-    keepApart(point, toward, span, met, seconds, room) {
+    keepApart(point, toward, span, met, flown, across) {
       let push = 0;
-      phase.movers?.forEach(({ node, bodies, parts, around }, k) => {
+      hidden.length = 0;
+      phase.movers?.forEach(({ node, bodies, around }, k) => {
         if (!node.visible) return;
         const ahead = way.subVectors(point, around.spot).dot(toward);
         if (way.lengthSq() - ahead * ahead >= (around.reach + wide * span) ** 2) return;
         forth = 0;
-        near = false;
-        behind = true;
+        left = Infinity;
         for (const body of bodies) for (let i = 0; i < body.length; i++) {
           meetEnd(body[i], point, toward, span);
           if (i) meetBetween(body[i - 1], body[i], point, toward, span);
         }
-        if (!near) return;
-        const meeting = met[k] ??= { behind, last: -Infinity }, passed = seconds - meeting.last;
-        meeting.behind = passed >= 0 && passed < together ? meeting.behind && behind
-          : parts.every(({ spot, reach }) => way.subVectors(point, spot).dot(toward) + reach + span + room <= 0);
-        meeting.last = seconds;
-        if (!meeting.behind) push = max(push, forth);
+        if (left === Infinity) return;
+        const meeting = met[k] ??= { last: -Infinity };
+        meeting.behind = left >= across || (flown - meeting.last < together ? meeting.behind && left >= 0 : left >= spare * across);
+        Object.assign(meeting, { last: flown, forth, left });
+        if (meeting.behind) hidden.push(meeting);
+        else push = max(push, forth);
       });
+      const drawnOut = ({ left }) => left < push;
+      while (hidden.some(drawnOut)) {
+        const [meeting] = hidden.splice(hidden.findIndex(drawnOut), 1);
+        meeting.behind = false;
+        push = max(push, meeting.forth);
+      }
       point.addScaledVector(toward, push);
       return push;
     },
@@ -178,8 +197,8 @@ function roundMovers({ phase }) {
 }
 
 export function frameFlight(kit, loops, halfSpan = 1, wingbeat = .45) {
-  const glass = glassFrame(kit), movers = roundMovers(kit), spot = new Vector3(), toward = new Vector3();
-  let then;
+  const { phase } = kit, glass = glassFrame(kit), movers = roundMovers(kit), spot = new Vector3(), toward = new Vector3(), lately = sincePicture(phase);
+  let flown = 0;
   const birds = loops.map(loop => {
     const path = lap(loop);
     return { loop, path, met: [], trail: { left: 0, rate: 0 }, pushed: 0, clear: clearOfRoofs(kit, path, [[0, .3 * halfSpan, halfSpan]], loop.size, eager), route: [-stride, 0, stride].map(() => new Vector4()) };
@@ -189,14 +208,14 @@ export function frameFlight(kit, loops, halfSpan = 1, wingbeat = .45) {
     const { pace, start, size } = loop, turn = start + pace * seconds, part = roundOf(loop, seconds);
     const { x: side, y: height, z: lead } = path.getPointAt(part, spot);
     (windowed ? clear : glass).seen(side, height / tall + .025 * sin(1.7 * turn + start), lead, spot, part);
-    const pushed = windowed ? movers.keepApart(spot, glass.toward(spot, toward), ((halfSpan + wingbeat) * size + gap) * glass.across, met, kit.phase.time.value, spare * glass.across) : 0;
+    const pushed = windowed ? movers.keepApart(spot, glass.toward(spot, toward), ((halfSpan + wingbeat) * size + gap) * glass.across, met, flown, glass.across) : 0;
     out.set(spot.x, spot.y, spot.z, size * glass.wingspan);
     return pushed / glass.across;
   }
   kit.prepareView?.(() => {
     if (!glass.settle()) return;
-    const seconds = kit.phase.time.value, windowed = displayWindow(kit.phase.config), passed = seconds - then, going = passed >= 0 && passed < together;
-    then = seconds;
+    const seconds = phase.time.value, windowed = displayWindow(phase.config), { passed, going } = lately(seconds);
+    flown += going ? passed : together;
     if (windowed) movers.settle();
     for (const bird of birds) {
       const { trail, route } = bird;
@@ -207,6 +226,7 @@ export function frameFlight(kit, loops, halfSpan = 1, wingbeat = .45) {
       else {
         trail.left += change - MathUtils.clamp(change, -swift * passed, swift * passed);
         fade(trail, passed);
+        phase.unsettled ||= lingers(trail);
       }
       if (trail.left) for (const out of route) {
         const { x, y, z } = spot.copy(out).addScaledVector(glass.toward(spot, toward), trail.left * glass.across);
@@ -333,8 +353,8 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
     was.copy(probe);
     return !still;
   }).length > 0;
-  const trails = [ahead, above].map(course => ({ course, left: 0, rate: 0 }));
-  let route, near = [], then, due = 0, turn = 0, first = 0, step = 1;
+  const trails = [ahead, above].map(course => ({ course, left: 0, rate: 0 })), lately = sincePicture(kit.phase);
+  let route, near = [], due = 0, turn = 0, first = 0, step = 1;
   const each = visit => { for (let i = first; i < stops; i += step) visit(route[i], i); };
   function roof(top, reach, x, z) {
     for (const { box } of near) top = max(top, box.max.y - steep * max(0, box.min.x - x - reach, x - box.max.x - reach, box.min.z - z - reach, z - box.max.z - reach));
@@ -473,10 +493,9 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
   return {
     settle(frame, part, seconds) {
       glass = frame;
-      const passed = seconds - then, going = passed >= 0 && passed < together, was = trails.map(({ course }) => at(course, part));
-      then = seconds;
-      if (moved()) due = 2 * shares - 1;
-      if (due) {
+      const { passed, going } = lately(seconds), was = trails.map(({ course }) => at(course, part)), changed = moved();
+      if (changed) due = 2 * shares - 1;
+      if (due && (changed || passed)) {
         [first, step] = going ? [turn = (turn + 1) % shares, shares] : [0, 1];
         due = going ? due - 1 : 0;
         survey();
@@ -487,6 +506,7 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
         trail.left += change - MathUtils.clamp(change, -haste * passed, slack * passed);
         fade(trail, passed);
       });
+      kit.phase.unsettled ||= due > 0 || trails.some(lingers);
     },
     seen(side, height, lead, out, part) {
       glass.seen(side, height, lead + max(at(ahead, part) + trails[0].left, forth(kit.phase.closeup ?? 0)), out).y += (at(above, part) + trails[1].left) * glass.across;

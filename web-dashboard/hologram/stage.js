@@ -152,7 +152,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   expanded.visible = false;
   let arrange;
   root.position.set(0, 0, 26);
-  const phase = { sweep: { value: 1 }, scale: { value: 1 }, time: { value: 0 }, enabled: true };
+  const phase = { sweep: { value: 1 }, scale: { value: 1 }, time: { value: 0 }, watched: 0, enabled: true };
   const callbacks = [];
   const followers = [];
   const sightlines = [];
@@ -539,7 +539,10 @@ export function createWorld(view) {
       changed ||= extent!==rig.phase.floorExtent;
       rig.phase.floorExtent = extent;
       rig.phase.expanded = spread > .35;
-      rig.phase.time.value = effects ? clock : 0;
+      const moment = effects ? clock : 0;
+      rig.phase.held = rig.phase.time.value === moment;
+      rig.phase.time.value = moment;
+      rig.phase.watched += delta / 1000;
       rig.phase.setback = (back - inset) * scale;
     }
     let dirty = false;
@@ -614,6 +617,7 @@ export function createWorld(view) {
       visible.phase.captionScale = airspace?.captionScale ?? 1;
       visible.phase.reservedTop = (size.top || 0) * config.heightMm / size.height;
       visible.unfold(spread, angle, localEye, exit ? null : flight, flightTime / 485);
+      visible.phase.unsettled = false;
       visible.prepareView(viewer,quality,Math.min(size.bufferWidth,size.bufferHeight));
       if (anchoring) stabilize(visible,passes,eye?.focusOffset,delta);
     }
@@ -645,7 +649,7 @@ export function createWorld(view) {
     get soundPan() { return (outgoing ?? model)?.phase.soundPan; },
     get soundLevels() { return (outgoing ?? model)?.phase.soundLevels; },
     get supportsExtended() { return view.supportsExtended; },
-    get changing() { return Boolean(transition || flight || inspect.changing || model?.hours?.changing); },
+    get changing() { return Boolean(transition || flight || inspect.changing || model?.hours?.changing || model?.phase.held && model.phase.unsettled); },
     get settled() { return !!model && current===1 && !outgoing && !this.changing; },
     get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending,sea:anchoredSea(outgoing) ? departure.rawSea : undefined} : null; },
     get pagePose() { return model?.kind==='beams' && !inspect.progress && !this.changing ? this.entryPose : null; },

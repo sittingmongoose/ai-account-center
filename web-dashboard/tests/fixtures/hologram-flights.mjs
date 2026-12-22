@@ -34,18 +34,27 @@ export function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
     stage.resize();
   }
   if (pane) resize(pane);
-  function draw(clock,progress,turn) {
-    stage.frame(config,config.seat,1,clock,true,0,{inspect:progress>0,angle:THREE.MathUtils.degToRad(turn)});
+  function draw(clock,progress,turn,watched=0) {
+    stage.frame(config,config.seat,1,clock,true,watched,{inspect:progress>0,angle:THREE.MathUtils.degToRad(turn)});
     rig().root.updateMatrixWorld(true);
   }
-  function follow(clock,progress,turn) {
+  function follow(clock,progress,turn,watched) {
     stage.entryPose={...stage.entryPose,inspection:{progress,target:progress>0 ? 1 : 0,sea:0,opening:false}};
-    draw(clock,progress,turn);
+    draw(clock,progress,turn,watched);
   }
-  return {passes,rig,resize,follow,show(...view) {
+  return {passes,rig,resize,follow,restless:()=>stage.changing,show(...view) {
     draw(...view);
     follow(...view);
   }};
+}
+
+export function nearest({rig,passes},[points,radii],things,closest={millimetres:Infinity}) {
+  const {unitsPerMm}=passes()[0],scale=rig().root.getWorldScale(new THREE.Vector3()).x;
+  for (const thing of things) {
+    const {distance,from}=thing.distance(points,radii,closest.millimetres*unitsPerMm/scale),millimetres=distance*scale/unitsPerMm;
+    if (from && millimetres<closest.millimetres) closest={millimetres,from};
+  }
+  return closest;
 }
 
 const glass=new THREE.Vector3(),back=new THREE.Quaternion();
@@ -70,7 +79,7 @@ function above(level,body) {
 }
 
 function sky(t,{name,others,meets=[],level=-Infinity,surface=hull,begin=40,lap,every,...world}) {
-  const {passes,rig,show,follow}=shown(t,world);
+  const view=shown(t,world),{passes,rig,show,follow}=view;
   function flow(clock,...view) {
     const steps=Math.ceil(every/longestStep);
     for (let i=steps-1;i>=0;i--) follow(clock-i*every/steps,...view);
@@ -78,17 +87,15 @@ function sky(t,{name,others,meets=[],level=-Infinity,surface=hull,begin=40,lap,e
   const advance=others ? flow : show;
   return (progress,turn)=>{
     show(begin-1,progress,turn);
-    const {root}=rig(),things=[solidScenery(root,[name,...meets],level),...others ? [movingThings(root,others)] : []],{unitsPerMm}=passes()[0],scale=root.getWorldScale(new THREE.Vector3()).x;
+    const {root}=rig(),things=[solidScenery(root,[name,...meets],level),...others ? [movingThings(root,others)] : []];
     let closest={millimetres:Infinity},shown=0;
     for (let clock=begin;clock<begin+lap;clock+=every) {
       advance(clock,progress,turn);
       const whole=surface(root,root.getObjectByName(name),passes()[0]),body=whole && above(level,whole);
       if (!body) continue;
       shown++;
-      for (const thing of things) {
-        const [points,radii]=body,{distance,from}=thing.distance(points,radii,closest.millimetres*unitsPerMm/scale),millimetres=distance*scale/unitsPerMm;
-        if (millimetres<closest.millimetres) closest={millimetres,from,clock};
-      }
+      const now=nearest(view,body,things,closest);
+      if (now!==closest) closest={...now,clock};
     }
     return {...closest,shown};
   };
@@ -168,7 +175,7 @@ export function keepCalm(guests) {
     function gap() {
       const {root}=rig(),body=surface(root,root.getObjectByName(name),passes()[0]);
       scenery??=solidScenery(root,[name]);
-      return body ? scenery.distance(...body).distance*root.getWorldScale(new THREE.Vector3()).x/passes()[0].unitsPerMm : Infinity;
+      return body ? nearest(now,body,[scenery]).millimetres : Infinity;
     }
     const worst=Object.fromEntries(Object.entries(courses(turns)).map(([course,runs])=>{
       const most={step:0,jolt:0,gap:Infinity};
@@ -197,6 +204,53 @@ export function keepCalm(guests) {
       assert.ok(most.jolt<=jolt,`${guest} jolts by ${most.jolt.toFixed(2)} mm in one frame while ${course}, from ${most.start} s`);
       assert.ok(most.gap>=least,`${guest} comes within ${most.gap.toFixed(1)} mm of the scenery while ${course}`);
     }
+  });
+}
+
+const byHand=1.5,patience=5*second,strides=(from,to,count)=>Array.from({length:Math.round(count)},(_,i)=>from+(to-from)*(i+1)/Math.round(count));
+export function keepClearWhenStopped(guests) {
+  for (const {name,guest=name,others=[],meets=[],level=-Infinity,surface=hull,spots=centre,stops,turns=[70,170,260,360],least=3.5,hop,...world} of guests) test(`${guest} glides to a free place when the clock stands still and a hand turns the world`,t=>{
+    const view=shown(t,world),{passes,rig,show,follow,restless}=view;
+    let furthest=0,longest=0,closest={millimetres:Infinity};
+    for (const stop of stops) {
+      show(stop-1,0,0);
+      for (const clock of strides(stop-1,stop,10)) follow(clock,0,0);
+      const {root}=rig(),node=()=>root.getObjectByName(name),things=[solidScenery(root,[name,...meets],level),movingThings(root,others)];
+      let before=[],pose=[0,0];
+      function draw(...next) {
+        pose=next;
+        follow(stop,...pose,1000/second);
+        const now=spots(root,node()).map(place=>fromGlass(view,place));
+        assert.ok(now.every(place=>place.toArray().every(Number.isFinite)),`${guest} has no place at ${stop} s, zoom ${pose[0]}, turn ${pose[1]}`);
+        if (now.length===before.length) now.forEach((place,k)=>{ furthest=Math.max(furthest,place.distanceTo(before[k])); });
+        before=now;
+      }
+      function letGo() {
+        let pictures=0;
+        do draw(...pose); while (restless() && ++pictures<patience);
+        longest=Math.max(longest,pictures);
+        const whole=surface(root,node(),passes()[0]),body=whole && above(level,whole),now=body ? nearest(view,body,things,closest) : closest;
+        if (now!==closest) closest={...now,stop,pose};
+      }
+      function turn(progress) {
+        turns.forEach((to,k)=>{
+          const from=turns[k-1] ?? 0;
+          for (const angle of strides(from,to,(to-from)/byHand)) draw(progress,angle);
+          letGo();
+        });
+      }
+      for (const progress of strides(0,1,1.36*second)) draw(progress,0);
+      letGo();
+      turn(1);
+      for (const progress of strides(1,0,.94*second)) draw(progress,360);
+      letGo();
+      turn(0);
+    }
+    const {millimetres,from,stop,pose}=closest;
+    t.diagnostic(`${guest}: ${millimetres.toFixed(1)} mm to ${from} at ${stop} s, ${pose}; at most ${furthest.toFixed(1)} mm in one picture; still after ${longest} pictures`);
+    assert.ok(longest<patience,`${guest} is not still after ${patience} pictures`);
+    assert.ok(millimetres>=least,`${guest} rests ${millimetres.toFixed(1)} mm from ${from} at ${stop} s, zoom ${pose?.[0]}, turn ${pose?.[1]}`);
+    assert.ok(furthest<=hop,`${guest} hops by ${furthest.toFixed(1)} mm in one picture`);
   });
 }
 

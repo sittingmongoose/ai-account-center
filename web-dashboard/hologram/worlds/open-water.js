@@ -1,9 +1,9 @@
 import { MathUtils, Vector3 } from 'three';
-import { fade, onGlass, tall, together } from './frame-flight.js';
+import { fade, lingers, onGlass, sincePicture, tall } from './frame-flight.js';
 import { half, heightOf, highestBy, rooftops, size } from './rooftops.js';
 
 const { SQRT2, abs, ceil, floor, hypot, max, min } = Math;
-const dry = .12, edge = .6, pace = .3, hurry = 3, slack = .25;
+const dry = .12, edge = .6, pace = .3, hurry = 3, rush = 400, slack = .25;
 const surface = .2, aside = .45, crested = .99, highest = .94, swift = .15, sudden = 40, gently = 8, dearer = 4, strayed = .3, moved = .15;
 
 function shoreDistance(high, level, berths) {
@@ -115,8 +115,8 @@ function openWater(kit, level, widest) {
 
 export function surfacingPath(kit, path, { level = 0, span, low, load, top = .5 }) {
   const usual = new Vector3(), place = new Vector3(), summit = new Vector3(), side = new Vector3(), chosen = new Vector3(), was = new Vector3(), now = new Vector3(), turn = (low[0][1] + low[1][0]) / 2;
-  const trails = ['x', 'y', 'z'].map(axis => ({ axis, left: 0, rate: 0, aim: NaN, speed: NaN }));
-  let foot = 0, share = 0, open = false, falling = false, gate = 0, lift = 1, size, water, glass, then;
+  const trails = ['x', 'y', 'z'].map(axis => ({ axis, left: 0, rate: 0, aim: NaN, speed: NaN })), lately = sincePicture(kit.phase);
+  let foot = 0, share = 0, open = false, falling = false, gate = 0, lift = 1, size, water, glass;
   while (path.getPointAt(foot, usual).y < surface * tall) foot += top / 256;
   const wayFrom = spot => water.highestWay(spot, summit, side, size) + size.hang, climb = spot => max(0, wayFrom(spot) - highest * summit.y);
   function along(part, out) {
@@ -135,9 +135,8 @@ export function surfacingPath(kit, path, { level = 0, span, low, load, top = .5 
     prepare({ across }) { water = openWater(kit, level, load(across).wide); },
     settle(frame, seconds, part, reached) {
       glass = frame;
-      const passed = seconds - then, going = passed >= 0 && passed < together, late = part > turn;
+      const { passed, going } = lately(seconds), late = part > turn;
       const [from, to] = low[+late].map(at => seconds + max(0, at - part) * span);
-      then = seconds;
       size = load(glass.across);
       side.copy(glass.seen(1, 0, 0, now)).sub(glass.seen(0, 0, 0, was)).setY(0).normalize();
       water.expect(from, to);
@@ -146,7 +145,7 @@ export function surfacingPath(kit, path, { level = 0, span, low, load, top = .5 
       if (going) along(reached, was);
       const apart = spot => hypot(spot.x - usual.x, spot.z - usual.z) / glass.across;
       const astray = share > 0 && apart(chosen) > moved && (share > .5 && apart(place) > strayed || water.room(place.x, place.z) < size.reach - slack);
-      if (going && late === falling && !astray) water.follow(place, usual, size.reach, hurry * passed);
+      if (going && late === falling && !astray) water.follow(place, usual, size.reach, (kit.phase.held ? rush : hurry) * passed);
       else {
         open = water.nearest(place, usual, summit, size.reach, climb);
         chosen.copy(usual);
@@ -161,13 +160,19 @@ export function surfacingPath(kit, path, { level = 0, span, low, load, top = .5 
           continue;
         }
         const { axis, left } = trail, change = (was[axis] - now[axis]) / glass.across, aim = now[axis] - left * glass.across;
-        const step = change - MathUtils.clamp(change, -swift * passed, swift * passed), speed = ((aim - trail.aim) / glass.across + step) / passed, kick = speed - trail.speed || 0;
+        const step = change - MathUtils.clamp(change, -swift * passed, swift * passed), gone = (aim - trail.aim) / glass.across + step;
         trail.left += step;
+        trail.aim = aim;
+        if (passed === 0) {
+          trail.left -= gone || 0;
+          continue;
+        }
+        const speed = gone / passed, kick = speed - trail.speed || 0;
         trail.rate -= kick - MathUtils.clamp(kick, -sudden * passed, sudden * passed);
         trail.speed = speed;
-        trail.aim = aim;
         fade(trail, passed, gently);
       }
+      kit.phase.unsettled ||= trails.some(lingers);
     },
   };
 }
@@ -190,8 +195,8 @@ export function leapingPath(kit, courses, { level = 0, span, size: scale, gap, b
     const at = min(to, from + i * beat), turned = pose(at, course);
     return { at, reached: pace(at), height: 0, near: [], count: 0, balls: bodies.flat().map(([x, y, z, radius]) => ({ offset: new Vector3(x, y, z).applyQuaternion(turned).multiplyScalar(scale), girth: radius * scale, x: 0, y: 0, z: 0 })) };
   }) }));
-  const trial = { u: 0, v: 0, lift: 1, course: 0 };
-  let water, glass, then, last, begun, high, since, others, ahead, next, step, lift = 1, course = 0, open = false;
+  const trial = { u: 0, v: 0, lift: 1, course: 0 }, lately = sincePicture(kit.phase);
+  let water, glass, last, begun, high, since, others, ahead, next, step, lift = 1, course = 0, open = false;
   function onWay(reached, out, { path } = flights[course]) {
     onGlass(glass, path, MathUtils.clamp(reached, 0, 1), out);
     if (reached > .5 && out.y < level) out.y = level + sink * (out.y - level);
@@ -305,8 +310,7 @@ export function leapingPath(kit, courses, { level = 0, span, size: scale, gap, b
     prepare({ across }) { water = openWater(kit, level, across * max(...flights[0].moments[0].balls.map(({ girth }) => girth + gap))); },
     settle(frame, seconds, part, reached) {
       glass = frame;
-      const passed = seconds - then, going = passed >= 0 && passed < together && part >= last, under = part < from;
-      then = seconds;
+      const { passed, going: continued } = lately(seconds), going = continued && part >= last, under = part < from;
       last = part;
       onWay(.5, spot, flights[0]);
       const moving = spot.distanceTo(before) / glass.across > still, astray = spot.distanceTo(surveyed) / glass.across > (moving ? drifted : still);
@@ -326,6 +330,7 @@ export function leapingPath(kit, courses, { level = 0, span, size: scale, gap, b
         if (!going || under) trail.left = trail.rate = 0;
         else fade(trail, passed, gently);
       }
+      kit.phase.unsettled ||= next < cells.length || next === cells.length && others.length > 0 || trails.some(lingers);
     },
   };
 }
