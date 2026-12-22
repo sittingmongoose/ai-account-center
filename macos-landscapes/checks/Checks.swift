@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import Metal
+import QuartzCore
 import simd
 
 @main
@@ -8,6 +10,7 @@ enum Checks {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         try resources(root)
         try geometry()
+        surface()
         try commands()
         submissionBudget()
         cameraFormats()
@@ -49,6 +52,12 @@ enum Checks {
         let maps = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("AACMaps").path)
         precondition(!maps.isEmpty)
         for map in maps where map.hasSuffix(".webp") { _ = try bytes("AACMaps/" + map) }
+    }
+
+    static func surface() {
+        let layer = MacSurface.composedByTheWindowServer(on: MTLCreateSystemDefaultDevice())
+        precondition(!layer.isOpaque, "an opaque layer covering the display gets one refresh less for each picture")
+        precondition(layer.maximumDrawableCount == 3 && layer.pixelFormat == .rgba16Float && layer.framebufferOnly)
     }
 
     static func geometry() throws {

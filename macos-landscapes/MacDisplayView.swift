@@ -264,13 +264,7 @@ final class MacDisplayView: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
     private func open() {
         let engine = DisplayEngine()
         self.engine = engine
-        let layer = CAMetalLayer()
-        layer.device = device
-        layer.pixelFormat = .rgba16Float
-        layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
-        layer.isOpaque = true
-        layer.maximumDrawableCount = 3
-        layer.framebufferOnly = true
+        let layer = MacSurface.composedByTheWindowServer(on: device)
         self.layer?.addSublayer(layer)
         surface = layer
         needsLayout = true
