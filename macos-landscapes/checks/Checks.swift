@@ -12,6 +12,8 @@ enum Checks {
         try geometry()
         surface()
         try commands()
+        try credits(root)
+        MainActor.assumeIsolated { menu() }
         submissionBudget()
         cameraFormats()
         builtInWebcam()
@@ -202,7 +204,7 @@ enum Checks {
         }
         for i in MacScene.order.indices { precondition(MacAction.key(String(i + 1)) == .scene(i)) }
         precondition(MacAction.key("9") == nil && MacAction.key("0") == nil)
-        precondition(MacAction.key("q", command: true) == .quit && MacAction.key("q") == nil)
+        precondition(MacAction.key("q") == nil && MacAction.key("w") == nil)
         precondition(MacAction.key("F") == .camera && MacAction.key("F", repeating: true) == nil)
         precondition(MacAction.key("d", repeating: true) == .rotate(0.08))
         precondition(MacAction.key("h") == .controls && MacAction.key("\u{1b}") == .quit)

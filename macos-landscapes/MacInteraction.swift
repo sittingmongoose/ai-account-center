@@ -184,6 +184,14 @@ extension DemoController {
     }
 }
 
+extension DemoController: MacMenuOwner {
+    var menuState: MacMenuState? {
+        guard active, let controls else { return nil }
+        return MacMenuState(scene: index, detail: inspect, touring: controls.touring, requesting: controls.requesting,
+                            tracking: tracking, hands: controls.hands, controls: !controls.hidden)
+    }
+}
+
 final class MacStudioView: WKWebView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         alphaValue == 0 ? nil : super.hitTest(point)

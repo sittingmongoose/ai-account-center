@@ -37,9 +37,8 @@ enum MacLaunch {
 enum MacAction: Equatable {
     case scene(Int), step(Int), rotate(Double), detail, tour, replay, camera, center, hands, controls, sound, quit
 
-    static func key(_ characters: String, command: Bool = false, repeating: Bool = false, mixerFocused: Bool = false) -> Self? {
+    static func key(_ characters: String, repeating: Bool = false, mixerFocused: Bool = false) -> Self? {
         let key = characters.lowercased()
-        if command { return key == "q" || key == "w" ? .quit : nil }
         switch key {
         case "a": return .rotate(-0.08)
         case "d": return .rotate(0.08)

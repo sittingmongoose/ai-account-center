@@ -14,14 +14,19 @@ final class LandscapeWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, let controller,
-           event.modifierFlags.intersection([.option, .control]).isEmpty,
-           let action = MacAction.key(event.charactersIgnoringModifiers ?? "",
-                                      command: event.modifierFlags.contains(.command), repeating: event.isARepeat, mixerFocused: mixerFocused),
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
+           let action = MacAction.key(event.charactersIgnoringModifiers ?? "", repeating: event.isARepeat, mixerFocused: mixerFocused),
            action == .quit || !controller.benchmark {
             controller.act(action)
             return
         }
         super.sendEvent(event)
+    }
+
+    override func performClose(_ sender: Any?) { NSApp.terminate(sender) }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(performClose(_:)) || super.validateMenuItem(item)
     }
 }
 
@@ -33,6 +38,7 @@ final class MacRootView: NSView {
 final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: LandscapeWindow?
     private var controller: DemoController?
+    private var menu: MacMenu?
     private var waitingForPanel = false
 
     private func panel() -> MacPanel? {
@@ -68,9 +74,12 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.controller = controller
         window.controller = controller
         window.delegate = self
+        let menu = MacMenu(name: window.title, owner: controller)
+        self.menu = menu
+        NSApp.mainMenu = menu.bar
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+        NSApp.presentationOptions = [.hideDock, .autoHideMenuBar]
         if controller.benchmark { NSCursor.setHiddenUntilMouseMoves(true) }
         controller.launch()
         updateFocus()

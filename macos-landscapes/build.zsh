@@ -32,13 +32,19 @@ target=arm64-apple-macosx$deployment
 export CLANG_MODULE_CACHE_PATH="$work/Modules"
 export SWIFT_MODULECACHE_PATH="$work/Modules"
 export TMPDIR="$work/"
+clock=($(date -u "+%Y %m%d %H%M%S"))
+plutil -insert CFBundleVersion -string "$clock[1].$((10#$clock[2])).$((10#$clock[3]))" "$contents/Info.plist"
+xcrun actool "$mac/AppIcon.icon" --compile "$res" --app-icon AppIcon --include-all-app-icons \
+  --output-partial-info-plist "$work/icon.plist" --platform macosx --target-device mac --minimum-deployment-target "$deployment" \
+  --development-region en --enable-on-demand-resources NO --output-format human-readable-text --errors --warnings --notices
+/usr/libexec/PlistBuddy -c "Merge '$work/icon.plist'" "$contents/Info.plist"
 if (( $# > 1 )); then
   cp "$2/derived/Landscapes.metal" "$work/"
   cp -R "$2/resources/." "$res/"
 else
   bun scripts/hologram/metal/pack.mjs "$work" "$res"
 fi
-cp "$src"/{tour.json,DuoSound.jsbundle,Studio.html,*.mp3} "$res/"
+cp "$src"/{tour.json,DuoSound.jsbundle,Studio.html,*.mp3} LICENSE "$res/"
 for shader in "$src"/Metal/{MetalFinish,TemporalGlass}.metal "$work/Landscapes.metal"; do
   xcrun -sdk macosx metal -mmacosx-version-min="$deployment" -c "$shader" -o "$work/${shader:t:r}.air"
 done
@@ -90,7 +96,32 @@ fi
   "$shared[@]" "$platform[@]" "$work/Shared.swift" "$hosts[@]" -import-objc-header "$bridge" \
   -I "$work/shim" -L "$work/shim" -lUIKit "$work"/*.o -lc++ -o "$contents/MacOS/AACLandscapes"
 source "$mac/checks/verify.zsh"
-codesign --force --sign "${CODE_SIGN_IDENTITY:--}" --timestamp=none "$app"
+chmod -R u=rwX,go=rX "$app"
+identity=${CODE_SIGN_IDENTITY:--}
+sign=(codesign --force --sign "$identity" --timestamp=none "$app")
+if [[ $identity == - ]]; then
+  "$sign[@]"
+else
+  signer=com.sittingmongoose.AACLandscapes.sign.$$
+  mkfifo "$work/signed"
+  plutil -create xml1 "$work/sign.plist"
+  plutil -insert Label -string "$signer" "$work/sign.plist"
+  plutil -insert RunAtLoad -bool true "$work/sign.plist"
+  plutil -insert ProgramArguments -array "$work/sign.plist"
+  for word in /bin/zsh -c '"${@:2}" 2> "$1.log"; print $? > "$1"' sign "$work/signed" "$sign[@]"; do
+    plutil -insert ProgramArguments -string "$word" -append "$work/sign.plist"
+  done
+  exec {answer}<>"$work/signed"
+  launchctl bootstrap "gui/$UID" "$work/sign.plist"
+  signed=
+  read -t 120 -u $answer signed || true
+  launchctl bootout "gui/$UID/$signer"
+  if [[ $signed != 0 ]]; then
+    cat "$work/signed.log" >&2
+    print -u2 "The signed-in Mac session did not sign the app. Its screen may show a keychain question."
+    exit 1
+  fi
+fi
 codesign --verify --deep --strict "$app"
 mv "$app" "$out/"
 print -r -- "$out/AACLandscapes.app"
