@@ -1,23 +1,25 @@
 use crate::collector::{Collector, Tokens};
 use crate::fsx::private_files::{
-    DirLock, HeldLock, TEMP_SUFFIX, locked_dir, private_dir, publish, read_capped, write_replacing, write_temp,
+    DirLock, HeldLock, TEMP_SUFFIX, locked_dir, open_temp, private_dir, read_capped, write_replacing,
 };
 use crate::prior::{CompactHash, PriorKindMap, PriorPrint, PriorState};
 use crate::read::fast_hash::key_hash;
 use crate::sealed_bin::{Reader, Writer, unsealed};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 const ENTRY_MAGIC: &[u8; 8] = b"AACRECE1";
 const REREAD_MAGIC: &[u8; 8] = b"AACRECR1";
-const SPILL_MAGIC: &[u8; 8] = b"AACRECF1";
+const FRESH_SPOOL_MAGIC: &[u8; 8] = b"AACRECF2";
 const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_REREAD_BYTES: u64 = 4 * 1024 * 1024;
 const ENTRY_SUFFIX: &str = ".rec";
 const KEPT_SUFFIX: &str = ".kep";
 const REREAD_NAME: &str = "reread.bin";
-const FRESH_SUFFIX: &str = ".fresh";
+const FRESH_SPOOL_NAME: &str = "fresh.spool";
+const STAGE_SPOOL_NAME: &str = "stage.spool";
 pub const FOLDER: &str = "analytics-records-v1";
 const KINDS: [&str; 9] = [
     "antigravity",
@@ -35,7 +37,8 @@ const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok"
 pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
 const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
 const SPILL_RECORD_BUDGET: usize = 16_384;
-const STAGE_MEM_BUDGET: usize = 2 * 1024 * 1024;
+const FRESH_MEM_BUDGET: usize = 512 * 1024;
+const STAGE_MEM_BUDGET: usize = 512 * 1024;
 const EXISTING_REC: u8 = 1;
 const EXISTING_KEPT: u8 = 2;
 const EXISTING_BOTH: u8 = EXISTING_REC | EXISTING_KEPT;
@@ -57,6 +60,25 @@ enum Mode {
     Whole,
     Extend,
     Exact,
+}
+
+impl Mode {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Whole => 0,
+            Self::Extend => 1,
+            Self::Exact => 2,
+        }
+    }
+
+    fn from_u8(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Whole),
+            1 => Some(Self::Extend),
+            2 => Some(Self::Exact),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,6 +235,12 @@ impl Names {
             .and_then(|i| self.list.get(i as usize))
             .map(|name| &**name)
     }
+
+    fn approx_bytes(&self) -> usize {
+        self.list.capacity() * std::mem::size_of::<Box<str>>()
+            + self.list.iter().map(|name| name.len()).sum::<usize>()
+            + self.index.as_ref().map_or(0, |index| index.capacity() * 40)
+    }
 }
 
 #[derive(Default)]
@@ -229,10 +257,6 @@ impl IdSet {
     fn contains(&self, id: &u64) -> bool {
         self.0.binary_search(id).is_ok()
     }
-
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 #[derive(Default)]
@@ -241,7 +265,6 @@ struct Records {
     recs: Vec<Rec>,
     seen: Vec<u64>,
     sessions: Option<HashSet<String>>,
-    spilled: bool,
 }
 
 impl Records {
@@ -278,6 +301,17 @@ impl Records {
         }
     }
 
+    fn merge_from(&mut self, mut later: Records) {
+        for rec in later.recs {
+            let adopted = self.adopt(&later.names, &rec, rec.kept);
+            self.recs.push(adopted);
+        }
+        self.seen.append(&mut later.seen);
+        if later.sessions.is_some() {
+            self.sessions = later.sessions;
+        }
+    }
+
     fn saw(&mut self, ids: &[&str]) {
         self.seen.extend(ids.iter().map(|id| key_hash(id)));
     }
@@ -299,39 +333,21 @@ impl Records {
         self.recs.len() + self.seen.len()
     }
 
-    fn spill_path(dir: &Path, filekey: &str) -> PathBuf {
-        dir.join(format!("{filekey}{FRESH_SUFFIX}{TEMP_SUFFIX}"))
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.names.approx_bytes()
+            + self.recs.capacity() * std::mem::size_of::<Rec>()
+            + self.seen.capacity() * std::mem::size_of::<u64>()
+            + self.sessions.as_ref().map_or(0, |sessions| {
+                sessions.capacity() * 32 + sessions.iter().map(String::len).sum::<usize>()
+            })
     }
 
-    #[cfg(test)]
-    fn spill(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) {
-        let ready = private_dir(dir).is_some();
-        self.spill_with_dir(dir, home, kind, filekey, ready);
-    }
-
-    fn spill_with_dir(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str, dir_ready: bool) {
-        if self.recs.is_empty() || !self.restore(dir, home, kind, filekey) {
-            self.recs.shrink_to_fit();
-            self.seen.shrink_to_fit();
-            return;
-        }
-        let bytes = self.spill_bytes(home, kind, filekey);
-        let written = dir_ready && write_temp(dir, &format!("{filekey}{FRESH_SUFFIX}"), &bytes).is_ok();
-        drop(bytes);
-        if !written {
-            self.recs.shrink_to_fit();
-            self.seen.shrink_to_fit();
-            return;
-        }
-        *self = Records {
-            spilled: true,
-            ..Records::default()
-        };
-    }
-
-    fn spill_bytes(&self, home: &str, kind: &str, filekey: &str) -> Vec<u8> {
+    fn encode_spool(&self, home: &str, kind: &str, filekey: &str, mode: Mode) -> Vec<u8> {
         let entry = self.encode(home, kind, filekey, crate::read::reader_revision(kind));
-        let mut out = Writer(SPILL_MAGIC.to_vec());
+        let mut out = Writer(FRESH_SPOOL_MAGIC.to_vec());
+        out.str(filekey);
+        out.u8(mode.to_u8());
         out.u32(self.seen.len() as u32);
         for id in &self.seen {
             out.u64(*id);
@@ -351,13 +367,14 @@ impl Records {
         out.sealed()
     }
 
-    fn unspill(dir: &Path, home: &str, kind: &str, filekey: &str) -> Option<Records> {
-        let bytes = read_capped(&Self::spill_path(dir, filekey), MAX_ENTRY_BYTES)?;
-        let end = unsealed(&bytes, SPILL_MAGIC)?;
+    fn decode_spool(bytes: &[u8], home: &str, kind: &str) -> Option<(String, Mode, Records)> {
+        let end = unsealed(bytes, FRESH_SPOOL_MAGIC)?;
         let mut input = Reader {
             data: &bytes[..end],
-            at: SPILL_MAGIC.len(),
+            at: FRESH_SPOOL_MAGIC.len(),
         };
+        let filekey = input.str()?.to_string();
+        let mode = Mode::from_u8(input.u8()?)?;
         let count = input.count(8)?;
         let mut seen = Vec::with_capacity(count);
         for _ in 0..count {
@@ -379,41 +396,12 @@ impl Records {
             &bytes[input.at..end],
             home,
             kind,
-            filekey,
+            &filekey,
             crate::read::reader_revision(kind),
         )?;
         records.seen = seen;
         records.sessions = sessions;
-        Some(records)
-    }
-
-    fn read_ids(&self, dir: &Path, home: &str, kind: &str, filekey: &str) -> Option<Vec<u64>> {
-        if !self.spilled {
-            return Some(self.ids().collect());
-        }
-        let stored = Self::unspill(dir, home, kind, filekey)?;
-        Some(stored.ids().chain(self.ids()).collect())
-    }
-
-    fn restore(&mut self, dir: &Path, home: &str, kind: &str, filekey: &str) -> bool {
-        if !self.spilled {
-            return true;
-        }
-        let stored = Self::unspill(dir, home, kind, filekey);
-        let _ = fs::remove_file(Self::spill_path(dir, filekey));
-        let Some(mut stored) = stored else {
-            return false;
-        };
-        for rec in std::mem::take(&mut self.recs) {
-            let later = stored.adopt(&self.names, &rec, rec.kept);
-            stored.recs.push(later);
-        }
-        stored.seen.append(&mut self.seen);
-        if self.sessions.is_some() {
-            stored.sessions = self.sessions.take();
-        }
-        *self = stored;
-        true
+        Some((filekey, mode, records))
     }
 
     fn encode(&self, home: &str, kind: &str, filekey: &str, revision: u16) -> Vec<u8> {
@@ -544,6 +532,17 @@ impl DirCache {
         Self::entry_name(kind, filekey, kept).map(|name| self.kind_dir(kind).join(name))
     }
 
+    fn existing_mask(&self, kind: &str, filekey: &str) -> u8 {
+        let mut mask = 0;
+        if self.entry_path(kind, filekey, false).is_some_and(|path| path.exists()) {
+            mask |= EXISTING_REC;
+        }
+        if self.entry_path(kind, filekey, true).is_some_and(|path| path.exists()) {
+            mask |= EXISTING_KEPT;
+        }
+        mask
+    }
+
     fn ensure_kind_dir(&mut self, kind: &str) -> Option<PathBuf> {
         let folder = self.kind_dir(kind);
         if self.ensured.contains(kind) {
@@ -597,11 +596,337 @@ impl DirCache {
     }
 }
 
+fn write_frame(writer: &mut BufWriter<fs::File>, payload: &[u8]) -> std::io::Result<u64> {
+    let len = u32::try_from(payload.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large"))?;
+    writer.write_all(&len.to_le_bytes())?;
+    writer.write_all(payload)?;
+    Ok(4 + u64::from(len))
+}
+
+fn read_first_byte(reader: &mut BufReader<fs::File>, byte: &mut [u8; 1]) -> std::io::Result<bool> {
+    loop {
+        match reader.read(byte) {
+            Ok(0) => return Ok(false),
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn read_frame_into(reader: &mut BufReader<fs::File>, buf: &mut Vec<u8>) -> std::io::Result<Option<usize>> {
+    let mut head = [0u8; 4];
+    let mut first = [0u8; 1];
+    if !read_first_byte(reader, &mut first)? {
+        return Ok(None);
+    }
+    head[0] = first[0];
+    reader.read_exact(&mut head[1..])?;
+    let len = u32::from_le_bytes(head) as usize;
+    if len as u64 > MAX_ENTRY_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "frame exceeds cap",
+        ));
+    }
+    buf.resize(len, 0);
+    reader.read_exact(buf)?;
+    Ok(Some(len))
+}
+
+struct FreshSpool {
+    path: PathBuf,
+    writer: Option<BufWriter<fs::File>>,
+    written: u64,
+    forgotten_before: HashMap<String, u64>,
+}
+
+impl Drop for FreshSpool {
+    fn drop(&mut self) {
+        self.writer = None;
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+impl FreshSpool {
+    fn open(dir: &Path) -> std::io::Result<Self> {
+        let (path, file) = open_temp(dir, FRESH_SPOOL_NAME)?;
+        Ok(Self {
+            path,
+            writer: Some(BufWriter::new(file)),
+            written: 0,
+            forgotten_before: HashMap::new(),
+        })
+    }
+
+    fn write_entry(&mut self, home: &str, kind: &str, filekey: &str, mode: Mode, records: &Records) -> bool {
+        let Some(writer) = self.writer.as_mut() else {
+            return false;
+        };
+        let frame = records.encode_spool(home, kind, filekey, mode);
+        match write_frame(writer, &frame) {
+            Ok(bytes) => {
+                self.written = self.written.saturating_add(bytes);
+                true
+            }
+            Err(_) => {
+                self.abort_tail();
+                false
+            }
+        }
+    }
+
+    fn abort_tail(&mut self) {
+        if let Some(mut writer) = self.writer.take() {
+            let _ = writer.flush();
+            if let Ok(file) = writer.into_inner() {
+                let _ = file.set_len(self.written);
+            }
+        }
+    }
+
+    fn finish_writing(&mut self) -> bool {
+        let Some(mut writer) = self.writer.take() else {
+            return true;
+        };
+        if writer.flush().is_err() {
+            if let Ok(file) = writer.into_inner() {
+                let _ = file.set_len(self.written);
+            }
+            return false;
+        }
+        true
+    }
+
+    fn for_each(&self, home: &str, kind: &str, mut visit: impl FnMut(String, Mode, Records)) -> bool {
+        let Ok(file) = crate::fsx::open_regular(&self.path) else {
+            return false;
+        };
+        let mut reader = BufReader::new(file);
+        let mut buf = Vec::new();
+        let mut pos = 0u64;
+        loop {
+            let len = match read_frame_into(&mut reader, &mut buf) {
+                Ok(Some(len)) => len,
+                Ok(None) => return true,
+                Err(_) => return false,
+            };
+            let frame_start = pos;
+            pos = pos.saturating_add(4 + len as u64);
+            let Some((filekey, mode, records)) = Records::decode_spool(&buf, home, kind) else {
+                return false;
+            };
+            if self
+                .forgotten_before
+                .get(&filekey)
+                .is_some_and(|&cut| frame_start < cut)
+            {
+                continue;
+            }
+            visit(filekey, mode, records);
+        }
+    }
+}
+
+#[derive(Default)]
+struct KindFresh {
+    active: HashMap<String, Records>,
+    finished: Vec<(String, Mode, Records)>,
+    finished_index: HashMap<String, usize>,
+    finished_bytes: usize,
+    finished_records: usize,
+    retained_ids: Vec<u64>,
+    retained_delivered: HashSet<u64>,
+    spool: Option<FreshSpool>,
+    spool_failed: bool,
+}
+
+impl KindFresh {
+    fn is_empty(&self) -> bool {
+        self.active.is_empty() && self.finished.is_empty() && self.spool.is_none()
+    }
+
+    fn entry_overhead(filekey: &str) -> usize {
+        128 + filekey.len()
+    }
+
+    fn forget_files(&mut self, filekeys: &HashSet<String>) {
+        self.active.retain(|filekey, _| !filekeys.contains(filekey));
+        if !self.finished.is_empty() && filekeys.iter().any(|key| self.finished_index.contains_key(key)) {
+            let old = std::mem::take(&mut self.finished);
+            self.finished_index.clear();
+            self.finished_bytes = 0;
+            self.finished_records = 0;
+            for (filekey, mode, records) in old {
+                if !filekeys.contains(&filekey) {
+                    let idx = self.finished.len();
+                    self.finished_bytes = self
+                        .finished_bytes
+                        .saturating_add(Self::entry_overhead(&filekey) + records.approx_bytes());
+                    self.finished_records = self.finished_records.saturating_add(records.mem_items());
+                    self.finished_index.insert(filekey.clone(), idx);
+                    self.finished.push((filekey, mode, records));
+                }
+            }
+        }
+        if let Some(spool) = self.spool.as_mut() {
+            for filekey in filekeys {
+                spool.forgotten_before.insert(filekey.clone(), spool.written);
+            }
+        }
+    }
+
+    fn finish_read(&mut self, dirs: &mut DirCache, home: &str, kind: &str, filekey: &str, mode: Mode) {
+        let mut records = self.active.remove(filekey).unwrap_or_default();
+        records.recs.shrink_to_fit();
+        records.seen.shrink_to_fit();
+        if self.spool.is_some() {
+            if !self.spool_failed
+                && !self
+                    .spool
+                    .as_mut()
+                    .is_some_and(|spool| spool.write_entry(home, kind, filekey, mode, &records))
+            {
+                self.spool_failed = true;
+            }
+            return;
+        }
+        if self.spool_failed {
+            return;
+        }
+        if let Some(&idx) = self.finished_index.get(filekey) {
+            let (_, existing_mode, existing) = &mut self.finished[idx];
+            self.finished_bytes = self.finished_bytes.saturating_sub(existing.approx_bytes());
+            self.finished_records = self.finished_records.saturating_sub(existing.mem_items());
+            existing.merge_from(records);
+            existing.recs.shrink_to_fit();
+            existing.seen.shrink_to_fit();
+            if mode != Mode::Extend {
+                *existing_mode = mode;
+            }
+            self.finished_bytes = self.finished_bytes.saturating_add(existing.approx_bytes());
+            self.finished_records = self.finished_records.saturating_add(existing.mem_items());
+        } else {
+            let add_bytes = Self::entry_overhead(filekey) + records.approx_bytes();
+            let add_records = records.mem_items();
+            let idx = self.finished.len();
+            self.finished_bytes = self.finished_bytes.saturating_add(add_bytes);
+            self.finished_records = self.finished_records.saturating_add(add_records);
+            self.finished_index.insert(filekey.to_string(), idx);
+            self.finished.push((filekey.to_string(), mode, records));
+        }
+        if self.finished_bytes > FRESH_MEM_BUDGET || self.finished_records > SPILL_RECORD_BUDGET {
+            self.flush_to_spool(dirs, home, kind);
+        }
+    }
+
+    fn flush_to_spool(&mut self, dirs: &mut DirCache, home: &str, kind: &str) {
+        let Some(dir) = dirs.ensure_kind_dir(kind) else {
+            self.drop_over_budget();
+            return;
+        };
+        dirs.note_temp(kind);
+        let Ok(mut spool) = FreshSpool::open(&dir) else {
+            self.drop_over_budget();
+            return;
+        };
+        for (filekey, mode, records) in &self.finished {
+            if !spool.write_entry(home, kind, filekey, *mode, records) {
+                drop(spool);
+                self.drop_over_budget();
+                return;
+            }
+        }
+        self.finished.clear();
+        self.finished.shrink_to_fit();
+        self.finished_index.clear();
+        self.finished_index.shrink_to_fit();
+        self.finished_bytes = 0;
+        self.finished_records = 0;
+        self.spool = Some(spool);
+    }
+
+    fn drop_over_budget(&mut self) {
+        self.spool_failed = true;
+        self.finished.clear();
+        self.finished.shrink_to_fit();
+        self.finished_index.clear();
+        self.finished_index.shrink_to_fit();
+        self.finished_bytes = 0;
+        self.finished_records = 0;
+    }
+
+    fn seal_for_reading(&mut self) {
+        if let Some(spool) = self.spool.as_mut()
+            && !spool.finish_writing()
+        {
+            self.spool_failed = true;
+        }
+    }
+
+    fn collect_ids(&self, home: &str, kind: &str) -> Option<IdSet> {
+        let mut ids = self.retained_ids.clone();
+        for records in self.active.values() {
+            ids.extend(records.ids());
+        }
+        for (_, _, records) in &self.finished {
+            ids.extend(records.ids());
+        }
+        if let Some(spool) = &self.spool
+            && !spool.for_each(home, kind, |_, _, records| {
+                ids.extend(records.ids());
+            })
+        {
+            return None;
+        }
+        Some(IdSet::of(ids))
+    }
+
+    fn collect_delivered_hashes(&self, collector: &Collector, home: &str, kind: &str) -> Option<HashSet<u64>> {
+        let mut delivered = self.retained_delivered.clone();
+        for (filekey, _, _) in &self.finished {
+            if Evidence::listed(collector, kind, filekey) {
+                delivered.insert(key_hash(filekey));
+            }
+        }
+        if let Some(spool) = &self.spool
+            && !spool.for_each(home, kind, |filekey, _, _| {
+                if Evidence::listed(collector, kind, &filekey) {
+                    delivered.insert(key_hash(&filekey));
+                }
+            })
+        {
+            return None;
+        }
+        Some(delivered)
+    }
+
+    fn take_finished(
+        &mut self,
+        collector: &Collector,
+        kind: &str,
+        retain_unspilled_ids: bool,
+    ) -> Vec<(String, Mode, Records)> {
+        let finished = std::mem::take(&mut self.finished);
+        self.finished_index.clear();
+        self.finished_bytes = 0;
+        self.finished_records = 0;
+        for (filekey, _, records) in &finished {
+            if retain_unspilled_ids {
+                self.retained_ids.extend(records.ids());
+            }
+            if Evidence::listed(collector, kind, filekey) {
+                self.retained_delivered.insert(key_hash(filekey));
+            }
+        }
+        finished
+    }
+}
+
 #[derive(Default)]
 struct FreshBuffer {
-    files: HashMap<String, BTreeMap<String, Records>>,
-    modes: HashMap<String, BTreeMap<String, Mode>>,
-    in_memory_records: usize,
+    kinds: HashMap<String, KindFresh>,
 }
 
 impl FreshBuffer {
@@ -609,164 +934,319 @@ impl FreshBuffer {
         if usage.ids.is_empty() || usage.at < min_date_ms {
             return;
         }
-        self.files
+        self.kinds
             .entry(usage.kind.to_string())
             .or_default()
+            .active
             .entry(usage.filekey.to_string())
             .or_default()
             .note(usage);
-        self.in_memory_records = self.in_memory_records.saturating_add(1);
     }
 
     fn saw(&mut self, kind: &str, filekey: &str, ids: &[&str]) {
         if ids.is_empty() {
             return;
         }
-        self.files
+        self.kinds
             .entry(kind.to_string())
             .or_default()
+            .active
             .entry(filekey.to_string())
             .or_default()
             .saw(ids);
-        self.in_memory_records = self.in_memory_records.saturating_add(ids.len());
     }
 
     fn sessions(&mut self, kind: &str, filekey: &str, sessions: HashSet<String>) {
-        self.files
+        self.kinds
             .entry(kind.to_string())
             .or_default()
+            .active
             .entry(filekey.to_string())
             .or_default()
             .sessions = Some(sessions);
     }
 
-    fn forget_files(&mut self, dirs: &DirCache, filekeys: &HashSet<String>) {
-        let mut forgotten = 0usize;
-        for (kind, files) in &mut self.files {
-            let dir = dirs.kind_dir(kind);
-            files.retain(|filekey, records| {
-                let drop = filekeys.contains(filekey);
-                if drop {
-                    forgotten = forgotten.saturating_add(records.mem_items());
-                    if records.spilled {
-                        let _ = fs::remove_file(Records::spill_path(&dir, filekey));
-                    }
-                }
-                !drop
-            });
-        }
-        self.in_memory_records = self.in_memory_records.saturating_sub(forgotten);
-        for modes in self.modes.values_mut() {
-            modes.retain(|filekey, _| !filekeys.contains(filekey));
+    fn forget_files(&mut self, filekeys: &HashSet<String>) {
+        for fresh in self.kinds.values_mut() {
+            fresh.forget_files(filekeys);
         }
     }
 
     fn finish_read(&mut self, dirs: &mut DirCache, home: &str, kind: &str, filekey: &str, mode: Mode) {
-        let modes = self.modes.entry(kind.to_string()).or_default();
-        match mode {
-            Mode::Extend => {
-                modes.entry(filekey.to_string()).or_insert(Mode::Extend);
-            }
-            Mode::Whole | Mode::Exact => {
-                modes.insert(filekey.to_string(), mode);
-            }
-        }
-        let should_spill = self.in_memory_records > SPILL_RECORD_BUDGET
-            || self
-                .files
-                .get(kind)
-                .and_then(|files| files.get(filekey))
-                .is_some_and(|records| records.spilled);
-        if !should_spill {
-            if let Some(records) = self.files.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
-                records.recs.shrink_to_fit();
-                records.seen.shrink_to_fit();
-            }
-            return;
-        }
-        let dir_ready = dirs.ensure_kind_dir(kind).is_some();
-        let dir = dirs.kind_dir(kind);
-        dirs.note_temp(kind);
-        if let Some(records) = self.files.get_mut(kind).and_then(|files| files.get_mut(filekey)) {
-            let before = records.mem_items();
-            records.spill_with_dir(&dir, home, kind, filekey, dir_ready);
-            if records.spilled {
-                self.in_memory_records = self.in_memory_records.saturating_sub(before);
-            }
-        }
+        self.kinds
+            .entry(kind.to_string())
+            .or_default()
+            .finish_read(dirs, home, kind, filekey, mode);
     }
 
-    fn take_kind(&mut self, kind: &str) -> (BTreeMap<String, Records>, BTreeMap<String, Mode>) {
-        let files = self.files.remove(kind).unwrap_or_default();
-        let removed: usize = files.values().map(Records::mem_items).sum();
-        self.in_memory_records = self.in_memory_records.saturating_sub(removed);
-        let modes = self.modes.remove(kind).unwrap_or_default();
-        (files, modes)
+    fn take_kind(&mut self, kind: &str) -> KindFresh {
+        self.kinds.remove(kind).unwrap_or_default()
     }
-}
-
-enum Stash {
-    Memory(Vec<u8>),
-    Disk(PathBuf),
 }
 
 struct Staged {
     kind: String,
     filekey: String,
-    entry: Option<(Stash, bool)>,
+    entry: Option<(Vec<u8>, bool)>,
     existing: u8,
+}
+
+impl Staged {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.kind.capacity()
+            + self.filekey.capacity()
+            + self.entry.as_ref().map_or(0, |(bytes, _)| bytes.capacity())
+    }
+}
+
+struct StageHeader {
+    kind: String,
+    filekey: String,
+    existing: u8,
+    flags: u8,
+    payload_len: usize,
+}
+
+fn write_stage_entry(
+    writer: &mut BufWriter<fs::File>,
+    kind: &str,
+    filekey: &str,
+    entry: Option<(&[u8], bool)>,
+    existing: u8,
+) -> std::io::Result<u64> {
+    let kind_len =
+        u16::try_from(kind.len()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "kind too long"))?;
+    let key_len = u16::try_from(filekey.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "key too long"))?;
+    let (flags, payload): (u8, &[u8]) = match entry {
+        None => (0, &[]),
+        Some((bytes, false)) => (1, bytes),
+        Some((bytes, true)) => (2, bytes),
+    };
+    let payload_len = u32::try_from(payload.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "staged entry too large"))?;
+    writer.write_all(&kind_len.to_le_bytes())?;
+    writer.write_all(kind.as_bytes())?;
+    writer.write_all(&key_len.to_le_bytes())?;
+    writer.write_all(filekey.as_bytes())?;
+    writer.write_all(&[existing, flags])?;
+    writer.write_all(&payload_len.to_le_bytes())?;
+    writer.write_all(payload)?;
+    Ok(10 + u64::from(kind_len) + u64::from(key_len) + u64::from(payload_len))
+}
+
+fn read_stage_header(reader: &mut BufReader<fs::File>) -> std::io::Result<Option<StageHeader>> {
+    let mut first = [0u8; 1];
+    if !read_first_byte(reader, &mut first)? {
+        return Ok(None);
+    }
+    let mut second = [0u8; 1];
+    reader.read_exact(&mut second)?;
+    let kind_len = u16::from_le_bytes([first[0], second[0]]) as usize;
+    let mut kind_bytes = vec![0u8; kind_len];
+    reader.read_exact(&mut kind_bytes)?;
+    let kind = String::from_utf8(kind_bytes)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid kind utf8"))?;
+    let mut key_len_bytes = [0u8; 2];
+    reader.read_exact(&mut key_len_bytes)?;
+    let key_len = u16::from_le_bytes(key_len_bytes) as usize;
+    let mut key_bytes = vec![0u8; key_len];
+    reader.read_exact(&mut key_bytes)?;
+    let filekey = String::from_utf8(key_bytes)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid key utf8"))?;
+    let mut meta = [0u8; 6];
+    reader.read_exact(&mut meta)?;
+    let existing = meta[0];
+    let flags = meta[1];
+    let payload_len = u32::from_le_bytes([meta[2], meta[3], meta[4], meta[5]]) as usize;
+    if flags > 2 || payload_len as u64 > MAX_ENTRY_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid stage header",
+        ));
+    }
+    Ok(Some(StageHeader {
+        kind,
+        filekey,
+        existing,
+        flags,
+        payload_len,
+    }))
 }
 
 #[derive(Default)]
 struct StageQueue {
     entries: Vec<Staged>,
     mem_bytes: usize,
+    spool_path: Option<PathBuf>,
+    spool: Option<BufWriter<fs::File>>,
+    spool_written: u64,
+    spool_failed: bool,
+}
+
+impl Drop for StageQueue {
+    fn drop(&mut self) {
+        self.spool = None;
+        if let Some(path) = self.spool_path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 impl StageQueue {
-    fn push(&mut self, dirs: &mut DirCache, kind: &str, filekey: &str, entry: Option<(Vec<u8>, bool)>, existing: u8) {
-        let entry = entry.map(|(bytes, kept)| {
-            if self.mem_bytes.saturating_add(bytes.len()) <= STAGE_MEM_BUDGET {
-                self.mem_bytes = self.mem_bytes.saturating_add(bytes.len());
-                return (Stash::Memory(bytes), kept);
-            }
-            let temp = DirCache::entry_name(kind, filekey, kept).and_then(|name| {
-                let folder = dirs.ensure_kind_dir(kind)?;
-                dirs.note_temp(kind);
-                write_temp(&folder, &name, &bytes).ok()
-            });
-            match temp {
-                Some(temp) => (Stash::Disk(temp), kept),
-                None => (Stash::Memory(bytes), kept),
-            }
-        });
-        self.entries.push(Staged {
+    fn push(
+        &mut self,
+        dirs: &mut DirCache,
+        kind: &str,
+        filekey: &str,
+        entry: Option<(Vec<u8>, bool)>,
+        existing: u8,
+    ) -> bool {
+        if let Some(writer) = self.spool.as_mut() {
+            let entry_ref = entry.as_ref().map(|(bytes, kept)| (bytes.as_slice(), *kept));
+            return match write_stage_entry(writer, kind, filekey, entry_ref, existing) {
+                Ok(written) => {
+                    self.spool_written = self.spool_written.saturating_add(written);
+                    true
+                }
+                Err(_) => {
+                    self.abort_spool_tail();
+                    false
+                }
+            };
+        }
+        if self.spool_failed {
+            return false;
+        }
+        let staged = Staged {
             kind: kind.to_string(),
             filekey: filekey.to_string(),
             entry,
             existing,
-        });
-    }
-
-    fn filekeys_for(&self, kind: &str) -> HashSet<String> {
-        self.entries
-            .iter()
-            .filter(|staged| staged.kind == kind)
-            .map(|staged| staged.filekey.clone())
-            .collect()
-    }
-
-    fn recorded_map_for(&self, kind: &str) -> HashMap<&str, bool> {
-        self.entries
-            .iter()
-            .filter(|staged| staged.kind == kind)
-            .map(|staged| (staged.filekey.as_str(), staged.entry.is_some()))
-            .collect()
-    }
-
-    fn take(&mut self) -> Vec<Staged> {
+        };
+        let add = staged.approx_bytes();
+        if self.mem_bytes.saturating_add(add) <= STAGE_MEM_BUDGET {
+            self.mem_bytes = self.mem_bytes.saturating_add(add);
+            self.entries.push(staged);
+            return true;
+        }
+        let opened = private_dir(&dirs.root).and_then(|()| open_temp(&dirs.root, STAGE_SPOOL_NAME).ok());
+        let Some((path, file)) = opened else {
+            self.spool_failed = true;
+            return false;
+        };
+        let mut writer = BufWriter::new(file);
+        let mut written = 0u64;
+        for held in &self.entries {
+            let entry_ref = held.entry.as_ref().map(|(bytes, kept)| (bytes.as_slice(), *kept));
+            match write_stage_entry(&mut writer, &held.kind, &held.filekey, entry_ref, held.existing) {
+                Ok(n) => written = written.saturating_add(n),
+                Err(_) => {
+                    drop(writer);
+                    let _ = fs::remove_file(&path);
+                    self.spool_failed = true;
+                    return false;
+                }
+            }
+        }
+        let entry_ref = staged.entry.as_ref().map(|(bytes, kept)| (bytes.as_slice(), *kept));
+        match write_stage_entry(&mut writer, &staged.kind, &staged.filekey, entry_ref, staged.existing) {
+            Ok(n) => written = written.saturating_add(n),
+            Err(_) => {
+                drop(writer);
+                let _ = fs::remove_file(&path);
+                self.spool_failed = true;
+                return false;
+            }
+        }
+        self.entries.clear();
+        self.entries.shrink_to_fit();
         self.mem_bytes = 0;
-        std::mem::take(&mut self.entries)
+        self.spool_path = Some(path);
+        self.spool = Some(writer);
+        self.spool_written = written;
+        true
+    }
+
+    fn abort_spool_tail(&mut self) {
+        self.spool_failed = true;
+        if let Some(mut writer) = self.spool.take() {
+            let _ = writer.flush();
+            if let Ok(file) = writer.into_inner() {
+                let _ = file.set_len(self.spool_written);
+            }
+        }
+    }
+
+    fn flush_spool(&mut self) {
+        if let Some(writer) = self.spool.as_mut()
+            && writer.flush().is_err()
+        {
+            self.abort_spool_tail();
+        }
+    }
+
+    fn for_each_header(&mut self, kind: &str, mut visit: impl FnMut(&str, bool)) {
+        self.flush_spool();
+        if let Some(path) = &self.spool_path
+            && let Ok(file) = crate::fsx::open_regular(path)
+        {
+            let mut reader = BufReader::new(file);
+            while let Ok(Some(header)) = read_stage_header(&mut reader) {
+                if header.payload_len > 0 && reader.seek_relative(header.payload_len as i64).is_err() {
+                    break;
+                }
+                if header.kind == kind {
+                    visit(&header.filekey, header.flags != 0);
+                }
+            }
+        }
+        for staged in &self.entries {
+            if staged.kind == kind {
+                visit(&staged.filekey, staged.entry.is_some());
+            }
+        }
+    }
+
+    fn filekeys_for(&mut self, kind: &str) -> HashSet<CompactHash> {
+        let mut keys = HashSet::new();
+        self.for_each_header(kind, |filekey, _| {
+            keys.insert(CompactHash::from_text(filekey));
+        });
+        keys
+    }
+
+    fn drain_commit(&mut self, mut visit: impl FnMut(&str, &str, Option<(&[u8], bool)>, u8)) {
+        self.flush_spool();
+        self.spool = None;
+        if let Some(path) = self.spool_path.take() {
+            if let Ok(file) = crate::fsx::open_regular(&path) {
+                let mut reader = BufReader::new(file);
+                let mut payload = Vec::new();
+                while let Ok(Some(header)) = read_stage_header(&mut reader) {
+                    let entry = if header.flags == 0 {
+                        if header.payload_len > 0 && reader.seek_relative(header.payload_len as i64).is_err() {
+                            break;
+                        }
+                        None
+                    } else {
+                        payload.resize(header.payload_len, 0);
+                        if reader.read_exact(&mut payload).is_err() {
+                            break;
+                        }
+                        Some((payload.as_slice(), header.flags == 2))
+                    };
+                    visit(&header.kind, &header.filekey, entry, header.existing);
+                }
+            }
+            let _ = fs::remove_file(path);
+        }
+        self.mem_bytes = 0;
+        for staged in std::mem::take(&mut self.entries) {
+            let entry = staged.entry.as_ref().map(|(bytes, kept)| (bytes.as_slice(), *kept));
+            visit(&staged.kind, &staged.filekey, entry, staged.existing);
+        }
     }
 }
 
@@ -784,7 +1264,7 @@ pub struct Evidence {
     rereading: HashMap<(String, String), Option<bool>>,
     reread_next: BTreeSet<(String, String)>,
     unheld: HashMap<String, HashSet<String>>,
-    kind_ids: HashMap<String, IdSet>,
+    kind_fresh: HashMap<String, (KindFresh, Option<IdSet>)>,
     backfill: HashMap<String, BackfillPlan>,
     uncovered: HashSet<(String, String)>,
 }
@@ -1029,7 +1509,7 @@ impl Evidence {
             rereading,
             reread_next,
             unheld: HashMap::new(),
-            kind_ids: HashMap::new(),
+            kind_fresh: HashMap::new(),
             backfill: HashMap::new(),
             uncovered: HashSet::new(),
         };
@@ -1071,6 +1551,10 @@ impl Evidence {
         self.backfill
             .get(kind)
             .is_some_and(|plan| hash.with_str(|key| plan.contains(key, print)))
+    }
+
+    pub(crate) fn drop_kind(&mut self, kind: &str) {
+        self.backfill.remove(kind);
     }
 
     pub(crate) fn backfilling(&self) -> bool {
@@ -1123,7 +1607,7 @@ impl Evidence {
     }
 
     pub(crate) fn forget_files(&mut self, filekeys: &HashSet<String>) {
-        self.fresh.forget_files(&self.dirs, filekeys);
+        self.fresh.forget_files(filekeys);
     }
 
     pub(crate) fn read_whole(&mut self, kind: &str, filekey: &str) {
@@ -1195,7 +1679,8 @@ impl Evidence {
         let Some(mut evidence) = collector.evidence.take() else {
             return;
         };
-        let (mut read, modes) = evidence.fresh.take_kind(kind);
+        let mut kind_fresh = evidence.fresh.take_kind(kind);
+        kind_fresh.seal_for_reading();
         if KINDS.contains(&kind) {
             let unheld = if cut {
                 HashSet::new()
@@ -1203,24 +1688,11 @@ impl Evidence {
                 evidence.unheld_files(collector, kind)
             };
             evidence.unheld.insert(kind.to_string(), unheld);
-            let dir = evidence.dirs.kind_dir(kind);
-            let mut ids = Vec::new();
-            let mut lost: Vec<String> = Vec::new();
-            for (filekey, records) in &read {
-                match records.read_ids(&dir, &evidence.home, kind, filekey) {
-                    Some(found) => ids.extend(found),
-                    None => lost.push(filekey.clone()),
-                }
+            if kind_fresh.spool_failed {
+                collector.usage_partial.insert(kind.to_string());
             }
-            let read_ids = IdSet::of(ids);
-            if !lost.is_empty() {
-                for filekey in lost {
-                    evidence.reread_next.insert((kind.to_string(), filekey));
-                }
-                collector.withhold_kind(kind);
-            } else {
-                evidence.settle(collector, kind, &mut read, modes, &read_ids, cut);
-            }
+            let retain_unspilled_ids = Self::buries(collector, kind);
+            let read_ids = evidence.settle(collector, kind, &mut kind_fresh, cut, retain_unspilled_ids);
             if cut || collector.usage_partial.contains(kind) {
                 let mut deferred = false;
                 for (k, filekey) in evidence.rereading.keys() {
@@ -1233,8 +1705,8 @@ impl Evidence {
                     collector.usage_partial.insert(kind.to_string());
                 }
             }
-            if Self::buries(collector, kind) {
-                evidence.kind_ids.insert(kind.to_string(), read_ids);
+            if retain_unspilled_ids {
+                evidence.kind_fresh.insert(kind.to_string(), (kind_fresh, read_ids));
             }
         }
         collector.evidence = Some(evidence);
@@ -1248,75 +1720,92 @@ impl Evidence {
         &mut self,
         collector: &mut Collector,
         kind: &str,
-        read: &mut BTreeMap<String, Records>,
-        modes: BTreeMap<String, Mode>,
-        read_ids: &IdSet,
+        kind_fresh: &mut KindFresh,
         cut: bool,
-    ) {
-        let delivered: BTreeMap<String, Mode> = modes
-            .into_iter()
-            .filter(|(filekey, _)| Self::listed(collector, kind, filekey))
-            .collect();
-        if read_ids.is_empty() && delivered.is_empty() {
-            return;
+        retain_unspilled_ids: bool,
+    ) -> Option<IdSet> {
+        if kind_fresh.is_empty() {
+            return None;
         }
-        let undelivered = |evidence: &Evidence, collector: &Collector, filekey: &str| {
-            !delivered.contains_key(filekey) && evidence.held(collector, kind, filekey)
-        };
-        let mut kept_undelivered: Vec<String> = Vec::new();
-        let mut existing_mask: HashMap<u64, u8> = HashMap::new();
+        let mut has_stored = false;
+        let mut kept_candidates: Vec<String> = Vec::new();
         self.each_stored(kind, |filekey, kept| {
-            *existing_mask.entry(key_hash(filekey)).or_default() |= if kept { EXISTING_KEPT } else { EXISTING_REC };
-            if kept && undelivered(self, collector, filekey) && !Self::is_grave(collector, kind, filekey) {
-                kept_undelivered.push(filekey.to_string());
+            has_stored = true;
+            if kept && self.held(collector, kind, filekey) && !Self::is_grave(collector, kind, filekey) {
+                kept_candidates.push(filekey.to_string());
             }
         });
-        let mut holders: Vec<String> = Vec::new();
-        for filekey in &kept_undelivered {
-            match self.load(kind, filekey) {
-                Some(records) => {
-                    if records
-                        .recs
-                        .iter()
-                        .any(|rec| rec.kept && rec.ids.iter().any(|id| read_ids.contains(id)))
-                    {
-                        holders.push(filekey.clone());
+        let mut delivered_hashes: Option<HashSet<u64>> = None;
+        let mut read_ids: Option<IdSet> = None;
+        if !kept_candidates.is_empty() {
+            let Some(delivered) = kind_fresh.collect_delivered_hashes(collector, &self.home, kind) else {
+                collector.withhold_kind(kind);
+                return None;
+            };
+            let kept_undelivered: Vec<String> = kept_candidates
+                .into_iter()
+                .filter(|filekey| !delivered.contains(&key_hash(filekey)))
+                .collect();
+            delivered_hashes = Some(delivered);
+            if !kept_undelivered.is_empty() {
+                let Some(ids) = kind_fresh.collect_ids(&self.home, kind) else {
+                    collector.withhold_kind(kind);
+                    return None;
+                };
+                let mut holders: Vec<String> = Vec::new();
+                for filekey in &kept_undelivered {
+                    match self.load(kind, filekey) {
+                        Some(records) => {
+                            if records
+                                .recs
+                                .iter()
+                                .any(|rec| rec.kept && rec.ids.iter().any(|id| ids.contains(id)))
+                            {
+                                holders.push(filekey.clone());
+                            }
+                        }
+                        None => {
+                            self.reread_next.insert((kind.to_string(), filekey.clone()));
+                        }
                     }
                 }
-                None => {
-                    self.reread_next.insert((kind.to_string(), filekey.clone()));
+                if !holders.is_empty() {
+                    for holder in holders {
+                        self.reread_next.insert((kind.to_string(), holder));
+                    }
+                    collector.withhold_kind(kind);
+                    return Some(ids);
                 }
+                read_ids = Some(ids);
             }
-        }
-        if !holders.is_empty() {
-            for holder in holders {
-                self.reread_next.insert((kind.to_string(), holder));
-            }
-            collector.withhold_kind(kind);
-            return;
         }
         let mut elsewhere: Option<HashSet<u64>> = None;
+        let mut corrupt = false;
         let min_date_ms = collector.min_date_ms;
         let now_ms = collector.now_ms;
-        let dir = self.dirs.kind_dir(kind);
-        for (filekey, mode) in &delivered {
-            let mut fresh = read.remove(filekey).unwrap_or_default();
-            if !fresh.restore(&dir, &self.home, kind, filekey) {
-                self.reread_next.insert((kind.to_string(), filekey.clone()));
-                continue;
+        let home = self.home.clone();
+        let finished = kind_fresh.take_finished(collector, kind, retain_unspilled_ids);
+        let kind_fresh_ref: &KindFresh = kind_fresh;
+        let mut settle_one = |filekey: String, mode: Mode, mut fresh: Records| {
+            if !Self::listed(collector, kind, &filekey) {
+                return;
             }
-            let existing = existing_mask.get(&key_hash(filekey)).copied().unwrap_or(0);
-            let old = (existing != 0 && self.held(collector, kind, filekey))
-                .then(|| self.load(kind, filekey))
+            let existing = if has_stored {
+                self.dirs.existing_mask(kind, &filekey)
+            } else {
+                0
+            };
+            let old = (existing != 0 && self.held(collector, kind, &filekey))
+                .then(|| self.load(kind, &filekey))
                 .flatten();
             let partial_read = cut
                 && crate::collector::resumable(kind)
                 && collector
                     .fresh
                     .get(kind)
-                    .and_then(|prints| prints.get(filekey))
+                    .and_then(|prints| prints.get(&filekey))
                     .is_some_and(|print| print.progress.as_ref().is_some_and(|p| p.through.is_some()));
-            match Reconcile::of(*mode, partial_read) {
+            match Reconcile::of(mode, partial_read) {
                 Reconcile::KeepFresh => {}
                 Reconcile::CarryOld { fail_if_missing } => match old {
                     Some(old) => {
@@ -1330,8 +1819,10 @@ impl Evidence {
                     }
                     None if fail_if_missing => {
                         self.uncovered.insert((kind.to_string(), filekey.clone()));
-                        self.staged.push(&mut self.dirs, kind, filekey, None, existing);
-                        continue;
+                        if !self.staged.push(&mut self.dirs, kind, &filekey, None, existing) {
+                            collector.usage_partial.insert(kind.to_string());
+                        }
+                        return;
                     }
                     None => {}
                 },
@@ -1343,12 +1834,40 @@ impl Evidence {
                         for rec in &old.recs {
                             let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
                             let in_place = whole_files && !rec.kept && fresh.has_session(old.names.text(rec.session));
-                            let read_here = rec.ids.iter().any(|id| read_ids.contains(id));
-                            if rec.at < min_date_ms || found(&present) || read_here || in_place {
+                            if rec.at < min_date_ms || found(&present) || in_place {
                                 continue;
                             }
+                            if read_ids.is_none() {
+                                match kind_fresh_ref.collect_ids(&home, kind) {
+                                    Some(ids) => read_ids = Some(ids),
+                                    None => {
+                                        corrupt = true;
+                                        return;
+                                    }
+                                }
+                            }
+                            if read_ids
+                                .as_ref()
+                                .is_some_and(|ids| rec.ids.iter().any(|id| ids.contains(id)))
+                            {
+                                continue;
+                            }
+                            if delivered_hashes.is_none() {
+                                match kind_fresh_ref.collect_delivered_hashes(collector, &home, kind) {
+                                    Some(delivered) => delivered_hashes = Some(delivered),
+                                    None => {
+                                        corrupt = true;
+                                        return;
+                                    }
+                                }
+                            }
+                            let delivered = delivered_hashes.as_ref();
                             let others = elsewhere.get_or_insert_with(|| {
-                                self.scan_other_ids(kind, |k| undelivered(self, collector, k)).0
+                                self.scan_other_ids(kind, |k| {
+                                    !delivered.is_some_and(|set| set.contains(&key_hash(k)))
+                                        && self.held(collector, kind, k)
+                                })
+                                .0
                             });
                             if found(others) {
                                 continue;
@@ -1356,7 +1875,7 @@ impl Evidence {
                             let Some(hour) = crate::util::hour_label(rec.at, now_ms) else {
                                 continue;
                             };
-                            let usage = rec.as_record(kind, filekey, &old.names, &hour);
+                            let usage = rec.as_record(kind, &filekey, &old.names, &hour);
                             if collector.usage_rows(&usage) {
                                 let kept = fresh.adopt(&old.names, rec, true);
                                 fresh.recs.push(kept);
@@ -1377,55 +1896,63 @@ impl Evidence {
                 }
             }
             let bytes = (!fresh.recs.is_empty())
-                .then(|| fresh.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
+                .then(|| fresh.encode(&home, kind, &filekey, crate::read::reader_revision(kind)));
             let kept = fresh.recs.iter().any(|rec| rec.kept);
             drop(fresh);
-            self.staged.push(
+            if !self.staged.push(
                 &mut self.dirs,
                 kind,
-                filekey,
+                &filekey,
                 bytes.map(|bytes| (bytes, kept)),
                 existing,
-            );
+            ) {
+                collector.usage_partial.insert(kind.to_string());
+            }
+        };
+        for (filekey, mode, fresh) in finished {
+            settle_one(filekey, mode, fresh);
         }
+        let ok = kind_fresh_ref
+            .spool
+            .as_ref()
+            .is_none_or(|spool| spool.for_each(&home, kind, settle_one));
+        if !ok || corrupt {
+            collector.withhold_kind(kind);
+        }
+        read_ids
     }
 
     fn commit(mut self, delivered: impl Fn(&str, &str) -> bool, unheld: &HashMap<String, HashSet<String>>) {
-        for Staged {
-            kind,
-            filekey,
-            entry,
-            existing,
-        } in self.staged.take()
-        {
-            if !delivered(&kind, &filekey) {
-                if self.rereading.contains_key(&(kind.clone(), filekey.clone())) {
-                    self.reread_next.insert((kind, filekey));
+        let mut staged = std::mem::take(&mut self.staged);
+        staged.drain_commit(|kind, filekey, entry, existing| {
+            if !delivered(kind, filekey) {
+                if !self.rereading.is_empty() && self.rereading.contains_key(&(kind.to_string(), filekey.to_string())) {
+                    self.reread_next.insert((kind.to_string(), filekey.to_string()));
                 }
-                continue;
+                return;
             }
             let current = match entry {
-                Some((stash, kept)) => {
-                    let written = DirCache::entry_name(&kind, &filekey, kept).is_some_and(|name| match stash {
-                        Stash::Disk(temp) => publish(&temp, &self.dirs.kind_dir(&kind).join(name)).is_ok(),
-                        Stash::Memory(bytes) => self.dirs.ensure_kind_dir(&kind).is_some_and(|folder| {
-                            if write_replacing(&folder, &name, &bytes).is_ok() {
+                Some((bytes, kept)) => {
+                    let written = DirCache::entry_name(kind, filekey, kept).is_some_and(|name| {
+                        self.dirs.ensure_kind_dir(kind).is_some_and(|folder| {
+                            if write_replacing(&folder, &name, bytes).is_ok() {
                                 true
                             } else {
-                                self.dirs.note_temp(&kind);
+                                self.dirs.note_temp(kind);
                                 false
                             }
-                        }),
+                        })
                     });
                     if !written {
-                        continue;
+                        return;
                     }
                     Some(kept)
                 }
                 None => None,
             };
-            self.dirs.remove_entries(&kind, &filekey, current, existing);
-        }
+            self.dirs.remove_entries(kind, filekey, current, existing);
+        });
+        drop(staged);
         self.dirs.cleanup_temps();
         self.dirs.remove_stale_folders();
         for (kind, keys) in unheld {
@@ -1477,8 +2004,7 @@ impl Evidence {
     }
 
     fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> bool {
-        self.backfill.remove(kind);
-        let read_ids = self.kind_ids.remove(kind).unwrap_or_default();
+        let kind_fresh = self.kind_fresh.remove(kind);
         let mut stored: Option<HashSet<u64>> = None;
         let min_date_ms = collector.min_date_ms;
         let in_settled = |collector: &Collector, hash: &CompactHash| {
@@ -1545,7 +2071,11 @@ impl Evidence {
                 gone.push(key.to_owned());
             }
         }
-        let staged = self.staged.filekeys_for(kind);
+        let staged = if gone.is_empty() {
+            HashSet::new()
+        } else {
+            self.staged.filekeys_for(kind)
+        };
         let uncovered = !gone.is_empty() && {
             collector
                 .prior_kind(kind)
@@ -1556,12 +2086,13 @@ impl Evidence {
                         return false;
                     }
                     let settled = in_settled(collector, &hash);
+                    let in_staged = staged.contains(&hash);
                     hash.with_str(|key| {
                         let is_present = settled || Self::listed(collector, kind, key);
                         if !is_present {
                             return false;
                         }
-                        let known = staged.contains(key)
+                        let known = in_staged
                             || stored
                                 .get_or_insert_with(|| self.stored_set(kind))
                                 .contains(&key_hash(key));
@@ -1570,6 +2101,22 @@ impl Evidence {
                 })
         };
         let mut whole = true;
+        let read_ids = if !graves.is_empty() || (!uncovered && !gone.is_empty()) {
+            match kind_fresh {
+                Some((_, Some(ids))) => ids,
+                Some((fresh, None)) => match fresh.collect_ids(&self.home, kind) {
+                    Some(ids) => ids,
+                    None => {
+                        whole = false;
+                        IdSet::default()
+                    }
+                },
+                None => IdSet::default(),
+            }
+        } else {
+            drop(kind_fresh);
+            IdSet::default()
+        };
         let mut released: Vec<String> = Vec::new();
         for Grave { key, head, resume } in graves {
             let Some(old) = self.load(kind, &key) else {
@@ -1605,7 +2152,7 @@ impl Evidence {
             let gone_keys: HashSet<&str> = gone.iter().map(String::as_str).collect();
             let (mut elsewhere, damaged) = self.scan_other_ids(kind, |key| {
                 !gone_keys.contains(key)
-                    && !staged.contains(key)
+                    && !staged.contains(&CompactHash::from_text(key))
                     && (self.held(collector, kind, key) || Self::listed(collector, kind, key))
             });
             if damaged.is_empty() {
@@ -1648,21 +2195,25 @@ impl Evidence {
         whole
     }
 
-    fn mark_recorded(&self, collector: &mut Collector, kind: &str, stored: &mut Option<HashSet<u64>>) {
+    fn mark_recorded(&mut self, collector: &mut Collector, kind: &str, stored: &mut Option<HashSet<u64>>) {
         let Some(fresh) = collector.fresh.get_mut(kind) else {
             return;
         };
         if fresh.is_empty() {
             return;
         }
-        let staged = self.staged.recorded_map_for(kind);
+        let stored_set = stored.get_or_insert_with(|| self.stored_set(kind));
         for (key, print) in fresh.iter_mut() {
-            print.recorded = !is_fresh_tombstone(print)
-                && staged.get(key.as_str()).copied().unwrap_or_else(|| {
-                    stored
-                        .get_or_insert_with(|| self.stored_set(kind))
-                        .contains(&key_hash(key))
-                });
+            print.recorded = !is_fresh_tombstone(print) && stored_set.contains(&key_hash(key));
+        }
+        if !self.staged.spool_failed {
+            self.staged.for_each_header(kind, |filekey, has_entry| {
+                if let Some(print) = fresh.get_mut(filekey)
+                    && !is_fresh_tombstone(print)
+                {
+                    print.recorded = has_entry;
+                }
+            });
         }
     }
 
@@ -1695,13 +2246,15 @@ impl Evidence {
             }
             let bytes = (!entry.recs.is_empty())
                 .then(|| entry.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
-            self.staged.push(
+            if !self.staged.push(
                 &mut self.dirs,
                 kind,
                 filekey,
                 bytes.map(|bytes| (bytes, true)),
                 EXISTING_BOTH,
-            );
+            ) {
+                collector.usage_partial.insert(kind.to_string());
+            }
         }
         collector.keep_in_place(filekey);
         let mut print = crate::util::Print::plain(0, newest.unwrap_or(0), head.clone(), head);
@@ -1847,33 +2400,25 @@ mod tests {
         };
         let mut kept = Records::default();
         fill(&mut kept);
-        let mut spilled = Records::default();
-        fill(&mut spilled);
-        spilled.spill(dir.path(), "h", "omp", "f");
-        assert!(spilled.spilled && spilled.recs.is_empty() && spilled.seen.is_empty() && spilled.sessions.is_none());
-        spilled.note(&usage(&["d"], "s2", 20));
-        spilled.saw(&["e"]);
-        kept.note(&usage(&["d"], "s2", 20));
-        kept.saw(&["e"]);
+        let mut spool = FreshSpool::open(dir.path()).expect("open spool");
+        assert!(spool.write_entry("h", "omp", "f", Mode::Whole, &kept));
+        assert!(spool.finish_writing());
+        let mut found = Vec::new();
+        assert!(spool.for_each("h", "omp", |key, mode, records| {
+            found.push((key, mode, records));
+        }));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "f");
+        assert!(found[0].1 == Mode::Whole);
         let sorted = |mut ids: Vec<u64>| {
             ids.sort_unstable();
             ids
         };
-        assert_eq!(
-            sorted(spilled.read_ids(dir.path(), "h", "omp", "f").expect("spill readable")),
-            sorted(kept.ids().collect())
-        );
-        assert!(spilled.restore(dir.path(), "h", "omp", "f"));
-        assert!(!Records::spill_path(dir.path(), "f").exists());
-        assert_eq!(sorted(spilled.ids().collect()), sorted(kept.ids().collect()));
-        assert_eq!(spilled.sessions, kept.sessions);
-        assert_eq!(spilled.encode("h", "omp", "f", 1), kept.encode("h", "omp", "f", 1));
-        let mut lost = Records::default();
-        fill(&mut lost);
-        lost.spill(dir.path(), "h", "omp", "g");
-        fs::write(Records::spill_path(dir.path(), "g"), b"damaged").expect("damage the spill");
-        assert_eq!(lost.read_ids(dir.path(), "h", "omp", "g"), None);
-        assert!(!lost.restore(dir.path(), "h", "omp", "g"));
+        assert_eq!(sorted(found[0].2.ids().collect()), sorted(kept.ids().collect()));
+        assert_eq!(found[0].2.sessions, kept.sessions);
+        assert_eq!(found[0].2.encode("h", "omp", "f", 1), kept.encode("h", "omp", "f", 1));
+        fs::write(&spool.path, b"damaged").expect("damage the spool");
+        assert!(!spool.for_each("h", "omp", |_, _, _| {}));
     }
 
     #[test]
@@ -1982,14 +2527,13 @@ mod tests {
             0,
         );
         evidence.read_whole("codex", &small_key);
-        assert!(
-            !Records::spill_path(&evidence.dirs.kind_dir("codex"), &small_key).exists(),
-            "small burst below budget must not spill to disk"
-        );
-        assert!(
-            !evidence.fresh.files["codex"][&small_key].spilled,
-            "small burst stays in memory"
-        );
+        let spool_path = evidence
+            .dirs
+            .kind_dir("codex")
+            .join(format!("{FRESH_SPOOL_NAME}{TEMP_SUFFIX}"));
+        assert!(!spool_path.exists(), "small burst below budget must not spill to disk");
+        assert!(evidence.fresh.kinds["codex"].spool.is_none());
+        assert_eq!(evidence.fresh.kinds["codex"].finished.len(), 1);
 
         let large_key = format!("{:064x}", 2u64);
         for i in 0..=SPILL_RECORD_BUDGET {
@@ -2013,21 +2557,135 @@ mod tests {
             evidence.note(&rec, 0);
         }
         evidence.read_whole("codex", &large_key);
-        let spill_path = Records::spill_path(&evidence.dirs.kind_dir("codex"), &large_key);
-        assert!(spill_path.exists(), "crossing SPILL_RECORD_BUDGET must spill to disk");
-        assert!(evidence.fresh.files["codex"][&large_key].spilled);
-        assert!(evidence.fresh.in_memory_records <= SPILL_RECORD_BUDGET);
-        let dir_path = evidence.dirs.kind_dir("codex");
-        let home_text = evidence.home.clone();
-        let restored = evidence
-            .fresh
-            .files
-            .get_mut("codex")
-            .and_then(|files| files.get_mut(&large_key))
-            .expect("large entry");
-        assert!(restored.restore(&dir_path, &home_text, "codex", &large_key));
-        assert_eq!(restored.recs.len(), SPILL_RECORD_BUDGET + 1);
-        assert!(!spill_path.exists());
+        assert!(spool_path.exists(), "crossing SPILL_RECORD_BUDGET must spill to disk");
+        let mut kind_fresh = evidence.fresh.take_kind("codex");
+        assert!(kind_fresh.finished.is_empty());
+        assert_eq!(kind_fresh.finished_records, 0);
+        assert_eq!(kind_fresh.finished_bytes, 0);
+        kind_fresh.seal_for_reading();
+        let mut counts = HashMap::new();
+        assert!(
+            kind_fresh
+                .spool
+                .as_ref()
+                .expect("spool")
+                .for_each(&evidence.home, "codex", |key, _, records| {
+                    counts.insert(key, records.recs.len());
+                })
+        );
+        assert_eq!(counts.get(&small_key), Some(&1));
+        assert_eq!(counts.get(&large_key), Some(&(SPILL_RECORD_BUDGET + 1)));
+        drop(kind_fresh);
+        assert!(!spool_path.exists());
+    }
+
+    #[test]
+    fn many_single_record_files_spill_and_keep_memory_bounded() {
+        let dir = tempfile::tempdir().expect("evidence dir");
+        let index = dir.path().join("scan-index.json");
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+        let mut prior = PriorState::default();
+        let kinds = vec!["omp".to_string()];
+        let mut evidence = Evidence::open(&index, &home, &kinds, &mut prior, 0)
+            .ok()
+            .expect("open evidence");
+        for i in 0..2_000u64 {
+            let key = format!("{i:064x}");
+            let id = format!("id-{i}");
+            let ids = [id.as_str()];
+            evidence.note(
+                &Record {
+                    kind: "omp",
+                    filekey: &key,
+                    ids: &ids,
+                    at: 20,
+                    hour: "2026-12-17 10:00",
+                    model: "m",
+                    provider: Some("p"),
+                    session: Some("s"),
+                    tokens: [1, 0, 0, 0],
+                    cost: 0.0,
+                    clock: Clock::Verified,
+                    stamped: false,
+                    events: 1,
+                },
+                0,
+            );
+            evidence.read_whole("omp", &key);
+            let kf = &evidence.fresh.kinds["omp"];
+            assert!(kf.finished_bytes <= FRESH_MEM_BUDGET);
+        }
+        assert!(evidence.fresh.kinds["omp"].spool.is_some());
+        assert!(evidence.fresh.kinds["omp"].finished.is_empty());
+        let mut staged_count = 0usize;
+        for i in 0..2_000u64 {
+            let key = format!("{i:064x}");
+            assert!(
+                evidence
+                    .staged
+                    .push(&mut evidence.dirs, "omp", &key, Some((vec![0u8; 400], false)), 0)
+            );
+            assert!(evidence.staged.mem_bytes <= STAGE_MEM_BUDGET);
+            staged_count += 1;
+        }
+        assert!(evidence.staged.spool_path.is_some());
+        assert!(evidence.staged.entries.is_empty());
+        let mut seen = 0usize;
+        evidence.staged.for_each_header("omp", |_, has_entry| {
+            assert!(has_entry);
+            seen += 1;
+        });
+        assert_eq!(seen, staged_count);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocked_spool_keeps_memory_bounded_and_reports_partial() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("evidence dir");
+        let index = dir.path().join("scan-index.json");
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+        let mut prior = PriorState::default();
+        let kinds = vec!["omp".to_string()];
+        let mut evidence = Evidence::open(&index, &home, &kinds, &mut prior, 0)
+            .ok()
+            .expect("open evidence");
+        let kind_dir = evidence.dirs.kind_dir("omp");
+        fs::create_dir_all(&kind_dir).expect("kind dir");
+        fs::set_permissions(&kind_dir, fs::Permissions::from_mode(0o500)).expect("ro");
+        for i in 0..2_000u64 {
+            let key = format!("{i:064x}");
+            let id = format!("id-{i}");
+            let ids = [id.as_str()];
+            evidence.note(
+                &Record {
+                    kind: "omp",
+                    filekey: &key,
+                    ids: &ids,
+                    at: 20,
+                    hour: "2026-12-17 10:00",
+                    model: "m",
+                    provider: Some("p"),
+                    session: Some("s"),
+                    tokens: [1, 0, 0, 0],
+                    cost: 0.0,
+                    clock: Clock::Verified,
+                    stamped: false,
+                    events: 1,
+                },
+                0,
+            );
+            evidence.read_whole("omp", &key);
+            let kf = &evidence.fresh.kinds["omp"];
+            assert!(kf.finished_bytes <= FRESH_MEM_BUDGET);
+        }
+        let kf = &evidence.fresh.kinds["omp"];
+        assert!(kf.spool_failed);
+        assert!(kf.finished_bytes <= FRESH_MEM_BUDGET);
+        let _ = fs::set_permissions(&kind_dir, fs::Permissions::from_mode(0o700));
     }
 
     #[test]

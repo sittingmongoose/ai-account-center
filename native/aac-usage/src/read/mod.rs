@@ -1067,7 +1067,7 @@ fn end_hashes(file: &mut std::fs::File, size: u64) -> Option<(String, String)> {
 }
 
 fn save_append(collector: &mut Collector, kind: &str, path: &Path, key: &str, line: &LineBox, from: u64) {
-    if !collector.store_incremental {
+    if !collector.store_incremental || collector.evidence_only_backfill() {
         return;
     }
     collector.set_pending(kind, key, |print| {
@@ -1354,7 +1354,7 @@ fn read_open_file(
     let compressed = kind == "codex" && path_text(path).ends_with(".jsonl.zst");
     let skip = line_box.through;
     if plain_codex {
-        line_box.plain_messages = collector.messages_wanted;
+        line_box.plain_messages = collector.messages_wanted && !collector.evidence_only_backfill();
         if line_box.plain_messages && line_box.codex_prefix.is_none() {
             line_box.codex_prefix = if skip == 0 {
                 Some(DualXxh64::new())
@@ -2433,7 +2433,7 @@ fn scan_codex_work(
             let append = line_box.plain_append_from;
             match outcome {
                 Outcome::Cut => {
-                    if !collector.row_cap && append == 0 {
+                    if !collector.row_cap && append == 0 && !collector.evidence_only_backfill() {
                         if replaces_prior && from == 0 && line_box.through > 0 {
                             collector.codex_replaced_files.insert(key.clone());
                         }
@@ -2451,6 +2451,8 @@ fn scan_codex_work(
                         } else {
                             collector.read_extend("codex", &key);
                         }
+                    } else if collector.evidence_only_backfill() {
+                        collector.cut_file("codex", &key, from, line_box.through, Value::Null, path);
                     }
                     return true;
                 }

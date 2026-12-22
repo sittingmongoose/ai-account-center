@@ -28,6 +28,8 @@ const DEFAULT_CLAUDE_MAX_MIB: f64 = 40.0;
 
 const DEFAULT_ANTIGRAVITY_MAX_MIB: f64 = 40.0;
 
+const DEFAULT_OMP_MAX_MIB: f64 = 56.0;
+
 fn knob(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
@@ -417,5 +419,108 @@ fn a_live_shaped_antigravity_pass_peak() {
         kib as f64 / 1024.0 <= max,
         "antigravity pass peak {:.1} MiB > {max} MiB",
         kib as f64 / 1024.0
+    );
+}
+
+#[test]
+#[ignore = "benchmark: run on purpose with a release aac-agent (see the module comment)"]
+fn a_many_file_omp_cold_and_backfill_pass_peak() {
+    let files = knob("AAC_R4_OMP_FILES", 9_000);
+    let binary = std::env::var_os("AAC_AGENT_BENCH_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_aac-agent")));
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".ccs")).unwrap();
+    let sessions = home.path().join(".omp/agent/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let at = ((now - DAY_MS) / 3_600_000) * 3_600_000;
+    for i in 0..files {
+        let line = format!(
+            "{{\"type\":\"message\",\"id\":\"m-{i}-0\",\"timestamp\":{at},\"message\":{{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":\"xxxxxxxxxxxxxxxxxxxx\",\"usage\":{{\"input\":100,\"output\":20,\"cacheRead\":0,\"cacheWrite\":0}}}}}}\n"
+        );
+        std::fs::write(sessions.join(format!("s{i:06}.jsonl")), line).unwrap();
+    }
+    let req = |prints: Value| {
+        frame(json!({
+            "kinds": ["omp"],
+            "minDateMs": now - 31 * DAY_MS,
+            "presence": false,
+            "messages": false,
+            "cwd": false,
+            "deadlineMs": 100_000,
+            "fingerprints": prints,
+        }))
+    };
+
+    let (cold, cold_kib) = run_agent(&binary, home.path(), &req(json!({})));
+    let cold_omp = &cold["kinds"]["omp"];
+    assert_eq!(cold_omp["state"], "ok", "{cold_omp}");
+    assert_ne!(cold_omp["partial"], true, "{cold_omp}");
+    let mut prior = cold_omp["fingerprints"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(prior.len(), files);
+    drop(cold);
+
+    let evidence_dir = home.path().join(".ccs/analytics-records-v1");
+    assert!(
+        evidence_dir.exists(),
+        "cold pass must create the record-evidence directory"
+    );
+    std::fs::remove_dir_all(&evidence_dir).unwrap();
+    for print in prior.values_mut() {
+        if let Some(map) = print.as_object_mut() {
+            map.remove("recorded");
+        }
+    }
+
+    let (backfill, backfill_kib) = run_agent(
+        &binary,
+        home.path(),
+        &req(json!({"omp": Value::Object(prior)})),
+    );
+    let bf_omp = &backfill["kinds"]["omp"];
+    assert_eq!(bf_omp["state"], "ok", "{bf_omp}");
+    assert_ne!(bf_omp["partial"], true, "{bf_omp}");
+    let bf_prints = bf_omp["fingerprints"].as_object().unwrap();
+    assert_eq!(bf_prints.len(), files);
+    assert!(
+        bf_prints.values().all(|p| p["recorded"] == true),
+        "every backfilled print is marked recorded"
+    );
+    let rec_count = std::fs::read_dir(evidence_dir.join(aac_usage::kind_folder("omp")))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".rec"))
+        .count();
+    assert_eq!(
+        rec_count, files,
+        "backfill must materialize every record entry"
+    );
+
+    let mib = |kib: u64| kib as f64 / 1024.0;
+    eprintln!(
+        "R4 many-file omp scan peak (VmHWM): cold {:.1} MiB, backfill {:.1} MiB; {files} files",
+        mib(cold_kib),
+        mib(backfill_kib),
+    );
+    let max = std::env::var("AAC_R4_MAX_MIB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(DEFAULT_OMP_MAX_MIB);
+    assert!(
+        mib(cold_kib) <= max,
+        "many-file omp cold pass peak {:.1} MiB > {max} MiB",
+        mib(cold_kib)
+    );
+    assert!(
+        mib(backfill_kib) <= max,
+        "many-file omp backfill pass peak {:.1} MiB > {max} MiB",
+        mib(backfill_kib)
     );
 }

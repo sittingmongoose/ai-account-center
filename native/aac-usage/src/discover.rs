@@ -985,8 +985,16 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
     }
     let failed = collector.read_failures.get(kind);
     let settled: Vec<&crate::prior::PriorPrint> = settled_prints(collector, kind).collect();
-    let found = collector.pending.get(kind).map_or(0, |m| {
-        m.keys().filter(|k| !failed.is_some_and(|f| f.contains(*k))).count()
+    let pending = collector.pending.get(kind);
+    let fresh = collector.fresh.get(kind);
+    let found = pending.map_or(0, |m| {
+        m.keys()
+            .filter(|k| !failed.is_some_and(|f| f.contains(*k)) && !fresh.is_some_and(|f| f.contains_key(*k)))
+            .count()
+    }) + fresh.map_or(0, |m| {
+        m.iter()
+            .filter(|(k, p)| !p.session_rebound && !failed.is_some_and(|f| f.contains(*k)))
+            .count()
     }) + failed.map_or(0, |s| s.len())
         + settled.len();
     let newest = roots.iter().filter_map(|r| r["counts"]["newestMtime"].as_i64()).max();
@@ -1052,8 +1060,11 @@ fn settled_prints<'a>(
     kind: &'a str,
 ) -> impl Iterator<Item = &'a crate::prior::PriorPrint> + 'a {
     let pending = collector.pending.get(kind);
+    let fresh = collector.fresh.get(kind);
     let failed = collector.read_failures.get(kind);
-    let has_overlays = pending.is_some_and(|p| !p.is_empty()) || failed.is_some_and(|f| !f.is_empty());
+    let has_overlays = pending.is_some_and(|p| !p.is_empty())
+        || fresh.is_some_and(|f| !f.is_empty())
+        || failed.is_some_and(|f| !f.is_empty());
     collector
         .settled
         .get(kind)
@@ -1064,7 +1075,9 @@ fn settled_prints<'a>(
                 return true;
             }
             let text = key.to_hex_string();
-            !pending.is_some_and(|p| p.contains_key(&text)) && !failed.is_some_and(|f| f.contains(&text))
+            !pending.is_some_and(|p| p.contains_key(&text))
+                && !fresh.is_some_and(|f| f.contains_key(&text))
+                && !failed.is_some_and(|f| f.contains(&text))
         })
         .filter_map(move |key| collector.prior_print_hash(kind, key))
 }

@@ -1419,16 +1419,22 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
     } else {
         let kept = if paged {
             note_records(collector, &filekey, members, &out);
-            collector.read_exact(KIND, &filekey);
-            send_page(collector, &filekey, page)
+            let kept = send_page(collector, &filekey, page);
+            if kept {
+                collector.read_exact(KIND, &filekey);
+            }
+            kept
         } else {
-            collector.read_whole(KIND, &filekey);
             collector.record_sessions(
                 KIND,
                 &filekey,
                 members.iter().filter_map(|member| member.key.clone()).collect(),
             );
-            send_rows(collector, &filekey, members, &out)
+            let kept = send_rows(collector, &filekey, members, &out);
+            if kept {
+                collector.read_whole(KIND, &filekey);
+            }
+            kept
         };
         if !kept {
             collector.drop_file_rows(&HashSet::from([filekey.clone()]));
@@ -1473,7 +1479,7 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         };
         collector.set_pending(KIND, &filekey, |print| print.progress = progress);
     }
-    collector.confirm_grok_file(&filekey);
+    collector.confirm_file(KIND, &filekey);
 }
 
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {

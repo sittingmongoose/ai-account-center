@@ -390,7 +390,7 @@ impl Entry {
                 print.grok_turns = Some(Arc::clone(&saved.record))
             });
         }
-        collector.confirm_grok_file(&self.key);
+        collector.confirm_file(KIND, &self.key);
     }
 }
 

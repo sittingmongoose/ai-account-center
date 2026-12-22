@@ -689,19 +689,27 @@ pub(crate) mod private_files {
         file.sync_data()
     }
 
-    pub(crate) fn write_temp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    pub(crate) fn open_temp(dir: &Path, name: &str) -> io::Result<(PathBuf, File)> {
         let temp = dir.join(format!("{name}{TEMP_SUFFIX}"));
-        let written = private_options().open(&temp).and_then(|mut file| {
+        match private_options().open(&temp).and_then(|file| {
             file.set_len(0)?;
-            file.write_all(bytes)
-        });
-        match written {
-            Ok(()) => Ok(temp),
+            Ok(file)
+        }) {
+            Ok(file) => Ok((temp, file)),
             Err(error) => {
                 let _ = fs::remove_file(&temp);
                 Err(error)
             }
         }
+    }
+
+    pub(crate) fn write_temp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+        let (temp, mut file) = open_temp(dir, name)?;
+        if let Err(error) = file.write_all(bytes) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        Ok(temp)
     }
 
     pub(crate) fn publish(temp: &Path, dest: &Path) -> io::Result<()> {

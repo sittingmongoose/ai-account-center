@@ -3610,9 +3610,19 @@ fn finalize_kind(
         if let Some(fresh_map) = collector.fresh.get(kind)
             && let Some(prior_map) = collector.prior_kind(kind)
         {
+            let msg_files: HashSet<&str> = if collector.messages_wanted {
+                collector
+                    .messages
+                    .iter()
+                    .filter(|message| message.kind == kind)
+                    .map(|message| message.filekey.as_str())
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             for (key, print) in fresh_map {
                 if let Some(prior) = prior_map.get_str(key) {
-                    if collector.messages_wanted {
+                    if !msg_files.is_empty() && msg_files.contains(key.as_str()) {
                         prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
                     }
                     let replaces_prior = match kind {
@@ -3623,7 +3633,10 @@ fn finalize_kind(
                     if !replaces_prior && same_unchanged_aggregate(prior, print) {
                         prior_unchanged.insert(key.clone());
                     }
-                    if !replaces_prior && same_saved_print(prior_map, prior, print) {
+                    if !replaces_prior
+                        && !collector.evidence_backfill(kind, key)
+                        && same_saved_print(prior_map, prior, print)
+                    {
                         prior_quiet.insert(key.clone());
                     }
                 }

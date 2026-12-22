@@ -288,6 +288,7 @@ pub struct Collector {
     ledger: HashMap<String, LedgerView>,
     seals: crate::seal::Seals,
     pub(crate) decoded: Option<crate::read::decoded::Cache>,
+    evidence_only_backfill: bool,
 }
 
 struct LedgerView {
@@ -553,6 +554,7 @@ impl Collector {
             ledger: HashMap::new(),
             seals: crate::seal::Seals::none(),
             decoded: None,
+            evidence_only_backfill: false,
         }
     }
 
@@ -575,11 +577,23 @@ impl Collector {
     }
 
     fn fresh_print_weight(&self, kind: &str, key: &str, print: &Print) -> usize {
-        if self.messages_before_ms.is_none() && self.prior_print(kind, key).is_none() {
+        if self.messages_before_ms.is_some() {
+            return 0;
+        }
+        let prior = self.prior_print(kind, key);
+        if prior.is_none() || self.evidence_backfill(kind, key) || !util::same_prior_print(prior, print) {
             OutputBudget::print_wire(key, print)
         } else {
             0
         }
+    }
+
+    pub(crate) fn evidence_only_backfill(&self) -> bool {
+        self.evidence_only_backfill
+    }
+
+    pub(crate) fn set_evidence_only_backfill(&mut self, value: bool) {
+        self.evidence_only_backfill = value;
     }
 
     fn insert_fresh(&mut self, kind: &str, key: String, print: Print) {
@@ -993,6 +1007,7 @@ impl Collector {
     }
 
     pub fn read_failure(&mut self, kind: &str, key: String) {
+        self.evidence_only_backfill = false;
         if let Some(pending) = self.pending.get_mut(kind) {
             pending.remove(&key);
         }
@@ -1210,9 +1225,8 @@ impl Collector {
             .or_default()
             .insert(key.clone(), current);
         let backfill = self.evidence_backfill(kind, &key);
-        if same
+        let unchanged = same
             && clock_known
-            && !backfill
             && !unsent
             && !resuming
             && !needs_checkpoint
@@ -1220,12 +1234,9 @@ impl Collector {
             && !recheck_omp_skipped
             && !replay_prefix
             && !reread_codex
-            && !recheck_grok
-        {
-            None
-        } else {
-            Some(key)
-        }
+            && !recheck_grok;
+        self.evidence_only_backfill = kind != crate::read::grok::KIND && unchanged && backfill;
+        if unchanged && !backfill { None } else { Some(key) }
     }
 
     pub(crate) fn restore_plain_codex_messages(
@@ -1247,6 +1258,9 @@ impl Collector {
         complete: bool,
         floor: Option<u64>,
     ) {
+        if self.evidence_only_backfill {
+            return;
+        }
         self.msg_cursor.remove(&("codex".to_owned(), key.to_owned()));
         match floor {
             Some(floor) if prefix.end < floor => self.keep_prior_message_cursor(key),
@@ -1264,13 +1278,20 @@ impl Collector {
     }
 
     pub fn cut_file(&mut self, kind: &str, key: &str, from: u64, through: u64, state: Value, path: &Path) {
+        if self.evidence_only_backfill {
+            self.evidence_only_backfill = false;
+            if let Some(prints) = self.pending.get_mut(kind) {
+                prints.remove(key);
+            }
+            return;
+        }
         if through <= from {
             return;
         }
         if kind == "codex" {
             self.note_codex_read_from(key, from);
         }
-        let Some(mut print) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
+        let Some(mut print) = self.pending.get_mut(kind).and_then(|m| m.remove(key)) else {
             return;
         };
         self.carry_prior_flags(kind, key, &mut print, self.usage_skip_rechecks.contains(key));
@@ -1312,7 +1333,7 @@ impl Collector {
     }
 
     pub fn sent_through(&mut self, kind: &str, key: &str, path: &Path, through: Option<u64>) {
-        if !self.messages_wanted {
+        if !self.messages_wanted || self.evidence_only_backfill {
             return;
         }
         let Some(size) = self.pending.get(kind).and_then(|m| m.get(key)).map(|p| p.size) else {
@@ -1368,7 +1389,7 @@ impl Collector {
         if through <= from {
             return;
         }
-        let Some(mut print) = self.pending.get("omp").and_then(|m| m.get(key)).cloned() else {
+        let Some(mut print) = self.pending.get_mut("omp").and_then(|m| m.remove(key)) else {
             return;
         };
         self.carry_prior_flags("omp", key, &mut print, true);
@@ -1389,17 +1410,11 @@ impl Collector {
     }
 
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
-        let Some(pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
+        self.evidence_only_backfill = false;
+        let Some(pending) = self.pending.get_mut(kind).and_then(|m| m.remove(key)) else {
             return;
         };
         self.keep_confirmed(kind, key, pending);
-    }
-
-    pub(crate) fn confirm_grok_file(&mut self, key: &str) {
-        let kind = crate::read::grok::KIND;
-        if let Some(pending) = self.pending.get_mut(kind).and_then(|m| m.remove(key)) {
-            self.keep_confirmed(kind, key, pending);
-        }
     }
 
     fn carry_prior_flags(&self, kind: &str, key: &str, print: &mut Print, rechecked_skip: bool) {
@@ -1454,6 +1469,7 @@ impl Collector {
     }
 
     pub fn reopen_file(&mut self, kind: &str, key: &str) {
+        self.evidence_only_backfill = false;
         if let Some(old) = self.fresh.get_mut(kind).and_then(|prints| prints.remove(key)) {
             let sub = self.fresh_print_weight(kind, key, &old);
             self.output.sub_fresh_print(sub);
@@ -1710,7 +1726,7 @@ impl Collector {
     }
 
     pub(crate) fn usage(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
-        if !self.usage_rows(usage) {
+        if !self.evidence_only_backfill && !self.usage_rows(usage) {
             return false;
         }
         self.note_record(usage);
@@ -2149,6 +2165,10 @@ impl Collector {
     }
 
     pub fn drop_kind(&mut self, kind: &str) {
+        self.evidence_only_backfill = false;
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.drop_kind(kind);
+        }
         self.prior.kinds.remove(kind);
         self.settled.remove(kind);
         self.fresh.remove(kind);
@@ -2190,6 +2210,9 @@ impl Collector {
     }
 
     pub fn note_session(&mut self, kind: &str, raw_id: &str, cwd: Option<String>) {
+        if self.evidence_only_backfill {
+            return;
+        }
         let (Some(key), Some(hash)) = (
             util::session_key(kind, Some(raw_id)),
             util::session_hash(kind, Some(raw_id)),
@@ -2284,7 +2307,8 @@ impl Collector {
         cost: f64,
         offset: Option<u64>,
     ) -> bool {
-        if !self.messages_wanted
+        if self.evidence_only_backfill
+            || !self.messages_wanted
             || self.capture.is_some()
             || self
                 .messages_before_ms

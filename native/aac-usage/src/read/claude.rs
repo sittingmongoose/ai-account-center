@@ -541,9 +541,13 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
             .cloned()
             .unwrap_or_default();
         let mut changed = false;
+        let mut needs_rows = false;
         let mut usable = Vec::new();
         for path in &group {
-            changed = collector.note_file("claude", path, Some(&deps)).is_some() || changed;
+            if collector.note_file("claude", path, Some(&deps)).is_some() {
+                changed = true;
+                needs_rows |= !collector.evidence_only_backfill();
+            }
             let key = util::filekey("claude", path);
             if collector.is_pending("claude", &key) {
                 let group_id = identity.clone();
@@ -555,6 +559,7 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
             }
         }
         if usable.len() != group.len() {
+            collector.set_evidence_only_backfill(false);
             continue;
         }
         if !changed {
@@ -563,6 +568,7 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
             }
             continue;
         }
+        collector.set_evidence_only_backfill(!needs_rows);
         let mut stamped: Vec<(u64, PathBuf)> = Vec::new();
         for path in &usable {
             match std::fs::metadata(path) {
@@ -699,19 +705,23 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
                         last_line_end(path, size, collector.deadline())
                     })
                 });
-                collector.sent_through("claude", &key, path, through);
+                if needs_rows {
+                    collector.sent_through("claude", &key, path, through);
+                }
                 collector.confirm_file("claude", &key);
                 if group.len() > 1 {
                     collector.read_whole("claude", &key);
                 }
             }
         }
-        collector.replaced_files.extend(members.iter().cloned());
-        for old in previous {
-            if let Some(keys) = prior_groups.get(&old) {
-                collector
-                    .replaced_files
-                    .extend(keys.iter().map(CompactHash::to_hex_string));
+        if needs_rows {
+            collector.replaced_files.extend(members.iter().cloned());
+            for old in previous {
+                if let Some(keys) = prior_groups.get(&old) {
+                    collector
+                        .replaced_files
+                        .extend(keys.iter().map(CompactHash::to_hex_string));
+                }
             }
         }
     }
