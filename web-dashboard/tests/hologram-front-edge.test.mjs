@@ -620,11 +620,10 @@ for (const kind of [...level,...hilly]) test(`In ${kind} no line of the ground's
       if (rows[1].front || Math.abs(rows[2].x)>half[0] || Math.abs(rows[2].y)>half[1]) continue;
       const hair=.004,wide=(upper,lower)=>Math.hypot(rows[upper].x-rows[lower].x,rows[upper].y-rows[lower].y),across=wide(2,3);
       if (across<.1 || wide(0,1)<.1) continue;
-      const wall=between(at,2,3,hair/across);
-      for (const [name,color] of [['past the crest',between(at,0,1,1+hair/wide(0,1))],['short of the wall',between(at,2,3,-hair/across)]]) {
+      for (const [name,spot] of [['past the crest',[at,0,1,1+hair/wide(0,1)]],['short of the wall',[at,2,3,-hair/across]]]) {
         looked++;
-        const off=Math.max(...color.map((v,k)=>Math.abs(v-wall[k])));
-        assert.ok(off<.04,`${inspect ? 'close' : 'wide'} from ${x}, ${name} at place ${at}: ${color.map(v=>v.toFixed(2))} beside ${wall.map(v=>v.toFixed(2))}`);
+        const color=between(...spot),wall=between(...spot,2.5),off=Math.max(...color.map((v,k)=>Math.abs(v-wall[k])));
+        assert.ok(off<.002,`${inspect ? 'close' : 'wide'} from ${x}, ${name} at place ${at}: ${color.map(v=>v.toFixed(2))} where the wall is ${wall.map(v=>v.toFixed(2))}`);
       }
     }
   }
