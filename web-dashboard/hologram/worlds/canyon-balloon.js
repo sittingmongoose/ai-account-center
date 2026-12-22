@@ -210,7 +210,7 @@ function rimBalloon(kit,geometry,direction) {
     craft.name='Balloon over the rim';
     return craft;
   }
-  visitor(kit,build,{path:ridge,period:66,size:.0216,start:.2,sun:direction,
+  visitor(kit,build,{path:ridge,period:66,size:.0216,start:.2,hull:[[0,0,5.1],[0,-4.6,3],[0,-8.2,1.6]],sun:direction,
     lamp:{at:[0,-6.6,0],color:[1,.46,.12],level:seconds=>.25+1.5*burnerHeat(seconds,0)},
     steer(node,{seconds}) {
       burn.value=burnerPhase(seconds,0);

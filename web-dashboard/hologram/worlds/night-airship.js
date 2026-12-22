@@ -4,7 +4,7 @@ import { scenery } from './scenery.js';
 import { flightPath, visitor } from './frame-flight.js';
 
 const {PI,cos,sin,sqrt,abs,max,min}=Math;
-const loop=flightPath([[.38,1.5,-.42],[.5,.9,-.2],[.44,.56,-.02],[.16,.44,.16],[-.12,.52,.32],[-.2,.72,.5],[-.02,.86,.62],[.3,.885,.65],[.55,.88,.61],[.7,.8,.46],[.745,.755,.18],[.735,.75,-.1],[.71,.78,-.3],[.64,1.02,-.42],[.52,1.56,-.5]],false);
+const loop=flightPath([[1.5,.93,.8],[1.15,.92,.86],[.8,.9,.92],[.45,.87,.97],[.1,.83,1.02],[-.25,.81,1.07],[-.6,.81,1.12],[-.95,.84,1.16],[-1.25,.88,1.19],[-1.52,.93,1.2]],false);
 const moon=new THREE.Vector3(-.42,.78,.46).normalize();
 const gores=32,frames=29,tilt=.5,searchlight=[.3,-.47,0];
 const girth=u=>.25*sqrt(max(0,1-abs(u)**2.35))*(1-.13*u-.1*u*u);
@@ -142,7 +142,7 @@ export function nightAirship(kit) {
     return ship;
   }
   const aim=new THREE.Quaternion(),size=new THREE.Vector3();
-  visitor(kit,build,{path:loop,period:32,share:.625,start:1-1.5/32,size:.2,sun:moon,
+  visitor(kit,build,{path:loop,period:32,share:.625,start:1-1.5/32,size:.2,hull:[[-.72,0,.3],[-.36,0,.3],[0,-.1,.45],[.36,0,.3],[.72,0,.3]],sun:moon,
     lamp:{at:searchlight,color:[1,.72,.42],level:()=>1.7},
     steer(node,{way,seconds}) {
       const {uniforms}=node.material;

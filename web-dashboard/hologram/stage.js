@@ -164,6 +164,8 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   const veils = [];
   const details = [];
   const cleanup = [];
+  let entered = 1;
+  const enter = t => { for (const fn of callbacks) fn(t); };
   const page = pageOf(exhibit, selected);
   const orbit = exhibit.kind === 'heat' && exhibit.heatView === 'dial' ? new THREE.Group() : undefined;
   if (orbit) root.add(orbit);
@@ -191,6 +193,12 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     detail: fn => details.push(fn),
     release: fn => cleanup.push(fn),
     animate: fn => callbacks.push(fn),
+    fullGrown(look) {
+      enter(1);
+      const seen = look();
+      enter(entered);
+      return seen;
+    },
     follow: fn => followers.push(fn),
     prepareView: fn => sightlines.push(fn),
     pick: (node, item) => targets.set(node, item),
@@ -211,7 +219,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     if (!builder) throw new Error('Unregistered scene ' + exhibit.kind);
     builder(kit);
     for (const fn of ticks) fn(0);
-    for (const fn of callbacks) fn(1);
+    enter(1);
     if (anchoredSea(kit)) {
       const subject = subjectBody({ root, kind });
       if (subject.length) {
@@ -271,7 +279,8 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
       for (const fn of followers) fn();
     },
     frame(t) {
-      for (const fn of callbacks) fn(t);
+      entered = t;
+      enter(t);
     },
     prepareView(eye,quality = 1,pixels = 1600) {
       for (const fn of details) fn(quality,pixels);
