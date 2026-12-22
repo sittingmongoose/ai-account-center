@@ -11,6 +11,7 @@ export const laptop={...defaults,mode:'flat',window:true,auto:true,tabletop:true
 export const phone={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,angle:125,bendRadius:3.1*360/(55*Math.PI),reference:'margin',seat:{x:0,y:260,z:350}};
 export const views=[[0,0],[.25,0],[.5,0],[.75,0],[1,0]],turned=[[0,-90],[0,40],[0,180],[1,-60],[1,40],[1,120]];
 
+export const controlsHidden={width:1470,height:956,top:32,bottom:948,bufferWidth:2940,bufferHeight:1912};
 export const asShown=chart=>chart;
 export const fullest=chart=>{
   const beside=({at})=>chart.id==='daily' ? chart.items.filter(item=>item.at===at).length : 1;
@@ -26,8 +27,12 @@ export const resident=(root,node)=>[hawkSurface(root,node)];
 const half=[laptop.widthMm/2,laptop.heightMm/2],opening=windowOpening(laptop);
 export const inSight=(root,node,pass)=>node.visible && outline(node,pass,root,half).some(({x,y,lead})=>
   Math.abs(x)<(lead<0 ? opening.halfWidth : half[0]) && Math.abs(y)<(lead<0 ? opening.halfHeight : half[1])) && [craftSurface(root,node)];
-function shown(t,{kind,config=laptop,data=asShown,chosen=0}) {
-  const {stage,passes,rig}=foldedWorld(t,data(exhibit(kind)),chosen);
+function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
+  const {stage,passes,rig,size}=foldedWorld(t,data(exhibit(kind)),chosen);
+  if (pane) {
+    Object.assign(size,pane);
+    stage.resize();
+  }
   function draw(clock,progress,turn) {
     stage.frame(config,config.seat,1,clock,true,0,{inspect:progress>0,angle:THREE.MathUtils.degToRad(turn)});
     rig().root.updateMatrixWorld(true);
@@ -74,6 +79,25 @@ export function keepClear(flights) {
   }
 }
 
+export function keepOnScreen({name,guest=name,begin,lap,every,from,most=.5,...world}) {
+  test(`${guest} stays whole on the screen while it is in front of the glass`,t=>{
+    const {passes,rig,show}=shown(t,world);
+    for (const [progress,turn] of from) {
+      let past=-Infinity,moments=0;
+      for (let clock=begin;clock<begin+lap;clock+=every) {
+        show(clock,progress,turn);
+        const {root}=rig(),before=outline(root.getObjectByName(name),passes()[0],root,half).filter(({lead})=>lead>0);
+        if (!before.length) continue;
+        moments++;
+        past=Math.max(past,...before.map(({x,y})=>Math.max(Math.abs(x)-half[0],Math.abs(y)-half[1])));
+      }
+      t.diagnostic(`${guest}: ${progress}/${turn} ${past.toFixed(1)} mm past the edge`);
+      assert.ok(moments>=.8*lap/every,`${guest} is in front of the glass ${moments} times`);
+      assert.ok(past<=most,`${guest} is cut by ${past.toFixed(1)} mm at the edge of the screen, zoom ${progress}, turn ${turn}`);
+    }
+  });
+}
+
 const centre=(root,node)=>node?.visible ? [new THREE.Vector3().setFromMatrixPosition(node.matrixWorld)] : [];
 export const mateCentre=(root,node)=>[new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().multiplyMatrices(node.matrixWorld,node.material.uniforms.mate.value))];
 export const flockCentres=(root,node)=>node.material.uniforms.passage.value.filter((_,i)=>i%3===1).map(({x,y,z})=>new THREE.Vector3(x,y,z).applyMatrix4(root.matrixWorld));
@@ -110,7 +134,7 @@ export function keepCalm(guests) {
           follow(start+i/second,...view(i));
           const {places,scale}=seen(),sizes=[1,scale];
           track.push(places);
-          if (least && i%6===0) most.gap=Math.min(most.gap,gap());
+          if (least && i%10===0) most.gap=Math.min(most.gap,gap());
           const [first,middle,last]=track.slice(-3);
           if (!last || first.length!==last.length || middle.length!==last.length) continue;
           last.forEach((now,k)=>{

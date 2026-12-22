@@ -7,6 +7,12 @@ const { PI, abs, atan2, ceil, cos, exp, floor, max, min, sin } = Math;
 export const stride = .12;
 const sideways = new Vector3(1, 0, 0), upward = new Vector3(0, 1, 0);
 const tall = .64;
+const bend = .03;
+
+function atMost(limit, value) {
+  const over = value - limit + bend;
+  return over <= 0 ? value : over >= 2 * bend ? limit : value - over * over / (4 * bend);
+}
 
 function halfBorder(config) {
   return displayWindow(config) ? config.widthMm / 4 - windowOpening(config).halfWidth / 2 : marginInset / 2 * config.widthMm;
@@ -24,7 +30,13 @@ export function shineOnFrame(phase, ...lamps) {
 export function glassFrame({ phase, root }) {
   const frame = new Matrix4(), inward = new Matrix4(), centre = new Vector3(), extent = new Vector3();
   const seated = new Vector3(), normal = new Vector3(), upright = new Quaternion(), untouched = new Quaternion(), turned = new Quaternion();
-  let across = 0, range = 0, wingspan = 0;
+  const swing = new Quaternion(), middle = new Vector3(), rise = new Vector3(), spot = new Vector3(), mast = new Vector3(), blade = new Vector3(), tail = new Vector3();
+  let across = 0, range = 0, wingspan = 0, span = 0, edge = 0;
+  const nearness = point => (range - centre.subVectors(seated, point).dot(normal)) / range;
+  function heightOnGlass(point) {
+    const near = nearness(point);
+    return point.addScaledVector(seated, -near).divideScalar(1 - near).sub(middle).dot(rise) / span;
+  }
   return {
     upright, untouched,
     get across() { return across; },
@@ -41,21 +53,34 @@ export function glassFrame({ phase, root }) {
       frame.compose(centre, quaternion, extent).premultiply(inward);
       neutralSeat(phase, pass, seated).applyMatrix4(inward);
       across = centre.setFromMatrixColumn(frame, 0).length();
+      span = rise.setFromMatrixColumn(frame, 1).length();
+      rise.divideScalar(span);
+      edge = 1 + border * unitsPerMm / extent.y;
       wingspan = across * growth;
       normal.setFromMatrixColumn(frame, 2).normalize();
-      range = centre.setFromMatrixPosition(frame).sub(seated).negate().dot(normal);
+      range = centre.copy(middle.setFromMatrixPosition(frame)).sub(seated).negate().dot(normal);
       upright.setFromAxisAngle(upward, 2 * atan2(quaternion.y, quaternion.w)).premultiply(root.getWorldQuaternion(turned).invert());
-      untouched.setFromAxisAngle(upward, phase.swing ?? 0).multiply(upright);
+      untouched.copy(swing.setFromAxisAngle(upward, phase.swing ?? 0)).multiply(upright);
       return true;
     },
     seen(side, height, lead, out) {
       return out.set(side, height, 0).applyMatrix4(frame).lerp(seated, lead * across / range);
     },
     lead(point) {
-      return (range - centre.subVectors(seated, point).dot(normal)) / across;
+      return nearness(point) * range / across;
     },
     toward(point, out) {
       return out.subVectors(seated, point).normalize();
+    },
+    keepUnderEdge(point, pose, craft, size, hold) {
+      const near = nearness(spot.copy(point).applyQuaternion(turned.copy(swing).invert()));
+      const share = hold * MathUtils.smoothstep(near * range / across, 0, .1) * MathUtils.smoothstep(abs(swing.w), .966, 1);
+      if (share === 0) return point;
+      mast.copy(upward).applyQuaternion(pose).applyQuaternion(turned);
+      blade.copy(rise).addScaledVector(mast, -rise.dot(mast)).setLength(craft.rotor).addScaledVector(mast, craft.crown);
+      tail.set(-craft.tail, craft.crown, 0).applyQuaternion(pose).applyQuaternion(turned);
+      const top = max(heightOnGlass(blade.multiplyScalar(size).add(spot)), heightOnGlass(tail.multiplyScalar(size).add(spot)));
+      return point.addScaledVector(spot.copy(rise).applyQuaternion(swing), share * (atMost(edge, top) - top) * span * (1 - near));
     },
   };
 }
@@ -140,7 +165,7 @@ export function stagedRoute(phase, { wide, close, home, natural = 1, before = -I
       glass = frame;
       const zoom = phase.closeup ?? 0, around = before > -Infinity;
       const beyond = around ? MathUtils.smoothstep(zoom, .25, 1) : zoom, down = MathUtils.smoothstep(zoom, .55, 1);
-      const forth = around ? MathUtils.smoothstep(zoom, 0, .55) * (1 - MathUtils.smoothstep(zoom, .7, 1)) : 0;
+      const forth = around ? MathUtils.smoothstep(zoom, 0, .55) * (1 - MathUtils.smoothstep(zoom, .6, 1)) : 0;
       rows.forEach((row, i) => {
         const [far, close] = row.stops;
         const high = place(far, i, row.spot).y;

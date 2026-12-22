@@ -6,8 +6,9 @@ import { glassAcross, glassFrame, placedAt, shineOnFrame, stagedRoute } from './
 import { rotorFlurry } from './rotor-flurry.js';
 
 const { clamp, degToRad, lerp, smoothstep } = MathUtils;
-const { abs, exp, floor, tanh } = Math;
+const { abs, exp, floor, max, tanh } = Math;
 const opening = 21, first = 6, beat = 2, reaction = .7;
+const craft = { rotor: 4.92, crown: 1.92, tail: 8.12 };
 const forward = new Vector3(1, 0, 0), upward = new Vector3(0, 1, 0), starboard = new Vector3(0, 0, 1);
 const tailLight = [-7.59, 1.7, 0];
 const leaves = [12, 15], returns = [46, 49.5];
@@ -16,20 +17,20 @@ const onCircuit = heading => ({ pose: [heading] });
 const wide = [
   onCircuit(124), onCircuit(124), onCircuit(126), onCircuit(130), placedAt(26.84, 12.52, 30.04, 1.282, 138),
   placedAt(35.47, 16.08, 20.5, 1.053, 150), placedAt(46.13, 19.88, 5.41, 1.053, 176), placedAt(54.57, 17.25, -18.25, 1.144, 214),
-  placedAt(44.01, 17.63, -20.36, 1.19, 266), placedAt(40.01, 15.4, -20.06, 1.396, 332), placedAt(43.52, 15.3, -18.46, 1.648, 387),
-  placedAt(48.83, 17.42, -17.71, 1.923, 406), placedAt(51.03, 20.89, -14.67, 2.106, 404), placedAt(50.98, 21.88, -14.31, 2.106, 385),
-  placedAt(51.08, 21.37, -14.39, 1.968, 360), placedAt(52.38, 21.78, -11.02, 1.74, 336), placedAt(50.53, 20.62, -2.14, 1.19, 315),
+  placedAt(46, 17.63, -20.36, 1.19, 266), placedAt(43, 15.4, -20.06, 1.396, 332), placedAt(45.5, 15.3, -18.46, 1.648, 387),
+  placedAt(48.83, 17.42, -17.71, 1.923, 406), placedAt(49.9, 21.3, -14.67, 2.106, 404), placedAt(49.8, 22.2, -14.31, 2.106, 385),
+  placedAt(49.9, 21.9, -14.39, 1.968, 360), placedAt(51.6, 22.3, -11.02, 1.74, 336), placedAt(50.53, 20.62, -2.14, 1.19, 315),
   placedAt(44.38, 19.16, 9.29, 1.053, 294), placedAt(35.21, 17.34, 17.8, 1.099, 265), placedAt(24.97, 16.46, 26.64, 1.19, 226),
   placedAt(15.57, 13.67, 40.68, 1.305, 160),
 ];
 const close = [
-  placedAt(13.62, 5.24, 12.21, .55, 362), placedAt(13.41, 5.1, 11.96, .55, 370), placedAt(13.23, 5.14, 11.97, .55, 380),
-  placedAt(13.18, 5.14, 12.05, .55, 392), placedAt(13.1, 5.09, 12, .55, 405), placedAt(13.1, 5.09, 12, .55, 420),
-  placedAt(13.18, 5.14, 12.05, .55, 435), placedAt(13.28, 5.05, 11.99, .55, 450), placedAt(13.38, 5.05, 11.82, .55, 465),
-  placedAt(13.61, 5.01, 11.73, .55, 480), placedAt(14.16, 4.98, 11.6, .572, 482), placedAt(15.34, 4.92, 11.18, .616, 440),
-  placedAt(16.82, 5.3, 10.78, .737, 392), placedAt(18.32, 5.53, 10.91, .869, 366), placedAt(17.65, 4.83, 10.84, .88, 344),
-  placedAt(17.25, 5.43, 11.83, .858, 318), placedAt(18.26, 6.87, 14.46, .55, 291), placedAt(16.17, 7.25, 16.62, .506, 270),
-  placedAt(15.16, 7.12, 16.48, .55, 290), placedAt(14.37, 6.32, 14.73, .55, 325), placedAt(14.01, 5.69, 13.04, .55, 352),
+  placedAt(14.24, 4.28, 10.08, .55, 362), placedAt(14.03, 4.2, 9.83, .55, 370), placedAt(13.85, 4.3, 9.84, .55, 380),
+  placedAt(13.8, 4.3, 9.92, .55, 392), placedAt(13.72, 4.25, 9.87, .55, 405), placedAt(13.72, 4.25, 9.87, .55, 420),
+  placedAt(13.8, 4.3, 9.92, .55, 435), placedAt(13.9, 4.21, 9.86, .55, 450), placedAt(14, 4.21, 9.69, .55, 465),
+  placedAt(14.23, 4.17, 9.6, .55, 480), placedAt(14.78, 4.14, 9.47, .572, 482), placedAt(15.8, 4.9, 10.2, .616, 440),
+  placedAt(16.82, 5.3, 10.78, .737, 392), placedAt(18.32, 5.53, 10.91, .869, 366), placedAt(17.65, 5.1, 10.84, .88, 344),
+  placedAt(18.11, 5.9, 12.3, .858, 318), placedAt(17.68, 5.1, 12.2, .55, 291), placedAt(15.4, 5.3, 12.9, .506, 270),
+  placedAt(14.4, 5.1, 12.6, .55, 290), placedAt(13.79, 4.5, 11.4, .55, 325), placedAt(14.63, 4.7, 10.91, .55, 352),
 ];
 
 export function rescueSortie(kit, flight, reveal) {
@@ -47,6 +48,7 @@ export function rescueSortie(kit, flight, reveal) {
   const glow = { node: new Object3D(), color: [1, .1, .055], level: 0 };
   let flurry;
 
+  const settled = zoom => max(1 - smoothstep(zoom, 0, .2), smoothstep(zoom, .7, 1));
   const share = time => lerp(smoothstep(time, ...leaves) * (1 - smoothstep(time, ...returns)), 1, smoothstep(phase.closeup ?? 0, 0, .15));
   function sample(time) {
     const amount = share(time);
@@ -109,6 +111,7 @@ export function rescueSortie(kit, flight, reveal) {
     if (!strength || !glass.settle()) return;
     route.settle(glass);
     plane.quaternion.slerp(attitude(time), strength);
+    glass.keepUnderEdge(now.spot, turn, craft, now.size, settled(phase.closeup ?? 0));
     plane.position.copy(now.spot);
     plane.scale.setScalar(now.size);
     flight.relay();
