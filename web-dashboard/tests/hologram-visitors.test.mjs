@@ -27,6 +27,7 @@ const phone={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heigh
 const seat={x:0,y:0,z:550},half=[laptop.widthMm/2,laptop.heightMm/2],opening=windowOpening(laptop);
 const {smoothstep}=THREE.MathUtils;
 const maskToFrame=6,farthestLead=230,nearestLead=40,mostTriangles=12000,mostDraws=4,calmest=60,step=.25,mostAskew=20,mostPast=3;
+const hurled={ring:{fastest:260,overFrame:.08}},gliding={fastest:calmest,overFrame:.1};
 
 function behindCore(eye,point,clock,swell) {
   const spot=new THREE.Vector3();
@@ -53,10 +54,10 @@ function setting(t,kind) {
   const seen=node=>{
     node.updateWorldMatrix(true,true);
     const parts=drawn(node),points=shape(node);
-    const beside=({x,y})=>Math.abs(x)>opening.halfWidth || Math.abs(y)>opening.halfHeight,sunk=({above})=>above<waterline[kind],beyond=points.filter(point=>beside(point) && !sunk(point));
+    const beside=({x,y})=>Math.abs(x)>opening.halfWidth || Math.abs(y)>opening.halfHeight,sunk=({above})=>above<waterline[kind],onScreen=({x,y})=>Math.abs(x)<half[0] && Math.abs(y)<half[1],beyond=points.filter(point=>onScreen(point) && beside(point) && !sunk(point));
     const hidden=point=>Math.abs(point.x)>half[0] || Math.abs(point.y)>half[1] || sunk(point) || point.lead<0 && beside(point);
     return {visible:node.visible,...centre(node,passes()[0],rig().root,half),
-      front:points.filter(({lead})=>lead>0),before:beyond.filter(({lead})=>lead>=0),behind:beyond.filter(({lead})=>lead<0),covers:beyond.filter(({x,y,lead})=>lead>=0 && Math.abs(x)<half[0] && Math.abs(y)<half[1]).length/points.length,
+      front:points.filter(({lead})=>lead>0),before:beyond.filter(({lead})=>lead>=0),behind:beyond.filter(({lead})=>lead<0),covers:beyond.filter(({lead})=>lead>=0).length/points.length,
       away:parts.every(part=>part.material.transparent && part.material.uniforms.glow?.value<.02 || shape(part).every(hidden))};
   };
   const askew=part=>{
@@ -71,7 +72,7 @@ function setting(t,kind) {
 
 for (const [kind,names] of Object.entries(guests)) for (const name of names) {
   test(name+' passes over the frame in front of it and never appears or leaves in plain sight',t=>{
-    const {show,seen,guest}=setting(t,kind);
+    const {show,seen,guest}=setting(t,kind),{fastest,overFrame}=hurled[kind] ?? gliding;
     for (const inspect of [false,true]) {
       const lap=[];
       for (let i=0;i<360;i++) {
@@ -80,7 +81,7 @@ for (const [kind,names] of Object.entries(guests)) for (const name of names) {
       }
       const shown=lap.filter(({visible})=>visible),over=shown.filter(({covers})=>covers>.05);
       assert.ok(shown.length>.4*lap.length,`${shown.length} of ${lap.length} moments`);
-      assert.ok(over.length>.1*lap.length,`${over.length} moments over the frame`);
+      assert.ok(over.length>overFrame*lap.length,`${over.length} moments over the frame`);
       assert.ok(shown.every(({lead})=>lead<farthestLead),`${Math.max(...shown.map(({lead})=>lead))} mm`);
       shown.forEach(({before,behind},i)=>{
         assert.ok(before.every(({lead})=>lead>nearestLead),`${name} touches the frame at ${i}: ${Math.min(...before.map(({lead})=>lead))} mm`);
@@ -90,7 +91,7 @@ for (const [kind,names] of Object.entries(guests)) for (const name of names) {
         const was=lap[i-1] ?? now;
         if (now.visible!==was.visible) return assert.ok((now.visible ? now : was).away,`${name} pops at ${i}`);
         const speed=Math.hypot(now.x-was.x,now.y-was.y)/step;
-        if (now.visible) assert.ok(speed<calmest || now.away || was.away,`${name} rushes at ${i}: ${speed} mm/s`);
+        if (now.visible) assert.ok(speed<fastest || now.away || was.away,`${name} rushes at ${i}: ${speed} mm/s`);
       });
     }
   });

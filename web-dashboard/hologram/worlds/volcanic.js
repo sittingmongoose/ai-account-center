@@ -354,7 +354,7 @@ export function volcanic(kit) {
     bay.getObjectByName(name).userData.floods=true;
   bay.getObjectByName('Stratovolcano and lava deltas').userData.bluff=true;
   islandSunset(kit,{...light,...backcloth.uniforms});
-  lavaBombs(kit);
+  lavaBombs(kit,bay,surface.molten.value);
   function place() {
     const folded=phase.folded;
     const angle=root.rotation.y;

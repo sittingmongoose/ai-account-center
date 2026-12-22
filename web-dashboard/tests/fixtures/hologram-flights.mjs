@@ -12,6 +12,7 @@ export const phone={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.9
 export const views=[[0,0],[.25,0],[.5,0],[.75,0],[1,0]],turned=[[0,-90],[0,40],[0,180],[1,-60],[1,40],[1,120]];
 
 export const hull=(root,node)=>node.visible && [craftSurface(root,node)];
+export const aloft=(root,node)=>node.position.y>1.5*node.scale.y && hull(root,node);
 export const mate=(root,node)=>node.geometry.instanceCount>1 && [hawkSurface(root,node,{mate:true})];
 export const flock=(root,node)=>frameFlockSurface(node);
 export const resident=(root,node)=>[hawkSurface(root,node)];

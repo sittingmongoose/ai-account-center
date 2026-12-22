@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { assemble, craft, dice, disc, falling, foam, ink, loft, lumps, ringOf } from './craft.js';
 import { scenery } from './scenery.js';
-import { flightPath, visitor } from './frame-flight.js';
+import { visitor } from './frame-flight.js';
 
-const {PI,cos,sin,sqrt,abs,min,max,pow,hypot}=Math;
-const arc=flightPath([[-.05,1.16,-.36],[-.08,.86,-.24],[-.1,.7,-.04],[-.07,.665,.2],[.08,.795,.62],[.26,.812,1.02],[.45,.807,1.15],[.6,.68,1.19],[.725,.3,1.21],[.79,-.05,1.13],[.815,-.42,.95],[.83,-.82,.7]],false);
+const {PI,atan2,cos,sin,sqrt,abs,min,max,pow,hypot,floor,exp}=Math;
 const west=new THREE.Vector3(-.51,.43,-.74).normalize();
 const waterline=0,tumble=[.36,.82,.44];
+const pull=.62,fuse=.15,impact=3.1,launch=1.1,burst=2.3,flight=impact+burst,period=5.9,start=1-1.2/period,size=.075;
+const channel={lift:.54,lands:[[-2.5,-32],[.5,-35]]},shallows={lift:.47,lands:[[26,26],[-28.5,24]]};
 const hot=[1,.26,.022],amber=[1,.5,.085],gold=[1,.74,.27];
 
 function cells(count,random) {
@@ -117,10 +118,42 @@ function sea() {
   return assemble([{shape:disc(7,26,(r,a)=>[r*sin(a),0,r*cos(a)]),color:'#ff6a22',glow:.62,cover:(x,y,z)=>[0,falling(hypot(x,z))]},crown,...drops,...steam]);
 }
 
-export function lavaBombs(kit) {
+function thrown({phase},bay,mouth) {
+  const from=new THREE.Vector3(),to=new THREE.Vector3();
+  let throwing=NaN,scale=1,air=1,gravity=1,heading=0;
+  const since=part=>max(-fuse,part*flight-impact+air);
+  function aim(turn,across) {
+    const {lift,lands}=phase.closeup>.9 ? shallows : channel,[x,z]=lands[(turn%lands.length+lands.length)%lands.length];
+    throwing=turn;
+    scale=size*across;
+    gravity=pull*across;
+    air=sqrt(8*lift/pull);
+    from.set(mouth.x,waterline,mouth.z+scale);
+    to.set(x,waterline,z);
+    heading=atan2(to.z-from.z,from.x-to.x);
+  }
+  return {
+    from,since,
+    get air() { return air; },
+    get scale() { return scale; },
+    get heading() { return heading; },
+    settle({across}) {
+      const turn=floor(phase.time.value/period+start);
+      if (turn!==throwing) aim(turn,across);
+    },
+    along(part,out) {
+      const seconds=since(part),landing=gravity*air/2,sunk=seconds>air ? 2*scale*(1-exp(-landing*(seconds-air)/(2*scale))) : 0;
+      out.lerpVectors(from,to,(min(seconds,air)+sunk/landing)/air);
+      out.y=waterline+(sunk ? -sunk : gravity*seconds*(air-seconds)/2);
+      return out.applyMatrix4(bay.matrix);
+    },
+  };
+}
+
+export function lavaBombs(kit,bay,mouth) {
   const light={sun:west.toArray(),key:[1.5,.92,.5],sky:[.2,.19,.4],ground:[.34,.13,.07],axis:new THREE.Vector3(...tumble).normalize().toArray()};
-  const under=new THREE.Vector3(),behind=new THREE.Vector3(),inverse=new THREE.Matrix4(),aim=new THREE.Quaternion(),size=new THREE.Vector3(),forth=new THREE.Vector3(1,0,0),level=new THREE.Quaternion(),front=new THREE.Vector3(0,0,1),seat=new THREE.Vector3();
-  const flight=14,period=26,share=flight/period;
+  const under=new THREE.Vector3(),behind=new THREE.Vector3(),inverse=new THREE.Matrix4(),aim=new THREE.Quaternion(),reach=new THREE.Vector3(),forth=new THREE.Vector3(1,0,0),level=new THREE.Quaternion(),front=new THREE.Vector3(0,0,1),seat=new THREE.Vector3();
+  const path=thrown(kit,bay,mouth),{smoothstep}=THREE.MathUtils;
   let trail,glow,glare;
   function build() {
     const rock=craft('Lava bombs',scenery('lava/bombs',solid),light);
@@ -132,43 +165,34 @@ export function lavaBombs(kit) {
     rock.add(trail,glow,glare);
     return rock;
   }
-  function splashdown(along) {
-    let [air,wet]=[.6,1];
-    for (let i=0;i<14;i++) {
-      const at=(air+wet)/2;
-      if (along(at,under).y>waterline) air=at;
-      else wet=at;
-    }
-    along(wet,under);
-    return wet;
-  }
-  visitor(kit,build,{path:arc,period,share,start:1-1.2/period,size:.083,sun:west,
-    lamp:{at:[0,0,0],color:[1,.33,.07],level:(seconds,part)=>(2.5+.3*sin(5.1*seconds)+.2*sin(8.7*seconds))*min(1,6*part,9*max(0,1-part))},
-    pace:part=>{ const way=min(1,part/.88); return way+.045*sin(2*PI*way)-.02*sin(4*PI*way); },
+  visitor(kit,build,{path,period,share:flight/period,start,size,sun:west,
+    lamp:{at:[0,0,0],color:[1,.33,.07],level:(seconds,part)=>{
+      const age=path.since(part);
+      return (2.5+.3*sin(5.1*seconds)+.2*sin(8.7*seconds))*smoothstep(age,-fuse,.2)*(1-smoothstep(age-path.air,0,.25));
+    }},
     steer(node,{part,seconds}) {
-      const {uniforms}=node.material;
-      uniforms.turn.value=.62*seconds;
-      uniforms.apart.value=pow(sin(PI*min(.5,max(0,1.15*part-.04))),1.4);
+      const {uniforms}=node.material,age=path.since(part);
+      node.scale.setScalar(path.scale);
+      uniforms.turn.value=2.4*seconds;
+      uniforms.apart.value=-.8*pow(sin(PI/2*smoothstep(age/path.air,.02,.7)),1.4);
       uniforms.glow.value=1+.12*sin(3.1*seconds)+.08*sin(7.3*seconds);
-      node.rotation.set(0,.8*part-.3,0);
+      node.rotation.set(0,path.heading+.4*part,0);
     },
-    attend(node,{part,seconds,along,toward}) {
-      const scale=node.scale.x;
+    attend(node,{part,along,seconds,toward}) {
+      const scale=node.scale.x,age=path.since(part),risen=smoothstep(age,-fuse,.2)**2;
       inverse.copy(node.matrix).invert();
       behind.subVectors(along(min(1,part+.004),behind),along(max(0,part-.004),under)).normalize();
-      trail.matrix.compose(node.position,aim.setFromUnitVectors(forth,behind),size.setScalar(scale)).premultiply(inverse);
+      trail.matrix.compose(node.position,aim.setFromUnitVectors(forth,behind),reach.setScalar(scale)).premultiply(inverse);
       trail.material.uniforms.spray.value.set(seconds/1.7,1,.5,1);
       aim.setFromUnitVectors(front,toward(node.position,seat));
-      glow.matrix.compose(under.copy(node.position).addScaledVector(seat,-.35*scale),aim,size.setScalar(2.9*scale)).premultiply(inverse);
-      glow.material.uniforms.glow.value=trail.material.uniforms.glow.value=node.material.uniforms.glow.value*min(1,6*part)**2*max(0,min(1,(node.position.y-waterline)/scale+.6));
-      const wet=splashdown(along),burst=(part-wet)*flight;
-      const height=max(0,node.position.y-waterline),risen=min(1,6*part)**2;
-      if (burst<0) under.copy(node.position);
-      under.y=waterline+.05;
-      const wide=burst<0 ? 9+.55*height : scale;
-      glare.matrix.compose(under,level,size.set(wide,wide,burst<0 ? 1.25*wide : wide)).premultiply(inverse);
-      glare.material.uniforms.glow.value=burst<0 ? risen/(1+.012*height*height) : max(0,1-burst/2);
-      glare.material.uniforms.spray.value.set(burst/2,1,1.9,0);
+      glow.matrix.compose(under.copy(node.position).addScaledVector(seat,-.35*scale),aim,reach.setScalar(2.9*scale)).premultiply(inverse);
+      glow.material.uniforms.glow.value=trail.material.uniforms.glow.value=node.material.uniforms.glow.value*risen*max(0,min(1,(node.position.y-waterline)/scale+.6));
+      const leaving=age<launch,splash=leaving ? age+fuse : age-path.air,lasts=leaving ? launch+fuse : 2;
+      const height=max(0,node.position.y-waterline),wide=splash<0 ? 9+.55*height : 1.1*scale;
+      (leaving ? under.copy(path.from).applyMatrix4(bay.matrix) : under.copy(node.position)).y=waterline+.05;
+      glare.matrix.compose(under,level,reach.set(wide,wide,splash<0 ? 1.25*wide : wide)).premultiply(inverse);
+      glare.material.uniforms.glow.value=splash<0 ? risen/(1+.012*height*height) : min(1,risen)*max(0,1-splash/lasts);
+      glare.material.uniforms.spray.value.set(splash/lasts,1,1.9,0);
       for (const part of [trail,glow,glare]) part.updateMatrixWorld(true);
     }});
 }
