@@ -26,6 +26,7 @@ import {
   glslFloat,
   profileBoundsFor,
 } from '../hologram/worlds/squall-field.js';
+import { squallVolume } from '../hologram/worlds/squall-volume.js';
 import { functionSource, program } from './glsl-float.mjs';
 
 function mountPrairieStorm(count = 5) {
@@ -615,6 +616,55 @@ function funnelReach(fragmentShader) {
     return env;
   }`]);
 }
+
+function stormStride(fragmentShader) {
+  const cleaned = cleanGlsl(fragmentShader), body = mainBody(cleaned);
+  const paint = /backlight|closeupM|soilScale|driftM|driftHeight|scrollUv|fineOffset|entryFoot|spin/;
+  const setup = body.slice(body.indexOf('vec3 chartSlope'), body.indexOf('vec3 center='))
+    .replace(/discard;/g, 'return vec2(0.);')
+    .replace(/const (int|float)/g, '$1')
+    .replace(/orderByEntry\((\w),(\w)\);/g, 'if ($1.x>$2.x) { vec2 swap=$1; $1=$2; $2=swap; }')
+    .replace(/vec2 cell = [^;]+;\s*float shift = [^;]+;/, '')
+    .split('\n').filter(line => !paint.test(line)).join('\n');
+  return program([functionSource(cleaned, 'lobe'), functionSource(cleaned, 'interval'), `vec2 strideAt(vec3 entry, vec3 eye, vec3 bank, vec3 target) {
+    ${shippedConstDecls(cleaned)}
+    ${setup}
+    float reached = dot(target-domain,ray), first = stepW;
+    for (int i=0;i<steps;i++) {
+      float along = cursor+stepW;
+      along += dot(gap,step(cut,vec2(along)));
+      if (along>=reached) return vec2(stepW,first);
+      cursor += stepW;
+      stepW += delta;
+    }
+    return vec2(stepW,first);
+  }`], { domain: [0, 0, 0], closeup: 0 });
+}
+
+test('a look down on the storm takes as many steps through the funnel as its long path needs, and a level look keeps them even', () => {
+  const { pierces, material, geometry } = squallVolume({});
+  const march = stormStride(pierces), gauge = compileFunnelWidth(material.fragmentShader);
+  const sight = (eye, target) => {
+    const way = new Vector3(...target).sub(eye).normalize();
+    const [step, first] = march.call('strideAt', [new Vector3(...target).addScaledVector(way, -20).toArray(), eye.toArray(), [0, 0, 0], target]);
+    return { step, first, across: Math.hypot(way.x, way.z) };
+  };
+  const above = new Vector3(62.9466, 341.71, 189.8168), crossings = [];
+  for (let y = 8; y <= 32; y += 8) for (let clock = 0; clock < 120; clock += 10) for (const side of [-.8, 0, .8]) {
+    const [ax, az] = funnelAxisAt(y, clock), width = gauge.call('funnelWidth', [y / funnelPath.height]);
+    const { step, across } = sight(above, [ax + side * width, y, az]);
+    assert.ok(step > 0, `no storm at height ${y}, ${clock} s`);
+    crossings.push(2.06 * width / across / step);
+  }
+  const mean = crossings.reduce((sum, steps) => sum + steps, 0) / crossings.length;
+  assert.ok(mean > 3.8, `a look down takes ${mean.toFixed(2)} steps through the funnel`);
+  for (const y of [8, 20, 40]) {
+    const { step, first } = sight(new Vector3(24, y, 200), [24, y, -32]);
+    assert.ok(step > 0 && Math.abs(step / first - 1) < .001, `a level look at height ${y} steps ${first.toFixed(2)} first and ${step.toFixed(2)} at the funnel`);
+  }
+  geometry.dispose();
+  material.dispose();
+});
 
 test('the shapes that bound the storm never cut the funnel, and its wisps fade out before the search radius ends', t => {
   const { root, release } = mountPrairieStorm(5);

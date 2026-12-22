@@ -5,7 +5,7 @@ import { farmMesh, glass, metal, plank, tire } from './farm-mesh.js';
 import { tractorPose } from './farm-ground.js';
 import { farmBench, groundHeight } from './farm-relief.js';
 import { axles, tractor, tractorBody, tractorWheel } from './farm-tractor.js';
-import { seenAt, stagedRoute, visitor } from './frame-flight.js';
+import { glassAcross, glassUp, seenAt, stagedRoute, visitor } from './frame-flight.js';
 import { scenery } from './scenery.js';
 import { funnelAxisAt, funnelPath } from './squall-field.js';
 import { stormFlash } from './wheat.js';
@@ -127,7 +127,28 @@ function emptied(farm) {
   return yard;
 }
 
-const storeys=14,around=14,storey=4;
+const storeys=14,around=14,storey=4,maskUp=75,maskAcross=126;
+
+function sightThroughGlass({phase,root}) {
+  const corners=[[-1,1],[1,1],[1,-1],[-1,-1]].map(([side,up])=>({side,up,at:new THREE.Vector3()}));
+  const eye=new THREE.Vector3(),heart=new THREE.Vector3(),across=new THREE.Vector3(),lid=new THREE.Plane(),walls=[new THREE.Plane(),new THREE.Plane()];
+  const through=(plane,from,to)=>{
+    plane.setFromCoplanarPoints(eye,corners[from].at,corners[to].at);
+    if (plane.distanceToPoint(heart)>0) plane.negate();
+  };
+  return {lid,walls,across,
+    settle(glass) {
+      for (const {side,up,at} of corners) glass.seen(side*maskAcross/glassAcross,up*maskUp/glassUp,0,at);
+      glass.seen(0,0,0,heart);
+      across.subVectors(corners[1].at,corners[0].at).normalize();
+    },
+    look() {
+      root.worldToLocal(eye.setFromMatrixPosition(phase.passes[0].camera.matrixWorld));
+      through(lid,0,1);
+      through(walls[0],3,0);
+      through(walls[1],1,2);
+    }};
+}
 
 function funnelCore() {
   const ring=Array.from({length:around},(_,i)=>[cos(2*PI*i/around),0,sin(2*PI*i/around)]);
@@ -137,12 +158,29 @@ function funnelCore() {
   core.raycast=()=>{};
   core.userData.light=true;
   const {position}=core.geometry.attributes,unit=position.array.slice();
-  return {core,follow(seconds,bank,swell) {
+  const rings=Array.from({length:storeys},()=>({x:0,y:0,z:0,radius:0})),above=new THREE.Vector3(),below=new THREE.Vector3();
+  const at=(i,{x,y,z,radius},out)=>out.set(x+radius*unit[i],y,z+radius*unit[i+2]);
+  return {core,follow(seconds,bank,swell,{lid,walls,across}) {
+    rings.forEach((ring,k)=>{
+      const y=k*storey,h=y/funnelPath.height,[x,z]=funnelAxisAt(y,seconds);
+      ring.x=x+bank.x*y;
+      ring.y=y*(1+bank.y);
+      ring.z=z+bank.z*y;
+      ring.radius=.8*swell*(3.9+h*(7.8+12.5*h*h));
+    });
     for (let i=0;i<unit.length;i+=3) {
-      const y=unit[i+1],h=y/funnelPath.height,radius=.8*swell*(3.9+h*(7.8+12.5*h*h)),[x,z]=funnelAxisAt(y,seconds);
-      position.array[i]=x+radius*unit[i]+bank.x*y;
-      position.array[i+1]=y*(1+bank.y);
-      position.array[i+2]=z+radius*unit[i+2]+bank.z*y;
+      let k=unit[i+1]/storey;
+      at(i,rings[k],above);
+      for (let over=lid.distanceToPoint(above);over>0 && k>0;) {
+        const under=lid.distanceToPoint(at(i,rings[--k],below));
+        above.lerp(below,under>0 ? 1 : over/(over-under));
+        over=under;
+      }
+      for (const wall of walls) {
+        const past=wall.distanceToPoint(above);
+        if (past>0) above.addScaledVector(across,-past/wall.normal.dot(across));
+      }
+      above.toArray(position.array,i);
     }
     position.needsUpdate=true;
   }};
@@ -175,7 +213,11 @@ function groundShade() {
 export function stormTractor(kit) {
   const route=stagedRoute(kit.phase,{wide,close,home:(_,i,out)=>out.set(tractorPose.x,farmBench+middle,tractorPose.z)});
   const now={spot:new THREE.Vector3(),size:1,pose:[0,0,0,0]},angles=new THREE.Euler(0,0,0,'YZX'),turned=new THREE.Quaternion();
-  const path={settle:route.settle,along:(part,out)=>out.copy(route.sample(part*wide.length,now))};
+  const sight=sightThroughGlass(kit);
+  const path={settle(glass) {
+    route.settle(glass);
+    sight.settle(glass);
+  },along:(part,out)=>out.copy(route.sample(part*wide.length,now))};
   let farm,whole,yard,machine,funnel,shade;
   function build() {
     farm=kit.root.getObjectByName('Wind damage');
@@ -212,7 +254,10 @@ export function stormTractor(kit) {
     farm.geometry=machine.visible ? yard : whole;
     const swell=smoothstep(beats,4,5)*(1-smoothstep(beats,10,11));
     funnel.core.visible=machine.visible && swell>0;
-    if (funnel.core.visible) funnel.follow(seconds,kit.phase.stormBank,swell);
+    if (funnel.core.visible) {
+      sight.look();
+      funnel.follow(seconds,kit.phase.stormBank,swell,sight);
+    }
     shade.mesh.visible=machine.visible && beats>1 && beats<21;
     if (shade.mesh.visible) shade.follow(machine.position,angles.y);
   });

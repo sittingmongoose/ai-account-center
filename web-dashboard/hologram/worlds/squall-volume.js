@@ -122,11 +122,11 @@ const stormFragment = ({within,sampled}) => `
   varying vec3 entry;
 
   const vec3 foot = ${vec3Glsl(cone.baseX, 2, cone.baseZ)};
-  const vec3 waist = ${vec3Glsl(cone.baseX - 2, 29, cone.baseZ)};
-  const vec3 crown = ${vec3Glsl(cone.baseX + cone.shiftX, cone.height + 5, cone.baseZ)};
+  const vec3 waist = ${vec3Glsl(cone.baseX - .6, 42.5, cone.baseZ)};
+  const vec3 crown = ${vec3Glsl(cone.baseX + cone.shiftX - 3.6, cone.height + 6.4, cone.baseZ)};
   const vec3 invDust = 1./vec3(24.,${glslFloat(cone.dustTop - 2)},23.);
-  const vec3 invStem = 1./vec3(20.,45.,18.);
-  const vec3 invCap = 1./vec3(54.,48.,52.);
+  const vec3 invStem = 1./vec3(15.5,55.8,16.2);
+  const vec3 invCap = 1./vec3(52.9,51.5,51.2);
   const vec2 frameMirror = vec2(-1.,1.);
   const vec2 worldSun = vec2(-.898,-.44);
   const vec2 sun = worldSun*frameMirror;
@@ -245,7 +245,7 @@ ${chartClearance}
     float across = length(ray.xz);
     float spinA = -.62*seconds;
     vec2 spin = vec2(cos(spinA),sin(spinA));
-    float dustBias=-.6*ray.y*smoothstep(0.,8.,dustPath)*(1.-smoothstep(48.,96.,lengthInStorm));
+    float dustBias=-.6*ray.y*smoothstep(0.,8.,dustPath)*(1.-smoothstep(80.,128.,lengthInStorm));
     float delta=-2.*dustBias*stride/float(steps);
     float stepW=stride*(1.+dustBias)+.5*delta;
     float cursor=a.x;

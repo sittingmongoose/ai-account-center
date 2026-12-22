@@ -9,6 +9,7 @@ import { bakeScenery } from '../../scripts/hologram/metal/scenery.mjs';
 import { drawStyle } from '../../ios-app/Renderer/programs.js';
 import { tabletop } from '../../ios-app/Renderer/tabletop.js';
 import { surfaceVertex, washCrest } from '../hologram/worlds/wash-surface.js';
+import { funnelAxisAt, funnelPath } from '../hologram/worlds/squall-field.js';
 
 const guests={
   skyline:['Night airship'],
@@ -24,7 +25,20 @@ const waterline={ring:0,beams:0,heat:0};
 const laptop={...defaults,mode:'flat',window:true,auto:true,tabletop:true,gentle:true,widthMm:290.53,heightMm:188.84,eyeX:0,eyeY:0,eyeZ:550,headShare:.7,reference:'margin'};
 const phone={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,angle:125,bendRadius:3.1*360/(55*Math.PI),reference:'margin'};
 const seat={x:0,y:0,z:550},half=[laptop.widthMm/2,laptop.heightMm/2],opening=windowOpening(laptop);
-const farthestLead=230,nearestLead=40,mostTriangles=12000,mostDraws=4,calmest=60,step=.25,mostAskew=20,mostPast=3;
+const {smoothstep}=THREE.MathUtils;
+const maskToFrame=6,farthestLead=230,nearestLead=40,mostTriangles=12000,mostDraws=4,calmest=60,step=.25,mostAskew=20,mostPast=3;
+
+function behindCore(eye,point,clock,swell) {
+  const spot=new THREE.Vector3();
+  for (let part=.5;part<1;part+=.004) {
+    spot.lerpVectors(eye,point,part);
+    const h=spot.y/funnelPath.height;
+    if (h<0 || h>1) continue;
+    const [x,z]=funnelAxisAt(spot.y,clock);
+    if (Math.hypot(spot.x-x,spot.z-z)<.7*swell*(3.9+h*(7.8+12.5*h*h))) return true;
+  }
+  return false;
+}
 
 function setting(t,kind) {
   const {stage,passes,rig}=foldedWorld(t,exhibit(kind));
@@ -185,7 +199,7 @@ test('Visitors that meet no water keep the depth their world gives them',t=>{
 test('What hides the tractor behind the tornado hides nothing else, and swells and shrinks instead of switching',t=>{
   const {show,guest,world}=setting(t,'columns'),widths=[],frame=tabletop();
   const thick=({count,array})=>{
-    const height=i=>array[3*i+1],all=Array.from({length:count},(_,i)=>i),top=Math.max(...all.map(height)),ring=all.filter(i=>height(i)===top).map(i=>array[3*i]);
+    const height=i=>array[3*i+1],all=Array.from({length:count},(_,i)=>i),foot=Math.min(...all.map(height)),ring=all.filter(i=>height(i)===foot).map(i=>array[3*i]);
     return Math.max(...ring)-Math.min(...ring);
   };
   for (let i=0;i<=360;i++) {
@@ -194,7 +208,7 @@ test('What hides the tractor behind the tornado hides nothing else, and swells a
     widths.push(visible ? thick(geometry.attributes.position) : 0);
   }
   const widest=Math.max(...widths);
-  assert.ok(widest>15);
+  assert.ok(widest>6);
   widths.forEach((width,i)=>assert.ok(Math.abs(width-(widths[i-1] ?? 0))<.15*widest,`from ${widths[i-1]} to ${width} at ${i/10} s`));
   frame.raise(world(),true);
   const [from,to]=['Funnel core','Tractor in the storm'].map(name=>guest(name).renderOrder),between=[];
@@ -202,6 +216,38 @@ test('What hides the tractor behind the tornado hides nothing else, and swells a
   frame.raise(null,false);
   assert.ok(from<to);
   assert.deepEqual(between,[]);
+});
+
+test('What hides the tractor behind the tornado keeps clear of the frame from every seat, where its edge would be shaded, and still hides all of it',t=>{
+  const {show,guest,world,camera}=setting(t,'columns'),cast=new THREE.Raycaster(),sides=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+  const heads={'the seat':seat,'the right':{x:91,y:0,z:550},'the left':{x:-91,y:0,z:550},'close by':{x:0,y:0,z:325},'above':{x:0,y:60,z:500},'below':{x:0,y:-60,z:500}};
+  let hidden=0;
+  for (const inspect of [false,true]) for (const [from,eye] of Object.entries(heads)) for (let clock=41.25;clock<49;clock+=.75) {
+    show(clock,{inspect,eye});
+    const core=guest('Funnel core'),machine=guest('Tractor in the storm'),where=`at ${clock} from ${from}, ${inspect ? 'close' : 'wide'}`;
+    if (!core.visible) continue;
+    world().updateWorldMatrix(true,true);
+    const wall=core.geometry.attributes.position,parts=machine.geometry.attributes.position,viewer=new THREE.Vector3().setFromMatrixPosition(camera().matrixWorld);
+    for (let i=0;i<wall.count;i++) {
+      const {x,y}=new THREE.Vector3().fromBufferAttribute(wall,i).applyMatrix4(core.matrixWorld).project(camera());
+      assert.ok(Math.abs(x*half[0])<opening.halfWidth-maskToFrame && y*half[1]<opening.halfHeight-maskToFrame,`the mask reaches ${(x*half[0]).toFixed(1)} mm across and ${(y*half[1]).toFixed(1)} mm up ${where}, the frame opens to ${opening.halfWidth.toFixed(1)} and ${opening.halfHeight.toFixed(1)}`);
+    }
+    const shape=new THREE.Mesh(core.geometry.clone(),sides);
+    shape.geometry.boundingSphere=shape.geometry.boundingBox=null;
+    shape.matrixWorld.copy(core.matrixWorld);
+    const swell=smoothstep(clock/1.2%30,4,5)*(1-smoothstep(clock/1.2%30,10,11)),home=world().matrixWorld.clone().invert(),eyeAt=viewer.clone().applyMatrix4(home);
+    for (let i=0;i<parts.count;i+=211) {
+      const point=new THREE.Vector3().fromBufferAttribute(parts,i).applyMatrix4(machine.matrixWorld),way=point.clone().sub(viewer),far=way.length();
+      if (Math.abs(point.clone().project(camera()).x*half[0])>opening.halfWidth-1 || !behindCore(eyeAt,point.clone().applyMatrix4(home),clock,swell)) continue;
+      hidden++;
+      cast.set(viewer,way.normalize());
+      cast.far=far;
+      assert.ok(cast.intersectObject(shape).length>0,`a part of the tractor shows through the tornado ${where}`);
+    }
+    shape.geometry.dispose();
+  }
+  assert.ok(hidden>500,`${hidden} points behind the tornado`);
+  sides.dispose();
 });
 
 for (const [kind,name] of Object.entries(hovering)) test(name+' is whole on the screen from every seat while it is in front of the glass',t=>{
