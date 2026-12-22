@@ -4,7 +4,7 @@ import { scenery } from './scenery.js';
 import { flightPath, visitor } from './frame-flight.js';
 
 const {PI,cos,sin,sqrt,abs,max,min}=Math;
-const loop=flightPath([[1.5,.93,.8],[1.15,.92,.86],[.8,.9,.92],[.45,.87,.97],[.1,.83,1.02],[-.25,.81,1.07],[-.6,.81,1.12],[-.95,.84,1.16],[-1.25,.88,1.19],[-1.52,.93,1.2]],false);
+const loop=flightPath([[-1.54,.93,1.18],[-1.25,.89,1.17],[-.95,.86,1.15],[-.62,.84,1.13],[-.28,.84,1.11],[.05,.88,1.1],[.35,.98,1.09],[.6,1.14,1.08],[.79,1.36,1.06],[.92,1.62,1.04]],false);
 const moon=new THREE.Vector3(-.42,.78,.46).normalize();
 const gores=32,frames=29,tilt=.5,searchlight=[.3,-.47,0];
 const girth=u=>.25*sqrt(max(0,1-abs(u)**2.35))*(1-.13*u-.1*u*u);
