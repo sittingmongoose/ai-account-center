@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 mac=${0:A:h}
+source "$mac/tools.zsh"
 name=$(plutil -extract CFBundleName raw "$mac/Info.plist")
 program=$(plutil -extract CFBundleExecutable raw "$mac/Info.plist")
 
@@ -37,22 +38,31 @@ volume=$work/volume
 mounted=
 leftovers=("$work")
 typeset -A replaced
+placed=
+proven=
 finish() {
   local home
-  for home in ${(k)replaced}; do
-    if [[ -e $replaced[$home] || -L $replaced[$home] ]]; then
-      rm -rf "$home"
-      mv "$replaced[$home]" "$home"
-    fi
-  done
+  if [[ -n $proven ]]; then
+    leftovers+=($replaced)
+  else
+    if [[ -n $placed ]]; then rm -rf "$placed"; fi
+    for home in ${(k)replaced}; do
+      if [[ -e $replaced[$home] || -L $replaced[$home] ]]; then mv "$replaced[$home]" "$home"; fi
+    done
+    if [[ -n $placed ]]; then print -u2 -r -- "$name was not installed. What was there before is back."; fi
+  fi
   if [[ -n $mounted ]]; then diskutil eject force "$volume" > /dev/null || true; fi
   rm -rf $leftovers
 }
 trap finish EXIT
 trap 'exit 130' HUP INT TERM
 
-xcrun -sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$work/Modules" \
-  "$mac/checks/bundle/Bundle.swift" -o "$work/bundle"
+checks=(Bundle)
+if [[ $step == install ]]; then checks+=(Start); fi
+for check in $checks; do
+  xcrun -sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$work/Modules" \
+    "$mac/checks/bundle/$check.swift" -o "$work/$check"
+done
 
 if [[ $step == release ]]; then
   if [[ -e $given/$name.dmg ]]; then stop "$given/$name.dmg exists. Choose an empty output directory."; fi
@@ -66,7 +76,7 @@ if [[ $step == release ]]; then
   bun "$mac/../KitSource/stage.mjs"
   zsh "$mac/build.zsh" "$work/build" $extra
   built=$work/build/$program.app
-  "$work/bundle" "$built" $installed
+  "$work/Bundle" "$built" $installed
   diskutil image create blank --format ASIF --size 1g --volumeName "$name" --fs APFS "$work/disk.asif" > /dev/null
   diskutil image attach --nobrowse --mountPoint "$volume" "$work/disk.asif" > /dev/null
   mounted=1
@@ -92,14 +102,14 @@ fi
 
 if [[ $step == release ]]; then
   diff -r "$built" "$new"
-  "$work/bundle" "$new" $installed
+  "$work/Bundle" "$new" $installed
   mkdir -p "$given"
   mv "$image" "$given/"
   print -r -- "$given/$name.dmg"
   exit
 fi
 
-"$work/bundle" "$new" $installed
+"$work/Bundle" "$new" $installed
 slot=$(mktemp -d "$applications/.$program.XXXXXXXX")
 leftovers+=("$slot")
 ditto "$new" "$slot/$name.app"
@@ -111,8 +121,10 @@ for home in $homes; do
     mv "$home" "$replaced[$home]"
   fi
 done
+placed=$target
 mv "$slot/$name.app" "$target"
-"$work/bundle" "$target"
-leftovers+=($replaced)
-replaced=()
+"$work/Bundle" "$target"
+mkdir "$work/report"
+"$work/Start" "$target" "$work/report" 60
+proven=1
 print -r -- "$target"

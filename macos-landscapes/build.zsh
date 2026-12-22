@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 mac=${0:A:h}
+source "$mac/tools.zsh"
 cd "$mac/.."
 src=${AAC_PHONE_SOURCE:-$PWD/PhoneKit/AAC}
 src=${src:A}
