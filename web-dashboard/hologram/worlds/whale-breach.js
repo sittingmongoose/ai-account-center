@@ -201,7 +201,7 @@ export function whaleBreach(kit,light) {
     }
     return wet;
   }
-  visitor(kit,build,{path:breach,period,share:whole/period,start:1-1.2/period,size:scale,sun,pace,
+  visitor(kit,build,{path:breach,period,share:whole/period,start:1-1.2/period,size:scale,bodies:[[[-.9,0,0,.24],[0,0,0,.34],[.9,0,0,.24]],[[.3,0,-.7,.16],[.3,0,.7,.16]]],sun,pace,
     lamp:{at:[0,0,0],color:[.3,.95,.88],level:()=>1.1*stage*(1-light.daylight.value)},
     steer(node,{part,seconds}) {
       const u=min(1,part*whole/flight),tip=smoothstep(u,.24,.86),{uniforms}=node.material;

@@ -47,8 +47,8 @@ export function harbor(kit) {
   const lane = Math.min(7.5,38/Math.max(1,items.length-1));
   breakwater(kit,batch,lane);
   kit.root.getObjectByName('Singapore Strait').userData.floods=true;
-  gulls(kit);
   hoistedCargo(kit);
+  gulls(kit);
   const base = pier(batch);
   items.forEach((item,i)=>berth(kit,batch,base,item,i,(i-(items.length-1)/2)*lane));
   projection.support(harborSupports(kit,...['Pasir Panjang terminal','Harbor landing'].map(name=>kit.root.getObjectByName(name))));

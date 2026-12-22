@@ -1,4 +1,4 @@
-import { frameFlight, stride } from './frame-flight.js';
+import { frameFlight, inTheWay, stride } from './frame-flight.js';
 import { hawkPeriod, nearPass, farPass, hawkPhase, hawkRoute, hawkEffort, wingAngle, wingReach, bump } from './hawk-clock.js';
 
 const { PI, sin, cos, hypot } = Math;
@@ -373,6 +373,7 @@ export function redTail(THREE,kit,prepare=build=>build()) {
   mesh.userData.light=mesh.userData.crosses=mesh.userData.roams=true;
   mesh.raycast=()=>{};
   kit.root.add(mesh);
+  inTheWay(kit,mesh,[[-4.2,0,.3,1.1],[0,0,.4,1.7],[4.2,0,.3,1.1]]);
   const shade={value:Array.from({length:7},()=>new THREE.Vector4())};
   const curve = new THREE.CatmullRomCurve3([
     [-26,23,14],[-8,19,21],[12,14.8,23],[33,17,17],[46,21,-10],[27,24.5,-19],
@@ -464,7 +465,7 @@ export function redTail(THREE,kit,prepare=build=>build()) {
     pass=THREE.MathUtils.smootherstep(tau,.545,.653)*(1.-THREE.MathUtils.smootherstep(tau,.795,.874));
     position();
   });
-  const [{route:[before,spot,after]}]=frameFlight(kit,[mateLoop],5.2);
+  const [{route:[before,spot,after]}]=frameFlight(kit,[mateLoop],5.2,0);
   kit.prepareView?.(()=>{
     geometry.instanceCount=spot.w>0 ? 2 : 1;
     if (geometry.instanceCount<2) return;

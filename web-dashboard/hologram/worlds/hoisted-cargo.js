@@ -207,7 +207,7 @@ export function hoistedCargo(kit) {
     }
     return over;
   }
-  visitor(kit,build,{path:hoist,period,start:1-.4/period,size:1,sun:dawn,pace,crest:washCrest,
+  visitor(kit,build,{path:hoist,period,start:1-.4/period,size:1,bodies:[[[-.34,-.38,0,.4],[.34,-.38,0,.4]],[[0,-.1,0,.27],[0,26,0,.27]]],sun:dawn,pace,crest:washCrest,
     lamp:{at:beacon,color:[1,.62,.26],level:(seconds,part)=>2.4*smoothstep(pace(part),.3,.42)*(1-smoothstep(pace(part),.58,.7))*(1+.15*sin(2.2*seconds))},
     steer(node,{part,seconds,upright}) {
       const u=min(1,part/work),gone=height(u),{uniforms}=node.material;

@@ -90,25 +90,109 @@ const lap = ({ at: [side, height], swing, sweep, lead, depth }) => ({ closed: tr
   return out.set(side + swing * cos(2 * PI * part), (height - sweep * round) * tall, lead + depth * round);
 } });
 
-export function frameFlight(kit, loops, halfSpan = 1) {
-  const glass = glassFrame(kit), spot = new Vector3();
+const wide = 2.2, slant = 1.6, astern = .18, holding = .4, swift = .5;
+const together = .25, settling = 10;
+
+function fade(trail, seconds) {
+  const { left, rate } = trail, pull = rate + settling * left, share = exp(-settling * seconds);
+  trail.left = (left + pull * seconds) * share;
+  trail.rate = (rate - settling * pull * seconds) * share;
+}
+
+export function inTheWay({ phase }, node, ...bodies) {
+  const ball = (at, radius) => ({ at, radius, spot: new Vector3(), reach: 0 });
+  const shapes = bodies.map(body => body.map(([x, y, z, radius]) => ball(new Vector3(x, y, z), radius))), parts = shapes.flat();
+  const centre = new Box3().setFromPoints(parts.map(({ at }) => at)).getCenter(new Vector3());
+  const around = ball(centre, max(...parts.map(({ at, radius }) => at.distanceTo(centre) + wide * radius)));
+  (phase.movers ??= []).push({ node, bodies: shapes, around, balls: [around, ...parts] });
+}
+
+function roundMovers({ phase }) {
+  const run = new Vector3(), way = new Vector3();
+  let forth = 0, back = 0;
+  function meet(ahead, aside, full, clear) {
+    if (aside >= wide * full) return;
+    const share = 1 - MathUtils.smoothstep(aside, full, wide * full);
+    forth = max(forth, share * (clear - ahead));
+    back = max(back, share * (clear + ahead));
+  }
+  function meetEnd({ spot, reach }, point, toward, span) {
+    const ahead = way.subVectors(point, spot).dot(toward);
+    meet(ahead, way.addScaledVector(toward, -ahead).length(), reach + span, reach + span);
+  }
+  function meetBetween(from, to, point, toward, span) {
+    run.subVectors(to.spot, from.spot);
+    way.subVectors(point, from.spot);
+    const slope = run.dot(toward), rise = way.dot(toward), length = run.length();
+    run.addScaledVector(toward, -slope);
+    const seen = max(run.length(), length / slant), along = MathUtils.clamp(way.dot(run) / (seen * seen), 0, 1), full = MathUtils.lerp(from.reach, to.reach, along) + span;
+    meet(rise - along * slope, way.addScaledVector(toward, -rise).addScaledVector(run, -along).length(), full, full * length / seen);
+  }
+  return {
+    settle() {
+      for (const { node, balls } of phase.movers ?? []) if (node.visible) for (const ball of balls) {
+        ball.spot.copy(ball.at).multiply(node.scale).applyQuaternion(node.quaternion).add(node.position);
+        ball.reach = ball.radius * node.scale.x;
+      }
+    },
+    keepApart(point, toward, span, met, seconds, turning, pressed) {
+      let push = 0;
+      phase.movers?.forEach(({ node, bodies, around }, k) => {
+        if (!node.visible) return;
+        const ahead = way.subVectors(point, around.spot).dot(toward);
+        if (way.lengthSq() - ahead * ahead >= (around.reach + wide * span) ** 2) return;
+        forth = back = 0;
+        for (const body of bodies) for (let i = 0; i < body.length; i++) {
+          meetEnd(body[i], point, toward, span);
+          if (i) meetBetween(body[i - 1], body[i], point, toward, span);
+        }
+        if (forth + back === 0) return;
+        const meeting = met[k] ??= { behind: false, last: -Infinity }, passed = seconds - meeting.last, fresh = !(passed >= 0 && passed < together);
+        if (fresh || turning && meeting.behind) meeting.behind = back <= (pressed ? 0 : fresh ? astern : holding) * forth;
+        meeting.last = seconds;
+        const share = meeting.behind ? -back : forth;
+        point.addScaledVector(toward, share);
+        push += share;
+      });
+      return push;
+    },
+  };
+}
+
+export function frameFlight(kit, loops, halfSpan = 1, wingbeat = .45) {
+  const glass = glassFrame(kit), movers = roundMovers(kit), spot = new Vector3(), toward = new Vector3();
+  let then;
   const birds = loops.map(loop => {
     const path = lap(loop);
-    return { loop, path, clear: clearOfRoofs(kit, path, [[0, .3 * halfSpan, halfSpan]], loop.size, eager), route: [-stride, 0, stride].map(() => new Vector4()) };
+    return { loop, path, met: [], trail: { left: 0, rate: 0 }, pushed: 0, clear: clearOfRoofs(kit, path, [[0, .3 * halfSpan, halfSpan]], loop.size, eager), route: [-stride, 0, stride].map(() => new Vector4()) };
   });
   const roundOf = ({ pace, start }, seconds) => (start + pace * seconds) / (2 * PI) - floor((start + pace * seconds) / (2 * PI));
-  function place({ loop, path, clear }, windowed, seconds, out) {
+  function place({ loop, path, clear, met }, windowed, seconds, out, turning) {
     const { pace, start, size } = loop, turn = start + pace * seconds, part = roundOf(loop, seconds);
     const { x: side, y: height, z: lead } = path.getPointAt(part, spot);
     (windowed ? clear : glass).seen(side, height / tall + .025 * sin(1.7 * turn + start), lead, spot, part);
+    const pushed = windowed ? movers.keepApart(spot, glass.toward(spot, toward), ((halfSpan + wingbeat) * size + gap) * glass.across, met, kit.phase.time.value, turning, clear.pressed(part)) : 0;
     out.set(spot.x, spot.y, spot.z, size * glass.wingspan);
+    return pushed / glass.across;
   }
   kit.prepareView?.(() => {
     if (!glass.settle()) return;
-    const seconds = kit.phase.time.value, windowed = displayWindow(kit.phase.config);
+    const seconds = kit.phase.time.value, windowed = displayWindow(kit.phase.config), passed = seconds - then, going = passed >= 0 && passed < together;
+    then = seconds;
+    if (windowed) movers.settle();
     for (const bird of birds) {
-      if (windowed) bird.clear.settle(glass, roundOf(bird.loop, seconds), seconds);
-      bird.route.forEach((out, i) => place(bird, windowed, seconds + (i - 1) * stride, out));
+      const { trail, route } = bird, turning = windowed && bird.clear.settle(glass, roundOf(bird.loop, seconds), seconds);
+      const [, pushed] = route.map((out, i) => place(bird, windowed, seconds + (i - 1) * stride, out, turning)), change = bird.pushed - pushed;
+      bird.pushed = pushed;
+      if (!going) Object.assign(trail, { left: 0, rate: 0 });
+      else {
+        trail.left += change - MathUtils.clamp(change, -swift * passed, swift * passed);
+        fade(trail, passed);
+      }
+      if (trail.left) for (const out of route) {
+        const { x, y, z } = spot.copy(out).addScaledVector(glass.toward(spot, toward), trail.left * glass.across);
+        out.set(x, y, z, out.w);
+      }
     }
   });
   return birds;
@@ -194,7 +278,7 @@ export function stagedRoute(phase, { wide, close, home, natural = 1, before = -I
 }
 
 const stops = 64, nearest = 1.6, stretch = .03, leap = 8, midway = (leap - 1) / 2 * stretch, climb = .04, calm = 5, gap = .036, ease = .07, brink = .36, steep = 8;
-const together = .25, prompt = 1.1, slack = .3, settling = 10;
+const prompt = 1.1, slack = .3;
 const eager = zoom => .35 * MathUtils.smoothstep(zoom, 0, .15) * (1 - MathUtils.smoothstep(zoom, .6, 1));
 
 function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
@@ -267,11 +351,6 @@ function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
     for (let k = 0; k < 4; k++) sum += kept[wrap(first - 1 + k)] * weights.getComponent(k);
     return sum;
   }
-  function fade(trail, seconds) {
-    const { left, rate } = trail, pull = rate + settling * left, share = exp(-settling * seconds);
-    trail.left = (left + pull * seconds) * share;
-    trail.rate = (rate - settling * pull * seconds) * share;
-  }
   let glass;
   function survey() {
     const { across } = glass, unit = size * across, margin = gap * across, roofs = kit.phase.rooftops ??= rooftops(kit);
@@ -306,14 +385,17 @@ function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
       glass = frame;
       const passed = seconds - then, going = passed >= 0 && passed < together, was = trails.map(({ course }) => at(course, part));
       then = seconds;
-      if (moved()) survey();
+      const turning = moved();
+      if (turning) survey();
       trails.forEach((trail, i) => {
         if (!going) return Object.assign(trail, { left: 0, rate: 0 });
         const change = was[i] - at(trail.course, part);
         trail.left += change - MathUtils.clamp(change, -prompt * passed, slack * passed);
         fade(trail, passed);
       });
+      return turning;
     },
+    pressed: part => at(ahead, part) > 0,
     seen(side, height, lead, out, part) {
       glass.seen(side, height, lead + max(at(ahead, part) + trails[0].left, forth(kit.phase.closeup ?? 0)), out).y += (at(above, part) + trails[1].left) * glass.across;
       return out;
@@ -321,7 +403,7 @@ function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
   };
 }
 
-export function visitor(kit, build, { path, period, start = 0, share = 1, pace = part => part, size, hull, steer, attend, sun, lamp, crest = 0 }) {
+export function visitor(kit, build, { path, period, start = 0, share = 1, pace = part => part, size, hull, bodies = hull ? [hull.map(([along, up, radius]) => [along, up, 0, radius])] : [], steer, attend, sun, lamp, crest = 0 }) {
   const { phase, root } = kit, glass = glassFrame(kit), glow = lamp && { node: new Object3D(), color: lamp.color, level: 0 };
   const point = new Vector3(), ahead = new Vector3(), way = new Vector3(), inward = new Quaternion(), depths = [];
   const clear = hull && clearOfRoofs(kit, path, hull, size);
@@ -343,6 +425,7 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
     });
     node.visible = false;
     root.add(node);
+    inTheWay(kit, node, ...bodies);
     if (!glow) return;
     glow.node.position.set(...lamp.at);
     node.add(glow.node);

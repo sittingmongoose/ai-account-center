@@ -151,8 +151,8 @@ export function lighthouse(kit) {
   root.add(surf);
   breakers({...kit,root:surf},light);
   const {sun,daylight,twilight}=light;
-  frameGulls(kit,{uniforms:{sun,daylight,twilight},light:coastGlow});
   whaleBreach(kit,light);
+  frameGulls(kit,{uniforms:{sun,daylight,twilight},light:coastGlow});
   const beam=shaft(kit,light,building);
   beam.layers.enable(reflections);
   const lens={node:beam,color:[1,.86,.6],level:0};

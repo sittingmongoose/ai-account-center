@@ -1,5 +1,6 @@
 import { routes, pilot, courseAt, passage } from './coast-clock.js';
 import { shaderFloat } from './motion-phase.js';
+import { inTheWay } from './frame-flight.js';
 
 const farDepth=.1;
 
@@ -325,9 +326,18 @@ export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
   boats.layers.enable(mirror);
   boats.raycast=()=>{};
   kit.root.add(boats);
-  const helm=fleet[routes.indexOf(pilot)];
+  const helm=fleet[routes.indexOf(pilot)],hulls=routes.map(([,,size])=>{
+    const hull=new T.Group();
+    hull.scale.setScalar(size);
+    inTheWay(kit,hull,[[-3.4,.8,0,1.7],[5,.8,0,1.7]],[[0,1,0,2.6],[0,8,0,.8]]);
+    return hull;
+  });
   kit.prepareView?.(()=>{
     steer();
+    fleet.forEach(({x,y,z},i)=>{
+      hulls[i].position.set(x,0,y);
+      hulls[i].rotation.y=-z;
+    });
     kit.soundAt?.(2,boats,helm.x,balance.x+pilot[2],helm.y);
   });
 }
