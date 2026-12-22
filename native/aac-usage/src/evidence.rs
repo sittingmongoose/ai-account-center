@@ -2445,20 +2445,28 @@ mod tests {
                 1 => 50,
                 _ => 100 + i,
             };
-            raw.insert(
-                key,
-                serde_json::json!({
-                    "newestUsageMs": newest,
-                    "size": size,
-                    "mtimeMs": newest,
-                    "head": if i == 7 { format!("{TOMBSTONE_HEAD}abc") } else { "h".to_string() },
-                    "tail": "t",
-                }),
-            );
+            let mut print = serde_json::json!({
+                "newestUsageMs": newest,
+                "size": size,
+                "mtimeMs": newest,
+                "head": if i == 7 { format!("{TOMBSTONE_HEAD}abc") } else { "h".to_string() },
+                "tail": "t",
+            });
+            if i == 2 {
+                print["recorded"] = serde_json::json!(true);
+            }
+            raw.insert(key, print);
         }
         raw.insert(
             "custom-key-alpha".to_string(),
-            serde_json::json!({"newestUsageMs": 1_200, "size": 75, "mtimeMs": 1_200, "head": "h", "tail": "t"}),
+            serde_json::json!({
+                "newestUsageMs": 1_200,
+                "size": 75,
+                "mtimeMs": 1_200,
+                "head": "h",
+                "tail": "t",
+                "recorded": true
+            }),
         );
         raw.insert(
             "custom-key-zeta".to_string(),
@@ -2507,6 +2515,59 @@ mod tests {
                 .collect();
             assert_eq!(actual, expected, "budget {budget}");
         }
+    }
+
+    #[test]
+    fn stale_stored_file_without_recorded_mark_stays_in_backfill_plan() {
+        let recorded_key = format!("{:064x}", 1u64);
+        let stale_key = format!("{:064x}", 2u64);
+        let missing_key = format!("{:064x}", 3u64);
+        let mut raw = serde_json::Map::new();
+        raw.insert(
+            recorded_key.clone(),
+            serde_json::json!({
+                "newestUsageMs": 1_200,
+                "size": 100,
+                "mtimeMs": 1_200,
+                "head": "h",
+                "tail": "t",
+                "recorded": true
+            }),
+        );
+        raw.insert(
+            stale_key.clone(),
+            serde_json::json!({
+                "newestUsageMs": 1_200,
+                "size": 100,
+                "mtimeMs": 1_200,
+                "head": "h",
+                "tail": "t"
+            }),
+        );
+        raw.insert(
+            missing_key.clone(),
+            serde_json::json!({
+                "newestUsageMs": 1_100,
+                "size": 100,
+                "mtimeMs": 1_100,
+                "head": "h",
+                "tail": "t"
+            }),
+        );
+        let prior = PriorState::from_map(&serde_json::Map::from_iter([(
+            "codex".to_string(),
+            serde_json::Value::Object(raw),
+        )]));
+        let prints = prior.kinds.get("codex").expect("codex prints");
+        let stored: HashSet<u64> = [key_hash(&recorded_key), key_hash(&stale_key)].into_iter().collect();
+        let full = BackfillPlan::build(prints, stored.clone(), 1_000, 1_000).expect("full plan");
+        assert!(!full.contains(&recorded_key, prints.get_str(&recorded_key).expect("rec")));
+        assert!(full.contains(&stale_key, prints.get_str(&stale_key).expect("stale")));
+        assert!(full.contains(&missing_key, prints.get_str(&missing_key).expect("missing")));
+        let tight = BackfillPlan::build(prints, stored, 1_000, 100).expect("tight plan");
+        assert!(!tight.contains(&recorded_key, prints.get_str(&recorded_key).expect("rec")));
+        assert!(tight.contains(&stale_key, prints.get_str(&stale_key).expect("stale")));
+        assert!(!tight.contains(&missing_key, prints.get_str(&missing_key).expect("missing")));
     }
 
     #[test]
