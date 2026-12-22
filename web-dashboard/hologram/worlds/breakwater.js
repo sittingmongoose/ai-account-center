@@ -301,7 +301,7 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, hoists, re
         gl_FragColor = vec4(water,1.);
         ${finish}
       }`,
-    side: THREE.BackSide,
+    side: THREE.DoubleSide,
   });
   kit.sky=new THREE.ShaderMaterial({
     side:THREE.BackSide,depthWrite:false,

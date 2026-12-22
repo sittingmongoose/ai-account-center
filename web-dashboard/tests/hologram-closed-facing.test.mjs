@@ -324,6 +324,7 @@ test('Kyoto and Alpine open shells stay double-sided because their back faces ca
 test('open shells that a pane or the water mirror looks into draw their inside, and the station glass keeps its single face', t => {
   const shells = {
     skyline: ['Distant neighborhood', 'West Hall platforms', 'Sunburst court'],
+    beams: ['Singapore Strait'],
     ring: ['Stratovolcano and lava deltas'],
     deck: ['Braided hemp'],
   };
