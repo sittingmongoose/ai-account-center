@@ -370,7 +370,7 @@ export function redTail(THREE,kit,prepare=build=>build()) {
   }));
   mesh.frustumCulled=false;
   mesh.name='Red-tailed hawk';
-  mesh.userData.light=mesh.userData.crosses=mesh.userData.roams=true;
+  Object.assign(mesh.userData,{light:true,crosses:true,roams:'air'});
   mesh.raycast=()=>{};
   kit.root.add(mesh);
   inTheWay(kit,mesh,[[-4.2,0,.3,1.1],[0,0,.4,1.7],[4.2,0,.3,1.1]]);

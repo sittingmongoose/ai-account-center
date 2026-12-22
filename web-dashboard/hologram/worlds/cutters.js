@@ -320,9 +320,8 @@ export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
     side:T.DoubleSide,vertexShader:sailVertex,fragmentShader:sailFragment,
   }));
   boats.name='Island cutters';
-  boats.userData.crosses=boats.userData.roams=true;
+  Object.assign(boats.userData,{light:true,crosses:true,roams:'sea'});
   boats.frustumCulled=false;
-  boats.userData.light=true;
   boats.layers.enable(mirror);
   boats.raycast=()=>{};
   kit.root.add(boats);

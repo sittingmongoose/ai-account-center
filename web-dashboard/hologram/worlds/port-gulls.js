@@ -154,7 +154,7 @@ function flock(kit,{name,count,uniforms,follows,route,placed,light}) {
   }));
   mesh.name = name;
   mesh.frustumCulled = false;
-  mesh.userData.light = mesh.userData.crosses = mesh.userData.roams = true;
+  Object.assign(mesh.userData,{light:true,crosses:true,roams:'air'});
   mesh.raycast = ()=>{};
   kit.root.add(mesh);
 }

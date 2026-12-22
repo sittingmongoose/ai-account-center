@@ -107,8 +107,8 @@ for (const kind of hilly) test(`In ${kind} the cut follows every rise of the lan
   assert.ok(levels.every(y=>Math.abs(y)<1e-5),`${levels[0]}`);
 });
 
-const travellers={skyline:['Grand touring cars','Distant traffic','Last train commuters'],beams:['Harbor tug','Strait feeder','Harbor gulls'],
-  heat:['Island cutters','Gulls around the frame'],deck:['Evening promenade'],stack:['Sunrise balloon','Far balloon','Red-tailed hawk','Soaring swifts'],ribbon:['Glacier lift']};
+const aloft={beams:['Harbor gulls'],heat:['Gulls around the frame'],stack:['Sunrise balloon','Far balloon','Red-tailed hawk','Soaring swifts'],ribbon:['Glacier lift']};
+const afoot={skyline:['Grand touring cars','Distant traffic','Last train commuters'],beams:['Harbor tug','Strait feeder'],heat:['Island cutters'],deck:['Evening promenade']};
 const heads=[[0,0,550],[42,0,550],[-42,0,550],[0,42,550],[0,-42,550],[0,0,400],[84,0,550],[-84,0,550],[0,-84,445],[0,84,550]];
 const standsOver=' over the border';
 function drawnOver(scene) {
@@ -123,11 +123,11 @@ function drawnOver(scene) {
 
 for (const kind of [...level,...hilly]) for (const inspect of [false,true]) for (const frame of Object.keys(frames)) {
   const view=`${inspect ? 'close' : 'wide'}, ${frame}`;
-  test(`In ${kind}, ${view}, the edge never stands between the eye and something that moves over the land`,t=>{
+  test(`In ${kind}, ${view}, the edge never stands between the eye and something that flies over the land`,t=>{
     const look=shelf(t,kind,inspect,frame),{edge,scene}=look(),[released,held]=edge.children,nodes=drawnOver(scene);
     assert.ok(edge.renderOrder<layers.crossing && layers.crossing<released.renderOrder && released.renderOrder<layers.roaming && layers.roaming<held.renderOrder);
     assert.deepEqual([released,held].map(({material:{uniforms:{grip}}})=>grip.value),[0,hold]);
-    for (const name of travellers[kind] ?? []) assert.equal(nodes.get(name)?.renderOrder,layers.roaming,name);
+    for (const name of aloft[kind] ?? []) assert.equal(nodes.get(name)?.renderOrder,layers.roaming,name);
     for (const [name,{renderOrder}] of nodes) if (renderOrder>=released.renderOrder && renderOrder<=held.renderOrder && renderOrder!==layers.roaming) assert.ok([released,held].some(gate=>gate.name===name),name);
     let covered=0,shown=0;
     for (const [x,y,z] of heads) {
@@ -144,6 +144,25 @@ for (const kind of [...level,...hilly]) for (const inspect of [false,true]) for 
       }
     }
     assert.ok(shown>100 && covered===shown,`${covered} of ${shown} were covered before`);
+  });
+
+  test(`In ${kind}, ${view}, what drives, walks or sails past the end of the land never hangs in the dark before it`,t=>{
+    const look=shelf(t,kind,inspect,frame),{edge,scene}=look(),[released]=edge.children,nodes=drawnOver(scene),hanging=[];
+    for (const name of afoot[kind] ?? []) {
+      const {renderOrder}=nodes.get(name);
+      assert.ok(renderOrder>layers.crossing && renderOrder<released.renderOrder,name);
+    }
+    let below=0;
+    for (const [x,y,z] of [...heads,[0,-60,550],[0,-60,400],[0,-84,630]]) {
+      const {front,seen,down}=look({x,y,z}),ahead=new THREE.Vector3(0,-down.z,down.y);
+      for (const brink of front.filter((_,i)=>i%7===3)) for (let past=1;past<400;past*=1.25) for (const height of [0,1,3,6,10]) {
+        const spot=brink.clone().addScaledVector(ahead,past).addScaledVector(down,height),[,up]=seen(spot);
+        if (up>seen(brink)[1] || up<-half[1]) continue;
+        below++;
+        if (z-spot.z<(z-brink.z)*(1-hold)) hanging.push(`${past.toFixed(0)} mm past, ${height} mm up, head ${[x,y,z]}`);
+      }
+    }
+    assert.ok(below>100 && !hanging.length,`${hanging.length} of ${below}: ${hanging[0]}`);
   });
 }
 

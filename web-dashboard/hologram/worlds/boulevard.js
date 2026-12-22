@@ -273,7 +273,7 @@ function garage(kit,cars,uniforms) {
     mesh.instanceMatrix.array = layout.attributes.matrix.array;
     mesh.boundingSphere = layout.boundingSphere;
     mesh.name = name;
-    mesh.userData.light = mesh.userData.roams = true;
+    Object.assign(mesh.userData,{light:true,roams:'land'});
     mesh.raycast = () => {};
     mesh.frustumCulled = false;
     kit.root.add(mesh);

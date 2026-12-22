@@ -443,7 +443,7 @@ export function promenade(THREE,kit,city,street) {
   figures.frustumCulled=false;
   figures.name=city?'Last train commuters':'Evening promenade';
   figures.raycast=()=>{};
-  figures.userData.light=figures.userData.crosses=figures.userData.roams=true;
+  Object.assign(figures.userData,{light:true,crosses:true,roams:'land'});
   figures.layers.enable(2);
   figures.renderOrder=-2;
   kit.root.add(figures);

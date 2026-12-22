@@ -258,7 +258,7 @@ export function flock(THREE,kit) {
     return mesh;
   }
   const flock=add('Soaring swifts',new THREE.ShaderMaterial({vertexShader,fragmentShader,side:THREE.DoubleSide}));
-  flock.userData.crosses=flock.userData.roams=true;
+  Object.assign(flock.userData,{crosses:true,roams:'air'});
   const shadows=add('Swift shadows',new THREE.MeshBasicMaterial({
     color:0x512234,side:THREE.DoubleSide,transparent:true,opacity:.31,depthWrite:false,forceSinglePass:true,
   }));

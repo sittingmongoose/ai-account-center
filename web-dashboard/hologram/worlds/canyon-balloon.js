@@ -234,8 +234,7 @@ export function balloons(kit,foreshorten) {
     });
     const craft = new THREE.Mesh(geometry,surface);
     craft.name = variant ? 'Far balloon' : 'Sunrise balloon';
-    craft.userData.light = craft.userData.roams = true;
-    craft.userData.crosses = !variant;
+    Object.assign(craft.userData,{light:true,roams:'air',crosses:!variant});
     craft.raycast = ()=>{};
     craft.scale.setScalar(size);
     kit.root.add(craft);

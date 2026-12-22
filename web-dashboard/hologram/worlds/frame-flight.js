@@ -418,7 +418,7 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
   function join() {
     node = build();
     node.traverse(part => {
-      Object.assign(part.userData, { light: true, crosses: true, roams: true });
+      Object.assign(part.userData, { light: true, crosses: true, roams: 'air' });
       part.frustumCulled = false;
       part.raycast = () => {};
       if (part.material?.uniforms?.recede) depths.push(part.material.uniforms.recede);

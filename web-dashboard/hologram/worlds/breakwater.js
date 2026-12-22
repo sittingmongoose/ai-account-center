@@ -389,7 +389,7 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, hoists, re
 export function breakwater(kit,batch,lane) {
   batch.lane = lane;
   const tug = sculpture(kit,carvedGeometry(kit,'Harbor tug',artwork.tug),finishMaterial(kit,'PORT'),'Harbor tug');
-  tug.userData.crosses = tug.userData.roams = true;
+  Object.assign(tug.userData,{crosses:true,roams:'sea'});
   tug.scale.setScalar(1.6);
   inTheWay(kit,tug,[[-1.6,.4,0,1],[-.5,1.2,0,1.75],[1.2,1,0,1.3],[1.9,.4,0,.9]]);
   const radar=new THREE.Vector2(1,0);

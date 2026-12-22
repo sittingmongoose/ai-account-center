@@ -181,6 +181,6 @@ export function feeder(batch) {
   const ship = mount('Strait feeder');
   ship.position.set(11.5,0,31.21);
   ship.rotation.y = .153;
-  ship.userData.roams = true;
+  ship.userData.roams = 'sea';
   return ship;
 }

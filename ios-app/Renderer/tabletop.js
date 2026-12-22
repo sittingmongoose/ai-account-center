@@ -435,7 +435,7 @@ export function tabletop() {
     covered=flowing=false;
     const pierced=[];
     root?.traverse(node=>{
-      const {material,renderOrder,userData:{crosses,covers,floods,pierces,wades,roams,billows}}=node,level=upright && roams ? layers.roaming : layers.crossing;
+      const {material,renderOrder,userData:{crosses,covers,floods,pierces,wades,roams,billows}}=node,level=upright && roams ? (roams==='air' ? layers.roaming : layers.passing) : layers.crossing;
       if (!crosses && material?.transparent && material.depthTest && renderOrder<layers.opening && (billows || renderOrder>=film)) {
         flowing||=upright;
         raised.set(node,{renderOrder});

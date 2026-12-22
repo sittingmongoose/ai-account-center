@@ -577,7 +577,7 @@ export function snowfall(kit) {
   add('Spindrift',falling);
   add('Bough powder',powderCloud(uniforms,shapes.powder.clone()));
   surfaceDetail(kit,cable.mesh.geometry);
-  cable.mesh.userData.roams=true;
+  cable.mesh.userData.roams='air';
   add('Glacier lift',cable.mesh);
   add('Chalet terrace',new THREE.Mesh(shapes.terrace.clone(),finish));
   for (const node of group.children) if (['Spruce grove','Chalet','Chalet terrace','Glacier lift'].includes(node.name)) node.userData.crosses=true;
