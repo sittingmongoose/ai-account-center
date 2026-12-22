@@ -626,11 +626,7 @@ impl Produce {
         self.trigger_publish();
     }
 
-    fn request_machines_share_write(
-        self: &Arc<Self>,
-        readings: MachineReadings,
-        now: i64,
-    ) {
+    fn request_machines_share_write(self: &Arc<Self>, readings: MachineReadings, now: i64) {
         let generation = {
             let mut queue = self
                 .machine_share_queue
@@ -1940,7 +1936,9 @@ fn graphics_json(reading: &GraphicsReading, now: i64) -> Json {
 fn graphics_words(card: &GraphicsCard, read_at: i64, now: i64) -> String {
     let mut words = format!(
         "GPU {}",
-        card.name.as_deref().map_or_else(|| "?".to_owned(), ascii_text)
+        card.name
+            .as_deref()
+            .map_or_else(|| "?".to_owned(), ascii_text)
     );
     match card.busy_percent {
         Some(busy) => words.push_str(&format!(" {busy}% busy")),
@@ -5026,7 +5024,12 @@ mod pins_tests {
         assert_eq!(gpus("nas1"), json!([]));
         assert_eq!(gpus("mac"), Json::Null);
         assert!(markdown.contains("GPU NVIDIA GeForce RTX 3090 0% busy, 21.7 GiB free of 24.0 GiB, 34 C; GPU Caf? Card busy not reported; not read yet"), "{markdown}");
-        assert!(markdown.contains("GPU Quadro P1000 3% busy, 3.3 GiB free of 4.0 GiB, 44 C (STALE: read 10m ago)"), "{markdown}");
+        assert!(
+            markdown.contains(
+                "GPU Quadro P1000 3% busy, 3.3 GiB free of 4.0 GiB, 44 C (STALE: read 10m ago)"
+            ),
+            "{markdown}"
+        );
         assert!(json_text.is_ascii() && markdown.is_ascii());
     }
 
@@ -5057,7 +5060,11 @@ mod pins_tests {
         );
         produce.collect_machines_running().await;
         let machines_file = share.join("machines.json");
-        wait_for_message(|| machines_file.is_file(), "machines.json was not published").await;
+        wait_for_message(
+            || machines_file.is_file(),
+            "machines.json was not published",
+        )
+        .await;
         let doc: Json =
             serde_json::from_str(&std::fs::read_to_string(&machines_file).unwrap()).unwrap();
         let row = |id: &str| {

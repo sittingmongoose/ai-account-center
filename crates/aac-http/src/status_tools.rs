@@ -1684,7 +1684,10 @@ mod tests {
             std::fs::create_dir(&bin).unwrap();
             aac_test_support::write_executable(
                 bin.join("nvidia-smi"),
-                format!("#!/bin/sh\n[ \"$*\" = '{}' ] || exit 9\n{answer}\n", graphics::QUERY_ARGS.join(" ")),
+                format!(
+                    "#!/bin/sh\n[ \"$*\" = '{}' ] || exit 9\n{answer}\n",
+                    graphics::QUERY_ARGS.join(" ")
+                ),
                 0o755,
             )
             .unwrap();
@@ -1737,7 +1740,9 @@ mod tests {
             ("vm".to_owned(), Ok(state(cards.clone()))),
             (
                 "windows".to_owned(),
-                Ok(state(graphics::parse_cards("NVIDIA GeForce RTX 3090, [N/A], 24576, 22229, 34"))),
+                Ok(state(graphics::parse_cards(
+                    "NVIDIA GeForce RTX 3090, [N/A], 24576, 22229, 34",
+                ))),
             ),
             ("nas1".to_owned(), Ok(state(None))),
         ]);
@@ -1745,13 +1750,28 @@ mod tests {
         let rows = aac_status::produce::browsers::parse_slots_with_workers(&raw, None).unwrap();
         let shown: Vec<_> = rows
             .iter()
-            .map(|row| (row.machine.as_str(), row.gpu_pct, row.graphics.as_ref().map(Vec::len)))
+            .map(|row| {
+                (
+                    row.machine.as_str(),
+                    row.gpu_pct,
+                    row.graphics.as_ref().map(Vec::len),
+                )
+            })
             .collect();
         assert_eq!(
             shown,
-            vec![("vm", Some(7), Some(2)), ("windows", None, Some(1)), ("nas1", None, None)]
+            vec![
+                ("vm", Some(7), Some(2)),
+                ("windows", None, Some(1)),
+                ("nas1", None, None)
+            ]
         );
         assert_eq!(rows[0].graphics, cards);
-        assert!(serde_json::to_value(&rows[0]).unwrap().get("graphics").is_none());
+        assert!(
+            serde_json::to_value(&rows[0])
+                .unwrap()
+                .get("graphics")
+                .is_none()
+        );
     }
 }
