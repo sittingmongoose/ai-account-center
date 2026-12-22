@@ -161,6 +161,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   const targets = new Map();
   const selections = [];
   const ticks = [];
+  const veils = [];
   const details = [];
   const cleanup = [];
   const page = pageOf(exhibit, selected);
@@ -220,6 +221,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
       }
     }
     root.traverse(node => {
+      if (node.material?.blendDstAlpha === THREE.OneFactor) veils.push(node);
       if (!node.isMesh || node.material.transparent || node.material.isMeshBasicMaterial) return;
       if (!node.userData.light && !node.userData.unlit) {
         node.castShadow = true;
@@ -244,6 +246,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   }
   return {
     root, orbit, expanded, phase, dark, cinematic, style, targets, heatView: exhibit.heatView,
+    get veiled() { return veils.some(({ visible }) => visible); },
     kind, points: limits(root, exhibit.kind,exhibit.heatView,kit.lanternSpan), mirror: kit.mirror, sky: kit.sky, weather: kit.weather,
     hours: kit.hours,
     retarget(chart,id) {
@@ -358,10 +361,10 @@ export function createStage(canvas, invalidate, failed, surround) {
       }
       drawScene(scene, pass.camera);
     },
-    present(passes, scale, strength, quality, display, cinematic, config) {
+    present(passes, scale, strength, quality, display, cinematic, config, veiled) {
       const extended = !!lens && display?.active;
       lens?.present(passes, scale, strength, quality, extended ? display.limit : 0, cinematic,
-        config?.contactShading, paneShadowsOn(config) ? lights.key.shadow : null);
+        config?.contactShading, paneShadowsOn(config) ? lights.key.shadow : null, veiled);
       if (extended) {
         display.present();
         if (!display.visible) lens.standardRange();
@@ -613,7 +616,7 @@ export function createWorld(view) {
     illuminate(projection, size, scale, viewer, control, clock, hover, visible?.dark, back);
     if(view.pair && passes.length===2) view.pair(scene,passes[0],passes[1]);
     else for (const pass of passes) view.draw(scene, pass);
-    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, visible?.cinematic, config);
+    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, visible?.cinematic, config, visible?.veiled);
     view.remember?.(pickable(), passes, size.bufferHeight, visible, sky.group.material.uniforms);
     return true;
   }

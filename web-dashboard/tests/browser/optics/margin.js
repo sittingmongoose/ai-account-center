@@ -168,7 +168,7 @@ export function marginView(kind) {
         const i=4*(y*width+x);
         if (light(bare,i)>36 || light(alone,i)<60) continue;
         area++;
-        shows+=light(whole,i);
+        shows+=light(whole,i)-light(bare,i);
         stands+=light(alone,i);
       }
       return {turn,zoom,area:area/mm**2,ratio:shows/stands};

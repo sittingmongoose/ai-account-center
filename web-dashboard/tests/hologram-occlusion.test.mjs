@@ -3,6 +3,7 @@ import test from 'node:test';
 import {Matrix4,Vector3,Vector4} from 'three';
 import {optics,worldLookup} from '../hologram/optics.js';
 import {createProjection} from '../hologram/projection.js';
+import {functionSource,program} from './glsl-float.mjs';
 
 function projections(){
   const list=[];
@@ -31,10 +32,10 @@ function lensProbe(t){
     },
   });
   t.after(()=>lens.dispose());
-  return (size,level)=>{
+  return (size,level,veiled)=>{
     const {passes,bufferWidth,bufferHeight,width,height}=size;
     lens.begin(bufferWidth,bufferHeight,bufferWidth/width,width,height);
-    lens.present(passes,.93,.63,level,2.2,true);
+    lens.present(passes,.93,.63,level,2.2,true,false,null,veiled);
     const frame=frames.shift();
     assert.ok(frame&&!frames.length);
     return frame;
@@ -91,4 +92,51 @@ test('A tap crossing the crease uses its own frustum and reconstructs one positi
     assert.ok(source.includes('frame[2].w')&&source.includes('frame[3].w'));
     assert.equal(source.match(/texture2D\(depths,/g)?.length,1);
   }
+});
+
+function withoutPaneShadows(shader){
+  const open=[];
+  return shader.split('\n').filter(line=>{
+    const [,word,condition]=line.match(/^\s*#(\w+)\s*(.*)$/)??[];
+    if(word==='ifdef') open.push(false);
+    else if(word==='if') open.push(condition!=='TAP_PAIRS < 3');
+    else if(word==='else') open.push(!open.pop());
+    else if(word==='endif') open.pop();
+    return !word&&open.every(Boolean);
+  }).join('\n');
+}
+
+function shadingBeside({uniforms,fragmentShader},depths,cover){
+  const values=Object.fromEntries(Object.entries(uniforms).map(([name,{value}])=>[name,
+    value?.isMatrix4 ? {mat:value.elements.map(Math.fround)} : value?.isVector2 ? value.toArray() : value]));
+  const minus=(a,b)=>a.map((x,i)=>x-b[i]), scaled=(a,k)=>a.map(x=>x*k);
+  const spot=[.5+.5*values.texel[0],.5], source=withoutPaneShadows(fragmentShader);
+  const main=functionSource(source,'main').replace('void main()','vec4 finished(vec2 point)').replace(/gl_FragColor = ([^;]+);/,'return $1;');
+  const {call}=program([functionSource(source,'positionAt'),functionSource(source,'horizon').replace('vec2 offset)','vec2 offset, vec2 point)'),
+    main.replace(/horizon\(world, normal, (-?\w)\)/g,'horizon(world, normal, $1, point)')],{...values,image:'image',depths:'depths'},{
+    texture2D:(map,[x])=>map==='image' ? [.2,.2,.2,cover] : [depths[+(x>.5)],0,0,1],
+    dFdx:at=>minus(call('positionAt',[[spot[0]+values.texel[0],spot[1]]]),at),
+    dFdy:at=>minus(call('positionAt',[[spot[0],spot[1]+values.texel[1]]]),at),
+    cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],
+    normalize:a=>scaled(a,1/Math.hypot(...a)),
+  });
+  return 1-call('finished',[spot])[3];
+}
+
+test('Contact shading beside an edge fades as the storm covers it, and light that adds up on the picture leaves it alone',t=>{
+  const render=lensProbe(t);
+  const size=projections()[2],{camera}=size.passes[0];
+  const depthOf=far=>.5+.5*new Vector3(0,0,-far).applyMatrix4(camera.projectionMatrix).z;
+  const distance=camera.position.length(), edge=[depthOf(distance-3),depthOf(distance)];
+  const shading=(veiled,cover)=>shadingBeside(render(size,1,veiled),edge,cover);
+  const open=shading(true,1);
+  assert.ok(open>.2,`the edge is shaded by ${open.toFixed(3)} in the open`);
+  let last=open;
+  for(const storm of [.25,.5,.75]){
+    const seen=shading(true,1+storm);
+    assert.ok(seen<last&&seen>0,`${seen.toFixed(3)} behind a storm of ${storm}`);
+    last=seen;
+  }
+  assert.equal(shading(true,2),0,'an edge shows through the storm that covers it');
+  for(const glow of [1,1.5,2]) assert.equal(shading(false,glow),open);
 });

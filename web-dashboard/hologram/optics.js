@@ -20,7 +20,7 @@ const prefilter = `
   uniform sampler2D image, depths;
   uniform vec2 texel, divide;
   uniform mat4 topWorld, bottomWorld;
-  uniform float softness, radius;
+  uniform float softness, radius, veiled;
   vec3 positionAt(vec2 p) {
     float d = texture2D(depths, p).x;
     mat4 frame = p.y < divide.x ? bottomWorld : topWorld;
@@ -100,11 +100,11 @@ const prefilter = `
       + texture2D(image, point + stepSize * vec2(-1.,1.))
       + texture2D(image, point + stepSize * vec2(1.,-1.));
     vec3 rgb = max(hdr.rgb * 0.25,vec3(0.0));
-    float shade = 0.;
+    float shade = 0., clear = 1. - veiled * smoothstep(1., 1.94, .25 * hdr.a);
     if (softness > 0.0) {
       vec3 world = positionAt(point);
       vec3 normal = cross(dFdx(world),dFdy(world));
-      if (hdr.a > 2.99 && dot(normal,normal) > 1e-10) {
+      if (hdr.a > 2.99 && clear > 0. && dot(normal,normal) > 1e-10) {
         normal = normalize(normal);
         vec2 a = vec2(2.57, 1.25) * softness;
         vec2 b = vec2(-2.1, 4.3) * softness;
@@ -122,12 +122,13 @@ const prefilter = `
 #endif
       }
     }
+    shade = clear * min(0.56, shade * 0.17);
     float peak = max(rgb.r, max(rgb.g, rgb.b));
     vec3 bloom = min(rgb, vec3(8.0)) * smoothstep(0.45,1.7,peak) * (0.4 + 0.6 * smoothstep(0.17,0.89, dot(rgb,vec3(0.24,0.68,0.08))));
 #ifdef PANE_SHADOWS
-    gl_FragColor = vec4(bloom, (1.0 - min(0.56, shade * 0.17)) * (1. - shadowStrength * paneShadow(point)));
+    gl_FragColor = vec4(bloom, (1.0 - shade) * (1. - shadowStrength * paneShadow(point)));
 #else
-    gl_FragColor = vec4(bloom, 1.0 - min(0.56, shade * 0.17));
+    gl_FragColor = vec4(bloom, 1.0 - shade);
 #endif
   }
 `;
@@ -366,7 +367,7 @@ export function optics(renderer) {
     });
   }
   const floorPlane = new THREE.Vector4(), wallPlane = new THREE.Vector4();
-  const first = pass(prefilter, { image: negative.texture, depths: negative.depthTexture, texel, topWorld, bottomWorld, divide, softness: 1, radius: 1,
+  const first = pass(prefilter, { image: negative.texture, depths: negative.depthTexture, texel, topWorld, bottomWorld, divide, softness: 1, radius: 1, veiled: 0,
     shadowDepth: null, shadowMatrix: new THREE.Matrix4(), shadowBias: new THREE.Vector2(), floorPlane, wallPlane, eye: new THREE.Vector3(),
     contactShape: new THREE.Vector4(), glassFall: 0, shadowStrength: paneShadow.strength });
   const spread = pass(diffusion, { image: null, texel: new THREE.Vector2(), breadth: new THREE.Vector2(), reach: cubic });
@@ -441,7 +442,7 @@ export function optics(renderer) {
       negative.scissorTest = true;
       renderer.setRenderTarget(negative);
     },
-    present(passes, scale, brightness, quality, limit = 0, cinematic = false, contact = false, shadow = null) {
+    present(passes, scale, brightness, quality, limit = 0, cinematic = false, contact = false, shadow = null, veiled = false) {
       const [upper, lower] = passes;
       const rows = negative.height;
       worldLookup(topWorld, upper, rows);
@@ -478,6 +479,7 @@ export function optics(renderer) {
       }
       first.uniforms.softness.value = pairs ? division * 0.76 : 0;
       first.uniforms.radius.value = 1 / (scale * scale * 42.25);
+      first.uniforms.veiled.value = Number(veiled);
       final.uniforms.cinematic.value = Number(cinematic);
       final.uniforms.intensity.value = brightness * (cinematic ? .68 : 1);
       final.uniforms.contrast.value = pairs || shaded ? 1 : 0;

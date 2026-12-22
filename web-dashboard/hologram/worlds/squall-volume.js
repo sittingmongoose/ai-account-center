@@ -221,7 +221,9 @@ ${chartClearance}
     }
     ${within}
     vec2 a=interval(dust,bounds), b=interval(stem,bounds), c=interval(cap,bounds);
-    float dustPath=a.y-a.x;
+    float behind=max(b.y,c.y);
+    vec2 dustBehind=max(a,vec2(behind));
+    a=min(a,vec2(behind));
     orderByEntry(a,b);
     orderByEntry(b,c);
     orderByEntry(a,b);
@@ -229,13 +231,14 @@ ${chartClearance}
     c.y=max(b.y,c.y);
     vec2 gap=max(vec2(b.x-a.y,c.x-b.y),0.);
     vec2 cut=vec2(a.y,b.y-gap.x);
-    float lengthInStorm=c.y-a.x-gap.x-gap.y;
+    float funnelEnd=c.y-gap.x-gap.y;
+    mediump float soilScale = .247*dustLift*mix(1.,.095,closeup);
+    float dustPace=max(1.,inversesqrt(4.*soilScale));
+    float lengthInStorm=funnelEnd-a.x+(dustBehind.y-dustBehind.x)/dustPace;
     if (lengthInStorm<=0.) discard;
     ${sampled}
     ${evenSteps}
     mediump float backlight = max(0.,dot(ray.xz*frameMirror,sun));
-    mediump float closeupM = closeup;
-    mediump float soilScale = .247*dustLift*mix(1.,.095,closeupM);
     mediump vec2 driftM = drift;
     float driftHeight = seconds*(2.635/64.);
     float scrollUv = fract(driftHeight);
@@ -245,9 +248,9 @@ ${chartClearance}
     float across = length(ray.xz);
     float spinA = -.62*seconds;
     vec2 spin = vec2(cos(spinA),sin(spinA));
-    float dustBias=-.6*ray.y*smoothstep(0.,8.,dustPath)*(1.-smoothstep(80.,128.,lengthInStorm));
-    float delta=-2.*dustBias*stride/float(steps);
-    float stepW=stride*(1.+dustBias)+.5*delta;
+    float groundBias=-.6*ray.y;
+    float delta=-2.*groundBias*stride/float(steps);
+    float stepW=stride*(1.+groundBias)+.5*delta;
     float cursor=a.x;
     vec3 center=vec3(dust.x,stem.x,cap.x);
     vec3 quadratic=1./vec3(dust.y,stem.y,cap.y);
@@ -259,7 +262,12 @@ ${chartClearance}
       float t=cursor+sw*(.5+shift);
       cursor+=sw;
       stepW+=delta;
+      float pastFunnel=t-funnelEnd;
       t+=dot(gap,step(cut,vec2(t)));
+      if (pastFunnel>0.) {
+        t=dustBehind.x+pastFunnel*dustPace;
+        sw*=dustPace;
+      }
       vec3 dist=vec3(t)-center;
       vec3 column = erosion-dist*dist*quadratic;
       float py = domain.y+ray.y*t;
@@ -414,6 +422,8 @@ ${chartClearance}
   }
 `;
 
+export const addsCover = {blending:THREE.CustomBlending, blendSrcAlpha:THREE.OneFactor, blendDstAlpha:THREE.OneFactor};
+
 export function squallVolume(uniforms) {
   const rings = [0, 11, 21, cone.height];
   const geometry = new THREE.CylinderGeometry(cone.rTop,cone.rBot,cone.height,12,rings.length-1);
@@ -431,7 +441,7 @@ export function squallVolume(uniforms) {
   }
   const enclosed={value:0},bank={value:new THREE.Vector3()};
   const material = new THREE.ShaderMaterial({
-    vertexShader, fragmentShader: stormFragment(whole), transparent: true, depthWrite: false, uniforms:{enclosed,bank,dustLift:{value:1},towerHeight:{value:1},...uniforms},
+    vertexShader, fragmentShader: stormFragment(whole), transparent: true, depthWrite: false, ...addsCover, uniforms:{enclosed,bank,dustLift:{value:1},towerHeight:{value:1},...uniforms},
   });
   function sightline(viewer,scale) {
     const lean=bank.value;

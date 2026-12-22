@@ -5,6 +5,7 @@ import { floorLayer, marginInset, windowOpening } from '../../web-dashboard/holo
 import { frontEdge } from './front-edge.js';
 import { nearAir } from './near-air.js';
 import { smallStorm, smallStormOver } from './volume.js';
+import { addsCover } from '../../web-dashboard/hologram/worlds/squall-volume.js';
 
 const divisions=14;
 const sections=4;
@@ -482,7 +483,7 @@ export function tabletop() {
   }
   function bodyOver(node,fragmentShader) {
     const {uniforms}=node.material,sight=new THREE.Matrix4(),{follow,...small}=smallStormOver();
-    const stands={vertexShader:bodyVertex,transparent:true,forceSinglePass:true,depthFunc:THREE.LessDepth,depthWrite:false};
+    const stands={vertexShader:bodyVertex,transparent:true,forceSinglePass:true,depthFunc:THREE.LessDepth,depthWrite:false,...addsCover};
     const placed={...standsAt,sight:{value:sight}};
     const copy=sheet(node.name+' over the border',layers.body,{...stands,fragmentShader},{...uniforms,...placed});
     const marched=copy.material,enlarged=coat({...stands,...small},{...placed,...small.uniforms});

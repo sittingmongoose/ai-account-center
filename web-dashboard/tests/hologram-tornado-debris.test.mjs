@@ -26,7 +26,7 @@ import {
   glslFloat,
   profileBoundsFor,
 } from '../hologram/worlds/squall-field.js';
-import { squallVolume } from '../hologram/worlds/squall-volume.js';
+import { evenSteps, squallVolume } from '../hologram/worlds/squall-volume.js';
 import { functionSource, program } from './glsl-float.mjs';
 
 function mountPrairieStorm(count = 5) {
@@ -617,39 +617,41 @@ function funnelReach(fragmentShader) {
   }`]);
 }
 
-function stormStride(fragmentShader) {
+function stormMarch(fragmentShader, settings) {
   const cleaned = cleanGlsl(fragmentShader), body = mainBody(cleaned);
-  const paint = /backlight|closeupM|soilScale|driftM|driftHeight|scrollUv|fineOffset|entryFoot|spin/;
-  const setup = body.slice(body.indexOf('vec3 chartSlope'), body.indexOf('vec3 center='))
-    .replace(/discard;/g, 'return vec2(0.);')
+  const between = (from, to) => body.slice(body.indexOf(from), body.indexOf(to));
+  const paint = /backlight|driftM|driftHeight|scrollUv|fineOffset|entryFoot|spin/;
+  const setup = between('vec3 chartSlope', 'vec3 center=')
+    .replace(/discard;/g, 'return vec4(0.);')
     .replace(/const (int|float)/g, '$1')
     .replace(/orderByEntry\((\w),(\w)\);/g, 'if ($1.x>$2.x) { vec2 swap=$1; $1=$2; $2=swap; }')
-    .replace(/vec2 cell = [^;]+;\s*float shift = [^;]+;/, '')
+    .replace(evenSteps, '')
     .split('\n').filter(line => !paint.test(line)).join('\n');
-  return program([functionSource(cleaned, 'lobe'), functionSource(cleaned, 'interval'), `vec2 strideAt(vec3 entry, vec3 eye, vec3 bank, vec3 target) {
+  const march = program([functionSource(cleaned, 'lobe'), functionSource(cleaned, 'interval'), `vec4 marchTo(vec3 entry, vec3 eye, vec3 bank, vec3 target, float shift) {
     ${shippedConstDecls(cleaned)}
     ${setup}
-    float reached = dot(target-domain,ray), first = stepW;
+    float reached = dot(target-domain,ray), first = stepW, here = 0., passed = 0., walked = 0.;
     for (int i=0;i<steps;i++) {
-      float along = cursor+stepW;
-      along += dot(gap,step(cut,vec2(along)));
-      if (along>=reached) return vec2(stepW,first);
-      cursor += stepW;
-      stepW += delta;
+      ${between('float sw = stepW;', 'vec3 dist=')}
+      float share = clamp((reached-t)/sw+.5,0.,1.);
+      if (share>0.) here = sw;
+      passed += share;
+      walked += sw;
     }
-    return vec2(stepW,first);
-  }`], { domain: [0, 0, 0], closeup: 0 });
+    return vec4(here,first,passed,walked);
+  }`], { domain: [0, 0, 0], closeup: 0, dustLift: 1.04, ...settings });
+  return (eye, bank, target, shift = 0) => {
+    const way = new Vector3(...target).sub(new Vector3(...eye)).normalize();
+    const [step, first, passed, walked] = march.call('marchTo', [new Vector3(...target).addScaledVector(way, -20).toArray(), eye, bank, target, shift]);
+    return { step, first, passed, walked, across: Math.hypot(way.x, way.z) };
+  };
 }
 
 test('a look down on the storm takes as many steps through the funnel as its long path needs, and a level look keeps them even', () => {
   const { pierces, material, geometry } = squallVolume({});
-  const march = stormStride(pierces), gauge = compileFunnelWidth(material.fragmentShader);
-  const sight = (eye, target) => {
-    const way = new Vector3(...target).sub(eye).normalize();
-    const [step, first] = march.call('strideAt', [new Vector3(...target).addScaledVector(way, -20).toArray(), eye.toArray(), [0, 0, 0], target]);
-    return { step, first, across: Math.hypot(way.x, way.z) };
-  };
-  const above = new Vector3(62.9466, 341.71, 189.8168), crossings = [];
+  const march = stormMarch(pierces), gauge = compileFunnelWidth(material.fragmentShader);
+  const sight = (eye, target) => march(eye, [0, 0, 0], target);
+  const above = [62.9466, 341.71, 189.8168], crossings = [];
   for (let y = 8; y <= 32; y += 8) for (let clock = 0; clock < 120; clock += 10) for (const side of [-.8, 0, .8]) {
     const [ax, az] = funnelAxisAt(y, clock), width = gauge.call('funnelWidth', [y / funnelPath.height]);
     const { step, across } = sight(above, [ax + side * width, y, az]);
@@ -659,9 +661,51 @@ test('a look down on the storm takes as many steps through the funnel as its lon
   const mean = crossings.reduce((sum, steps) => sum + steps, 0) / crossings.length;
   assert.ok(mean > 3.8, `a look down takes ${mean.toFixed(2)} steps through the funnel`);
   for (const y of [8, 20, 40]) {
-    const { step, first } = sight(new Vector3(24, y, 200), [24, y, -32]);
+    const { step, first } = sight([24, y, 200], [24, y, -32]);
     assert.ok(step > 0 && Math.abs(step / first - 1) < .001, `a level look at height ${y} steps ${first.toFixed(2)} first and ${step.toFixed(2)} at the funnel`);
   }
+  geometry.dispose();
+  material.dispose();
+});
+
+test('where the thin dust behind the funnel comes into view, the steps inside the funnel stay at their depth from pixel to pixel', () => {
+  const { pierces, material, geometry } = squallVolume({});
+  const march = stormMarch(pierces, { closeup: 1 }), gauge = compileFunnelWidth(material.fragmentShader);
+  for (const [label, eye, bank, pixel] of [
+    ['phone', [-129.367, 281.129, 128.338], [.24238, -.27673, -.24112], .0693],
+    ['laptop', [64.314, 84.72, 102.294], [0, 0, 0], .0559],
+  ]) for (const side of [-.7, 0, .7]) {
+    let last, slide = 0, height = 0;
+    for (let y = 3; y < 50;) {
+      const [ax, az] = funnelAxisAt(y, 30), width = gauge.call('funnelWidth', [y / funnelPath.height]);
+      const { passed, step, across } = march(eye, bank, [ax + side * width, y, az]);
+      assert.ok(step > 0, `${label}: no storm at height ${y.toFixed(1)}`);
+      if (Math.abs(passed - last) > slide) { slide = Math.abs(passed - last); height = y; }
+      last = passed;
+      y += pixel / across;
+    }
+    assert.ok(slide < .3, `${label}, ${side} widths beside the middle: at height ${height.toFixed(1)} the steps slide by ${slide.toFixed(2)} of a step within one pixel`);
+  }
+  geometry.dispose();
+  material.dispose();
+});
+
+test('the wide steps through thin dust behind the funnel add up to its whole depth, and thick dust keeps the steps of the funnel', () => {
+  const { pierces, material, geometry } = squallVolume({});
+  const eye = [-129.367, 281.129, 128.338], bank = [.24238, -.27673, -.24112];
+  const thin = stormMarch(pierces, { closeup: 1 }), thick = stormMarch(pierces, { closeup: 1, dustLift: 11 });
+  let depth = 0, walked = 0;
+  for (let y = 4; y < 40; y += .25) {
+    const [ax, az] = funnelAxisAt(y, 30), funnel = [ax, y, az];
+    const way = new Vector3(...funnel).sub(new Vector3(...eye)).normalize(), behind = new Vector3(...funnel).addScaledVector(way, 60).toArray();
+    const whole = thick(eye, bank, behind);
+    const woven = [-.375, -.125, .125, .375].reduce((sum, shift) => sum + thin(eye, bank, funnel, shift).walked / 4, 0);
+    assert.ok(whole.step <= thick(eye, bank, funnel).step * 1.001, `thick dust below height ${y} is walked in steps of ${whole.step.toFixed(2)}`);
+    assert.ok(Math.abs(woven / whole.walked - 1) < .02, `at height ${y} the steps cover ${woven.toFixed(2)} of ${whole.walked.toFixed(2)}`);
+    depth += whole.walked;
+    walked += woven;
+  }
+  assert.ok(Math.abs(walked / depth - 1) < .002, `the steps cover ${(100 * walked / depth).toFixed(2)} % of the storm's depth`);
   geometry.dispose();
   material.dispose();
 });

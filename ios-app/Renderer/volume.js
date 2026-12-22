@@ -1,7 +1,9 @@
 import * as THREE from 'three';
-import { chartClearance } from '../../web-dashboard/hologram/worlds/squall-volume.js';
+import { addsCover, chartClearance } from '../../web-dashboard/hologram/worlds/squall-volume.js';
 
 export const smallStorm = {drawn:false};
+
+const coversPremultiplied = {...addsCover, premultipliedAlpha:true, blendSrc:THREE.OneFactor};
 
 const enlarge = ({declared,clearance,visibility}) => `${declared}
   uniform sampler2D planar;
@@ -14,10 +16,13 @@ ${clearance}
     if (visibility<=0.) discard;
     vec2 uv = vec2(gl_FragCoord.x,gl_FragCoord.y)*atlasTransform.xy;
     uv.y += atlasTransform.z;
-    vec2 beside = .5/vec2(textureSize(planar,0));
-    vec4 taps = clamp(vec4(uv-beside,uv+beside),atlasLimits.xyxy,atlasLimits.zwzw);
-    vec4 light = textureLod(planar,taps.xy,0.)+textureLod(planar,taps.zy,0.)+textureLod(planar,taps.xw,0.)+textureLod(planar,taps.zw,0.);
-    gl_FragColor = light*(.25*visibility);
+    vec2 size = vec2(textureSize(planar,0)), spot = uv*size-.5, part = fract(spot), first = spot-part;
+    vec2 later = .25+.5*part, sooner = 1.-later;
+    vec2 back = first-.5+(2.-part)/(3.-2.*part), ahead = first+1.5+part/(1.+2.*part);
+    vec4 taps = clamp(vec4(back,ahead)/size.xyxy,atlasLimits.xyxy,atlasLimits.zwzw);
+    vec4 light = sooner.y*(sooner.x*textureLod(planar,taps.xy,0.)+later.x*textureLod(planar,taps.zy,0.))
+      +later.y*(sooner.x*textureLod(planar,taps.xw,0.)+later.x*textureLod(planar,taps.zw,0.));
+    gl_FragColor = light*visibility;
   }
 `;
 const fragmentShader = enlarge({
@@ -44,7 +49,7 @@ export function smallStormOver() {
   const uniforms = placement(), viewport = new THREE.Vector4();
   uniforms.planar.value = Object.assign(new THREE.Texture(),{isRenderTargetTexture:true});
   return {
-    uniforms, fragmentShader:enlarge({declared:'',clearance:'',visibility:'1.'}), premultipliedAlpha:true,
+    uniforms, fragmentShader:enlarge({declared:'',clearance:'',visibility:'1.'}), ...coversPremultiplied,
     follow:(renderer,totalHeight)=>place(uniforms,renderer.getCurrentViewport(viewport),totalHeight),
   };
 }
@@ -57,7 +62,7 @@ export function stormResolver(node) {
   if (!mesh) {
     const { vertexShader, uniforms } = node.material;
     const material = new THREE.ShaderMaterial({
-      vertexShader, fragmentShader, transparent:true, premultipliedAlpha:true, depthWrite:false,
+      vertexShader, fragmentShader, transparent:true, ...coversPremultiplied, depthWrite:false,
       uniforms:{
         eye:uniforms.eye, bank:uniforms.bank, enclosed:uniforms.enclosed, span:uniforms.span, towerHeight:uniforms.towerHeight, ...placement(),
       },

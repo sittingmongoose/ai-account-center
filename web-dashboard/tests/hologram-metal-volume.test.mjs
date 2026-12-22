@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { scenePacket } from '../../ios-app/Renderer/packet.js';
-import { programFor } from '../../ios-app/Renderer/programs.js';
+import { drawStyle, programFor } from '../../ios-app/Renderer/programs.js';
 import { smallStorm, smallStormOver, stormResolver } from '../../ios-app/Renderer/volume.js';
 import { tabletop } from '../../ios-app/Renderer/tabletop.js';
 import { defaults } from '../hologram/projection.js';
@@ -10,6 +10,7 @@ import { exhibit } from './browser/optics/samples.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { shaderPair } from '../../scripts/hologram/metal/shaders-glsl.mjs';
 import { chartClearance, evenSteps, squallVolume } from '../hologram/worlds/squall-volume.js';
+import { program } from './glsl-float.mjs';
 
 function fixture(t) {
   const scene = new THREE.Scene();
@@ -79,32 +80,63 @@ test('the Metal storm uses the original ray marcher and resolves premultiplied l
   assert.match(source.fragmentShader,/#ifdef AAC_METAL\s+const int steps = 20;\s+#else\s+const int steps = 16;/);
   const {frag}=shaderPair(resolve);
   assert.doesNotMatch(frag,/aacViewportHeight|aacMirror|scatter\(/);
-  assert.match(frag,/clamp\(vec4\(uv-beside,uv\+beside\),atlasLimits\.xyxy,atlasLimits\.zwzw\)/);
 });
 
-function enlarged(shader,texel,x,y) {
-  const reach=Number(shader.match(/vec2 beside = ([.\d]+)\/vec2\(textureSize\(planar,0\)\);/)[1]);
-  const corners=[...shader.matchAll(/textureLod\(planar,taps\.([xz])([yw]),0\.\)/g)];
-  const share=Number(shader.match(/gl_FragColor = light\*\(([.\d]+)\*visibility\);/)[1]);
-  assert.equal(shader.match(/textureLod\(planar,/g).length,corners.length);
-  return share*corners.reduce((sum,[,across,up])=>{
-    const u=x+(across==='x'?-reach:reach)-.5, v=y+(up==='y'?-reach:reach)-.5;
-    const i=Math.floor(u), j=Math.floor(v), s=u-i, t=v-j;
-    return sum+(1-s)*(1-t)*texel(i,j)+s*(1-t)*texel(i+1,j)+(1-s)*t*texel(i,j+1)+s*t*texel(i+1,j+1);
-  },0);
+const small={width:64,height:48};
+
+function enlarger(shader) {
+  let texel;
+  const source=shader.replace(/^\s*(?:uniform|varying)\b[^;]*;/gm,'');
+  const body=source.slice(source.indexOf('vec2 uv ='),source.lastIndexOf('gl_FragColor ='));
+  const [,paint]=source.match(/gl_FragColor = ([^;]+);/);
+  const {width,height}=small, half=[.5/width,.5/height];
+  const {call}=program([`vec4 enlarged(vec4 gl_FragCoord) { ${body} return ${paint}; }`],{
+    planar:0,visibility:1,atlasTransform:[1/width,1/height,0],atlasLimits:[...half,1-half[0],1-half[1]],
+  },{
+    textureSize:()=>[width,height],
+    textureLod:(map,[u,v])=>{
+      const across=u*width-.5, up=v*height-.5, i=Math.floor(across), j=Math.floor(up), s=across-i, t=up-j;
+      return Array(4).fill([[i,j,(1-s)*(1-t)],[i+1,j,s*(1-t)],[i,j+1,(1-s)*t],[i+1,j+1,s*t]]
+        .reduce((sum,[x,y,share])=>share>0 ? sum+share*texel(x,y) : sum,0));
+    },
+  });
+  return (picture,x,y)=>{
+    texel=picture;
+    return call('enlarged',[[x,y,0,1]])[0];
+  };
 }
 
+const enlargers=t=>[programFor(fixture(t).resolver).fragmentShader,smallStormOver().fragmentShader].map(enlarger);
+const [,offsetAcross,offsetUp,offsetStart]=evenSteps.match(/float shift = ([.\d]+)\*cell\.x\+([.\d]+)\*cell\.y-([.\d]+);/).map(Number);
+const stepOffset=(i,j)=>offsetAcross*(i&1)+offsetUp*(j&1)-offsetStart;
+
 test('the enlarged storm averages out every pattern of its two-by-two step offsets and keeps smooth light in place',t=>{
-  const {resolver}=fixture(t);
-  const {fragmentShader}=smallStormOver();
-  for (const shader of [programFor(resolver).fragmentShader,fragmentShader]) for (let k=0;k<64;k++) {
-    const x=20+.25+(k&7)*.5, y=30+.25+(k>>3)*.5;
+  for (const enlarged of enlargers(t)) for (let k=0;k<64;k++) {
+    const x=20.25+(k&7)*.375, y=30.25+(k>>3)*.375;
     for (const corner of [0,1,2,3]) {
       const pattern=(i,j)=>+((i&1)+2*(j&1)===corner);
-      assert.ok(Math.abs(enlarged(shader,pattern,x,y)-.25)<1e-12,`offset ${corner} shows at ${x},${y}`);
+      assert.ok(Math.abs(enlarged(pattern,x,y)-.25)<4e-6,`offset ${corner} shows at ${x},${y}`);
     }
-    const ramp=(i,j)=>.3*(i+.5)-.7*(j+.5)+4;
-    assert.ok(Math.abs(enlarged(shader,ramp,x,y)-(.3*x-.7*y+4))<1e-12);
+    const ramp=(i,j)=>.3*(i+.5)-.7*(j+.5)+24;
+    assert.ok(Math.abs(enlarged(ramp,x,y)-(.3*x-.7*y+24))<4e-6,`smooth light moves at ${x},${y}`);
+  }
+});
+
+test('where the steps slide from pixel to pixel, as along the outline of the dust, no rings are left in the enlarged storm',t=>{
+  for (const enlarged of enlargers(t)) for (const [across,up] of [[.05,0],[0,.05],[.035,.035],[.035,-.035]]) {
+    let rings=0;
+    for (let k=0;k<256;k++) {
+      const sliding=(i,j)=>Math.cos(2*Math.PI*(across*i+up*j+stepOffset(i,j)));
+      rings=Math.max(rings,Math.abs(enlarged(sliding,20.25+(k&15)*.375,12.25+(k>>4)*.375)));
+    }
+    assert.ok(rings<.02,`steps that slide by ${across} across and ${up} up leave rings of ${rings.toFixed(3)}`);
+  }
+});
+
+test('the enlarged storm takes no light from outside its panel',t=>{
+  for (const enlarged of enlargers(t)) for (const x of [.25,.75,1.25,small.width-1.25,small.width-.75,small.width-.25]) for (const y of [.25,.75,1.25,small.height-1.25,small.height-.75,small.height-.25]) {
+    const inside=(i,j)=>i<0||j<0||i>=small.width||j>=small.height ? 1e6 : 1;
+    assert.ok(Math.abs(enlarged(inside,x,y)-1)<4e-6,`light from outside the panel shows at ${x},${y}`);
   }
 });
 
@@ -112,8 +144,7 @@ test('neighbouring pixels of the storm share out one whole step evenly for the l
   const {storm}=fixture(t);
   const shader=programFor(storm).fragmentShader;
   assert.ok(shader.includes(evenSteps));
-  const [,across,up,start]=evenSteps.match(/float shift = ([.\d]+)\*cell\.x\+([.\d]+)\*cell\.y-([.\d]+);/).map(Number);
-  const offsets=[0,1,2,3].map(k=>across*(k&1)+up*(k>>1)-start).sort((a,b)=>a-b);
+  const offsets=[0,1,2,3].map(k=>stepOffset(k&1,k>>1)).sort((a,b)=>a-b);
   assert.deepEqual(offsets,[-.375,-.125,.125,.375]);
   assert.match(shader,/float t=cursor\+sw\*\(\.5\+shift\);/);
   assert.equal(shader.match(/\bshift\b/g).length,2);
@@ -248,7 +279,7 @@ function stormOverBorder(t) {
         const {style}=draws.get(words[at]), {name,marches,textures,uniforms,bytes}=layouts[style.key];
         const base=(at+6+textures.length+3)&~3, small=textures.findIndex(texture=>texture.name==='planar');
         const read=field=>{ const {offset,type}=uniforms.find(uniform=>uniform.name===field); return Array.from(floats.slice(base+offset/4,base+offset/4+Number(type.at(-1)))); };
-        found.push({kind,pane:k,name,marches,blend:style.blend,source:small<0 ? null : words[at+6+small],place:small<0 ? null : [read('atlasTransform'),read('atlasLimits')]});
+        found.push({kind,pane:k,name,marches,blend:style.blend,volume:style.volume,source:small<0 ? null : words[at+6+small],place:small<0 ? null : [read('atlasTransform'),read('atlasLimits')]});
         at=base+bytes/4;
       }
       header=end;
@@ -284,6 +315,37 @@ test('the storm over the border marches at full size wherever no small picture i
   assert.ok(enlarged(frame()));
   assert.ok(whole(frame(undefined,true)),'a frame with a reflection');
   assert.ok(enlarged(frame()));
+});
+
+test('the storm adds its cover to the picture in the window and over the border, small and at full size, so no edge behind it is shaded through it',t=>{
+  const frame=stormOverBorder(t);
+  const prior=globalThis.__aacFullStorm;
+  t.after(()=>{ if (prior===undefined) delete globalThis.__aacFullStorm; else globalThis.__aacFullStorm=prior; });
+  for (const full of [false,true]) {
+    globalThis.__aacFullStorm=full;
+    const found=frame();
+    assert.deepEqual([...new Set(found.map(({name})=>name))].sort(),['Supercell','Supercell over the border']);
+    for (const {name,volume} of found) assert.equal(volume,true,`${name} covers without saying so`);
+  }
+  for (const glow of [THREE.NormalBlending,THREE.AdditiveBlending]) {
+    const lamp=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.ShaderMaterial({transparent:true,blending:glow,depthWrite:false}));
+    assert.equal(drawStyle(lamp,{attributes:[]}).volume,undefined);
+    lamp.geometry.dispose();
+    lamp.material.dispose();
+  }
+});
+
+test('the finish is told of the storm only while a storm is drawn',t=>{
+  const seen=kind=>{
+    const {frame,rig,presented}=foldedWorld(t,exhibit(kind));
+    const drawn=()=>{ frame({x:0,y:260,z:350}); return presented().at(-1); };
+    return {drawn,rig};
+  };
+  const prairie=seen('columns');
+  assert.equal(prairie.drawn(),true);
+  prairie.rig().root.getObjectByName('Supercell').visible=false;
+  assert.equal(prairie.drawn(),false);
+  for (const kind of ['heat','ring']) assert.equal(seen(kind).drawn(),false,kind);
 });
 
 test('the storm covers the eye inside the cloud once per panel and returns to exterior culling',t=>{
