@@ -6,6 +6,7 @@ const dim=64;
 const airy=new Set(['skyline','heat','columns','ribbon','deck','ring']);
 const covered=new Set(['columns','stack','ribbon']);
 const moments=[0,4,8,12,16,20,26];
+const risers={columns:{name:'funnel',part:'body',wide:.1,trace:0},ring:{name:'smoke',part:'smoke',wide:.3,trace:1}};
 const build="import { bundle } from './scripts/bundle-hologram.mjs';process.stdout.write(await bundle('web-dashboard/hologram','../tests/browser/optics/margin.js'));";
 let script;
 async function open(t) {
@@ -57,13 +58,14 @@ for(const kind of ['skyline','heat','columns','stack','beams','ribbon','deck','r
         floor.length===27 && sky===0 && most<.001,JSON.stringify(floor.filter(({sky,border})=>sky>0 || border>=.001)));
       else await t.check(kind+' keeps its dark border around the lower pane from every seat, through the zoom and at every turn',
         floor.length===27 && least>.2,JSON.stringify(floor.filter(({border})=>border<=.2)));
-      if(kind==='columns') for(const close of [true,false]) {
+      const riser=risers[kind];
+      if(riser) for(const close of [true,false]) {
         const rows=[];
-        for(const clock of moments) rows.push(await t.page.evaluate(params=>window.margin.funnel(...params),[clock,close]));
+        for(const clock of moments) rows.push(await t.page.evaluate(params=>window.margin.rises(...params),[riser.part,clock,close]));
         console.log(JSON.stringify(rows));
-        await t.check('The funnel rises over the top border without a cut and is gone before the edge of the screen '+(close ? 'close up' : 'in the wide view'),
-          rows.every(({columns,match,top})=>columns>.1 && match>.6 && match<1.4 && top===0),JSON.stringify(rows));
-        if(!close) await t.check('In the wide view the funnel stands over the side border too',rows.some(({beside})=>beside>.002),JSON.stringify(rows));
+        await t.check('The '+riser.name+' rises over the top border without a cut and is gone before the edge of the screen '+(close ? 'close up' : 'in the wide view'),
+          rows.every(({columns,match,top})=>columns>riser.wide && match>.6 && match<1.4 && top<=riser.trace),JSON.stringify(rows));
+        if(!close) await t.check('In the wide view the '+riser.name+' stands over the side border too',rows.some(({beside})=>beside>.002),JSON.stringify(rows));
       }
       if(kind==='columns') {
         const rows=[];

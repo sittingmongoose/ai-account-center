@@ -72,7 +72,7 @@ export function marginView(kind) {
       const steady=share(width,height,differs(scene,pixels(close,true)));
       const clean=share(width,height,dark(without(undefined,...Object.values(parts))),from);
       const whole=pixels(close,true,usual);
-      const [solid,body,air]=[parts.solid,parts.body,parts.air].map(part=>share(width,height,differs(whole,without(usual,part)),from));
+      const [solid,body,smoke,air]=[parts.solid,parts.body,parts.smoke,parts.air].map(part=>share(width,height,differs(whole,without(usual,part)),from));
       let light=0, changed=0, inside=0;
       for(let y=0,i=0;y<height;y++) for (let x=0;x<width;x++,i+=4) {
         const insetX=Math.min(x,width-x-1)/width,insetY=Math.min(y,height-y-1)/height;
@@ -83,7 +83,7 @@ export function marginView(kind) {
           if (Math.max(Math.abs(scene[i]-baseline[i]),Math.abs(scene[i+1]-baseline[i+1]),Math.abs(scene[i+2]-baseline[i+2]))>5) changed++;
         }
       }
-      return {kind,close,draws,clean,solid,body,air,steady,edge:edgeLight(scene,width,height,from),detail:light/inside,changed:changed/inside,
+      return {kind,close,draws,clean,solid,body,smoke,air,steady,edge:edgeLight(scene,width,height,from),detail:light/inside,changed:changed/inside,
         readings:actual.filter(Boolean).length,mismatches:expected.filter((id,i)=>id!==actual[i]).length};
     },
     floor() {
@@ -118,7 +118,7 @@ export function marginView(kind) {
         return {zoom,turn,x,y,z,sky,border:portion(scene,read())};
       });
     },
-    funnel(clock,close) {
+    rises(part,clock,close) {
       const width=gl.drawingBufferWidth,height=gl.drawingBufferHeight,mm=height/config.heightMm;
       const shoot=()=>{
         shown=true;
@@ -126,7 +126,7 @@ export function marginView(kind) {
         return frame(gl);
       };
       shoot();
-      const whole=shoot(),restore=mute(root,parts.body),bare=shoot();
+      const whole=shoot(),restore=mute(root,parts[part]),bare=shoot();
       restore();
       const lip=height-.1*config.widthMm*mm,side=width-.1*width;
       const light=(data,i)=>Math.max(data[i],data[i+1],data[i+2]);

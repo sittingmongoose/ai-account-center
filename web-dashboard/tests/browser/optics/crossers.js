@@ -8,6 +8,7 @@ const copied=node=>node.name.endsWith(' over the border');
 export const parts={
   solid:node=>node.userData.crosses || copied(node) && node.parent.userData.wades,
   body:node=>copied(node) && !!node.parent.userData.pierces,
+  smoke:node=>!!node.userData.billows,
   air:node=>!node.userData.crosses && !copied(node) && node.material.transparent && node.renderOrder>layers.airspace,
 };
 
