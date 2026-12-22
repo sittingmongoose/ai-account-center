@@ -528,6 +528,7 @@ export function createWorld(view) {
       if (!rig) continue;
       if (rig.phase.enabled !== effects) progress = undefined;
       rig.phase.enabled = effects;
+      rig.phase.swing = angle * (1 - spread);
       rig.phase.config = config;
       rig.phase.folded = config.mode === 'duo';
       const extent = rig.phase.folded && (config.tabletop || rig.kind==='stack') ? ((size.bottom??size.height)/size.height-config.hinge)*config.heightMm/scale : 0;
@@ -600,10 +601,10 @@ export function createWorld(view) {
     if (visible) {
       visible.root.updateWorldMatrix(true,false);
       visible.phase.passes = passes;
-      const step = passes[0].hero ?? 0;
-      if (step !== (visible.phase.heroStep ?? 0)) {
+      const step = passes[0].hero ?? 0, rise = passes[0].heroRise ?? 0;
+      if (step !== (visible.phase.heroStep ?? 0) || rise !== (visible.phase.heroRise ?? 0)) {
         visible.phase.heroStep = step;
-        visible.phase.heroRise = passes[0].heroRise ?? 0;
+        visible.phase.heroRise = rise;
         visible.tick();
       }
       visible.phase.captionScale = airspace?.captionScale ?? 1;

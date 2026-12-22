@@ -349,7 +349,9 @@ const stageAspect = .59;
 const subjectFill = .97;
 const heroLead = 85;
 const heroRow = 26;
-const heroClimb = 1.25;
+const heroClimb = 1.1;
+export const aloft = zoom => MathUtils.smoothstep(zoom, 0, .3) * (1 - MathUtils.smoothstep(zoom, .66, 1));
+export const travelled = zoom => MathUtils.smoothstep(zoom, .06, .72);
 const foreground = .6;
 export const tilts = { wide: .7, close: .54, unfolded: .24, steepest: 1.24 };
 const stages = {
@@ -403,8 +405,8 @@ function subjectStage(out, corners, { tilt, fill = subjectFill, aside = 0, rise 
 
 function approachStage(out, { centre, tilt, units, hero }, amount) {
 	out.turn *= 1 - amount;
-	out.heroRise = heroClimb * Math.abs(hero - out.hero) * Math.sqrt(amount * (1 - amount));
-	out.hero = MathUtils.lerp(out.hero, hero, amount);
+	out.heroRise = heroClimb * Math.abs(hero - out.hero) * aloft(amount);
+	out.hero = MathUtils.lerp(out.hero, hero, travelled(amount));
 	out.tilt = MathUtils.lerp(out.tilt, tilt, amount);
 	out.units = MathUtils.lerp(out.units, units, amount);
 	out.centre.lerp(centre, amount);

@@ -392,6 +392,7 @@ export function redTail(THREE,kit,prepare=build=>build()) {
     const pass = THREE.MathUtils.smootherstep(tau,.43,.616)*(1-THREE.MathUtils.smootherstep(tau,.74,.902));
     out.y += .5*sin(3*w+1.7)+.26*sin(7*w+.4)-8.07*pass-2.41*bump(tau,farPass,.155)-1.07*bump(tau,.775,.102);
     out.z += .35*sin(4*w+.9)+9.12*bump(tau,.601,.237)+3.8*bump(tau,.733,.104)+1.42*bump(tau,.79,.089);
+    out.z += 5.4*bump(tau,.42,.21)*THREE.MathUtils.smoothstep(kit.phase?.heroStep??0,0,24);
     if (sightSlope>0) {
       const leg=tau>.7 ? tau-1 : tau;
       const approach=THREE.MathUtils.smootherstep(leg,-.171,-.013)*(1-THREE.MathUtils.smootherstep(leg,.185,.346));

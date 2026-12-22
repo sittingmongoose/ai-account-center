@@ -5,7 +5,8 @@ import { artwork } from './artwork.js';
 import { illuminate } from './alpine-trace.js';
 
 const { smoothstep } = THREE.MathUtils;
-const floor = .6;
+const floor = .6, reach = 31.4;
+export const tallest = floor + reach;
 const seatRake = .105;
 const extraRelief = .17;
 const back = 16;
@@ -23,7 +24,7 @@ function timeline({ items, max, unit }) {
     max = Math.max(max, item.value ?? 0);
   }
   const x = t => start === end ? 0 : 70 * ((t - start) / (end - start) - .5);
-  const y = v => v === null ? .12 : floor + 31.4 * (v / max);
+  const y = v => v === null ? .12 : floor + reach * (v / max);
   const limit = unit === '%' ? Math.fround(y(100)) : 64;
   return [...lanes.values()].map((lane, index) => {
     const width = 22 / lanes.size;
