@@ -2277,6 +2277,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-status/src/produce/graphics.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-status/src/produce/machines.rs",
       "kind": "internal",
       "evidence": [],
