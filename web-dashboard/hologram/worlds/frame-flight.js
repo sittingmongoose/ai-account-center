@@ -90,7 +90,7 @@ const lap = ({ at: [side, height], swing, sweep, lead, depth }) => ({ closed: tr
   return out.set(side + swing * cos(2 * PI * part), (height - sweep * round) * tall, lead + depth * round);
 } });
 
-const wide = 2.2, slant = 1.6, astern = .18, holding = .4, swift = .5;
+const wide = 2.2, slant = 1.6, spare = .3, swift = .5;
 const together = .25, settling = 10;
 
 function fade(trail, seconds) {
@@ -104,17 +104,17 @@ export function inTheWay({ phase }, node, ...bodies) {
   const shapes = bodies.map(body => body.map(([x, y, z, radius]) => ball(new Vector3(x, y, z), radius))), parts = shapes.flat();
   const centre = new Box3().setFromPoints(parts.map(({ at }) => at)).getCenter(new Vector3());
   const around = ball(centre, max(...parts.map(({ at, radius }) => at.distanceTo(centre) + wide * radius)));
-  (phase.movers ??= []).push({ node, bodies: shapes, around, balls: [around, ...parts] });
+  (phase.movers ??= []).push({ node, bodies: shapes, parts, around, balls: [around, ...parts] });
 }
 
 function roundMovers({ phase }) {
   const run = new Vector3(), way = new Vector3();
-  let forth = 0, back = 0;
+  let forth, near, behind;
   function meet(ahead, aside, full, clear) {
     if (aside >= wide * full) return;
-    const share = 1 - MathUtils.smoothstep(aside, full, wide * full);
-    forth = max(forth, share * (clear - ahead));
-    back = max(back, share * (clear + ahead));
+    near = true;
+    behind &&= clear + ahead <= 0;
+    forth = max(forth, (1 - MathUtils.smoothstep(aside, full, wide * full)) * (clear - ahead));
   }
   function meetEnd({ spot, reach }, point, toward, span) {
     const ahead = way.subVectors(point, spot).dot(toward);
@@ -135,25 +135,27 @@ function roundMovers({ phase }) {
         ball.reach = ball.radius * node.scale.x;
       }
     },
-    keepApart(point, toward, span, met, seconds, turning, pressed) {
+    keepApart(point, toward, span, met, seconds, room) {
       let push = 0;
-      phase.movers?.forEach(({ node, bodies, around }, k) => {
+      phase.movers?.forEach(({ node, bodies, parts, around }, k) => {
         if (!node.visible) return;
         const ahead = way.subVectors(point, around.spot).dot(toward);
         if (way.lengthSq() - ahead * ahead >= (around.reach + wide * span) ** 2) return;
-        forth = back = 0;
+        forth = 0;
+        near = false;
+        behind = true;
         for (const body of bodies) for (let i = 0; i < body.length; i++) {
           meetEnd(body[i], point, toward, span);
           if (i) meetBetween(body[i - 1], body[i], point, toward, span);
         }
-        if (forth + back === 0) return;
-        const meeting = met[k] ??= { behind: false, last: -Infinity }, passed = seconds - meeting.last, fresh = !(passed >= 0 && passed < together);
-        if (fresh || turning && meeting.behind) meeting.behind = back <= (pressed ? 0 : fresh ? astern : holding) * forth;
+        if (!near) return;
+        const meeting = met[k] ??= { behind, last: -Infinity }, passed = seconds - meeting.last;
+        meeting.behind = passed >= 0 && passed < together ? meeting.behind && behind
+          : parts.every(({ spot, reach }) => way.subVectors(point, spot).dot(toward) + reach + span + room <= 0);
         meeting.last = seconds;
-        const share = meeting.behind ? -back : forth;
-        point.addScaledVector(toward, share);
-        push += share;
+        if (!meeting.behind) push = max(push, forth);
       });
+      point.addScaledVector(toward, push);
       return push;
     },
   };
@@ -167,11 +169,11 @@ export function frameFlight(kit, loops, halfSpan = 1, wingbeat = .45) {
     return { loop, path, met: [], trail: { left: 0, rate: 0 }, pushed: 0, clear: clearOfRoofs(kit, path, [[0, .3 * halfSpan, halfSpan]], loop.size, eager), route: [-stride, 0, stride].map(() => new Vector4()) };
   });
   const roundOf = ({ pace, start }, seconds) => (start + pace * seconds) / (2 * PI) - floor((start + pace * seconds) / (2 * PI));
-  function place({ loop, path, clear, met }, windowed, seconds, out, turning) {
+  function place({ loop, path, clear, met }, windowed, seconds, out) {
     const { pace, start, size } = loop, turn = start + pace * seconds, part = roundOf(loop, seconds);
     const { x: side, y: height, z: lead } = path.getPointAt(part, spot);
     (windowed ? clear : glass).seen(side, height / tall + .025 * sin(1.7 * turn + start), lead, spot, part);
-    const pushed = windowed ? movers.keepApart(spot, glass.toward(spot, toward), ((halfSpan + wingbeat) * size + gap) * glass.across, met, kit.phase.time.value, turning, clear.pressed(part)) : 0;
+    const pushed = windowed ? movers.keepApart(spot, glass.toward(spot, toward), ((halfSpan + wingbeat) * size + gap) * glass.across, met, kit.phase.time.value, spare * glass.across) : 0;
     out.set(spot.x, spot.y, spot.z, size * glass.wingspan);
     return pushed / glass.across;
   }
@@ -181,8 +183,9 @@ export function frameFlight(kit, loops, halfSpan = 1, wingbeat = .45) {
     then = seconds;
     if (windowed) movers.settle();
     for (const bird of birds) {
-      const { trail, route } = bird, turning = windowed && bird.clear.settle(glass, roundOf(bird.loop, seconds), seconds);
-      const [, pushed] = route.map((out, i) => place(bird, windowed, seconds + (i - 1) * stride, out, turning)), change = bird.pushed - pushed;
+      const { trail, route } = bird;
+      if (windowed) bird.clear.settle(glass, roundOf(bird.loop, seconds), seconds);
+      const [, pushed] = route.map((out, i) => place(bird, windowed, seconds + (i - 1) * stride, out)), change = bird.pushed - pushed;
       bird.pushed = pushed;
       if (!going) Object.assign(trail, { left: 0, rate: 0 });
       else {
@@ -385,17 +388,14 @@ function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
       glass = frame;
       const passed = seconds - then, going = passed >= 0 && passed < together, was = trails.map(({ course }) => at(course, part));
       then = seconds;
-      const turning = moved();
-      if (turning) survey();
+      if (moved()) survey();
       trails.forEach((trail, i) => {
         if (!going) return Object.assign(trail, { left: 0, rate: 0 });
         const change = was[i] - at(trail.course, part);
         trail.left += change - MathUtils.clamp(change, -prompt * passed, slack * passed);
         fade(trail, passed);
       });
-      return turning;
     },
-    pressed: part => at(ahead, part) > 0,
     seen(side, height, lead, out, part) {
       glass.seen(side, height, lead + max(at(ahead, part) + trails[0].left, forth(kit.phase.closeup ?? 0)), out).y += (at(above, part) + trails[1].left) * glass.across;
       return out;

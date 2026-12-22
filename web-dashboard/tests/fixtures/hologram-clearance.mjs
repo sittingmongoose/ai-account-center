@@ -95,7 +95,7 @@ const scales=place=>[0,4,8].map(k=>column.fromArray(place.elements,k).length());
 const between=(box,x,y,z)=>Math.hypot(Math.max(box.min.x-x,0,x-box.max.x),Math.max(box.min.y-y,0,y-box.max.y),Math.max(box.min.z-z,0,z-box.max.z));
 const apart=(a,b)=>Math.hypot(...['x','y','z'].map(axis=>Math.max(0,a.min[axis]-b.max[axis],b.min[axis]-a.max[axis])));
 
-export function solidScenery(root,without=[]) {
+function surfaces(root,each) {
   const trees=new Map(),pieces=new Map(),toRoot=new THREE.Matrix4(),place=new THREE.Matrix4(),site=new THREE.Matrix4();
   const local=new THREE.Vector3(),nearest=new THREE.Vector3(),box=new THREE.Box3(),around=new THREE.Box3(),triangle=new THREE.Triangle();
   function treeOf(node,even) {
@@ -153,8 +153,8 @@ export function solidScenery(root,without=[]) {
       const gap={distance:Infinity,from:undefined},widest=radii ? Math.max(...radii) : 0;
       around.setFromArray(points);
       toRoot.copy(root.matrixWorld).invert();
-      root.traverse(node=>{
-        if (!solid(node) || without.includes(node.name) || !shown(node)) return;
+      each(node=>{
+        if (!shown(node)) return;
         place.multiplyMatrices(toRoot,node.matrixWorld);
         (node.isInstancedMesh ? toPieces : toMesh)(node,points,radii,widest,gap);
       });
@@ -162,6 +162,10 @@ export function solidScenery(root,without=[]) {
     },
   };
 }
+
+export const solidScenery=(root,without=[])=>surfaces(root,see=>root.traverse(node=>{
+  if (solid(node) && !without.includes(node.name)) see(node);
+}));
 
 const spot=new THREE.Vector3(),pivot=new THREE.Vector3();
 
@@ -215,6 +219,40 @@ export function hawkSurface(root,mesh,{mate=false,every=3}={}) {
   if (mate) inside.multiply(uniforms.mate.value);
   for (let i=0;i<position.count;i+=every) out.push(...feathered(spot.fromBufferAttribute(position,i),...pose).applyMatrix4(inside).toArray());
   return Float32Array.from(out);
+}
+
+function bending(mesh) {
+  const {geometry:{attributes:{position,voyage,panel}},material:{uniforms}}=mesh;
+  if (voyage) return (i,out)=>{
+    const {x,y:z,z:course}=uniforms.fleet.value[voyage.getY(i)];
+    return out.fromBufferAttribute(position,i).multiplyScalar(voyage.getZ(i)).applyAxisAngle(THREE.Object3D.DEFAULT_UP,-course).add(pivot.set(x,0,z));
+  };
+  if (uniforms.stroke) return (i,out)=>feathered(out.fromBufferAttribute(position,i),uniforms.stroke.value,uniforms.trim.value,uniforms.rudder.value);
+  if (panel || uniforms.flex?.value.lengthSq()>0) return (i,out)=>posed(mesh,i,out);
+}
+
+export function movingThings(root,names) {
+  const things=names.map(name=>{
+    const node=root.getObjectByName(name),bend=bending(node),{index,attributes:{position}}=node.geometry;
+    if (!bend) return {node,drawn:node};
+    const geometry=new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(new Float32Array(3*position.count),3)).setIndex(index);
+    return {node,bend,drawn:Object.assign(new THREE.Mesh(geometry),{name})};
+  });
+  const bodies=surfaces(root,see=>things.forEach(({drawn})=>see(drawn)));
+  return {
+    distance(...body) {
+      for (const {node,bend,drawn} of things) {
+        if (!bend) continue;
+        drawn.visible=shown(node);
+        if (!drawn.visible) continue;
+        const {position}=drawn.geometry.attributes;
+        for (let i=0;i<position.count;i++) bend(i,spot).toArray(position.array,3*i);
+        position.needsUpdate=true;
+        drawn.matrixWorld.copy(node.matrixWorld);
+      }
+      return bodies.distance(...body);
+    },
+  };
 }
 
 const wingbeat=.45;

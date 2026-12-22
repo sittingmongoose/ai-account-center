@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { foldedWorld } from './hologram-fold.mjs';
-import { craftSurface, frameFlockSurface, hawkSurface, solidScenery } from './hologram-clearance.mjs';
+import { craftSurface, frameFlockSurface, hawkSurface, movingThings, solidScenery } from './hologram-clearance.mjs';
 import { outline } from './hologram-outline.mjs';
 import { exhibit } from '../browser/optics/samples.js';
 import { defaults, windowOpening } from '../../hologram/projection.js';
@@ -47,19 +47,27 @@ function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
   }};
 }
 
-function sky(t,{name,surface=hull,begin=40,lap,every,...world}) {
-  const {passes,rig,show}=shown(t,world);
+const longestStep=.2;
+function sky(t,{name,others,surface=hull,begin=40,lap,every,...world}) {
+  const {passes,rig,show,follow}=shown(t,world);
+  function flow(clock,...view) {
+    const steps=Math.ceil(every/longestStep);
+    for (let i=steps-1;i>=0;i--) follow(clock-i*every/steps,...view);
+  }
+  const advance=others ? flow : show;
   return (progress,turn)=>{
     show(begin-1,progress,turn);
-    const {root}=rig(),scenery=solidScenery(root,[name]),{unitsPerMm}=passes()[0],scale=root.getWorldScale(new THREE.Vector3()).x;
+    const {root}=rig(),things=[solidScenery(root,[name]),...others ? [movingThings(root,others)] : []],{unitsPerMm}=passes()[0],scale=root.getWorldScale(new THREE.Vector3()).x;
     let closest={millimetres:Infinity},shown=0;
     for (let clock=begin;clock<begin+lap;clock+=every) {
-      show(clock,progress,turn);
+      advance(clock,progress,turn);
       const body=surface(root,root.getObjectByName(name),passes()[0]);
       if (!body) continue;
       shown++;
-      const {distance,from}=scenery.distance(...body),millimetres=distance*scale/unitsPerMm;
-      if (millimetres<closest.millimetres) closest={millimetres,from,clock};
+      for (const thing of things) {
+        const {distance,from}=thing.distance(...body),millimetres=distance*scale/unitsPerMm;
+        if (millimetres<closest.millimetres) closest={millimetres,from,clock};
+      }
     }
     return {...closest,shown};
   };
