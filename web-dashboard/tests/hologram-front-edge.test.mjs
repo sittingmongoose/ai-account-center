@@ -44,6 +44,7 @@ function intoTheOpening(x,y) {
   const corner=6,a=Math.abs(x)-opening.halfWidth+corner,b=Math.abs(y)-opening.halfHeight+corner;
   return corner-Math.hypot(Math.max(a,0),Math.max(b,0))-Math.min(Math.max(a,b),0);
 }
+const reachesOut=36;
 const mean=values=>values.reduce((sum,v)=>sum+v,0)/values.length;
 
 for (const kind of [...level,...hilly]) for (const inspect of [false,true]) {
@@ -264,8 +265,8 @@ function besideTheLand(world) {
   });
   const edgeAt=(side,y)=>Math.max(...reach(lines[(side+1)/2],{of:'y',at:y},'x').map(x=>side*x));
   const footAt=x=>Math.min(...reach(front,{of:'x',at:x},'y'));
-  function colour(x,y) {
-    const {corners,shares}=drawnAt({x,y}),near=shares.map((share,k)=>share/corners[k].w),whole=near.reduce((sum,v)=>sum+v,0);
+  function inked({corners,shares}) {
+    const near=shares.map((share,k)=>share/corners[k].w),whole=near.reduce((sum,v)=>sum+v,0);
     for (const [name,size] of given) {
       const value=Array.from({length:size},(_,j)=>corners.reduce((sum,corner,k)=>sum+near[k]/whole*[corner.given[name]].flat()[j],0));
       ink.call(name+'From',[size===1 ? value[0] : value]);
@@ -273,7 +274,14 @@ function besideTheLand(world) {
     ink.call('main',[]);
     return ink.call('ink',[]);
   }
-  return {edgeAt,footAt,colour};
+  const colour=(x,y)=>inked(drawnAt({x,y})),columns=new Map();
+  for (const vertex of vertices) {
+    const key=vertex.at;
+    if (!columns.has(key)) columns.set(key,[]);
+    columns.get(key)[vertex.row]=vertex;
+  }
+  const between=(at,upper,lower,share)=>inked({corners:[columns.get(at)[upper],columns.get(at)[lower],columns.get(at)[lower]],shares:[1-share,share,0]});
+  return {edgeAt,footAt,colour,between,columns};
 }
 const inwards=[.6,1.2,2,3.2,4.8,7,10,14,19,25],heights=Array.from({length:29},(_,i)=>-opening.halfHeight+5+5.3*i),widths=Array.from({length:12},(_,i)=>19*(i-5.5));
 function gap(world) {
@@ -546,6 +554,50 @@ for (const kind of [...level,...hilly]) test(`In ${kind} no sliver of the wall o
     assert.ok(beside.length>40);
     const sliver=opening.halfWidth-Math.min(...beside.map(([,edge])=>edge.out));
     assert.ok(sliver<.05,`${inspect ? 'close' : 'wide'}: ${sliver.toFixed(2)} mm of wall`);
+  }
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} no line of the ground's own color runs beside the land where it has no cut face`,t=>{
+  let looked=0;
+  for (const inspect of [false,true]) for (const [x,y,z] of [[0,0,550],[-65,0,550],[65,0,550]]) {
+    const {between,columns}=besideTheLand(shelf(t,kind,inspect)({x,y,z}));
+    for (const [at,rows] of columns) {
+      if (rows[1].front || Math.abs(rows[2].x)>half[0] || Math.abs(rows[2].y)>half[1]) continue;
+      const hair=.004,wide=(upper,lower)=>Math.hypot(rows[upper].x-rows[lower].x,rows[upper].y-rows[lower].y),across=wide(2,3);
+      if (across<.1 || wide(0,1)<.1) continue;
+      const wall=between(at,2,3,hair/across);
+      for (const [name,color] of [['past the crest',between(at,0,1,1+hair/wide(0,1))],['short of the wall',between(at,2,3,-hair/across)]]) {
+        looked++;
+        const off=Math.max(...color.map((v,k)=>Math.abs(v-wall[k])));
+        assert.ok(off<.04,`${inspect ? 'close' : 'wide'} from ${x}, ${name} at place ${at}: ${color.map(v=>v.toFixed(2))} beside ${wall.map(v=>v.toFixed(2))}`);
+      }
+    }
+  }
+  assert.ok(looked>100,`${looked} places`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} the rim at the side lets through what lies there, and the front keeps its own`,t=>{
+  let [aside,ahead]=[0,0];
+  for (const inspect of [false,true]) for (const x of [-65,65]) {
+    const world=shelf(t,kind,inspect)({x,y:0,z:550}),{between,columns}=besideTheLand(world),ground=world.edge.material.uniforms.colors.value[0].toArray();
+    for (const [at,rows] of columns) {
+      const [r,g,b,cover]=between(at,0,1,.99);
+      if (rows[1].front===1) { ahead++; assert.ok(cover>.75 && [r,g,b].every((v,k)=>v>=ground[k]),`front ${at}: ${[r,g,b,cover].map(v=>v.toFixed(2))}`); continue; }
+      if (rows[1].front || intoTheOpening(rows[1].x,rows[1].y)<1) continue;
+      aside++;
+      assert.ok(cover<.35 && Math.max(r,g,b)-Math.min(r,g,b)<.12,`${inspect ? 'close' : 'wide'} from ${x}, side ${at}: ${[r,g,b,cover].map(v=>v.toFixed(2))} over what lies there`);
+    }
+  }
+  assert.ok(aside>20 && ahead>100,`${aside} beside, ${ahead} in front`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} the side of the land stands upright in the picture until it turns into the corner`,t=>{
+  for (const inspect of [false,true]) {
+    const {spots,seen}=shelf(t,kind,inspect)(),{side}=spans;
+    for (const line of [spots.slice(0,side+1),spots.slice(-side-1).reverse()]) {
+      const upright=line.filter(({z})=>z>reachesOut).map(spot=>Math.abs(seen(spot)[0]));
+      assert.ok(upright.length>1 && Math.max(...upright)-Math.min(...upright)<.6,`${inspect ? 'close' : 'wide'}: a step of ${(Math.max(...upright)-Math.min(...upright)).toFixed(1)} mm`);
+    }
   }
 });
 

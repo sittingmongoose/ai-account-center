@@ -74,7 +74,7 @@ export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,c
     lead=brink*level+mean*toward;
   }
   const edges=[-1,1].map(sign=>{
-    let edge=halfWidth,from,broad=halfWidth+reach.rim;
+    let edge=halfWidth,broad=halfWidth+reach.rim;
     const trail=[];
     for (let j=0;j<=steps;j++) {
       const t=j/steps*1.25-.25,b=t<0 ? near+4*t*(near-top) : near+(brink-round-near)*t*t;
@@ -82,9 +82,8 @@ export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,c
       if (stands>0) broad=max(broad,halfWidth+reach.side*smoothstep(stands,0,reach.lead));
       let point=on(sign*edge,b,max(land,stands>0 ? rock : land));
       if (point.z>0) {
-        if (on(sign*edge,b,land).z>0) from??=b;
         broad=max(broad,halfWidth+reach.side*smoothstep(point.z,0,reach.lead));
-        edge=max(from===undefined ? 0 : half(lead*(b-from)/(brink-from)),broad*(seat-point.z)/seat);
+        edge=broad*(seat-point.z)/seat;
         point=on(sign*edge,b,max(height(sign*edge,b),stands>0 ? rock : -Infinity));
       }
       trail.push(point.z>0 ? point : point.set(sign*broad,point.y*seat/(seat-point.z),0));
@@ -207,9 +206,9 @@ const fragmentShader=(uniforms,frameInk)=>`
     float along=cut.x,deep=cut.y,row=cut.z,high=cut.w;
     vec2 point=over.xy/over.z*vec2(panel.x,panel.z),q=abs(point)-rim.xz+rim.w;
     float d=length(max(q,0.))+min(max(q.x,q.y),0.)-rim.w;
-    float shade=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high)),below=smoothstep(1.975,2.,row),lip=max(facing,1.-smoothstep(-.3,0.,d)),lamp=1.,under=deep;
+    float shade=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high)),below=smoothstep(1.975,2.,row),turned=smoothstep(0.,.3,facing),lip=max(turned,1.-smoothstep(-.3,0.,d)),lamp=1.,under=deep;
     vec3 stands=place;
-    if(row>2.) {
+    if(row>1.+step(.001,facing)) {
       stands=vec3(point,0.);
       along=behind.x/over.z;
       high=behind.y/over.z;
@@ -236,9 +235,9 @@ const fragmentShader=(uniforms,frameInk)=>`
       face=mix(face,glow,(1.-smoothstep(-.14,.1,arch))*smoothstep(-.05,.1,y));
       face+=glow*(.16*exp(-1.1*max(0.,arch)));
     }
-    vec3 lit=colors[0]*(1.05+.3*bounce.rgb+.5*graze/(1.+graze));
+    vec3 lit=mix(vec3(.5),colors[0],turned)*(1.05+.3*bounce.rgb+.5*graze/(1.+graze));
     vec3 dark=frameInk(point,d)*mix(.12,1.,smoothstep(-.25,.2,d));
-    float edge=mix(row*row*(3.-2.*row),row*.8,lip);
+    float edge=mix(row*row*(3.-2.*row),row*mix(.3,.8,turned),lip);
     gl_FragColor=row<1. ? vec4(mix(dark,lit,lip),edge) : vec4(mix(face,dark,below),1.);
   }`;
 
