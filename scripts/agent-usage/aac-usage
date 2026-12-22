@@ -879,7 +879,6 @@ def rules_targets(home):
         (".claude", home / ".claude" / "CLAUDE.md", "claude", True),
         (".codex", home / ".codex" / "AGENTS.md", "other", True),
         (".omp", home / ".omp" / "agent" / "AGENTS.md", "other", True),
-        (".gemini", home / ".gemini" / "config" / "GEMINI.md", "other", True),
         (".gemini", home / ".gemini" / "GEMINI.md", "other", True),
         (".claude-t3", home / ".claude-t3" / "CLAUDE.md", "claude", True),
         (".codex-t3", home / ".codex-t3" / "AGENTS.override.md", "other", False),
