@@ -28,7 +28,7 @@ function openWater(kit, level, widest) {
   const lanes = movers.flatMap(({ lane }) => lane ?? []), afloat = movers.filter(({ tops }) => tops), taken = [];
   const spot = new Vector3();
   let count = 0;
-  for (let reach = 1; reach <= ceil(widest); reach++) roofs.within(reach);
+  roofs.prepare(widest);
   function take(x, z, radius) {
     const disc = taken[count++] ??= new Vector3();
     disc.set(x, radius, z);

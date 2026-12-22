@@ -2,7 +2,7 @@ import { Matrix4 } from 'three';
 
 const { abs, ceil, floor, hypot, max, min } = Math;
 export const half = 96, size = 2 * half;
-const nowhere = -1e3, longest = 1.5, steepest = .5, finest = 14;
+const nowhere = -1e3, longest = 1.5, steepest = .5, finest = 14, shrunkest = 1.3;
 
 function standing(root) {
   root.updateMatrixWorld(true);
@@ -122,17 +122,18 @@ export function highestUnder(high, x, z, { border, steps }) {
 
 export function rooftops({ root, fullGrown }) {
   const { solids, blocks } = fullGrown(() => standing(root)), reaches = [tops(solids)];
+  function within(reach) {
+    let known = reach;
+    while (!reaches[known]) known--;
+    while (known < reach) {
+      const by = min(reach - known, 2 * known + 1);
+      reaches[known + by] = widened(reaches[known], by);
+      known += by;
+    }
+    return reaches[reach];
+  }
   return {
-    blocks,
-    within(reach) {
-      let known = reach;
-      while (!reaches[known]) known--;
-      while (known < reach) {
-        const by = min(reach - known, 2 * known + 1);
-        reaches[known + by] = widened(reaches[known], by);
-        known += by;
-      }
-      return reaches[reach];
-    },
+    blocks, within,
+    prepare(reach, step = 1) { for (let width = step; width < shrunkest * reach + step; width += step) within(width); },
   };
 }

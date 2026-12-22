@@ -430,9 +430,9 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
       const reach = radius * unit + margin;
       return { along: along * unit, foot: (up - below) * unit - margin, reach, high: roofs.within(ceil(reach)) };
     });
+    const begun = !route;
     let span = 0, rise = 0, widest = 0;
     if (!route || path.follow) {
-      if (!route) for (let reach = 1; reach <= (path.widest ?? 0); reach++) roofs.within(reach);
       route ??= Array.from({ length: stops }, stop);
       each(path.follow ?? fixed);
     }
@@ -448,6 +448,11 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
       rise = max(rise, midway * abs(toward.y));
       sweep.expandByPoint(probe.copy(spot).addScaledVector(toward, lead)).expandByPoint(probe.copy(spot).addScaledVector(toward, nearest));
     });
+    if (begun) {
+      const reach = max(...route.flatMap(({ balls }) => balls.map(({ reach }) => reach)));
+      roofs.prepare(reach);
+      roofs.prepare(reach + span + 3, 4);
+    }
     const coarse = balls => balls.map(({ along, foot, reach }) => ({ along, foot: foot - rise, reach: reach + span, high: roofs.within(4 * ceil((reach + span + 3) / 4)) }));
     const stretches = shared && coarse(shared), open = path.open?.() ?? 1, soft = ease * across;
     sweep.expandByScalar(widest);

@@ -206,3 +206,23 @@ export function keepPlanningLight(distancesMeasuredIn,guests) {
     assert.ok(busiest<=most,`${name} measures ${busiest} distances in one picture, at ${at} s, zoom ${progress}`);
   });
 }
+
+const round=[
+  [6,part=>[0,360*part]],[1.4,part=>[part,0]],[16,()=>[1,0]],[6,part=>[1,360*part]],[1,part=>[1-part,0]],
+];
+export function keepMapsReady(surfacesBuiltIn,kinds) {
+  const pause=.1;
+  for (const kind of kinds) test(`${kind} measures all its roofs while it loads, none in the first turn or zoom`,t=>{
+    const {show,follow}=shown(t,{kind}),late=[];
+    const loading=surfacesBuiltIn(()=>show(41,0,0));
+    let clock=41;
+    for (const [seconds,view] of round) for (let gone=0;gone<=seconds;gone+=pause) {
+      clock+=pause;
+      const [progress,turn]=view(gone/seconds);
+      if (surfacesBuiltIn(()=>follow(clock,progress,turn))) late.push(`zoom ${progress.toFixed(2)} turn ${turn.toFixed(0)}`);
+    }
+    t.diagnostic(`${kind}: ${loading} surfaces built while loading, later ${late.length}`);
+    assert.ok(loading>0,'no surface was counted');
+    assert.deepEqual(late,[],`${kind} builds a map in the middle of the show`);
+  });
+}
