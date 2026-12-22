@@ -38,6 +38,7 @@ See every quota at a glance · claim resets before you hit a limit · let your a
 | ⬆️ **Update every AI app at once** | One button updates Claude Code, Codex, both desktop apps, T3 Code and more, on every computer, in parallel. |
 | 📈 **Analytics** | Tokens and API-equivalent cost from the CLI logs on every computer, by provider, model, hour and session. |
 | 📱 **Phone app** | The full dashboard as an installable PWA, light or dark. |
+| 🏔️ **Hologram view** | Home and Analytics as eight 3D landscapes that follow your head, in the browser and in an iPhone app. |
 | 🖥️ **Native trays** | A SwiftUI menu-bar app for the Mac and a WPF tray for Windows, with every reading and Open for Claude profiles. |
 | 🔐 **Locked down** | Its own login, revocable per-device keys for the trays, HTTPS-proxy support, secrets kept out of logs. |
 | 🧾 **Honest numbers** | A missing reading shows as unavailable, never 0%. Cached readings say so and keep their real time. |

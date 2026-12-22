@@ -15,7 +15,9 @@ the account and private-state contracts from the original CCS fork.
 | Explicit app updates | [app-update service](../crates/aac-http/src/app_updates/mod.rs), [native host updaters](../crates/aac-agent/src/apps/update.rs) |
 | Leptos app frame | [lib.rs](../web-dashboard/leptos/src/lib.rs), [frame.rs](../web-dashboard/leptos/src/frame.rs) and the pages beside them; map of pages, controllers, view models and rules: [UI architecture](../web-dashboard/README-ARCHITECTURE.md) |
 | Browser controllers | [Dashboard in Rust](../web-dashboard/leptos/src/dash/controller.rs), [Analytics in Rust](../web-dashboard/leptos/src/analytics/controller.rs); the sign-in session is Rust ([session](../web-dashboard/leptos/src/session/mod.rs)) |
-| Native clients | [macos-bar](../macos-bar/), [windows-bar](../windows-bar/) |
+| Hologram view | [entry](../web-dashboard/leptos/src/hologram.rs), [controls](../web-dashboard/hologram/index.js), [scenes](../web-dashboard/hologram/worlds/), [chart values](../crates/aac-views/src/analytics_spatial.rs) |
+| Metal drawing of the scenes | [scene scripts](../ios-app/Renderer/), [renderer](../ios-app/AAC/Metal/), [shader and scenery packing](../scripts/hologram/metal/) |
+| Native clients | [macos-bar](../macos-bar/), [windows-bar](../windows-bar/), [iPhone app](../ios-app/), [AAC Landscapes for the Mac](../macos-landscapes/); [KitSource](../KitSource/) stages the landscape demo for test phones |
 | Existing-host and pasted-session usage | [native producer](../crates/aac-http/src/account_usage/producer.rs), [Rust provider readers](../crates/aac-agent/src/failover.rs), [Rust pasted-session readers](../crates/aac-agent/src/web_session/), remote analytics scan |
 | Private paths | [aac_files::path](../crates/aac-files/src/path.rs), [aac_config](../crates/aac-config/src/lib.rs) |
 

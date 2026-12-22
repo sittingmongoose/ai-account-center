@@ -62,6 +62,28 @@ The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
   benchmarks and observed agent work, labelled apart, with sample sizes and
   evidence ([Scoreboard](scoreboard.md)).
 
+## Hologram view
+
+The **Hologram** button in the header of Home and Analytics opens the same readings as 3D scenes.
+Each chart stands in one of eight landscapes: a city in the rain, a container port, a lighthouse
+coast, a volcanic cove, Kyoto, a prairie with a tornado, a canyon and a snowy mountain. It needs a
+browser with WebGL 2, and nothing of it loads before the first opening.
+
+- **Charts and readings.** Swipe up or down for another chart and tap an object for its reading, or
+  use the arrow buttons. Close-up moves to the selected object. Full page (Home) and
+  Filters & page (Analytics) lead to the normal page; Return to 3D in the header leads back.
+- **Looking around.** Flick sideways to spin the scene. Hold, then drag to look around it.
+- **Head tracking.** Track follows your head with the front camera, so the scene keeps its place
+  behind the glass while you move. It needs HTTPS or localhost, and your permission. The pictures
+  stay on the device. On a computer, first enter the width of the view and your distance to it under
+  Recalibrate > Flat screen webcam calibration.
+- **Sound** starts muted. Recalibrate > Sound has separate switches for music, environment and
+  interactions.
+- **Motion.** Live FX keeps the scene moving, Intro FX plays only the opening and FX off stops the
+  effects. A device set to reduce motion shows still scenes.
+- **iPhone Duo.** On the half-folded display the scene stands across both halves. Recalibrate aligns
+  it with the crease.
+
 ## Visibility switches
 
 Each provider and each account has two independent switches on
@@ -301,6 +323,22 @@ The dashboard is responsive down to small phones and installs as an app:
 No usage readings are stored on the phone: with no connection the installed
 app shows an Offline card with Try again instead of last-known numbers.
 
+## iPhone app
+
+The app in [`ios-app/`](../ios-app/) is the whole dashboard, with the [hologram view](#hologram-view)
+drawn by the phone's own graphics instead of the browser. It needs iOS 27.1 and a dashboard address
+with HTTPS.
+
+1. Enter the address you use for the dashboard, then sign in as in the browser. The app keeps the
+   address, your sign-in for as long as the dashboard allows, and your camera choice. **Forget saved
+   address** deletes all three.
+2. Open **Hologram** on Home or Analytics. The scene covers the whole display. Its controls fade
+   after a few seconds; tap to bring them back.
+3. **Track** asks for the camera once for each saved address. Hand gestures stay off until you turn
+   them on under Recalibrate.
+
+The scene stays the way you drag it. Tap twice to straighten it again.
+
 ## Native trays
 
 The Mac menu bar app and the Windows tray app show the same accounts and
@@ -336,6 +374,13 @@ Disconnect revokes the key and returns to the first-run screen.
 The [Mac guide](../macos-bar/README.md) and [Windows guide](../windows-bar/README.md)
 describe private storage, startup preferences, compatibility aliases and
 rollback.
+
+## AAC Landscapes for the Mac
+
+[`macos-landscapes/`](../macos-landscapes/) is a separate full-screen app with the eight landscapes
+alone. It shows sample readings and connects to no dashboard. **Follow** tracks your head with the
+Mac's camera, and the pictures stay on the Mac. The Landscape and View menus list every scene and
+control with its key.
 
 ## Update apps, Retry failed and Cancel
 
@@ -435,7 +480,9 @@ were removed (see [activation (retired)](activate-in-place.md)).
 | --- | --- |
 | Dashboard server / CLI | Node.js 22.13+ or 26 (CI uses 26) on Linux, macOS or Windows; local source builds also need Bun and the Rust/wasm-pack toolchain below |
 | Browser dashboard | A current browser on a computer or phone (Chrome, Edge, Firefox or Safari); served by the dashboard server |
+| iPhone app | iOS 27.1+; source installation needs Xcode 27.1+, Bun and your own signing team |
 | Mac menu bar | macOS 26+, Xcode 26+ for source installation |
+| AAC Landscapes | macOS 27+ on Apple silicon; source installation needs Xcode 27+, Bun and a signing identity |
 | Windows tray | Native .NET 10 WPF, Windows x64; source builds require an existing .NET 10 SDK |
 | Saved Codex logins | Linux dashboard computer; an existing configured Codex runtime |
 | Saved Antigravity profiles | Linux dashboard computer with the official `agy` CLI (see [Antigravity on Ubuntu](#antigravity-on-ubuntu)) |
@@ -532,6 +579,16 @@ cd windows-bar
 ./scripts/Check.ps1
 ./scripts/Install.ps1
 ```
+
+```bash
+# macOS, from this checkout: AAC Landscapes as a disk image, then into Applications
+zsh macos-landscapes/release.zsh target/landscapes
+zsh macos-landscapes/release.zsh --install "target/landscapes/AAC Landscapes.dmg"
+```
+
+For the iPhone app, open `ios-app/AAC.xcodeproj` in Xcode, choose your team under
+Signing & Capabilities, select your iPhone and run the AAC scheme. The build packs the landscapes with
+Bun.
 
 On first run the tray asks for the dashboard address, then pairs with the
 dashboard login; the stored password is deleted once the device key works.

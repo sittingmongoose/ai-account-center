@@ -53,6 +53,8 @@ Oct 20 Muse fallback).
 | CLI, dashboard listener and backend | `crates/` (`aac-http` CLI and listener, native owners) |
 | Leptos browser dashboard | `web-dashboard/` (`leptos/` app, `public/` data layer) |
 | Native bars | `macos-bar/`, `windows-bar/` |
+| Hologram view and its Metal renderer | `web-dashboard/hologram/`, `ios-app/Renderer/`, `ios-app/AAC/Metal/`, `scripts/hologram/` |
+| iPhone app and AAC Landscapes for the Mac | `ios-app/`, `macos-landscapes/`, `KitSource/` (landscape demo for test phones) |
 | Usage collectors | `crates/aac-agent/`, `crates/aac-providers/`, `crates/aac-files/src/web_session.rs` |
 | Explicit app updates | `crates/aac-agent/src/apps/`, `crates/aac-http/src/app_updates/` |
 | Source-built container | `docker/Dockerfile`, `docker/compose.yaml` |
