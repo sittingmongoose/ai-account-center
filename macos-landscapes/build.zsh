@@ -4,6 +4,14 @@ mac=${0:A:h}
 cd "$mac/.."
 src=${AAC_PHONE_SOURCE:-$PWD/PhoneKit/AAC}
 src=${src:A}
+if [[ -z ${AAC_PHONE_SOURCE:-} ]]; then
+  for owner in ios-app/AAC/**/*.(swift|metal|cpp|h)(N) KitSource/*.swift(N); do
+    [[ $owner == ios-app/AAC/AccountCenterApp.swift ]] && continue
+    cmp -s "$owner" "$src/${${owner#ios-app/AAC/}#KitSource/}" && continue
+    print -u2 "PhoneKit does not match $owner. Run bun KitSource/stage.mjs first."
+    exit 1
+  done
+fi
 out=${1:-$PWD/target/macos-landscapes}
 mkdir -p "$out"
 out=${out:A}

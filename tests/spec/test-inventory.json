@@ -5751,12 +5751,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/hologram-metal-copies.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/hologram-metal-eye.test.mjs",
       "kind": "internal",
       "evidence": [],

@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { defaults } from '../hologram/projection.js';
+import { sampleTour } from '../../ios-app/Checks/Metal/Samples.mjs';
 import '../../ios-app/Renderer/entry.js';
 
 const {layouts}=JSON.parse(gunzipSync(readFileSync(new URL('../../ios-app/Renderer/Landscapes.gz',import.meta.url))));
-const tour=JSON.parse(readFileSync(new URL('../../PhoneKit/AAC/tour.json',import.meta.url),'utf8'));
+const tour=JSON.parse(JSON.stringify(sampleTour(JSON.parse(readFileSync(new URL('../../KitSource/reel.json',import.meta.url),'utf8')))));
 const kinds=tour.scenes.map(scene=>scene.kind);
 const size={width:626,height:890,bufferWidth:1252,bufferHeight:1780,outputWidth:1878,outputHeight:2670,top:80,bottom:745};
 const layout=JSON.stringify({size,config:{...defaults,mode:'duo',angle:134.06,tabletop:true}});

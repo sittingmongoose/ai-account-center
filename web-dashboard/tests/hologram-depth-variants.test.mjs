@@ -773,12 +773,10 @@ test('the native world leads its packet with the key light pass and hands the re
   const on = plain(true);
   assert.deepEqual(on.kinds, [2, ...off.kinds]);
   assert.ok(on.receivers.length === 2 * paneShadowWords && on.receivers.every(Number.isFinite));
-  for (const copy of ['ios-app', 'PhoneKit']) {
-    const encoder = readFileSync(new URL(`../../${copy}/AAC/Metal/LandscapeEncoder.swift`, import.meta.url), 'utf8');
-    const bounds = [...encoder.matchAll(/\(1\.\.\.(\d+)\)\.contains\(body\[0\]\)/g)].map(match => Number(match[1]));
-    assert.equal(bounds.length, 1, `${copy}: one pass-count guard in the encoder`);
-    assert.ok(on.kinds.length <= bounds[0], `${copy}: the encoder admits ${bounds[0]} passes but the world builds ${on.kinds.length}`);
-  }
+  const encoder = readFileSync(new URL('../../ios-app/AAC/Metal/LandscapeEncoder.swift', import.meta.url), 'utf8');
+  const bounds = [...encoder.matchAll(/\(1\.\.\.(\d+)\)\.contains\(body\[0\]\)/g)].map(match => Number(match[1]));
+  assert.equal(bounds.length, 1, 'one pass-count guard in the encoder');
+  assert.ok(on.kinds.length <= bounds[0], `the encoder admits ${bounds[0]} passes but the world builds ${on.kinds.length}`);
   assert.deepEqual(plain(false), off);
   const fallback = world('fallback');
   assert.deepEqual(fallback(false), off);

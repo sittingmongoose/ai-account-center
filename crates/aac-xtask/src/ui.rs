@@ -1066,6 +1066,15 @@ pub(crate) fn validate_manifest_stamps(
     }
     Ok(source)
 }
+fn dashboard_tests(root: &Path) -> Result<Vec<String>> {
+    let mut tests = list_files(&root.join("web-dashboard/tests"))?
+        .into_iter()
+        .filter(|s| !s.contains('/') && s.ends_with(".test.mjs"))
+        .map(|s| format!("web-dashboard/tests/{s}"))
+        .collect::<Vec<_>>();
+    tests.sort();
+    Ok(tests)
+}
 /// UI validation entry point using the release package verifier.
 pub fn run(root: &Path, _args: &[String]) -> Result<()> {
     validate_with(root, |dir| crate::bundle::verify(dir).map(|_| ()))
@@ -1081,19 +1090,10 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
             .arg("--check")
             .current_dir(&crate_dir),
     )?;
-    let mut tests = list_files(&root.join("web-dashboard/tests"))?
-        .into_iter()
-        .filter(|s| !s.contains('/') && s.ends_with(".test.mjs"))
-        .collect::<Vec<_>>();
-    tests.sort();
     execute(
         Command::new("node")
             .arg("--test")
-            .args(
-                tests
-                    .iter()
-                    .map(|p| root.join("web-dashboard/tests").join(p)),
-            )
+            .args(dashboard_tests(root)?)
             .current_dir(root),
     )?;
     verify_bundle(&root.join("dist/ui"))?;
@@ -1144,6 +1144,30 @@ mod tests {
         assert!(package_recordings(root, &mut BTreeMap::new()).is_err());
         fs::remove_file(&path)?;
         assert!(package_recordings(root, &mut BTreeMap::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_test_list_is_named_from_the_checkout_so_a_long_folder_name_cannot_overflow_it()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tests = dir.path().join("web-dashboard/tests");
+        fs::create_dir_all(tests.join("browser"))?;
+        for name in [
+            "worlds.test.mjs",
+            "alpine.test.mjs",
+            "helper.mjs",
+            "browser/tour.test.mjs",
+        ] {
+            fs::write(tests.join(name), b"")?;
+        }
+        assert_eq!(
+            dashboard_tests(dir.path())?,
+            [
+                "web-dashboard/tests/alpine.test.mjs",
+                "web-dashboard/tests/worlds.test.mjs"
+            ]
+        );
         Ok(())
     }
 

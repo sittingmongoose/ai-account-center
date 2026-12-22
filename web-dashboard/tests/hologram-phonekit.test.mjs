@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
+import { sampleTour } from '../../ios-app/Checks/Metal/Samples.mjs';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const read = file => readFileSync(file, 'utf8');
@@ -50,9 +51,9 @@ test('PhoneKit stages the shared app, tests and installed tour identically from 
     const owner = file === 'AccountCenterApp.swift' ? kit : join(ios, 'AAC');
     assert.ok(readFileSync(join(owner, file)).equals(readFileSync(join(app, file))), file);
   }
-  assert.equal(read(join(app, 'StudioAudio.swift')), read(join(kit, 'StudioAudio.swift')));
-  assert.equal(read(join(app, 'FoldSurveyGrid.swift')), read(join(kit, 'FoldSurveyGrid.swift')));
-  assert.equal(read(join(app, 'ReferenceLeanClock.swift')), read(join(kit, 'ReferenceLeanClock.swift')));
+  for (const file of readdirSync(kit).filter(name => name.endsWith('.swift'))) {
+    assert.ok(readFileSync(join(kit, file)).equals(readFileSync(join(app, file))), file);
+  }
   assert.deepEqual(snapshot(join(phone, 'Tests')), snapshot(join(kit, 'Tests')));
   const swift = files(app).filter(name => name.endsWith('.swift')).map(name => read(join(app, name))).join('\n');
   assert.equal(swift.match(/^@main\b/gm)?.length, 1);
@@ -63,6 +64,7 @@ test('PhoneKit stages the shared app, tests and installed tour identically from 
   const samples = JSON.parse(read(join(phone, 'samples.json')));
   assert.equal(tour.seconds, 8);
   assert.equal(tour.updates.length, 3);
+  assert.equal(read(join(app, 'tour.json')), JSON.stringify(sampleTour(JSON.parse(read(join(kit, 'reel.json'))))));
   assert.deepEqual(tour.scenes, JSON.parse(read(join(kit, 'reel.json'))).scenes);
   for (const group of [samples, tour.samples, ...tour.updates]) {
     assert.deepEqual(Object.keys(group).sort(), tour.scenes.map(scene => scene.kind).sort());
@@ -71,11 +73,13 @@ test('PhoneKit stages the shared app, tests and installed tour identically from 
   stage(['--variant', 'options'], kit);
   assert.deepEqual(snapshot(phone), first);
   const config = () => read(join(phone, 'AAC.xcconfig'));
+  assert.match(config(), /^SWIFT_ACTIVE_COMPILATION_CONDITIONS\s*=.*\bLANDSCAPE_LAB\b/m);
   assert.match(config(), /^PRODUCT_BUNDLE_IDENTIFIER = com\.sittingmongoose\.AACLandscapeTest\.options$/m);
   assert.match(config(), /^INFOPLIST_KEY_CFBundleDisplayName = AAC 3D options$/m);
   stage(['--variant', 'standard', '--name', 'AAC Landscapes']);
   assert.match(config(), /^PRODUCT_BUNDLE_IDENTIFIER = com\.sittingmongoose\.AACLandscapeTest$/m);
   assert.match(config(), /^INFOPLIST_KEY_CFBundleDisplayName = AAC Landscapes$/m);
+  assert.match(config(), /^SWIFT_ACTIVE_COMPILATION_CONDITIONS\s*=.*\bLANDSCAPE_LAB\b/m);
   assert.deepEqual(snapshot(ios), original);
 });
 
