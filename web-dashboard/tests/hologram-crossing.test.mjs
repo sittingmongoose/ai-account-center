@@ -106,7 +106,7 @@ for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[],billows
   const covered=covers.length>0;
   test('In '+kind+' the same solids come over the border and the same ground ends at the opening, wide, close and all through the zoom',t=>{
     const {scene,stage,passes,rig}=foldedWorld(t,exhibit(kind));
-    const glass=border(t), [gate,wall,dusk,shoreline,airspace,softening]=glass.overlays;
+    const glass=border(t), [gate,wall,dusk,shoreline,lip,airspace,softening]=glass.overlays;
     const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670};
     let whole;
     const zoom=new Set();
@@ -119,7 +119,7 @@ for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[],billows
       assert.deepEqual([...new Set(raised.map(node=>node.name))].sort(),[...over].sort());
       whole??=nodes.map(state);
       assert.deepEqual(nodes.map(state),whole);
-      assert.deepEqual(glass.overlays.map(({visible})=>visible),[true,covered,covered,false,true,true]);
+      assert.deepEqual(glass.overlays.map(({visible})=>visible),[true,covered,covered,false,false,true,true]);
       for (const node of raised) {
         const wading=wades.includes(node.name), shown=wading ? copyOf(node) : node;
         assert.ok([gate,wall,dusk,shoreline].every(sheet=>after(shown,sheet)>0) && after(shown,airspace)<0,node.name);
@@ -217,7 +217,7 @@ for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[],billows
 
   test('In '+kind+' one upright pane lets every solid in front of it over the border, above land and water that run out under them',t=>{
     const {scene,stage,passes,rig}=foldedWorld(t,exhibit(kind));
-    const glass=border(t), [gate,wall,dusk,shoreline,airspace,softening]=glass.overlays;
+    const glass=border(t), [gate,wall,dusk,shoreline,lip,airspace,softening]=glass.overlays;
     const floods=upright[kind], runs=[...covers,...floods], passing=over.filter(name=>!floods.includes(name));
     assert.ok(stage.frame({...margin,seat:seats[0]},seats[0],1,12,true,500,{}));
     const config={...defaults,mode:'flat',window:true,tabletop:true,widthMm:290,heightMm:188,reference:'margin'};
@@ -233,7 +233,7 @@ for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[],billows
     const hiding=({material,renderOrder})=>material.depthWrite && !(material.transparent && renderOrder>=layers.opening);
     const standing=drawn(rig().root).filter(node=>hiding(node) && ![...over,...runs].includes(node.name));
     assert.equal(softening.material.uniforms.softness.value,.36);
-    assert.equal(shoreline.visible,false);
+    assert.ok(!shoreline.visible && !lip.visible);
     glass.update(scene,[pane],config,{width:1450,height:940,bufferWidth:2900,bufferHeight:1880},rig(),0,0);
     const nodes=drawn(rig().root), named=names=>nodes.filter(node=>names.includes(node.name));
     assert.deepEqual([...new Set(named(over).map(node=>node.name))].sort(),[...over].sort());
