@@ -42,7 +42,7 @@ export function cableHold(x,z) {
   return max(1-ease(road,2.28,3.72),1-ease(stop,1.36,2.8));
 }
 
-export const benchSpan = {x:62, near:-16, far:65};
+export const benchSpan = {rim:54, x:62, foot:67.5, near:-16, far:65};
 const groveSpan = {x:65, near:-16, far:65, dx:11, dz:10};
 
 export function benchStage(x,z) {
@@ -59,12 +59,16 @@ export function plinthFloor(x,z) {
   return .24-1.12*hypot(max(0,abs(x-cabinX+.82)-3.62),max(0,abs(z-cabinZ-.38)-4.03));
 }
 
-function benchWeight(x,z) {
-  return (1-ease(abs(x),53,62))*ease(z,10,14)*(1-ease(z,54,65));
+function sideSight(x) {
+  return .657*(abs(x)-35.5)-.74;
+}
+
+function benchWeight(z) {
+  return ease(z,10,14)*(1-ease(z,54,65));
 }
 
 export function benchFlank(x,z) {
-  return ease(abs(x),38,44)*ease(z,-16,-6)*(1-ease(z,21,29))*(1-ease(abs(x),53,62));
+  return ease(abs(x),38,44)*ease(z,-16,-6)*(1-ease(z,21,29));
 }
 
 function cabinDeck(dx,dz) {
@@ -105,7 +109,8 @@ export function snowBench(x,z,grade) {
   const channel=(1-ease(notch,.54,3.43))*ease(z,18,28);
   const gap=abs(head-33.4-2.1*sin(.42*x+.085*z));
   const seam=(1-ease(gap,.12,1.65))*ease(abs(x),5,29);
-  const bank=shoulder+tongue-4.5*channel-2.14*seam;
+  const lean=.012*max(0,abs(x)-44)**2;
+  const bank=shoulder+tongue+lean-4.5*channel-2.14*seam;
   const ramp=(z-7.42)*.566-.25;
   const rib=(1-ease(abs(head-18),.31,2.5))*.92;
   const gully=abs(z-18.3-1.37*sin(.31*x)-.76*flute);
@@ -128,13 +133,18 @@ export function snowBench(x,z,grade) {
   const porch=hypot(dx,dz-3.28);
   const opening=.52+.488*porch+.32*max(0,porch-9.5);
   y=cut(y,opening,1.32);
-  const weight=benchWeight(x,z);
+  const weight=benchWeight(z);
   const flank=benchFlank(x,z);
   const rift=abs(z-.17*abs(x)+1.6*flute);
-  const bluff=min(.657*(abs(x)-35.5)-.74,11.4+flute+1.5*sin(x*.23+z*.43));
+  const bluff=min(sideSight(x),11.4+flute+1.5*sin(x*.23+z*.43));
   const spine=flank*(bluff-2.77*(1-ease(rift,.5,3.14))-grade);
   const bench=weight*(max(grade*ease(clearing,1.1,4)-.42*deck,y,plinthFloor(x,z))-grade);
   return grade+(flank>0 ? max(spine,bench) : bench);
+}
+
+export function benchRunout(x,grade,{root,rim,flank}) {
+  const run=rim+(flank-rim)*(abs(x)-benchSpan.rim)/(benchSpan.foot-benchSpan.rim);
+  return grade+max(0,min(run,sideSight(x))-grade)*ease(rim-root,0,2);
 }
 
 export function nearby(axis,center,reach) {

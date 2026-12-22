@@ -3,7 +3,7 @@ import { cabinX, cabinZ, clearance } from './snow-clearing.js';
 import { imprint } from './scenery.js';
 import * as THREE from 'three';
 import { alpineNoise as noise } from './alpine-ice.js';
-import { snowBench, cableHold, chaletHold, chaletDrift, driftReach, benchFlank, groveBenches, benchSpan, benchStage, plinthFloor, bootTrail, cornices, ledgeShade, iceShelves } from './snow-shelves.js';
+import { snowBench, benchRunout, cableHold, chaletHold, chaletDrift, driftReach, benchFlank, groveBenches, benchSpan, benchStage, plinthFloor, bootTrail, cornices, ledgeShade, iceShelves } from './snow-shelves.js';
 import { glacierLight } from './alpine-shadow.js';
 
 const { sin, cos, abs, exp, min, max, hypot, floor } = Math;
@@ -130,16 +130,27 @@ function blur(values,columns,across,along,i,j) {
   return sum/row.total;
 }
 
+function benchRow(z,soilAt) {
+  if (z<=benchSpan.near || z>=benchSpan.far) return (x,grade)=>grade;
+  const [west,east] = [-1,1].map(side=>{
+    const rim = side*benchSpan.rim, root = soilAt(rim,z);
+    return {root,rim:snowBench(rim,z,root),flank:soilAt(side*benchSpan.foot,z)};
+  });
+  return (x,grade)=>abs(x)>benchSpan.rim && abs(x)<benchSpan.foot
+    ? benchRunout(x,grade,x<0 ? west : east) : snowBench(x,z,grade);
+}
+
 function benchRelief(xs,zs,soil,soilAt,trees) {
   const width = xs.length, reach = blurCells*widestBlurredCell;
-  const fx = refine(xs,-benchSpan.x-reach,benchSpan.x+reach), fz = refine(zs,benchSpan.near-reach,benchSpan.far+reach);
+  const fx = refine(xs,-benchSpan.foot-reach,benchSpan.foot+reach), fz = refine(zs,benchSpan.near-reach,benchSpan.far+reach);
   const columns = fx.points.length, rows = fz.points.length, relief = new Float64Array(columns*rows);
   const base = new Float64Array(relief.length);
   for (let j=0;j<rows;j++) {
+    const bench = benchRow(fz.points[j],soilAt);
     for (let i=0;i<columns;i++) {
       const grade = soilAt.cells(fx.cells[i],fz.cells[j]);
       base[j*columns+i] = grade;
-      relief[j*columns+i] = snowBench(fx.points[i],fz.points[j],grade);
+      relief[j*columns+i] = bench(fx.points[i],grade);
     }
   }
   groveBenches(fx.points,fz.points,relief,soilAt,trees);
@@ -147,8 +158,9 @@ function benchRelief(xs,zs,soil,soilAt,trees) {
   const across = tents(xs,fx), along = tents(zs,fz), driftRows = tents(zs,fz,driftReach);
   const heights = new Float64Array(width*zs.length);
   for (let j=0;j<zs.length;j++) {
+    const z = zs[j], bench = benchRow(z,soilAt);
     for (let i=0;i<width;i++) {
-      const k = j*width+i, x = xs[i], z = zs[j], grade = soil[k], held = snowBench(x,z,grade);
+      const k = j*width+i, x = xs[i], grade = soil[k], held = bench(x,grade);
       const blurred = blur(relief,columns,across,along,i,j);
       if (benchStage(x,z) || blurred===null) { heights[k] = held; continue; }
       const hold = chaletHold(x,z);

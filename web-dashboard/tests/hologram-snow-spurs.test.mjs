@@ -3,10 +3,11 @@ import test from 'node:test';
 import { Vector3 } from 'three';
 import { snowfield } from '../hologram/worlds/snow-valley.js';
 
-const points = [], faces = [], depth = [];
+const points = [], faces = [], depth = [], light = [];
 const ground = snowfield({
-  vertex(x,y,z,color,snow,load) {
+  vertex(x,y,z,color,snow,load,open) {
     depth.push(load);
+    light.push(open);
     return points.push(new Vector3(x,y,z))-1;
   },
   triangle(a,b,c) { faces.push([a,b,c]); },
@@ -30,17 +31,19 @@ function bends(inside,load) {
   return angles;
 }
 
-for (const [name,inside] of [
-  ['front range',(x,z)=>Math.abs(x)<36 && z>65 && z<101],
-  ['west wall',(x,z)=>x< -63 && x> -98 && z>10 && z<48],
-  ['east wall',(x,z)=>x>63 && x<98 && z>10 && z<48],
+for (const [name,inside,least] of [
+  ['front range',(x,z)=>Math.abs(x)<36 && z>65 && z<101,500],
+  ['west wall',(x,z)=>x< -63 && x> -98 && z>10 && z<48,500],
+  ['east wall',(x,z)=>x>63 && x<98 && z>10 && z<48,500],
+  ['foot of the west wall',(x,z)=>x<=-63 && x>=-72 && z>10 && z<48,140],
+  ['foot of the east wall',(x,z)=>x>=63 && x<=72 && z>10 && z<48,140],
 ]) {
   test('Long snowfield facets avoid sharp folds along the '+name,t=>{
     for (const load of [0,.5,1]) {
       const angles = bends(inside,load);
       const folds = angles.filter(a=>a>35).length;
       t.diagnostic(load+' load, '+folds+' of '+angles.length+' long edges over 35 degrees');
-      assert.ok(angles.length>500);
+      assert.ok(angles.length>least);
       assert.ok(folds<.12*angles.length,name+' folds over 35 degrees on '+folds+' of '+angles.length+' long edges');
     }
   });
@@ -55,6 +58,50 @@ test('The east snow shoulder has no thin cliff between its two sunlit slopes',()
     assert.ok(worst<35,'East shoulder bends '+worst.toFixed(1)+' degrees');
   }
 });
+
+const columns = points.slice(1).findIndex((p,i)=>p.x<points[i].x)+1;
+const sun = new Vector3(-.85,.385,.36).normalize();
+const cellWidth = 4.5, spruceHollow = 5;
+
+function brightness(heights,a) {
+  const b = a+1, c = a+columns, d = c+1;
+  const across = (heights[b]+heights[d]-heights[a]-heights[c])/(2*(points[b].x-points[a].x));
+  const along = (heights[c]+heights[d]-heights[a]-heights[b])/(2*(points[c].z-points[a].z));
+  const facing = Math.max(0,new Vector3(-across,1,-along).normalize().dot(sun));
+  return facing*(light[a]+light[b]+light[c]+light[d])/4;
+}
+
+function straightEdge(heights,line) {
+  let longest = 0, side = 0, start = 0;
+  for (let k=line;points[k].z<44;k+=columns) {
+    const {x,z} = points[k], step = brightness(heights,k)-brightness(heights,k-1);
+    const hollow = ground.trees.some(spruce=>Math.hypot(spruce.x-x,spruce.z-z)<spruceHollow);
+    const turned = Math.abs(step)>.2 && !hollow ? Math.sign(step) : 0;
+    if (turned!==side) start = z;
+    side = turned;
+    if (side) longest = Math.max(longest,points[k+columns].z-start);
+  }
+  return longest;
+}
+
+for (const [name,side] of [['west',-1],['east',1]]) {
+  test('The snow bench runs on into the '+name+' wall without an edge of light along a line of the mesh',t=>{
+    const lines = new Map(points.flatMap((p,i)=>p.z===-16 ? [[side*p.x,i]] : []));
+    const ditch = lines.get(58.5), held = points.map(p=>side*p.x===58.5 ? ground.timberline(p.x,p.z) : Infinity);
+    for (const load of [0,.5,1]) {
+      const heights = points.map((p,i)=>p.y+load*depth[i]);
+      const edges = [54,58.5,63,67.5].map(x=>straightEdge(heights,lines.get(x)));
+      const sunk = straightEdge(heights.map((y,i)=>Math.min(y,held[i]+load*depth[i])),ditch);
+      t.diagnostic(`${load} load, straight edges of ${edges.map(n=>n.toFixed(1)).join(', ')} units, with the bench ending on the line ${sunk.toFixed(1)}`);
+      assert.ok(edges.every(n=>n<=cellWidth),'An edge of light follows a line of the mesh for '+Math.max(...edges).toFixed(1)+' units');
+      assert.ok(sunk>2*cellWidth,'A bench that ends on a line of the mesh goes unseen');
+    }
+    for (let k=lines.get(54);points[k].z<44;k+=columns) {
+      const {x,y,z} = points[k];
+      if (z>=14) assert.ok(y-ground.timberline(x,z)>1.5,'The bench stands only '+(y-ground.timberline(x,z)).toFixed(2)+' over the soil at its rim, z '+z);
+    }
+  });
+}
 
 test('The mountain mesh and the ground sampler agree through the full snow cycle',()=>{
   let facesChecked = 0;
