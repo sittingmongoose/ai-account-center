@@ -11,7 +11,7 @@ const finer=4;
 const skirt=.7;
 export const hold=.3;
 const facets=2.4;
-const flank=6;
+const inside={depths:10,light:.5,lamps:.4};
 
 const soil={depth:5.1,cap:.7,wave:.5,beds:.62,stones:.42,course:0,wet:0,vault:0};
 const cuts={
@@ -109,10 +109,11 @@ const vertexShader=(grip,own='')=>`
   attribute vec3 spot;
   uniform mat4 glass,grain;
   uniform vec3 crest[${crests}];
-  uniform vec4 form,slope,rim,panel;
+  uniform vec4 form,slope,panel;
   uniform float depthShift;${own}
   varying vec4 cut;
   varying vec3 place,over;
+  varying vec2 behind;
   varying float facing;
   vec3 ridge(float at) {
     int k=int(min(floor(at),${(crests-2).toFixed(1)}));
@@ -134,25 +135,20 @@ const vertexShader=(grip,own='')=>`
     at.yz-=slope.xy*deep;
     vec4 view=viewMatrix*(glass*vec4(at,1.));
     gl_Position=projectionMatrix*view;
-    vec2 seen=gl_Position.xy/gl_Position.w*vec2(panel.x,panel.z),core=rim.xz-rim.w;
-    vec2 jamb=vec2(aside==0. ? clamp(seen.x,-core.x,core.x) : aside*core.x,front>.001 ? -core.y : max(seen.y,-core.y))+rim.w*vec2(spot.z,-front);
-    float bare=step(.0001,dot(jamb-seen,vec2(spot.z,-front))),sunk=bare*step(2.5,row)*(dot(at.yz,slope.xy)-jamb.y*slope.x)/${flank.toFixed(1)},ahead=at.z;
-    if(bare*row>2.5) {
-      at=vec3(jamb,0.);
-      gl_Position=projectionMatrix*(viewMatrix*(glass*vec4(at,1.)));
-    }
-    gl_Position.xy+=vec2(spot.z,-front)*(${skirt.toFixed(1)}*step(3.5,row)*gl_Position.w);
+    gl_Position.xy+=vec2(spot.z,-front)*(${skirt.toFixed(1)}*step(2.5,row)*gl_Position.w);
     vec3 beside=(viewMatrix*(glass*vec4(spot.z,0.,0.,0.))).xyz;
     vec3 ray=vec3((gl_Position.xy/gl_Position.w+projectionMatrix[2].xy)/vec2(projectionMatrix[0].x,projectionMatrix[1].y),-1.);
     float beyond=dot(view.xyz,beside),wall=max(0.,beyond)/max(.000001,dot(ray,beside));
-    float side=step(.00001,beyond)*smoothstep(0.,${reach.lead.toFixed(1)},ahead);
+    float side=step(.00001,beyond)*smoothstep(0.,${reach.lead.toFixed(1)},at.z);
     float away=min(mix(-view.z,max(wall,-.4*view.z),side),-view.z*(1.-${grip}*step(.5,row)*position.y));
     gl_Position.z=(projectionMatrix[3][2]/away-projectionMatrix[2][2])*gl_Position.w;
     gl_Position.z=mix(gl_Position.z,gl_Position.w,depthShift);
-    cut=vec4(lies,deep+sunk,row+(1.-bare)*step(1.5,row)*step(row,2.5),high-deep-sunk);
+    cut=vec4(lies,deep,row,high-deep);
     place=at;
     over=vec3(gl_Position.xy,gl_Position.w);
-    facing=max(front,bare*step(row,1.5));
+    vec2 pane=over.xy*vec2(panel.x,panel.z);
+    behind=vec2((dot(grain[3].xyz,normalize(axis))*over.z+pane.x*length(axis))*${facets.toFixed(1)},pane.y*slope.x-slope.z*over.z);
+    facing=front;
   }`;
 
 const fragmentShader=(uniforms,frameInk)=>`
@@ -162,6 +158,7 @@ const fragmentShader=(uniforms,frameInk)=>`
   uniform ${uniforms};
   varying vec4 cut;
   varying vec3 place,over;
+  varying vec2 behind;
   varying float facing;
   ${frameInk}
   float hash(float n) { return fract(sin(n*127.1)*4375.85); }
@@ -194,40 +191,51 @@ const fragmentShader=(uniforms,frameInk)=>`
     stone*=.86+.34*smoothstep(.55,.95,fract(high/bed.z));
     return mix(colors[2],stone,smoothstep(.1,.32,gap));
   }
-  vec3 water(float along,float deep) {
-    float ripple=waver(.55*along+2.2*sin(.5*deep+.35*time)+.3*time),glint=pow(ripple,4.);
+  vec3 water(float along,float deep,float under) {
+    float ripple=waver(.55*along+2.2*sin(.5*under+.35*time)+.3*time),glint=pow(ripple,4.);
     return mix(colors[1],colors[2],smoothstep(0.,7.,deep))*(.85+.6*ripple)+colors[3]*(.5*glint*(1.-smoothstep(0.,5.,deep)));
   }
   void main() {
     float along=cut.x,deep=cut.y,row=cut.z,high=cut.w;
     vec2 point=over.xy/over.z*vec2(panel.x,panel.z),q=abs(point)-rim.xz+rim.w;
     float d=length(max(q,0.))+min(max(q.x,q.y),0.)-rim.w;
+    float shade=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high)),below=smoothstep(1.975,2.,row),lip=max(facing,1.-smoothstep(-.3,0.,d)),lamp=1.,under=deep;
+    vec3 stands=place;
+    if(row>2.) {
+      stands=vec3(point,0.);
+      along=behind.x/over.z;
+      high=behind.y/over.z;
+      under=form.x-high;
+      deep=max(0.,under)/${inside.depths.toFixed(1)};
+      shade=${inside.light.toFixed(2)};
+      lamp=${inside.lamps.toFixed(2)};
+      below=smoothstep(-.3,0.,d);
+    }
     vec3 shine,graze;
-    lampLight(place.xy,place.z,shine,graze);
+    lampLight(stands.xy,stands.z,shine,graze);
     float cap=form.y*(.72+.56*mix(.5,waver(.37*along),step(.01,form.z)));
-    vec3 face=bed.w>.5 ? water(along,deep) : bed.z>0. ? masonry(along,high) : ground(along,deep,high);
+    vec3 face=bed.w>.5 ? water(along,deep,under) : bed.z>0. ? masonry(along,high) : ground(along,deep,high);
     face*=1.-.4*exp(-1.1*max(0.,deep-cap))*(1.-bed.w);
     vec3 crust=colors[0]*(1.-.3*deep/max(.01,cap))*(.86+.28*waver(2.3*along));
     face=mix(crust,face,smoothstep(cap-.14,cap+.14,deep+1e3*step(cap,.01)));
-    face*=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high))*(1.-.6*smoothstep(form.x,3.*form.x,deep));
+    face*=shade*(1.-.6*smoothstep(form.x,3.*form.x,deep));
     face*=.86+.3*bounce.rgb+.9*graze/(1.+graze);
     if(form.w>0.) {
-      float bay=floor(along/form.w),x=(fract(along/form.w)-.5)*form.w,y=high-.7;
+      float bay=floor(along/form.w),x=(fract(along/form.w)-.5)*form.w,storey=form.x+1.,y=fract(high/storey)*storey-.7;
       float arch=max(abs(x)-3.,length(vec2(x,max(0.,y-.4))/vec2(3.,2.4))*3.-3.);
-      vec3 glow=mix(vec3(1.,.56,.17),vec3(.2,.72,.95),step(.76,hash(bay)))*(.5+.5*exp(-.32*x*x))*(1.-.18*y);
+      vec3 glow=mix(vec3(1.,.56,.17),vec3(.2,.72,.95),step(.76,hash(bay)))*(.5+.5*exp(-.32*x*x))*(1.-.18*y)*lamp;
       glow*=1.-.75*(1.-smoothstep(.08,.2,abs(abs(x)-1.05)));
       face=mix(face,glow,(1.-smoothstep(-.14,.1,arch))*smoothstep(-.05,.1,y));
       face+=glow*(.16*exp(-1.1*max(0.,arch)));
     }
     vec3 lit=colors[0]*(1.05+.3*bounce.rgb+.5*graze/(1.+graze));
     vec3 dark=frameInk(point,d)*mix(.12,1.,smoothstep(-.25,.2,d));
-    float below=smoothstep(2.95,3.,row);
-    float edge=mix(row*row*(3.-2.*row),row*.8,facing);
-    gl_FragColor=row<1. ? vec4(mix(dark,lit,facing),edge) : vec4(mix(face,dark,below),1.);
+    float edge=mix(row*row*(3.-2.*row),row*.8,lip);
+    gl_FragColor=row<1. ? vec4(mix(dark,lit,lip),edge) : vec4(mix(face,dark,below),1.);
   }`;
 
 function ribbon(gripping=false) {
-  const {side,corner,front}=spans,rows=5,position=[],spot=[],index=[];
+  const {side,corner,front}=spans,rows=4,position=[],spot=[],index=[];
   let last=0;
   for (let i=0;i<=finer*(crests-1);i++) {
     const at=i/finer,left=at<(crests-1)/2,from=left ? at : crests-1-at;

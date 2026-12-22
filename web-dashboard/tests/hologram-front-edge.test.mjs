@@ -9,6 +9,7 @@ import { hold, spans } from '../../ios-app/Renderer/front-edge.js';
 import { layers } from '../hologram/worlds/crossing.js';
 import { barsOf, devices } from './browser/optics/devices.js';
 import { vertexProgram } from './fixtures/hologram-vertex.mjs';
+import { functionSource, program } from './glsl-float.mjs';
 
 const laptop={...defaults,mode:'flat',window:true,auto:true,tabletop:true,gentle:true,widthMm:290.53,heightMm:188.84,eyeX:0,eyeY:0,eyeZ:550,headShare:.7,reference:'margin'};
 const seat={x:0,y:0,z:550},half=[laptop.widthMm/2,laptop.heightMm/2],opening=windowOpening(laptop);
@@ -198,33 +199,109 @@ for (const kind of [...level,...hilly]) test(`In ${kind} the land ends at the sa
   assert.ok(Math.abs(hidden-shown)<1.2,`${hidden} and ${shown}`);
 });
 
-function landSides({edge,camera,scene},within=y=>Math.abs(y)<opening.halfHeight-6) {
-  const {uniforms,vertexShader}=edge.material,{position,spot}=edge.geometry.attributes,program=vertexProgram(vertexShader,['viewMatrix','projectionMatrix']);
+function edgeVertices({edge,camera,scene}) {
+  const {uniforms,vertexShader}=edge.material,{position,spot}=edge.geometry.attributes,stage=vertexProgram(vertexShader,['viewMatrix','projectionMatrix']);
   edge.onBeforeRender(null,scene,camera);
-  const crest=[...uniforms.crest.value],columns=new Map();
-  program.share({viewMatrix:camera.matrixWorldInverse.elements,projectionMatrix:camera.projectionMatrix.elements,glass:uniforms.glass.value.elements,grain:uniforms.grain.value.elements,
+  const crest=[...uniforms.crest.value];
+  stage.share({viewMatrix:camera.matrixWorldInverse.elements,projectionMatrix:camera.projectionMatrix.elements,glass:uniforms.glass.value.elements,grain:uniforms.grain.value.elements,
     crest:Array.from({length:crest.length/3},(_,i)=>crest.slice(3*i,3*i+3)),depthShift:[0],
     ...Object.fromEntries(['form','slope','rim','panel'].map(name=>[name,uniforms[name].value.toArray()]))});
-  for (let i=0;i<position.count;i++) {
-    if (spot.getY(i)) continue;
-    const at=spot.getX(i),side=Math.sign(spot.getZ(i)),{gl_Position:[x,y,,w],cut:[,deep]}=program.vertex({position:[position.getX(i),position.getY(i),position.getZ(i)],spot:[at,0,spot.getZ(i)],normal:[0,0,1],uv:[0,0]});
+  return Array.from({length:position.count},(_,i)=>{
+    const [at,front,aside]=[spot.getX(i),spot.getY(i),spot.getZ(i)],row=position.getX(i);
+    const {gl_Position:[x,y,,w],...given}=stage.vertex({position:[row,position.getY(i),position.getZ(i)],spot:[at,front,aside],normal:[0,0,1],uv:[0,0]});
+    return {at,front,side:Math.sign(aside),row,x:x/w*half[0],y:y/w*half[1],w,given};
+  });
+}
+
+function landSides(world,within) {
+  const columns=new Map();
+  for (const {at,front,side,row,x,y} of edgeVertices(world)) {
+    if (front) continue;
     if (!columns.has(at)) columns.set(at,[]);
-    columns.get(at)[position.getX(i)]={out:x/w*half[0]*side,y:y/w*half[1],deep};
+    columns.get(at)[row]={out:x*side,y};
   }
   return [...columns.values()].filter(([,{y}])=>within(y));
 }
 
+const across=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+function besideTheLand(world) {
+  const {uniforms,fragmentShader}=world.edge.material,{index}=world.edge.geometry,vertices=edgeVertices(world);
+  const given=Object.entries(vertices[0].given).map(([name,value])=>[name,Array.isArray(value) ? value.length : 1]);
+  const parts=['hash','waver','mottle','ground','masonry','water','frameInk','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
+  const ink=program([...parts,...given.map(([name,size])=>`void ${name}From(${size===1 ? 'float' : 'vec'+size} value) { ${name}=value; }`),'vec4 ink() { return gl_FragColor; }'],{
+    ...Object.fromEntries(['form','bed','rim','panel'].map(name=>[name,uniforms[name].value.toArray()])),...Object.fromEntries(given.map(([name])=>[name,0])),
+    colors:uniforms.colors.value.map(color=>color.toArray()),bounce:[.4,.4,.4,0],time:20,gl_FragColor:[0,0,0,0]},{fwidth:()=>.05});
+  const lines=[-1,1].map(side=>vertices.filter(vertex=>!vertex.front && vertex.side===side && vertex.row===1));
+  const front=vertices.filter(vertex=>vertex.front===1 && vertex.row===2);
+  const reach=(line,along,out)=>line.flatMap((b,i)=>{
+    const a=line[i-1];
+    return a && (a[along.of]-along.at)*(b[along.of]-along.at)<=0 && a[along.of]!==b[along.of] ? [a[out]+(b[out]-a[out])*(along.at-a[along.of])/(b[along.of]-a[along.of])] : [];
+  });
+  const edgeAt=(side,y)=>Math.max(...reach(lines[(side+1)/2],{of:'y',at:y},'x').map(x=>side*x));
+  const footAt=x=>Math.min(...reach(front,{of:'x',at:x},'y'));
+  function colour(x,y) {
+    const p={x,y};
+    for (let i=index.count-3;i>=0;i-=3) {
+      const corners=[0,1,2].map(k=>vertices[index.getX(i+k)]),[a,b,c]=corners,area=across(a,b,c);
+      const shares=[across(p,b,c),across(a,p,c),across(a,b,p)].map(part=>part/area);
+      if (!area || shares.some(share=>share<0)) continue;
+      const near=shares.map((share,k)=>share/corners[k].w),whole=near.reduce((sum,v)=>sum+v,0);
+      for (const [name,size] of given) {
+        const value=Array.from({length:size},(_,j)=>corners.reduce((sum,corner,k)=>sum+near[k]/whole*[corner.given[name]].flat()[j],0));
+        ink.call(name+'From',[size===1 ? value[0] : value]);
+      }
+      ink.call('main',[]);
+      return ink.call('ink',[]);
+    }
+  }
+  return {edgeAt,footAt,colour};
+}
+const inwards=[.6,1.2,2,3.2,4.8,7,10,14,19,25],heights=Array.from({length:29},(_,i)=>-opening.halfHeight+5+5.3*i),widths=Array.from({length:12},(_,i)=>19*(i-5.5));
+function gap(world) {
+  const {edgeAt,footAt,colour}=besideTheLand(world),found=new Map(),note=(x,y)=>found.set(`${x.toFixed(1)} mm across, ${y.toFixed(1)} mm up`,colour(x,y));
+  for (const inward of inwards) {
+    const out=opening.halfWidth-inward,low=inward-opening.halfHeight;
+    for (const y of heights) for (const side of [-1,1]) if (Number.isFinite(edgeAt(side,y)) && out>edgeAt(side,y)+.8) note(side*out,y);
+    for (const x of widths) if (Number.isFinite(footAt(x)) && low<footAt(x)-.8) note(x,low);
+  }
+  return found;
+}
+
+const turned=[[84,0,550],[65,0,550],[46,-28,550],[46,28,550],[60,0,480]].flatMap(([x,y,z])=>[[x,y,z],[-x,y,z]]),lowered=[[0,-84,550],[0,-65,550],[40,-70,550],[-40,-70,500]];
+for (const kind of [...level,...hilly]) test(`In ${kind} the land's inside, which shows past its edge when the head moves, stands still like the frame around it`,t=>{
+  let compared=0;
+  for (const inspect of [false,true]) {
+    const at=shelf(t,kind,inspect),first=new Map();
+    for (const [x,y,z] of [...turned,...lowered]) for (const [spot,colour] of gap(at({x,y,z}))) {
+      if (!first.has(spot)) { first.set(spot,colour); continue; }
+      compared++;
+      const change=Math.max(...colour.map((v,k)=>Math.abs(v-first.get(spot)[k])));
+      assert.ok(change<.002,`${inspect ? 'close' : 'wide'}, ${spot}: ${first.get(spot).map(v=>v.toFixed(3))} turned into ${colour.map(v=>v.toFixed(3))} with the head at ${x},${y},${z}`);
+    }
+  }
+  assert.ok(compared>120,`${compared} spots`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} every point the edge draws keeps its place in the world when the head moves`,t=>{
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect),still=edgeVertices(look());
+    for (const [x,y,z] of [...turned,...lowered,[0,40,550]]) {
+      const worst=edgeVertices(look({x,y,z})).reduce((most,{given:{place}},i)=>Math.max(most,Math.hypot(...place.map((v,k)=>v-still[i].given.place[k]))),0);
+      assert.ok(worst<1e-4,`${inspect ? 'close' : 'wide'} from ${x},${y},${z}: ${worst.toFixed(1)} mm`);
+    }
+  }
+});
+
 for (const kind of [...level,...hilly]) test(`In ${kind} the land is a solid block: beside its edge a wall of earth fills the opening up to the frame, from every seat`,t=>{
+  let filled=0;
   for (const inspect of [false,true]) {
     const at=shelf(t,kind,inspect);
-    let bare=0;
-    for (const [x,y,z] of heads.slice(0,8)) for (const [,edge,...below] of landSides(at({x,y,z}))) {
-      if (edge.out>opening.halfWidth-.3) continue;
-      bare++;
-      assert.ok(below.some(({out,deep})=>deep>0 && out>opening.halfWidth-.1),`${inspect ? 'close' : 'wide'} from ${x},${y},${z}: ${(opening.halfWidth-edge.out).toFixed(1)} mm of black beside the land`);
+    for (const [x,y,z] of heads.slice(0,9)) for (const [spot,[r,g,b,cover]] of gap(at({x,y,z}))) {
+      filled++;
+      assert.ok(cover===1 && Math.max(r,g,b)>.006,`${inspect ? 'close' : 'wide'} from ${x},${y},${z}: black beside the land, ${spot}`);
     }
-    assert.ok(bare>0);
   }
+  assert.ok(filled>40,`${filled} spots`);
 });
 
 for (const kind of [...level,...hilly]) test(`In ${kind} the side of the land runs on to the top of the screen, without a level cut under it`,t=>{
