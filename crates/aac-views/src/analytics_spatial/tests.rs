@@ -27,10 +27,10 @@ fn set(rows: &Value) -> HashSet<String> {
 
 #[test]
 fn recorded_pages_preserve_domains_local_labels_and_comparisons() {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/spec/views/analytics/cases.json");
-    let record: Value =
-        serde_json::from_slice(&std::fs::read(file).expect("record")).expect("JSON");
+    let record: Value = serde_json::from_str(include_str!(
+        "../../../../tests/spec/views/analytics/cases.json"
+    ))
+    .expect("JSON");
     let now = record["now"].as_i64().expect("clock");
     let offsets: Vec<[i64; 2]> =
         serde_json::from_value(record["zone"]["offsets"].clone()).expect("offsets");
