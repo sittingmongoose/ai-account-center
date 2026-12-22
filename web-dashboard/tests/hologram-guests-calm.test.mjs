@@ -1,4 +1,4 @@
-import { controlsHidden, keepCalm, mate, mateCentre } from './fixtures/hologram-flights.mjs';
+import { controlsHidden, emerged, keepCalm, mate, mateCentre } from './fixtures/hologram-flights.mjs';
 
 keepCalm([
   {kind:'skyline',name:'Night airship',starts:[46,54,62],jolt:1,least:8},
@@ -9,4 +9,5 @@ keepCalm([
   {kind:'ribbon',name:'Rescue helicopter',starts:[42,54,66,78],jolt:3},
   {kind:'ribbon',name:'Rescue helicopter',guest:'helicopter with the controls hidden',starts:[42,48,54,66,78],jolt:3,pane:controlsHidden},
   {kind:'columns',name:'Tractor in the storm',starts:[42,50,58],jolt:1},
+  {kind:'heat',name:'Breaching whale',starts:[49.5,57,72.5,76,79.5],spots:emerged,jolt:3},
 ]);

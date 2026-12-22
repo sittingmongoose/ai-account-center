@@ -96,8 +96,13 @@ const between=(box,x,y,z)=>Math.hypot(Math.max(box.min.x-x,0,x-box.max.x),Math.m
 const apart=(a,b)=>Math.hypot(...['x','y','z'].map(axis=>Math.max(0,a.min[axis]-b.max[axis],b.min[axis]-a.max[axis])));
 
 function surfaces(root,each,above=-Infinity) {
-  const trees=new Map(),pieces=new Map(),toRoot=new THREE.Matrix4(),place=new THREE.Matrix4(),site=new THREE.Matrix4();
+  const trees=new Map(),pieces=new Map(),extents=new Map(),toRoot=new THREE.Matrix4(),place=new THREE.Matrix4(),site=new THREE.Matrix4();
   const local=new THREE.Vector3(),nearest=new THREE.Vector3(),box=new THREE.Box3(),around=new THREE.Box3(),triangle=new THREE.Triangle();
+  function extentOf({attributes:{position}}) {
+    let kept=extents.get(position);
+    if (kept?.version!==position.version) extents.set(position,kept={version:position.version,box:new THREE.Box3().setFromBufferAttribute(position)});
+    return kept.box;
+  }
   function treeOf(node,even) {
     const {index,drawRange:{start,count},attributes:{position}}=node.geometry;
     const drawn=[index?.version,position.version,start,count,...even ? [] : place.elements].join();
@@ -111,6 +116,7 @@ function surfaces(root,each,above=-Infinity) {
     return kept.tree;
   }
   function toMesh(node,points,radii,widest,gap) {
+    if (apart(box.copy(extentOf(node.geometry)).applyMatrix4(place),around)-widest>=gap.distance) return;
     const sides=scales(place),scale=Math.min(...sides),even=Math.max(...sides)<1.001*scale,tree=treeOf(node,even);
     if (!tree) return;
     if (!even) place.identity();
@@ -152,8 +158,8 @@ function surfaces(root,each,above=-Infinity) {
     if (distance<gap.distance-1e-6) Object.assign(gap,{distance:Math.max(0,distance),from:node.name || node.parent.name || node.type});
   }
   return {
-    distance(points,radii) {
-      const gap={distance:Infinity,from:undefined},widest=radii ? Math.max(...radii) : 0;
+    distance(points,radii,within=Infinity) {
+      const gap={distance:within,from:undefined},widest=radii ? Math.max(...radii) : 0;
       around.setFromArray(points);
       toRoot.copy(root.matrixWorld).invert();
       each(node=>{

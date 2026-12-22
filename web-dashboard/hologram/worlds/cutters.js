@@ -313,6 +313,16 @@ export function convoy({Vector3,Vector4},kit) {
   return {fleet,wakes,balance,steer};
 }
 
+const quarters=[-3,1,5],beam=2.4,masthead=9,stride=1.5;
+const laneOf=route=>(from,to,take)=>{
+  const [,radius,size]=route,last=courseAt(to,route);
+  for (let angle=courseAt(from,route);;angle=Math.min(last,angle+stride/radius)) {
+    const s=Math.sin(angle),c=Math.cos(angle);
+    for (const ahead of quarters) take(radius*s+ahead*size*c,ahead*size*s-radius*c,beam*size,masthead*size);
+    if (angle>=last) return;
+  }
+};
+
 export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
   const sea={lantern:light.lantern,balance:{value:balance},fleet:{value:fleet},farHeight:light.farHeight,daylight:light.daylight,seconds:light.seconds};
   const boats=new T.Mesh(T.scenery('cape/cutters',()=>flotilla(T)),new T.ShaderMaterial({
@@ -325,10 +335,11 @@ export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
   boats.layers.enable(mirror);
   boats.raycast=()=>{};
   kit.root.add(boats);
-  const helm=fleet[routes.indexOf(pilot)],hulls=routes.map(([,,size])=>{
+  const helm=fleet[routes.indexOf(pilot)],hulls=routes.map(route=>{
+    const [,,size]=route;
     const hull=new T.Group();
     hull.scale.setScalar(size);
-    inTheWay(kit,hull,[[-3.4,.8,0,1.7],[5,.8,0,1.7]],[[0,1,0,2.6],[0,8,0,.8]]);
+    inTheWay(kit,hull,[[-3.4,.8,0,1.7],[5,.8,0,1.7]],[[0,1,0,2.6],[0,8,0,.8]]).lane=laneOf(route);
     return hull;
   });
   kit.prepareView?.(()=>{

@@ -403,8 +403,8 @@ export function breakwater(kit,batch,lane) {
     if(kind!==surface.horizon && y>bridgeRoof) part.premultiply(lowMast);
   }));
   ship.position.z = 36.7;
-  const frames=[[-13.5,2.5],[-12,3],[-8.5,3.3],[-5,3.3],[-1.5,3.3],[2,3.3],[5.5,3.3],[9,3.2],[11.5,2.7],[14,1.6]],{x,z}=ship.position,{y:yaw}=ship.rotation;
-  Object.assign(inTheWay(kit,ship,[[-12,2.6,0,4.6],[-6,2,0,3.6],[12,2,0,3.6]]),{berth:frames.map(([along,beam])=>[x+along*Math.cos(yaw),z-along*Math.sin(yaw),beam]),tops:frames.map(([along,beam])=>[along,beam,bridgeRoof])});
+  const frames=[[-13.5,2.5],[-12,3],[-8.5,3.3],[-5,3.3],[-1.5,3.3],[2,3.3],[5.5,3.3],[9,3.2],[11.5,2.7],[14,1.6]],{x,z}=ship.position,{y:yaw}=ship.rotation,sway=.25;
+  Object.assign(inTheWay(kit,ship,[[-12,2.6,0,4.6],[-6,2,0,3.6],[12,2,0,3.6]]),{berth:frames.map(([along,beam])=>[x+along*Math.cos(yaw),z-along*Math.sin(yaw),beam+sway]),tops:frames.map(([along,beam])=>[along,beam,bridgeRoof])});
   const motion=pilot(kit,tug);
   shipyard(kit,batch,tug,motion.trail.value);
   for (const [slot,hoist] of hoists.entries()) derrick(kit,batch,hoist,slot);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { assemble, craft, dice, disc, falling, foam, ink, loft, lumps, ringOf, seamOf, unlit } from './craft.js';
 import { scenery } from './scenery.js';
 import { flightPath, visitor } from './frame-flight.js';
+import { leapingPath } from './open-water.js';
 
 const {PI,cos,sin,abs,min,max,pow,hypot,exp,atan2}=Math,{smoothstep,clamp,lerp,degToRad}=THREE.MathUtils;
 const breach=flightPath([[.55,-.62,-.42],[.56,-.2,-.02],[.57,.2,.3],[.6,.5,.5],[.64,.645,.6],[.67,.672,.62],[.695,.71,.61],[.72,.65,.55],[.735,.4,.42],[.74,.1,.2],[.75,-.25,-.1],[.75,-.65,-.45]],false);
@@ -167,11 +168,17 @@ function shimmer() {
 }
 
 export function whaleBreach(kit,light) {
-  const period=23,flight=13,whole=15.6,scale=.18,crests=1.3,sun=new THREE.Vector3(0,1,0);
+  const period=23,flight=13,whole=15.6,scale=.18,crests=1.3,gap=.036,sun=new THREE.Vector3(0,1,0);
   const paint={sun:[0,1,0],key:[1,1,1],sky:[.26,.36,.52],ground:[.05,.24,.25],axis:new THREE.Vector3(.35,.94,0).normalize().toArray()};
   const spot=new THREE.Vector3(),inverse=new THREE.Matrix4(),size=new THREE.Vector3(),turned=new THREE.Quaternion(),upward=new THREE.Vector3(0,1,0),nose=new THREE.Vector3(),day=new THREE.Vector3();
   const night=[[1.1,.76,.44],[.24,.34,.5],[.05,.25,.26]],noon=[[1.92,1.74,1.45],[.5,.6,.74],[.15,.28,.32]],dusk=[2.2,1.06,.5];
-  const height=u=>u+.88*sin(2*PI*u)/(2*PI),pace=part=>height(min(1,part*whole/flight));
+  const height=u=>u+.88*sin(2*PI*u)/(2*PI),pace=part=>height(flown(part));
+  const bodies=[[[-.9,0,0,.24],[0,0,0,.34],[.9,0,0,.24]],[[.3,0,-.7,.16],[.3,0,.7,.16]]],flown=part=>min(1,part*whole/flight),tilt=new THREE.Euler();
+  function pose(part) {
+    const u=flown(part),tip=smoothstep(u,.24,.86);
+    return tilt.set(degToRad(15-170*smoothstep(u,.04,.76)),degToRad(lerp(42,10,tip)),degToRad(74-78*tip),'YZX');
+  }
+  const path=leapingPath(kit,breach,{span:whole,size:scale,gap,bodies,pace,pose,sink:.3,low:[.04,.88]});
   let shed,crown,pool,stage=0;
   function build() {
     const body=craft('Breaching whale',scenery('whale/body',whale),paint);
@@ -201,12 +208,11 @@ export function whaleBreach(kit,light) {
     }
     return wet;
   }
-  visitor(kit,build,{path:breach,period,share:whole/period,start:1-1.2/period,size:scale,bodies:[[[-.9,0,0,.24],[0,0,0,.34],[.9,0,0,.24]],[[.3,0,-.7,.16],[.3,0,.7,.16]]],sun,pace,
+  visitor(kit,build,{path,period,share:whole/period,start:1-1.2/period,size:scale,bodies,sun,pace,
     lamp:{at:[0,0,0],color:[.3,.95,.88],level:()=>1.1*stage*(1-light.daylight.value)},
     steer(node,{part,seconds}) {
-      const u=min(1,part*whole/flight),tip=smoothstep(u,.24,.86),{uniforms}=node.material;
-      if (u>.5) node.position.y*=node.position.y<0 ? .3 : 1;
-      node.rotation.set(degToRad(15-170*smoothstep(u,.04,.76)),degToRad(lerp(42,10,tip)),degToRad(74-78*tip),'YZX');
+      const u=flown(part),{uniforms}=node.material;
+      node.rotation.copy(pose(part));
       uniforms.turn.value=-1.15*(1-smoothstep(u,.18,.42))+.1*sin(1.1*seconds)+.3*smoothstep(u,.62,.84);
       uniforms.flex.value.set(-.1*sin(PI*u),.075*(1-.55*smoothstep(u,.2,.4)),1.7,-1.5*seconds);
       lit(node.position,uniforms);

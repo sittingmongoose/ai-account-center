@@ -18,16 +18,16 @@ const light={sun:daylight.toArray(),key:[2.63,1.63,.74],sky:[.594,.703,.874],gro
 const parked=(turns=0,pitch=0,roll=0)=>({pose:[standing+360*turns,pitch,roll,0]});
 const aloft=(side,height,lead,millimetres,...turns)=>seenAt(side,height,lead,millimetres,...turns,1);
 const wide=[
-  parked(1),parked(1),parked(1,-5),aloft(92,-22,84,2.9,380,-14,4),aloft(80,15,66,2.4,358,-14,10),
-  aloft(82,38,34,2.5,328,-8,12),aloft(81,52,-10,3,293,0,10),aloft(66,60,-30,3.4,255,8,4),aloft(47,58,-22,3.8,222,8,-6),aloft(35,59,8,4.8,192,2,-12),
+  parked(1),parked(1),parked(1,-5),aloft(92,-22,84,2.9,380,-14,4),aloft(84,22,70,2.4,358,-14,10),
+  aloft(83,45,42,2.5,328,-8,12),aloft(81,53,0,3,293,0,10),aloft(66,60,-20,3.4,255,8,4),aloft(47,58,-15,3.8,222,8,-6),aloft(35,59,8,4.8,192,2,-12),
   aloft(30,56,36,5.7,161,-10,-10),aloft(31,80,58,6.5,129,-8,-8),aloft(34,69,65,8.4,96,-6,9),aloft(40,75,57,8.1,86,-7,4),aloft(48,70,66,9.1,107,-10,2),
   aloft(59,71,76,8.6,93,-6,2),aloft(74,66,65,6.7,74,0,6),aloft(89,42,73,5,55,2,7),aloft(98,11,80,3.6,43,2,4),aloft(100,-16,82,3,34,-4,0),
   parked(0,-3),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked()];
 const close=[
-  parked(1),parked(1),parked(1,-5),aloft(62,-52,108,2.9,380,-14,4),aloft(65,-21,88,2.9,358,-18,10),
-  aloft(72,8,50,3,328,-12,12),aloft(87,32,0,3.2,293,0,10),aloft(102,48,-30,3.6,255,8,4),aloft(97,60,-34,4,222,8,-6),aloft(77,60,-14,5,192,2,-12),
+  parked(1),parked(1),parked(1,-5),aloft(66,-52,108,2.9,380,-14,4),aloft(74,-15,89,2.9,358,-18,10),
+  aloft(79,16,50,3,328,-12,12),aloft(87,36,0,3.2,293,0,10),aloft(102,48,-30,3.6,255,8,4),aloft(97,60,-34,4,222,8,-6),aloft(77,60,-14,5,192,2,-12),
   aloft(59,62,30,6.2,171,2,-6),aloft(47,76,60,7,159,4,-4),aloft(43,73,58,8.4,136,-2,-11),aloft(43,69,66,9.2,106,13,12),aloft(46,73,55,7.8,92,6,2),
-  aloft(55,76,63,7.8,88,-2,-2),aloft(67,57,72,6,74,0,2),aloft(74,18,80,4.5,65,2,7),aloft(69,-18,96,3.6,48,2,4),aloft(62,-48,104,3,34,-4,0),
+  aloft(55,76,63,7.8,88,-2,-2),aloft(70,57,72,6,74,0,2),aloft(78,18,80,4.5,65,2,7),aloft(69,-18,96,3.6,48,2,4),aloft(62,-48,104,3,34,-4,0),
   parked(0,-3),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked()];
 const period=beat*wide.length;
 

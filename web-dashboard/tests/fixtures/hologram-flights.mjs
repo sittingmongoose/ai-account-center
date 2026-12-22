@@ -47,6 +47,12 @@ function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
   }};
 }
 
+export function flyersIn(t,kind) {
+  const {rig,show}=shown(t,{kind});
+  show(46,0,0);
+  return (rig().phase.movers ?? []).filter(({node})=>node.userData.roams==='air').map(({node})=>node.name);
+}
+
 const longestStep=.2;
 function above(level,body) {
   if (level===-Infinity) return body;
@@ -71,7 +77,7 @@ function sky(t,{name,others,meets=[],level=-Infinity,surface=hull,begin=40,lap,e
       if (!body) continue;
       shown++;
       for (const thing of things) {
-        const {distance,from}=thing.distance(...body),millimetres=distance*scale/unitsPerMm;
+        const [points,radii]=body,{distance,from}=thing.distance(points,radii,closest.millimetres*unitsPerMm/scale),millimetres=distance*scale/unitsPerMm;
         if (millimetres<closest.millimetres) closest={millimetres,from,clock};
       }
     }
