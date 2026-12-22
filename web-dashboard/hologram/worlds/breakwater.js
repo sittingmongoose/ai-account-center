@@ -15,6 +15,7 @@ import { quayWater } from './port-quay.js';
 import { berthDeck } from './port-channel.js';
 import { layers } from './crossing.js';
 import { inTheWay } from './frame-flight.js';
+import { tugLane, tugTops } from './tug-clock.js';
 
 const swellSpeed = 1.9, swellTile = .019;
 const crossed = [[.82,.5724],[-.5724,.82]];
@@ -391,7 +392,7 @@ export function breakwater(kit,batch,lane) {
   const tug = sculpture(kit,carvedGeometry(kit,'Harbor tug',artwork.tug),finishMaterial(kit,'PORT'),'Harbor tug');
   Object.assign(tug.userData,{crosses:true,roams:'sea'});
   tug.scale.setScalar(1.6);
-  inTheWay(kit,tug,[[-1.6,.4,0,1],[-.5,1.2,0,1.75],[1.2,1,0,1.3],[1.9,.4,0,.9]]);
+  Object.assign(inTheWay(kit,tug,[[-1.6,.4,0,1],[-.5,1.2,0,1.75],[1.2,1,0,1.3],[1.9,.4,0,.9]]),{lane:tugLane(new THREE.Vector2(),new THREE.Vector2()),tops:tugTops});
   const radar=new THREE.Vector2(1,0);
   tug.material.uniforms.hullPose={value:tug.matrix};
   tug.material.uniforms.radar={value:radar};
@@ -402,7 +403,8 @@ export function breakwater(kit,batch,lane) {
     if(kind!==surface.horizon && y>bridgeRoof) part.premultiply(lowMast);
   }));
   ship.position.z = 36.7;
-  inTheWay(kit,ship,[[-12,2.6,0,4.6],[-6,2,0,3.6],[12,2,0,3.6]]);
+  const frames=[[-13.5,2.5],[-12,3],[-8.5,3.3],[-5,3.3],[-1.5,3.3],[2,3.3],[5.5,3.3],[9,3.2],[11.5,2.7],[14,1.6]],{x,z}=ship.position,{y:yaw}=ship.rotation;
+  Object.assign(inTheWay(kit,ship,[[-12,2.6,0,4.6],[-6,2,0,3.6],[12,2,0,3.6]]),{berth:frames.map(([along,beam])=>[x+along*Math.cos(yaw),z-along*Math.sin(yaw),beam]),tops:frames.map(([along,beam])=>[along,beam,bridgeRoof])});
   const motion=pilot(kit,tug);
   shipyard(kit,batch,tug,motion.trail.value);
   for (const [slot,hoist] of hoists.entries()) derrick(kit,batch,hoist,slot);

@@ -95,7 +95,7 @@ const scales=place=>[0,4,8].map(k=>column.fromArray(place.elements,k).length());
 const between=(box,x,y,z)=>Math.hypot(Math.max(box.min.x-x,0,x-box.max.x),Math.max(box.min.y-y,0,y-box.max.y),Math.max(box.min.z-z,0,z-box.max.z));
 const apart=(a,b)=>Math.hypot(...['x','y','z'].map(axis=>Math.max(0,a.min[axis]-b.max[axis],b.min[axis]-a.max[axis])));
 
-function surfaces(root,each) {
+function surfaces(root,each,above=-Infinity) {
   const trees=new Map(),pieces=new Map(),toRoot=new THREE.Matrix4(),place=new THREE.Matrix4(),site=new THREE.Matrix4();
   const local=new THREE.Vector3(),nearest=new THREE.Vector3(),box=new THREE.Box3(),around=new THREE.Box3(),triangle=new THREE.Triangle();
   function treeOf(node,even) {
@@ -103,8 +103,10 @@ function surfaces(root,each) {
     const drawn=[index?.version,position.version,start,count,...even ? [] : place.elements].join();
     let kept=trees.get(node);
     if (kept?.drawn!==drawn) {
-      const {points,corners}=drawnTriangles(node.geometry,even ? still : place);
-      trees.set(node,kept={drawn,tree:corners.length ? triangleTree(points,corners) : undefined});
+      const {points,corners}=drawnTriangles(node.geometry,even ? still : place),toHeight=even ? place : still;
+      const height=c=>local.fromArray(points,3*c).applyMatrix4(toHeight).y;
+      const dry=above===-Infinity ? corners : corners.filter((_,i)=>[0,1,2].some(k=>height(corners[i-i%3+k])>above));
+      trees.set(node,kept={drawn,tree:dry.length ? triangleTree(points,dry) : undefined});
     }
     return kept.tree;
   }
@@ -140,6 +142,7 @@ function surfaces(root,each) {
           triangle.a.fromArray(world,3*corners[c]);
           triangle.b.fromArray(world,3*corners[c+1]);
           triangle.c.fromArray(world,3*corners[c+2]);
+          if (Math.max(triangle.a.y,triangle.b.y,triangle.c.y)<=above) continue;
           note(gap,triangle.closestPointToPoint(local,nearest).distanceTo(local)-radius,node);
         }
       }
@@ -163,9 +166,9 @@ function surfaces(root,each) {
   };
 }
 
-export const solidScenery=(root,without=[])=>surfaces(root,see=>root.traverse(node=>{
+export const solidScenery=(root,without=[],above)=>surfaces(root,see=>root.traverse(node=>{
   if (solid(node) && !without.includes(node.name)) see(node);
-}));
+}),above);
 
 const spot=new THREE.Vector3(),pivot=new THREE.Vector3();
 
@@ -193,6 +196,7 @@ export function craftSurface(root,mesh,{every=3,place=mesh.matrixWorld}={}) {
     if (veil?.getZ(i)>0 || panel?.getX(i)===3) continue;
     out.push(...posed(mesh,i,spot).applyMatrix4(inside).toArray());
   }
+  for (const part of mesh.children) if (part.isMesh && !part.material.transparent) out.push(...craftSurface(root,part,{every}));
   return Float32Array.from(out);
 }
 

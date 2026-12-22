@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { assemble, craft, dice, foam, ink, unlit } from './craft.js';
 import { scenery } from './scenery.js';
 import { flightPath, visitor } from './frame-flight.js';
+import { surfacingPath } from './open-water.js';
+import { homeAt, hornPeriod } from './tug-clock.js';
 import { washCrest } from './wash-surface.js';
 
-const {PI,cos,sin,min,max,abs,floor,hypot}=Math,{smoothstep,clamp,lerp}=THREE.MathUtils;
+const {PI,cos,sin,min,max,abs,floor,hypot}=Math,{smoothstep,smootherstep,clamp,lerp}=THREE.MathUtils;
 const lift=[[.746,-.448,.15],[.787,-.061,.35],[.81,.149,.451],[.825,.348,.541],[.82,.5,.6],[.785,.68,.66],[.725,.84,.7],[.63,.935,.715],[.52,.965,.715]];
 const hoist=flightPath([...lift,...lift.slice(0,-1).toReversed()],false);
 const dawn=new THREE.Vector3(-.76,1,-.68).normalize();
@@ -142,11 +144,11 @@ function spreader() {
   ];
 }
 
-const lamps=[-1,1].flatMap(x=>[-1,1].map(z=>[x*.3,-.152,z*.12])),beacon=[0,-.04,0];
+const lamps=[-1,1].flatMap(x=>[-1,1].map(z=>[x*.3,-.152,z*.12])),beacon=[0,-.04,0],ropeLength=26;
 function ropes() {
-  const pieces=26,long=26;
-  return [-1,1].flatMap(x=>[-1,1].map(z=>({shape:new THREE.CylinderGeometry(.0094,.0094,long,5,pieces,true),at:[x*.22,long/2-.02,z*.115],
-    paint:(px,py)=>[...ink(floor((py/long+.5)*pieces*2+.01)%4<2 ? '#727b84' : '#687179'),-.7]})));
+  const pieces=26;
+  return [-1,1].flatMap(x=>[-1,1].map(z=>({shape:new THREE.CylinderGeometry(.0094,.0094,ropeLength,5,pieces,true),at:[x*.22,ropeLength/2-.02,z*.115],spin:[0,ropeLength,0,0],
+    paint:(px,py)=>[...ink(floor((py/ropeLength+.5)*pieces*2+.01)%4<2 ? '#727b84' : '#687179'),-.7]})));
 }
 
 const load=()=>assemble([...shell(),...spreader(),...ropes()]);
@@ -186,8 +188,9 @@ function broadside(u) {
 
 export function hoistedCargo(kit) {
   const light={sun:dawn.toArray(),key:[1.75,1.12,.66],sky:[.36,.45,.62],ground:[.58,.37,.2],axis:[0,0,1]};
-  const period=30,work=17/period,still=new THREE.Quaternion(),size=new THREE.Vector3(),inverse=new THREE.Matrix4(),spot=new THREE.Vector3(),heading=new THREE.Quaternion(),upward=new THREE.Vector3(0,1,0);
-  const height=u=>u+.78*sin(2*PI*u)/(2*PI),pace=part=>height(min(1,part/work));
+  const lowered=1.7,begun=1.9,work=17,sunk=19.2,span=20.9,girth=.557,clearance=.036,still=new THREE.Quaternion(),size=new THREE.Vector3(),inverse=new THREE.Matrix4(),spot=new THREE.Vector3(),heading=new THREE.Quaternion(),upward=new THREE.Vector3(0,1,0);
+  const height=u=>u+.78*sin(2*PI*u)/(2*PI),lifted=part=>clamp((part*span-begun)/work,0,1),when=u=>(begun+u*work)/span,pace=part=>height(lifted(part));
+  const raised=part=>1-smootherstep(part*span,0,lowered)+smootherstep(part*span,sunk,span),wet=part=>smoothstep(part*span,lowered-.5,begun+.7)*(1-smoothstep(part*span,sunk-1.6,sunk)),aside=(long,across)=>max(0,long/2-across*overhang);
   let dark,lit,swirl,stowed,yaw;
   function build() {
     const cargo=craft('Hoisted container',scenery('hoist/load',load),light);
@@ -207,28 +210,33 @@ export function hoistedCargo(kit) {
     }
     return over;
   }
-  visitor(kit,build,{path:hoist,period,start:1-.4/period,size:1,bodies:[[[-.34,-.38,0,.4],[.34,-.38,0,.4]],[[0,-.1,0,.27],[0,26,0,.27]]],sun:dawn,pace,crest:washCrest,
+  const path=surfacingPath(kit,hoist,{span,low:[[0,when(.3)],[when(.7),1]],load(across) {
+    const spare=clearance*across,size=across*clamp(realLength/across,shortest,longest);
+    return {reach:girth*min(realLength,across*longest)+spare,long:.27*size,wide:.25*size+spare,hang:spare-foot*size};
+  }});
+  visitor(kit,build,{path,period:hornPeriod,start:1-(homeAt-.2)/hornPeriod,share:span/hornPeriod,size:1,bodies:[[[-.34,-.38,0,.4],[.34,-.38,0,.4]],[[0,-.1,0,.27],[0,26,0,.27]]],sun:dawn,pace,crest:washCrest,
     lamp:{at:beacon,color:[1,.62,.26],level:(seconds,part)=>2.4*smoothstep(pace(part),.3,.42)*(1-smoothstep(pace(part),.58,.7))*(1+.15*sin(2.2*seconds))},
     steer(node,{part,seconds,upright}) {
-      const u=min(1,part/work),gone=height(u),{uniforms}=node.material;
+      const u=lifted(part),gone=height(u),{uniforms}=node.material;
       const across=node.scale.x,real=realLength/across,near=smoothstep(gone,.2,.47)*(1-smoothstep(gone,.53,.8));
       stowed=across*min(real,longest);
       node.scale.setScalar(lerp(stowed,across*clamp(real,shortest,longest),near));
-      node.position.addScaledVector(spot.set(-1,0,0).applyQuaternion(upright),max(0,node.scale.x/2-across*overhang));
+      node.position.addScaledVector(spot.set(-1,0,0).applyQuaternion(upright),aside(node.scale.x,across)-aside(stowed,across));
       uniforms.turn.value=26*sin(PI*gone);
       const swing=near*(.012*sin(1.35*seconds)+.05*Math.exp(-5.5*max(0,u-.36))*sin(26*(u-.36)));
       yaw=broadside(u);
       node.rotation.set(.4*swing,yaw,swing,'ZXY');
     },
     attend(node,{part,seconds,along,upright}) {
-      const scale=node.scale.x,u=min(1,part/work);
+      const scale=node.scale.x;
       inverse.copy(node.matrix).invert();
-      const drop=max(0,node.position.y+foot*scale);
+      const drop=max(0,node.position.y+foot*scale),spread=wet(part),afloat=height=>spread>0 ? height : node.position.y;
+      node.material.uniforms.apart.value=1+3*raised(part)*along(when(.5),spot).y/(scale*ropeLength);
       heading.setFromAxisAngle(upward,yaw).premultiply(upright);
-      dark.matrix.compose(spot.set(node.position.x-drop*dawn.x/dawn.y,.025,node.position.z-drop*dawn.z/dawn.y),heading,size.setScalar(scale)).premultiply(inverse);
-      const up=surfacing(along,0,.5*work),down=surfacing(along,work,.5*work),burst=u<.5 ? (part-up)*period : (part-down)*period+.5;
-      along(u<.5 ? up : down,spot);
-      swirl.matrix.compose(spot.setY(.03),still,size.setScalar(stowed*(1+.08*sin(.9*seconds)))).premultiply(inverse);
+      dark.matrix.compose(spot.set(node.position.x-drop*dawn.x/dawn.y,afloat(.025),node.position.z-drop*dawn.z/dawn.y),heading,size.setScalar(scale*max(1e-3,spread))).premultiply(inverse);
+      const rising=part<when(.5),at=surfacing(along,when(rising ? 0 : 1),when(.5)),burst=(part-at)*span+(rising ? 0 : .5);
+      along(at,spot);
+      swirl.matrix.compose(spot.setY(afloat(.03)),still,size.setScalar(stowed*max(1e-3,spread)*(1+.08*sin(.9*seconds)))).premultiply(inverse);
       swirl.material.uniforms.glow.value=.25+.75*max(0,1-abs(burst-.5)/2.2);
       swirl.material.uniforms.spray.value.set(burst/1.5,1,1.5,0);
       lit.material.uniforms.spray.value.set(seconds/1.15,0,1.9,1);

@@ -1,7 +1,8 @@
 import { Matrix4 } from 'three';
 
 const { floor, max, min } = Math;
-const half = 96, size = 2 * half, nowhere = -1e3, longest = 1.5, steepest = .5, finest = 14;
+export const half = 96, size = 2 * half;
+const nowhere = -1e3, longest = 1.5, steepest = .5, finest = 14;
 
 function standing(root) {
   root.updateMatrixWorld(true);

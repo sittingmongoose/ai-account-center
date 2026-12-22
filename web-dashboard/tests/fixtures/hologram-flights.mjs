@@ -48,7 +48,13 @@ function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
 }
 
 const longestStep=.2;
-function sky(t,{name,others,surface=hull,begin=40,lap,every,...world}) {
+function above(level,body) {
+  if (level===-Infinity) return body;
+  const [points]=body,dry=points.filter((_,i)=>points[i-i%3+1]>level);
+  return dry.length>0 && [dry];
+}
+
+function sky(t,{name,others,meets=[],level=-Infinity,surface=hull,begin=40,lap,every,...world}) {
   const {passes,rig,show,follow}=shown(t,world);
   function flow(clock,...view) {
     const steps=Math.ceil(every/longestStep);
@@ -57,11 +63,11 @@ function sky(t,{name,others,surface=hull,begin=40,lap,every,...world}) {
   const advance=others ? flow : show;
   return (progress,turn)=>{
     show(begin-1,progress,turn);
-    const {root}=rig(),things=[solidScenery(root,[name]),...others ? [movingThings(root,others)] : []],{unitsPerMm}=passes()[0],scale=root.getWorldScale(new THREE.Vector3()).x;
+    const {root}=rig(),things=[solidScenery(root,[name,...meets],level),...others ? [movingThings(root,others)] : []],{unitsPerMm}=passes()[0],scale=root.getWorldScale(new THREE.Vector3()).x;
     let closest={millimetres:Infinity},shown=0;
     for (let clock=begin;clock<begin+lap;clock+=every) {
       advance(clock,progress,turn);
-      const body=surface(root,root.getObjectByName(name),passes()[0]);
+      const whole=surface(root,root.getObjectByName(name),passes()[0]),body=whole && above(level,whole);
       if (!body) continue;
       shown++;
       for (const thing of things) {
@@ -75,12 +81,12 @@ function sky(t,{name,others,surface=hull,begin=40,lap,every,...world}) {
 
 export function keepClear(flights) {
   for (const flight of flights) {
-    const {name,guest=name,config=laptop,least,from,lap,every,among='everything solid'}=flight;
+    const {name,guest=name,config=laptop,least,from,lap,every,among='everything solid',often=.4}=flight;
     test(`${guest} keeps a visible gap to ${among} on the ${config===phone ? 'phone' : 'laptop'}, over its whole way and from every view`,t=>{
       const closest=sky(t,flight),gaps=from.map(([progress,turn])=>({progress,turn,...closest(progress,turn)}));
       t.diagnostic(`${guest}: ${gaps.map(({progress,turn,millimetres,from})=>`${progress}/${turn} ${millimetres.toFixed(1)} ${from}`).join(', ')}`);
       for (const {progress,turn,millimetres,from,clock,shown} of gaps) {
-        assert.ok(shown>=.4*lap/every,`${guest} shows itself ${shown} times`);
+        assert.ok(shown>=often*lap/every,`${guest} shows itself ${shown} times`);
         assert.ok(millimetres>=least,`${guest} comes within ${millimetres.toFixed(1)} mm of ${from} at ${clock} s, zoom ${progress}, turn ${turn}`);
       }
     });
@@ -107,6 +113,7 @@ export function keepOnScreen({name,guest=name,begin,lap,every,from,most=.5,...wo
 }
 
 const centre=(root,node)=>node?.visible ? [new THREE.Vector3().setFromMatrixPosition(node.matrixWorld)] : [];
+export const emerged=(root,node)=>node?.position.y>-.5*node.scale.x ? centre(root,node) : [];
 export const mateCentre=(root,node)=>[new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().multiplyMatrices(node.matrixWorld,node.material.uniforms.mate.value))];
 export const flockCentres=(root,node)=>node.material.uniforms.passage.value.filter((_,i)=>i%3===1).map(({x,y,z})=>new THREE.Vector3(x,y,z).applyMatrix4(root.matrixWorld));
 

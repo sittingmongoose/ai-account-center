@@ -2,7 +2,23 @@ export const radius=4.65, straight=12.8, half=straight+Math.PI*radius;
 export const channelCentre=[-21.63,35.95];
 export const tugArc=t=>t*1.89+5;
 export const tugHeave=t=>.044*Math.sin(2.07*t)+.023*Math.sin(3.43*t+.47);
-export const hornAt=(straight-5)/1.89, hornPeriod=2*half/1.89;
+const reached=arc=>(arc-5)/1.89;
+export const hornAt=reached(straight), homeAt=reached(half), hornPeriod=2*half/1.89;
+
+const beam=1.6,quarter=2.3,stride=1.5;
+export const tugTops=[[-quarter,beam,1.7],[0,beam,1.7],[quarter,beam,1.7],[.4,1.5,3.2],[-.4,.5,4.7]];
+export function tugLane(point,ahead) {
+  return (from,to,take)=>{
+    const last=tugArc(to);
+    for (let arc=tugArc(from);;arc=Math.min(last,arc+stride)) {
+      channel(ahead,arc+.1);
+      channel(point,arc);
+      const x=ahead.x-point.x,z=ahead.y-point.y,far=Math.hypot(x,z);
+      for (let k=-1;k<=1;k++) take(point.x+k*quarter*x/far,point.y+k*quarter*z/far,beam);
+      if (arc>=last) return;
+    }
+  };
+}
 
 export function channel(point,arc) {
   const length=2*half;

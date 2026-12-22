@@ -6,7 +6,7 @@ import { heightOf, highestBy, rooftops } from './rooftops.js';
 const { PI, abs, atan2, ceil, cos, exp, floor, max, min, sin } = Math;
 export const stride = .12;
 const sideways = new Vector3(1, 0, 0), upward = new Vector3(0, 1, 0);
-const tall = .64;
+export const tall = .64;
 const bend = .03;
 
 function atMost(limit, value) {
@@ -91,12 +91,13 @@ const lap = ({ at: [side, height], swing, sweep, lead, depth }) => ({ closed: tr
 } });
 
 const wide = 2.2, slant = 1.6, spare = .3, swift = .5;
-const together = .25, settling = 10;
+export const together = .25;
+const settling = 10;
 
-function fade(trail, seconds) {
-  const { left, rate } = trail, pull = rate + settling * left, share = exp(-settling * seconds);
+export function fade(trail, seconds, speed = settling) {
+  const { left, rate } = trail, pull = rate + speed * left, share = exp(-speed * seconds);
   trail.left = (left + pull * seconds) * share;
-  trail.rate = (rate - settling * pull * seconds) * share;
+  trail.rate = (rate - speed * pull * seconds) * share;
 }
 
 export function inTheWay({ phase }, node, ...bodies) {
@@ -104,7 +105,9 @@ export function inTheWay({ phase }, node, ...bodies) {
   const shapes = bodies.map(body => body.map(([x, y, z, radius]) => ball(new Vector3(x, y, z), radius))), parts = shapes.flat();
   const centre = new Box3().setFromPoints(parts.map(({ at }) => at)).getCenter(new Vector3());
   const around = ball(centre, max(...parts.map(({ at, radius }) => at.distanceTo(centre) + wide * radius)));
-  (phase.movers ??= []).push({ node, bodies: shapes, parts, around, balls: [around, ...parts] });
+  const mover = { node, bodies: shapes, parts, around, balls: [around, ...parts] };
+  (phase.movers ??= []).push(mover);
+  return mover;
 }
 
 function roundMovers({ phase }) {
@@ -205,6 +208,12 @@ export function flightPath(points, closed = true) {
   const path = new CatmullRomCurve3(points.map(([side, height, lead]) => new Vector3(side, height * tall, lead)), closed, 'centripetal');
   path.arcLengthDivisions = 60 * points.length;
   return path;
+}
+
+const onPath = new Vector3();
+export function onGlass(glass, path, part, out) {
+  const { x: side, y, z: lead } = path.getPointAt(part, onPath);
+  return glass.seen(side, y / tall, lead, out, part);
 }
 
 export function glide(u, out) {
@@ -405,16 +414,12 @@ function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
 
 export function visitor(kit, build, { path, period, start = 0, share = 1, pace = part => part, size, hull, bodies = hull ? [hull.map(([along, up, radius]) => [along, up, 0, radius])] : [], steer, attend, sun, lamp, crest = 0 }) {
   const { phase, root } = kit, glass = glassFrame(kit), glow = lamp && { node: new Object3D(), color: lamp.color, level: 0 };
-  const point = new Vector3(), ahead = new Vector3(), way = new Vector3(), inward = new Quaternion(), depths = [];
+  const ahead = new Vector3(), way = new Vector3(), inward = new Quaternion(), depths = [];
   const clear = hull && clearOfRoofs(kit, path, hull, size);
   let node;
   const facing = path.ofScene ? glass.untouched : glass.upright;
   const within = part => path.closed ? part - floor(part) : MathUtils.clamp(part, 0, 1);
-  const along = path.along ?? ((part, out) => {
-    const at = within(part);
-    path.getPointAt(at, point);
-    return (clear ?? glass).seen(point.x, point.y / tall, point.z, out, at);
-  });
+  const along = path.along ?? ((part, out) => onGlass(clear ?? glass, path, within(part), out));
   function join() {
     node = build();
     node.traverse(part => {
@@ -426,6 +431,7 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
     node.visible = false;
     root.add(node);
     inTheWay(kit, node, ...bodies);
+    path.prepare?.();
     if (!glow) return;
     glow.node.position.set(...lamp.at);
     node.add(glow.node);
@@ -446,7 +452,9 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
     const forward = crest && crest / (crest - eye.y);
     for (const recede of depths) recede.value = (phase.depthShift ?? 0) + forward;
     const reached = pace(part);
-    path.settle?.(glass);
+    path.settle?.(glass, seconds, part, reached);
+    node.visible = path.open ?? true;
+    if (!node.visible) return;
     clear?.settle(glass, within(reached), seconds);
     along(reached, node.position);
     way.subVectors(along(reached + .004, ahead), along(reached - .004, way)).applyQuaternion(inward.copy(facing).invert()).normalize();
