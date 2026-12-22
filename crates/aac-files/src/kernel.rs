@@ -28,16 +28,12 @@ pub fn open_held(link: &Path) -> io::Result<File> {
 }
 
 /// Open (creating it 0600 if missing, never truncating) a lock file the caller then locks.
-#[cfg(unix)]
 pub fn open_lock(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 /// Make sure a private (0600) append log exists, moving it to `<name>.log.1` first once it is

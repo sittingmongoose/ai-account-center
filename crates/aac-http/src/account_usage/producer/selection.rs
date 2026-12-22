@@ -1,4 +1,5 @@
 use super::{Producer, source_host};
+use crate::account_usage::contract::parse_identity;
 use crate::account_usage::coordinator::{Discovered, UsageHost, UsageIdentity};
 use crate::account_usage::{
     cursor::Command,
@@ -64,6 +65,92 @@ fn settle_unread(
         }
     }
     Some(found)
+}
+
+fn discovery_memory_key(target_key: &str) -> String {
+    aac_core::sha256_hex(aac_views::js_json::write(&json!([
+        "discovered-usage-keys",
+        target_key
+    ])))
+}
+
+fn discovery_record(
+    key: &str,
+    found: &[(UsageIdentity, bool)],
+    hosts: &[UsageHost],
+    at: i64,
+) -> Value {
+    let saved = if found.len() <= MAX_REMEMBERED {
+        json!({
+            "at":at,
+            "found":found.iter().map(|(identity, bound)| json!({"identity":identity.value(),"bound":bound})).collect::<Vec<_>>(),
+            "hosts":hosts.iter().map(UsageHost::value).collect::<Vec<_>>()
+        })
+    } else {
+        json!({"at":at})
+    };
+    json!({"version":1,"key":key,"identity":null,"primary":null,"saved":saved,"nextAttempt":0})
+}
+
+fn rebind(
+    found: Vec<(UsageIdentity, bool)>,
+    manual: &[Option<UsageIdentity>],
+) -> Vec<(UsageIdentity, bool)> {
+    let unread = manual.iter().any(Option::is_none);
+    found
+        .into_iter()
+        .map(|(identity, stored)| {
+            let bound = manual.iter().flatten().any(|known| *known == identity);
+            let kept = stored && unread;
+            (identity, bound || kept)
+        })
+        .collect()
+}
+
+type Remembered = (Vec<(UsageIdentity, bool)>, Vec<UsageHost>);
+
+const MAX_REMEMBERED: usize = 128;
+
+fn discovered_kind(source: &Source) -> Option<&'static str> {
+    match (&source.credential, source.provider.as_str()) {
+        (Credential::Discover, "opencode-go") => Some("opencode-go-credential"),
+        _ => None,
+    }
+}
+
+fn remembered_discovery(
+    record: Option<Value>,
+    key: &str,
+    kind: &str,
+    configured: &[UsageHost],
+) -> Option<Remembered> {
+    let record = record.filter(|record| record["version"] == 1 && record["key"] == key)?;
+    let saved = &record["saved"];
+    let found = saved["found"]
+        .as_array()
+        .filter(|rows| rows.len() <= MAX_REMEMBERED)?
+        .iter()
+        .map(|row| {
+            let identity = parse_identity(&row["identity"]).filter(|id| id.kind == kind)?;
+            Some((identity, row["bound"].as_bool()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let unique = found
+        .iter()
+        .enumerate()
+        .all(|(index, (identity, _))| found[..index].iter().all(|(seen, _)| seen != identity));
+    let hosts = saved["hosts"]
+        .as_array()
+        .filter(|hosts| unique && hosts.len() == found.len())?
+        .iter()
+        .map(|host| {
+            configured
+                .iter()
+                .find(|known| known.value() == *host)
+                .cloned()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((found, hosts))
 }
 
 fn pinned_sources(
@@ -229,14 +316,14 @@ impl Producer {
             if sources::is_discovered_key_record(source) {
                 continue;
             }
-            if source.provider != "opencode-go"
-                || !matches!(source.credential, Credential::Discover)
-            {
+            let Some(kind) = discovered_kind(source) else {
                 out.push((source.clone(), None));
                 continue;
-            }
+            };
             let target = super::failover::additional_target(&self.root, source, legacy);
             let failover = self.failover();
+            let memory = discovery_memory_key(&failover.key(&target));
+            let started = super::now_at_least(0);
             let (found, hosts) = match failover
                 .discovered_identities_with_hosts(
                     &target,
@@ -245,7 +332,32 @@ impl Producer {
                 )
                 .await
             {
-                None => (None, Vec::new()),
+                None => {
+                    let configured = self.configured_usage_hosts(&target).await;
+                    let manual: Vec<Option<UsageIdentity>> = sources
+                        .iter()
+                        .filter(|other| {
+                            *other != source
+                                && other.provider == source.provider
+                                && !sources::is_discovered_key_record(other)
+                                && matches!(other.credential, Credential::AacKey { .. })
+                        })
+                        .map(|other| {
+                            failover.reading_identity(&super::failover::additional_target(
+                                &self.root, other, legacy,
+                            ))
+                        })
+                        .collect();
+                    match remembered_discovery(
+                        self.saved_observation(&memory).await,
+                        &memory,
+                        kind,
+                        &configured,
+                    ) {
+                        Some((found, hosts)) => (Some(rebind(found, &manual)), hosts),
+                        None => (None, Vec::new()),
+                    }
+                }
                 Some((discovered, hosts)) => {
                     let known = |selector: &str| {
                         sources
@@ -263,7 +375,11 @@ impl Producer {
                             })
                     };
                     match settle_unread(discovered, known) {
-                        Some(found) => (Some(found), hosts),
+                        Some(found) => {
+                            let record = discovery_record(&memory, &found, &hosts, started);
+                            self.keep_observation(memory, record).await;
+                            (Some(found), hosts)
+                        }
                         None => continue,
                     }
                 }
@@ -271,6 +387,29 @@ impl Producer {
             out.extend(pinned_sources(source, found, &hosts, &sources));
         }
         out
+    }
+
+    async fn configured_usage_hosts(
+        &self,
+        target: &crate::account_usage::coordinator::UsageFailoverTarget,
+    ) -> Vec<UsageHost> {
+        let mut hosts: Vec<UsageHost> = target
+            .primary_sources
+            .iter()
+            .map(|source| source.host.clone())
+            .collect();
+        hosts.extend(
+            self.agents
+                .usage_hosts()
+                .await
+                .into_iter()
+                .map(|host| UsageHost {
+                    host: host.id,
+                    platform: host.platform.to_owned(),
+                    ssh_host: host.alias,
+                }),
+        );
+        hosts
     }
 
     pub(super) async fn pinned_row(
@@ -476,7 +615,7 @@ impl Producer {
 mod tests {
     use super::{
         Discovered, Keyed, UsageIdentity, bound_selectors, one_row_per_identity, pinned_sources,
-        settle_unread,
+        rebind, settle_unread,
     };
     use crate::account_usage::sources::{Credential, Source};
     use serde_json::json;
@@ -507,6 +646,33 @@ mod tests {
         Credential::AacKey {
             key_id: id.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_remembered_key_is_bound_by_the_entries_configured_now() {
+        let found = vec![
+            (identity("a"), true),
+            (identity("b"), false),
+            (identity("c"), true),
+        ];
+        assert_eq!(
+            rebind(found.clone(), &[Some(identity("b"))]),
+            [
+                (identity("a"), false),
+                (identity("b"), true),
+                (identity("c"), false)
+            ],
+            "every configured entry was read, so only its key is bound"
+        );
+        assert_eq!(
+            rebind(found, &[Some(identity("b")), None]),
+            [
+                (identity("a"), true),
+                (identity("b"), true),
+                (identity("c"), true)
+            ],
+            "an entry not read yet may still own a key bound before"
+        );
     }
 
     #[test]

@@ -710,6 +710,153 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_remembered_opencode_go_discovery_names_only_configured_computers_and_distinct_keys()
+    {
+        let identity = |kind: &str, key: &str| json!({"kind": kind, "key": key.repeat(64)});
+        let ubuntu = json!({"host": "ubuntu", "platform": "ubuntu", "sshHost": null});
+        let cases = [
+            (
+                "an unknown platform",
+                json!([{"identity": identity("opencode-go-credential", "a"), "bound": false}]),
+                json!([{"host": "ubuntu", "platform": "bogus-os", "sshHost": null}]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "an unconfigured computer",
+                json!([{"identity": identity("opencode-go-credential", "a"), "bound": false}]),
+                json!([{"host": "elsewhere", "platform": "ubuntu", "sshHost": "elsewhere"}]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "a repeated key",
+                json!([
+                    {"identity": identity("opencode-go-credential", "a"), "bound": false},
+                    {"identity": identity("opencode-go-credential", "a"), "bound": false}
+                ]),
+                json!([ubuntu, ubuntu]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "another provider's identity",
+                json!([{"identity": identity("codex-principal-v1", "a"), "bound": false}]),
+                json!([ubuntu]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "a key without its computer",
+                json!([{"identity": identity("opencode-go-credential", "a"), "bound": false}]),
+                json!([]),
+                vec!["opencode-go:usage"],
+            ),
+            (
+                "a well-formed memory",
+                json!([
+                    {"identity": identity("opencode-go-credential", "a"), "bound": false},
+                    {"identity": identity("opencode-go-credential", "b"), "bound": false}
+                ]),
+                json!([ubuntu, ubuntu]),
+                vec!["opencode-go:usage:aaaaaaaa", "opencode-go:usage:bbbbbbbb"],
+            ),
+            (
+                "a key once bound to an entry that is gone",
+                json!([
+                    {"identity": identity("opencode-go-credential", "a"), "bound": true},
+                    {"identity": identity("opencode-go-credential", "b"), "bound": false}
+                ]),
+                json!([ubuntu, ubuntu]),
+                vec!["opencode-go:usage:aaaaaaaa", "opencode-go:usage:bbbbbbbb"],
+            ),
+        ];
+        for (why, found, hosts, want) in cases {
+            assert_eq!(remembered_rows(found, hosts).await, want, "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remembered_opencode_go_discovery_keeps_as_many_keys_as_one_computer_lists() {
+        let ubuntu = json!({"host": "ubuntu", "platform": "ubuntu", "sshHost": null});
+        let keys: Vec<String> = (0..100)
+            .map(|index| format!("{index:08x}{}", "f".repeat(56)))
+            .collect();
+        let found: Vec<Value> = keys
+            .iter()
+            .map(|key| json!({"identity": {"kind": "opencode-go-credential", "key": key}, "bound": false}))
+            .collect();
+        let rows = remembered_rows(json!(found), json!(vec![ubuntu; keys.len()])).await;
+        let want: Vec<String> = keys
+            .iter()
+            .map(|key| format!("opencode-go:usage:{}", &key[..8]))
+            .collect();
+        assert_eq!(rows, want);
+    }
+
+    async fn remembered_rows(found: Value, hosts: Value) -> Vec<String> {
+        {
+            let dir = tempfile::tempdir().expect("fixture root");
+            let root = fs::canonicalize(dir.path()).expect("canonical root");
+            set_mode(&root, 0o700);
+            registry(
+                &root,
+                json!([{
+                    "id":"opencode-go:usage","provider":"opencode-go","platform":"ubuntu",
+                    "sshHost":null,"label":"OpenCode Go","credential":{"kind":"discover"},
+                    "createdAt":null,"createdBy":"migration"
+                }]),
+            );
+            let owners = super::super::tests::collection_owners();
+            let deps = std::sync::Arc::new(ThreeStoredKeys {
+                now: std::sync::atomic::AtomicI64::new(1_795_280_400_000),
+                unreadable: std::sync::atomic::AtomicBool::new(true),
+                collected: std::sync::Mutex::default(),
+            });
+            let mut producer = Producer::new(root.clone(), owners.clone());
+            producer.failover = std::sync::Arc::new(
+                crate::account_usage::coordinator::FailoverCoordinator::new(deps, owners.clone()),
+            );
+            let disk = super::super::Disk::load(&root).expect("load disk");
+            let source = disk
+                .sources
+                .iter()
+                .find(|source| source.provider == "opencode-go")
+                .expect("discover entry")
+                .clone();
+            let target = super::super::failover::additional_target(&root, &source, disk.legacy);
+            let memory = aac_core::sha256_hex(aac_views::js_json::write(&json!([
+                "discovered-usage-keys",
+                producer.failover.key(&target)
+            ])));
+            crate::collection_cache::write(
+                &owners,
+                &root,
+                crate::collection_cache::OBSERVATIONS,
+                &memory,
+                &aac_views::js_json::write(&json!({
+                    "version": 1, "key": memory, "identity": null, "primary": null,
+                    "saved": {"found": found, "hosts": hosts}, "nextAttempt": 0
+                })),
+            )
+            .expect("remembered fixture");
+            let rows = producer
+                .additional(
+                    vec![source],
+                    disk.legacy,
+                    disk.source_problem,
+                    false,
+                    1_795_280_400_000,
+                    false,
+                )
+                .await;
+            assert!(
+                rows.iter().all(|row| row["platform"] == "ubuntu"),
+                "{rows:?}"
+            );
+            rows.iter()
+                .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                .collect()
+        }
+    }
+
     #[test]
     fn only_a_digest_after_an_opencode_go_entry_id_is_a_per_key_row() {
         assert_eq!(
@@ -845,8 +992,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let owners =
-                Owners::defaults(aac_files::registry::rows().expect("bundled private files"));
+            let owners = super::super::tests::collection_owners();
             let deps = std::sync::Arc::new(ThreeStoredKeys {
                 now: std::sync::atomic::AtomicI64::new(1_795_280_400_000),
                 unreadable: std::sync::atomic::AtomicBool::new(false),
@@ -970,20 +1116,76 @@ mod tests {
                     false,
                 )
                 .await;
+            let kept: Vec<(String, String, String, Option<f64>)> = fallback_rows
+                .iter()
+                .map(|row| {
+                    (
+                        row["id"].as_str().unwrap_or("").to_owned(),
+                        row["label"].as_str().unwrap_or("").to_owned(),
+                        row["status"].as_str().unwrap_or("").to_owned(),
+                        row["windows"][0]["usedPercent"].as_f64(),
+                    )
+                })
+                .collect();
+            let want: Vec<(String, String, String, Option<f64>)> = expected
+                .iter()
+                .map(|(id, label, _, used)| {
+                    (
+                        (*id).to_owned(),
+                        (*label).to_owned(),
+                        "cached".to_owned(),
+                        Some(*used),
+                    )
+                })
+                .collect();
+            assert_eq!(kept, want, "{mode}: unreadable store keeps each known key");
+            assert!(
+                producer
+                    .resolve_recheck("opencode-go:usage:cccccccc")
+                    .await
+                    .is_some(),
+                "{mode}: unreadable store keeps each key's recheck"
+            );
+
+            let unseen = tempfile::tempdir().expect("fixture root");
+            let unseen = fs::canonicalize(unseen.path()).expect("canonical root");
+            set_mode(&unseen, 0o700);
+            registry(
+                &unseen,
+                json!([{
+                    "id":"opencode-go:usage","provider":"opencode-go","platform":"ubuntu",
+                    "sshHost":null,"label":"OpenCode Go","credential":{"kind":"discover"},
+                    "createdAt":null,"createdBy":"migration"
+                }]),
+            );
+            let mut first = Producer::new(unseen.clone(), super::super::tests::collection_owners());
+            first.failover =
+                std::sync::Arc::new(crate::account_usage::coordinator::FailoverCoordinator::new(
+                    deps.clone(),
+                    super::super::tests::collection_owners(),
+                ));
+            let unseen_disk = super::super::Disk::load(&unseen).expect("load disk");
+            let unseen_rows = first
+                .additional(
+                    unseen_disk.sources,
+                    unseen_disk.legacy,
+                    unseen_disk.source_problem,
+                    false,
+                    deps.now.load(std::sync::atomic::Ordering::Relaxed),
+                    false,
+                )
+                .await;
             assert_eq!(
-                fallback_rows
+                unseen_rows
                     .iter()
                     .filter_map(|row| row["id"].as_str())
                     .collect::<Vec<_>>(),
                 ["opencode-go:usage"],
-                "{mode}: unreadable store keeps bare entry"
+                "{mode}: a store never read keeps the bare entry"
             );
             assert!(
-                producer
-                    .resolve_recheck("opencode-go:usage")
-                    .await
-                    .is_some(),
-                "{mode}: unreadable store keeps bare recheck"
+                first.resolve_recheck("opencode-go:usage").await.is_some(),
+                "{mode}: a store never read keeps the bare recheck"
             );
         }
 

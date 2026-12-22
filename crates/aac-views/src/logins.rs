@@ -1329,6 +1329,45 @@ mod tests {
     }
 
     #[test]
+    fn a_t3_sign_in_names_the_tool_that_owns_it() {
+        let mut inventory = empty_inventory();
+        let mut accounts = Vec::new();
+        for (provider, email) in [("codex", "c@example.com"), ("antigravity", "a@example.com")] {
+            inventory
+                .get_mut(&("1070ti".into(), provider))
+                .and_then(|snapshot| snapshot.last_read.as_mut())
+                .expect("1070ti inventory")
+                .rows
+                .push(ToolLogin {
+                    account: Some(email.into()),
+                    location: Location::T3Home,
+                    ends_at: None,
+                    changed_at: None,
+                });
+            accounts.push(
+                json!({"provider": provider, "email": email, "host": "1070ti",
+                "source": "T3 sign-in on 1070ti", "status": "ok"}),
+            );
+        }
+        let view = compose(&accounts, None, &[], &[], &inventory, NOW);
+        let tool = |account: &str| {
+            view.rows
+                .iter()
+                .find(|row| row.account == account)
+                .map(|row| (row.tool.clone(), row.location.clone()))
+                .unwrap_or_else(|| panic!("{account} missing"))
+        };
+        assert_eq!(
+            tool("c@example.com"),
+            ("T3 Codex".into(), "T3 instance home".into())
+        );
+        assert_eq!(
+            tool("a@example.com"),
+            ("T3 Antigravity".into(), "T3 instance home".into())
+        );
+    }
+
+    #[test]
     fn claude_profiles_only_the_sign_in_scan_found_are_listed_per_computer_with_their_end() {
         let sign_in = [
             json!({"name": "me", "provider": "claude", "platform": "mac", "machine": "mac",
