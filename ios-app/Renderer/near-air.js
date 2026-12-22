@@ -70,7 +70,7 @@ const draw=(settle='')=>`
 const flight=launch.replaceAll('lens',lens.toFixed(1))+draw();
 const mirrored='\n  uniform vec4 opening;'+launch.replaceAll('lens',lens.toFixed(1))+`
     blur+=${polish.blur}*rise;
-    rise=-rise;`+draw(`at=mix(vec3(spot,0.),eye,mix(.002,.5,step(eye.y+(heart.y-reach-eye.y)*eye.z/(eye.z-rise),opening.w)));
+    rise=-rise;`+draw(`at=mix(vec3(spot,0.),eye,mix(.002,.75,step(eye.y+(heart.y-reach-eye.y)*eye.z/(eye.z-rise),opening.w)));
     `);
 
 const paint=`

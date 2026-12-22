@@ -8,7 +8,7 @@ export const spans={side:16,corner:5,front:28};
 const crests=2*(spans.side+spans.corner)+spans.front+1;
 const steps=60;
 const finer=4;
-const skirt={reach:.7,step:.15};
+const skirt={reach:.7,step:.15,hold:.3};
 export const hold=.3;
 const facets=2.4;
 const inside={depths:14,light:.5,lamps:.4};
@@ -134,15 +134,18 @@ const vertexShader=(grip,own='')=>`
     float high=dot(at.yz,slope.xy)-slope.z,deep=high*front*step(1.5,row);
     at.yz-=slope.xy*deep;
     vec4 view=viewMatrix*(glass*vec4(at,1.));
-    float held=-view.z*(1.-${grip}*step(.5,row)*position.y);
+    float held=-view.z*(1.-${grip}*position.y);
     if(row>2.5) {
-      float seat=slope.w,away=seat-at.z,beyond=at.x*spot.z;
+      vec3 corner=crest[at.x<0. ? ${spans.side} : ${crests-1-spans.side}];
+      float seat=slope.w,away=seat-at.z,plane=seat*abs(front>0. ? corner.x : at.x);
       vec2 outward=${skirt.reach.toFixed(1)}*vec2(spot.z*panel.x,-front*panel.z),seen=at.xy*(seat/away);
-      float wall=beyond*seat/max(.0001,(seen.x+outward.x)*spot.z),along=mix(${skirt.step.toFixed(2)},1.,step(3.5,row));
-      wall=mix(away,max(wall,.4*away),step(.00001,beyond)*smoothstep(0.,${reach.lead.toFixed(1)},at.z));
-      away=1./mix(1./away,1./wall,along);
-      at=vec3((seen+along*outward)*(away/seat)+step(4.5,row)*outward,seat-away);
+      float met=front>0. ? away : seat*(seat*slope.x+corner.y*slope.y-corner.z*slope.x)/(seat*slope.x+seen.y*slope.y);
+      float ends=max(0.,(plane/met-abs(seen.x))/max(.0001,abs(outward.x))),turns=front>0. ? min(1.,ends) : 0.,along=row>5.5 ? 1. : min(front>0. || row>3.5 ? 1. : ${skirt.step.toFixed(2)},ends);
+      float far=mix(away,min(away,plane/max(.0001,abs(seen.x+outward.x))),smoothstep(0.,${reach.lead.toFixed(1)},at.z));
+      away=1./mix(1./away,1./far,(along-turns)/max(.0001,1.-turns));
+      at=vec3((seen+along*outward)*(away/seat)+step(6.5,row)*outward,seat-away);
       view=viewMatrix*(glass*vec4(at,1.));
+      if(front==0.) held=-view.z*(1.-${grip}*position.y);
     }
     gl_Position=projectionMatrix*view;
     float away=min(-view.z,held);
@@ -240,23 +243,23 @@ const fragmentShader=(uniforms,frameInk)=>`
   }`;
 
 function ribbon(gripping=false) {
-  const {side,corner,front}=spans,rows=6,position=[],spot=[],index=[];
-  let last=0;
+  const {side,corner,front}=spans,position=[],spot=[],backToFront={left:[],right:[]};
   for (let i=0;i<=finer*(crests-1);i++) {
-    const at=i/finer,left=at<(crests-1)/2,from=left ? at : crests-1-at;
-    const angle=Math.min(1,max(0,(from-side)/corner))*PI/2,grip=smoothstep(from-side,-3,1);
+    const at=i/finer,left=at<(crests-1)/2,from=left ? at : crests-1-at,piece=[];
+    const angle=Math.min(1,max(0,(from-side)/corner))*PI/2,face=Number(from>side),past=face || (gripping ? skirt.hold : 1)*smoothstep(from-side,-3.5,-1.5);
+    const grips=[0,min(1,max(0,(from-side)/2))**3,face,face,face,past,past,past],rows=grips.length;
     for (let row=0;row<rows;row++) {
-      const v=position.length/3;
-      position.push(row,grip,0);
+      const v=position.length/3,quad=[v-rows-1,v-1,v-rows,v];
+      position.push(row,grips[row],0);
       spot.push(at,sin(angle),(left ? -1 : 1)*cos(angle));
-      if (i && row && (!gripping || last || grip)) index.push(v-rows-1,v-1,v-rows,v-rows,v-1,v);
+      if (i && row && (!gripping || quad.some(k=>position[3*k+1]))) piece.unshift(...quad.slice(0,3),v-rows,v-1,v);
     }
-    last=grip;
+    if (left) backToFront.left.push(...piece); else backToFront.right.unshift(...piece);
   }
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(position,3));
   geometry.setAttribute('spot',new THREE.Float32BufferAttribute(spot,3));
-  geometry.setIndex(index);
+  geometry.setIndex(Object.values(backToFront).flat());
   return geometry;
 }
 

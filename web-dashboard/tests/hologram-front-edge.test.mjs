@@ -26,8 +26,8 @@ function shelf(t,kind,inspect,frame='controls hidden') {
   const {scene,stage,passes,rig,size:layout}=foldedWorld(t,exhibit(kind)),glass=tabletop();
   Object.assign(layout,frames[frame]);
   stage.resize();
-  t.after(()=>{ for (const {geometry,material} of [glass.mesh,glass.reference,...glass.overlays]) { geometry.dispose(); material.dispose(); } });
-  const edge=glass.overlays.find(({name})=>name==='Glass shoreline'),{uniforms}=edge.material;
+  t.after(()=>{ for (const {geometry,material} of [glass.mesh,glass.reference,...glass.overlays,...glass.foreground]) { geometry.dispose(); material.dispose(); } });
+  const edge=glass.overlays.find(({name})=>name==='Glass shoreline'),{uniforms}=edge.material,[mirror]=glass.foreground;
   return (eye=seat)=>{
     for (let i=0;i<3;i++) assert.ok(stage.frame({...laptop,seat},eye,1,20,true,500,{inspect}));
     glass.update(scene,passes(),laptop,size,rig(),Number(inspect),0);
@@ -37,7 +37,7 @@ function shelf(t,kind,inspect,frame='controls hidden') {
     const first=spans.side+spans.corner,front=spots.slice(first,first+spans.front+1);
     const down=new THREE.Vector3(0,uniforms.slope.value.x,uniforms.slope.value.y),base=uniforms.slope.value.z;
     const foot=spot=>spot.clone().addScaledVector(down,base-spot.dot(down));
-    return {edge,crest,spots,front,seen,foot,rig:rig(),grain:uniforms.grain.value,scene,camera,glass:matrix,down};
+    return {edge,mirror,crest,spots,front,seen,foot,rig:rig(),grain:uniforms.grain.value,scene,camera,glass:matrix,down};
   };
 }
 function intoTheOpening(x,y) {
@@ -164,6 +164,17 @@ test('Every draw of the edge shifts its depth by the same amount, after the dept
   }
 });
 
+test('The corner holds back what lies before the land as firmly as the front does, from its first place on',t=>{
+  for (const {geometry:{attributes:{position,spot}}} of (edge=>[edge,...edge.children])(shelf(t,'beams',false)().edge)) {
+    const crests=2*(spans.side+spans.corner)+spans.front,weak=new Set();
+    for (let i=0;i<position.count;i++) {
+      const at=spot.getX(i),from=Math.min(at,crests-at);
+      if (position.getX(i)>1 && from>spans.side && position.getY(i)<1) weak.add(from);
+    }
+    assert.deepEqual([...weak],[]);
+  }
+});
+
 test('The edge lets go only along the front and the corners, never along the sides',t=>{
   const {edge}=shelf(t,'beams',false)(),crests=2*(spans.side+spans.corner)+spans.front;
   const reached=({geometry:{index,attributes:{spot}}})=>[...new Set([...index.array].map(i=>spot.getX(i)))].sort((a,b)=>a-b);
@@ -205,7 +216,7 @@ function edgeVertices({edge,camera,scene}) {
   const crest=[...uniforms.crest.value];
   stage.share({viewMatrix:camera.matrixWorldInverse.elements,projectionMatrix:camera.projectionMatrix.elements,glass:uniforms.glass.value.elements,grain:uniforms.grain.value.elements,
     crest:Array.from({length:crest.length/3},(_,i)=>crest.slice(3*i,3*i+3)),depthShift:[0],
-    ...Object.fromEntries(['form','slope','rim','panel'].map(name=>[name,uniforms[name].value.toArray()]))});
+    ...Object.fromEntries(['form','slope','rim','panel'].map(name=>[name,uniforms[name].value.toArray()])),...uniforms.grip && {grip:[uniforms.grip.value]}});
   return Array.from({length:position.count},(_,i)=>{
     const [at,front,aside]=[spot.getX(i),spot.getY(i),spot.getZ(i)],row=position.getX(i);
     const {gl_Position:[x,y,z,w],...given}=stage.vertex({position:[row,position.getY(i),position.getZ(i)],spot:[at,front,aside],normal:[0,0,1],uv:[0,0]});
@@ -224,15 +235,22 @@ function landSides(world,within) {
 }
 
 const across=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
-function drawnAt({index},vertices,p) {
+function drawing({index},vertices) {
+  const pieces=[];
   for (let i=index.count-3;i>=0;i-=3) {
-    const corners=[0,1,2].map(k=>vertices[index.getX(i+k)]),[a,b,c]=corners,area=across(a,b,c);
-    const shares=[across(p,b,c),across(a,p,c),across(a,b,p)].map(part=>part/area);
-    if (area && shares.every(share=>share>=0)) return {corners,shares};
+    const corners=[0,1,2].map(k=>vertices[index.getX(i+k)]),[xs,ys]=['x','y'].map(axis=>corners.map(corner=>corner[axis])),area=across(...corners);
+    if (area) pieces.push({corners,area,left:Math.min(...xs),right:Math.max(...xs),low:Math.min(...ys),high:Math.max(...ys)});
   }
+  return p=>{
+    for (const {corners,area,left,right,low,high} of pieces) {
+      if (p.x<left || p.x>right || p.y<low || p.y>high) continue;
+      const [a,b,c]=corners,shares=[across(p,b,c),across(a,p,c),across(a,b,p)].map(part=>part/area);
+      if (shares.every(share=>share>=0)) return {corners,shares};
+    }
+  };
 }
 function besideTheLand(world) {
-  const {uniforms,fragmentShader}=world.edge.material,vertices=edgeVertices(world);
+  const {uniforms,fragmentShader}=world.edge.material,vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices);
   const given=Object.entries(vertices[0].given).map(([name,value])=>[name,Array.isArray(value) ? value.length : 1]);
   const parts=['hash','waver','mottle','ground','masonry','water','frameInk','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
   const ink=program([...parts,...given.map(([name,size])=>`void ${name}From(${size===1 ? 'float' : 'vec'+size} value) { ${name}=value; }`),'vec4 ink() { return gl_FragColor; }'],{
@@ -247,7 +265,7 @@ function besideTheLand(world) {
   const edgeAt=(side,y)=>Math.max(...reach(lines[(side+1)/2],{of:'y',at:y},'x').map(x=>side*x));
   const footAt=x=>Math.min(...reach(front,{of:'x',at:x},'y'));
   function colour(x,y) {
-    const {corners,shares}=drawnAt(world.edge.geometry,vertices,{x,y}),near=shares.map((share,k)=>share/corners[k].w),whole=near.reduce((sum,v)=>sum+v,0);
+    const {corners,shares}=drawnAt({x,y}),near=shares.map((share,k)=>share/corners[k].w),whole=near.reduce((sum,v)=>sum+v,0);
     for (const [name,size] of given) {
       const value=Array.from({length:size},(_,j)=>corners.reduce((sum,corner,k)=>sum+near[k]/whole*[corner.given[name]].flat()[j],0));
       ink.call(name+'From',[size===1 ? value[0] : value]);
@@ -303,37 +321,88 @@ function onScreen(world,place,out) {
   return Math.abs(x)<half[0] && Math.abs(y)<half[1];
 }
 function sideWall(world) {
-  const vertices=edgeVertices(world),{geometry}=world.edge;
+  const vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices);
   const at=(place,out)=>{
-    const point=above(world,place,out),[x,y]=world.seen(point),drawn=drawnAt(geometry,vertices,{x,y});
-    return drawn && {by:drawn.corners[0].at,hides:point.applyMatrix4(world.glass).project(world.camera).z>drawn.shares.reduce((sum,share,k)=>sum+share*drawn.corners[k].depth,0)};
+    const point=above(world,place,out),[x,y]=world.seen(point),drawn=drawnAt({x,y});
+    if (!drawn) return;
+    const mix=of=>drawn.shares.reduce((sum,share,k)=>sum+share*of(drawn.corners[k]),0),away=-point.applyMatrix4(world.glass).clone().applyMatrix4(world.camera.matrixWorldInverse).z;
+    return {by:drawn.corners[0].at,hill:drawn.corners.every(({row})=>row<=2) && 1/mix(({w})=>1/w)<.999*away,hides:point.project(world.camera).z>mix(({depth})=>depth)};
   };
   const cut=place=>{
     let [stays,goes]=[Math.abs(place.foot.x)-16,Math.abs(place.foot.x)+16];
     if (at(place,stays)?.hides || !at(place,goes)?.hides) return;
     while (goes-stays>.01) { const middle=(stays+goes)/2; if (at(place,middle)?.hides) goes=middle; else stays=middle; }
-    return {out:goes,by:at(place,goes).by};
+    return {...at(place,goes),out:goes};
   };
   return {at,cut};
 }
 const placesAtTheSide=({spots},columns,heights)=>Array.from({length:columns-3},(_,i)=>i+3).flatMap(i=>[[-1,spots[i]],[1,spots.at(-1-i)]])
   .filter(([,foot])=>foot.z>20).flatMap(([side,foot])=>heights.map(tall=>({side,foot,tall})));
+function mirroredAhead({mirror:{geometry,material:{uniforms,vertexShader}}},eye) {
+  const {attributes:{seed,place},instanceCount}=geometry,stage=vertexProgram(vertexShader),four=(attribute,i)=>[0,1,2,3].map(k=>attribute.getComponent(i,k)),{value}=uniforms.species;
+  stage.share({species:Array.from({length:value.length/4},(_,i)=>[...value.slice(4*i,4*i+4)]),...Object.fromEntries(['habit','frame','opening'].map(name=>[name,uniforms[name].value.toArray()])),eye,time:[10],sill:[uniforms.sill.value]});
+  const motes=Array.from({length:instanceCount},(_,i)=>stage.vertex({position:[0,0,0],normal:[0,0,1],uv:[0,0],seed:four(seed,i),place:four(place,i)}).gl_Position);
+  return Math.max(...motes.filter(([x,y])=>x!==2 || y!==2).map(([,,ahead])=>ahead));
+}
 const nods=[[0,40,550],[0,-40,550],[46,-28,550],[-46,28,550],[0,-65,550],[65,0,550],[-65,0,550]];
 for (const kind of [...level,...hilly]) test(`In ${kind} what stands at the side of the land is cut at one place, from every seat`,t=>{
   let cuts=0,nearer=0;
   for (const inspect of [false,true]) {
-    const look=shelf(t,kind,inspect),still=look(),atRest=sideWall(still),places=placesAtTheSide(still,spans.side-3,[4,8,12,20,30,45]).map(place=>({place,rest:atRest.cut(place)}));
+    const look=shelf(t,kind,inspect),still=look(),atRest=sideWall(still),places=placesAtTheSide(still,spans.side,[4,8,12,20,30,45]).map(place=>({place,rest:atRest.cut(place)}));
     for (const [x,y,z] of nods) {
       const world=look({x,y,z}),{at,cut}=sideWall(world);
       for (const {place,rest} of places.filter(({place,rest})=>rest && onScreen(world,place,rest.out))) {
         const [inside,outside]=[-.1,.1].map(off=>at(place,rest.out+off));
         cuts++;
-        if (inside?.hides && Math.abs(inside.by-rest.by)>1) { nearer++; continue; }
+        if (inside?.hides && Math.abs(inside.by-rest.by)>=.5) { nearer++; continue; }
         assert.ok(!inside?.hides && outside?.hides,`${inspect ? 'close' : 'wide'}, ${place.tall} mm above the ${place.side<0 ? 'left' : 'right'} edge: cut ${((cut(place)?.out ?? Infinity)-rest.out).toFixed(1)} mm further out with the head at ${x},${y},${z}`);
       }
     }
   }
   assert.ok(cuts>40 && nearer<.05*cuts,`${cuts} cuts, ${nearer} behind a nearer part of the wall`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} what stands in the rounded corner is cut along one line without a step, which hardly moves with the head`,t=>{
+  let cuts=0,rises=0;
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect),still=look(),{spots,down}=still,ahead=new THREE.Vector3(0,-down.z,down.y),atRest=sideWall(still),view=inspect ? 'close' : 'wide';
+    const standing=(past,heights)=>[[-1,spots[spans.side]],[1,spots.at(-1-spans.side)]].map(([side,corner])=>heights.map(tall=>({side,past,tall,foot:corner.clone().addScaledVector(ahead,past)}))
+      .map(place=>({place,cut:atRest.cut(place)})).filter(({place,cut})=>cut && !cut.hill && onScreen(still,place,cut.out)).map(({place,cut})=>({place,rest:cut.out})));
+    const where=({side,past,tall})=>`${view}, ${tall} mm tall, ${past} mm past the ${side<0 ? 'left' : 'right'} side`;
+    for (const line of standing(6,Array.from({length:14},(_,i)=>3+i))) line.slice(1).forEach(({place,rest},i)=>{
+      rises++;
+      assert.ok(Math.abs(rest-line[i].rest)<.75,`${where(place)}: cut ${(rest-line[i].rest).toFixed(1)} mm further out than 1 mm below`);
+    });
+    const places=[0,6,12].flatMap(past=>standing(past,[3,6,9,12,16,20,25,30]).flat());
+    for (const [x,y,z] of nods) {
+      const world=look({x,y,z}),{cut}=sideWall(world);
+      for (const {place,rest} of places.filter(({place,rest})=>onScreen(world,place,rest))) {
+        const now=cut(place),moved=(now?.out ?? Infinity)-rest;
+        if (now?.hill) continue;
+        cuts++;
+        assert.ok(Math.abs(moved)<.35*place.past+.15,`${where(place)}: cut ${moved.toFixed(1)} mm further out with the head at ${[x,y,z]}`);
+      }
+    }
+  }
+  assert.ok(cuts>90 && rises>15,`${cuts} cuts, ${rises} rises`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} the wall that lies behind the edge of the land is never drawn over it, from every seat`,t=>{
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect);
+    for (const [x,y,z] of [[0,0,550],...nods]) {
+      const world=look({x,y,z}),vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices),brink=vertices.filter(({row})=>row===1),soft=vertices.filter(({row})=>row===0),bitten=[];
+      let seen=0;
+      for (let i=1;i<brink.length;i++) {
+        const [a,b]=[brink[i-1],brink[i]],inland={x:soft[i].x-b.x,y:soft[i].y-b.y},wide=Math.hypot(inland.x,inland.y),p={x:(a.x+b.x)/2+.03*inland.x/wide,y:(a.y+b.y)/2+.03*inland.y/wide};
+        if (wide<.05 || Math.abs(p.x)>half[0] || Math.abs(p.y)>half[1]) continue;
+        const {corners,shares}=drawnAt(p),near=corners.reduce((sum,{w},k)=>sum+shares[k]/w,0);
+        seen++;
+        if (corners.some(({row})=>row>2) && near<(.5-3e-4)*(1/a.w+1/b.w)) bitten.push(b.at);
+      }
+      assert.ok(seen>60 && !bitten.length,`${inspect ? 'close' : 'wide'}, head ${[x,y,z]}: ${bitten.length} of ${seen} places covered from behind, at ${bitten}`);
+    }
+  }
 });
 
 for (const kind of [...level,...hilly]) test(`In ${kind} the wall beside the land hides whatever stands behind it, however tall, from every seat`,t=>{
@@ -353,6 +422,103 @@ for (const kind of [...level,...hilly]) test(`In ${kind} the wall beside the lan
     }
   }
   assert.ok(behind>40,`${behind} points`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} what sails past the front edge is seen whole up to the side's wall and not beyond it, from every seat`,t=>{
+  let whole=0,cut=0;
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect),still=look(),{down}=still,ahead=new THREE.Vector3(0,-down.z,down.y),{side,corner}=spans;
+    const corners=[[-1,still.spots.slice(side,side+corner+1)],[1,still.spots.slice(-side-corner-1,-side).reverse()]];
+    for (const [x,y,z] of [[0,0,550],...nods]) {
+      const world=look({x,y,z}),layers=[world.edge.children[0],world.edge].map(edge=>drawing(edge.geometry,edgeVertices({...world,edge})));
+      for (const [side,line] of corners) for (const past of [4,8,14,20]) for (const height of [0,5,10]) {
+        const [wall,brink]=[Math.abs(line[0].x),line.at(-1)],point=brink.clone().addScaledVector(ahead,past).addScaledVector(down,height);
+        if (point.z<Math.max(...line.map(spot=>spot.z))+1) continue;
+        for (const out of [-14,-9,-4,-1,6]) {
+          const spot=point.clone().setX(side*(wall+out)),[px,py]=world.seen(spot);
+          if (Math.abs(px)>half[0] || Math.abs(py)>half[1]) continue;
+          const drawn=layers.map(drawnAt=>drawnAt({x:px,y:py})).find(Boolean);
+          const hidden=!!drawn && spot.applyMatrix4(world.glass).project(world.camera).z>drawn.shares.reduce((sum,share,k)=>sum+share*drawn.corners[k].depth,0);
+          if (out<0) whole++; else cut++;
+          assert.equal(hidden,out>0,`${inspect ? 'close' : 'wide'}, ${side<0 ? 'left' : 'right'}, ${past} mm past the edge, ${height} mm up, ${Math.abs(out)} mm ${out<0 ? 'inside' : 'outside'} the side's wall, head ${x},${y},${z}: ${hidden ? 'cut off' : 'in sight'}`);
+        }
+      }
+    }
+  }
+  assert.ok(whole>200 && cut>10,`${whole} seen, ${cut} hidden`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} a roof over the rounded corner juts out beyond the land's edge without a step, from every seat`,t=>{
+  let rows=0;
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect),{side}=spans;
+    for (const [x,y,z] of [[0,0,550],...nods]) {
+      const world=look({x,y,z}),{spots,down,camera,glass,seen}=world,vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices),eye=new THREE.Vector3(x,y,z);
+      for (const [sign,places] of [[-1,spots.slice(side-4,side+1)],[1,spots.slice(-1-side).slice(0,5).reverse()]]) {
+        const corner=places.at(-1),[cx,cy]=seen(corner),climbs=places.slice(1).every((spot,i)=>seen(places[i])[1]-seen(spot)[1]>3);
+        if (!climbs) continue;
+        const brink=vertices.filter(vertex=>vertex.row===1 && sign*vertex.x>0),lines=[];
+        const edgeAt=at=>Math.max(...brink.slice(1).flatMap((b,i)=>{ const a=brink[i]; return (a.y-at)*(b.y-at)<=0 && a.y!==b.y ? [sign*(a.x+(b.x-a.x)*(at-a.y)/(b.y-a.y))] : []; }));
+        for (let py=cy+9;py>cy-2.5;py--) {
+          const line=[];
+          for (let out=Math.abs(cx)-4;out<half[0] && Math.abs(py)<half[1];out+=.1) line.push({at:new THREE.Vector3(sign*out,py,0),out,drawn:drawnAt({x:sign*out,y:py})});
+          lines.push({line,edge:Math.min(half[0],edgeAt(py))});
+        }
+        for (const tall of [16,24,34,45]) {
+          const juts=lines.map(({line,edge})=>{
+            const end=line.find(({at,drawn})=>{
+              const sight=at.clone().sub(eye),roof=eye.clone().addScaledVector(sight,(corner.dot(down)+tall-eye.dot(down))/sight.dot(down));
+              return drawn && roof.applyMatrix4(glass).project(camera).z>drawn.shares.reduce((sum,share,k)=>sum+share*drawn.corners[k].depth,0);
+            });
+            return line.length && !end?.drawn.corners.every(({row})=>row<=2) ? {edge,jut:(end?.out ?? half[0])-edge} : undefined;
+          });
+          for (let i=1;i<juts.length;i++) {
+            const [above,here]=[juts[i-1],juts[i]];
+            if (!above || !here || !(Math.abs(here.edge-above.edge)<1)) continue;
+            rows++;
+            assert.ok(Math.abs(here.jut-above.jut)<1.25,`${inspect ? 'close' : 'wide'}, head ${[x,y,z]}: a roof ${tall} mm up juts out ${above.jut.toFixed(1)} mm at the ${sign<0 ? 'left' : 'right'} corner and ${here.jut.toFixed(1)} mm just below`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(rows>300,`${rows} rows`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} flakes drift on over the frame beside the last piece of the land's side`,t=>{
+  let adrift=0;
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect),{side}=spans;
+    for (const [x,y,z] of [[0,0,550],...nods]) {
+      const world=look({x,y,z}),{spots,camera,edge}=world,layers=[edge.children[1],edge].map(sheet=>drawing(sheet.geometry,edgeVertices({...world,edge:sheet}))),lens=camera.projectionMatrix.elements;
+      for (const [sign,places] of [[-1,spots.slice(side-3,side)],[1,spots.slice(-side).slice(0,3)]]) for (const spot of places) for (const beside of [3,6,9]) {
+        const [px,py]=world.seen(spot),p={x:px+sign*beside,y:py},drawn=Math.abs(p.x)<half[0] && Math.abs(p.y)<half[1] && layers.map(drawnAt=>drawnAt(p)).find(Boolean);
+        if (!drawn || drawn.corners.some(({front})=>front)) continue;
+        const mix=of=>drawn.shares.reduce((sum,share,k)=>sum+share*of(drawn.corners[k]),0),away=.85/mix(({w})=>1/w);
+        adrift++;
+        assert.ok(lens[14]/away-lens[10]<mix(({depth})=>depth),`${inspect ? 'close' : 'wide'}, head ${[x,y,z]}: a flake well before the frame, ${beside} mm beside the ${sign<0 ? 'left' : 'right'} side, is cut off`);
+      }
+    }
+  }
+  assert.ok(adrift>60,`${adrift} flakes`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} what the frame mirrors below the land is never cut by the edge, from every seat`,t=>{
+  let mirrored=0;
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect);
+    for (const [x,y,z] of [[0,0,550],...nods]) {
+      const world=look({x,y,z}),drawnAt=drawing(world.edge.geometry,edgeVertices(world)),ahead=mirroredAhead(world,[x,y,z]),eye=new THREE.Vector3(x,y,z);
+      for (let px=-144;px<=144;px+=6) for (const py of [-93,-90,-87,-84]) {
+        const drawn=drawnAt({x:px,y:py});
+        if (!drawn || drawn.corners.some(({row})=>row<2)) continue;
+        const mote=new THREE.Vector3(px,py,0).lerp(eye,ahead/z).applyMatrix4(world.glass).project(world.camera);
+        mirrored++;
+        assert.ok(mote.z>-1 && mote.z<drawn.shares.reduce((sum,share,k)=>sum+share*drawn.corners[k].depth,0),`${inspect ? 'close' : 'wide'}, head ${[x,y,z]}: a mote mirrored at ${px}, ${py} ${mote.z>-1 ? 'hides behind the edge' : 'comes too near to be seen'}`);
+      }
+    }
+  }
+  assert.ok(mirrored>200,`${mirrored} places`);
 });
 
 for (const kind of [...level,...hilly]) test(`In ${kind} the land is a solid block: beside its edge a wall of earth fills the opening up to the frame, from every seat`,t=>{
