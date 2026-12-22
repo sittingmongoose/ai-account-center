@@ -11,7 +11,7 @@ export const laptop={...defaults,mode:'flat',window:true,auto:true,tabletop:true
 export const phone={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,angle:125,bendRadius:3.1*360/(55*Math.PI),reference:'margin',seat:{x:0,y:260,z:350}};
 export const views=[[0,0],[.25,0],[.5,0],[.75,0],[1,0]],turned=[[0,-90],[0,40],[0,180],[1,-60],[1,40],[1,120]];
 
-export const controlsHidden={width:1470,height:956,top:32,bottom:948,bufferWidth:2940,bufferHeight:1912};
+export const controlsHidden={width:1470,height:956,top:32,bottom:948,bufferWidth:2940,bufferHeight:1912},controlsShown={...controlsHidden,top:102,bottom:834};
 export const asShown=chart=>chart;
 export const fullest=chart=>{
   const beside=({at})=>chart.id==='daily' ? chart.items.filter(item=>item.at===at).length : 1;
@@ -118,20 +118,38 @@ export function keepOnScreen({name,guest=name,begin,lap,every,from,most=.5,...wo
   });
 }
 
+export function keepOverFrame({name,guest=name,begin,lap,every,from,share,least,most,lead,...world}) {
+  test(`${guest} comes out over the frame in front of it, once in every round`,t=>{
+    const {passes,rig,show}=shown(t,world),beside=({x,y})=>Math.abs(x)>opening.halfWidth || Math.abs(y)>opening.halfHeight;
+    for (const [progress,turn] of from) {
+      let seconds=0,nearest=Infinity;
+      for (let clock=begin;clock<begin+lap;clock+=every) {
+        show(clock,progress,turn);
+        const {root}=rig(),points=outline(root.getObjectByName(name),passes()[0],root,half),over=points.filter(beside);
+        nearest=Math.min(nearest,...over.map(point=>point.lead));
+        if (over.length>share*points.length) seconds+=every;
+      }
+      t.diagnostic(`${guest}: ${progress}/${turn} ${seconds} s over the frame, ${nearest.toFixed(1)} mm in front of it`);
+      assert.ok(seconds>=least && seconds<=most,`${guest} is over the frame for ${seconds} s, zoom ${progress}`);
+      assert.ok(nearest>lead,`${guest} is cut by the frame, ${nearest.toFixed(1)} mm in front of it, zoom ${progress}`);
+    }
+  });
+}
+
 const centre=(root,node)=>node?.visible ? [new THREE.Vector3().setFromMatrixPosition(node.matrixWorld)] : [];
 export const emerged=(root,node)=>node?.position.y>-.5*node.scale.x ? centre(root,node) : [];
 export const mateCentre=(root,node)=>[new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().multiplyMatrices(node.matrixWorld,node.material.uniforms.mate.value))];
 export const flockCentres=(root,node)=>node.material.uniforms.passage.value.filter((_,i)=>i%3===1).map(({x,y,z})=>new THREE.Vector3(x,y,z).applyMatrix4(root.matrixWorld));
 
-const second=60,rest=at=>({frames:second,view:()=>[at,0]}),turning=at=>({frames:1.5*second,view:i=>[at,1.5*i-67]});
+const second=60,rest=at=>({frames:second,view:()=>[at,0]}),turning=(at,from)=>({frames:1.5*second,view:i=>[at,1.5*i+from]});
 const zooming=(seconds,way)=>({frames:Math.ceil(seconds*second),view:i=>[way(Math.min(1,i/(seconds*second))),0]});
-const courses={
+const courses=turns=>({
   'at rest':[rest(0),rest(1)],
-  turning:[turning(0),turning(1)],
+  turning:turns.flatMap(from=>[turning(0,from),turning(1,from)]),
   zooming:[zooming(1.36,part=>part),zooming(.94,part=>1-part)],
-};
+});
 export function keepCalm(guests) {
-  for (const {name,guest=name,starts,spots=centre,jolt,surface=hull,least=0,...world} of guests) test(`${guest} never jumps${least ? ' and stays clear' : ''} while the world is turned or zoomed`,t=>{
+  for (const {name,guest=name,starts,spots=centre,jolt,surface=hull,least=0,turns=[-67],...world} of guests) test(`${guest} never jumps${least ? ' and stays clear' : ''} while the world is turned or zoomed`,t=>{
     const {passes,rig,show,follow}=shown(t,world),glass=new THREE.Vector3(),back=new THREE.Quaternion();
     function seen() {
       const {root}=rig(),[{seat,seatDepth,camera,unitsPerMm}]=passes(),places=spots(root,root.getObjectByName(name));
@@ -146,7 +164,7 @@ export function keepCalm(guests) {
       scenery??=solidScenery(root,[name]);
       return body ? scenery.distance(...body).distance*root.getWorldScale(new THREE.Vector3()).x/passes()[0].unitsPerMm : Infinity;
     }
-    const worst=Object.fromEntries(Object.entries(courses).map(([course,runs])=>{
+    const worst=Object.fromEntries(Object.entries(courses(turns)).map(([course,runs])=>{
       const most={step:0,jolt:0,gap:Infinity};
       for (const start of starts) for (const {frames,view} of runs) {
         show(start-1,...view(0));

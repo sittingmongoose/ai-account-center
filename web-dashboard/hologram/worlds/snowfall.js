@@ -589,6 +589,7 @@ export function snowfall(kit) {
   group.getObjectByName('Ground drift').renderOrder=layers.held;
   add('Outer range',range);
   range.layers.set(floorLayer);
+  range.visible=false;
   kit.root.add(group);
   kit.root.add(flight.plane);
   kit.tick(seconds=>{

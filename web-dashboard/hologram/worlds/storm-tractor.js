@@ -180,9 +180,16 @@ function groundShade() {
 }
 
 export function stormTractor(kit) {
-  const route=stagedRoute(kit.phase,{wide,close,home:(_,i,out)=>out.set(tractorPose.x,farmBench+middle,tractorPose.z)});
+  const route=stagedRoute(kit.phase,{wide,close,home:out=>out.set(tractorPose.x,farmBench+middle,tractorPose.z)});
   const now={spot:new THREE.Vector3(),size:1,pose:[0,0,0,0]},angles=new THREE.Euler(0,0,0,'YZX'),turned=new THREE.Quaternion();
-  const path={settle:route.settle,along:(part,out)=>out.copy(route.sample(part*wide.length,now))};
+  let glass;
+  const path={settle(frame) {
+    glass=frame;
+    route.settle(glass);
+  },along(part,out) {
+    const {x:side,y:height,z:lead}=route.sample(part*wide.length,now);
+    return glass.seen(side,height,lead,out);
+  }};
   const coverBySmoke=smokeInFront(kit);
   let farm,whole,yard,machine,shade;
   function build() {

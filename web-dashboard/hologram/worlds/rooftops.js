@@ -1,6 +1,6 @@
 import { Matrix4 } from 'three';
 
-const { floor, max, min } = Math;
+const { abs, ceil, floor, hypot, max, min } = Math;
 export const half = 96, size = 2 * half;
 const nowhere = -1e3, longest = 1.5, steepest = .5, finest = 14;
 
@@ -9,10 +9,11 @@ function standing(root) {
   const home = root.matrixWorld.clone().invert(), site = new Matrix4(), solids = [], blocks = [];
   root.traverseVisible(node => {
     const { geometry, material, userData } = node;
-    if (!node.isMesh || geometry.isInstancedBufferGeometry || material.transparent || material.visible === false) return;
-    if (userData.overlay || userData.roams || userData.text !== undefined) return;
+    if (!node.isMesh || geometry.isInstancedBufferGeometry || material.transparent && !material.depthWrite || material.visible === false) return;
+    if (userData.overlay || userData.roams && !userData.track || userData.text !== undefined) return;
     if (userData.blocks) return blocks.push(...userData.blocks());
     const matrix = new Matrix4().multiplyMatrices(home, node.matrixWorld);
+    if (userData.track) solids.push({ geometry: userData.track(), matrix });
     if (!node.isInstancedMesh) return solids.push({ geometry, matrix });
     for (let i = 0; i < node.count; i++) {
       node.getMatrixAt(i, site);
@@ -99,6 +100,24 @@ export function heightOf(high, x, z) {
 export function highestBy(high, x, z) {
   const i = floor(x + half), j = floor(z + half);
   return high[min(size - 1, max(0, j)) * size + min(size - 1, max(0, i))];
+}
+
+const tile = 3, small = 5, grades = 8, discs = [];
+export const discOf = reach => discs[ceil(grades * reach)] ??= cellsWithin(ceil(grades * reach) / grades);
+function cellsWithin(reach) {
+  const by = reach < small ? 1 : tile, around = ceil(reach / by), steps = [];
+  for (let j = -around; j <= around; j++) for (let i = -around; i <= around; i++) {
+    if (hypot(max(0, by * abs(i) - by / 2), max(0, by * abs(j) - by / 2)) <= max(0, reach - .5)) steps.push(by * (j * size + i));
+  }
+  return { by, border: by * around, steps };
+}
+
+export function highestUnder(high, x, z, { border, steps }) {
+  const i = floor(x + half), j = floor(z + half), at = j * size + i;
+  if (min(i, j) < border || max(i, j) >= size - border) return nowhere;
+  let top = nowhere;
+  for (const step of steps) if (high[at + step] > top) top = high[at + step];
+  return top;
 }
 
 export function rooftops({ root, fullGrown }) {

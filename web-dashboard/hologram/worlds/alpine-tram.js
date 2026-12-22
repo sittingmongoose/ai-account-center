@@ -486,6 +486,20 @@ const fragmentShader = `
   }
 `;
 
+const cabinHalf = 1.3, hangerTop = .21;
+function track(T) {
+  const positions = [], faces = [];
+  for (let s = 0; s <= 10; s++) {
+    const t = s / 10;
+    for (const w of [-cabinHalf, cabinHalf]) positions.push(stationX - spanX * t - w * ez, cableHeight(t) + hangerTop, stationZ + spanZ * t + w * ex);
+    if (s) faces.push(2 * s - 2, 2 * s - 1, 2 * s + 1, 2 * s + 1, 2 * s, 2 * s - 2);
+  }
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  g.setIndex(faces);
+  return g;
+}
+
 export function tramway(T, uniforms) {
   const tram = { value: new T.Vector4() };
   const material = new T.ShaderMaterial({
@@ -507,5 +521,7 @@ export function tramway(T, uniforms) {
     );
   }
   update(0);
-  return { tram, update, mesh: new T.Mesh(rig(T), material) };
+  const mesh = new T.Mesh(rig(T), material);
+  mesh.userData.track = () => track(T);
+  return { tram, update, mesh };
 }

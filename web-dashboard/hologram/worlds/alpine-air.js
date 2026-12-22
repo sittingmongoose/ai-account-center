@@ -232,7 +232,7 @@ export function mountainRescue(THREE, kit, light) {
     if (!glass) node.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(-1.59, 0.18, 0), 7.2);
     node.name = glass ? 'Flight deck glass and rotor arcs' : 'Rescue helicopter';
     node.renderOrder = glass ? 37 : 36;
-    node.userData.light = true;
+    Object.assign(node.userData, { light: true, roams: 'air' });
     node.raycast = () => {};
     outer.add(node);
   }
