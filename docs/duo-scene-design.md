@@ -1,17 +1,63 @@
 # Building a tabletop game for the Duo
 
-**Field guide · 22 December 2026.** For artists, level designers and engineers staging a miniature for one tracked viewer. Read the next section first. It holds the rules that came out of viewing sessions on the real Duo and a laptop. Then build the playable miniature, use the geometry section to set the scale, and use the eight scene examples to diagnose movement that breaks the illusion.
+**Field guide · 22 December 2026.** For artists, level designers and engineers staging a miniature for one tracked viewer. Watch the laptop film first, then read the rules. They came out of viewing sessions on the real Duo and a laptop. Then build the playable miniature, use the geometry section to set the scale, and use the eight scene examples to diagnose movement that breaks the illusion.
 
 Use **measured** for a physical observation, **rendered** for a controlled image or depth test, and **trial** for choices that still need a viewer. Keep the counterexamples. A beautiful frame from the center seat can hide an impossible side view.
 
+## Watch the film first
+
+**Rendered.** The film shows all eight scenes on a 13-inch MacBook Air as the player sees them, in 4 minutes and 21 seconds. The camera of the film is the player's eye, so the laptop turns as the head moves and the set inside stays solid. The film and the still pictures lie beside the shared copy of this guide.
+
+Every scene runs twice, first the wide view, then the close-up. The head makes the same moves each time: 11 cm left and right, 7 cm up and 6 cm down, 12 cm closer and 8 cm back. The small diagram on the left shows where the head is. Its dot moves with the head and grows as the head comes closer. Pause at two head positions and compare what slides, what stays and what comes out from behind something else.
+
+| Scene | Wide view | Close-up | What to watch |
+| --- | --- | --- | --- |
+| Rainy Skyline | 0:00 | 0:15 | The streets behind the towers open and close. Rain falls in front of the frame. The airship flies in front of the frame, its lamp travels along the street. |
+| Singapore Strait | 0:33 | 0:48 | The container on the crane hangs in front of the frame. The water in the foreground ends in a clear cut edge and slides against the frame. |
+| Atlantic Light | 1:05 | 1:21 | The whale leaps up to the frame, crosses it and falls back. The rocks at the bottom move most, the horizon least. |
+| Crater Cove | 1:38 | 1:53 | Magma balls rise, slow down, fall and splash. The sand has a visible thickness where the land ends. |
+| Kyoto | 2:11 | 2:26 | The lanterns stand in front of the glass, the houses reach behind it. Leaves and an umbrella blow past the frame. |
+| Prairie Storm | 2:43 | 2:59 | The tornado rises over the upper frame. The wheat bends toward it. The silos hide and reveal the field. |
+| Sandstone Canyon | 3:16 | 3:32 | The balloon passes in front of the frame. The rock columns separate from the cliffs behind them. |
+| Alpine Valley | 3:49 | 4:04 | Snow falls at many distances, some of it in front of the frame. The helicopter hovers above the slope and its lamp tints the frame. |
+
+### How deep the laptop scenes are
+
+**Measured.** These are the depths of every solid part of the wide view, seen from the seat 55 cm away. A plus sign means in front of the glass, toward the player. A minus sign means behind it.
+
+| Scene | Ground at the bottom of the picture | Hero | Ground at the top | Farthest point | Large visitor | Share of the picture in front of the glass |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rainy Skyline | +109 mm | towers +77 mm | −20 mm | −107 mm | airship +136 to +173 mm | 74% |
+| Singapore Strait | +155 mm | container rows +87 mm | +15 mm | −30 mm | hanging container +14 to +120 mm | 98% |
+| Atlantic Light | +130 mm | lighthouse +88 mm | −34 mm | −62 mm | whale −59 to +107 mm | 79% |
+| Crater Cove | +133 mm | ring +95 mm | +25 mm | −33 mm | magma balls +3 to +100 mm | 99% |
+| Kyoto | +167 mm | lanterns +91 mm | +25 mm | −70 mm | umbrella −75 to +83 mm | 94% |
+| Prairie Storm | +127 mm | silos +89 mm | −54 mm | −93 mm | tractor −33 to +91 mm | 72% |
+| Sandstone Canyon | +138 mm | rock columns +84 mm | −30 mm | −67 mm | balloon +107 to +176 mm | 81% |
+| Alpine Valley | +142 mm | cabin +94 mm | +4 mm | −33 mm | helicopter +14 to +153 mm | 91% |
+
+**The level comes out of the screen.** This is the main lesson of the laptop version. The ground is a tilted table. Its near edge hangs 11 to 17 cm in front of the glass, and it passes through the glass only near the top of the picture. In the first laptop version the heroes stood at the glass or behind it, and the viewer said it did not look 3D.
+
+To lay out a level for an upright screen:
+
+1. **Measure the screen in millimeters** and place the eye 550 mm in front of its middle. Ours is 290 × 189 mm.
+2. **Tilt the ground by about 40°,** the near edge low and toward the player. Put that edge about 130 mm in front of the glass and the far edge 30 to 100 mm behind it.
+3. **Stand the hero 75 to 95 mm in front**, in the middle of the picture, with something recognizable behind it to hide and reveal.
+4. **Give the near edge a cut face** and end it just inside the screen, so that it slides over the frame.
+5. **Send one large visitor over the frame,** 100 to 175 mm in front at its nearest point, on a route that also passes behind something.
+6. **Fill the air with small weather** from 12 to 235 mm in front of the glass.
+7. **In a close-up, stretch the depth further.** Ours start 80 to 230 mm in front of the glass at the bottom and end 95 to 260 mm behind it. Between half and nine tenths of the picture still lie in front of the glass.
+
+**How far things then slide.** Our laptop shows 70% of the sideways movement. When the head moves 10 cm, the near edge at +130 mm slides 22 mm across the glass against the head. The hero at +85 mm slides 13 mm. A point on the glass stays. The back of the land at −60 mm slides 7 mm with the head. That difference of 29 mm between front and back, on a picture 290 mm wide, is what the eye reads as depth. A level that keeps everything within 2 cm of the glass has only 5 mm to show.
+
 ## What makes it look solid
 
-Fourteen rules, strongest effect first. They come from one viewer's sessions on the real Duo and a MacBook Air, the last on 22 December, and from replays of the head movement recorded there. **Trial** marks what a viewer still has to confirm.
+Fifteen rules, strongest effect first. They come from one viewer's sessions on the real Duo and a MacBook Air, the last on 22 December, and from replays of the head movement recorded there. **Trial** marks what a viewer still has to confirm.
 
 1. **Put small moving things between the player and the set.** Snow, rain, leaves, embers and chaff "greatly help the 3d effect". Give every flake its own place in the set. Near flakes look larger and slide farther across the glass as the head moves. Solid objects hide the flakes behind them. On an upright screen, let some of them float in front of the glass. Use only what the wind of that place would carry. Glowing orbs in front of the window had to go again.
 2. **Fill the whole view with weather, and choose its strength by scene.** Snow and rain that covered only the lower half of the screen spoiled the look. Run them past the top, the sides and the bottom edge, equally dense everywhere, in the wide view and in close-ups. Keep rain calm, because strong rain was distracting. Keep snow strong.
 3. **Let the scene spill over a dark border.** This "dramatically helps create the 3d/holo effect". Leave a dark margin of about a tenth of the screen on the Duo and 6.5% on a laptop. Everything solid that stands in front of the glass crosses it. Everything behind the glass stops at its inner edge. It has to work in close-ups as well as in the wide view. Birds belong to this rule: a gull that reaches the edge of the window should fly on over the border and come back.
-4. **Give the spill the shape of the land.** A rounded island of ground on the border looked weird. On the Duo, let the real terrain cover the lower screen from edge to edge. Let tall things pierce the border: the tornado, a cliff, a helicopter. A funnel that ends at the border in the close-up or at the top looks cut off. Trees that stand behind it must stay behind it, or the whole order of depth falls apart. Fade the last few millimeters to black, so the real edge of the glass never cuts through something bright.
+4. **Give the spill the shape of the land.** A rounded island of ground on the border looked weird. On the Duo, let the real terrain cover the lower screen from edge to edge. Let tall things pierce the border: the tornado, a cliff, a helicopter. A funnel that ends at the border in the close-up or at the top looks cut off. The same goes for smoke. The ash of our volcano stopped at the upper border of the folded phone, and the viewer asked for it to come out. Now the column rises over the border and thins out before the edge of the screen. Trees that stand behind it must stay behind it, or the whole order of depth falls apart. Fade the last few millimeters to black, so the real edge of the glass never cuts through something bright.
 5. **Bring the whole set closer when the viewer leans in.** Following the real distance exactly is not enough on the Duo. The glass stays where it is, so a 15 cm lean made things at the glass grow by 0 to 4% and made everything behind it shrink, by up to 11% in close-ups. The viewer said it worked "a little bit", in some scenes and not in others. Doubling the movement made every scene jump. Now the eye moves half as far as the head, and the whole set grows evenly on top: 12% for 15 cm, the same factor back when leaning away, up to 30 cm. Heroes grow 12% to 16% in all eight worlds, the sky 4% to 6%, and nothing shrinks. **Trial.**
 6. **Soften looking around, and give the setting a middle.** A quarter of the sideways movement was not responsive enough. 80% was too sensitive. 55% on the Duo "seems pretty good", so that is the default. A laptop shows 70%. Split sideways movement from leaning along the line from the middle of the upper screen to the seat, because people lean along a slant.
 7. **Hang every sky on the last scenery.** A sky painted at infinity follows the head and slides far past the hills in front of it, up to 6.9 times as far in our worlds. The viewer said the skies "move way too much". Place the sky on a wall at the farthest edge of the last hills, painted as seen from the seat. It then slides 1.00 to 1.10 times as far as those hills in all eight worlds.
@@ -22,6 +68,7 @@ Fourteen rules, strongest effect first. They come from one viewer's sessions on 
 12. **Give weather a cause.** The wheat now bends toward the tornado, and its loose chaff "looks great". Wind, spray, smoke and leaves should answer whatever moves them.
 13. **Build for the close-up.** Border spill and leaning bring the viewer near. Characters that looked fine from the seat looked bad up close and had to be modeled again.
 14. **Judge shake on the glass, in pixels.** A head reading can wobble without any visible change, and a calm-looking log can hide a near object that jumps. Project real points from the scene through the final view and measure those. Run the calibration rings through the same head filter as the scenes, or they jitter on their own.
+15. **Let everything that is thrown fall.** Our magma balls glided along a smooth curve at an even speed. The viewer said they "look like they float", and in the close-up "even look like they float up a bit". Launch such a thing fast, let one constant gravity slow it, turn it around and pull it down, and end the flight with a splash. Ours rise for 1.3 seconds and fall for 1.3 seconds. Decide the whole throw at the launch, in the world, so that a moving head or a zoom never bends it. Only things that can really fly may glide. **Trial.**
 
 **Before a viewer sees a change.** Replay the same recorded head movement through the old and the new version at the display's own rate. Compare how much near things, far things and the sky grow over the same lean. Measure the fastest movement and the total travel of near and far points on the glass. Then let the viewer judge. A replay can prove a fault. It cannot prove that the scene feels solid.
 
@@ -42,6 +89,8 @@ Fourteen rules, strongest effect first. They come from one viewer's sessions on 
 | Bending the world to fake a laptop camera angle | Close-ups got "all distorted" when moving |
 | A laptop border of a tenth of the screen | A little too big |
 | Glowing orbs floating in front of the window | "I dont like the floating orbs" |
+| Magma balls gliding along a smooth curve | They "look like they float" |
+| Volcano smoke cut off at the border of the folded phone | It "should come out of the border" |
 
 A frame that stays visible in close-ups helped a little. Keep it.
 
@@ -499,7 +548,7 @@ The revised response reduces sideways travel and sends more of the approach alon
 
 ### Carry the set to a laptop
 
-A laptop has one upright screen and no table. The first laptop version showed the Duo's set, and the viewer said it did not look 3D. Lay the set out again for the window. These rules made it "actually" look 3D in the next session. The numbers belong to a 13-inch screen seen from 55 cm.
+A laptop has one upright screen and no table. The first laptop version showed the Duo's set, and the viewer said it did not look 3D. Lay the set out again for the window. These rules made it "actually" look 3D in the next session, and on 22 December the viewer called it good. The film and the depth table at the start of this guide show the result. The numbers belong to a 13-inch screen seen from 55 cm.
 
 1. **Look down into the set like a game camera.** Use about 40° in the wide view and 31° in close-ups. The viewer wants to see the land from above, with a little sky.
 2. **Tilt the window, never the world.** Turn the screen plane and the eye together. Our first layout bent the world instead. Right angles leaned and shapes stretched by up to 2.02 times in the Alpine close-up. With a tilted window every shape keeps its proportions in all 16 views.
