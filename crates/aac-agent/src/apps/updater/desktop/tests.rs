@@ -1854,13 +1854,26 @@ struct DesktopStandIn(Option<std::process::Child>);
 #[cfg(target_os = "linux")]
 impl DesktopStandIn {
     fn start() -> Self {
+        use std::io::BufRead;
+        use std::process::Stdio;
+
         let mut stand_in = Self(None);
-        stand_in.0 = Some(
-            std::process::Command::new("sleep")
-                .arg("20")
+        let child = stand_in.0.insert(
+            std::process::Command::new("sh")
+                .args(["-c", "echo ready; read _"])
                 .env("DISPLAY", ":99")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
                 .spawn()
                 .expect("start the desktop stand-in"),
+        );
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().expect("desktop stand-in output"))
+            .read_line(&mut ready)
+            .expect("wait for the desktop stand-in");
+        assert_eq!(
+            ready, "ready\n",
+            "the desktop stand-in runs with its settings"
         );
         stand_in
     }
