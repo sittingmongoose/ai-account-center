@@ -193,3 +193,16 @@ export function keepCalm(guests) {
     }
   });
 }
+
+const turnedSlowly=clock=>37*Math.sin(2*Math.PI*(clock-47.5)/50);
+export function keepPlanningLight(distancesMeasuredIn,guests) {
+  for (const {name,from,to,most,...world} of guests) for (const progress of [0,1]) test(`${name} is planned in small pieces while the world turns slowly, zoom ${progress}`,t=>{
+    const {show,follow}=shown(t,world),work=[];
+    show(from-1,progress,turnedSlowly(from-1));
+    for (let clock=from;clock<to;clock+=1/second) work.push(distancesMeasuredIn(()=>follow(clock,progress,turnedSlowly(clock))));
+    const busiest=Math.max(...work),at=(from+work.indexOf(busiest)/second).toFixed(2);
+    t.diagnostic(`${name}: ${busiest} distances measured in the busiest picture, at ${at} s, zoom ${progress}`);
+    assert.ok(busiest>0,'no distance was counted');
+    assert.ok(busiest<=most,`${name} measures ${busiest} distances in one picture, at ${at} s, zoom ${progress}`);
+  });
+}
