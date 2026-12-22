@@ -53,7 +53,7 @@ refused() {
 }
 
 mkdir "$work/temporary"
-for home in empty link locked open foreign; do mkdir -p "$work/$home/System" "$work/$home/Applications"; done
+for home in empty link locked broken open foreign; do mkdir -p "$work/$home/System" "$work/$home/Applications"; done
 
 accepted empty "a first install leaves one app"
 installed=$(contents "$work/empty/System/$name.app")
@@ -66,6 +66,14 @@ done
 accepted link "the app replaces a link and the copy behind it"
 chmod u-w "$work/locked/Applications"
 refused locked "a swap that stops halfway is undone" "ermission denied"
+
+mkdir "$work/unopenable"
+cp -cR "$work/empty/System/$name.app" "$work/unopenable/"
+ln -s /Applications "$work/unopenable/Applications"
+chmod +a "everyone deny execute" "$work/unopenable/$name.app/Contents/MacOS/$program"
+diskutil image create from --volumeName "$name" "$work/unopenable" "$work/unopenable.dmg" > "$work/log" 2>&1
+cp -cR "$earlier" "$work/broken/Applications/$name.app"
+image=$work/unopenable.dmg refused broken "an app that does not start gives way to the one before it" "macOS does not open the app"
 
 cp -cR "$earlier" "$work/open/System/$name.app"
 print -r -- 'import Darwin; pause()' > "$work/main.swift"
