@@ -178,7 +178,7 @@ export function whaleBreach(kit,light) {
     const u=flown(part),tip=smoothstep(u,.24,.86);
     return tilt.set(degToRad(15-170*smoothstep(u,.04,.76)),degToRad(lerp(42,10,tip)),degToRad(74-78*tip),'YZX');
   }
-  const path=leapingPath(kit,breach,{span:whole,size:scale,gap,bodies,pace,pose,sink:.3,low:[.04,.88]});
+  const path=leapingPath(kit,breach,{span:whole,size:scale,gap,bodies,pace,pose,sink:.3,early:.1,low:[.04,.88]});
   let shed,crown,pool,stage=0;
   function build() {
     const body=craft('Breaching whale',scenery('whale/body',whale),paint);

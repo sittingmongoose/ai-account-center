@@ -433,7 +433,7 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
     node.visible = false;
     root.add(node);
     inTheWay(kit, node, ...bodies);
-    path.prepare?.();
+    path.prepare?.(glass);
     if (!glow) return;
     glow.node.position.set(...lamp.at);
     node.add(glow.node);
@@ -447,10 +447,13 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
       clear?.settle(glass, 0, phase.time.value);
     }
     if (!node) return;
-    const seconds = phase.time.value, round = seconds / period + start, part = (round - floor(round)) / share;
-    node.visible = windowed && phase.enabled && !phase.expanded && part <= 1;
+    const seconds = phase.time.value, round = seconds / period + start, part = (round - floor(round)) / share, due = part - 1 / share, here = windowed && phase.enabled && !phase.expanded;
+    node.visible = here && part <= 1;
     if (glow) glow.level = 0;
-    if (!node.visible) return;
+    if (!node.visible) {
+      if (here && due > -path.early) path.settle(glass, seconds, due, 0);
+      return;
+    }
     const forward = crest && crest / (crest - eye.y);
     for (const recede of depths) recede.value = (phase.depthShift ?? 0) + forward;
     const reached = pace(part);

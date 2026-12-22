@@ -22,21 +22,13 @@ function shoreDistance(high, level, berths) {
   return far;
 }
 
-function inRings(goesOn, attempt) {
-  for (let ring = 0; goesOn(ring); ring++) for (let k = -ring; k <= ring; k++) {
-    attempt(k, -ring);
-    attempt(k, ring);
-    attempt(-ring, k);
-    attempt(ring, k);
-  }
-}
-
-function openWater(kit, level) {
+function openWater(kit, level, widest) {
   const { phase } = kit, { movers = [] } = phase, roofs = phase.rooftops ??= rooftops(kit);
   const far = shoreDistance(roofs.within(0), level, movers.flatMap(({ berth = [] }) => berth));
   const lanes = movers.flatMap(({ lane }) => lane ?? []), afloat = movers.filter(({ tops }) => tops), taken = [];
   const spot = new Vector3();
   let count = 0;
+  for (let reach = 1; reach <= ceil(widest); reach++) roofs.within(reach);
   function take(x, z, radius) {
     const disc = taken[count++] ??= new Vector3();
     disc.set(x, radius, z);
@@ -45,6 +37,11 @@ function openWater(kit, level) {
     let least = heightOf(far, x, z) - edge;
     for (let i = 0; i < count; i++) least = min(least, hypot(x - taken[i].x, z - taken[i].z) - taken[i].y);
     return least;
+  }
+  function fits(x, z, reach) {
+    if (heightOf(far, x, z) - edge < reach) return false;
+    for (let i = 0; i < count; i++) if (hypot(x - taken[i].x, z - taken[i].z) - taken[i].y < reach) return false;
+    return true;
   }
   function follow(place, wanted, reach, far) {
     for (let left = far; left > 0; left -= pace) {
@@ -95,14 +92,21 @@ function openWater(kit, level) {
       function attempt(u, v) {
         const away = hypot(u, v);
         spot.set(wanted.x + u, level, wanted.z + v);
-        if (away >= best || room(spot.x, spot.z) < reach) return;
+        if (away >= best || !fits(spot.x, spot.z, reach)) return;
         const cost = away + dearer * climb(spot);
         if (cost >= best) return;
         best = cost;
         place.copy(spot);
       }
       const least = dearer * climb(to);
-      inRings(ring => ring < size && ring + least < best, attempt);
+      attempt(0, 0);
+      for (let ring = 1; ring < size && ring + least < best; ring++) for (let k = -ring; k <= ring; k++) {
+        attempt(k, -ring);
+        attempt(k, ring);
+        if (abs(k) === ring) continue;
+        attempt(-ring, k);
+        attempt(ring, k);
+      }
       if (best < Infinity) follow(place, wanted, reach, SQRT2);
       return best < Infinity;
     },
@@ -128,7 +132,7 @@ export function surfacingPath(kit, path, { level = 0, span, low, load, top = .5 
     closed: path.closed,
     along,
     get open() { return open; },
-    prepare() { water = openWater(kit, level); },
+    prepare({ across }) { water = openWater(kit, level, load(across).wide); },
     settle(frame, seconds, part, reached) {
       glass = frame;
       const passed = seconds - then, going = passed >= 0 && passed < together, late = part > turn;
@@ -168,16 +172,26 @@ export function surfacingPath(kit, path, { level = 0, span, low, load, top = .5 
   };
 }
 
-const beat = .025, coarse = 2, farthest = 1.2, inland = .95, clearOfFrame = .3, tallest = 1.4, drifted = .05, still = 1e-3;
+const beat = .025, fine = .025, coarse = .05, around = .15, farthest = 1.2, briskly = 1300, inland = .95, clearOfFrame = .3, tallest = 1.4, drifted = .05, still = 1e-3;
 
-export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodies, pace, pose, sink, low: [from, to] }) {
-  const spot = new Vector3(), turned = new Vector3(), found = new Vector3(), shift = new Vector3(), crest = new Vector3(), before = new Vector3(), surveyed = new Vector3(), was = new Vector3(), now = new Vector3();
-  const trails = ['x', 'y', 'z'].map(axis => ({ axis, left: 0, rate: 0 }));
+function nearestFirst() {
+  const cells = [];
+  for (const [step, from, to] of [[fine, 0, around], [coarse, around, farthest]]) for (let side = -to; side <= to; side += step) for (let near = -to; near <= to; near += step) {
+    const away = hypot(side, near);
+    if (away >= from && away < to) cells.push({ side, near, away });
+  }
+  return cells.sort((a, b) => a.away - b.away);
+}
+
+export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodies, pace, pose, sink, early, low: [from, to] }) {
+  const spot = new Vector3(), shift = new Vector3(), crest = new Vector3(), aside = new Vector3(), before = new Vector3(), surveyed = new Vector3(), was = new Vector3(), now = new Vector3();
+  const trails = ['x', 'y', 'z'].map(axis => ({ axis, left: 0, rate: 0 })), cells = nearestFirst();
   const moments = Array.from({ length: ceil((to - from) / beat) + 1 }, (_, i) => {
     const at = min(to, from + i * beat), pitch = pose(at);
-    return { at, reached: pace(at), height: 0, near: [], count: 0, balls: bodies.flat().map(([x, y, z, radius]) => ({ offset: new Vector3(x, y, z).applyEuler(pitch).multiplyScalar(scale), reach: radius * scale + gap, x: 0, y: 0, z: 0, radius: 0 })) };
+    return { at, reached: pace(at), height: 0, near: [], count: 0, balls: bodies.flat().map(([x, y, z, radius]) => ({ offset: new Vector3(x, y, z).applyEuler(pitch).multiplyScalar(scale), girth: radius * scale, x: 0, y: 0, z: 0 })) };
   });
-  let water, glass, then, last, high, lift = 1, open = false;
+  const trial = { u: 0, v: 0, lift: 1 };
+  let water, glass, then, last, begun, high, ahead, next, step, lift = 1, open = false;
   function onWay(reached, out) {
     onGlass(glass, path, MathUtils.clamp(reached, 0, 1), out);
     if (reached > .5 && out.y < level) out.y = level + sink * (out.y - level);
@@ -193,29 +207,36 @@ export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodi
     const seen = up => glass.cast(spot.set(crest.x + u, up * crest.y, crest.z + v)).y, now = seen(1);
     return now >= high ? 1 : 1 + .1 * (high - now) / (seen(1.1) - now);
   }
-  function survey(moment, when) {
-    const { reached, near, balls } = moment;
-    const wanted = farthest * glass.across;
-    let wide = 0, count = 0;
-    moment.height = onWay(reached, spot).y;
-    for (const ball of balls) {
-      turned.copy(ball.offset).multiplyScalar(glass.across).applyQuaternion(glass.upright);
-      ball.x = spot.x + turned.x;
-      ball.y = turned.y;
-      ball.z = spot.z + turned.z;
-      ball.radius = ball.reach * glass.across;
-      wide = max(wide, wanted + hypot(turned.x, turned.z) + ball.radius);
-    }
-    water.sail(when, when, (x, z, radius, top) => {
-      if (hypot(x - spot.x, z - spot.z) < wide + radius) near[count++] = { x, z, radius, top };
-    });
-    moment.count = count;
+  function begin(since, first) {
+    aside.set(1, 0, 0).applyQuaternion(glass.upright);
+    high = glass.cast(spot.copy(onWay(.5, crest))).y;
+    ahead = moments.filter(({ at }) => at > since);
+    for (const moment of ahead) moment.count = -1;
+    next = ahead.length ? first : Infinity;
+    step = 0;
   }
-  function blocked({ height, near, count, balls }, u, v, lift) {
+  function survey(moment) {
+    const { at, reached, near, balls } = moment, { x: middle, y, z: deep } = onWay(reached, spot), { across } = glass, u = across * aside.x, v = across * aside.z, when = begun + at * span;
+    let wide = 0;
+    moment.height = y;
+    moment.count = 0;
+    for (const ball of balls) {
+      const { offset, girth } = ball;
+      ball.x = middle + offset.x * u - offset.z * v;
+      ball.y = offset.y * across;
+      ball.z = deep + offset.x * v + offset.z * u;
+      wide = max(wide, hypot(offset.x, offset.z) + girth + gap);
+    }
+    wide = (wide + farthest) * across;
+    water.sail(when, when, (x, z, radius, top) => {
+      if (hypot(x - middle, z - deep) < wide + radius) near[moment.count++] = { x, z, radius, top };
+    });
+  }
+  function blocked({ height, near, count, balls }, { u, v, lift }) {
     const base = height > 0 ? lift * height : height;
-    for (const { x, y: up, z, radius } of balls) if (base + up + radius > level) {
-      const p = x + u, q = z + v, y = base + up, foot = y - radius;
-      const girth = radius / glass.across - gap;
+    for (const { x, y: up, z, girth } of balls) {
+      const radius = (girth + gap) * glass.across, y = base + up, foot = y - radius, p = x + u, q = z + v;
+      if (y + radius <= level) continue;
       glass.cast(spot.set(p, y, q));
       if (max(abs(spot.x), spot.y) + girth > 1 && spot.z - girth < clearOfFrame) return true;
       if (foot < level) {
@@ -227,35 +248,46 @@ export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodi
     }
     return false;
   }
-  function choose(part, seconds, since) {
-    const ahead = moments.filter(({ at }) => at > since), most = farthest * glass.across;
-    let best = Infinity, tightest = 0;
-    if (!ahead.length) return open;
-    function free(u, v) {
-      const lift = liftAt(u, v);
-      if (lift > tallest || blocked(ahead[tightest], u, v, lift)) return false;
-      const k = ahead.findIndex(moment => blocked(moment, u, v, lift));
-      if (k >= 0) tightest = k;
-      return k < 0;
+  function aim() {
+    if (next < 0) {
+      trial.u = shift.x;
+      trial.v = shift.z;
+    } else {
+      const { side, near } = cells[next];
+      trial.u = (side * aside.x - near * aside.z) * glass.across;
+      trial.v = (side * aside.z + near * aside.x) * glass.across;
     }
-    high = glass.cast(spot.copy(onWay(.5, crest))).y;
-    for (const moment of ahead) survey(moment, seconds + (moment.at - part) * span);
-    if (open && free(shift.x, shift.z)) return true;
-    inRings(ring => coarse * ring < min(best, most), (i, k) => {
-      const u = coarse * i, v = coarse * k, away = hypot(u, v);
-      if (away >= best || away > most || !free(u, v)) return;
-      best = away;
-      found.set(u, 0, v);
-    });
-    if (best === Infinity) return false;
-    shift.copy(found);
-    return true;
+    trial.lift = liftAt(trial.u, trial.v);
+  }
+  function take(reached) {
+    along(reached, was);
+    shift.set(trial.u, 0, trial.v);
+    lift = trial.lift;
+    along(reached, now);
+    for (const trail of trails) trail.left += was[trail.axis] - now[trail.axis];
+    next = Infinity;
+    open = true;
+  }
+  function look(checks, reached) {
+    for (; checks > 0 && next < cells.length; checks--) {
+      if (step === 0) aim();
+      const moment = ahead[step];
+      if (moment.count < 0) {
+        survey(moment);
+        checks -= 2;
+      }
+      if (trial.lift > tallest || blocked(moment, trial)) {
+        if (step) ahead.unshift(...ahead.splice(step, 1));
+        step = 0;
+        next++;
+      } else if (++step === ahead.length) take(reached);
+    }
   }
   return {
     closed: path.closed,
-    along,
+    along, early,
     get open() { return open; },
-    prepare() { water = openWater(kit, level); },
+    prepare({ across }) { water = openWater(kit, level, across * max(...moments[0].balls.map(({ girth }) => girth + gap))); },
     settle(frame, seconds, part, reached) {
       glass = frame;
       const passed = seconds - then, going = passed >= 0 && passed < together && part >= last, under = part < from;
@@ -264,19 +296,17 @@ export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodi
       onGlass(glass, path, .5, spot);
       const moving = spot.distanceTo(before) / glass.across > still, astray = spot.distanceTo(surveyed) / glass.across > (moving ? drifted : still);
       before.copy(spot);
+      begun = seconds - part * span;
       if (!going) {
         shift.set(0, 0, 0);
         open = false;
       }
       if (!going || astray) {
         surveyed.copy(spot);
-        along(reached, was);
-        const clear = choose(part, seconds, going ? part - beat : 0);
-        lift = liftAt(shift.x, shift.z);
-        along(reached, now);
-        for (const trail of trails) trail.left += was[trail.axis] - now[trail.axis];
-        if (!going || under) open = clear;
+        begin(going ? part - beat : 0, open ? -1 : 0);
       }
+      look(going ? briskly * passed : part < 0 ? 1 : Infinity, reached);
+      if (under && next === cells.length) open = false;
       for (const trail of trails) {
         if (!going || under) trail.left = trail.rate = 0;
         else fade(trail, passed, gently);
