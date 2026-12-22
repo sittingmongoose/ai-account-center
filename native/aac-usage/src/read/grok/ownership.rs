@@ -390,7 +390,7 @@ impl Entry {
                 print.grok_turns = Some(Arc::clone(&saved.record))
             });
         }
-        collector.confirm_grok_file(&self.key);
+        collector.confirm_file(KIND, &self.key);
     }
 }
 
@@ -821,8 +821,10 @@ fn present(collector: &mut Collector, pass: &mut Pass, sessions: &[Session], gro
             );
             print.write_time_proof = clock;
             let first = &sessions[group.members[0]];
-            let dirty =
-                collector.note_grok_file(&first.usage, key.clone(), print).is_some() || saved.is_none() || prior_unread;
+            let dirty = collector.note_grok_file(&first.usage, key.clone(), print).is_some()
+                || saved.is_none()
+                || prior_unread
+                || collector.evidence_backfill(KIND, &key);
             let tail = collector.is_pending(KIND, &key).then_some(raw_tail);
             let read_failed = tail.is_none();
             if read_failed {
@@ -858,6 +860,7 @@ fn include_retired(collector: &Collector, entries: &mut Vec<Entry>, blocked: boo
     let keys: HashSet<_> = entries.iter().map(|entry| entry.key.as_str()).collect();
     let retired: Vec<_> = prior
         .iter()
+        .filter(|(_, prior)| !crate::evidence::is_tombstone(prior))
         .filter_map(|(key, prior)| {
             let key = key.to_hex_string();
             (!keys.contains(key.as_str())).then(|| Entry {
@@ -1152,8 +1155,7 @@ impl Snapshot<'_> {
                 pass.doubt();
                 return;
             }
-            collector.grok_replaced_files.extend(retired.iter().cloned());
-            collector.grok_moves.push(OwnershipMove { fresh, retired });
+            collector.record_grok_ownership_move(fresh, retired);
         }
     }
 }

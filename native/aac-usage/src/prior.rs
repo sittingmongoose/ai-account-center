@@ -54,6 +54,7 @@ const FLAG_FILE_DEV_RARE: u32 = 1 << 23;
 const FLAG_SETTLED_SLOT_RARE: u32 = 1 << 24;
 const FLAG_SESSION_REBOUND: u32 = 1 << 25;
 const FLAG_APPEND_PREFIX: u32 = 1 << 26;
+const FLAG_RECORDED: u32 = 1 << 27;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CompactHash {
@@ -94,6 +95,17 @@ impl CompactHash {
         match self {
             Self::Sha256(bytes) => encode_sha256_string(bytes),
             Self::Other(s) => s.to_string(),
+        }
+    }
+
+    pub(crate) fn with_str<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        match self {
+            Self::Sha256(bytes) => {
+                let buf = encode_sha256_bytes(bytes);
+                let text = std::str::from_utf8(&buf).unwrap_or("");
+                f(text)
+            }
+            Self::Other(text) => f(text),
         }
     }
 }
@@ -1115,7 +1127,7 @@ impl PriorPrint {
         }
     }
 
-    fn head_string(&self) -> Option<String> {
+    pub(crate) fn head_string(&self) -> Option<String> {
         if self.flags & FLAG_HEAD_SHA != 0 {
             Some(encode_sha256_string(&self.head_sha))
         } else {
@@ -1285,6 +1297,10 @@ impl PriorPrint {
         self.flags & FLAG_SESSION_REBOUND != 0
     }
 
+    pub fn recorded(&self) -> bool {
+        self.flags & FLAG_RECORDED != 0
+    }
+
     pub fn wal_unread(&self) -> bool {
         self.flags & FLAG_WAL_UNREAD != 0
     }
@@ -1368,6 +1384,13 @@ impl PriorPrint {
 
     pub fn zcode_msg_rowid(&self) -> Option<i64> {
         self.extra("zcodeMsgRowid").and_then(|value| value.get().parse().ok())
+    }
+
+    pub fn reader_revision(&self) -> Option<u16> {
+        match self.extra("readerRevision") {
+            None => Some(0),
+            Some(value) => value.get().parse().ok(),
+        }
     }
 
     fn field_text(&self, name: &str) -> Option<&str> {
@@ -1596,6 +1619,9 @@ impl PriorPrint {
         if self.session_rebound() {
             map.insert("sessionRebound".into(), Value::Bool(true));
         }
+        if self.recorded() {
+            map.insert("recorded".into(), Value::Bool(true));
+        }
         if self.flags & FLAG_HAS_UNREAD_USAGE != 0 {
             map.insert("unreadUsage".into(), Value::from(self.unread_usage()));
         }
@@ -1822,6 +1848,13 @@ impl PriorPrint {
                     self.flags |= FLAG_SESSION_REBOUND;
                 } else {
                     self.flags &= !FLAG_SESSION_REBOUND;
+                }
+            }
+            "recorded" => {
+                if v.as_bool() == Some(true) {
+                    self.flags |= FLAG_RECORDED;
+                } else {
+                    self.flags &= !FLAG_RECORDED;
                 }
             }
             "optionalRoot" => {
@@ -2064,6 +2097,39 @@ impl PriorKindMap {
         self.entry_at(idx).map(|e| &e.print)
     }
 
+    fn retain_entries(&mut self, keep: impl Fn(&CompactHash, &PriorPrint) -> bool) {
+        if self
+            .chunks
+            .iter()
+            .flatten()
+            .all(|entry| keep(&entry.key_hash(), &entry.print))
+        {
+            return;
+        }
+        let PriorKindMap {
+            chunks, append_blobs, ..
+        } = std::mem::take(self);
+        self.append_blobs = append_blobs;
+        for entry in chunks.into_iter().flatten() {
+            let hash = entry.key_hash();
+            if keep(&hash, &entry.print) {
+                self.insert(hash, entry.print);
+            }
+        }
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&PriorPrint) -> bool) {
+        self.retain_entries(|_, print| keep(print));
+    }
+
+    pub fn forget(&mut self, key: &str) {
+        if self.get_str(key).is_none() {
+            return;
+        }
+        let forgotten = CompactHash::from_text(key);
+        self.retain_entries(|hash, _| *hash != forgotten);
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (CompactHash, &PriorPrint)> {
         self.chunks
             .iter()
@@ -2272,6 +2338,13 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                                 print.flags &= !FLAG_SESSION_REBOUND;
                             }
                         }
+                        "recorded" => {
+                            if map.next_value::<LenientBool>()?.0 == Some(true) {
+                                print.flags |= FLAG_RECORDED;
+                            } else {
+                                print.flags &= !FLAG_RECORDED;
+                            }
+                        }
                         "optionalRoot" => {
                             if let Some(b) = map.next_value::<LenientBool>()?.0 {
                                 print.flags |= FLAG_HAS_OPTIONAL_ROOT;
@@ -2407,9 +2480,11 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
 pub struct PriorState {
     pub store_incremental: bool,
     pub cursor_incremental: bool,
+    pub cursor_tombstones: bool,
     pub settled_slot: Option<u64>,
     pub settled_before: HashMap<String, i64>,
     pub settled_packed_kinds: HashSet<String>,
+    pub ledger: HashMap<String, crate::ledger::LedgerAsk>,
     pub kinds: HashMap<String, PriorKindMap>,
 }
 
@@ -2426,6 +2501,7 @@ impl PriorState {
         }
         if let Some(store) = map.get("_store").and_then(Value::as_object) {
             self.cursor_incremental = store.get("cursorIncremental").and_then(Value::as_bool) == Some(true);
+            self.cursor_tombstones = store.get("cursorTombstones").and_then(Value::as_bool) == Some(true);
             if let Some(slot) = store.get("settledSlot").and_then(Value::as_u64) {
                 self.settled_slot = Some(slot);
             }
@@ -2443,6 +2519,9 @@ impl PriorState {
                     }
                 }
             }
+            if let Some(ledger) = store.get("settledLedger").and_then(Value::as_object) {
+                self.ledger = crate::ledger::LedgerAsk::from_map(ledger);
+            }
         }
         for (kind, val) in map {
             if kind == "_store" {
@@ -2457,6 +2536,13 @@ impl PriorState {
                     entry.insert(CompactHash::from_text(key), print);
                 }
             }
+        }
+    }
+
+    pub fn keep_current_readers(&mut self) {
+        for (kind, prints) in &mut self.kinds {
+            let revision = crate::read::reader_revision(kind);
+            prints.retain(|print| print.reader_revision() == Some(revision));
         }
     }
 
@@ -2605,9 +2691,11 @@ impl<'de> Deserialize<'de> for LenientStrMap<'de> {
 #[derive(Default)]
 struct StoreSettings<'de> {
     cursor_incremental: bool,
+    cursor_tombstones: bool,
     settled_slot: Option<u64>,
     settled_before: HashMap<String, i64>,
     settled_packed: HashMap<String, Cow<'de, str>>,
+    ledger: HashMap<String, crate::ledger::LedgerAsk>,
 }
 
 impl<'de> Deserialize<'de> for StoreSettings<'de> {
@@ -2625,6 +2713,9 @@ impl<'de> Deserialize<'de> for StoreSettings<'de> {
                         "cursorIncremental" => {
                             out.cursor_incremental = map.next_value::<Value>()?.as_bool() == Some(true);
                         }
+                        "cursorTombstones" => {
+                            out.cursor_tombstones = map.next_value::<Value>()?.as_bool() == Some(true);
+                        }
                         "settledSlot" => {
                             out.settled_slot = map.next_value::<LenientU64>()?.0;
                         }
@@ -2633,6 +2724,11 @@ impl<'de> Deserialize<'de> for StoreSettings<'de> {
                         }
                         "settledPacked" => {
                             out.settled_packed = map.next_value::<LenientStrMap<'de>>()?.0;
+                        }
+                        "settledLedger" => {
+                            if let Value::Object(ledger) = map.next_value::<Value>()? {
+                                out.ledger = crate::ledger::LedgerAsk::from_map(&ledger);
+                            }
                         }
                         _ => {
                             let _: IgnoredAny = map.next_value()?;
@@ -2692,8 +2788,10 @@ impl<'de> Deserialize<'de> for RawFingerprints<'de> {
                         let store: StoreSettings<'de> = map.next_value()?;
                         out.state.store_incremental = true;
                         out.state.cursor_incremental = store.cursor_incremental;
+                        out.state.cursor_tombstones = store.cursor_tombstones;
                         out.state.settled_slot = store.settled_slot;
                         out.state.settled_before = store.settled_before;
+                        out.state.ledger = store.ledger;
                         out.settled_packed_raw = store.settled_packed;
                     } else {
                         match map.next_value::<KindPrintsOrOther>()? {
@@ -2837,6 +2935,30 @@ pub fn unpack_settled_into(encoded: &str, target: &mut PriorKindMap) -> Option<(
             _ => return None,
         }
     }
+    target.finish_loading();
+    Some(())
+}
+
+pub fn decode_settled(encoded: &str) -> Option<Vec<u8>> {
+    if encoded.is_empty() {
+        return None;
+    }
+    let b64 = base64::read::DecoderReader::new(Cursor::new(encoded.as_bytes()), &STANDARD_NO_PAD);
+    let decoder = zstd::stream::read::Decoder::new(b64).ok()?;
+    let mut json = Vec::new();
+    LimitedReader {
+        inner: decoder,
+        remaining: MAX_SETTLED_BYTES,
+    }
+    .read_to_end(&mut json)
+    .ok()?;
+    Some(json)
+}
+
+pub fn unpack_settled_json_into(json: &[u8], target: &mut PriorKindMap) -> Option<()> {
+    let mut de = serde_json::Deserializer::from_slice(json);
+    InsertPriorMap(target).deserialize(&mut de).ok()?;
+    de.end().ok()?;
     target.finish_loading();
     Some(())
 }

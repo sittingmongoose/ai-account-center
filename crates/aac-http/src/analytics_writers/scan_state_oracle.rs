@@ -33,6 +33,7 @@ pub(super) fn requests(
     let mut settings = json!({ "settledBefore": settled, "settledSlot": slot });
     if kinds.iter().any(|kind| kind == "cursor") {
         settings["cursorIncremental"] = json!(true);
+        settings["cursorTombstones"] = json!(true);
     }
     args["fingerprints"] = json!(fingerprints);
     args["fingerprints"]["_store"] = settings.clone();

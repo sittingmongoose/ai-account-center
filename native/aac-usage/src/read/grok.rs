@@ -1,5 +1,6 @@
 use crate::collector::{self, Collector, MAX_MESSAGES, MAX_ROWS, MAX_SROWS, Tokens};
 use crate::discover::{self, Env};
+use crate::evidence::{Clock, Record};
 use crate::fsx;
 use crate::prior::CompactHash;
 use crate::protocol::{AggregateCursor, AggregateKey};
@@ -1317,49 +1318,38 @@ fn send_messages(collector: &mut Collector, filekey: &str, members: &[Member], o
     through == prints.len()
 }
 
+fn record<'a>(filekey: &'a str, members: &'a [Member], item: &'a Out, ids: &'a [&'a str]) -> Record<'a> {
+    Record {
+        kind: KIND,
+        filekey,
+        ids,
+        at: item.at,
+        hour: &item.hour,
+        model: &item.part.model,
+        provider: None,
+        session: members[item.member].key.as_deref(),
+        tokens: item.part.tokens,
+        cost: item.part.cost,
+        clock: Clock::Verified,
+        stamped: item.part.stamped,
+        events: u64::from(used(item)),
+    }
+}
+
 fn send_rows(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out]) -> bool {
     let mut kept = true;
     for item in out {
-        let part = item.part;
-        let session_key = members[item.member].key.as_deref();
-        let events = u64::from(used(item));
-        kept &= collector.add_classed(
-            KIND,
-            filekey,
-            &part.model,
-            None,
-            &item.hour,
-            part.tokens,
-            part.cost,
-            events,
-            part.stamped,
-        );
-        kept &= if part.stamped {
-            collector.sadd_stamped(
-                KIND,
-                filekey,
-                session_key,
-                &part.model,
-                item.at,
-                part.tokens,
-                part.cost,
-                events,
-            )
-        } else {
-            collector.sadd_range(
-                KIND,
-                filekey,
-                session_key,
-                &part.model,
-                None,
-                (item.at, item.at),
-                part.tokens,
-                part.cost,
-                events,
-            )
-        };
+        let id = unit(item);
+        kept &= collector.usage(&record(filekey, members, item, &[id.as_str()]));
     }
     kept
+}
+
+fn note_records(collector: &mut Collector, filekey: &str, members: &[Member], out: &[Out]) {
+    for item in out {
+        let id = unit(item);
+        collector.note_record(&record(filekey, members, item, &[id.as_str()]));
+    }
 }
 
 fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members: &[Member], owned: &HashSet<&str>) {
@@ -1382,6 +1372,9 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         && prior.is_some_and(|prior| {
             prior.read_through().is_none() && prior.has_newest_usage_key() && !prior.grok_recheck()
         });
+    if !unchanged {
+        collector.require_rows(KIND, &filekey);
+    }
     let limit = |normal| {
         if collector.grok_atomic_rows {
             MAX_ATOMIC_ROWS
@@ -1421,11 +1414,30 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         print.grok_recheck = unread || ahead;
         print.grok_messages_left = !settled;
     });
-    if !unchanged {
+    if unchanged {
+        note_records(collector, &filekey, members, &out);
+        if collector.evidence_backfill(KIND, &filekey) {
+            collector.read_exact(KIND, &filekey);
+        }
+    } else {
         let kept = if paged {
-            send_page(collector, &filekey, page)
+            note_records(collector, &filekey, members, &out);
+            let kept = send_page(collector, &filekey, page);
+            if kept {
+                collector.read_exact(KIND, &filekey);
+            }
+            kept
         } else {
-            send_rows(collector, &filekey, members, &out)
+            collector.record_sessions(
+                KIND,
+                &filekey,
+                members.iter().filter_map(|member| member.key.clone()).collect(),
+            );
+            let kept = send_rows(collector, &filekey, members, &out);
+            if kept {
+                collector.read_whole(KIND, &filekey);
+            }
+            kept
         };
         if !kept {
             collector.drop_file_rows(&HashSet::from([filekey.clone()]));
@@ -1442,7 +1454,7 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
                 } else {
                     None
                 };
-                collector.note_session(KIND, &member.session.id, cwd);
+                collector.note_session(KIND, Some(&filekey), &member.session.id, cwd);
             }
         }
     }
@@ -1470,7 +1482,7 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         };
         collector.set_pending(KIND, &filekey, |print| print.progress = progress);
     }
-    collector.confirm_grok_file(&filekey);
+    collector.confirm_file(KIND, &filekey);
 }
 
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
@@ -1700,8 +1712,8 @@ mod tests {
             120,
             "the covered group can replace its old per-file rows"
         );
-        assert_eq!(collector.grok_replaced_files.len(), 1);
-        assert!(collector.grok_replaced_files.contains(&fixture_key(&child)));
+        assert_eq!(collector.replaced_files_for(KIND).len(), 1);
+        assert!(collector.is_replaced(KIND, &fixture_key(&child)));
         assert!(collector.usage_partial.contains(KIND));
         let moves = &collector.grok_moves;
         assert_eq!(moves.len(), 1);
@@ -1733,7 +1745,7 @@ mod tests {
             "the readable legacy donor can migrate while the orphan waits"
         );
         assert!(collector.fresh[KIND].contains_key(&fixture_key(&donor)));
-        assert!(!collector.grok_replaced_files.contains(&fixture_key(&dangling)));
+        assert!(!collector.is_replaced(KIND, &fixture_key(&dangling)));
         assert!(collector.usage_partial.contains(KIND));
         let donor_key = fixture_key(&donor);
         let mut donor = collector.fresh[KIND][&donor_key].to_json();
@@ -1748,7 +1760,7 @@ mod tests {
             17,
             "the orphan and repaired peer now land without replaying the donor"
         );
-        assert!(repaired.grok_replaced_files.contains(&fixture_key(&dangling)));
+        assert!(repaired.is_replaced(KIND, &fixture_key(&dangling)));
         assert!(!repaired.usage_partial.contains(KIND));
     }
 
@@ -2178,8 +2190,8 @@ mod tests {
                 .or_insert_with(|| Value::Object(Map::new()))
                 .as_object_mut()
                 .unwrap();
-            for key in &collector.grok_replaced_files {
-                grok.remove(key);
+            for key in collector.replaced_files_for(KIND) {
+                grok.remove(&key);
             }
             for (key, print) in collector.fresh.get(KIND).into_iter().flatten() {
                 let mut value = print.to_json();
@@ -2419,8 +2431,8 @@ mod tests {
             "b-legacy must migrate on pass 1 when c-saved cannot fit in max_files=2"
         );
         assert!(p1.usage_partial.contains(KIND));
-        for key in &p1.grok_replaced_files {
-            prior[KIND].as_object_mut().unwrap().remove(key);
+        for key in p1.replaced_files_for(KIND) {
+            prior[KIND].as_object_mut().unwrap().remove(&key);
         }
         for (key, print) in p1.fresh.get(KIND).into_iter().flatten() {
             let mut value = print.to_json();
@@ -2429,7 +2441,7 @@ mod tests {
         }
         let p2 = settled_scan(prior.clone(), 2);
         assert!(!p2.usage_partial.contains(KIND));
-        assert!(p2.grok_replaced_files.contains(&deleted_key));
+        assert!(p2.is_replaced(KIND, &deleted_key));
         assert!(p2.fresh[KIND].contains_key(&fixture_key(&added)));
         assert!(prior[KIND].as_object().unwrap().contains_key(&saved_key));
     }

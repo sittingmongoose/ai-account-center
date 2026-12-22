@@ -13,7 +13,14 @@ pub mod sqlite;
 pub mod vibe;
 pub mod zcode;
 
-use crate::collector::{self, Collector, MAX_FILES, MAX_LINE_BYTES};
+pub fn reader_revision(kind: &str) -> u16 {
+    match kind {
+        "devin" => devin::READER_REVISION,
+        _ => 0,
+    }
+}
+
+use crate::collector::{self, Collector, MAX_LINE_BYTES};
 use crate::fsx;
 use crate::util::{self, path_text};
 use fast_hash::DualXxh64;
@@ -59,6 +66,8 @@ pub struct LineBox {
     pub omp_track_recovered: bool,
     pub omp_recovered_offsets: Vec<u64>,
     pub omp_recovered_message_cut: bool,
+    pub emitted_usage: bool,
+    pub deduped_usage: bool,
 }
 
 impl LineBox {
@@ -951,6 +960,11 @@ pub fn read_file_with(
     }
     if outcome == Outcome::Ok {
         save_append(collector, kind, path, filekey, line_box, saved_from);
+        if saved_from == 0 {
+            collector.read_whole(kind, filekey);
+        } else {
+            collector.read_extend(kind, filekey);
+        }
     }
     outcome
 }
@@ -960,7 +974,11 @@ fn append_checkpoint<'a>(
     kind: &str,
     key: &str,
 ) -> Option<(&'a crate::prior::PriorKindMap, &'a crate::prior::PriorPrint, u64)> {
-    if collector.capture.is_some() || collector.skip.is_some() || !collector.store_incremental {
+    if collector.capture.is_some()
+        || collector.skip.is_some()
+        || !collector.store_incremental
+        || collector.evidence_backfill(kind, key)
+    {
         return None;
     }
     let prior_map = collector.prior_kind(kind)?;
@@ -1051,32 +1069,24 @@ fn end_hashes(file: &mut std::fs::File, size: u64) -> Option<(String, String)> {
 }
 
 fn save_append(collector: &mut Collector, kind: &str, path: &Path, key: &str, line: &LineBox, from: u64) {
-    if !collector.store_incremental {
-        return;
-    }
-    collector.set_pending(kind, key, |print| {
-        if line.line_ended
+    collector.save_append_state(kind, key, from, |print| {
+        (line.line_ended
             && line.through == print.size
             && !path_text(path).ends_with(".zst")
-            && print.file_identity.is_some()
-            && let Some((head, tail)) = fsx::open_regular(path)
+            && print.file_identity.is_some())
+        .then(|| {
+            let (head, tail) = fsx::open_regular(path)
                 .ok()
-                .and_then(|mut file| end_hashes(&mut file, print.size))
-        {
+                .and_then(|mut file| end_hashes(&mut file, print.size))?;
             let mut parser = line.checkpoint_state(codex::is_plain(kind, path));
             if let Some(key) = &line.claude_checkpoint {
                 parser["claudeLast"] = json!(key);
             }
-            print.append_state = Some(json!({
+            Some(json!({
                 "head": head, "tail": tail, "parser": parser,
-            }));
-        }
-        if from > 0 {
-            print.progress = Some(util::ReadProgress {
-                from: Some(from),
-                ..Default::default()
-            });
-        }
+            }))
+        })
+        .flatten()
     });
 }
 
@@ -1338,7 +1348,7 @@ fn read_open_file(
     let compressed = kind == "codex" && path_text(path).ends_with(".jsonl.zst");
     let skip = line_box.through;
     if plain_codex {
-        line_box.plain_messages = collector.messages_wanted;
+        line_box.plain_messages = collector.wants_plain_messages(kind, filekey);
         if line_box.plain_messages && line_box.codex_prefix.is_none() {
             line_box.codex_prefix = if skip == 0 {
                 Some(DualXxh64::new())
@@ -1806,6 +1816,7 @@ pub fn other_files(
         .iter()
         .filter_map(|p| collector.known_identity(kind, p))
         .collect();
+    let mut cap = collector::FileCap::over(collector, kind, default_paths);
     let mut found = Vec::new();
     for root in other_dirs {
         let start = found.len();
@@ -1813,14 +1824,14 @@ pub fn other_files(
             if !identities.insert(identity) {
                 continue;
             }
+            let admitted = cap.admit(collector, kind, &path);
             found.push(path);
-            if default_paths.len() + found.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 break;
             }
         }
-        let added: Vec<PathBuf> = found[start..].to_vec();
-        collector.count_root(kind, &util::realpath(root), &added);
+        collector.count_root(kind, &util::realpath(root), &found[start..]);
     }
     let mut by_key: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for path in default_paths {
@@ -1864,6 +1875,7 @@ pub fn scan_kind_files(
     other_dirs: &[PathBuf],
 ) -> bool {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut cap = collector::FileCap::default();
     for directory in dirs {
         if !fsx::discovery_metadata(collector, kind, directory).is_some_and(|meta| meta.is_dir())
             || fsx::is_link(directory)
@@ -1873,28 +1885,29 @@ pub fn scan_kind_files(
         let start = paths.len();
         let mut capped = false;
         for path in fsx::walk_files(kind, directory, accept, collector, None) {
+            let admitted = cap.admit(collector, kind, &path);
             paths.push(path);
-            if paths.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 capped = true;
                 break;
             }
         }
-        let added: Vec<PathBuf> = paths[start..].to_vec();
-        collector.count_root(kind, &util::realpath(directory), &added);
+        collector.count_root(kind, &util::realpath(directory), &paths[start..]);
         if collector.expired() || capped {
             break;
         }
     }
     let mut refs: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     if !other_dirs.is_empty() {
-        for (path, copies) in other_files(collector, kind, dirs, &paths.clone(), other_dirs, accept) {
+        let extra = other_files(collector, kind, dirs, &paths, other_dirs, accept);
+        for (path, copies) in extra {
             paths.push(path.clone());
             refs.insert(path, copies);
         }
     }
     if kind == "claude" {
-        return claude::scan_groups(collector, &paths, parse, flush);
+        return claude::scan_groups(collector, paths, parse, flush);
     }
     if kind == "codex" {
         return scan_codex_groups(collector, &paths, parse, flush);
@@ -1914,7 +1927,7 @@ pub fn scan_kind_files(
         distinct.push(path.clone());
     }
     for path in newest_first(&distinct) {
-        if collector.expired() {
+        if collector.expired() || collector.output_full(kind) {
             collector.truncated = true;
             return true;
         }
@@ -1959,7 +1972,7 @@ pub fn scan_kind_files(
         match outcome {
             Outcome::Cut => {
                 if collector::resumable(kind) && !collector.row_cap {
-                    collector.cut_file(kind, &filekey, from, line_box.through, line_box.codex_state(), &path);
+                    let _ = collector.cut_file(kind, &filekey, from, line_box.through, line_box.codex_state(), &path);
                 }
                 return true;
             }
@@ -2366,6 +2379,10 @@ fn scan_codex_work(
     pass: &mut CodexPass,
 ) -> bool {
     for (_, _, filekey, candidates) in work {
+        if collector.expired() || collector.output_full("codex") {
+            collector.truncated = true;
+            return true;
+        }
         let mut handled_as = CodexHandled::Failed;
         for (index, path) in candidates.iter().enumerate() {
             if collector.expired() {
@@ -2412,23 +2429,36 @@ fn scan_codex_work(
                 Outcome::Cut => {
                     if !collector.row_cap && append == 0 {
                         if replaces_prior && from == 0 && line_box.through > 0 {
-                            collector.codex_replaced_files.insert(key.clone());
+                            collector.mark_replaced("codex", &key, collector::ReplaceReason::Content);
                         }
                         line_box.save_plain_codex_messages(collector, &key, false);
-                        collector.cut_file(
+                        if collector.cut_file(
                             "codex",
                             &key,
                             from,
                             line_box.through,
                             line_box.checkpoint_state(codex::is_plain("codex", path)),
                             path,
-                        );
+                        ) {
+                            if from == 0 {
+                                collector.read_whole("codex", &key);
+                            } else {
+                                collector.read_extend("codex", &key);
+                            }
+                        }
                     }
                     return true;
                 }
                 Outcome::Ok => {
                     if replaces_prior && from == 0 && append == 0 {
-                        collector.codex_replaced_files.insert(key.clone());
+                        let reason = if line_box.emitted_usage {
+                            collector::ReplaceReason::Content
+                        } else if line_box.deduped_usage {
+                            collector::ReplaceReason::Moved
+                        } else {
+                            collector::ReplaceReason::Empty
+                        };
+                        collector.mark_replaced("codex", &key, reason);
                     }
                     collector.note_codex_read_from(&key, if append > 0 { append } else { from });
                     save_append(collector, "codex", path, &key, &line_box, append);
@@ -2439,6 +2469,11 @@ fn scan_codex_work(
                     }
                     collector.confirm_file("codex", &key);
                     collector.finish_resumed("codex", &key, from);
+                    if from == 0 && append == 0 {
+                        collector.read_whole("codex", &key);
+                    } else {
+                        collector.read_extend("codex", &key);
+                    }
                     handled_as = CodexHandled::Read(path.clone());
                     break;
                 }

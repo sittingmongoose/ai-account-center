@@ -398,6 +398,7 @@ fn pass(
             batch,
             Call::Answered {
                 packed: args.packed,
+                ledger: args.ledger,
                 answer: Ok(Held::plain(bytes)),
             },
         ));
@@ -607,6 +608,7 @@ async fn soak_pass(
                 batch,
                 Call::Answered {
                     packed: args.packed,
+                    ledger: args.ledger,
                     answer: Ok(Held::plain(bytes)),
                 },
             ));
@@ -844,6 +846,7 @@ fn whole_pass(
                         batch,
                         Call::Answered {
                             packed: args.packed,
+                            ledger: args.ledger,
                             answer: Ok(Held::plain(line)),
                         },
                     ));
@@ -872,6 +875,7 @@ fn whole_pass(
                 return;
             }
             let mut cache = Cache::load(engine, host).expect("load");
+            cache.note_settled(&twin.settled_before);
             let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
             let requests = scan_state::Requests::new(
                 args,
@@ -883,7 +887,7 @@ fn whole_pass(
             let mut claude_state = None;
             for batch in requests.batches.clone() {
                 let args = requests
-                    .args(&batch, &cache.fingerprints)
+                    .args(&batch, &cache.fingerprints, None)
                     .expect("request fits");
                 let packed: Vec<bool> = batch
                     .iter()

@@ -807,6 +807,112 @@ fn devin_null_created_at_reply_retries_when_cut_by_message_cap() {
 }
 
 #[test]
+fn devin_interrupted_reply_without_a_node_time_is_sent_once() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let shown = json!([{"uid": "output_tokens", "group_title": "Token Usage", "kind": {"CumulativeMetric": {
+        "label": "Output tokens", "value": 120.0, "tail": " token", "plural_tail": " tokens", "prefix": ""}}}]);
+    let interrupted = json!({"message_id": "m-interrupted", "role": "assistant",
+        "metadata": {"created_at": util::iso_from_ms(1_794_430_000_000), "generation_model": "swe-2-max",
+                     "request_id": "req-m-interrupted", "finish_reason": null, "response_dimensions": shown,
+                     "metrics": {"ttft_ms": 900, "total_time_ms": 4000, "input_tokens": null, "output_tokens": 0,
+                                 "cache_read_tokens": null, "cache_creation_tokens": null}}});
+    conn.execute(
+        "INSERT INTO message_nodes VALUES (1, 's-devin', ?1, NULL)",
+        [interrupted.to_string()],
+    )
+    .unwrap();
+    let first = scan(home.path(), &["devin"], None, true);
+    let want = key16("aac-msg-v1:devin:s-devin:m-interrupted");
+    let sent = messages(&first);
+    assert!(
+        sent.iter()
+            .any(|m| m["key"] == want.as_str() && m["i"] == 0 && m["o"] == 120),
+        "{sent:?}"
+    );
+    assert!(first["kinds"]["devin"].get("unreadableRecords").is_none(), "{first}");
+    devin_insert(&conn, 2, "m-later", 1_794_430_060, 100);
+    let second = scan(home.path(), &["devin"], Some(&first), true);
+    let resent = messages(&second);
+    assert!(
+        !resent.iter().any(|m| m["key"] == want.as_str()),
+        "the interrupted reply is in the null-time digest, so it is not sent again: {resent:?}"
+    );
+    assert!(
+        resent
+            .iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:devin:s-devin:m-later").as_str()),
+        "{resent:?}"
+    );
+}
+
+#[test]
+fn devin_prints_from_another_reader_revision_are_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    devin_insert(&conn, 1, "m-whole", 1_794_430_000, 71);
+    let shown = json!([{"uid": "output_tokens", "group_title": "Token Usage", "kind": {"CumulativeMetric": {
+        "label": "Output tokens", "value": 120.0, "tail": " token", "plural_tail": " tokens", "prefix": ""}}}]);
+    let interrupted = json!({"message_id": "m-interrupted", "role": "assistant",
+        "metadata": {"created_at": util::iso_from_ms(1_794_430_060_000), "generation_model": "swe-2-max",
+                     "request_id": "req-m-interrupted", "finish_reason": null, "response_dimensions": shown,
+                     "metrics": {"ttft_ms": 900, "total_time_ms": 4000, "input_tokens": null, "output_tokens": 0,
+                                 "cache_read_tokens": null, "cache_creation_tokens": null}}});
+    conn.execute(
+        "INSERT INTO message_nodes VALUES (2, 's-devin', ?1, 1794430060)",
+        [interrupted.to_string()],
+    )
+    .unwrap();
+    let want = key16("aac-msg-v1:devin:s-devin:m-interrupted");
+    let output = |answer: &Value| -> u64 {
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["o"].as_u64().unwrap_or(0))
+            .sum()
+    };
+    let cold = scan(home.path(), &["devin"], None, true);
+    let mut earlier = cold.clone();
+    for print in earlier["kinds"]["devin"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let print = print.as_object_mut().unwrap();
+        print.remove("readerRevision");
+        print.insert("unreadableRecords".into(), json!(1));
+        print.insert("oldestUnreadableMs".into(), json!(1_794_430_060_000_i64));
+    }
+    let upgraded = scan(home.path(), &["devin"], Some(&earlier), true);
+    let devin = &upgraded["kinds"]["devin"];
+    assert!(
+        devin.get("unreadableRecords").is_none() && devin.get("partial").is_none(),
+        "a print another reader revision made is read again, not replayed: {devin}"
+    );
+    assert_eq!(devin["state"], "ok", "{devin}");
+    assert_eq!(output(&upgraded), output(&cold));
+    assert_eq!(output(&cold), 130);
+    assert!(
+        messages(&upgraded)
+            .iter()
+            .any(|m| m["key"] == want.as_str() && m["i"] == 0 && m["o"] == 120),
+        "{upgraded}"
+    );
+    for print in cold["kinds"]["devin"]["fingerprints"].as_object().unwrap().values() {
+        assert_eq!(print["readerRevision"], 1, "{print}");
+    }
+    let steady = scan(home.path(), &["devin"], Some(&upgraded), true);
+    assert!(
+        messages(&steady).is_empty(),
+        "the current revision's print is reused: {steady}"
+    );
+    assert!(steady["rows"].as_array().unwrap().is_empty(), "{steady}");
+    assert_eq!(steady["kinds"]["devin"]["state"], "ok");
+    assert!(steady["kinds"]["devin"].get("unreadableRecords").is_none());
+}
+
+#[test]
 fn store_messages_false_changed_read_preserves_mark_and_sends_new_rows() {
     let home = tempfile::tempdir().unwrap();
     let zdb = home.path().join(".zcode/cli/db/db.sqlite");
@@ -1886,7 +1992,7 @@ fn bounded_scan(home: &Path, kind: &str, prior: Option<&Value>, cap: usize) -> V
 }
 
 #[test]
-fn cursor_copy_of_a_run_dropped_by_the_fallback_is_sent_after_the_original_loses_it() {
+fn cursor_copy_of_a_run_deferred_by_a_file_page_is_sent_after_the_original_loses_it() {
     let home = tempfile::tempdir().unwrap();
     let original = cursor_store_at(home.path(), "a-original", true);
     let copy = cursor_store_at(home.path(), "b-copy", true);
@@ -1895,7 +2001,16 @@ fn cursor_copy_of_a_run_dropped_by_the_fallback_is_sent_after_the_original_loses
     cursor_run(&original, "keeper-run", now - 2 * 3_600_000 + 1000, 50);
     cursor_run(&copy, "shared-run", now - 2 * 3_600_000, 100);
     let fallback = cursor_bounded_scan(home.path(), None, 1);
-    assert!(fallback.get("messages").is_none(), "hours-only fallback: {fallback}");
+    let paged = fallback["kinds"]["cursor"]["fingerprints"].as_object().unwrap();
+    assert_eq!(paged.len(), 1, "one store per page: {fallback}");
+    assert_eq!(fallback["kinds"]["cursor"]["partial"], true, "{fallback}");
+    assert_eq!(fallback["truncated"], true, "{fallback}");
+    assert!(
+        messages(&fallback)
+            .iter()
+            .all(|m| paged.contains_key(m["f"].as_str().unwrap())),
+        "{fallback}"
+    );
 
     Connection::open(&original)
         .unwrap()
@@ -4111,6 +4226,15 @@ fn r74_cursor_single_oversized_store_pages_and_settles() {
 
 #[test]
 fn r74_cursor_multiple_oversized_stores_page_and_settle() {
+    cursor_multiple_oversized_stores_page_and_settle(true);
+}
+
+#[test]
+fn r74_cursor_multiple_oversized_stores_settle_for_a_central_without_cursor_tombstones() {
+    cursor_multiple_oversized_stores_page_and_settle(false);
+}
+
+fn cursor_multiple_oversized_stores_page_and_settle(declared: bool) {
     let home = tempfile::tempdir().unwrap();
     let at_ms = (now_ms() / 3_600_000 - 2) * 3_600_000;
     let at_iso = util::iso_from_ms(at_ms);
@@ -4121,7 +4245,9 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
     write_cursor_store(&db_b, "store-b", &model, 250, &at_iso);
 
     let cutoff = at_ms - 86_400_000;
-    let base_req = json!({"kinds": ["cursor"], "minDateMs": cutoff, "messages": false, "cwd": false});
+    let store = json!({"cursorTombstones": declared});
+    let base_req = json!({"kinds": ["cursor"], "minDateMs": cutoff, "messages": false, "cwd": false,
+        "fingerprints": {"_store": store.clone()}});
     let uncapped_bytes = bounded_in_process(home.path(), &base_req, 64 * 1024 * 1024);
     let cap = uncapped_bytes.len() * 2 / 3;
 
@@ -4180,6 +4306,7 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
     assert_eq!(saved.len(), 3);
     assert_eq!(seen_sessions.len(), 750);
 
+    let held: BTreeSet<String> = saved.keys().cloned().collect();
     fs::remove_dir_all(home.path().join(".cursor/projects/p-a")).unwrap();
     let mut deleted_settled = false;
     for step in 0..8 {
@@ -4198,7 +4325,25 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
         deleted_settled,
         "deleting 1 of 3 oversized cursor stores did not settle"
     );
-    assert_eq!(saved.len(), 2);
+    let graves = saved
+        .values()
+        .filter(|print| {
+            print["head"]
+                .as_str()
+                .is_some_and(|head| head.starts_with(aac_usage::TOMBSTONE_HEAD))
+        })
+        .count();
+    if declared {
+        assert_eq!(
+            saved.keys().cloned().collect::<BTreeSet<_>>(),
+            held,
+            "the deleted store keeps its key as a tombstone"
+        );
+        assert_eq!(graves, 1, "only the deleted store is a tombstone");
+    } else {
+        assert_eq!(saved.len(), 2, "the deleted store leaves as before");
+        assert_eq!(graves, 0);
+    }
 
     let devin_db = home.path().join(".local/share/devin/cli/sessions.db");
     fs::create_dir_all(devin_db.parent().unwrap()).unwrap();
@@ -4237,7 +4382,7 @@ fn r74_cursor_multiple_oversized_stores_page_and_settle() {
             "minDateMs": cutoff,
             "messages": false,
             "cwd": false,
-            "fingerprints": {"cursor": Value::Object(saved.clone())},
+            "fingerprints": {"_store": store.clone(), "cursor": Value::Object(saved.clone())},
         });
         if !saved_devin.is_empty() {
             req["fingerprints"]["devin"] = Value::Object(saved_devin.clone());

@@ -1,6 +1,7 @@
 use super::{LineBox, Outcome, newest_first, omp_oversized_may_carry_usage, read_file_with};
-use crate::collector::{Collector, MAX_FILES, MAX_LINE_BYTES};
+use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
+use crate::evidence::{Clock, Record};
 use crate::fsx::{self, skipped};
 use crate::util::{self, abspath, path_text};
 use serde_json::Value;
@@ -1085,21 +1086,29 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
     if super::kimi::is_kimi_code_usage(Some(&model), provider.as_deref()) {
         provider = Some(super::kimi::KIMI_CODE_ROUTE.to_string());
     }
-    collector.add(kind, filekey, &model, provider.as_deref(), &hour, tokens, cost);
     let session = line_box.session.clone();
     let session_key = util::session_key(kind, session.as_deref());
-    collector.sadd(
+    let id = match record.get("id").and_then(Value::as_str) {
+        Some(id) => format!("{id}@{epoch_ms}"),
+        None => util::record_tuple(None, epoch_ms, &model, &tokens),
+    };
+    collector.usage(&Record {
         kind,
         filekey,
-        session_key.as_deref(),
-        &model,
-        provider.as_deref(),
-        epoch_ms,
+        ids: &[id.as_str()],
+        at: epoch_ms,
+        hour: &hour,
+        model: &model,
+        provider: provider.as_deref(),
+        session: session_key.as_deref(),
         tokens,
         cost,
-    );
+        clock: Clock::Verified,
+        stamped: false,
+        events: 1,
+    });
     if let Some(raw) = session.as_deref() {
-        collector.note_session(kind, raw, line_box.cwd.clone());
+        collector.note_session(kind, Some(filekey), raw, line_box.cwd.clone());
     }
     if line_box.offset >= line_box.message_from {
         let id = record.get("id").and_then(Value::as_str).map(str::to_string);
@@ -1228,24 +1237,26 @@ pub fn collect(
     }
     let accept = |name: &str| name.ends_with(".jsonl") || is_session_filename(name);
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut cap = crate::collector::FileCap::default();
     for root in &roots {
         let start = paths.len();
         let mut capped = false;
         for path in fsx::walk_files("omp", root, &accept, collector, None) {
+            let admitted = cap.admit(collector, "omp", &path);
             paths.push(path);
-            if paths.len() > MAX_FILES {
+            if !admitted {
                 collector.truncated = true;
                 capped = true;
                 break;
             }
         }
-        let added = paths[start..].to_vec();
-        collector.count_root("omp", root, &added);
+        collector.count_root("omp", root, &paths[start..]);
         if collector.expired() || capped {
             break;
         }
     }
     let ordered = drop_resume_copies(&newest_first(&paths));
+    drop(paths);
     let mut regular = Vec::with_capacity(ordered.len());
     let mut repairs: Vec<(u64, PathBuf)> = Vec::new();
     for path in ordered {
@@ -1257,7 +1268,7 @@ pub fn collect(
     }
     repairs.sort_by_key(|(size, _)| *size);
     for path in regular.into_iter().chain(repairs.into_iter().map(|(_, p)| p)) {
-        if collector.expired() {
+        if collector.expired() || collector.output_full("omp") {
             collector.truncated = true;
             return "ok";
         }

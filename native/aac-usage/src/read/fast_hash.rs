@@ -13,6 +13,12 @@ const DOMAIN: &[u8; 15] = b"aac-xxh64x2-v1:";
 const MIDSTATE_BYTES: usize = 32 + 32 + 8;
 const MIDSTATE_TEXT_LEN: usize = 96;
 
+pub(crate) fn key_hash(key: &str) -> u64 {
+    let mut hash = DualXxh64::new();
+    hash.update(key.as_bytes());
+    hash.finish_u128().0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DualXxh64 {
     a: [u64; 4],
