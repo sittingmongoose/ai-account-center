@@ -355,6 +355,7 @@ export function volcanic(kit) {
   bay.getObjectByName('Stratovolcano and lava deltas').userData.bluff=true;
   islandSunset(kit,{...light,...backcloth.uniforms});
   lavaBombs(kit,bay,surface.molten.value);
+  const distant=-86,foot=39;
   function place() {
     const folded=phase.folded;
     const angle=root.rotation.y;
@@ -367,7 +368,8 @@ export function volcanic(kit) {
     local.basin.value=relief;
     cloud.scale.set(1-.105*relief,1-.246*relief,1);
     cloud.material.uniforms.ceiling.value=2;
-    mount.position.set(folded ? -2.2 : -2,0,folded ? -33.6 : -86);
+    const waterline=phase.passes?.[0]?.waterline ?? distant+foot;
+    mount.position.set(folded ? -2.2 : -2,0,folded ? -33.6 : waterline-foot);
     const rise=.024+.976*light.reveal.value;
     if (folded) mount.scale.set(.952,1.27*rise,.185);
     else mount.scale.set(2.13,1.54*rise,.413);

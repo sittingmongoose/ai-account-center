@@ -429,6 +429,7 @@ function floorStage(out, { turn, foot, span, height, hero = 0 }, { halfWidth, ha
 function windowStage(out, inner, { kind, heatView, detail, spread, inspection }, opening, distance) {
 	const set = stages[heatView] ?? stages[kind];
 	floorStage(out, set, opening, distance);
+	out.waterline = out.centre.x * Math.sin(out.turn) + out.centre.y * Math.tan(out.tilt) + out.centre.z * Math.cos(out.turn);
 	if (spread) approachStage(out, subjectStage(inner, modelCorners, { tilt: tilts.unfolded }, opening, distance), spread);
 	const frame = inspection?.windowFrame;
 	if (detail && frame) approachStage(out, subjectStage(inner, frame.corners, frame, opening, distance), detail);
@@ -441,7 +442,7 @@ function aboveLand(position, land) {
 	return spare > -easing ? (easing - spare) ** 2 / (4 * easing) : -spare;
 }
 
-function windowCamera(pass, head, { widthMm, heightMm }, { centre, turn, tilt, units, hero, heroRise }, opening, neutralDepth, scratch, land) {
+function windowCamera(pass, head, { widthMm, heightMm }, { centre, turn, tilt, units, hero, heroRise, waterline }, opening, neutralDepth, scratch, land) {
 	const { camera, seat } = pass;
 	camera.quaternion.setFromEuler(heading.set(-tilt, turn, 0));
 	seat.copy(centre).add(scratch.set(0, 0, units * neutralDepth).applyQuaternion(camera.quaternion));
@@ -471,6 +472,7 @@ function windowCamera(pass, head, { widthMm, heightMm }, { centre, turn, tilt, u
 	pass.unitsPerMm = units;
 	pass.glassDistance = units * eye.z;
 	pass.shore = -centre.y / (units * Math.cos(tilt));
+	pass.waterline = waterline;
 }
 
 function panel(camera, eye, unitsPerMm, rotation, widthMm, bottom, top) {

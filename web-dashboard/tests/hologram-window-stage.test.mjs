@@ -690,6 +690,27 @@ test('Cove shows its whole ring of shares above the controls, wide and close, an
   }
 });
 
+test('Cove runs over both side borders without a gap in the wide view: its mountain meets its sea in front of the glass, from every seat',t=>{
+  const world=stand(t,play('ring'),screens[0]),shown=['Stratovolcano and lava deltas','Cove surface'].map(name=>world.scene.getObjectByName(name));
+  const ray=new Raycaster(),toward=new Vector3();
+  for (const screen of screens.slice(0,3)) {
+    world.resize(screen);
+    const [halfWidth,halfHeight]=[screen.widthMm/2,screen.heightMm/2];
+    for (const eye of [...sitting,leaning]) {
+      const pass=world.look(eye,false,16),{right,up,point,units}=glass(pass),{position}=pass.camera,behind=[];
+      for (const side of [-1,1]) for (const inward of [7,10]) for (let y=halfHeight-6;y>0;y-=3) {
+        toward.copy(point).addScaledVector(right,side*(halfWidth-inward)*units).addScaledVector(up,y*units).sub(position);
+        const away=toward.length(),hits=[];
+        ray.set(position,toward.normalize());
+        for (const node of shown) Mesh.prototype.raycast.call(node,ray,hits);
+        const nearest=Math.min(...hits.map(({distance})=>distance));
+        if (!(nearest<away)) behind.push({side,inward,y,mm:(nearest/away-1)*seatDistance});
+      }
+      assert.deepEqual(behind,[],`${screen.name} from ${eye}`);
+    }
+  }
+});
+
 test('The strip of land before the scene belongs to the wide view: the close view and the opened chart keep the whole opening',()=>{
   const projection=createProjection();
   for (const screen of screens.slice(0,3)) for (const kind of kinds) {

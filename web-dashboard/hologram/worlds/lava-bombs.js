@@ -7,7 +7,7 @@ const {PI,atan2,cos,sin,sqrt,abs,min,max,pow,hypot,floor,exp}=Math;
 const west=new THREE.Vector3(-.51,.43,-.74).normalize();
 const waterline=0,tumble=[.36,.82,.44];
 const weight=8.27,fuse=.15,impact=3.1,launch=1.1,burst=2.3,flight=impact+burst,period=5.9,start=1-1.2/period;
-const channel={size:7.4,lift:7.2,lands:[[-2.5,-32],[.5,-35]]},shallows={size:3.46,lift:6.27,lands:[[26,26],[-28.5,24]]};
+const channel={size:7.4,lift:7.2,lands:[[-2.5,-32],[.5,-35]]},shallows={size:3.46,lift:6.27,lands:[[26,26],[-27.5,24]]};
 const hot=[1,.26,.022],amber=[1,.5,.085],gold=[1,.74,.27];
 
 function cells(count,random) {
