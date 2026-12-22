@@ -603,6 +603,7 @@ export function createWorld(view) {
       const step = passes[0].hero ?? 0;
       if (step !== (visible.phase.heroStep ?? 0)) {
         visible.phase.heroStep = step;
+        visible.phase.heroRise = passes[0].heroRise ?? 0;
         visible.tick();
       }
       visible.phase.captionScale = airspace?.captionScale ?? 1;

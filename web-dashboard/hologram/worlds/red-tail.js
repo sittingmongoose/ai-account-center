@@ -459,6 +459,7 @@ export function redTail(THREE,kit,prepare=build=>build()) {
     mesh.quaternion.copy(hawk.heading);
     sunlight.copy(sun).applyQuaternion(inverse.copy(mesh.quaternion).invert());
     origin.z+=kit.phase?.heroStep??0;
+    origin.y+=kit.phase?.heroRise??0;
     pass=THREE.MathUtils.smootherstep(tau,.545,.653)*(1.-THREE.MathUtils.smootherstep(tau,.795,.874));
     position();
   });

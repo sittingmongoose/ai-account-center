@@ -349,6 +349,7 @@ const stageAspect = .59;
 const subjectFill = .97;
 const heroLead = 85;
 const heroRow = 26;
+const heroClimb = 1.25;
 const foreground = .6;
 export const tilts = { wide: .7, close: .54, unfolded: .24, steepest: 1.24 };
 const stages = {
@@ -402,6 +403,7 @@ function subjectStage(out, corners, { tilt, fill = subjectFill, aside = 0, rise 
 
 function approachStage(out, { centre, tilt, units, hero }, amount) {
 	out.turn *= 1 - amount;
+	out.heroRise = heroClimb * Math.abs(hero - out.hero) * Math.sqrt(amount * (1 - amount));
 	out.hero = MathUtils.lerp(out.hero, hero, amount);
 	out.tilt = MathUtils.lerp(out.tilt, tilt, amount);
 	out.units = MathUtils.lerp(out.units, units, amount);
@@ -411,6 +413,7 @@ function approachStage(out, { centre, tilt, units, hero }, amount) {
 function floorStage(out, { turn, foot, span, height, hero = 0 }, { halfWidth, halfHeight, sill }, distance) {
 	out.turn = turn;
 	out.hero = hero;
+	out.heroRise = 0;
 	out.tilt = tilts.wide;
 	const units = span * .5 * Math.max(1 / halfWidth, stageAspect / halfHeight), middle = foreground * sill;
 	const apron = distance * (middle - sill) / (distance * Math.sin(out.tilt) - sill * Math.cos(out.tilt));
@@ -438,7 +441,7 @@ function aboveLand(position, land) {
 	return spare > -easing ? (easing - spare) ** 2 / (4 * easing) : -spare;
 }
 
-function windowCamera(pass, head, { widthMm, heightMm }, { centre, turn, tilt, units, hero }, opening, neutralDepth, scratch, land) {
+function windowCamera(pass, head, { widthMm, heightMm }, { centre, turn, tilt, units, hero, heroRise }, opening, neutralDepth, scratch, land) {
 	const { camera, seat } = pass;
 	camera.quaternion.setFromEuler(heading.set(-tilt, turn, 0));
 	seat.copy(centre).add(scratch.set(0, 0, units * neutralDepth).applyQuaternion(camera.quaternion));
@@ -454,6 +457,7 @@ function windowCamera(pass, head, { widthMm, heightMm }, { centre, turn, tilt, u
 	);
 	camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
 	pass.hero = hero;
+	pass.heroRise = heroRise;
 	pass.opening = opening;
 	pass.safeTop = 2 * opening.ceiling / heightMm;
 	pass.safeBottom = 2 * opening.sill / heightMm;
