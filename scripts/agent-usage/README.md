@@ -34,6 +34,10 @@ folder, as the dashboard's owner set it, and `aac-usage rules` includes them.
   keeps its own older `readAt`, and the read problem is listed. A stale number is old, not
   current. The disk is the one holding the home folder on Linux and on the dashboard's own
   computer, the data volume on a Mac and the system drive on Windows; no path is published.
+  `gpus` lists every NVIDIA graphics card with `name`, `busyPercent`, `memoryFreeBytes`,
+  `memoryTotalBytes`, `temperatureC` and its own `readAt` and `stale`; a value the card does not
+  report is `null`. An empty list means the computer has no such card, and `gpus: null` means it
+  gave no reading, as on a computer without NVIDIA's `nvidia-smi`.
 
 ## Which account is which
 

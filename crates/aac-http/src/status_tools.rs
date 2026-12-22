@@ -1,3 +1,4 @@
+use aac_status::produce::graphics::{self, GraphicsCard};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -6,7 +7,7 @@ pub(crate) struct BrowserState {
     pub caps: Json,
     pub browsers: Vec<Json>,
     pub records: Vec<Json>,
-    pub gpu_util: Option<i64>,
+    pub graphics: Option<Vec<GraphicsCard>>,
     pub mem_gb: Option<f64>,
     pub display_problem: Option<String>,
     pub p1000: bool,
@@ -21,7 +22,7 @@ pub(crate) fn read_browser_state(
     browser_prefix: &str,
     record_prefix: Option<&str>,
     mem_gb: Option<f64>,
-    gpu_util: Option<i64>,
+    graphics: Option<Vec<GraphicsCard>>,
     display_problem: Option<String>,
 ) -> Result<BrowserState, String> {
     let caps = read_json(config_path, "browser-check caps")?;
@@ -36,7 +37,7 @@ pub(crate) fn read_browser_state(
         caps,
         browsers,
         records,
-        gpu_util,
+        graphics,
         mem_gb,
         display_problem,
         p1000: config_path.ends_with("p1000-agent.json"),
@@ -247,6 +248,10 @@ fn phone_capacity(capacity: Option<&Json>) -> Option<Json> {
     Some(Json::Object(phones))
 }
 
+fn first_card_busy(cards: Option<&[GraphicsCard]>) -> Option<i64> {
+    cards?.first()?.busy_percent
+}
+
 fn browser_state_json(state: &BrowserState, now: f64, phones: Option<&Json>) -> Json {
     let browsers: Vec<&Json> = state.browsers.iter().filter(|row| live(row)).collect();
     let records: Vec<&Json> = state.records.iter().filter(|row| live(row)).collect();
@@ -336,7 +341,11 @@ fn browser_state_json(state: &BrowserState, now: f64, phones: Option<&Json>) -> 
     out.insert("recording_weight".to_owned(), json!(recording_weight));
     out.insert("inventory".to_owned(), json!({"state":"fresh","retries":0}));
     out.insert("inventory_trace".to_owned(), json!([]));
-    out.insert("gpu_util".to_owned(), json!(state.gpu_util));
+    out.insert(
+        "gpu_util".to_owned(),
+        json!(first_card_busy(state.graphics.as_deref())),
+    );
+    out.insert("graphics".to_owned(), json!(state.graphics));
     out.insert("mem_gb".to_owned(), json!(state.mem_gb));
     out.insert("display_problem".to_owned(), json!(state.display_problem));
     out.insert("snapshot".to_owned(), Json::Null);
@@ -492,7 +501,7 @@ pub(crate) async fn read_local_browser_state(machine: &Json) -> Result<BrowserSt
     read_local_browser_state_with(
         &backend,
         local_mem_gb,
-        local_gpu_util,
+        local_graphics,
         local_display_problem,
     )
     .await
@@ -501,7 +510,7 @@ pub(crate) async fn read_local_browser_state(machine: &Json) -> Result<BrowserSt
 async fn read_local_browser_state_with<FM, FG, FD, FutM, FutG, FutD>(
     backend: &LocalBackend,
     mem_gb: FM,
-    gpu_util: FG,
+    graphics: FG,
     display_problem: FD,
 ) -> Result<BrowserState, String>
 where
@@ -509,7 +518,7 @@ where
     FG: FnOnce() -> FutG,
     FD: FnOnce() -> FutD,
     FutM: std::future::Future<Output = Option<f64>>,
-    FutG: std::future::Future<Output = Option<i64>>,
+    FutG: std::future::Future<Output = Option<Vec<GraphicsCard>>>,
     FutD: std::future::Future<Output = Option<String>>,
 {
     let mut state = read_browser_state(
@@ -523,7 +532,7 @@ where
         None,
     )?;
     state.mem_gb = mem_gb().await;
-    state.gpu_util = gpu_util().await;
+    state.graphics = graphics().await;
     state.display_problem = display_problem().await;
     Ok(state)
 }
@@ -567,10 +576,10 @@ async fn local_mem_gb() -> Option<f64> {
     Some(rounded(kib / 1024.0 / 1024.0))
 }
 
-async fn local_gpu_util_with(
+async fn local_graphics_with(
     program: &std::path::Path,
     device_paths: &[&std::path::Path],
-) -> Option<i64> {
+) -> Option<Vec<GraphicsCard>> {
     if cfg!(target_os = "macos") {
         return None;
     }
@@ -579,28 +588,27 @@ async fn local_gpu_util_with(
     }
     let result = crate::status_run::run(
         program,
-        &[
-            "--query-gpu=utilization.gpu".to_owned(),
-            "--format=csv,noheader,nounits".to_owned(),
-        ],
+        &graphics::QUERY_ARGS.map(str::to_owned),
         4_000,
         4096,
     )
     .await;
-    result.stdout.lines().next()?.trim().parse().ok()
+    (result.code == Some(0))
+        .then(|| graphics::parse_cards(&result.stdout))
+        .flatten()
 }
 
 const GPU_READING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct GpuReading {
     taken_at: std::time::Instant,
-    util: Option<i64>,
+    cards: Option<Vec<GraphicsCard>>,
 }
 
 static GPU_READING: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::const_new(None);
 
-async fn local_gpu_util() -> Option<i64> {
-    local_gpu_util_cached(
+async fn local_graphics() -> Option<Vec<GraphicsCard>> {
+    local_graphics_cached(
         &GPU_READING,
         std::path::Path::new("nvidia-smi"),
         &[
@@ -612,24 +620,24 @@ async fn local_gpu_util() -> Option<i64> {
     .await
 }
 
-async fn local_gpu_util_cached(
+async fn local_graphics_cached(
     reading: &tokio::sync::Mutex<Option<GpuReading>>,
     program: &std::path::Path,
     device_paths: &[&std::path::Path],
     now: std::time::Instant,
-) -> Option<i64> {
+) -> Option<Vec<GraphicsCard>> {
     let mut reading = reading.lock().await;
     if let Some(kept) = reading.as_ref()
         && now.duration_since(kept.taken_at) < GPU_READING_INTERVAL
     {
-        return kept.util;
+        return kept.cards.clone();
     }
-    let util = local_gpu_util_with(program, device_paths).await;
+    let cards = local_graphics_with(program, device_paths).await;
     *reading = Some(GpuReading {
         taken_at: now,
-        util,
+        cards: cards.clone(),
     });
-    util
+    cards
 }
 
 async fn local_display_problem() -> Option<String> {
@@ -673,7 +681,7 @@ pub(crate) async fn read_remote_browser_state(
         caps: raw["caps"].clone(),
         browsers: raw["browsers"].as_array().cloned().unwrap_or_default(),
         records: raw["records"].as_array().cloned().unwrap_or_default(),
-        gpu_util: raw["gpu_util"].as_i64(),
+        graphics: raw["graphics"].as_str().and_then(graphics::parse_cards),
         mem_gb: raw["mem_gb"].as_f64(),
         display_problem: raw["display_problem"].as_str().map(str::to_owned),
         intel: raw["intel"] == true,
@@ -684,7 +692,8 @@ pub(crate) async fn read_remote_browser_state(
 fn remote_browser_command(host: aac_status::produce::machines::HostOs) -> String {
     use aac_status::produce::machines::HostOs;
     if host == HostOs::Windows {
-        let script = r#"$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $base=Join-Path $env:LOCALAPPDATA 'agent-browser'; $cfg=Get-Content -LiteralPath (Join-Path $base 'config.json') -Raw | ConvertFrom-Json; $dead='complete','completed','stopped','failed','error','expired','crashed','gone'; $rows=@(Get-ChildItem -LiteralPath (Join-Path $base 'sessions') -Filter *.json | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json } | Where-Object { $dead -notcontains $_.status }); $caps=@{}; foreach($k in 'max_recordings','max_browsers','max_browsers_while_recording','max_total_encoder_sessions','recording_budget','stream_weight','reserved_sunshine_streams','hevc_weight','default_codec'){ if($null -ne $cfg.$k){$caps[$k]=$cfg.$k} }; $gpu=$null; try{$gpu=[int](nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1)}catch{}; $os=Get-CimInstance Win32_OperatingSystem; [ordered]@{caps=$caps;browsers=$rows;records=@();gpu_util=$gpu;mem_gb=[math]::Round($os.FreePhysicalMemory/1MB,1);display_problem=$null;intel=$false;p1000=$false} | ConvertTo-Json -Depth 8 -Compress"#;
+        let script = r#"$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $base=Join-Path $env:LOCALAPPDATA 'agent-browser'; $cfg=Get-Content -LiteralPath (Join-Path $base 'config.json') -Raw | ConvertFrom-Json; $dead='complete','completed','stopped','failed','error','expired','crashed','gone'; $rows=@(Get-ChildItem -LiteralPath (Join-Path $base 'sessions') -Filter *.json | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json } | Where-Object { $dead -notcontains $_.status }); $caps=@{}; foreach($k in 'max_recordings','max_browsers','max_browsers_while_recording','max_total_encoder_sessions','recording_budget','stream_weight','reserved_sunshine_streams','hevc_weight','default_codec'){ if($null -ne $cfg.$k){$caps[$k]=$cfg.$k} }; $graphics=$null; try{$cards=@(nvidia-smi @graphics_query@); if($LASTEXITCODE -eq 0){$graphics=$cards -join "`n"}}catch{}; $os=Get-CimInstance Win32_OperatingSystem; [ordered]@{caps=$caps;browsers=$rows;records=@();graphics=$graphics;mem_gb=[math]::Round($os.FreePhysicalMemory/1MB,1);display_problem=$null;intel=$false;p1000=$false} | ConvertTo-Json -Depth 8 -Compress"#
+            .replace("@graphics_query@", &graphics::quoted_query());
         let encoded = {
             use base64::Engine;
             let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -703,12 +712,20 @@ caps=$(jq -c '{max_recordings,max_browsers,max_browsers_while_recording,max_tota
 read_registry(){ p=$1; set -- "$base"/"$p"*.json; if [ ! -e "$1" ]; then printf '[]'; return; fi; jq -s -c 'map(select((.status // "") | test("^(complete|completed|stopped|failed|error|expired|crashed|gone)$";"i") | not))' "$@"; }
 browsers=$(read_registry "$prefix")
 if [ -n "$rprefix" ]; then records=$(read_registry "$rprefix"); else records='[]'; fi
-gpu='null'; if command -v nvidia-smi >/dev/null 2>&1; then v=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | awk 'NR==1{gsub(/ /,"",$0); print $0}'); case "$v" in ''|*[!0-9]*) ;; *) gpu=$v;; esac; fi
+@read_graphics@
 if [ "$(uname -s)" = Darwin ]; then mem=$(vm_stat | awk '/page size of/{p=$4} /Pages free:/{f=$3} /Pages inactive:/{i=$3} /Pages speculative:/{s=$3} END{printf "%.1f",(f+i+s)*p/1073741824}'); display='null'
 else mem=$(awk '/^MemAvailable:/{printf "%.1f",$2/1048576}' /proc/meminfo); display='null'; if [ -f /etc/p1000-agent.json ] || [ -f /etc/intel-agent.json ]; then export DISPLAY=:0 XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}"; if ! xset q >/dev/null 2>&1; then display=$(jq -nc --arg v "cannot open X display :0 using $XAUTHORITY" '$v'); elif ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f][0-9a-f]*'; then display=$(jq -nc --arg v 'no window manager on :0; the X server may be at the lightdm greeter; restore its login session in an idle window' '$v'); fi; fi
 fi
-jq -nc --argjson caps "$caps" --argjson browsers "$browsers" --argjson records "$records" --argjson gpu "$gpu" --argjson mem "$mem" --argjson display "$display" --argjson intel "$intel" --argjson p1000 "$p1000" '{caps:$caps,browsers:$browsers,records:$records,gpu_util:$gpu,mem_gb:$mem,display_problem:$display,intel:$intel,p1000:$p1000}'
-"#.to_owned()
+jq -nc --argjson caps "$caps" --argjson browsers "$browsers" --argjson records "$records" --argjson graphics "$graphics" --argjson mem "$mem" --argjson display "$display" --argjson intel "$intel" --argjson p1000 "$p1000" '{caps:$caps,browsers:$browsers,records:$records,graphics:$graphics,mem_gb:$mem,display_problem:$display,intel:$intel,p1000:$p1000}'
+"#
+    .replace("@read_graphics@", &unix_graphics_command())
+}
+
+fn unix_graphics_command() -> String {
+    format!(
+        "graphics='null'; if command -v nvidia-smi >/dev/null 2>&1 && cards=$(nvidia-smi {} 2>/dev/null); then graphics=$(jq -nc --arg cards \"$cards\" '$cards'); fi",
+        graphics::quoted_query()
+    )
 }
 
 pub(crate) fn read_simlock_worker(
@@ -1097,14 +1114,14 @@ mod tests {
             "browser-",
             None,
             Some(12.3),
-            Some(7),
+            graphics::parse_cards(P1000_ANSWER),
             None,
         )
         .unwrap();
         assert_eq!(state.caps["max_browsers"], 2);
         assert_eq!(state.browsers.len(), 1);
         assert_eq!(state.mem_gb, Some(12.3));
-        assert_eq!(state.gpu_util, Some(7));
+        assert_eq!(first_card_busy(state.graphics.as_deref()), Some(7));
     }
 
     #[test]
@@ -1178,7 +1195,7 @@ mod tests {
                 "created": 100.0,
             })],
             records: Vec::new(),
-            gpu_util: Some(7),
+            graphics: graphics::parse_cards(P1000_ANSWER),
             mem_gb: Some(12.3),
             display_problem: None,
             p1000: false,
@@ -1273,7 +1290,7 @@ mod tests {
             caps: json!({"max_browsers": 10, "max_recordings": 6}),
             browsers: Vec::new(),
             records: Vec::new(),
-            gpu_util: Some(12),
+            graphics: Some(Vec::new()),
             mem_gb: Some(18.5),
             display_problem: None,
             p1000: false,
@@ -1444,7 +1461,7 @@ mod tests {
             },
             move || async move {
                 c2.fetch_add(1, Ordering::SeqCst);
-                Some(42)
+                graphics::parse_cards(P1000_ANSWER)
             },
             move || async move {
                 c3.fetch_add(1, Ordering::SeqCst);
@@ -1475,7 +1492,7 @@ mod tests {
             },
             move || async move {
                 c2.fetch_add(1, Ordering::SeqCst);
-                Some(42)
+                graphics::parse_cards(P1000_ANSWER)
             },
             move || async move {
                 c3.fetch_add(1, Ordering::SeqCst);
@@ -1486,33 +1503,49 @@ mod tests {
         .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert_eq!(state.mem_gb, Some(12.5));
-        assert_eq!(state.gpu_util, Some(42));
+        assert_eq!(state.graphics, graphics::parse_cards(P1000_ANSWER));
         assert_eq!(state.display_problem, None);
     }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn local_gpu_util_skips_spawn_without_nvidia_device_and_parses_when_present() {
+    async fn local_graphics_skip_the_spawn_without_a_device_and_read_every_card_when_present() {
         let temp = tempfile::tempdir().unwrap();
         let marker = temp.path().join("ran");
         let fake_smi = temp.path().join("fake-nvidia-smi");
         aac_test_support::write_executable(
             &fake_smi,
-            format!("#!/bin/sh\ntouch '{}'\nprintf '37\\n'\n", marker.display()),
+            format!(
+                "#!/bin/sh\ntouch '{}'\ncat <<'CARDS'\n{P1000_ANSWER}{RTX_3090_ANSWER}CARDS\n",
+                marker.display()
+            ),
             0o755,
         )
         .unwrap();
 
         let missing_dev = temp.path().join("no-nvidiactl");
-        let absent = local_gpu_util_with(&fake_smi, &[missing_dev.as_path()]).await;
+        let absent = local_graphics_with(&fake_smi, &[missing_dev.as_path()]).await;
         assert_eq!(absent, None);
         assert!(!marker.exists());
 
         let fake_dev = temp.path().join("nvidiactl");
         std::fs::write(&fake_dev, "").unwrap();
-        let present = local_gpu_util_with(&fake_smi, &[fake_dev.as_path()]).await;
-        assert_eq!(present, Some(37));
+        let present = local_graphics_with(&fake_smi, &[fake_dev.as_path()]).await;
+        assert_eq!(
+            present,
+            graphics::parse_cards(&format!("{P1000_ANSWER}{RTX_3090_ANSWER}"))
+        );
+        assert_eq!(present.map(|cards| cards.len()), Some(2));
         assert!(marker.exists());
+    }
+
+    const P1000_ANSWER: &str = "Quadro P1000, 7, 4096, 3412, 44\n";
+    #[cfg(target_os = "linux")]
+    const RTX_3090_ANSWER: &str = "NVIDIA GeForce RTX 3090, 41, 24576, 22229, 34\n";
+
+    #[cfg(target_os = "linux")]
+    fn printing(answer: &str) -> String {
+        format!("cat <<'CARDS'\n{answer}CARDS")
     }
 
     #[cfg(target_os = "linux")]
@@ -1545,7 +1578,7 @@ mod tests {
     #[tokio::test]
     async fn two_status_passes_inside_the_reading_interval_spawn_the_gpu_helper_once() {
         let temp = tempfile::tempdir().unwrap();
-        let (fake_smi, spawned) = counting_nvidia_smi(temp.path(), "printf '41\\n'");
+        let (fake_smi, spawned) = counting_nvidia_smi(temp.path(), &printing(P1000_ANSWER));
         let device = temp.path().join("nvidiactl");
         std::fs::write(&device, "").unwrap();
         let device_paths = [device.as_path()];
@@ -1566,7 +1599,7 @@ mod tests {
         let first = read_local_browser_state_with(
             &backend,
             || async { None },
-            || local_gpu_util_cached(&reading, &fake_smi, &device_paths, start),
+            || local_graphics_cached(&reading, &fake_smi, &device_paths, start),
             || async { None },
         )
         .await
@@ -1575,7 +1608,7 @@ mod tests {
             &backend,
             || async { None },
             || {
-                local_gpu_util_cached(
+                local_graphics_cached(
                     &reading,
                     &fake_smi,
                     &device_paths,
@@ -1587,7 +1620,8 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!((first.gpu_util, second.gpu_util), (Some(41), Some(41)));
+        assert_eq!(first.graphics, graphics::parse_cards(P1000_ANSWER));
+        assert_eq!(second.graphics, first.graphics);
         assert_eq!(spawns(&spawned), 1);
     }
 
@@ -1595,15 +1629,15 @@ mod tests {
     #[tokio::test]
     async fn a_status_pass_after_the_reading_interval_spawns_the_gpu_helper_again() {
         let temp = tempfile::tempdir().unwrap();
-        let (fake_smi, spawned) = counting_nvidia_smi(temp.path(), "printf '41\\n'");
+        let (fake_smi, spawned) = counting_nvidia_smi(temp.path(), &printing(P1000_ANSWER));
         let device = temp.path().join("nvidiactl");
         std::fs::write(&device, "").unwrap();
         let device_paths = [device.as_path()];
         let reading: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::new(None);
         let start = std::time::Instant::now();
 
-        let first = local_gpu_util_cached(&reading, &fake_smi, &device_paths, start).await;
-        let later = local_gpu_util_cached(
+        let first = local_graphics_cached(&reading, &fake_smi, &device_paths, start).await;
+        let later = local_graphics_cached(
             &reading,
             &fake_smi,
             &device_paths,
@@ -1611,7 +1645,8 @@ mod tests {
         )
         .await;
 
-        assert_eq!((first, later), (Some(41), Some(41)));
+        assert_eq!(first, graphics::parse_cards(P1000_ANSWER));
+        assert_eq!(later, first);
         assert_eq!(spawns(&spawned), 2);
     }
 
@@ -1627,8 +1662,8 @@ mod tests {
         let reading: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::new(None);
         let start = std::time::Instant::now();
 
-        let failed = local_gpu_util_cached(&reading, &fake_smi, &device_paths, start).await;
-        let kept = local_gpu_util_cached(
+        let failed = local_graphics_cached(&reading, &fake_smi, &device_paths, start).await;
+        let kept = local_graphics_cached(
             &reading,
             &fake_smi,
             &device_paths,
@@ -1638,5 +1673,105 @@ mod tests {
 
         assert_eq!((failed, kept), (None, None));
         assert_eq!(spawns(&spawned), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_remote_computer_answers_with_every_card_and_a_failed_helper_is_no_reading() {
+        let read = |answer: String| async move {
+            let temp = tempfile::tempdir().unwrap();
+            let bin = temp.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            aac_test_support::write_executable(
+                bin.join("nvidia-smi"),
+                format!(
+                    "#!/bin/sh\n[ \"$*\" = '{}' ] || exit 9\n{answer}\n",
+                    graphics::QUERY_ARGS.join(" ")
+                ),
+                0o755,
+            )
+            .unwrap();
+            let script = format!(
+                "set -eu\nPATH='{}':$PATH\n{}\nprintf '%s' \"$graphics\"",
+                bin.display(),
+                unix_graphics_command()
+            );
+            let result = crate::status_run::run(
+                std::path::Path::new("/bin/sh"),
+                &["-c".to_owned(), script],
+                8_000,
+                4096,
+            )
+            .await;
+            assert_eq!(result.code, Some(0));
+            serde_json::from_str::<Json>(&result.stdout).unwrap()
+        };
+
+        let two = read(printing(&format!("{P1000_ANSWER}{RTX_3090_ANSWER}"))).await;
+        assert_eq!(
+            two.as_str().and_then(graphics::parse_cards),
+            graphics::parse_cards(&format!("{P1000_ANSWER}{RTX_3090_ANSWER}"))
+        );
+        let failed = read("printf 'No devices were found\\n'\nexit 6".to_owned()).await;
+        assert_eq!(failed, Json::Null);
+    }
+
+    #[test]
+    fn the_status_percentage_is_the_first_cards_and_every_card_reaches_the_row() {
+        let cards = graphics::parse_cards(
+            "Quadro P1000, 7, 4096, 3412, 44\nNVIDIA GeForce RTX 3090, 41, 24576, 22229, 34\n",
+        );
+        let state = |graphics| BrowserState {
+            caps: json!({"max_browsers": 4}),
+            browsers: Vec::new(),
+            records: Vec::new(),
+            graphics,
+            mem_gb: None,
+            display_problem: None,
+            p1000: false,
+            intel: false,
+        };
+        let fleet = json!({"machines": [
+            {"name": "vm", "label": "Ubuntu VM", "hostnames": ["vm"]},
+            {"name": "windows", "label": "Windows", "hostnames": ["windows"]},
+            {"name": "nas1", "label": "Nas1", "hostnames": ["nas1"]},
+        ]});
+        let states = BTreeMap::from([
+            ("vm".to_owned(), Ok(state(cards.clone()))),
+            (
+                "windows".to_owned(),
+                Ok(state(graphics::parse_cards(
+                    "NVIDIA GeForce RTX 3090, [N/A], 24576, 22229, 34",
+                ))),
+            ),
+            ("nas1".to_owned(), Ok(state(None))),
+        ]);
+        let raw = browser_slots_json(&fleet, "", states, None, 200.0);
+        let rows = aac_status::produce::browsers::parse_slots_with_workers(&raw, None).unwrap();
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.machine.as_str(),
+                    row.gpu_pct,
+                    row.graphics.as_ref().map(Vec::len),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("vm", Some(7), Some(2)),
+                ("windows", None, Some(1)),
+                ("nas1", None, None)
+            ]
+        );
+        assert_eq!(rows[0].graphics, cards);
+        assert!(
+            serde_json::to_value(&rows[0])
+                .unwrap()
+                .get("graphics")
+                .is_none()
+        );
     }
 }
