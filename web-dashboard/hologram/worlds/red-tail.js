@@ -462,7 +462,7 @@ export function redTail(THREE,kit,prepare=build=>build()) {
     pass=THREE.MathUtils.smootherstep(tau,.545,.653)*(1.-THREE.MathUtils.smootherstep(tau,.795,.874));
     position();
   });
-  const [{route:[before,spot,after]}]=frameFlight(kit,[mateLoop]);
+  const [{route:[before,spot,after]}]=frameFlight(kit,[mateLoop],5.2);
   kit.prepareView?.(()=>{
     geometry.instanceCount=spot.w>0 ? 2 : 1;
     if (geometry.instanceCount<2) return;

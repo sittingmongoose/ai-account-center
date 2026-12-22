@@ -55,6 +55,14 @@ function mesh({attributes,index,boundingBox,boundingSphere},name,material) {
       geometry.setDrawRange(0,count);
       markChanged(geometry.index,0,count);
     },
+    boxes(lots,key) {
+      const corner = new THREE.Vector3();
+      return lots.map(lot => {
+        const box = new THREE.Box3();
+        for (let i=lot[key][0]; i<lot[key][2]; i++) box.expandByPoint(corner.fromBufferAttribute(attributes.position,original[i]));
+        return {box,lot};
+      });
+    },
   };
 }
 
@@ -329,6 +337,7 @@ export function district(kit) {
   const spill = mesh(get(1),'Arcade light pools',spillMaterial(kit.phase.time,kit.textures,depth));
   spill.object.renderOrder = layers.held;
   kit.root.add(walls.object,spill.object);
+  walls.object.userData.blocks = () => walls.boxes(lots,'walls');
   const ordered=get(3),cuts=get(4);
   const original=walls.object.onBeforeRender;
   const focus = new THREE.Vector3(), lastEye=new THREE.Vector3(), local=new THREE.Vector3();

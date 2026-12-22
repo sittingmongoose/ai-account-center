@@ -1,9 +1,9 @@
-import { CatmullRomCurve3, MathUtils, Matrix4, Object3D, Quaternion, Vector3, Vector4 } from 'three';
+import { Box3, CatmullRomCurve3, MathUtils, Matrix4, Object3D, Quaternion, Vector3, Vector4 } from 'three';
 import { defaultEye, displayWindow } from '../eye.js';
 import { marginInset, windowOpening } from '../projection.js';
 import { heightOf, rooftops } from './rooftops.js';
 
-const { abs, atan2, ceil, cos, floor, max, min, sin } = Math;
+const { PI, abs, atan2, ceil, cos, floor, max, min, sin } = Math;
 export const stride = .12;
 const sideways = new Vector3(1, 0, 0), upward = new Vector3(0, 1, 0);
 const tall = .64;
@@ -59,18 +59,30 @@ export function glassFrame({ phase, root }) {
   };
 }
 
-export function frameFlight(kit, loops) {
+const lap = ({ at: [side, height], swing, sweep, lead, depth }) => ({ closed: true, getPointAt(part, out) {
+  const round = sin(2 * PI * part);
+  return out.set(side + swing * cos(2 * PI * part), (height - sweep * round) * tall, lead + depth * round);
+} });
+
+export function frameFlight(kit, loops, halfSpan = 1) {
   const glass = glassFrame(kit), spot = new Vector3();
-  const birds = loops.map(loop => ({ loop, route: [-stride, 0, stride].map(() => new Vector4()) }));
-  function place({ at: [side, height], swing, sweep, lead, depth, pace, start, size }, seconds, out) {
-    const turn = start + pace * seconds, round = sin(turn);
-    glass.seen(side + swing * cos(turn), height - sweep * round + .025 * sin(1.7 * turn + start), lead + depth * round, spot);
+  const birds = loops.map(loop => {
+    const path = lap(loop);
+    return { loop, path, clear: clearOfRoofs(kit, path, [[0, .3 * halfSpan, halfSpan]], loop.size), route: [-stride, 0, stride].map(() => new Vector4()) };
+  });
+  function place({ loop: { pace, start, size }, path, clear }, windowed, seconds, out) {
+    const turn = start + pace * seconds, part = turn / (2 * PI) - floor(turn / (2 * PI));
+    const { x: side, y: height, z: lead } = path.getPointAt(part, spot);
+    (windowed ? clear : glass).seen(side, height / tall + .025 * sin(1.7 * turn + start), lead, spot, part);
     out.set(spot.x, spot.y, spot.z, size * glass.wingspan);
   }
   kit.prepareView?.(() => {
     if (!glass.settle()) return;
-    const seconds = kit.phase.time.value;
-    for (const { loop, route } of birds) route.forEach((out, i) => place(loop, seconds + (i - 1) * stride, out));
+    const seconds = kit.phase.time.value, windowed = displayWindow(kit.phase.config);
+    for (const bird of birds) {
+      if (windowed) bird.clear.settle(glass);
+      bird.route.forEach((out, i) => place(bird, windowed, seconds + (i - 1) * stride, out));
+    }
   });
   return birds;
 }
@@ -136,23 +148,29 @@ export function stagedRoute(phase, { wide, close, home, natural = 1 }) {
   };
 }
 
-const stops = 64, nearest = 1.6, stretch = .03, climb = .04, calm = 5, gap = .036, ease = .07, brink = .36;
+const stops = 64, nearest = 1.6, stretch = .03, climb = .04, calm = 5, gap = .036, ease = .07, brink = .36, steep = 8;
 
 function clearOfRoofs(kit, path, hull, size) {
-  const roofs = rooftops(kit), route = Array.from({ length: stops }, () => ({ spot: new Vector3(), toward: new Vector3(), way: new Vector3(), lead: 0 }));
+  const route = Array.from({ length: stops }, () => ({ spot: new Vector3(), toward: new Vector3(), way: new Vector3(), lead: 0 }));
   const [ahead, above] = [0, 1].map(() => ({ need: new Float32Array(stops), held: new Float32Array(stops), kept: new Float32Array(stops) }));
-  const probe = new Vector3(), weights = new Vector4(), last = path.closed ? stops : stops - 1;
+  const probe = new Vector3(), weights = new Vector4(), sweep = new Box3(), last = path.closed ? stops : stops - 1;
   const view = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(at => ({ at, was: new Vector3(NaN) }));
   const wrap = i => path.closed ? (i + stops) % stops : MathUtils.clamp(i, 0, stops - 1);
-  const moved = glass => view.filter(({ at, was }) => {
+  const moved = () => view.filter(({ at, was }) => {
     const still = glass.seen(...at, probe).distanceToSquared(was) < 1e-10;
     was.copy(probe);
     return !still;
   }).length > 0;
+  let near = [];
+  function roof({ high, reach }, x, z) {
+    let top = heightOf(high, x, z);
+    for (const { box } of near) top = max(top, box.max.y - steep * max(0, box.min.x - x - reach, x - box.max.x - reach, box.min.z - z - reach, z - box.max.z - reach));
+    return top;
+  }
   function spare({ spot, toward, way }, lead, balls) {
     const x = spot.x + lead * toward.x, y = spot.y + lead * toward.y, z = spot.z + lead * toward.z;
     let least = Infinity;
-    for (const { along, foot, high } of balls) least = min(least, y + foot - heightOf(high, x + along * way.x, z + along * way.z));
+    for (const ball of balls) least = min(least, y + ball.foot - roof(ball, x + ball.along * way.x, z + ball.along * way.z));
     return least;
   }
   function forward(row, balls, soft) {
@@ -190,18 +208,27 @@ function clearOfRoofs(kit, path, hull, size) {
     for (let k = 0; k < 4; k++) sum += kept[wrap(first - 1 + k)] * weights.getComponent(k);
     return sum;
   }
+  let glass;
   return {
-    settle(glass) {
-      if (!moved(glass)) return;
-      const { across } = glass, unit = size * across, margin = gap * across;
-      const balls = hull.map(([along, up, radius]) => ({ along: along * unit, foot: (up - radius) * unit - margin, high: roofs(ceil(radius * unit + margin)) }));
+    settle(frame) {
+      glass = frame;
+      if (!moved()) return;
+      const { across } = glass, unit = size * across, margin = gap * across, roofs = kit.phase.rooftops ??= rooftops(kit);
+      const balls = hull.map(([along, up, radius]) => {
+        const reach = radius * unit + margin;
+        return { along: along * unit, foot: (up - radius) * unit - margin, reach, high: roofs.within(ceil(reach)) };
+      });
+      sweep.makeEmpty();
       route.forEach((row, i) => {
         path.getPointAt(i / last, probe);
         const { x: side, y, z } = probe;
         glass.seen(side, y / tall, 0, row.spot);
         glass.seen(side, y / tall, 1, row.toward).sub(row.spot);
         row.lead = z;
+        for (const lead of [z, nearest]) sweep.expandByPoint(probe.copy(row.spot).addScaledVector(row.toward, lead));
       });
+      sweep.expandByScalar(max(...balls.map(({ along, reach }) => abs(along) + reach)));
+      near = roofs.blocks.filter(({ box, lot }) => lot.visible && box.intersectsBox(sweep));
       route.forEach((row, i) => {
         const from = route[wrap(i - 1)], to = route[wrap(i + 1)];
         row.way.copy(to.spot).addScaledVector(to.toward, to.lead).sub(from.spot).addScaledVector(from.toward, -from.lead).setY(0).normalize();
@@ -211,8 +238,10 @@ function clearOfRoofs(kit, path, hull, size) {
       calmed(ahead);
       calmed(above);
     },
-    ahead: part => at(ahead, part),
-    above: part => at(above, part),
+    seen(side, height, lead, out, part) {
+      glass.seen(side, height, lead + at(ahead, part), out).y += at(above, part) * glass.across;
+      return out;
+    },
   };
 }
 
@@ -224,9 +253,7 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
   const along = path.along ?? ((part, out) => {
     const within = path.closed ? part - floor(part) : MathUtils.clamp(part, 0, 1);
     path.getPointAt(within, point);
-    if (!clear) return glass.seen(point.x, point.y / tall, point.z, out);
-    glass.seen(point.x, point.y / tall, point.z + clear.ahead(within), out).y += clear.above(within) * glass.across;
-    return out;
+    return (clear ?? glass).seen(point.x, point.y / tall, point.z, out, within);
   });
   function join() {
     node = build();

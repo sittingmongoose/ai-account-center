@@ -5,14 +5,20 @@ const half = 96, size = 2 * half, nowhere = -1e3, longest = 1.5, steepest = .5, 
 
 function standing(root) {
   root.updateMatrixWorld(true);
-  const home = root.matrixWorld.clone().invert(), solids = [];
+  const home = root.matrixWorld.clone().invert(), site = new Matrix4(), solids = [], blocks = [];
   root.traverseVisible(node => {
     const { geometry, material, userData } = node;
     if (!node.isMesh || geometry.isInstancedBufferGeometry || material.transparent || material.visible === false) return;
     if (userData.overlay || userData.roams || userData.text !== undefined) return;
-    solids.push({ geometry, matrix: new Matrix4().multiplyMatrices(home, node.matrixWorld) });
+    if (userData.blocks) return blocks.push(...userData.blocks());
+    const matrix = new Matrix4().multiplyMatrices(home, node.matrixWorld);
+    if (!node.isInstancedMesh) return solids.push({ geometry, matrix });
+    for (let i = 0; i < node.count; i++) {
+      node.getMatrixAt(i, site);
+      solids.push({ geometry, matrix: matrix.clone().multiply(site) });
+    }
   });
-  return solids;
+  return { solids, blocks };
 }
 
 function tops(solids) {
@@ -62,10 +68,12 @@ export function heightOf(high, x, z) {
 }
 
 export function rooftops({ root, fullGrown }) {
-  const reaches = [];
-  return reach => {
-    if (!reaches.length) reaches.push(tops(fullGrown(() => standing(root))));
-    while (reaches.length <= reach) reaches.push(widened(reaches.at(-1)));
-    return reaches[reach];
+  const { solids, blocks } = fullGrown(() => standing(root)), reaches = [tops(solids)];
+  return {
+    blocks,
+    within(reach) {
+      while (reaches.length <= reach) reaches.push(widened(reaches.at(-1)));
+      return reaches[reach];
+    },
   };
 }

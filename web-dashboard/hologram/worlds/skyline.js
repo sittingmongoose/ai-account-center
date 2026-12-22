@@ -121,6 +121,7 @@ function placard(kit, building, item, label, centered, signs) {
   });
   const view = new THREE.Vector3();
   const pack=signs.mount(group,connect,glass.position);
+  building.updateMatrix();
   building.matrixAutoUpdate=false;
   let shifted = false;
   prepareLayout(kit,eye => {
