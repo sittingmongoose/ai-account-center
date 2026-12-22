@@ -187,3 +187,100 @@ test('a late native hit cannot escape cancellation, even if the sheet has closed
   await Promise.resolve();
   assert.deepEqual(picked,[['current',.54]]);
 });
+
+function finger({ stays = true } = {}) {
+  const taps = [];
+  const user = manipulation({ stays, hit(x, y) { taps.push([x, y]); }, changed() {} });
+  let clock = 1000;
+  const run = (ms, reduced = false) => {
+    let state;
+    for (let left = ms; left > 0; left -= 16) state = user.sample(clock += 16, 16, reduced);
+    return state;
+  };
+  function drag(to, { ms = 600, from = 0.5, touch = true, moving = 9 } = {}) {
+    const begin = clock;
+    for (let step = 0; step <= 12; step++) {
+      const time = clock = begin + ms * step / 12;
+      user.accept('pinch', { x: from + (to - from) * Math.min(1, step / moving), y: 0.5, time }, touch);
+      user.sample(time, ms / 12, false);
+    }
+    user.release(clock += 4);
+  }
+  return { user, taps, run, drag, tap: (wait = 0) => user.tap({ x: 0.4, y: 0.6 }, clock += wait) };
+}
+
+test('a scene turned with a finger stays where it was left on the native display and swings back in a browser', () => {
+  for (const direction of [-1, 1]) {
+    const native = finger(), browser = finger({ stays: false });
+    for (const display of [native, browser]) display.drag(0.5 + direction * 0.2);
+    const left = native.run(400).angle;
+    assert.ok(left * direction > 1);
+    const later = native.run(8000);
+    assert.ok(Math.abs(later.angle - left) < 0.01 && !later.active);
+    const back = browser.run(3000);
+    assert.equal(back.angle, 0);
+    assert.equal(back.active, false);
+    native.drag(0.5 - direction * 0.1);
+    assert.ok(native.run(3000).angle * direction < left * direction - 0.4);
+  }
+});
+
+test('a turned scene keeps its place through sheets, replays and camera hands, then returns to it', () => {
+  const { user, drag, run } = finger();
+  drag(0.7);
+  const { angle } = run(500);
+  user.cancel();
+  assert.ok(Math.abs(run(1000).angle - angle) < 0.01);
+  user.cancel(true);
+  assert.ok(Math.abs(run(16).angle - angle) < 0.01);
+  drag(0.75, { touch: false });
+  assert.ok(run(100).angle > angle + 0.4);
+  const settled = run(3000);
+  assert.ok(Math.abs(settled.angle - angle) < 0.01 && !settled.active);
+  assert.ok(Math.abs(run(16, true).angle - angle) < 0.01);
+});
+
+test('a double tap glides a turned scene straight again without a second pick', () => {
+  const { user, drag, run, tap, taps } = finger();
+  drag(0.7);
+  const { angle } = run(500);
+  tap();
+  assert.ok(Math.abs(run(1500).angle - angle) < 0.01);
+  tap();
+  tap(320);
+  assert.equal(taps.length, 2);
+  const passing = run(260).angle;
+  assert.ok(passing > 0 && passing < angle);
+  const straight = run(1200);
+  assert.equal(straight.angle, 0);
+  assert.equal(straight.active, false);
+  tap(1000);
+  tap(320);
+  assert.equal(taps.length, 4);
+  drag(0.3);
+  assert.ok(run(500).angle < -1);
+  tap(1000);
+  tap(120);
+  assert.equal(run(16, true).angle, 0);
+});
+
+test('a flick spins a turned scene and lands where it was left', () => {
+  const { drag, run } = finger();
+  drag(0.7);
+  const { angle } = run(500);
+  drag(0.85, { ms: 170, from: 0.45, moving: 12 });
+  const spinning = run(300);
+  assert.ok(spinning.spinning && spinning.angle > angle + 1);
+  const landed = run(3000);
+  assert.ok(Math.abs(landed.angle - angle) < 0.01 && !landed.active);
+});
+
+test('a new exhibit starts straight at once', () => {
+  const { user, drag, run } = finger();
+  drag(0.7);
+  run(500);
+  user.straighten();
+  const state = run(16);
+  assert.equal(state.angle, 0);
+  assert.equal(state.active, false);
+});

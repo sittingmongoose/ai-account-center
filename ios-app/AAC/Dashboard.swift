@@ -49,6 +49,7 @@ final class Dashboard: NSObject, ObservableObject {
     @Published private(set) var loading = true
     @Published private(set) var failure: String?
     @Published private(set) var cameraOn = false
+    @Published private(set) var sceneCovers = false
 
     private weak var browser: WKWebView?
     private weak var metal: DisplayView?
@@ -70,14 +71,24 @@ final class Dashboard: NSObject, ObservableObject {
     private var cameraMount = CameraMount()
     private var gestures = false
     private var revision = 0
+    private let cameraAllowed: Binding<Bool>
 
-    init(origin: DashboardOrigin) {
+    init(origin: DashboardOrigin, cameraAllowed: Binding<Bool>) {
         self.origin = origin
+        self.cameraAllowed = cameraAllowed
+        super.init()
+        for change in [UIAccessibility.voiceOverStatusDidChangeNotification, UIAccessibility.switchControlStatusDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(assistanceChanged), name: change, object: nil)
+        }
+    }
+
+    @objc private func assistanceChanged() {
+        deliverHinge()
     }
 
     func makeBrowser() -> DashboardSurface {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = DashboardData.store(for: origin)
         configuration.userContentController.add(self, name: Self.handler)
         let view = CalibratedBrowser(frame: .zero, configuration: configuration)
         view.layoutChanged = { [weak self] in
@@ -101,6 +112,7 @@ final class Dashboard: NSObject, ObservableObject {
                 """, arguments: ["address": self.origin.address, "detail": detail],
                 in: nil, in: .page, completionHandler: nil)
         }
+        surface.display.covers = { [weak self] in self?.sceneCovers = $0 }
         surface.display.setActive(active)
         view.addInteraction(UIHingeInteraction { [weak self] _, update in
             self?.hingeAngle = update.hinge.flatMap { hinge in
@@ -175,6 +187,7 @@ final class Dashboard: NSObject, ObservableObject {
         detail["maximumFramesPerSecond"] = screen.maximumFramesPerSecond
         detail["nativeScale"] = screen.nativeScale
         detail["metal"] = metal?.supported == true ? 1 : 0
+        detail["assistive"] = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
         if hingeAngle != nil {
             let full = screen.bounds
             let rect = view.convert(view.bounds, to: screen.coordinateSpace)
@@ -257,7 +270,8 @@ final class Dashboard: NSObject, ObservableObject {
         }
         guard prompt == nil else { return end(error: "Close the open dialog and try again.") }
         send(["status": "starting"])
-        prompt = .camera(request)
+        if cameraAllowed.wrappedValue { allow(request) }
+        else { prompt = .camera(request) }
     }
 
     func cancel(_ request: TrackingRequest) {
@@ -267,6 +281,7 @@ final class Dashboard: NSObject, ObservableObject {
 
     func allow(_ request: TrackingRequest) {
         guard session.request == request, active, trusted else { return }
+        cameraAllowed.wrappedValue = true
         permissionPending = request
         Task { [weak self] in
             guard self?.permissionPending == request else { return }

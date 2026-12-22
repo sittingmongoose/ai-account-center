@@ -352,6 +352,12 @@ enum DisplayChecks {
         precondition(envelope("prepare", "{}") == nil)
         precondition(envelope("restart") != nil && envelope("quit") == nil)
         precondition(envelope("pause", "1") == nil)
+        for covered in ["true", "false"] {
+            precondition(envelope("cover", covered)?.data == covered)
+        }
+        for bad in ["", "1", "TRUE", "true ", "null", "{}"] {
+            precondition(envelope("cover", bad) == nil)
+        }
         var current = PresentationEpoch()
         func keepDrawing() -> Bool {
             current.needsFrame(changing: false, live: false, tracking: false, pending: false)

@@ -3054,6 +3054,12 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
 .hx[data-sheet='settings'] .hx-hinge { z-index: 1; outline: 1px solid #378dff; box-shadow: 0 0 10px 1px #2785fa90; }
 .hx-ui { display: flex; flex-direction: column; align-items: center; pointer-events: none; user-select: none; -webkit-user-select: none;
   padding: calc(var(--hx-inset) + var(--safe-top)) calc(var(--hx-inset) + var(--safe-right)) calc(var(--hx-inset) + var(--safe-bottom)) calc(var(--hx-inset) + var(--safe-left)); }
+.hx[data-quiet='true'] .hx-ui { opacity: 0; }
+.hx-wake { position: absolute; inset: 0; z-index: 1; touch-action: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .hx-ui { transition: opacity 130ms ease-out; }
+  .hx[data-quiet='true'] .hx-ui { transition-duration: 280ms; }
+}
 .hx button, .hx-choice { pointer-events: auto; position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center;
   border-radius: 12px; min-height: 44px; min-width: 44px; max-width: 100%; padding: 0 12px; gap: 7px; font-size: 13px; line-height: 1.12;
   font-weight: 610; font-variation-settings: 'wght' 610; background: transparent; color: var(--ink); border: 1px solid transparent; touch-action: manipulation; }

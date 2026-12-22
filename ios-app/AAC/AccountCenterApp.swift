@@ -12,22 +12,37 @@ struct AccountCenterApp: App {
 
 private struct ConnectionView: View {
     @AppStorage("dashboardOrigin") private var address = ""
+    @AppStorage("dashboardCamera") private var camera = ""
     @State private var editing = false
 
+    private var saved: DashboardOrigin? { try? DashboardOrigin(address) }
+
     var body: some View {
-        if !editing, let origin = try? DashboardOrigin(address) {
-            DashboardView(origin: origin) {
-                editing = true
-            }
-            .id(origin.address)
-        } else {
-            ServerSetup(address: address) {
-                address = $0.address
-                editing = false
-            } forget: {
-                address = ""
+        Group {
+            if !editing, let origin = saved {
+                DashboardView(origin: origin, cameraAllowed: Binding {
+                    camera == origin.address
+                } set: {
+                    camera = $0 ? origin.address : ""
+                }) {
+                    editing = true
+                }
+                .id(origin.address)
+            } else {
+                ServerSetup(address: address) {
+                    save($0.address)
+                    editing = false
+                } forget: {
+                    save("")
+                }
             }
         }
+        .task(id: address) { await DashboardData.keepOnly(saved) }
+    }
+
+    private func save(_ next: String) {
+        if next != address { camera = "" }
+        address = next
     }
 }
 
@@ -113,7 +128,7 @@ private struct ServerSetup: View {
                 }
                 Divider()
                 Label {
-                    Text("Only the address is saved. Sign in on your dashboard. Camera tracking is optional and asks each time.")
+                    Text("This device keeps the address, your sign-in for as long as the dashboard allows, and your camera choice. Forget the saved address to delete all three.")
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "lock.shield").foregroundStyle(.cyan)
@@ -158,8 +173,8 @@ private struct DashboardView: View {
     @State private var collapsed = false
     let change: () -> Void
 
-    init(origin: DashboardOrigin, change: @escaping () -> Void) {
-        _dashboard = StateObject(wrappedValue: Dashboard(origin: origin))
+    init(origin: DashboardOrigin, cameraAllowed: Binding<Bool>, change: @escaping () -> Void) {
+        _dashboard = StateObject(wrappedValue: Dashboard(origin: origin, cameraAllowed: cameraAllowed))
         self.change = change
     }
 
@@ -183,37 +198,13 @@ private struct DashboardView: View {
                             .background(.regularMaterial, in: .rect(cornerRadius: 18))
                     }
                 }
-            Divider()
-            HStack(spacing: 4) {
-                if collapsed {
-                    Button {
-                        collapsed = false
-                    } label: {
-                        Label("Show controls", systemImage: "chevron.up")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                } else {
-                    control("Change address", icon: "slider.horizontal.3", action: editAddress)
-                    Text(dashboard.origin.address)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    control("Reload", icon: "arrow.clockwise", action: dashboard.reload)
-                    control("Hide controls", icon: "chevron.down") { collapsed = true }
-                }
-                if dashboard.cameraOn {
-                    control("Stop camera", icon: "video.slash.fill", action: dashboard.stopCamera)
-                        .foregroundStyle(.red)
-                }
+                .ignoresSafeArea(edges: dashboard.sceneCovers ? .all : [])
+            if !dashboard.sceneCovers {
+                Divider()
+                bar
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .padding(.horizontal, 8)
-            .background(.bar)
         }
+        .statusBarHidden(dashboard.sceneCovers)
         .onChange(of: scenePhase, initial: true) { dashboard.phaseChanged(scenePhase) }
         .onDisappear { dashboard.shutdown() }
         .alert(item: $dashboard.prompt) { prompt in
@@ -221,8 +212,8 @@ private struct DashboardView: View {
             case .camera(let request):
                 return Alert(
                     title: Text("Use the front camera?"),
-                    message: Text("For this session, \(dashboard.origin.address) receives relative head movement and, if you enable hand gestures, gesture commands, pointer positions and the distance between your hands in the image. Camera images, eye positions, face geometry and full hand data stay on this device and are never saved. Stop tracking at any time."),
-                    primaryButton: .default(Text("Allow once")) { dashboard.allow(request) },
+                    message: Text("While you track, \(dashboard.origin.address) receives relative head movement and, if you enable hand gestures, gesture commands, pointer positions and the distance between your hands in the image. Camera images, eye positions, face geometry and full hand data stay on this device and are never saved. Stop tracking at any time. This question comes once for each saved address."),
+                    primaryButton: .default(Text("Allow")) { dashboard.allow(request) },
                     secondaryButton: .cancel { dashboard.cancel(request) }
                 )
             case .external(let url):
@@ -237,6 +228,38 @@ private struct DashboardView: View {
                              dismissButton: .default(Text("OK")) { dashboard.finishNotice() })
             }
         }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 4) {
+            if collapsed {
+                Button {
+                    collapsed = false
+                } label: {
+                    Label("Show controls", systemImage: "chevron.up")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            } else {
+                control("Change address", icon: "slider.horizontal.3", action: editAddress)
+                Text(dashboard.origin.address)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                control("Reload", icon: "arrow.clockwise", action: dashboard.reload)
+                control("Hide controls", icon: "chevron.down") { collapsed = true }
+            }
+            if dashboard.cameraOn {
+                control("Stop camera", icon: "video.slash.fill", action: dashboard.stopCamera)
+                    .foregroundStyle(.red)
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .background(.bar)
     }
 
     private func control(_ title: String, icon: String, action: @escaping () -> Void) -> some View {

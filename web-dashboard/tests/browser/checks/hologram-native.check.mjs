@@ -3,7 +3,11 @@ import { fixture, enter, select, field, canvas } from './hologram.check.mjs';
 
 const phone = { width: 402, height: 874 };
 const control = (t, key) => t.page.locator(field(key));
-const tap = (t, key) => control(t, key).tap();
+export const wake = t => t.page.keyboard.press('Shift');
+const tap = async (t, key) => {
+  await wake(t);
+  await control(t, key).tap();
+};
 const emit = (t, detail) => t.page.evaluate(data => window.metalTest.emit(data), detail);
 
 export function installBridge(folded) {
@@ -65,7 +69,7 @@ async function start(t, folded = false) {
   await enter(t);
   const plan = await waitPlan(t, 'Metal opens with a live cinematic plan', {
     version: 1, live: true, effects: true, fast: true, reduced: false, tracking: false,
-    cinematic: true, hdr: true, intensity: 1, resolution: 'auto',
+    cinematic: true, hdr: true, intensity: 0.8, resolution: 'auto',
   });
   await t.check('Metal opens without importing WebGL landscapes or a second copy of native artwork',
     await t.page.evaluate(() => window.__THREE__ === undefined && !performance.getEntriesByType('resource')
@@ -132,7 +136,8 @@ async function exit(t) {
         if (!Number.isSafeInteger(id) || id <= 0 || !Number.isFinite(pressedAt) || pressedAt <= 0
           || ![x,y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) errors.push('invalid press');
       }
-      if (!['open', 'set', 'control', 'plan', 'restart', 'press', 'point', 'pause', 'stop'].includes(operation)) errors.push(operation);
+      if (operation === 'cover' && !['true', 'false'].includes(payload)) errors.push('unclear cover');
+      if (!['open', 'cover', 'set', 'control', 'plan', 'restart', 'press', 'point', 'pause', 'stop'].includes(operation)) errors.push(operation);
       if (operation === 'stop') versions.delete(generation);
     }
     return { gpu, errors, active: versions.size, session: window.aacMetalSession };
@@ -141,6 +146,50 @@ async function exit(t) {
     && result.session === undefined, JSON.stringify(result));
   await t.equal('WebKit requested no WebGL context, WebGPU surface or adapter', result.gpu.length, 0);
 }
+
+async function touches(t, moves) {
+  const cdp = await t.page.context().newCDPSession(t.page);
+  try {
+    await moves((type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints }));
+  } finally {
+    await cdp.detach();
+  }
+}
+
+async function turnScene(t, distance) {
+  const steps = 9, hold = 3;
+  await wake(t);
+  await touches(t, async touch => {
+    const move = step => touch('touchMove', { x: 201 + distance * Math.min(1, step / steps), y: 420 });
+    await Promise.all([touch('touchStart', { x: 201, y: 420 }), move(1)]);
+    for (let step = 2; step <= steps + hold; step++) {
+      await t.page.waitForTimeout(40);
+      await move(step);
+    }
+    await t.page.waitForTimeout(40);
+    await touch('touchEnd');
+  });
+  await t.until('The finger turns the scene', side => {
+    const control = window.metalTest.last('control');
+    if (!control || control.angle * side < 0.8 || control.angle !== window.turned) {
+      window.turned = control?.angle;
+      return false;
+    }
+    return true;
+  }, Math.sign(distance), { hard: true });
+  return angle(t);
+}
+
+const doubleTap = (t, point) => touches(t, touch => Promise.all([
+  touch('touchStart', point), touch('touchEnd'), touch('touchStart', point), touch('touchEnd'),
+]));
+const angle = t => t.page.evaluate(() => window.metalTest.last('control').angle);
+const straight = (t, label) => t.until(label, () => window.metalTest.last('control').angle === 0, null, { hard: true });
+const operations = (t, operation) => t.page.evaluate(name => window.metalTest.messages(name).map(m => m.payload), operation);
+const faded = (t, label) => t.until(label, () =>
+  getComputedStyle(document.querySelector('.hx[open] .hx-ui')).opacity === '0', null, { hard: true, timeout: 9000 });
+const back = (t, label) => t.until(label, () =>
+  getComputedStyle(document.querySelector('.hx[open] .hx-ui')).opacity === '1', null, { hard: true });
 
 async function refreshHome(t) {
   const dashboard = { ...homeAccounts(), server: { version: '', commit: null, views: ['home'] } };
@@ -351,6 +400,77 @@ export const tests = {
     await exit(t);
   },
 
+  async 'Hologram native scene stays where a finger leaves it until a double tap, Recenter or the next chart'(t) {
+    const plan = await start(t);
+    const left = await turnScene(t, 110);
+    await t.page.waitForTimeout(2600);
+    await t.equal('The turned scene does not swing back', await angle(t), left);
+    await tap(t, 'calibrate');
+    await tap(t, 'done');
+    await tap(t, 'replay');
+    await waitPlan(t, 'Replay starts from the turned view', { replay: plan.replay + 1 });
+    await t.equal('A sheet and a replay keep the turned view', await angle(t), left);
+    await wake(t);
+    await doubleTap(t, { x: 201, y: 420 });
+    await straight(t, 'A double tap brings the usual view back');
+    await turnScene(t, -110);
+    await tap(t, 'calibrate');
+    await tap(t, 'center');
+    await tap(t, 'done');
+    await straight(t, 'Recenter brings the usual view back');
+    await turnScene(t, 110);
+    await tap(t, 'after');
+    await waitPlan(t, 'The next chart opens', { replay: plan.replay + 2 });
+    await t.equal('The next chart starts from its usual view', await angle(t), 0);
+    await exit(t);
+  },
+
+  async 'Hologram native controls rest and the first touch only brings them back'(t) {
+    const plan = await start(t);
+    await emit(t, { ...sample, version: 1, replay: plan.replay });
+    await faded(t, 'Untouched controls leave the scene');
+    await emit(t, { ...sample, version: 1, replay: plan.replay, fps: 119 });
+    await t.page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await t.check('News from the renderer does not bring them back', await t.page.evaluate(() =>
+      document.querySelector('.hx[open]').dataset.quiet === 'true'));
+    const button = await control(t, 'exit').boundingBox();
+    await t.page.touchscreen.tap(button.x + button.width / 2, button.y + button.height / 2);
+    await back(t, 'A touch brings the controls back');
+    await t.check('The waking touch presses no button and reaches no reading',
+      await t.page.locator('.hx[open]').count() === 1 && !(await operations(t, 'press')).length);
+    await t.page.touchscreen.tap(201, 420);
+    await t.equal('The next touch reaches the scene', (await operations(t, 'press')).length, 1);
+    await tap(t, 'calibrate');
+    await t.page.waitForTimeout(5200);
+    await t.equal('Open settings keep the controls', await t.page.locator('.hx').getAttribute('data-quiet'), 'false');
+    await tap(t, 'done');
+    await faded(t, 'Closed settings let the controls rest again');
+    const assist = value => t.page.evaluate(assistive => {
+      const detail = window.aacNativeHinge = { ...window.aacNativeHinge, assistive };
+      window.dispatchEvent(new CustomEvent('aac-native-hinge', { detail }));
+    }, value);
+    await assist(true);
+    await back(t, 'VoiceOver or Switch Control brings the controls back');
+    await t.page.waitForTimeout(5200);
+    await t.equal('They stay as long as the assistance runs', await t.page.locator('.hx').getAttribute('data-quiet'), 'false');
+    await assist(false);
+    await faded(t, 'They rest again afterwards');
+    await t.page.touchscreen.tap(201, 420);
+    await back(t, 'The controls can be used again');
+    await exit(t);
+  },
+
+  async 'Hologram native covers the whole glass only while its dialog is open'(t) {
+    await start(t);
+    await t.equal('Opening takes the glass', String(await operations(t, 'cover')), 'true');
+    await tap(t, 'inspect');
+    await t.visible('.holo-entry.active:visible', 'The dashboard is back with the scene paused');
+    await t.equal('The dashboard gets its frame back', String(await operations(t, 'cover')), 'true,false');
+    await enter(t);
+    await t.equal('Returning takes the glass again', String(await operations(t, 'cover')), 'true,false,true');
+    await exit(t);
+  },
+
   async 'Hologram native Duo applies calibrated plans, asynchronous picks and paused refreshes'(t) {
     const plan = await start(t, true);
     await t.page.evaluate(() => {
@@ -385,6 +505,7 @@ export const tests = {
     const target = original.chart.items.find(i => i.id !== original.selected && i.value > 0);
     const item = () => control(t, 'item').inputValue();
     await t.equal('The dialog and native scene use the same initial reading', await item(), original.selected);
+    await wake(t);
     await t.page.locator(canvas).tap({ position: { x: 201, y: 345 } });
     const [press,request] = await t.page.evaluate(() => ['press','point'].map(op => window.metalTest.last(op)));
     await t.check('The pick uses the position and time of the original touch', press?.id > 0 && press.id < request?.id

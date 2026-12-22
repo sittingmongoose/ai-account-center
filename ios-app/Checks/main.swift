@@ -33,6 +33,19 @@ func checkOrigins() throws {
     }
 }
 
+func checkDashboardData() throws {
+    func data(_ address: String) throws -> UUID { try DashboardOrigin(address).dataID }
+    let home = try data("https://dashboard.example")
+    for same in ["https://dashboard.example/", "  HTTPS://Dashboard.Example:443/  "] {
+        let again = try data(same)
+        precondition(again == home, same)
+    }
+    let others = try ["https://dashboard.example:8443", "https://aac.example", "https://dashboard.example.invalid",
+                      "https://[::1]:9443"].map(data)
+    precondition(Set(others + [home]).count == others.count + 1)
+    precondition(home.uuidString == "51839B21-D01A-8F3A-91FC-D8BE9730EB30")
+}
+
 func checkCommands() {
     for name in ["start", "stop", "recenter"] {
         let command = TrackingCommand(["action": name, "generation": 12])
@@ -1605,6 +1618,7 @@ checkEyeDistance()
 checkRegistration()
 checkFold()
 try checkOrigins()
+try checkDashboardData()
 checkCommands()
 checkCaptureCadence()
 checkDisplay()

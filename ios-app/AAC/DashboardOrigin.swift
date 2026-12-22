@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct DashboardOrigin: Equatable {
@@ -57,6 +58,13 @@ struct DashboardOrigin: Equatable {
         self.scheme = scheme
         self.host = Self.unbracket(host)
         self.port = port
+    }
+
+    var dataID: UUID {
+        var bytes = Array(SHA256.hash(data: Data(address.utf8)).prefix(16))
+        bytes[6] = bytes[6] & 0x0f | 0x80
+        bytes[8] = bytes[8] & 0x3f | 0x80
+        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
     }
 
     func matches(_ url: URL?) -> Bool {

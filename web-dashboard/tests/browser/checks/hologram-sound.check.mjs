@@ -1,5 +1,5 @@
 import { fixture, enter, settled, field, click, select } from './hologram.check.mjs';
-import { installBridge, waitPlan } from './hologram-native.check.mjs';
+import { installBridge, waitPlan, wake } from './hologram-native.check.mjs';
 import { reels } from '../../../hologram/recordings.js';
 
 export const audio = true;
@@ -169,12 +169,14 @@ export const tests = {
     const heat = await environmentFrame(t, 'heat');
     const emit = data => t.page.evaluate(detail => window.metalTest.emit(detail), data);
     const set = async (key, enabled) => {
+      await wake(t);
       await click(t, 'calibrate');
       await t.page.locator(field(key)).setChecked(enabled);
       await click(t, 'done');
     };
     const loops = () => t.page.evaluate(() => window.hologramContexts.at(-1).recordings
       .filter(voice => voice.channels === 1 && voice.duration > 1).length);
+    await wake(t);
     await t.page.locator(field('sound')).tap();
     await waitPlan(t, 'Environment listens for the first presented clock', { ambience: true });
     await emit(heat);
@@ -240,6 +242,7 @@ export const tests = {
     } finally {
       await t.page.evaluate(() => window.releaseCoast());
     }
+    await wake(t);
     await click(t, 'exit');
     await closed(t, 'The repaired native audio graph closes', 1);
   },
