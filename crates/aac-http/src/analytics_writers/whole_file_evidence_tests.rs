@@ -2740,20 +2740,10 @@ fn upgrade_from_462_state_preserves_every_tool_through_central_and_store() {
 fn ownership_move_a_to_b_keeps_exact_store_totals_for_claude_codex_and_grok() {
     let claude = Lab::of("claude");
     let claude_session = "99999999-0000-0000-0000-000000000001";
-    let projects = claude.dir(".claude/projects");
     let dir_one = claude.dir(".claude/projects/-home-u-one");
     let dir_two = claude.dir(".claude/projects/-home-u-two");
-    let walked: Vec<PathBuf> = std::fs::read_dir(&projects)
-        .expect("projects")
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .collect();
-    let (first_dir, second_dir) = if walked.first() == Some(&dir_one) {
-        (dir_one, dir_two)
-    } else {
-        (dir_two, dir_one)
-    };
-    let file_a = second_dir.join(format!("{claude_session}.jsonl"));
-    let file_b = first_dir.join(format!("{claude_session}.jsonl"));
+    let file_a = dir_one.join(format!("{claude_session}.jsonl"));
+    let file_b = dir_two.join(format!("{claude_session}.jsonl"));
     let shared =
         claude.claude(claude_session, "m-1", 100, 0) + &claude.claude(claude_session, "m-2", 50, 1);
     claude.write(&file_a, &shared);
