@@ -4,7 +4,7 @@ import { scenery } from './scenery.js';
 import { flightPath, visitor } from './frame-flight.js';
 
 const {PI,cos,sin,sqrt,abs,min,max,pow,hypot}=Math;
-const arc=flightPath([[-.05,1.16,-.36],[-.08,.86,-.24],[-.1,.7,-.04],[-.07,.665,.2],[.08,.795,.45],[.26,.812,.6],[.45,.807,.69],[.6,.68,.76],[.725,.3,.78],[.79,-.05,.68],[.82,-.44,.36]],false);
+const arc=flightPath([[-.05,1.16,-.36],[-.08,.86,-.24],[-.1,.7,-.04],[-.07,.665,.2],[.08,.795,.62],[.26,.812,1.02],[.45,.807,1.15],[.6,.68,1.19],[.725,.3,1.21],[.79,-.05,1.13],[.815,-.42,.95],[.83,-.82,.7]],false);
 const west=new THREE.Vector3(-.51,.43,-.74).normalize();
 const waterline=0,tumble=[.36,.82,.44];
 const hot=[1,.26,.022],amber=[1,.5,.085],gold=[1,.74,.27];

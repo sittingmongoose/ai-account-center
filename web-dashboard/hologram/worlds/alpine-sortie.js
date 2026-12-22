@@ -12,21 +12,21 @@ const forward = new Vector3(1, 0, 0), upward = new Vector3(0, 1, 0), starboard =
 const tailLight = [-7.59, 1.7, 0];
 const leaves = [12, 15], returns = [46, 49.5];
 const onCircuit = heading => ({ pose: [heading] });
-const behindChalet = seenAt(-50, -14, -40, 5, 430);
 
 const wide = [
   onCircuit(124), onCircuit(124), onCircuit(126), onCircuit(130), seenAt(83.5, -32, 116.5, 2.8, 138), seenAt(97, -4, 102.5, 2.3, 150),
-  seenAt(109, 32, 79, 2.3, 176), seenAt(104.8, 62, 33.5, 2.5, 214), seenAt(78, 62, -10.6, 2.6, 266), seenAt(67, 56, -21, 3.05, 332),
-  seenAt(77.4, 54.9, -8.8, 3.6, 387), seenAt(92.8, 59.8, 22.5, 4.2, 406), seenAt(101.3, 63.5, 45.9, 4.6, 404), seenAt(101.8, 65, 47.9, 4.6, 385),
+  seenAt(109, 32, 79, 2.3, 176), seenAt(104.8, 62, 33.5, 2.5, 214), seenAt(78, 62, 35, 2.6, 266), seenAt(67, 56, 34, 3.05, 332),
+  seenAt(77.4, 54.9, 35, 3.6, 387), seenAt(92.8, 59.8, 37, 4.2, 406), seenAt(101.3, 63.5, 45.9, 4.6, 404), seenAt(101.8, 65, 47.9, 4.6, 385),
   seenAt(101.8, 64.1, 47, 4.3, 360), seenAt(108, 61, 52.5, 3.8, 336), seenAt(112, 46, 66, 2.6, 315), seenAt(108.5, 24, 85, 2.3, 294),
   seenAt(94, 3, 100, 2.4, 265), seenAt(76.3, -18.6, 117.3, 2.6, 226), seenAt(64, -56, 140, 2.85, 160),
 ];
 const close = [
-  seenAt(-10, 40, -42, 5, 140), seenAt(-18, 14, -50, 5, 140), behindChalet, behindChalet, behindChalet, behindChalet, behindChalet,
-  seenAt(-50, -8, -36, 5, 420), seenAt(-45, 13, -28, 5, 408), seenAt(-33, 32, -24, 5.2, 402), seenAt(-9, 44, -14, 5.4, 405),
-  seenAt(23, 46.3, 18.9, 5.4, 408), seenAt(46, 54.8, 66.2, 6.7, 380), seenAt(54, 50.9, 77.9, 7.9, 364), seenAt(50.2, 47.1, 69.8, 8, 344),
-  seenAt(39.5, 52, 73.8, 7.8, 318), seenAt(22.2, 55.9, 97.7, 5, 291), seenAt(-14.2, 61.5, 94.5, 4.6, 265), seenAt(-43, 66.4, 81.8, 5.2, 230),
-  seenAt(-48.6, 63.6, 40, 5.1, 184), seenAt(-32, 56.5, -6, 4.9, 152),
+  seenAt(18, 55, 20, 5, 375), seenAt(23, 60, -10, 5, 385), seenAt(28, 78, -36, 5, 395), seenAt(30, 108, -50, 5, 410),
+  seenAt(28, 144, -58, 5, 450), seenAt(26, 146, -58, 5, 500), seenAt(25, 128, -55, 5, 535), seenAt(24, 104, -49, 5, 545),
+  seenAt(22, 80, -39, 5, 540), seenAt(20, 62, -18, 5, 525), seenAt(22, 54, 9, 5.2, 490), seenAt(32, 53, 39, 5.6, 440),
+  seenAt(46, 54.8, 66.2, 6.7, 392), seenAt(54, 50.9, 77.9, 7.9, 366), seenAt(50.2, 47.1, 69.8, 8, 344),
+  seenAt(39.5, 52, 73.8, 7.8, 318), seenAt(22.2, 55.9, 97.7, 5, 291), seenAt(-10, 63, 94, 4.6, 270), seenAt(-14, 66, 86, 5, 290),
+  seenAt(-2, 66, 68, 5, 325), seenAt(12, 57, 42, 5, 355),
 ];
 
 export function rescueSortie(kit, flight, reveal) {
