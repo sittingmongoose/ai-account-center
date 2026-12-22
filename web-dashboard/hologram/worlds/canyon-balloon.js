@@ -241,24 +241,18 @@ export function balloons(kit,foreshorten) {
     kit.root.add(craft);
     const center = new THREE.Vector4(x,y,z,size);
     const route = new THREE.Vector3(x,y,z);
-    let approach = 0;
+    let approach = 0, gust = 0, wander = 0;
     const passage = ()=>{
       const {config,folded} = kit.phase;
       const opening = smoothstep(config?.angle ?? 105,105,132);
       const sweep = folded ? config?.tabletop ? lerp(1,opening,smoothstep(kit.phase.closeup||0,0,1)) : opening : .68;
       return sweep*smoothstep(Math.cos(kit.root.rotation.y),.39,.97);
     };
-    kit.tick(time=>{
-      const t = kit.phase.enabled===false ? 0 : time;
-      const gust = .32*t+variant*2;
-      const drift = t*(.082-.021*variant)+.101*Math.sin(gust);
-      approach = Math.cos(drift);
-      const burn = burnerPhase(t,variant);
-      surface.uniforms.burn.value = burn;
+    const face = sweep=>{
       const {folded,config} = kit.phase;
       const seated=folded && config?.tabletop ? 1-smoothstep(kit.phase.closeup||0,0,1) : 0;
-      const pitch = -.018+.021*Math.sin(gust)-(1-seated)*(variant ? .052 : .194)*passage();
-      craft.rotation.set(pitch,.38*Math.sin(drift*2.1),.039*Math.sin(gust-1.3));
+      const pitch = -.018+.021*Math.sin(gust)-(1-seated)*(variant ? .052 : .194)*sweep;
+      craft.rotation.set(pitch,.38*Math.sin(wander*2.1),.039*Math.sin(gust-1.3));
       if (seated) {
         const heading=kit.root.rotation.y;
         const lean=smoothstep((config.seat?.y??config.eyeY??314)/(config.seat?.z??config.eyeZ??223),.58,1.55);
@@ -267,15 +261,24 @@ export function balloons(kit,foreshorten) {
         craft.quaternion.premultiply(inverse.setFromAxisAngle(crosswind,angle));
       }
       sunlight.copy(sun).applyQuaternion(inverse.copy(craft.quaternion).invert());
-      route.x = x+(variant ? 4 : 6)*Math.sin(drift);
+    };
+    kit.tick(time=>{
+      const t = kit.phase.enabled===false ? 0 : time;
+      gust = .32*t+variant*2;
+      wander = t*(.082-.021*variant)+.101*Math.sin(gust);
+      approach = Math.cos(wander);
+      const burn = burnerPhase(t,variant);
+      surface.uniforms.burn.value = burn;
+      route.x = x+(variant ? 4 : 6)*Math.sin(wander);
       route.y = y+1.18*Math.sin(.208*t+variant*2)+.59*Math.sin(.05*t)+.21*Math.sin(burn-.7);
-      route.z = z+1.85*Math.sin(drift*1.7);
+      route.z = z+1.85*Math.sin(wander*1.7);
       craft.position.copy(route);
       center.set(route.x,route.y,route.z,craft.scale.x);
     });
     prepareLayout(kit,eye=>{
       const {folded} = kit.phase;
       const sweep = passage();
+      face(sweep);
       const compression = foreshorten.value;
       const current=kit.phase.config?.tabletop ? sweep : 0;
       if (variant) {
