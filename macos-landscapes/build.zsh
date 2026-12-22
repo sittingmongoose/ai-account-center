@@ -45,6 +45,8 @@ else
   bun scripts/hologram/metal/pack.mjs "$work" "$res"
 fi
 cp "$src"/{tour.json,DuoSound.jsbundle,Studio.html,*.mp3} LICENSE "$res/"
+awk '/^Part [0-9]+: / { copying = $0 == "Part 1: The landscapes"; found += copying; next } copying; END { exit found != 1 }' \
+  web-dashboard/public/assets/THIRD-PARTY-NOTICES.txt > "$res/THIRD-PARTY-NOTICES.txt"
 for shader in "$src"/Metal/{MetalFinish,TemporalGlass}.metal "$work/Landscapes.metal"; do
   xcrun -sdk macosx metal -mmacosx-version-min="$deployment" -c "$shader" -o "$work/${shader:t:r}.air"
 done

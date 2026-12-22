@@ -11,10 +11,17 @@ extension Checks {
     private static let testWords = ["bench", "capacity", "debug", "demo", "diagnostic", "fixture", "lab", "measure", "metric",
                                     "sample", "staging", "take", "test", "trial", "aac_", "landscape_"]
 
+    @MainActor
     static func credits(_ root: URL) throws {
         let notices = try String(contentsOf: root.appendingPathComponent("THIRD-PARTY-NOTICES.txt"), encoding: .utf8)
-        let shown = MacCredits.paragraphs(notices)
-        precondition(shown.split(whereSeparator: \.isWhitespace) == notices.split(whereSeparator: \.isWhitespace))
+        let window = Bundle(url: root).flatMap { MacMenu.about(in: $0)[.credits] as? NSAttributedString }?.string ?? ""
+        precondition(window.split(whereSeparator: \.isWhitespace) == (MacCredits.opening + " " + notices).split(whereSeparator: \.isWhitespace),
+                     "the About window does not show every word of the credits")
+        let count = NumberFormatter()
+        count.locale = Locale(identifier: "en")
+        count.numberStyle = .spellOut
+        precondition(window.lowercased().hasPrefix(count.string(from: MacScene.names.count as NSNumber)! + " living landscapes"))
+        for word in ["dashboard", "leptos", "assets/"] { precondition(!window.lowercased().contains(word), "the About window tells about \(word)") }
         let wrapped = "Permission is hereby granted, free of charge, to any person who gets"
         precondition(MacCredits.paragraphs(wrapped + "\na copy\n\nMaker - Wind\nhttps://example.org/" + wrapped + "\nMaker - Rain")
                      == wrapped + " a copy\n\nMaker - Wind\nhttps://example.org/" + wrapped + "\nMaker - Rain")

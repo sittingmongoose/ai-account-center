@@ -11,6 +11,7 @@ struct MacMenuState {
 }
 
 enum MacCredits {
+    static let opening = "Eight living landscapes behind the glass of your Mac, drawn for where you look from."
     private static let wrappedLine = 60
 
     static func paragraphs(_ notices: String) -> String {
@@ -26,7 +27,7 @@ enum MacCredits {
             }
             continues = line.count >= wrappedLine && !address
         }
-        return paragraphs.joined(separator: "\n")
+        return paragraphs.joined(separator: "\n").trimmingCharacters(in: .newlines)
     }
 }
 
@@ -109,9 +110,13 @@ final class MacMenu: NSObject, NSMenuItemValidation {
     static func about(in bundle: Bundle) -> [NSApplication.AboutPanelOptionKey: Any] {
         guard let file = bundle.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "txt"),
               let notices = try? String(contentsOf: file, encoding: .utf8) else { return [:] }
-        return [.credits: NSAttributedString(string: MacCredits.paragraphs(notices), attributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor
-        ])]
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        let credits = NSMutableAttributedString(string: MacCredits.opening, attributes: [.paragraphStyle: centered])
+        credits.append(NSAttributedString(string: "\n\n" + MacCredits.paragraphs(notices)))
+        credits.addAttributes([.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor],
+                              range: NSRange(location: 0, length: credits.length))
+        return [.credits: credits]
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

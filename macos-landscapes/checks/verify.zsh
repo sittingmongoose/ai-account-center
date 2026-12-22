@@ -1,3 +1,4 @@
+bun "$mac/checks/credits.mjs" "$res"
 "$swift[@]" -O -wmo -num-threads 1 -D LANDSCAPE_LAB -import-objc-header "$src/Metal/aac_kernel.h" \
   "$shared[@]" ios-app/Checks/Metal/DemoControllerDouble.swift "$mac/MacInput.swift" "$mac/MacMenu.swift" \
   "$mac/MacCameraFormat.swift" "$mac/MacMotion.swift" "$mac/MacFrameProcessor.swift" \

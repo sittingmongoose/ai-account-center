@@ -12,8 +12,10 @@ enum Checks {
         try geometry()
         surface()
         try commands()
-        try credits(root)
-        MainActor.assumeIsolated { menu() }
+        try MainActor.assumeIsolated {
+            try credits(root)
+            menu()
+        }
         submissionBudget()
         cameraFormats()
         builtInWebcam()
