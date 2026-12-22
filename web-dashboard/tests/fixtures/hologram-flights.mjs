@@ -48,6 +48,14 @@ export function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
   }};
 }
 
+const glass=new THREE.Vector3(),back=new THREE.Quaternion();
+export function fromGlass({passes},place) {
+  const [{seat,seatDepth,camera,unitsPerMm}]=passes();
+  back.copy(camera.quaternion).invert();
+  glass.set(0,0,-seatDepth).applyQuaternion(camera.quaternion).add(seat);
+  return place.clone().sub(glass).applyQuaternion(back).divideScalar(unitsPerMm);
+}
+
 export function flyersIn(t,kind) {
   const {rig,show}=shown(t,{kind});
   show(46,0,0);
@@ -151,13 +159,10 @@ const courses=turns=>({
 });
 export function keepCalm(guests) {
   for (const {name,guest=name,starts,spots=centre,jolt,surface=hull,least=0,turns=[-67],...world} of guests) test(`${guest} never jumps${least ? ' and stays clear' : ''} while the world is turned or zoomed`,t=>{
-    const {passes,rig,show,follow}=shown(t,world),glass=new THREE.Vector3(),back=new THREE.Quaternion();
+    const now=shown(t,world),{passes,rig,show,follow}=now;
     function seen() {
-      const {root}=rig(),[{seat,seatDepth,camera,unitsPerMm}]=passes(),places=spots(root,root.getObjectByName(name));
-      back.copy(camera.quaternion).invert();
-      glass.set(0,0,-seatDepth).applyQuaternion(camera.quaternion).add(seat);
-      const scale=root.getWorldScale(new THREE.Vector3()).x/unitsPerMm;
-      return {scale,places:places.map(place=>[place.clone().sub(glass).applyQuaternion(back).divideScalar(unitsPerMm),root.worldToLocal(place.clone())])};
+      const {root}=rig(),places=spots(root,root.getObjectByName(name));
+      return {scale:root.getWorldScale(new THREE.Vector3()).x/passes()[0].unitsPerMm,places:places.map(place=>[fromGlass(now,place),root.worldToLocal(place.clone())])};
     }
     let scenery;
     function gap() {

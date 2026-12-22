@@ -264,7 +264,7 @@ export const rimAt = (...at) => ({ ...seenAt(...at), atRim: true });
 export function stagedRoute(phase, { wide, close, home, drawn, centres = [[0, 0, 0], [0, 0, 0]], origin, turned = () => 0, fit }) {
   const rows = wide.map((_, i) => ({ stops: [wide[i], close[i]], spot: new Vector3(), size: 1, pose: wide[i].pose.map(() => 0) }));
   const weights = new Vector4(), near = new Vector3(), drift = new Vector3();
-  let glass, version, settledAt, grown = 1;
+  let glass, version, settledAt, grown = 1, swing = 0;
   const onGlass = (side, height, lead, out) => out.set(side / glassAcross, height / glassUp, lead / glassAcross);
   const middles = centres.map(at => onGlass(...at, new Vector3()));
   function place({ side, height, lead, millimetres, atRim }, middle, out, growth = grown) {
@@ -282,9 +282,11 @@ export function stagedRoute(phase, { wide, close, home, drawn, centres = [[0, 0,
       version = frame.version;
       settledAt = zoom;
       grown = drawn ? glassAcross / glass.across / drawn(zoom) : 1;
+      const turn = phase.swing ?? 0, beside = zoom > 0 && zoom < 1 ? swing : 0;
+      swing = turn + 2 * PI * Math.round((beside - turn) / (2 * PI));
       if (origin) glass.cast(drift.set(0, 0, 0)).sub(place(origin(zoom), middles[0], near)).multiplyScalar((1 - zoom) ** 2);
       rows.forEach(row => {
-        const [far, close] = row.stops, angle = origin ? (1 - zoom) * (phase.swing ?? 0) : 0;
+        const [far, close] = row.stops, angle = origin ? (1 - zoom) * swing : 0;
         place(far, middles[0], row.spot);
         if (origin) withWorld(row.spot.add(drift), angle);
         row.spot.lerp(place(close, middles[1], near, MathUtils.lerp(grown, 1, turned())), zoom);
