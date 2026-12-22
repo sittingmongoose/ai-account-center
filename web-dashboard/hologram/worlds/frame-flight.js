@@ -1,6 +1,6 @@
 import { Box3, CatmullRomCurve3, MathUtils, Matrix4, Object3D, Quaternion, Vector3, Vector4 } from 'three';
 import { defaultEye, displayWindow } from '../eye.js';
-import { aloft, marginInset, travelled, windowOpening } from '../projection.js';
+import { marginInset, windowOpening } from '../projection.js';
 import { heightOf, highestBy, rooftops } from './rooftops.js';
 
 const { PI, abs, atan2, ceil, cos, exp, floor, max, min, sin } = Math;
@@ -69,7 +69,7 @@ export function frameFlight(kit, loops, halfSpan = 1) {
   const glass = glassFrame(kit), spot = new Vector3();
   const birds = loops.map(loop => {
     const path = lap(loop);
-    return { loop, path, clear: clearOfRoofs(kit, path, [[0, .3 * halfSpan, halfSpan]], loop.size), route: [-stride, 0, stride].map(() => new Vector4()) };
+    return { loop, path, clear: clearOfRoofs(kit, path, [[0, .3 * halfSpan, halfSpan]], loop.size, eager), route: [-stride, 0, stride].map(() => new Vector4()) };
   });
   const roundOf = ({ pace, start }, seconds) => (start + pace * seconds) / (2 * PI) - floor((start + pace * seconds) / (2 * PI));
   function place({ loop, path, clear }, windowed, seconds, out) {
@@ -112,6 +112,7 @@ export function timedPath(stops) {
   return { at, getPointAt: (part, out) => out.set(at(part, 0), at(part, 1), at(part, 2)) };
 }
 
+const aloft = zoom => MathUtils.smoothstep(zoom, 0, .3) * (1 - MathUtils.smoothstep(zoom, .66, 1));
 export function sceneRoute(phase, wide, close, detour) {
   const near = new Vector3();
   return { ofScene: true, along(part, out) {
@@ -125,7 +126,7 @@ export const glassAcross = 139.1, glassUp = 88.3;
 export const seenAt = (side, height, lead, millimetres, ...pose) => ({ side, height, lead, millimetres, pose });
 export const placedAt = (x, y, z, size, ...pose) => ({ at: [x, y, z], size, pose });
 
-export function stagedRoute(phase, { wide, close, home, natural = 1, crest = -Infinity }) {
+export function stagedRoute(phase, { wide, close, home, natural = 1, before = -Infinity }) {
   const rows = wide.map((_, i) => ({ stops: [wide[i], close[i]], spot: new Vector3(), size: 1, pose: wide[i].pose.map(() => 0) }));
   const weights = new Vector4(), near = new Vector3();
   let glass;
@@ -137,13 +138,16 @@ export function stagedRoute(phase, { wide, close, home, natural = 1, crest = -In
   return {
     settle(frame) {
       glass = frame;
-      const zoom = phase.closeup ?? 0, hop = crest > -Infinity;
-      const beyond = hop ? travelled(zoom) : zoom;
+      const zoom = phase.closeup ?? 0, around = before > -Infinity;
+      const beyond = around ? MathUtils.smoothstep(zoom, .25, 1) : zoom, down = MathUtils.smoothstep(zoom, .55, 1);
+      const forth = around ? MathUtils.smoothstep(zoom, 0, .55) * (1 - MathUtils.smoothstep(zoom, .7, 1)) : 0;
       rows.forEach((row, i) => {
         const [far, close] = row.stops;
-        place(far, i, row.spot).lerp(place(close, i, near), beyond);
-        if (hop) row.spot.y += aloft(zoom) * max(0, crest - row.spot.y);
-        row.size = MathUtils.lerp(sized(far), sized(close), zoom);
+        const high = place(far, i, row.spot).y;
+        row.spot.lerp(place(close, i, near), beyond);
+        if (around) row.spot.y = MathUtils.lerp(high, near.y, down);
+        if (around) row.spot.z += forth * max(0, before - row.spot.z);
+        row.size = around ? 1 / MathUtils.lerp(1 / sized(far), 1 / sized(close), zoom) : MathUtils.lerp(sized(far), sized(close), zoom);
         far.pose.forEach((value, k) => { row.pose[k] = MathUtils.lerp(value, close.pose[k], zoom); });
       });
     },
@@ -165,9 +169,10 @@ export function stagedRoute(phase, { wide, close, home, natural = 1, crest = -In
 }
 
 const stops = 64, nearest = 1.6, stretch = .03, leap = 8, midway = (leap - 1) / 2 * stretch, climb = .04, calm = 5, gap = .036, ease = .07, brink = .36, steep = 8;
-const together = .25, prompt = 1.1, settling = 6;
+const together = .25, prompt = 1.1, slack = .3, settling = 10;
+const eager = zoom => .35 * MathUtils.smoothstep(zoom, 0, .15) * (1 - MathUtils.smoothstep(zoom, .6, 1));
 
-function clearOfRoofs(kit, path, hull, size) {
+function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
   const last = path.closed ? stops : stops - 1;
   const stop = (_, i) => {
     const { x: side, y, z: lead } = path.getPointAt(i / last, new Vector3());
@@ -279,13 +284,13 @@ function clearOfRoofs(kit, path, hull, size) {
       if (moved()) survey();
       trails.forEach((trail, i) => {
         if (!going) return Object.assign(trail, { left: 0, rate: 0 });
-        const change = was[i] - at(trail.course, part), most = prompt * passed;
-        trail.left += change - MathUtils.clamp(change, -most, most);
+        const change = was[i] - at(trail.course, part);
+        trail.left += change - MathUtils.clamp(change, -prompt * passed, slack * passed);
         fade(trail, passed);
       });
     },
     seen(side, height, lead, out, part) {
-      glass.seen(side, height, lead + at(ahead, part) + trails[0].left, out).y += (at(above, part) + trails[1].left) * glass.across;
+      glass.seen(side, height, lead + max(at(ahead, part) + trails[0].left, forth(kit.phase.closeup ?? 0)), out).y += (at(above, part) + trails[1].left) * glass.across;
       return out;
     },
   };

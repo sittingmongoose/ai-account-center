@@ -26,15 +26,24 @@ export const resident=(root,node)=>[hawkSurface(root,node)];
 const half=[laptop.widthMm/2,laptop.heightMm/2],opening=windowOpening(laptop);
 export const inSight=(root,node,pass)=>node.visible && outline(node,pass,root,half).some(({x,y,lead})=>
   Math.abs(x)<(lead<0 ? opening.halfWidth : half[0]) && Math.abs(y)<(lead<0 ? opening.halfHeight : half[1])) && [craftSurface(root,node)];
-function sky(t,{kind,name,config=laptop,surface=hull,begin=40,lap,every,data=asShown,chosen=0}) {
+function shown(t,{kind,config=laptop,data=asShown,chosen=0}) {
   const {stage,passes,rig}=foldedWorld(t,data(exhibit(kind)),chosen);
-  const show=(clock,progress,turn)=>{
-    const draw=()=>stage.frame(config,config.seat,1,clock,true,0,{inspect:progress>0,angle:THREE.MathUtils.degToRad(turn)});
-    draw();
-    stage.entryPose={...stage.entryPose,inspection:{progress,target:progress>0 ? 1 : 0,sea:0,opening:false}};
-    draw();
+  function draw(clock,progress,turn) {
+    stage.frame(config,config.seat,1,clock,true,0,{inspect:progress>0,angle:THREE.MathUtils.degToRad(turn)});
     rig().root.updateMatrixWorld(true);
-  };
+  }
+  function follow(clock,progress,turn) {
+    stage.entryPose={...stage.entryPose,inspection:{progress,target:progress>0 ? 1 : 0,sea:0,opening:false}};
+    draw(clock,progress,turn);
+  }
+  return {passes,rig,follow,show(...view) {
+    draw(...view);
+    follow(...view);
+  }};
+}
+
+function sky(t,{name,surface=hull,begin=40,lap,every,...world}) {
+  const {passes,rig,show}=shown(t,world);
   return (progress,turn)=>{
     show(begin-1,progress,turn);
     const {root}=rig(),scenery=solidScenery(root,[name]),{unitsPerMm}=passes()[0],scale=root.getWorldScale(new THREE.Vector3()).x;
@@ -63,4 +72,61 @@ export function keepClear(flights) {
       }
     });
   }
+}
+
+const centre=(root,node)=>node?.visible ? [new THREE.Vector3().setFromMatrixPosition(node.matrixWorld)] : [];
+export const mateCentre=(root,node)=>[new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().multiplyMatrices(node.matrixWorld,node.material.uniforms.mate.value))];
+export const flockCentres=(root,node)=>node.material.uniforms.passage.value.filter((_,i)=>i%3===1).map(({x,y,z})=>new THREE.Vector3(x,y,z).applyMatrix4(root.matrixWorld));
+
+const second=60,rest=at=>({frames:second,view:()=>[at,0]}),turning=at=>({frames:1.5*second,view:i=>[at,1.5*i-67]});
+const zooming=(seconds,way)=>({frames:Math.ceil(seconds*second),view:i=>[way(Math.min(1,i/(seconds*second))),0]});
+const courses={
+  'at rest':[rest(0),rest(1)],
+  turning:[turning(0),turning(1)],
+  zooming:[zooming(1.36,part=>part),zooming(.94,part=>1-part)],
+};
+export function keepCalm(guests) {
+  for (const {name,guest=name,starts,spots=centre,jolt,surface=hull,least=0,...world} of guests) test(`${guest} never jumps${least ? ' and stays clear' : ''} while the world is turned or zoomed`,t=>{
+    const {passes,rig,show,follow}=shown(t,world),glass=new THREE.Vector3(),back=new THREE.Quaternion();
+    function seen() {
+      const {root}=rig(),[{seat,seatDepth,camera,unitsPerMm}]=passes(),places=spots(root,root.getObjectByName(name));
+      back.copy(camera.quaternion).invert();
+      glass.set(0,0,-seatDepth).applyQuaternion(camera.quaternion).add(seat);
+      const scale=root.getWorldScale(new THREE.Vector3()).x/unitsPerMm;
+      return {scale,places:places.map(place=>[place.clone().sub(glass).applyQuaternion(back).divideScalar(unitsPerMm),root.worldToLocal(place.clone())])};
+    }
+    let scenery;
+    function gap() {
+      const {root}=rig(),body=surface(root,root.getObjectByName(name),passes()[0]);
+      scenery??=solidScenery(root,[name]);
+      return body ? scenery.distance(...body).distance*root.getWorldScale(new THREE.Vector3()).x/passes()[0].unitsPerMm : Infinity;
+    }
+    const worst=Object.fromEntries(Object.entries(courses).map(([course,runs])=>{
+      const most={step:0,jolt:0,gap:Infinity};
+      for (const start of starts) for (const {frames,view} of runs) {
+        show(start-1,...view(0));
+        const track=[];
+        for (let i=0;i<=frames;i++) {
+          follow(start+i/second,...view(i));
+          const {places,scale}=seen(),sizes=[1,scale];
+          track.push(places);
+          if (least && i%6===0) most.gap=Math.min(most.gap,gap());
+          const [first,middle,last]=track.slice(-3);
+          if (!last || first.length!==last.length || middle.length!==last.length) continue;
+          last.forEach((now,k)=>{
+            const step=Math.min(...now.map((at,space)=>sizes[space]*at.distanceTo(middle[k][space])));
+            const change=Math.min(...now.map((at,space)=>sizes[space]*at.clone().add(first[k][space]).addScaledVector(middle[k][space],-2).length()));
+            most.step=Math.max(most.step,step);
+            if (change>most.jolt) Object.assign(most,{jolt:change,start,i,view:view(i)});
+          });
+        }
+      }
+      return [course,most];
+    }));
+    t.diagnostic(`${guest}: ${Object.entries(worst).map(([course,most])=>`${course} ${most.step.toFixed(1)} mm a frame, jolt ${most.jolt.toFixed(2)} at ${most.start} s + ${most.i} ${most.view?.map(v=>v.toFixed(2))}${least ? `, gap ${most.gap.toFixed(1)}` : ''}`).join('; ')}`);
+    for (const [course,most] of Object.entries(worst)) {
+      assert.ok(most.jolt<=jolt,`${guest} jolts by ${most.jolt.toFixed(2)} mm in one frame while ${course}, from ${most.start} s`);
+      assert.ok(most.gap>=least,`${guest} comes within ${most.gap.toFixed(1)} mm of the scenery while ${course}`);
+    }
+  });
 }

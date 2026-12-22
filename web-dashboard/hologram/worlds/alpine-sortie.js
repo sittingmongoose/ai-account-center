@@ -2,13 +2,12 @@ import { MathUtils, Object3D, Quaternion, Vector3 } from 'three';
 import { displayWindow } from '../eye.js';
 import { hullScale } from './alpine-air.js';
 import { flightPeriod, rotorApproach } from './rescue-clock.js';
-import { tallest } from './alpine.js';
 import { glassAcross, glassFrame, placedAt, shineOnFrame, stagedRoute } from './frame-flight.js';
 import { rotorFlurry } from './rotor-flurry.js';
 
 const { clamp, degToRad, lerp, smoothstep } = MathUtils;
 const { abs, exp, floor, tanh } = Math;
-const opening = 21, first = 6, beat = 2, reaction = .7, overhead = 5;
+const opening = 21, first = 6, beat = 2, reaction = .7;
 const forward = new Vector3(1, 0, 0), upward = new Vector3(0, 1, 0), starboard = new Vector3(0, 0, 1);
 const tailLight = [-7.59, 1.7, 0];
 const leaves = [12, 15], returns = [46, 49.5];
@@ -41,7 +40,7 @@ export function rescueSortie(kit, flight, reveal) {
     flight.circuit.pose(first + beat * i, home);
     return home;
   });
-  const route = stagedRoute(phase, { wide, close, natural: hullScale, crest: tallest + overhead, home: (_, i, out) => out.copy(homes[i]).setZ(homes[i].z + (phase.heroStep ?? 0)) });
+  const route = stagedRoute(phase, { wide, close, natural: hullScale, before: 18, home: (_, i, out) => out.copy(homes[i]).setZ(homes[i].z + (phase.heroStep ?? 0)) });
   const natural = new Vector3(), near = new Vector3(), now = { spot: new Vector3(), size: 1, pose: [0] };
   const before = new Vector3(), after = new Vector3(), pace = new Vector3(), push = new Vector3(), axis = new Vector3(), side = new Vector3();
   const turn = new Quaternion(), lean = new Quaternion(), inward = new Quaternion();

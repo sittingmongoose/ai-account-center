@@ -156,6 +156,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   const callbacks = [];
   const followers = [];
   const sightlines = [];
+  const rests = [];
   const source=new THREE.Vector3(), screen=new THREE.Vector3();
   const space = viewSpace();
   const targets = new Map();
@@ -193,9 +194,12 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     detail: fn => details.push(fn),
     release: fn => cleanup.push(fn),
     animate: fn => callbacks.push(fn),
+    atRest: fn => rests.push(fn),
     fullGrown(look) {
       enter(1);
+      const back = rests.map(rest => rest());
       const seen = look();
+      for (const moveBack of back) moveBack();
       enter(entered);
       return seen;
     },
@@ -209,7 +213,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     targets.clear();
     callbacks.length = selections.length = 0;
     followers.length = 0;
-    sightlines.length = 0;
+    sightlines.length = rests.length = 0;
     ticks.length = details.length = 0;
     for (const fn of cleanup.splice(0)) fn();
   }

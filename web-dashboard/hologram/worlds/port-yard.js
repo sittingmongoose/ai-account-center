@@ -247,6 +247,25 @@ export function shipyard(kit,batch,tug,trail=[]) {
   let lastWidth=0;
   const reference = new THREE.Vector3();
   const sail = voyage(), {fleet:poses,trails} = batch.material.uniforms;
+  function slide(outward,back) {
+    yard.position.z = pier.position.z = -back;
+    if(lastWidth===outward) return false;
+    lastWidth=outward;
+    for(let i=0;i<boundaries[3];i+=16) {
+      if(i===boundaries[1]) i=boundaries[2];
+      const x=transforms[i+12];
+      live[i+12]=x+Math.sign(x)*lastWidth;
+    }
+    yard.boundingSphere.radius=baseRadius+lastWidth;
+    return true;
+  }
+  const land=back=>adjustLanding(live,back,batch.hoist.fraction,kit.phase.time.value);
+  kit.atRest?.(()=>{
+    const {x,y}=batch.setback;
+    slide(0,0);
+    land(0);
+    return ()=>{ slide(x,y); land(y); };
+  });
   kit.prepareView(viewer=>{
     const tabletop=kit.phase.folded && kit.phase.config?.tabletop;
     const seat = kit.phase.passes?.[0]?.seat;
@@ -254,20 +273,9 @@ export function shipyard(kit,batch,tug,trail=[]) {
     const slope = 1/Math.max(1,eye.y);
     if(tabletop) batch.setback.set(8*(kit.phase.closeup||0),12);
     else batch.setback.set(Math.max(0,12.7*((Math.abs(eye.x)-36)*slope)-5),Math.max(0,18*((-eye.z-21)*slope)-6));
-    yard.position.z = pier.position.z = -batch.setback.y;
+    let start=slide(batch.setback.x,batch.setback.y) ? 0 : live.length;
     for(const [i,ship] of fleet.entries()) sail(poses.value[i],trails.value[i],ship,kit.phase.time.value,portDepth(kit)-batch.setback.y);
-    let start=live.length;
-    if(lastWidth!==batch.setback.x) {
-      lastWidth=batch.setback.x;
-      for(let i=0;i<boundaries[3];i+=16) {
-        if(i===boundaries[1]) i=boundaries[2];
-        const x=transforms[i+12];
-        live[i+12]=x+Math.sign(x)*lastWidth;
-      }
-      yard.boundingSphere.radius=baseRadius+lastWidth;
-      start=0;
-    }
-    start=Math.min(start,adjustLanding(live,batch.setback.y,batch.hoist.fraction,kit.phase.time.value));
+    start=Math.min(start,land(batch.setback.y));
     for(const {mesh:{instanceMatrix},first} of pieces) {
       const from=Math.max(0,start-first),end=instanceMatrix.array.length;
       if(from<end) markChanged(instanceMatrix,from,end-from);
@@ -375,10 +383,15 @@ export function derrick(kit,batch,hoist,slot) {
   crane.position.set(x,apronHeight,z);
   crane.rotation.y = rest;
   batch.shadow.cast(crane,transforms,trolley,.24,slot);
+  const stand=back=>{ crane.position.z=z-back; };
+  kit.atRest?.(()=>{
+    stand(0);
+    return ()=>stand(batch.setback.y);
+  });
   kit.prepareView(()=>{
     const fold=kit.phase.config?.tabletop && kit.phase.folded;
     const factor=fold ? batch.hoist.value/16.9 : 0;
-    crane.position.z=z-batch.setback.y;
+    stand(batch.setback.y);
     crane.scale.y=1+factor*.24;
     batch.shadow.raise(crane.scale.y,slot);
   });
