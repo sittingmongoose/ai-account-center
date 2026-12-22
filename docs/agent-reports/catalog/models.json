@@ -17,6 +17,21 @@
       "notes": ""
     },
     {
+      "model": "anthropic/claude-opus-5-6",
+      "label": "Opus 5.6",
+      "family": "Claude",
+      "runtimes": [
+        "claude-code"
+      ],
+      "efforts": [
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "prices": null,
+      "notes": ""
+    },
+    {
       "model": "anthropic/claude-sonnet-5-5",
       "label": "Sonnet 5.5",
       "family": "Claude",
@@ -100,6 +115,25 @@
         "codex"
       ],
       "efforts": [
+        "max"
+      ],
+      "prices": null,
+      "notes": ""
+    },
+    {
+      "model": "openai/gpt-6.3-astra",
+      "label": "Astra 6.3",
+      "family": "GPT-6",
+      "runtimes": [
+        "codex",
+        "cursor",
+        "devin"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
         "max"
       ],
       "prices": null,
@@ -213,6 +247,25 @@
         "muse"
       ],
       "efforts": [
+        "max"
+      ],
+      "prices": null,
+      "notes": ""
+    },
+    {
+      "model": "muse/muse-ember-1.1",
+      "label": "Muse Ember 1.1",
+      "family": "Muse",
+      "runtimes": [
+        "muse",
+        "omp"
+      ],
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
         "max"
       ],
       "prices": null,
