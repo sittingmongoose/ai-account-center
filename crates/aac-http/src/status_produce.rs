@@ -4361,13 +4361,13 @@ mod machine_deadline_tests {
             }},
             {"machine": {"name": "nas1"}, "state": {"gpu_util": null, "graphics": null}},
         ]});
-        let rows = browsers::parse_slots_with_workers(&raw, None).unwrap();
+        let rows = browsers::parse_slots_with_workers(&raw, None).expect("browser rows");
         let first = browsers::merge_rows(None, rows, read_at);
         let failed = browsers::parse_slots_with_workers(
             &json!({"rows": [{"machine": {"name": "vm"}, "state": {"error": "no answer"}}]}),
             None,
         )
-        .unwrap();
+        .expect("a failed browser row");
         let kept = browsers::merge_rows(Some(&first), failed, read_at + 30_000);
         produce.state().browsers = Collected::succeeded(
             kept.into_iter().chain(first.into_iter().skip(1)).collect(),
@@ -4380,15 +4380,15 @@ mod machine_deadline_tests {
             "machines.json was not published",
         )
         .await;
-        let doc: Json =
-            serde_json::from_str(&std::fs::read_to_string(&machines_file).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&machines_file).expect("read machines.json");
+        let doc: Json = serde_json::from_str(&text).expect("parse machines.json");
         let row = |id: &str| {
             doc["machines"]
                 .as_array()
-                .unwrap()
+                .expect("machines.json machine rows")
                 .iter()
                 .find(|row| row["id"] == id)
-                .unwrap()
+                .expect("a row for every computer")
                 .clone()
         };
         assert_eq!(row("vm")["gpus"][0]["name"], "Quadro P1000");
