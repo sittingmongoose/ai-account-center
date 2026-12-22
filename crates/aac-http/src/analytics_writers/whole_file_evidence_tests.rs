@@ -2881,18 +2881,17 @@ fn ownership_move_a_to_b_keeps_exact_store_totals_for_claude_codex_and_grok() {
 
     let grok = Lab::of("grok");
     let child_dir = grok.grok_session("child", None, &[("t1", 100, 0), ("t2", 50, 1)]);
-    grok.scan(true);
+    let first_grok = grok.scan(true);
     assert_eq!(grok.total(), 150);
-    let child_key = aac_usage::util::filekey(
-        "grok",
-        &aac_usage::util::realpath(&child_dir.join("usage.json")),
-    );
-    let parent_dir = grok.grok_session("parent", None, &[("t1", 100, 0), ("t3", 30, 2)]);
+    let child_key = first_grok["kinds"]["grok"]["fingerprints"]
+        .as_object()
+        .expect("grok first prints")
+        .keys()
+        .next()
+        .expect("grok child key")
+        .clone();
+    grok.grok_session("parent", None, &[("t1", 100, 0), ("t3", 30, 2)]);
     grok.write(&child_dir.join("grok-fork"), "parent");
-    let parent_key = aac_usage::util::filekey(
-        "grok",
-        &aac_usage::util::realpath(&parent_dir.join("usage.json")),
-    );
     let moved_grok = grok.scan(true);
     assert_no_read_failures(&moved_grok, "grok", "ownership-move");
     let grok_replaced = moved_grok["kinds"]["grok"]["replacedFiles"]
@@ -2902,6 +2901,13 @@ fn ownership_move_a_to_b_keeps_exact_store_totals_for_claude_codex_and_grok() {
         grok_replaced.iter().any(|v| v == &json!(child_key)),
         "Grok child A must be listed as replaced with no rows: {moved_grok}"
     );
+    let parent_key = moved_grok["kinds"]["grok"]["fingerprints"]
+        .as_object()
+        .expect("grok moved prints")
+        .keys()
+        .find(|key| **key != child_key)
+        .expect("grok parent key")
+        .clone();
     let rows_child = moved_grok["rows"]
         .as_array()
         .expect("rows")
