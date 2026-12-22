@@ -142,7 +142,7 @@ Long agent runs die when an account hits its limit. So the dashboard publishes i
 - **Every refresh** (one minute by default) it writes `usage.json`, `usage.md` and 7 days of `history.json`.
 - **Burn rate** over the last 5 and 15 minutes, 1, 6 and 24 hours, with a projected run-out time.
 - **The key flag:** `BEFORE the reset` means the account runs dry at the current pace.
-- **Zero setup for agents:** a dependency-free reader, `aac-usage`, ships into the folder. `aac-usage install-rules` adds a short block to Claude, Codex, OMP, Gemini, ZCode and T3 rules files so agents know to check.
+- **Zero setup for agents:** a dependency-free reader, `aac-usage`, ships into the folder. `aac-usage install-rules` adds a short block to Claude, Codex, OMP, Gemini and T3 rules files so agents know to check.
 - **Private by design:** fields are copied from an allowlist. Tokens, file paths and raw provider answers never reach the folder.
 - **T3 Code bonus:** a built-in usage hub feeds T3 Code's own quota bars ([T3 usage hub](docs/t3-usage-hub.md)).
 
