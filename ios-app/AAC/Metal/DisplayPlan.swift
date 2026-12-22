@@ -136,6 +136,12 @@ struct DisplayBudget {
         var temperature: ProcessInfo.ThermalState?
     }
 
+    private struct Drop {
+        let before: Pace
+        var frames = 0
+        var spare = 0
+    }
+
     private struct Tail {
         var highest = 0.0
         var second = 0.0
@@ -168,6 +174,8 @@ struct DisplayBudget {
     private var pressure = 0
     private var severe = 0
     private var fastest = Double.infinity
+    private var unproven: Drop?
+    private var revertWait = 0
     private var headroom = 0
     private var cooldown = 0
     private var cadenceDebt = 0
@@ -178,6 +186,9 @@ struct DisplayBudget {
     private var modeBegan = 0.0
     private static let latePenalty = 30
     private static let settlingFrames = 24
+    private static let doubtFrames = 48
+    private static let provingFrames = 12
+    private static let revertPause = 480
     private static let fullStep = 2
     private static let recoveryMargin = 0.94
     private static let loadSamples = 60
@@ -207,6 +218,8 @@ struct DisplayBudget {
         if restarting {
             load = SubmissionLoad()
             loadBegan = start
+            unproven = unproven.map { Drop(before: $0.before) }
+            revertWait = 0
             headroom = 0
             severe = 0
             cooldown = Self.settlingFrames
@@ -226,6 +239,7 @@ struct DisplayBudget {
             active.trial = 0
             active.recovery = 0
             active.conservative = false
+            unproven = nil
             headroom = 0
         }
         if active.index < floor { move(floor) }
@@ -246,7 +260,9 @@ struct DisplayBudget {
                 while next < min(active.index + 3 * Self.fullStep, Self.ratios.count - 1) && Self.ratios[next] > desired {
                     next = min(next + Self.fullStep, Self.ratios.count - 1)
                 }
+                let before = unproven?.before ?? (revertWait == 0 ? active : nil)
                 move(next)
+                unproven = before.map { Drop(before: $0) }
                 return
             }
         } else {
@@ -256,6 +272,21 @@ struct DisplayBudget {
         let halfPeriod = limit * 0.5
         let window = gpuWindowMs.isFinite && gpuWindowMs >= halfPeriod ? gpuWindowMs : limit
         let constrained = window < limit && began >= loadBegan
+        let windowFraction = cadenceDebt > Self.latePenalty ? utilization : 1.0
+        let target = min(throughputTarget, max(halfPeriod, window * windowFraction))
+        if revertWait > 0 { revertWait -= 1 }
+        if var drop = unproven {
+            let growth = Self.ratios[drop.before.index] / ratio
+            drop.frames += 1
+            drop.spare = gpuMs * growth * growth < target * Self.recoveryMargin ? drop.spare + 1 : 0
+            unproven = drop.frames < Self.doubtFrames ? drop : nil
+            if drop.spare == Self.provingFrames {
+                move(drop.before.index)
+                active = drop.before
+                revertWait = Self.revertPause
+                return
+            }
+        }
         if constrained && cooldown <= 20 {
             observe(gpuMs, gpuMs / min(window, throughputTarget), floor: floor, utilization: utilization)
         }
@@ -263,8 +294,6 @@ struct DisplayBudget {
             cooldown -= 1
             return
         }
-        let windowFraction = cadenceDebt > Self.latePenalty ? utilization : 1.0
-        let target = min(throughputTarget, max(halfPeriod, window * windowFraction))
         pressure = gpuMs > target ? pressure + 1 : max(pressure - 2, 0)
         let gain = Self.ratios[max(0, active.index - Self.fullStep)] / ratio
         let hot = floor > 0 && fps >= 90
@@ -366,6 +395,7 @@ struct DisplayBudget {
         headroom = 0
         severe = 0
         fastest = .infinity
+        unproven = nil
         cadenceDebt = 0
         peakGpu = 0
         active.index = step

@@ -199,23 +199,24 @@ enum DisplayChecks {
         var trialFail = DisplayBudget()
         for n in 1...3 { trialFail.sample(n, 18, frameMs: 21, fps: 60, thermal: .nominal) }
         precondition(trialFail.ratio == 0.84)
-        for n in 4...147 {
-            trialFail.sample(n, 6, frameMs: 9.2, fps: 60, thermal: .nominal)
+        for n in 4...171 {
+            let gpu = n < 52 ? 11.0 : 6
+            trialFail.sample(n, gpu, frameMs: gpu + 3.2, fps: 60, thermal: .nominal)
             trialFail.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
         }
         precondition(trialFail.ratio == 0.92)
-        for n in 148...319 {
-            let gpu = sawtooth[(n - 148) % 20]
+        for n in 172...343 {
+            let gpu = sawtooth[(n - 172) % 20]
             trialFail.sample(n, gpu, frameMs: gpu + 3.4, fps: 60, thermal: .nominal)
-            trialFail.presentation(n, delayMs: 0.1, skipped: n >= 172 && (n - 148) % 20 == 19, fps: 60)
+            trialFail.presentation(n, delayMs: 0.1, skipped: n >= 196 && (n - 172) % 20 == 19, fps: 60)
         }
         precondition(trialFail.ratio == 0.84)
-        for n in 320...499 {
+        for n in 344...523 {
             trialFail.sample(n, 5, frameMs: 8.2, fps: 60, thermal: .nominal)
             trialFail.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
         }
         precondition(trialFail.ratio == 0.84)
-        for n in 500...619 {
+        for n in 524...643 {
             trialFail.sample(n, 5, frameMs: 8.2, fps: 60, thermal: .nominal)
             trialFail.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
         }
@@ -224,14 +225,15 @@ enum DisplayChecks {
         var cooldownMask = DisplayBudget()
         for n in 1...3 { cooldownMask.sample(n, 16, frameMs: 19, fps: 60, thermal: .nominal) }
         precondition(cooldownMask.ratio == 0.92)
-        for n in 4...147 {
-            cooldownMask.sample(n, 6, frameMs: 9.2, fps: 60, thermal: .nominal)
+        for n in 4...171 {
+            let gpu = n < 52 ? 12.0 : 6
+            cooldownMask.sample(n, gpu, frameMs: gpu + 3.2, fps: 60, thermal: .nominal)
             cooldownMask.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
         }
         precondition(cooldownMask.ratio == 1)
-        for n in 148...351 {
+        for n in 172...375 {
             cooldownMask.sample(n, 9.5, frameMs: 13, fps: 60, thermal: .nominal)
-            cooldownMask.presentation(n, delayMs: 0.1, skipped: n < 152, fps: 60)
+            cooldownMask.presentation(n, delayMs: 0.1, skipped: n < 176, fps: 60)
         }
         precondition(cooldownMask.ratio == 1)
 
@@ -488,11 +490,11 @@ enum DisplayChecks {
         var cooling = DisplayBudget()
         for n in 1...3 { cooling.sample(n, 9.6, frameMs: 10.4, fps: 120, thermal: .nominal) }
         precondition(cooling.ratio == 0.84)
-        for n in 4...146 { cooling.sample(n, 4.0, fps: 120, thermal: .nominal) }
-        for n in 147...180 { cooling.sample(n, 4.0, fps: 120, thermal: .serious) }
-        for n in 181...299 { cooling.sample(n, 4.0, fps: 120, thermal: .fair) }
+        for n in 4...170 { cooling.sample(n, n < 52 ? 5.6 : 4, fps: 120, thermal: .nominal) }
+        for n in 171...204 { cooling.sample(n, 4.0, fps: 120, thermal: .serious) }
+        for n in 205...323 { cooling.sample(n, 4.0, fps: 120, thermal: .fair) }
         precondition(cooling.ratio == 0.84)
-        cooling.sample(300, 4.0, fps: 120, thermal: .fair)
+        cooling.sample(324, 4.0, fps: 120, thermal: .fair)
         precondition(cooling.ratio == 0.92)
         for k in [8.6, 8.7, 8.8] {
             var fluctuating = DisplayBudget()

@@ -5,6 +5,7 @@ extension Checks {
         submissionTail()
         presentationDeadline()
         warmingStart()
+        risingClock()
         for fps in [30, 60, 90, 120] {
             let scale = 60.0 / Double(fps)
             func ratio(_ count: Int, window: Double, gpu: Double = 12, lead: Double = 4,
@@ -109,6 +110,48 @@ extension Checks {
             precondition(lowest([launch + [23, 23] + steady]) == 1)
             precondition(lowest([launch + [23, 23, 23]]) == 0.76)
             precondition(lowest([launch + steady + [23, 23, 23]]) == 0.76)
+        }
+    }
+
+    static func risingClock() {
+        let crowded = [20.9, 24.4, 22.2, 22.2]
+        let relieved = [14.5, 11.2, 10.7, 10.2, 9.5, 9.4, 9.4, 8.6, 8.5, 8.4, 8.1, 8.1, 8.2, 8, 7.8, 7.5, 7.4, 6.9,
+                        7, 7.3, 7.3, 7.3, 7.2, 7.4, 7.8, 7.9, 8, 8.2, 7.8, 8.3, 8.6, 8.9, 9.3, 8.9, 9.5, 9.5, 9.9, 10.8]
+        let entry = crowded.map { ($0, 1.0) } + relieved.map { ($0, 0.84) }
+        for fps in [30, 60, 90, 120] {
+            let scale = 60.0 / Double(fps)
+            func play(_ count: Int, world: Int = .max, _ cost: (Int, Double) -> Double) -> (ratio: Double, changes: [Int]) {
+                var budget = DisplayBudget()
+                budget.configure(.auto, fps: fps, after: 0, at: 1)
+                var changes = [Int]()
+                for n in 0..<count {
+                    let began = 1 + Double(n) / Double(fps), ratio = budget.ratio, gpu = cost(n, ratio)
+                    budget.configure(.auto, fps: fps, after: n, at: began, presented: n, restarting: n % world == 0)
+                    budget.sample(n + 1, gpu * scale, frameMs: (gpu + 3) * scale, gpuWindowMs: 27.6 * scale,
+                                  began: began, fps: fps, thermal: .nominal)
+                    budget.presentation(n + 1, delayMs: gpu > 24 ? 16.8 * scale : 0, began: began, fps: fps)
+                    if budget.ratio != ratio { changes.append(n) }
+                }
+                return (budget.ratio, changes)
+            }
+            func paced(_ step: Int, _ ratio: Double) -> Double {
+                guard entry.indices.contains(step) else { return 14 }
+                let (gpu, drawn) = entry[step]
+                return gpu * (ratio / drawn) * (ratio / drawn)
+            }
+
+            let once = play(900) { n, ratio in paced(n - 200, ratio) }
+            precondition(once.ratio == 1 && once.changes.count == 2 && once.changes[1] - once.changes[0] < 30)
+            let apart = play(2400) { n, ratio in paced(n % 600 - 200, ratio) }
+            precondition(apart.ratio == 1 && apart.changes.count == 8)
+            let visits = play(1920, world: 240) { n, ratio in paced(n % 240 - 62, ratio) }
+            precondition(visits.ratio == 1 && visits.changes.count == 16)
+            let leaving = play(480, world: 240) { n, ratio in paced(n - 235, ratio) }
+            precondition(leaving.ratio == 1 && leaving.changes.count == 2)
+            let crowding = play(480) { n, ratio in paced(n % 120 - 60, ratio) }
+            precondition(crowding.ratio < 1 && crowding.changes.count <= 5)
+            let heavy = play(900) { n, ratio in n < 200 ? 14 : 22 * ratio * ratio }
+            precondition(heavy.ratio <= 0.84 && heavy.changes.count == 1)
         }
     }
 

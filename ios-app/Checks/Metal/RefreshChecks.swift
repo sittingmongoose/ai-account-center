@@ -828,16 +828,16 @@ enum RefreshChecks {
         }
         interleaved.sample(interleavedStats, fps: 60, thermal: .nominal)
         precondition(interleaved.ratio == 0.84)
-        for n in 4...142 {
+        for n in 4...166 {
             let began = 1.0 + Double(n) * 0.016
             interleavedStats.recordSubmission()
-            interleavedStats.recordCompletion(start: began + 0.003, end: began + 0.012, error: nil, began: began)
+            interleavedStats.recordCompletion(start: began + 0.003, end: began + (n < 52 ? 0.014 : 0.012), error: nil, began: began)
             interleavedStats.recordPresentation(began + 0.033, target: began + 0.033, began: began)
             interleaved.sample(interleavedStats, fps: 60, thermal: .nominal)
         }
         precondition(interleaved.ratio == 0.84)
         for j in 0..<10 {
-            let n = 143 + j
+            let n = 167 + j
             let began = 1.0 + Double(n) * 0.016
             interleavedStats.recordSubmission()
             interleavedStats.recordCompletion(start: began + 0.003, end: began + 0.012, error: nil, began: began)
