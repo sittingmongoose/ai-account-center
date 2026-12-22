@@ -1053,6 +1053,14 @@ impl Collector {
         })
     }
 
+    fn settled_work(&self, kind: &str, path: &Path, key: &CompactHash, print: &PriorPrint) -> SettledWork {
+        SettledWork {
+            message_recovery: self.recover_messages && print.needs_message_recovery(self.min_date_ms),
+            backfill: self.evidence_backfill_hash(kind, key, print),
+            codex_prefix_replay: self.needs_codex_prefix_replay(kind, path, print),
+        }
+    }
+
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
         if self.settled_paths.is_empty() {
             return false;
@@ -1067,11 +1075,11 @@ impl Collector {
         let Some((key, print)) = prints.get_index(idx) else {
             return false;
         };
-        let recovery = self.recover_messages && print.needs_message_recovery(self.min_date_ms);
-        let unchanged = (!recovery
+        let work = self.settled_work(kind, path, &key, print);
+        let unchanged = (!work.message_recovery
             && (print.settled_checked_slot() == Some(self.settled_slot) || self.ledger_checked(kind, &key, print)))
             || settled_metadata_matches(path, print);
-        let scheduled = if recovery && unchanged {
+        let scheduled = if work.message_recovery && unchanged {
             let count = self.message_recoveries.entry(kind.to_owned()).or_default();
             if *count < MAX_MESSAGE_RECOVERY_FILES_PER_KIND {
                 *count += 1;
@@ -1083,8 +1091,7 @@ impl Collector {
         } else {
             false
         };
-        let backfill = self.evidence_backfill_hash(kind, &key, print);
-        if !unchanged || scheduled || backfill || self.needs_codex_prefix_replay(kind, path, print) {
+        if !unchanged || scheduled || work.must_read() {
             if let Some(map) = self.settled_paths.get_mut(kind) {
                 map.remove_str(&lookup, prints);
             }
@@ -1119,12 +1126,10 @@ impl Collector {
         let prints = self.prior.kinds.get(kind)?;
         let idx = self.settled_paths.get(kind)?.get_str(&lookup, prints)?;
         let (key, print) = prints.get_index(idx)?;
-        if self.needs_codex_prefix_replay(kind, path, print)
-            || self.recover_messages && print.needs_message_recovery(self.min_date_ms)
-        {
+        if self.settled_work(kind, path, &key, print).any() {
             return None;
         }
-        Some((key.clone(), print.mtime_ms().unwrap_or(0)))
+        Some((key, print.mtime_ms().unwrap_or(0)))
     }
 
     fn sealed_files_unchanged(&self, kind: &str, folder: &Path, entry: &crate::seal::Entry) -> bool {
@@ -2748,6 +2753,23 @@ impl Collector {
                 }
             });
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SettledWork {
+    message_recovery: bool,
+    backfill: bool,
+    codex_prefix_replay: bool,
+}
+
+impl SettledWork {
+    fn any(self) -> bool {
+        self.message_recovery || self.backfill || self.codex_prefix_replay
+    }
+
+    fn must_read(self) -> bool {
+        self.backfill || self.codex_prefix_replay
     }
 }
 
