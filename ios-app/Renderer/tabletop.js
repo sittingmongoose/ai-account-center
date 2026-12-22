@@ -388,12 +388,12 @@ export function tabletop() {
   const dusk=sheet('Glass dusk',layers.dusk,
     {transparent:true,forceSinglePass:true,depthFunc:THREE.GreaterDepth,depthWrite:false},
     {...standsAt,dusk:{value:new THREE.Vector3(footing.dusk,footing.top,footing.post)}},poles);
-  const edge=frontEdge({uniforms:{rim:{value:rim},panel:{value:panel},bounce:{value:bounce},lamps:{value:lamps}},names:lighting,frameInk}),shoreline=edge.mesh;
+  const edge=frontEdge({uniforms:{rim:{value:rim},panel:{value:panel},bounce:{value:bounce},lamps:{value:lamps}},names:lighting,frameInk}),{mesh:shoreline,lip}=edge;
   const airspace=sheet('Glass airspace',layers.airspace,
     {transparent:true,forceSinglePass:true,depthFunc:THREE.LessDepth},{panel:{value:threshold},opacity:{value:0}});
   const softening=sheet('Glass fade',layers.glass,
     {vertexShader:fadeVertex,fragmentShader:fadeFragment,transparent:true,forceSinglePass:true,depthTest:false,depthWrite:false},{ends:{value:ends},softness:{value:fade.folded}},rimFade());
-  const overlays=[gate,wall,dusk,shoreline,airspace,softening],air=nearAir(apron);
+  const overlays=[gate,wall,dusk,shoreline,lip,airspace,softening],air=nearAir(apron);
   const raised=new Map(),copies=[];
   let raisedRoot=null,raisedCount=0,raisedUpright=false,covered=false,flowing=false,bufferHeight=0;
   let upper,topWidth,floorWidth,back,floor,gap,front;
@@ -618,7 +618,7 @@ export function tabletop() {
     raise(gate.visible?rig.root:null,!!pane);
     wall.visible&&=covered;
     dusk.visible&&=covered;
-    shoreline.visible&&=flowing;
+    lip.visible=shoreline.visible&&=flowing;
     for (const node of [reference,...overlays]) node.layers.set(covered ? wallLayer : 0);
     if (covered) {
       passes[0].camera.layers.enable(wallLayer);

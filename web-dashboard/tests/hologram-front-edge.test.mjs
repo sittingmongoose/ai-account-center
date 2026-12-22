@@ -27,7 +27,7 @@ function shelf(t,kind,inspect,frame='controls hidden') {
   Object.assign(layout,frames[frame]);
   stage.resize();
   t.after(()=>{ for (const {geometry,material} of [glass.mesh,glass.reference,...glass.overlays,...glass.foreground]) { geometry.dispose(); material.dispose(); } });
-  const edge=glass.overlays.find(({name})=>name==='Glass shoreline'),{uniforms}=edge.material,[mirror]=glass.foreground;
+  const [edge,lip]=['Glass shoreline','Glass shoreline lip'].map(sheet=>glass.overlays.find(({name})=>name===sheet)),{uniforms}=edge.material,[mirror]=glass.foreground;
   return (eye=seat)=>{
     for (let i=0;i<3;i++) assert.ok(stage.frame({...laptop,seat},eye,1,20,true,500,{inspect}));
     glass.update(scene,passes(),laptop,size,rig(),Number(inspect),0);
@@ -37,7 +37,7 @@ function shelf(t,kind,inspect,frame='controls hidden') {
     const first=spans.side+spans.corner,front=spots.slice(first,first+spans.front+1);
     const down=new THREE.Vector3(0,uniforms.slope.value.x,uniforms.slope.value.y),base=uniforms.slope.value.z;
     const foot=spot=>spot.clone().addScaledVector(down,base-spot.dot(down));
-    return {edge,mirror,crest,spots,front,seen,foot,rig:rig(),grain:uniforms.grain.value,scene,camera,glass:matrix,down};
+    return {edge,lip,mirror,crest,spots,front,seen,foot,rig:rig(),grain:uniforms.grain.value,scene,camera,glass:matrix,down};
   };
 }
 function intoTheOpening(x,y) {
@@ -269,6 +269,13 @@ function drawing({index},vertices) {
     }
   };
 }
+function everyDraw(world) {
+  const [strip,lip]=[world.edge,world.lip].map(edge=>edge && drawing(edge.geometry,edgeVertices({...world,edge}))),depthAt=({corners,shares})=>corners.reduce((sum,{depth},k)=>sum+shares[k]*depth,0);
+  return p=>{
+    const [below,above]=[strip,lip].map(drawnAt=>drawnAt?.(p));
+    return above && !(below && depthAt(above)>depthAt(below)) ? above : below;
+  };
+}
 function besideTheLand(world) {
   const {uniforms,fragmentShader}=world.edge.material,vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices);
   const given=Object.entries(vertices[0].given).map(([name,value])=>[name,Array.isArray(value) ? value.length : 1]);
@@ -418,7 +425,7 @@ for (const kind of [...level,...hilly]) test(`In ${kind} the wall that lies behi
   for (const inspect of [false,true]) {
     const look=shelf(t,kind,inspect);
     for (const [x,y,z] of [[0,0,550],...nods]) {
-      const world=look({x,y,z}),vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices),brink=vertices.filter(({row})=>row===1),soft=vertices.filter(({row})=>row===0),bitten=[];
+      const world=look({x,y,z}),vertices=edgeVertices(world),drawnAt=everyDraw(world),brink=vertices.filter(({row})=>row===1),soft=vertices.filter(({row})=>row===0),bitten=[];
       let seen=0;
       for (let i=1;i<brink.length;i++) {
         const [a,b]=[brink[i-1],brink[i]],inland={x:soft[i].x-b.x,y:soft[i].y-b.y},wide=Math.hypot(inland.x,inland.y),p={x:(a.x+b.x)/2+.03*inland.x/wide,y:(a.y+b.y)/2+.03*inland.y/wide};
@@ -608,6 +615,23 @@ for (const kind of [...level,...hilly]) test(`In ${kind} the rim at the side let
     }
   }
   assert.ok(aside>20 && ahead>100,`${aside} beside, ${ahead} in front`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} the land keeps its own depth under the thin rim at the side, and the front goes on holding`,t=>{
+  const covered={side:0,front:0},taken=[],rimAt=piece=>piece?.corners.some(({row})=>row<1) && ['side','front'].find((_,front)=>piece.corners.every(corner=>corner.front===front));
+  for (const inspect of [false,true]) for (const [x,y,z] of [[0,0,550],...nods]) {
+    const world=shelf(t,kind,inspect)({x,y,z}),vertices=edgeVertices(world),drawn=everyDraw(world),written=drawing(world.edge.geometry,vertices);
+    const [soft,brink]=[0,1].map(row=>vertices.filter(vertex=>vertex.row===row)),wide=k=>Math.hypot(soft[k].x-brink[k].x,soft[k].y-brink[k].y)>.1;
+    for (let i=1;i<brink.length;i++) for (const inland of wide(i-1) && wide(i) ? [.1,.5,.9] : []) {
+      const [a,b]=[i-1,i].map(k=>({x:brink[k].x+inland*(soft[k].x-brink[k].x),y:brink[k].y+inland*(soft[k].y-brink[k].y)})),p={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+      const where=Math.abs(p.x)<half[0] && Math.abs(p.y)<half[1] && rimAt(drawn(p));
+      if (!where) continue;
+      covered[where]++;
+      if ((rimAt(written(p))===where)!==(where==='front')) taken.push(`${where} ${brink[i].at}, ${inland} of the rim, ${inspect ? 'close' : 'wide'} from ${[x,y,z]}`);
+    }
+  }
+  assert.ok(covered.side>300 && covered.front>300,JSON.stringify(covered));
+  assert.deepEqual(taken.slice(0,3),[],`${taken.length} places`);
 });
 
 for (const kind of [...level,...hilly]) test(`In ${kind} the side of the land stands upright in the picture until it turns into the corner`,t=>{

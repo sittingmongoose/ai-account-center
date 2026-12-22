@@ -241,17 +241,17 @@ const fragmentShader=(uniforms,frameInk)=>`
     gl_FragColor=row<1. ? vec4(mix(dark,lit,lip),edge) : vec4(mix(face,dark,below),1.);
   }`;
 
-function ribbon(gripping=false) {
+function ribbon(covers,{firm=1,lift=0}={}) {
   const {side,corner,front}=spans,position=[],spot=[],backToFront={left:[],right:[]};
   for (let i=0;i<=finer*(crests-1);i++) {
     const at=i/finer,left=at<(crests-1)/2,from=left ? at : crests-1-at,piece=[];
-    const angle=Math.min(1,max(0,(from-side)/corner))*PI/2,face=Number(from>side),past=face || (gripping ? skirt.hold : 1)*smoothstep(from-side,-3.5,-1.5);
+    const angle=Math.min(1,max(0,(from-side)/corner))*PI/2,face=Number(from>side),past=face || firm*smoothstep(from-side,-3.5,-1.5);
     const grips=[0,min(1,max(0,(from-side)/2))**3,face,face,face,past,past,past],rows=grips.length;
     for (let row=0;row<rows;row++) {
       const v=position.length/3,quad=[v-rows-1,v-1,v-rows,v];
-      position.push(row,grips[row],0);
+      position.push(row,grips[row]+lift,0);
       spot.push(at,sin(angle),(left ? -1 : 1)*cos(angle));
-      if (i && row && (!gripping || quad.some(k=>position[3*k+1]))) piece.unshift(...quad.slice(0,3),v-rows,v-1,v);
+      if (i && row && covers(row,quad.some(k=>position[3*k+1]>lift))) piece.unshift(...quad.slice(0,3),v-rows,v-1,v);
     }
     if (left) backToFront.left.push(...piece); else backToFront.right.unshift(...piece);
   }
@@ -268,14 +268,16 @@ export function frontEdge({uniforms:shared,names,frameInk}) {
   const crest=new Float32Array(3*crests),grain=new THREE.Matrix4();
   const uniforms={...shared,glass:{value:new THREE.Matrix4()},grain:{value:grain},crest:{value:crest},slope:{value:new THREE.Vector4()},
     form:{value:new THREE.Vector4()},bed:{value:new THREE.Vector4()},colors:{value:Array.from({length:4},()=>new THREE.Vector3())},time:{value:0},depthShift:{value:0}};
-  const band=ribbon(true);
+  const band=ribbon((row,holds)=>holds,{firm:skirt.hold});
   function strip(name,renderOrder,geometry,material) {
-    const sheet=new THREE.Mesh(geometry,new THREE.ShaderMaterial({...material,transparent:true,depthFunc:THREE.AlwaysDepth,side:THREE.DoubleSide,forceSinglePass:true}));
+    const sheet=new THREE.Mesh(geometry,new THREE.ShaderMaterial({transparent:true,depthFunc:THREE.AlwaysDepth,side:THREE.DoubleSide,forceSinglePass:true,...material}));
     return Object.assign(sheet,{name,renderOrder,frustumCulled:false,raycast(){}});
   }
   const gate=(name,order,grip)=>strip(name,order,band,{uniforms:{...uniforms,grip:{value:grip}},vertexShader:vertexShader('grip','\n  uniform float grip;'),fragmentShader:'void main() { gl_FragColor=vec4(0.); }'});
-  const mesh=strip('Glass shoreline',layers.shoreline,ribbon(),{uniforms,vertexShader:vertexShader(hold.toFixed(2)),fragmentShader:fragmentShader(names,frameInk)});
-  mesh.visible=false;
+  const looks={uniforms,vertexShader:vertexShader(hold.toFixed(2)),fragmentShader:fragmentShader(names,frameInk)};
+  const mesh=strip('Glass shoreline',layers.shoreline,ribbon((row,holds)=>holds || row>1),looks);
+  const lip=strip('Glass shoreline lip',layers.lip,ribbon((row,holds)=>!holds && row===1,{lift:.02}),{...looks,depthFunc:THREE.LessEqualDepth,depthWrite:false});
+  mesh.visible=lip.visible=false;
   mesh.add(gate('Glass shoreline released',layers.released,0),gate('Glass shoreline held again',layers.heldAgain,hold));
   const up=new THREE.Vector3(),turn=new THREE.Quaternion(),spot=new THREE.Vector3(),traced=[];
   let front,rocks,owner;
@@ -309,5 +311,5 @@ export function frontEdge({uniforms:shared,names,frameInk}) {
     colors.forEach((hex,i)=>uniforms.colors.value[i].set(...raw(hex)));
     return front=stands;
   }
-  return {mesh,update};
+  return {mesh,lip,update};
 }
