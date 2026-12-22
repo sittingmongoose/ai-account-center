@@ -3,7 +3,7 @@ import { shaderFloat } from './motion-phase.js';
 import { inTheWay } from './frame-flight.js';
 import { boatLane } from './boat-lane.js';
 
-const farDepth=.1,masthead=9,stepped=.86;
+const farDepth=.1,masthead=9,sailEdges=[[[-4.5,1.7,1.1],[.5,8.2,1.1]],[[6.9,1.5,.2],[1,7.8,.8]]];
 
 export const foam=`
   uniform vec4 cutters[${2*routes.length}];
@@ -294,7 +294,7 @@ function ride(){
 export function convoy({Vector3,Vector4},kit) {
   const fleet=routes.map(()=>new Vector4());
   const wakes=routes.flatMap(()=>[new Vector4(),new Vector4()]);
-  const balance=new Vector3(),overFrame=new Vector4(1,1,1,1);
+  const balance=new Vector3(),overFrame=new Vector4(1,1,1,1),foot=new Vector3(),head=new Vector3();
   const float=ride(),lane=boatLane(kit,routes.length),at={},center={};
   function steer() {
     const time=kit.phase.time.value;
@@ -308,9 +308,9 @@ export function convoy({Vector3,Vector4},kit) {
       const [,radius,size]=route;
       if(turning) {
         const {x,z,course}=lane.sail(i,time,at),arc=lane.wakeBend(i,time,size,at),c=Math.cos(course)/size,s=Math.sin(course)/size;
-        const forward=stepped*size*size;
+        const aboard=([along,up,aside],out)=>out.set(x+size*size*(along*c-aside*s),up*size,z+size*size*(along*s+aside*c));
         fleet[i].set(x,z,course,0);
-        overFrame.setComponent(i,lane.overFrame(x+forward*c,z+forward*s,masthead*size));
+        overFrame.setComponent(i,Math.min(...sailEdges.map(([low,high])=>lane.overFrame(aboard(low,foot),aboard(high,head)))));
         wakes[2*i].set(c,s,-c*x-s*z,arc);
         wakes[2*i+1].set(-s,c,s*x-c*z,0);
       } else {

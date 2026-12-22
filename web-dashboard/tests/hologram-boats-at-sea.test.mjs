@@ -124,9 +124,36 @@ test('The red boat is heard from as far away as it sails',t=>{
   }
 });
 
+function canvas({geometry:{index:{array},attributes:{position,paint,voyage}},material:{uniforms:{balance:{value:sway},seconds}}}) {
+  const cloth=[2,3,10],flat=boats.map(()=>[]),heading=[],scale=[];
+  for (let at=0;at<array.length;at+=3) {
+    const corners=[...array.slice(at,at+3)],berth=voyage.getY(corners[0]);
+    if (!corners.every(i=>cloth.includes(paint.getX(i)))) continue;
+    heading[berth]=voyage.getX(corners[0]);
+    scale[berth]=voyage.getZ(corners[0]);
+    flat[berth].push(...corners.map(i=>new THREE.Vector3().fromBufferAttribute(position,i)));
+  }
+  return berth=>{
+    const phase=heading[berth]*9+seconds.value*1.36,first=Math.sin(phase),second=Math.sin(phase*1.77+heading[berth]),flagship=scale[berth]>1.5;
+    const heel=flagship ? .095+.041*first+.54*sway.z : .104+.063*first+.022*second,pitch=flagship ? .013*second+sway.y : .045*second-.031*first;
+    const lean=new THREE.Euler(heel,0,pitch,'ZXY');
+    return flat[berth].map(point=>point.clone().applyEuler(lean).multiplyScalar(scale[berth]));
+  };
+}
+
+function deepestOver(corners,above) {
+  let deepest=Infinity;
+  for (let at=0;at<corners.length;at+=3) for (let side=0;side<3;side++) {
+    const from=corners[at+side],to=corners[at+(side+1)%3],start=above(from),end=above(to);
+    if (start>0) deepest=Math.min(deepest,from.z);
+    if (start*end<0) deepest=Math.min(deepest,from.z+(to.z-from.z)*start/(start-end));
+  }
+  return deepest;
+}
+
 function sailsOverTheFrame(t,config,seen) {
   const ends=seaOnTheGlass(t,config,controlsHidden),{scene,show}=lighthouse(t,config,controlsHidden),{halfHeight}=windowOpening(config);
-  const boat=scene.getObjectByName('Island cutters'),mast=Array.from({length:35},(_,i)=>i/4),before=[1,1,1,1];
+  const boat=scene.getObjectByName('Island cutters'),mast=Array.from({length:35},(_,i)=>i/4),cloths=canvas(boat),before=[1,1,1,1];
   for (const [progress,turn] of [[0,0],[.5,0],[0,40],[0,-40],[1,120]]) {
     const {toGlass}=ends(progress,turn);
     show(0,progress,turn);
@@ -142,11 +169,16 @@ function sailsOverTheFrame(t,config,seen) {
             seen.loose[berth]++;
             assert.ok(shown<.004,`${moment}: a piece of sail shows ${crossing.toFixed(1)} mm above the frame's edge without its boat, brightness ${shown.toFixed(2)}`);
           }
-          if (crossing<-8) {
-            seen.held[berth]++;
-            assert.ok(shown>.99,`${moment}: the sail is dimmed to ${shown.toFixed(2)} although it hangs ${-crossing.toFixed(1)} mm under the frame's edge`);
+          const deepest=deepestOver(cloths(berth).map(point=>place(point).applyMatrix4(toGlass)),({y,z})=>y*config.seat.z-halfHeight*(config.seat.z-z));
+          if (deepest<0) {
+            seen.torn[berth]++;
+            assert.ok(shown<.1,`${moment}: the sail over the frame has a notch ${-deepest.toFixed(1)} mm behind the glass, brightness ${shown.toFixed(2)}`);
           }
-          if (clock) assert.ok(Math.abs(shown-before[berth])<.45,`${moment}: the sail over the frame jumps from ${before[berth].toFixed(2)} to ${shown.toFixed(2)}`);
+          if (deepest>10 && deepest<Infinity) {
+            seen.held[berth]++;
+            assert.ok(shown>.99,`${moment}: the sail is dimmed to ${shown.toFixed(2)} although all of it over the frame stands ${deepest.toFixed(1)} mm in front of the glass`);
+          }
+          if (clock) assert.ok(Math.abs(shown-before[berth])<.6,`${moment}: the sail over the frame jumps from ${before[berth].toFixed(2)} to ${shown.toFixed(2)}`);
         }
         before[berth]=shown;
       }
@@ -155,10 +187,10 @@ function sailsOverTheFrame(t,config,seen) {
 }
 
 test('A sail shows over the frame only while it hangs on its boat',t=>{
-  const seen={loose:[0,0,0,0],held:[0,0,0,0]};
+  const seen={loose:[0,0,0,0],torn:[0,0,0,0],held:[0,0,0,0]};
   for (const [widthMm,heightMm] of Object.values(screens)) sailsOverTheFrame(t,{...laptop,widthMm,heightMm},seen);
-  t.diagnostic(`quarter seconds with the sail over the frame, boat by boat: come loose ${seen.loose.join('/')}, hanging on ${seen.held.join('/')}`);
-  assert.ok(seen.loose[2]>40 && seen.held[2]>40,'the red boat passes behind the frame and in front of it');
+  t.diagnostic(`quarter seconds with the sail over the frame, boat by boat: come loose ${seen.loose.join('/')}, partly behind the glass ${seen.torn.join('/')}, whole ${seen.held.join('/')}`);
+  assert.ok(seen.loose[2]>40 && seen.torn[2]>40 && seen.held[2]>15,'the red boat passes behind the frame and in front of it');
 });
 
 test('Only the part of a boat over the frame is dimmed, up to being left out',t=>{

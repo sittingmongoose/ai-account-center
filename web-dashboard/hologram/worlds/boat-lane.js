@@ -5,7 +5,7 @@ import { highestBy, rooftops } from './rooftops.js';
 
 const { PI, abs, asin, atan2, cos, exp, floor, hypot, max, min, sin, sqrt } = Math;
 const rays = 72, ray = 2 * PI / rays, farthest = 95, dry = .12, girth = 5, hull = .35, veering = 1.2, rounding = 3, blend = 3;
-const turning = 11, mean = 50, lap = 112, start = .797, beside = .95, beam = 4.2, abreast = 6, nearest = 2, widest = 12, ahead = 1.5, midwake = 8, depths = [25, 75], fading = .08;
+const turning = 11, mean = 50, lap = 112, start = .797, beside = .95, beam = 4.2, abreast = 6, nearest = 2, widest = 12, ahead = 1.5, midwake = 8, depths = [25, 75], fading = .05;
 
 const wrapped = i => (i % rays + rays) % rays;
 const easing = away => away < hull ? cos(away) : cos(hull) * exp(hull - away);
@@ -112,11 +112,9 @@ export function boatLane(kit, boats) {
       const u = there.x - x, v = there.z - z, c = cos(course), s = sin(course), aft = u * c + v * s, tightest = size / (turning * (1 + cos(midwake * size / turning)));
       return MathUtils.clamp(size * (v * c - u * s) / max(aft * aft, size * size), -tightest, tightest);
     },
-    overFrame(x, z, mast) {
-      const at = height => glass.cast(spot.set(x, height, z)), foot = at(0).z, top = at(mast).z;
-      if (foot >= 0) return 1;
-      if (top <= 0) return 0;
-      return 1 - MathUtils.smoothstep(at(mast * foot / (foot - top)).y, glass.rim - fading, glass.rim);
+    overFrame(foot, head) {
+      const low = glass.cast(foot), high = glass.cast(head), part = MathUtils.clamp((glass.rim - low.y) / (high.y - low.y), 0, 1);
+      return MathUtils.smoothstep(MathUtils.lerp(low.z, high.z, part), 0, fading);
     },
   };
 }
