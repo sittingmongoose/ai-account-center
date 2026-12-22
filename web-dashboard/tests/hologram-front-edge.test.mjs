@@ -208,8 +208,8 @@ function edgeVertices({edge,camera,scene}) {
     ...Object.fromEntries(['form','slope','rim','panel'].map(name=>[name,uniforms[name].value.toArray()]))});
   return Array.from({length:position.count},(_,i)=>{
     const [at,front,aside]=[spot.getX(i),spot.getY(i),spot.getZ(i)],row=position.getX(i);
-    const {gl_Position:[x,y,,w],...given}=stage.vertex({position:[row,position.getY(i),position.getZ(i)],spot:[at,front,aside],normal:[0,0,1],uv:[0,0]});
-    return {at,front,side:Math.sign(aside),row,x:x/w*half[0],y:y/w*half[1],w,given};
+    const {gl_Position:[x,y,z,w],...given}=stage.vertex({position:[row,position.getY(i),position.getZ(i)],spot:[at,front,aside],normal:[0,0,1],uv:[0,0]});
+    return {at,front,side:Math.sign(aside),row,x:x/w*half[0],y:y/w*half[1],depth:z/w,w,given};
   });
 }
 
@@ -224,8 +224,15 @@ function landSides(world,within) {
 }
 
 const across=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+function drawnAt({index},vertices,p) {
+  for (let i=index.count-3;i>=0;i-=3) {
+    const corners=[0,1,2].map(k=>vertices[index.getX(i+k)]),[a,b,c]=corners,area=across(a,b,c);
+    const shares=[across(p,b,c),across(a,p,c),across(a,b,p)].map(part=>part/area);
+    if (area && shares.every(share=>share>=0)) return {corners,shares};
+  }
+}
 function besideTheLand(world) {
-  const {uniforms,fragmentShader}=world.edge.material,{index}=world.edge.geometry,vertices=edgeVertices(world);
+  const {uniforms,fragmentShader}=world.edge.material,vertices=edgeVertices(world);
   const given=Object.entries(vertices[0].given).map(([name,value])=>[name,Array.isArray(value) ? value.length : 1]);
   const parts=['hash','waver','mottle','ground','masonry','water','frameInk','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
   const ink=program([...parts,...given.map(([name,size])=>`void ${name}From(${size===1 ? 'float' : 'vec'+size} value) { ${name}=value; }`),'vec4 ink() { return gl_FragColor; }'],{
@@ -240,19 +247,13 @@ function besideTheLand(world) {
   const edgeAt=(side,y)=>Math.max(...reach(lines[(side+1)/2],{of:'y',at:y},'x').map(x=>side*x));
   const footAt=x=>Math.min(...reach(front,{of:'x',at:x},'y'));
   function colour(x,y) {
-    const p={x,y};
-    for (let i=index.count-3;i>=0;i-=3) {
-      const corners=[0,1,2].map(k=>vertices[index.getX(i+k)]),[a,b,c]=corners,area=across(a,b,c);
-      const shares=[across(p,b,c),across(a,p,c),across(a,b,p)].map(part=>part/area);
-      if (!area || shares.some(share=>share<0)) continue;
-      const near=shares.map((share,k)=>share/corners[k].w),whole=near.reduce((sum,v)=>sum+v,0);
-      for (const [name,size] of given) {
-        const value=Array.from({length:size},(_,j)=>corners.reduce((sum,corner,k)=>sum+near[k]/whole*[corner.given[name]].flat()[j],0));
-        ink.call(name+'From',[size===1 ? value[0] : value]);
-      }
-      ink.call('main',[]);
-      return ink.call('ink',[]);
+    const {corners,shares}=drawnAt(world.edge.geometry,vertices,{x,y}),near=shares.map((share,k)=>share/corners[k].w),whole=near.reduce((sum,v)=>sum+v,0);
+    for (const [name,size] of given) {
+      const value=Array.from({length:size},(_,j)=>corners.reduce((sum,corner,k)=>sum+near[k]/whole*[corner.given[name]].flat()[j],0));
+      ink.call(name+'From',[size===1 ? value[0] : value]);
     }
+    ink.call('main',[]);
+    return ink.call('ink',[]);
   }
   return {edgeAt,footAt,colour};
 }
@@ -286,10 +287,72 @@ for (const kind of [...level,...hilly]) test(`In ${kind} every point the edge dr
   for (const inspect of [false,true]) {
     const look=shelf(t,kind,inspect),still=edgeVertices(look());
     for (const [x,y,z] of [...turned,...lowered,[0,40,550]]) {
-      const worst=edgeVertices(look({x,y,z})).reduce((most,{given:{place}},i)=>Math.max(most,Math.hypot(...place.map((v,k)=>v-still[i].given.place[k]))),0);
-      assert.ok(worst<1e-4,`${inspect ? 'close' : 'wide'} from ${x},${y},${z}: ${worst.toFixed(1)} mm`);
+      const world=look({x,y,z}),view=`${inspect ? 'close' : 'wide'} from ${x},${y},${z}`;
+      for (const [i,vertex] of edgeVertices(world).entries()) {
+        const {place}=vertex.given,moved=Math.hypot(...place.map((v,k)=>v-still[i].given.place[k])),seen=world.seen(new THREE.Vector3(...place));
+        assert.ok(moved<1e-4,`${view}: ${moved.toFixed(1)} mm`);
+        assert.ok(Math.hypot(vertex.x-seen[0],vertex.y-seen[1])<.01,`${view}: drawn ${Math.hypot(vertex.x-seen[0],vertex.y-seen[1]).toFixed(1)} mm beside its place`);
+      }
     }
   }
+});
+
+const above=(world,{foot,tall,side},out)=>foot.clone().addScaledVector(world.down,tall).setX(side*out);
+function onScreen(world,place,out) {
+  const [x,y]=world.seen(above(world,place,out));
+  return Math.abs(x)<half[0] && Math.abs(y)<half[1];
+}
+function sideWall(world) {
+  const vertices=edgeVertices(world),{geometry}=world.edge;
+  const at=(place,out)=>{
+    const point=above(world,place,out),[x,y]=world.seen(point),drawn=drawnAt(geometry,vertices,{x,y});
+    return drawn && {by:drawn.corners[0].at,hides:point.applyMatrix4(world.glass).project(world.camera).z>drawn.shares.reduce((sum,share,k)=>sum+share*drawn.corners[k].depth,0)};
+  };
+  const cut=place=>{
+    let [stays,goes]=[Math.abs(place.foot.x)-16,Math.abs(place.foot.x)+16];
+    if (at(place,stays)?.hides || !at(place,goes)?.hides) return;
+    while (goes-stays>.01) { const middle=(stays+goes)/2; if (at(place,middle)?.hides) goes=middle; else stays=middle; }
+    return {out:goes,by:at(place,goes).by};
+  };
+  return {at,cut};
+}
+const placesAtTheSide=({spots},columns,heights)=>Array.from({length:columns-3},(_,i)=>i+3).flatMap(i=>[[-1,spots[i]],[1,spots.at(-1-i)]])
+  .filter(([,foot])=>foot.z>20).flatMap(([side,foot])=>heights.map(tall=>({side,foot,tall})));
+const nods=[[0,40,550],[0,-40,550],[46,-28,550],[-46,28,550],[0,-65,550],[65,0,550],[-65,0,550]];
+for (const kind of [...level,...hilly]) test(`In ${kind} what stands at the side of the land is cut at one place, from every seat`,t=>{
+  let cuts=0,nearer=0;
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect),still=look(),atRest=sideWall(still),places=placesAtTheSide(still,spans.side-3,[4,8,12,20,30,45]).map(place=>({place,rest:atRest.cut(place)}));
+    for (const [x,y,z] of nods) {
+      const world=look({x,y,z}),{at,cut}=sideWall(world);
+      for (const {place,rest} of places.filter(({place,rest})=>rest && onScreen(world,place,rest.out))) {
+        const [inside,outside]=[-.1,.1].map(off=>at(place,rest.out+off));
+        cuts++;
+        if (inside?.hides && Math.abs(inside.by-rest.by)>1) { nearer++; continue; }
+        assert.ok(!inside?.hides && outside?.hides,`${inspect ? 'close' : 'wide'}, ${place.tall} mm above the ${place.side<0 ? 'left' : 'right'} edge: cut ${((cut(place)?.out ?? Infinity)-rest.out).toFixed(1)} mm further out with the head at ${x},${y},${z}`);
+      }
+    }
+  }
+  assert.ok(cuts>40 && nearer<.05*cuts,`${cuts} cuts, ${nearer} behind a nearer part of the wall`);
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} the wall beside the land hides whatever stands behind it, however tall, from every seat`,t=>{
+  let behind=0;
+  for (const inspect of [false,true]) {
+    const look=shelf(t,kind,inspect),still=look(),upright=36;
+    for (const [x,y,z] of nods) {
+      const world=look({x,y,z}),{at}=sideWall(world);
+      for (const place of placesAtTheSide(still,spans.side,[4,12,30,45,60,75])) for (const further of [2,6,12,20,35]) {
+        const out=Math.abs(place.foot.x)+further,wall=onScreen(world,place,out) && at(place,out);
+        if (!wall) continue;
+        const edge=[Math.floor(wall.by),Math.ceil(wall.by)].map(i=>still.spots[i]);
+        if (edge.some(spot=>spot.z<upright || out<Math.abs(spot.x)+1)) continue;
+        behind++;
+        assert.ok(wall.hides,`${inspect ? 'close' : 'wide'}: ${place.tall} mm above the ${place.side<0 ? 'left' : 'right'} edge and ${further} mm outside it, in sight with the head at ${x},${y},${z}`);
+      }
+    }
+  }
+  assert.ok(behind>40,`${behind} points`);
 });
 
 for (const kind of [...level,...hilly]) test(`In ${kind} the land is a solid block: beside its edge a wall of earth fills the opening up to the frame, from every seat`,t=>{

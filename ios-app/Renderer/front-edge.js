@@ -8,10 +8,10 @@ export const spans={side:16,corner:5,front:28};
 const crests=2*(spans.side+spans.corner)+spans.front+1;
 const steps=60;
 const finer=4;
-const skirt=.7;
+const skirt={reach:.7,step:.15};
 export const hold=.3;
 const facets=2.4;
-const inside={depths:10,light:.5,lamps:.4};
+const inside={depths:14,light:.5,lamps:.4};
 
 const soil={depth:5.1,cap:.7,wave:.5,beds:.62,stones:.42,course:0,wet:0,vault:0};
 const cuts={
@@ -134,13 +134,18 @@ const vertexShader=(grip,own='')=>`
     float high=dot(at.yz,slope.xy)-slope.z,deep=high*front*step(1.5,row);
     at.yz-=slope.xy*deep;
     vec4 view=viewMatrix*(glass*vec4(at,1.));
+    float held=-view.z*(1.-${grip}*step(.5,row)*position.y);
+    if(row>2.5) {
+      float seat=slope.w,away=seat-at.z,beyond=at.x*spot.z;
+      vec2 outward=${skirt.reach.toFixed(1)}*vec2(spot.z*panel.x,-front*panel.z),seen=at.xy*(seat/away);
+      float wall=beyond*seat/max(.0001,(seen.x+outward.x)*spot.z),along=mix(${skirt.step.toFixed(2)},1.,step(3.5,row));
+      wall=mix(away,max(wall,.4*away),step(.00001,beyond)*smoothstep(0.,${reach.lead.toFixed(1)},at.z));
+      away=1./mix(1./away,1./wall,along);
+      at=vec3((seen+along*outward)*(away/seat)+step(4.5,row)*outward,seat-away);
+      view=viewMatrix*(glass*vec4(at,1.));
+    }
     gl_Position=projectionMatrix*view;
-    gl_Position.xy+=vec2(spot.z,-front)*(${skirt.toFixed(1)}*step(2.5,row)*gl_Position.w);
-    vec3 beside=(viewMatrix*(glass*vec4(spot.z,0.,0.,0.))).xyz;
-    vec3 ray=vec3((gl_Position.xy/gl_Position.w+projectionMatrix[2].xy)/vec2(projectionMatrix[0].x,projectionMatrix[1].y),-1.);
-    float beyond=dot(view.xyz,beside),wall=max(0.,beyond)/max(.000001,dot(ray,beside));
-    float side=step(.00001,beyond)*smoothstep(0.,${reach.lead.toFixed(1)},at.z);
-    float away=min(mix(-view.z,max(wall,-.4*view.z),side),-view.z*(1.-${grip}*step(.5,row)*position.y));
+    float away=min(-view.z,held);
     gl_Position.z=(projectionMatrix[3][2]/away-projectionMatrix[2][2])*gl_Position.w;
     gl_Position.z=mix(gl_Position.z,gl_Position.w,depthShift);
     cut=vec4(lies,deep,row,high-deep);
@@ -235,7 +240,7 @@ const fragmentShader=(uniforms,frameInk)=>`
   }`;
 
 function ribbon(gripping=false) {
-  const {side,corner,front}=spans,rows=4,position=[],spot=[],index=[];
+  const {side,corner,front}=spans,rows=6,position=[],spot=[],index=[];
   let last=0;
   for (let i=0;i<=finer*(crests-1);i++) {
     const at=i/finer,left=at<(crests-1)/2,from=left ? at : crests-1-at;
@@ -296,7 +301,7 @@ export function frontEdge({uniforms:shared,names,frameInk}) {
       return (relief(x,z)-y)/scale;
     };
     const {mean,lowest,front:stands}=landCrest({rise:[up.y,up.z],shore,seat,halfWidth,halfHeight,ceiling:pass.farMm,height,...rocks && {bluff}},crest);
-    uniforms.slope.value.set(up.y,up.z,shore*up.y+min(mean-depth,lowest-.4*depth),0);
+    uniforms.slope.value.set(up.y,up.z,shore*up.y+min(mean-depth,lowest-.4*depth),seat);
     uniforms.form.value.set(depth,cap,wave,vault);
     uniforms.bed.value.set(beds,stones,course,wet);
     colors.forEach((hex,i)=>uniforms.colors.value[i].set(...raw(hex)));
