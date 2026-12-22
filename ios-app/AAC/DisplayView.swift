@@ -37,6 +37,9 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private var link: CAMetalDisplayLink?
     private var active = false
     private var paused = true
+    private var covering = false {
+        didSet { if covering != oldValue { covers?(covering) } }
+    }
     private var pending = false
     private var ready = false
     private var drawing = false
@@ -67,6 +70,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private var holdTimer: (any DispatchSourceTimer)?
     #endif
     var emit: (([String: Any]) -> Void)?
+    var covers: ((Bool) -> Void)?
     var supported: Bool { device?.supportsFamily(.metal4) == true }
 
     override init(frame: CGRect) {
@@ -154,6 +158,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         switch command.action {
         case .open: return
         case .stop: stop(); return
+        case .cover: covering = command.data == "true"; return
         case .pause:
             paused = true
             suspend()
@@ -283,6 +288,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         surface?.removeFromSuperlayer()
         surface = nil
         backgroundColor = .clear
+        covering = false
         scene = nil
         plan = nil
         updates = LandscapeUpdates()
@@ -542,6 +548,7 @@ final class DisplayView: UIView {
     let supported = false
     let poseStatusOnly = false
     var emit: (([String: Any]) -> Void)?
+    var covers: ((Bool) -> Void)?
     func receive(_ message: LandscapeMessage) {}
     func shutdown() {}
     func setActive(_ value: Bool) {}

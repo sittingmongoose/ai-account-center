@@ -59,7 +59,7 @@ struct DisplayPlan: Decodable, Equatable, Sendable {
 
 struct LandscapeMessage {
     enum Action: String {
-        case open, stop, pause, set, prepare, control, plan, restart, press, point
+        case open, stop, pause, cover, set, prepare, control, plan, restart, press, point
     }
 
     let id: Int
@@ -93,6 +93,7 @@ struct LandscapeMessage {
         case .press, .point:
             guard let point, point.id > 0, (0...1).contains(point.x), (0...1).contains(point.y) else { return nil }
             if action == .press && point.pressedAt == nil { return nil }
+        case .cover: guard ["true", "false"].contains(data) else { return nil }
         case .set, .prepare, .control:
             guard data.first == "{", data.last == "}" else { return nil }
         default: guard data.isEmpty else { return nil }
