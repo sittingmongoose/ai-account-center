@@ -23,7 +23,7 @@ const frames=Object.fromEntries([['controls hidden',false],['controls shown',tru
 }));
 
 const openings=new WeakMap(),glassOf=edge=>openings.get(edge);
-function shelf(t,kind,inspect,frame='controls hidden') {
+function shelf(t,kind,inspect,frame='controls hidden',turn=0) {
   const {scene,stage,passes,rig,size:layout}=foldedWorld(t,exhibit(kind)),glass=tabletop();
   Object.assign(layout,frames[frame]);
   stage.resize();
@@ -31,7 +31,7 @@ function shelf(t,kind,inspect,frame='controls hidden') {
   const [edge,lip]=['Glass shoreline','Glass shoreline lip'].map(sheet=>glass.overlays.find(({name})=>name===sheet)),{uniforms}=edge.material,[mirror]=glass.foreground;
   openings.set(edge,glass.overlays.find(({name})=>name==='Glass opening'));
   return (eye=seat)=>{
-    for (let i=0;i<3;i++) assert.ok(stage.frame({...laptop,seat},eye,1,20,true,500,{inspect}));
+    for (let i=0;i<3;i++) assert.ok(stage.frame({...laptop,seat},eye,1,20,true,500,{inspect,angle:turn*Math.PI/180}));
     glass.update(scene,passes(),laptop,size,rig(),Number(inspect),0);
     const [pass]=passes(),camera=pass.camera.clone(),crest=[...uniforms.crest.value],matrix=uniforms.glass.value.clone();
     const spots=Array.from({length:crest.length/3},(_,i)=>new THREE.Vector3().fromArray(crest,3*i));
@@ -287,10 +287,10 @@ function everyDraw(world) {
 function besideTheLand(world,fwidth=()=>.05) {
   const {uniforms,fragmentShader}=world.edge.material,vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices);
   const given=Object.entries(vertices[0].given).map(([name,value])=>[name,Array.isArray(value) ? value.length : 1]);
-  const parts=['hash','waver','mottle','ground','masonry','water','frameInk','overTheFrame','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
+  const parts=['hash','waver','mottle','ground','masonry','water','frameInk','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
   const ink=program([...parts,...given.map(([name,size])=>`void ${name}From(${size===1 ? 'float' : 'vec'+size} value) { ${name}=value; }`),'vec4 ink() { return gl_FragColor; }'],{
     ...Object.fromEntries(['form','bed','rim','panel'].map(name=>[name,uniforms[name].value.toArray()])),...Object.fromEntries(given.map(([name])=>[name,0])),
-    colors:uniforms.colors.value.map(color=>color.toArray()),bounce:[.4,.4,.4,0],time:20,opened:0,projectionMatrix:{mat:[...world.camera.projectionMatrix.elements]},gl_FragColor:[0,0,0,0]},{fwidth});
+    colors:uniforms.colors.value.map(color=>color.toArray()),bounce:[.4,.4,.4,0],time:20,gl_FragColor:[0,0,0,0]},{fwidth});
   const lines=[-1,1].map(side=>vertices.filter(vertex=>!vertex.front && vertex.side===side && vertex.row===1));
   const front=vertices.filter(vertex=>vertex.front===1 && vertex.row===2);
   const reach=(line,along,out)=>line.flatMap((b,i)=>{
@@ -738,43 +738,66 @@ test('In ribbon no spruce hangs in the black over the window while the slope it 
   assert.ok(rooted>0);
 });
 
-for (const kind of [...level,...hilly]) for (const inspect of [false,true]) test(`In ${kind}, ${inspect ? 'close' : 'wide'}, the cut edge is drawn with the solids inside the glass, before all that is see-through, and only over the frame once the glass is cut out`,t=>{
-  const look=shelf(t,kind,inspect),{edge,scene}=look(),inside=edge.children.find(({material:{uniforms:{opened}}})=>opened?.value===0),clear=[];
-  assert.ok(inside,'no edge stands behind what is see-through inside the glass');
+for (const kind of [...level,...hilly]) for (const inspect of [false,true]) test(`In ${kind}, ${inspect ? 'close' : 'wide'}, the cut edge is drawn with the solids inside the glass, before all that is see-through`,t=>{
+  const {edge,scene}=shelf(t,kind,inspect)(),inside=edge.children.find(({renderOrder})=>renderOrder===layers.foreland),clear=[];
   scene.traverse(node=>{ if (node.material?.transparent && node!==inside) clear.push(node); });
   assert.ok(clear.length>5);
   for (const {name,renderOrder,isGroup} of clear) assert.ok(renderOrder>inside.renderOrder && !isGroup,name);
   for (let group=inside.parent;group;group=group.parent) assert.ok(!group.isGroup);
-  assert.deepEqual([inside.geometry,inside.material.vertexShader,inside.material.fragmentShader],[edge.geometry,edge.material.vertexShader,edge.material.fragmentShader]);
-  for (const [name,uniform] of Object.entries(edge.material.uniforms)) if (name!=='opened') assert.equal(inside.material.uniforms[name],uniform,name);
-  assert.equal(edge.material.uniforms.opened.value,1);
+  for (const part of ['vertexShader','fragmentShader','uniforms']) assert.equal(inside.material[part],edge.material[part],part);
+  assert.equal(inside.geometry,edge.geometry);
 });
 
-test('Once the glass is cut out the edge covers the whole frame, its inner wall with it, and nothing further in',t=>{
-  const step=.11,source=vertexShader=>vertexShader.match(/if\(look\.y==0\. && d==0\.\) \{([\s\S]*?)\n    \}/)[1];
-  const look=shelf(t,'heat',false),places=[];
-  for (const [x,y,z] of [...heads,...turned,...lowered]) {
-    const {edge,scene,camera}=look({x,y,z}),gate=glassOf(edge);
-    gate.onBeforeRender(null,scene,camera);
-    const {rim,panel}=edge.material.uniforms,projectionMatrix={mat:[...camera.projectionMatrix.elements]};
-    const wall=program([`vec2 wall(vec2 point,vec2 arc) { float d=0.; vec4 section=vec4(0.); bool atFold=false; ${source(gate.material.vertexShader)} return point; }`],{panel:panel.value.toArray(),projectionMatrix});
-    const frame=program([functionSource(edge.material.fragmentShader,'overTheFrame')],{panel:panel.value.toArray(),projectionMatrix},{fwidth:()=>step});
-    const covered=point=>{
-      const q=[Math.abs(point[0])-rim.value.x+rim.value.w,Math.abs(point[1])-rim.value.z+rim.value.w];
-      return frame.call('overTheFrame',[point,q,Math.hypot(Math.max(q[0],0),Math.max(q[1],0))+Math.min(Math.max(...q),0)-rim.value.w]);
-    };
-    const {x:across,z:up,w:round}=rim.value,edges=[];
-    for (let i=-9;i<=9;i++) edges.push([[i/10*across,-up],[0,-1]],[[i/10*across,up],[0,1]],[[-across,i/10*up],[-1,0]],[[across,i/10*up],[1,0]]);
-    for (const [sx,sy] of [[-1,-1],[1,-1],[1,1],[-1,1]]) for (const angle of [.2,.6,1.1,1.4]) {
-      const arc=[sx*Math.cos(angle),sy*Math.sin(angle)];
-      edges.push([[sx*(across-round)+arc[0]*round,sy*(up-round)+arc[1]*round],arc]);
+const passes={[THREE.AlwaysDepth]:()=>true,[THREE.LessDepth]:(near,kept)=>near<kept,[THREE.NotEqualDepth]:(near,kept)=>near!==kept};
+function sheetOf(wide,tall) {
+  const kept=new Float64Array(wide*tall).fill(1),drawn=Array.from({length:wide*tall},()=>[]);
+  return {kept,drawn,draw({geometry:{index},material:{depthFunc,depthWrite},name},vertices) {
+    assert.ok(depthWrite,name);
+    for (let i=0;i<index.count;i+=3) {
+      const corners=[0,1,2].map(k=>vertices[index.getX(i+k)]),area=across(...corners),[a,b,c]=corners;
+      if (!area) continue;
+      const span=(axis,many,sign)=>{
+        const at=corners.map(corner=>(sign*corner[axis]/half[axis==='y' ? 1 : 0]+1)*many/2-.5);
+        return [Math.max(0,Math.ceil(Math.min(...at))),Math.min(many-1,Math.floor(Math.max(...at)))];
+      };
+      const [left,right]=span('x',wide,1),[top,low]=span('y',tall,-1);
+      for (let v=top;v<=low;v++) for (let u=left;u<=right;u++) {
+        const p={x:((u+.5)/wide*2-1)*half[0],y:(1-(v+.5)/tall*2)*half[1]},shares=[across(p,b,c),across(a,p,c),across(a,b,p)].map(part=>part/area);
+        if (shares.some(share=>share<0)) continue;
+        const at=v*wide+u,near=shares.reduce((sum,share,k)=>sum+share*corners[k].depth,0);
+        if (!passes[depthFunc](near,kept[at])) continue;
+        kept[at]=near;
+        drawn[at].push(name);
+      }
     }
-    for (const [point,arc] of edges) {
-      const inner=wall.call('wall',[point,arc]),past=mm=>covered(inner.map((v,k)=>v+arc[k]*mm)),deep=Math.hypot(inner[0]-point[0],inner[1]-point[1]);
-      places.push(deep);
-      assert.deepEqual([past(0),past(.5),past(4),past(9)],[1,1,1,1],`the frame shows at ${point}, head ${[x,y,z]}`);
-      assert.ok(past(-.3)===0 && past(-3)===0,`the edge covers the glass at ${point}, head ${[x,y,z]}`);
-    }
-  }
-  assert.ok(places.length>1000 && Math.max(...places)>1.5,`${places.length} places, wall up to ${Math.max(...places)} mm`);
+  }};
+}
+function openingVertices(gate,{scene,camera}) {
+  gate.onBeforeRender(null,scene,camera);
+  const {position,arc}=gate.geometry.attributes,{uniforms,vertexShader}=gate.material,{mitre}=uniforms,matrix=({elements})=>({mat:[...elements]});
+  const at=program([functionSource(vertexShader,'main'),'void take(vec3 a,vec2 b) { position=a; arc=b; }','vec4 placed() { return gl_Position; }'],{
+    ...Object.fromEntries(['panel','rim','look','ground','swell'].map(name=>[name,uniforms[name].value.toArray()])),...Object.fromEntries(['depthShift','foot','lean'].map(name=>[name,uniforms[name].value])),
+    mitre:Array.from({length:mitre.value.length/4},(_,i)=>[...mitre.value.slice(4*i,4*i+4)]),viewMatrix:matrix(camera.matrixWorldInverse),projectionMatrix:matrix(camera.projectionMatrix),aacProjectionOffset:[0,0],
+    position:[0,0,0],arc:[0,0],point:[0,0],rimDistance:0,incidence:0,gl_Position:[0,0,0,1]});
+  return Array.from({length:position.count},(_,i)=>{
+    at.call('take',[[position.getX(i),position.getY(i),position.getZ(i)],[arc.getX(i),arc.getY(i)]]);
+    at.call('main',[]);
+    const [x,y,z,w]=at.call('placed',[]);
+    return {x:x/w*half[0],y:y/w*half[1],depth:z/w};
+  });
+}
+for (const [kind,inspect,turn] of [['columns',true,-150],['columns',true,40],['ribbon',true,0],['ribbon',false,-120],['stack',false,-40],['beams',false,0]]) test(`In ${kind}, ${inspect ? 'close' : 'wide'}, turned by ${turn}, the cut edge covers all that stands on the frame and is drawn no second time inside the glass`,t=>{
+  const world=shelf(t,kind,inspect,undefined,turn)(),{edge}=world,inside=edge.children.find(({renderOrder})=>renderOrder===layers.foreland),opened=glassOf(edge),vertices=edgeVertices(world);
+  assert.ok(inside.renderOrder<opened.renderOrder && opened.renderOrder<edge.renderOrder);
+  const {kept,drawn,draw}=sheetOf(640,416),name=opened.name;
+  draw(inside,vertices);
+  draw(opened,openingVertices(opened,world));
+  const framed=drawn.map(names=>names.includes(name)),edged=drawn.map(names=>names.includes(inside.name));
+  framed.forEach((frame,at)=>{ if (frame && at%2) kept[at]=-1; });
+  draw(edge,vertices);
+  const onFrame=drawn.filter((_,at)=>framed[at] && edged[at]),inGlass=drawn.filter((_,at)=>!framed[at] && edged[at]),again=inGlass.filter(names=>names.includes(edge.name));
+  assert.ok(onFrame.length>4000,`${onFrame.length} places on the frame`);
+  assert.equal(onFrame.filter(names=>names.at(-1)!==edge.name).length,0,'something on the frame shows in front of the edge');
+  assert.ok(kind==='beams' || inGlass.length>250,`${inGlass.length} places inside the glass`);
+  assert.ok(again.length<=inGlass.length/50,`${again.length} of ${inGlass.length} places inside the glass are drawn again over what is see-through there`);
 });

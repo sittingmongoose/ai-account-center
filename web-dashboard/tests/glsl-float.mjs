@@ -121,6 +121,7 @@ const entry = (value, i) => {
   const side = Math.sqrt(value.mat.length);
   return value.mat.slice(i * side, (i + 1) * side);
 };
+const same = (a, b) => Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((x, i) => x === b[i]) : a === b;
 const types = new Set(['float', 'vec2', 'vec3', 'vec4', 'bool', 'int', 'mat2', 'mat4']);
 
 function parser(tokens) {
@@ -192,7 +193,7 @@ function parser(tokens) {
     const a = l(s), b = r(s);
     return op === '<' ? a < b : op === '>' ? a > b : op === '<=' ? a <= b : a >= b;
   });
-  const equal = chain(compare, ['==', '!='], (op, l, r, s) => (l(s) === r(s)) === (op === '=='));
+  const equal = chain(compare, ['==', '!='], (op, l, r, s) => same(l(s), r(s)) === (op === '=='));
   const both = chain(equal, ['&&'], (op, l, r, s) => l(s) && r(s));
   const either = chain(both, ['||'], (op, l, r, s) => l(s) || r(s));
   function expression() {
